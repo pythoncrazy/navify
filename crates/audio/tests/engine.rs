@@ -6,6 +6,7 @@ const RATE: u32 = 48_000;
 
 fn setup(titles: &str, format: Option<&str>) -> ((Handle, reqwest::Client), Vec<Track>) {
     static RT: OnceLock<Runtime> = OnceLock::new();
+    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let [host, user, pass] = ["URL", "USERNAME", "PASSWORD"].map(|k| {
         let k = format!("NAVIFY_TEST_LOCAL_{k}");

@@ -613,6 +613,7 @@ impl Session {
     pub fn client() -> reqwest::Client {
         static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
         HTTP.get_or_init(|| {
+            #[expect(deprecated, reason = "Use ring without a second TLS provider")]
             let _ = rustls::crypto::ring::default_provider().install_default();
             let (ua, t) = (
                 concat!("navify/", env!("CARGO_PKG_VERSION")),
@@ -675,7 +676,7 @@ impl Session {
             id: format!("{id:016x}"),
             name: name.to_string(),
             user: user.to_string(),
-            token: format!("{digest:x}"),
+            token: format!("{:032x}", u128::from_be_bytes(digest.into())),
             url,
             salt,
             ..Server::default()
