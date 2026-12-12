@@ -4,29 +4,18 @@ pub mod window;
 
 mod engine;
 mod layer;
-mod primitive;
 mod settings;
 mod text;
 
 #[cfg(feature = "image")]
 mod raster;
 
-#[cfg(feature = "svg")]
-mod vector;
-
-#[cfg(feature = "geometry")]
-pub mod geometry;
-
 use iced_debug as debug;
 pub use iced_graphics as graphics;
 pub use iced_graphics::core;
 
 pub use layer::Layer;
-pub use primitive::Primitive;
 pub use settings::Settings;
-
-#[cfg(feature = "geometry")]
-pub use geometry::Geometry;
 
 use crate::core::renderer;
 use crate::core::{
@@ -83,6 +72,8 @@ impl Renderer {
             false => damage,
         };
 
+        let scale = Transformation::scale(scale_factor);
+
         for &damage_bounds in damage {
             let damage_bounds = damage_bounds * scale_factor;
 
@@ -124,38 +115,12 @@ impl Renderer {
                         self.engine.draw_quad(
                             quad,
                             background,
-                            Transformation::scale(scale_factor),
+                            scale,
                             pixels,
                             clip_mask,
                             layer_bounds,
                         );
                     }
-                    render_span.finish();
-                }
-
-                if !layer.primitives.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Triangle);
-
-                    for group in &layer.primitives {
-                        let Some(group_bounds) = (group.clip_bounds()
-                            * scale_factor)
-                            .intersection(&layer_bounds)
-                        else {
-                            continue;
-                        };
-
-                        for primitive in group.as_slice() {
-                            self.engine.draw_primitive(
-                                primitive,
-                                Transformation::scale(scale_factor)
-                                    * group.transformation(),
-                                pixels,
-                                clip_mask,
-                                group_bounds,
-                            );
-                        }
-                    }
-
                     render_span.finish();
                 }
 
@@ -165,7 +130,7 @@ impl Renderer {
                     for image in &layer.images {
                         self.engine.draw_image(
                             image,
-                            Transformation::scale(scale_factor),
+                            scale,
                             pixels,
                             clip_mask,
                             layer_bounds,
@@ -176,18 +141,10 @@ impl Renderer {
                 }
 
                 if !layer.text.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Image);
+                    let render_span = debug::render(debug::Primitive::Text);
 
-                    for group in &layer.text {
-                        for text in group.as_slice() {
-                            self.engine.draw_text(
-                                text,
-                                Transformation::scale(scale_factor)
-                                    * group.transformation(),
-                                pixels,
-                                layer_bounds,
-                            );
-                        }
+                    for text in &layer.text {
+                        self.engine.draw_text(text, scale, pixels, layer_bounds);
                     }
 
                     render_span.finish();
@@ -316,58 +273,6 @@ impl graphics::text::Renderer for Renderer {
     }
 }
 
-#[cfg(feature = "geometry")]
-impl graphics::geometry::Renderer for Renderer {
-    type Geometry = Geometry;
-    type Frame = geometry::Frame;
-
-    fn new_frame(&self, bounds: Rectangle) -> Self::Frame {
-        geometry::Frame::new(bounds)
-    }
-
-    fn draw_geometry(&mut self, geometry: Self::Geometry) {
-        let (layer, transformation) = self.layers.current_mut();
-
-        match geometry {
-            Geometry::Live {
-                primitives,
-                images,
-                text,
-                clip_bounds,
-            } => {
-                layer.draw_primitive_group(
-                    primitives,
-                    clip_bounds,
-                    transformation,
-                );
-
-                for image in images {
-                    layer.draw_image(image, transformation);
-                }
-
-                layer.draw_text_group(text, clip_bounds, transformation);
-            }
-            Geometry::Cache(cache) => {
-                layer.draw_primitive_cache(
-                    cache.primitives,
-                    cache.clip_bounds,
-                    transformation,
-                );
-
-                for image in cache.images.iter() {
-                    layer.draw_image(image.clone(), transformation);
-                }
-
-                layer.draw_text_cache(
-                    cache.text,
-                    cache.clip_bounds,
-                    transformation,
-                );
-            }
-        }
-    }
-}
-
 impl graphics::mesh::Renderer for Renderer {
     fn draw_mesh(&mut self, _mesh: graphics::Mesh) {
         log::warn!("iced_tiny_skia does not support drawing meshes");
@@ -404,26 +309,6 @@ impl core::image::Renderer for Renderer {
     ) {
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_raster(image, bounds, clip_bounds, transformation);
-    }
-}
-
-#[cfg(feature = "svg")]
-impl core::svg::Renderer for Renderer {
-    fn measure_svg(
-        &self,
-        handle: &core::svg::Handle,
-    ) -> crate::core::Size<u32> {
-        self.engine.vector_pipeline.viewport_dimensions(handle)
-    }
-
-    fn draw_svg(
-        &mut self,
-        svg: core::Svg,
-        bounds: Rectangle,
-        clip_bounds: Rectangle,
-    ) {
-        let (layer, transformation) = self.layers.current_mut();
-        layer.draw_svg(svg, bounds, clip_bounds, transformation);
     }
 }
 

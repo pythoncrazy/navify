@@ -1,4 +1,3 @@
-use crate::Primitive;
 use crate::core::renderer::Quad;
 use crate::core::{
     Background, Color, Gradient, Rectangle, Size, Transformation, Vector,
@@ -12,8 +11,6 @@ pub struct Engine {
 
     #[cfg(feature = "image")]
     pub(crate) raster_pipeline: crate::raster::Pipeline,
-    #[cfg(feature = "svg")]
-    pub(crate) vector_pipeline: crate::vector::Pipeline,
 }
 
 impl Engine {
@@ -22,8 +19,6 @@ impl Engine {
             text_pipeline: text::Pipeline::new(),
             #[cfg(feature = "image")]
             raster_pipeline: crate::raster::Pipeline::new(),
-            #[cfg(feature = "svg")]
-            vector_pipeline: crate::vector::Pipeline::new(),
         }
     }
 
@@ -494,76 +489,6 @@ impl Engine {
         }
     }
 
-    pub fn draw_primitive(
-        &mut self,
-        primitive: &Primitive,
-        transformation: Transformation,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
-        clip_bounds: Rectangle,
-    ) {
-        match primitive {
-            Primitive::Fill { path, paint, rule } => {
-                let physical_bounds = {
-                    let bounds = path.bounds();
-
-                    Rectangle {
-                        x: bounds.x(),
-                        y: bounds.y(),
-                        width: bounds.width(),
-                        height: bounds.height(),
-                    } * transformation
-                };
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| clip(clip_mask, clip_bounds));
-
-                pixels.fill_path(
-                    path,
-                    paint,
-                    *rule,
-                    into_transform(transformation),
-                    clip_mask,
-                );
-            }
-            Primitive::Stroke {
-                path,
-                paint,
-                stroke,
-            } => {
-                let physical_bounds = {
-                    let bounds = path.bounds();
-
-                    Rectangle {
-                        x: bounds.x() - stroke.width / 2.0,
-                        y: bounds.y() - stroke.width / 2.0,
-                        width: bounds.width() + stroke.width,
-                        height: bounds.height() + stroke.width,
-                    } * transformation
-                };
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| clip(clip_mask, clip_bounds));
-
-                pixels.stroke_path(
-                    path,
-                    paint,
-                    stroke,
-                    into_transform(transformation),
-                    clip_mask,
-                );
-            }
-        }
-    }
-
     pub fn draw_image(
         &mut self,
         image: &Image,
@@ -603,47 +528,14 @@ impl Engine {
                     clip_mask,
                 );
             }
-            #[cfg(feature = "svg")]
-            Image::Vector { svg, bounds, .. } => {
-                let physical_bounds = *bounds * _transformation;
-
-                if !_clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then(|| clip(_clip_mask, _clip_bounds));
-
-                let center = physical_bounds.center();
-                let radians = f32::from(svg.rotation);
-
-                let transform = into_transform(_transformation).post_rotate_at(
-                    radians.to_degrees(),
-                    center.x,
-                    center.y,
-                );
-
-                self.vector_pipeline.draw(
-                    &svg.handle,
-                    svg.color,
-                    *bounds,
-                    svg.opacity,
-                    _pixels,
-                    transform,
-                    clip_mask,
-                );
-            }
             #[cfg(not(feature = "image"))]
             Image::Raster { .. } => {
                 log::warn!(
                     "Unsupported primitive in `iced_tiny_skia`: {image:?}",
                 );
             }
-            #[cfg(not(feature = "svg"))]
             Image::Vector { .. } => {
-                log::warn!(
-                    "Unsupported primitive in `iced_tiny_skia`: {image:?}",
-                );
+                unreachable!("only raster images enter the layer")
             }
         }
     }
@@ -653,9 +545,6 @@ impl Engine {
 
         #[cfg(feature = "image")]
         self.raster_pipeline.trim_cache();
-
-        #[cfg(feature = "svg")]
-        self.vector_pipeline.trim_cache();
     }
 }
 

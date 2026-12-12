@@ -1,6 +1,6 @@
 # Local Cargo patches
 
-- `iced_tiny_skia` 0.14.1: Draw large changes in one pass. Clip text and images without a full mask. Cache scaled covers.
+- `iced_tiny_skia` 0.14.1: Draw large changes in one pass. Clip text and images without a full mask. Cache scaled covers. The local renderer omits SVG and canvas geometry. Navify uses raster images, text, and quads.
 - `symphonia-bundle-flac` and `symphonia-format-ogg` 0.6.1: Estimate byte positions from timestamps to reduce HTTP requests during seeks.
 - `sctk-adwaita` 0.10.1: Use the GTK 3 theme for Wayland title bars. The GTK code comes from `pythoncrazy/weather-rs` at `85a02ee1` (MIT). Navify draws on the window thread and uses its Figtree font without GTK.
 
