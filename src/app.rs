@@ -36,6 +36,41 @@ pub struct Lib {
     pub seen: Vec<(usize, Box<str>)>,
 }
 
+pub(crate) struct Catalog {
+    pub(crate) data: Arc<Trio>,
+    scan: String,
+    hay: crate::api::Hay,
+    covers: HashMap<String, Arc<str>>,
+}
+
+impl Catalog {
+    fn new(scan: String, data: Trio) -> Self {
+        let hay = crate::api::hay(&data);
+        let covers = data
+            .1
+            .iter()
+            .map(|a| (a.id.clone(), a.cover.clone()))
+            .collect();
+        Self {
+            data: Arc::new(data),
+            scan,
+            hay,
+            covers,
+        }
+    }
+}
+
+fn indexed(key: &str) -> bool {
+    let (kind, sort) = key.split_once(':').unwrap_or((key, ""));
+    match kind {
+        "songs" | "albums" => !matches!(sort, "recent" | "frequent" | "rating"),
+        "liked" | "artists" | "genres" | "genre" | "artist" | "top" | "appears" | "playlist" => {
+            true
+        }
+        _ => false,
+    }
+}
+
 type Page<T> = (Vec<T>, usize);
 pub type AnyData = Arc<dyn Any + Send + Sync>;
 type Decoded = (Color, image::Handle, usize);
@@ -434,10 +469,7 @@ pub struct App {
     anchor: usize,
     pub hover: Option<String>,
     aim: Option<String>,
-    pub catalog: Option<Arc<Trio>>,
-    catalog_hay: Option<Arc<crate::api::Hay>>,
-    catalog_covers: HashMap<String, String>,
-    catalog_scan: String,
+    pub(crate) catalog: Option<Catalog>,
     catalog_at: Option<Instant>,
     home_wait: Option<bool>,
     asked: HashMap<String, String>,
@@ -1056,7 +1088,10 @@ impl App {
         if offset == 0 && !self.stale.contains(key) && self.cache.get(key).is_some_and(fresh) {
             return Task::none();
         }
-        if let Some(d) = self.local(key).filter(|_| offset == 0) {
+        if offset == 0
+            && indexed(key)
+            && let Some(d) = self.local(key)
+        {
             let big = |k: &&str| matches!(*k, "songs" | "albums" | "genre");
             let kind = |k: &str| k.split(':').next().filter(big).map(String::from);
             let (same, cur) = (kind(key), self.key_of(&self.route));
@@ -1082,12 +1117,10 @@ impl App {
         match self.session.clone() {
             Some(s) if self.pending.insert(format!("{key}#{offset}")) => {
                 let old: Option<AnyData> = match key {
-                    "lib" => self
-                        .data::<Lib>(key)
-                        .map(|l| Arc::new(l.clone()) as AnyData),
-                    "home" => self.catalog.as_ref().map(|t| {
+                    "lib" => self.cache.get(key).map(|(_, v)| v.clone()),
+                    "home" => self.catalog.as_ref().map(|c| {
                         use std::hash::BuildHasher;
-                        let mut new: Vec<&Album> = t.1.iter().collect();
+                        let mut new: Vec<&Album> = c.data.1.iter().collect();
                         new.sort_by(|a, b| b.created.cmp(&a.created));
                         let mut any = new.clone();
                         any.sort_by_cached_key(|a| SEED.hash_one(&a.id));
@@ -1171,7 +1204,7 @@ impl App {
         self.home_wait = Some(false);
         let (id, me) = (s.server.id.clone(), s.clone());
         let file = crate::api::cache_dir("").join("index");
-        let disk = move || -> Option<(String, Arc<Trio>)> {
+        let disk = move || -> Option<Catalog> {
             #[derive(serde::Deserialize)]
             struct Index {
                 server: String,
@@ -1182,14 +1215,13 @@ impl App {
             let (z, mut raw) = (std::fs::read(&file).ok()?, Vec::new());
             let mut d = flate2::read::DeflateDecoder::new(&z[..]);
             std::io::Read::read_to_end(&mut d, &mut raw).ok()?;
-            let i = crate::api::with_pool(&mut Default::default(), || {
+            let i = crate::api::POOL.sync_scope(Default::default(), || {
                 serde_json::from_slice::<Index>(&raw).ok()
             });
             let i = i.filter(|i| i.server == id && i.v == 3).map(|mut i| {
                 i.data.0.shrink_to_fit();
                 i.data.1.shrink_to_fit();
                 i.data.2.shrink_to_fit();
-                crate::api::share(&mut i.data);
                 i
             });
             drop((raw, z));
@@ -1198,7 +1230,7 @@ impl App {
                 libc::malloc_trim(0);
             }
             let i = i?;
-            Some((i.scan, Arc::new(i.data)))
+            Some(Catalog::new(i.scan, i.data))
         };
         Task::perform(tokio::task::spawn_blocking(disk), move |r| {
             let d = Mutex::new(r.expect("index load"));
@@ -1206,7 +1238,10 @@ impl App {
                 &me,
                 task(move |a| {
                     let d = d.lock().expect("index lock").take();
-                    let set = d.map(|(scan, t)| a.set_catalog(scan, t));
+                    let set = d.map(|catalog| {
+                        a.catalog = Some(catalog);
+                        a.drop_local()
+                    });
                     let home = (a.home_wait.take() == Some(true)).then(|| a.request("home", 0));
                     Task::batch(set.into_iter().chain(home).chain([a.index_check()]))
                 }),
@@ -1216,7 +1251,11 @@ impl App {
 
     fn index_check(&mut self) -> Task<Message> {
         self.catalog_at = Some(Instant::now());
-        let scan = self.catalog_scan.clone();
+        let scan = self
+            .catalog
+            .as_ref()
+            .map(|c| c.scan.clone())
+            .unwrap_or_default();
         let check = move |s: Session| async move {
             let (now, t) = match scan.is_empty() {
                 true => tokio::try_join!(s.scanned(), async { Ok(Some(s.everything().await?)) })?,
@@ -1225,17 +1264,21 @@ impl App {
             let Some(now) = now.filter(|now| scan.is_empty() || *now != scan) else {
                 return Ok(None);
             };
-            let t = Arc::new(match t {
+            let t = match t {
                 Some(t) => t,
                 None => s.everything().await?,
-            });
-            Ok(Some((now, t)))
+            };
+            Ok(Some(
+                tokio::task::spawn_blocking(move || Catalog::new(now, t)).await?,
+            ))
         };
-        let set = |r: Option<(String, Arc<Trio>)>| {
+        let set = |r: Option<Catalog>| {
             let r = Mutex::new(r);
             task(move |a| {
-                let set = (r.lock().expect("index lock").take())
-                    .map(|(scan, t)| [a.set_catalog(scan, t), a.save_index()]);
+                let set = (r.lock().expect("index lock").take()).map(|catalog| {
+                    a.catalog = Some(catalog);
+                    [a.drop_local(), a.save_index()]
+                });
                 Task::batch(set.into_iter().flatten().chain([a.prefetch()]))
             })
         };
@@ -1243,10 +1286,11 @@ impl App {
     }
 
     fn save_index(&self) -> Task<Message> {
-        let (Some(s), Some(data)) = (&self.session, self.catalog.clone()) else {
+        let (Some(s), Some(catalog)) = (&self.session, &self.catalog) else {
             return Task::none();
         };
-        let head = serde_json::json!({"server": s.server.id, "v": 3, "scan": self.catalog_scan});
+        let data = catalog.data.clone();
+        let head = serde_json::json!({"server": s.server.id, "v": 3, "scan": catalog.scan});
         let head = head.to_string();
         blocking(
             "Could not save the library index. ",
@@ -1286,23 +1330,13 @@ impl App {
         )
     }
 
-    fn set_catalog(&mut self, scan: String, t: Arc<Trio>) -> Task<Message> {
-        self.catalog_hay = Some(Arc::new(crate::api::hay(&t)));
-        self.catalog_covers =
-            t.1.iter()
-                .map(|a| (a.id.clone(), a.cover.to_string()))
-                .collect();
-        (self.catalog_scan, self.catalog) = (scan, Some(t));
-        self.restar();
-        self.drop_local()
-    }
-
-    fn restar(&mut self) {
-        let Some(mut catalog) = self.catalog.take() else {
-            return;
-        };
-        if let Some(l) = self.data::<Lib>("lib") {
-            let t = Arc::make_mut(&mut catalog);
+    fn drop_local(&mut self) -> Task<Message> {
+        let lib = self
+            .cache
+            .get("lib")
+            .and_then(|(_, v)| v.downcast_ref::<Lib>());
+        if let (Some(l), Some(c)) = (lib, &mut self.catalog) {
+            let t = Arc::make_mut(&mut c.data);
             macro_rules! sync {
                 ($src:expr, $dest:expr) => {{
                     let ids: HashSet<&str> = $src.iter().map(|x| &*x.id).collect();
@@ -1315,28 +1349,8 @@ impl App {
             sync!(l.albums, t.1);
             sync!(l.songs, t.2);
         }
-        self.catalog = Some(catalog);
-    }
-
-    fn drop_local(&mut self) -> Task<Message> {
-        let local = |k: &str| {
-            matches!(
-                k.split(':').next(),
-                Some(
-                    "liked"
-                        | "songs"
-                        | "albums"
-                        | "artists"
-                        | "genres"
-                        | "genre"
-                        | "artist"
-                        | "top"
-                        | "appears"
-                        | "playlist"
-                )
-            )
-        };
-        self.cache.retain(|k, _| !local(k));
+        self.cache
+            .retain(|k, _| !indexed(k) || self.dirty.contains_key(k));
         let key = self.key_of(&self.route);
         let id = key.strip_prefix("artist:").map(String::from);
         let parts = id.map(|id| ["top", "appears"].map(|k| format!("{k}:{id}")));
@@ -1348,7 +1362,10 @@ impl App {
     }
 
     pub fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
-        self.catalog_covers.get(id).map_or(id, String::as_str)
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.covers.get(id))
+            .map_or(id, AsRef::as_ref)
     }
 
     pub(crate) fn image(&self, id: &str, size: u32) -> Option<image::Handle> {
@@ -1371,25 +1388,27 @@ impl App {
     }
 
     fn prefetch(&self) -> Task<Message> {
-        let Some((s, t)) = self.session.clone().zip(self.catalog.clone()) else {
+        let Some((s, t)) = self
+            .session
+            .clone()
+            .zip(self.catalog.as_ref().map(|c| c.data.clone()))
+        else {
             return Task::none();
         };
-        let keys =
-            t.0.iter()
-                .map(|a| &a.cover)
-                .chain(t.1.iter().map(|a| &a.cover));
-        let keys: Vec<String> = keys
-            .filter(|c| !c.is_empty())
-            .map(|c| c.to_string())
-            .collect();
         let run = async move {
             let s2 = s.clone();
             let miss = tokio::task::spawn_blocking(move || {
-                let miss = keys.into_iter().filter(|k| !s2.cover_file(k, 192).exists());
-                miss.collect::<Vec<_>>()
+                let keys =
+                    t.0.iter()
+                        .map(|a| &a.cover)
+                        .chain(t.1.iter().map(|a| &a.cover));
+                keys.filter(|c| !c.is_empty())
+                    .filter(|c| !s2.cover_file(c, 192).exists())
+                    .cloned()
+                    .collect::<Vec<_>>()
             });
             let miss = miss.await.expect("the cover check runs");
-            let each = async |k: String| drop(s.cover(&k, 192).await);
+            let each = async |k: Arc<str>| drop(s.cover(&k, 192).await);
             iced::futures::StreamExt::for_each_concurrent(
                 iced::futures::stream::iter(miss),
                 6,
@@ -1408,26 +1427,36 @@ impl App {
         let Some(s) = &self.session else {
             return Task::none();
         };
-        let mut all: Vec<_> = (self.cache.iter())
-            .filter_map(|(k, (t, d))| {
-                macro_rules! ser {
-                    ($t:ty) => {
-                        d.downcast_ref::<$t>()
-                            .and_then(|x| serde_json::to_value(x).ok())
-                    };
-                }
-                let top = !["home", "lib", "lists"].contains(&k.as_str());
-                Some(((top, std::cmp::Reverse(*t)), k.clone(), stored!(k, ser)?))
-            })
-            .collect();
-        all.sort_by_key(|a| a.0);
-        let data: serde_json::Map<_, _> = all.into_iter().take(40).map(|e| (e.1, e.2)).collect();
-        let mut body = serde_json::json!({"server": s.server.id, "data": data});
+        let cache = self.cache.clone();
+        let server = s.server.id.clone();
         static N: AtomicU32 = AtomicU32::new(1);
         static LAST: Mutex<u32> = Mutex::new(0);
         let n = N.fetch_add(1, Relaxed);
         blocking("Could not save the page cache. ", move || {
             use flate2::{Compression, write::DeflateEncoder};
+            let mut all: Vec<_> = cache.into_iter().collect();
+            all.sort_unstable_by_key(|(k, (t, _))| {
+                (
+                    !matches!(k.as_str(), "home" | "lib" | "lists"),
+                    std::cmp::Reverse(*t),
+                )
+            });
+            let data: serde_json::Map<_, _> = all
+                .into_iter()
+                .filter_map(|(k, (_, d))| {
+                    macro_rules! ser {
+                        ($t:ty) => {
+                            d.downcast_ref::<$t>()
+                                .and_then(|x| serde_json::to_value(x).ok())
+                        };
+                    }
+                    let v = stored!(k, ser)?;
+                    Some((k, v))
+                })
+                .take(40)
+                .collect();
+            let mut body = serde_json::json!({"server": server});
+            body["data"] = serde_json::Value::Object(data);
             prune(&mut body);
             let (path, tmp) = (data_file(), data_file().with_extension(format!("tmp{n}")));
             std::fs::create_dir_all(path.parent().expect("the cache has a directory"))?;
@@ -1936,6 +1965,20 @@ impl App {
         }
     }
 
+    fn page_keys(&self) -> Vec<String> {
+        let key = self.key_of(&self.route);
+        let mut keys = vec![key, "lib".into()];
+        if let Some(id) = self.route.strip_prefix("artist:") {
+            keys.extend(["top", "info", "appears"].map(|k| format!("{k}:{id}")));
+            if self.cfg.settings.banners
+                && let Some((a, _)) = self.data::<(Artist, Vec<Album>)>(&self.route)
+            {
+                keys.push(a.banner_key());
+            }
+        }
+        keys
+    }
+
     pub(crate) fn scroll_to(&self, y: f32) -> Task<Message> {
         op::scroll_to(crate::view::SCROLL, AbsoluteOffset { x: 0.0, y })
     }
@@ -1962,35 +2005,11 @@ impl App {
         }
         let key = self.key_of(&route);
         self.seeds.extend(self.seed(&key).map(|v| (key.clone(), v)));
-        let id = route.strip_prefix("artist:");
-        let b = id
-            .filter(|_| self.cfg.settings.banners)
-            .and_then(|_| self.data::<(Artist, Vec<Album>)>(&key))
-            .map(|(a, _)| a.banner_key());
-        let parts = id.map(|id| ["top", "info", "appears"].map(|k| format!("{k}:{id}")));
-        let parts = parts.as_ref().map_or(&[][..], |p| &p[..]);
-        let about = self.lead_artist().map(|id| format!("info:{id}"));
-        let lyr = self.current_song().map(|s| format!("lyrics:{}", s.id));
-        let keep = |k: &String| {
-            *k == key
-                || k == "lib"
-                || k == "lists"
-                || parts.contains(k)
-                || [&about, &b, &lyr].iter().any(|x| x.as_ref() == Some(k))
-        };
-        let old = self
-            .cache
+        let mut tasks: Vec<_> = self
+            .page_keys()
             .iter()
-            .filter(|(k, (t, _))| t.elapsed() >= STALE && !keep(k));
-        let mut old: Vec<(Instant, String)> = old.map(|(k, (t, _))| (*t, k.clone())).collect();
-        old.sort_unstable();
-        let n = self.cache.len().saturating_sub(KEEP);
-        for (_, k) in old.into_iter().take(n) {
-            self.cache.remove(&k);
-        }
-        let keys = parts.iter().chain(&b).map(String::as_str);
-        let keys = [key.as_str(), "lib"].into_iter().chain(keys);
-        let mut tasks: Vec<_> = keys.map(|k| self.request(k, 0)).collect();
+            .map(|k| self.request(k, 0))
+            .collect();
         if self.full {
             tasks.push(self.set_full(false));
         }
@@ -2018,7 +2037,7 @@ impl App {
                 .get(id)
                 .filter(|l| !l.0.is_empty() && l.0 == p.changed)?
                 .1;
-            let all = &self.catalog.as_ref()?.2;
+            let all = &self.catalog.as_ref()?.data.2;
             let by: HashMap<&str, &Song> = all.iter().map(|s| (&*s.id, s)).collect();
             let v: Option<Vec<Song>> = ids
                 .iter()
@@ -2026,7 +2045,7 @@ impl App {
                 .collect();
             return Some(Arc::new((p.clone(), v?)));
         }
-        let (artists, albums, songs) = &**self.catalog.as_ref()?;
+        let (artists, albums, songs) = &*self.catalog.as_ref()?.data;
         let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
         let low = |s: &str| s.to_lowercase();
         fn page<T: Send + Sync + 'static>(v: Vec<T>) -> AnyData {
@@ -2121,9 +2140,9 @@ impl App {
         }
         let (artists, albums, songs) = self
             .catalog
-            .as_deref()
-            .map_or((&[][..], &[][..], &[][..]), |t| {
-                (&t.0[..], &t.1[..], &t.2[..])
+            .as_ref()
+            .map_or((&[][..], &[][..], &[][..]), |c| {
+                (&c.data.0[..], &c.data.1[..], &c.data.2[..])
             });
         let album = |id: &str| albums.iter().find(|a| a.id == id).cloned();
         Some(match kind {
@@ -2182,13 +2201,14 @@ impl App {
         let unfull = Task::batch(win.map(|id| window::set_mode(id, window::Mode::Windowed)));
         (self.queue, self.shuffle, self.index, self.position) = (Vec::new(), None, 0, 0.0);
         (self.ctx, self.source, self.qmove, self.catalog) = Default::default();
-        (self.catalog_hay, self.catalog_covers, self.catalog_scan) = Default::default();
         (self.starred, self.ratings, self.plays, self.recent) = Default::default();
         (self.cache, self.seeds, self.pending, self.scrolls) = Default::default();
         (self.covers, self.history, self.hi, self.panel) = Default::default();
         (self.menu, self.modal, self.recording, self.hover) = Default::default();
         (self.sel, self.picked, self.pl_find, self.pl_more) = Default::default();
         (self.lib_find, self.full, self.stale, self.dirty) = Default::default();
+        (self.made, self.asked, self.catalog_at, self.home_wait) = Default::default();
+        (self.aim, self.warmed, self.warm_stop) = Default::default();
         (self.route, self.expired) = Default::default();
         self.full_size = None;
         self.save_seq += 1;
@@ -2263,6 +2283,33 @@ impl App {
         use souvlaki::MediaPlayback as P;
         let seek = matches!(m, Message::Seek(_));
         let mut t = self.handle(m);
+        if self.cache.len() > KEEP {
+            let mut keep = self.page_keys();
+            keep.extend(crate::pages::disc_keys(self));
+            keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
+            keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
+            keep.extend(
+                self.pl_more
+                    .as_ref()
+                    .map(|q| format!("search:{}", q.trim())),
+            );
+            while self.cache.len() > KEEP {
+                let entries = self.cache.iter().filter(|(k, _)| {
+                    !matches!(k.as_str(), "lists" | "devices" | "disk" | "songs:recent")
+                        && !keep.contains(*k)
+                        && !self.dirty.contains_key(*k)
+                });
+                let Some((k, _)) =
+                    entries.min_by_key(|&(k, (t, _))| (!self.stale.contains(k), *t, k.as_str()))
+                else {
+                    break;
+                };
+                let k = k.clone();
+                self.cache.remove(&k);
+                self.stale.remove(&k);
+                self.made.remove(&k);
+            }
+        }
         if let Some(w) = self.warm() {
             t = Task::batch([t, w]);
         }
@@ -2444,7 +2491,6 @@ impl App {
                 self.cache.insert(key.clone(), (Instant::now(), v));
                 let fresh = match key == "lib" {
                     true => {
-                        self.restar();
                         let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
                         let check = Task::batch(old.then(|| self.index_check()));
                         Task::batch([self.drop_local(), check])
@@ -2489,10 +2535,10 @@ impl App {
                 } else {
                     format!("search:{q}")
                 };
-                if let Some((ix, hay)) = self.catalog.as_ref().zip(self.catalog_hay.as_ref())
+                if let Some(ix) = &self.catalog
                     && !q.is_empty()
                 {
-                    let hits: AnyData = Arc::new(crate::api::find(ix, hay, q, 20));
+                    let hits: AnyData = Arc::new(crate::api::find(&ix.data, &ix.hay, q, 20));
                     self.cache.insert(r.clone(), (Instant::now(), hits));
                 }
                 return match (r == self.route, self.route.starts_with("search")) {
@@ -2866,8 +2912,9 @@ impl App {
                 let h = self.reset();
                 self.login.busy = false;
                 (self.session, self.cfg.active) = (Some(Session::new(srv)), Some(id));
+                let sync = self.sync_index();
                 let (t, n) = (self.persist(), self.nav("home".into()));
-                return Task::batch([q, h, t, n, self.restore(), self.sync_index()]);
+                return Task::batch([q, h, t, n, self.restore(), sync]);
             }
             Message::DropServer(id) => {
                 self.cfg.servers.retain(|s| s.id != id);
@@ -2936,8 +2983,9 @@ impl App {
                 let more = id.flat_map(|id| ["top", "info"].map(|k| format!("{k}:{id}")));
                 let key = self.key_of(&r);
                 let held = r.strip_prefix("album:").is_some_and(|id| {
-                    let all = self.catalog.as_deref().map_or(&[][..], |t| &t.1[..]);
-                    all.iter().any(|a| a.id == id)
+                    self.catalog
+                        .as_ref()
+                        .is_some_and(|c| c.covers.contains_key(id))
                 });
                 let keys = std::iter::once(key.clone()).filter(|_| !held).chain(more);
                 let mut tasks: Vec<_> = keys.map(|k| self.request(&k, 0)).collect();
@@ -3250,8 +3298,9 @@ impl App {
         self.route.clear();
         self.history.clear();
         let to = shot_key(self.shot.as_deref()).unwrap_or_else(|| "home".into());
+        let sync = self.sync_index();
         let (t, n) = (self.persist(), self.nav(to));
-        Task::batch([h, t, n, self.restore(), self.sync_index(), kept])
+        Task::batch([h, t, n, self.restore(), sync, kept])
     }
 
     fn expired(&mut self, key: String) -> Task<Message> {

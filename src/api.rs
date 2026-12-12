@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::marker::PhantomData;
@@ -71,20 +73,30 @@ pub struct Artist {
     pub music_brainz_id: String,
 }
 
+type Pool = (HashSet<Arc<str>>, HashSet<Arc<[Artist]>>);
+tokio::task_local! { pub(crate) static POOL: RefCell<Pool>; }
+
+fn intern(s: &str) -> Arc<str> {
+    POOL.try_with(|p| {
+        let pool = &mut p.borrow_mut().0;
+        pool.get(s).cloned().unwrap_or_else(|| {
+            let item: Arc<str> = s.into();
+            pool.insert(item.clone());
+            item
+        })
+    })
+    .unwrap_or_else(|_| s.into())
+}
+
 fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
-    Vec::deserialize(d).map(Into::into)
-}
-
-thread_local! {
-    static POOL: std::cell::RefCell<Option<std::collections::HashSet<Arc<str>>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-pub fn with_pool<T>(pool: &mut std::collections::HashSet<Arc<str>>, f: impl FnOnce() -> T) -> T {
-    POOL.set(Some(std::mem::take(pool)));
-    let r = f();
-    *pool = POOL.take().expect("string pool");
-    r
+    let v = Vec::<Artist>::deserialize(d)?;
+    let old = POOL.try_with(|p| p.borrow().1.get(&v[..]).cloned());
+    let Ok(old) = old else { return Ok(v.into()) };
+    Ok(old.unwrap_or_else(|| {
+        let list: Arc<[Artist]> = v.into();
+        POOL.with(|p| p.borrow_mut().1.insert(list.clone()));
+        list
+    }))
 }
 
 fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
@@ -95,14 +107,7 @@ fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> 
             f.write_str("a string")
         }
         fn visit_str<E>(self, s: &str) -> Result<Arc<str>, E> {
-            Ok(POOL.with_borrow_mut(|p| match p {
-                Some(p) => p.get(s).cloned().unwrap_or_else(|| {
-                    let a: Arc<str> = s.into();
-                    p.insert(a.clone());
-                    a
-                }),
-                None => s.into(),
-            }))
+            Ok(intern(s))
         }
     }
     d.deserialize_str(V)
@@ -111,9 +116,9 @@ fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> 
 fn round<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
     let s = String::deserialize(d)?;
     Ok(if s.is_empty() || s.starts_with("o:") {
-        s.into()
+        intern(&s)
     } else {
-        format!("o:{s}").into()
+        intern(&format!("o:{s}"))
     })
 }
 
@@ -440,52 +445,6 @@ impl<'de, T: Data> serde::de::Visitor<'de> for Rows<T> {
 
 pub type Hay = [Vec<Box<str>>; 3];
 
-pub fn share(t: &mut Trio) {
-    let mut pool = std::collections::HashSet::<Arc<str>>::new();
-    let mut one = |f: &mut Arc<str>| match pool.get(&**f) {
-        Some(p) => *f = p.clone(),
-        None => drop(pool.insert(f.clone())),
-    };
-    for s in &mut t.2 {
-        [
-            &mut s.album,
-            &mut s.album_id,
-            &mut s.artist,
-            &mut s.artist_id,
-            &mut s.genre,
-            &mut s.suffix,
-            &mut s.cover,
-        ]
-        .into_iter()
-        .for_each(&mut one);
-    }
-    t.1.iter_mut().for_each(|a| one(&mut a.cover));
-    for a in &mut t.0 {
-        [&mut a.id, &mut a.name, &mut a.cover]
-            .into_iter()
-            .for_each(&mut one);
-    }
-    let mut lists = std::collections::HashSet::<Arc<[Artist]>>::new();
-    let mut list = |l: &mut Arc<[Artist]>| {
-        let mut v = l.to_vec();
-        for a in &mut v {
-            [&mut a.id, &mut a.name, &mut a.cover]
-                .into_iter()
-                .for_each(&mut one);
-        }
-        *l = lists.get(&v[..]).cloned().unwrap_or_else(|| {
-            let v: Arc<[Artist]> = v.into();
-            lists.insert(v.clone());
-            v
-        });
-    };
-    t.2.iter_mut().for_each(|s| list(&mut s.artists));
-    for a in &mut t.1 {
-        list(&mut a.artists);
-        list(&mut a.album_artists);
-    }
-}
-
 pub fn fold(s: &str) -> String {
     const FOLD: [(&str, char); 14] = [
         ("àáâãäåāăą", 'a'),
@@ -775,7 +734,6 @@ impl Session {
             .into_iter()
             .chain(ptr.split('/').skip(1))
             .collect();
-        let pool = Mutex::new(std::collections::HashSet::new());
         let page = async |off: usize, n: usize| -> Result<Vec<T>> {
             let res = self
                 .http
@@ -788,13 +746,11 @@ impl Session {
             let body = res.bytes().await.map_err(net_err)?;
             let mut meta = serde_json::Map::new();
             let mut de = serde_json::Deserializer::from_slice(&body);
-            let page = with_pool(&mut pool.lock().expect("string pool"), || {
-                let page = serde::de::DeserializeSeed::deserialize(
-                    Walk(&path, &mut meta, PhantomData),
-                    &mut de,
-                );
-                page.and_then(|p| de.end().map(|()| p))
-            });
+            let page = serde::de::DeserializeSeed::deserialize(
+                Walk(&path, &mut meta, PhantomData),
+                &mut de,
+            );
+            let page = page.and_then(|p| de.end().map(|()| p));
             failed(&mut Value::Object(meta))?;
             page.map_err(|e| anyhow!("The server returned an unexpected response: {e}"))
         };
@@ -860,8 +816,11 @@ impl Session {
 
     async fn index(&self, method: &str, ptr: &str) -> Result<Vec<Artist>> {
         let v: Vec<Value> = self.get(method, (), ptr).await?;
-        let lists = v.into_iter().map(|mut i| parse(take(&mut i, "artist")));
-        Ok(lists.collect::<Result<Vec<Vec<_>>>>()?.concat())
+        let mut artists = Vec::new();
+        for mut group in v {
+            artists.extend(parse::<Vec<Artist>>(take(&mut group, "artist"))?);
+        }
+        Ok(artists)
     }
 
     async fn trio(&self, method: &str, q: Value, ptr: &str) -> Result<Trio> {
@@ -1075,9 +1034,10 @@ impl Session {
             json!({"query": "", "songCount": n, "songOffset": o, "artistCount": 0, "albumCount": 0})
         });
         let artists = self.index("getArtists", "/artists/index");
-        let mut t = tokio::try_join!(artists, albums, songs)?;
-        share(&mut t);
-        Ok(t)
+        POOL.scope(Default::default(), async {
+            tokio::try_join!(artists, albums, songs)
+        })
+        .await
     }
 
     pub async fn starred(&self) -> Result<Trio> {

@@ -1,6 +1,7 @@
 use anyhow::{Context, Error, Result};
 use navify::api::{self, Album, Server, Session, Song};
 use serde_json::json;
+use std::sync::Arc;
 
 async fn session(prefix: &str, keys: [&str; 3]) -> Session {
     let file = std::fs::read_to_string(".env").unwrap_or_default();
@@ -262,4 +263,32 @@ async fn login_keeps_the_address_after_a_redirect() {
     });
     let s = Session::login(&old, "u", "p").await.expect("login");
     assert_eq!(s.server.url, new);
+}
+
+#[tokio::test]
+async fn index_shares_names_and_artists_across_pages() -> Result<()> {
+    let url = serve(|path| {
+        let artist = json!({"id": "a", "name": "Artist"});
+        let mut body = json!({"status": "ok"});
+        let item = json!({"id": "record", "artistId": "a", "artist": "Artist"});
+        if path.contains("getArtists") {
+            body["artists"] = json!({"index": [{"artist": [artist]}]});
+        } else if path.contains("getAlbumList2") && path.split(['?', '&']).any(|s| s == "offset=0")
+        {
+            body["albumList2"] = json!({"album": [item]});
+        } else if path.contains("search3") && path.contains("songOffset=0") {
+            body["searchResult3"] = json!({"song": [item]});
+        }
+        ok(&json!({"subsonic-response": body}).to_string())
+    });
+    let s = Session::new(Server {
+        url,
+        ..Default::default()
+    });
+    let (ar, al, sg) = s.everything().await?;
+    assert_eq!((ar.len(), al.len(), sg.len()), (1, 1, 1));
+    assert!(Arc::ptr_eq(&ar[0].name, &sg[0].artist));
+    assert!(Arc::ptr_eq(&al[0].artists, &sg[0].artists));
+    assert!(Arc::ptr_eq(&ar[0].cover, &sg[0].artists[0].cover));
+    Ok(())
 }

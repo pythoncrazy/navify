@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use navify::api::{Album, Artist, Lyrics, Song, parse};
-use navify::app::{AnyData, App, Message, act};
+use navify::api::{Album, Artist, Lyrics, Song, Trio, parse};
+use navify::app::{AnyData, App, Lib, Message, act};
 use navify::pages::{banner, lyric_line, lyric_wait};
 use serde_json::json;
 
@@ -515,4 +515,26 @@ fn search_prefers_exact_names_and_shows_the_top_hit_once() {
     assert_eq!(hits("AN"), (Some((1, 0)), vec![(2, 0), (0, 0)]));
     assert_eq!(hits("a").0, Some((0, 0)));
     assert_eq!(hits("other").0, Some((2, 0)));
+}
+
+#[test]
+fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
+    let mut app = app();
+    load(&mut app, "songs:recent", 0, (vec![Song::default()], 1usize));
+    load(&mut app, "lib", 0, Lib::default());
+    let _ = app.update(Message::Nav("album:a".into()));
+    load(
+        &mut app,
+        "album:a",
+        0,
+        (Album::default(), Vec::<Song>::new()),
+    );
+    for n in 0..100 {
+        load(&mut app, &format!("search:{n:02}"), 0, Trio::default());
+    }
+    assert_eq!(app.cache.len(), 64);
+    for key in ["lib", "album:a", "songs:recent", "search:99"] {
+        assert!(app.cache.contains_key(key));
+    }
+    assert!(!app.cache.contains_key("search:00"));
 }
