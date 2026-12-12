@@ -85,9 +85,9 @@ pub fn live<'a>(
     Element::new(w)
 }
 
-pub fn smooth(c: El<'_>, on: bool, lyr: usize) -> El<'_> {
+pub fn smooth(c: El<'_>, on: bool, lyr: usize, load: bool) -> El<'_> {
     let mut w = wrap::Wrap::new(c, usize::from(on));
-    w.lyr = lyr;
+    (w.lyr, w.load) = (lyr, load);
     Element::new(w)
 }
 
@@ -160,6 +160,7 @@ mod wrap {
         pub mode: usize,
         pub lyr: usize,
         pub bands: (Vec<(f32, Color)>, f32),
+        pub load: bool,
     }
     impl<'a> Wrap<'a> {
         pub fn new(el: El<'a>, mode: usize) -> Self {
@@ -171,6 +172,7 @@ mod wrap {
                 mode,
                 lyr,
                 bands,
+                load: false,
             }
         }
     }
@@ -329,6 +331,9 @@ mod wrap {
             sh: &mut Shell<Message>,
             v: &Rect,
         ) {
+            if matches!(e, Event::Window(RedrawRequested(_))) && std::mem::take(&mut self.load) {
+                sh.publish(Message::Covers);
+            }
             if let (Event::Window(RedrawRequested(now)), Some((clock, build, true, last))) =
                 (e, &mut self.live)
             {
@@ -627,7 +632,7 @@ pub fn art<'a>(px: f32, glyph: Txt<'a>, bg: impl Into<Background>) -> El<'a> {
 
 pub fn cover(app: &App, id: &str, px: f32, round: bool) -> El<'static> {
     let r = [[6.0, 4.0][usize::from(px < 100.0)], px / 2.0][usize::from(round)];
-    let Some(h) = app.covers.get(id, app.bucket(px)) else {
+    let Some(h) = app.image(id, app.bucket(px)) else {
         let g = i([i::MUSIC, i::USER][usize::from(round)], px * 0.38).color(SUB);
         let g = container(g.center()).center(px);
         return g.style(fill(ELEVATED, r)).into();
@@ -745,7 +750,7 @@ fn top_bar(app: &App) -> El<'_> {
     let hint = "What do you want to play?";
     let search = text_input(hint, &app.search_q);
     let search = search.id("search").on_input(Message::Search);
-    let search = search.on_submit(Message::SearchGo(app.search_seq));
+    let search = search.on_submit(task(|a| a.update(Message::Search(a.search_q.clone()))));
     let search = search.style(style).icon(theme::glass(22.0, 12.0));
     let search = search.width(474).size(16).font(theme::fw(Normal));
     let search = search.padding(iced::Padding::new(13.0).left(16.0).right(100.0));
@@ -800,12 +805,13 @@ fn top_bar(app: &App) -> El<'_> {
 
 type LibRow<'a> = (&'a str, &'a str, &'static str, &'a str, &'a str);
 
-pub fn lib_rows(app: &App) -> (Vec<LibRow<'_>>, std::ops::Range<usize>) {
+fn lib_rows(
+    app: &App,
+    hit: impl Fn(&str) -> bool,
+    k: usize,
+) -> (Vec<LibRow<'_>>, std::ops::Range<usize>) {
     let f = app.lib_filter;
-    let q = app.lib_find.as_deref().unwrap_or("").to_lowercase();
-    let hit = |name: &str| q.is_empty() || name.to_lowercase().contains(&q);
-    let wait = app.pending.contains("home#0") && !app.cache.contains_key("home")
-        || app.covers.wait && app.covers.empty();
+    let wait = app.pending.contains("home#0") && !app.cache.contains_key("home");
     let rows = app
         .data::<Lib>("lib")
         .filter(|_| !wait)
@@ -833,10 +839,6 @@ pub fn lib_rows(app: &App) -> (Vec<LibRow<'_>>, std::ops::Range<usize>) {
         };
         rows.sort_by_key(|r| pos(r).unwrap_or(usize::MAX));
     }
-    let k = PINS
-        .iter()
-        .filter(|p| p.0 >> f & 1 == 1 && hit(p.3))
-        .count();
     let ((off, view), (_, cols, _, h)) = (app.lib_scroll, app.lib_layout());
     let n = rows.len();
     let vis = (view.max(600.0) / h) as usize;
@@ -935,14 +937,14 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         hov(m, tag, Some("lib")).into()
     };
     let head: El = if mini {
-        let b = icon_btn(i::LIBRARY, 20.0, task(App::lib_collapse));
+        let b = icon_btn(i::LIBRARY, 20.0, act(App::lib_collapse));
         let b = tip(b, "Expand Your Library", Right);
         container(b).center_x(Fill).into()
     } else {
         let side = app.hover.as_ref().filter(|h| h.starts_with("lib"));
         let side = side.map(|_| i(i::SIDE, 16.0));
         let title = row![side, bold("Your Library", 16.0)].spacing(12);
-        let title = theme::link_btn(title.align_y(Center), TEXT, task(App::lib_collapse));
+        let title = theme::link_btn(title.align_y(Center), TEXT, act(App::lib_collapse));
         let open = matches!(app.menu.as_ref().map(|m| &m.kind), Some(MenuKind::Create));
         let plus = row![
             i([i::PLUS, i::X][usize::from(open)], 16.0),
@@ -958,29 +960,30 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         r.align_y(Center).into()
     };
     let chips = [(1u8, "Playlists"), (2, "Albums"), (3, "Artists")].map(|(n, name)| {
-        let m = task(move |a| {
+        let m = act(move |a| {
             a.lib_filter = if a.lib_filter == n { 0 } else { n };
             a.lib_scroll.0 = 0.0;
-            a.covers_now()
         });
         theme::chip_btn(name, f == n, m)
     });
     let chips = Row::with_children(chips).spacing(8);
     let count = app.data::<Lib>("lib").map_or(0, |l| l.liked as u32);
-    let pins = PINS.iter().filter(|p| p.0 >> f & 1 == 1 && hit(p.3));
-    let pins = pins.map(|&(_, c, green, t, r)| {
-        let (bg, fg) = [(ELEVATED, SUB), (SONGS_BG, ACCENT)][usize::from(green)];
-        let (liked, route) = (r == "liked", r.into());
-        let pic = liked.then(|| liked_art(px));
-        let pic = pic.unwrap_or_else(|| art(px, i(c, 0.0).color(fg), bg));
-        let kind = match liked {
-            true => format!("Playlist{}{}", pages::DOT, pages::plural(count, "song")).into(),
-            false => "Library".into(),
-        };
-        item(pic, t, kind, route)
-    });
-    let (rows, span) = lib_rows(app);
+    let pins = PINS
+        .iter()
+        .filter(|p| p.0 >> f & 1 == 1 && hit(p.3))
+        .map(|&(_, c, green, t, r)| {
+            let (bg, fg) = [(ELEVATED, SUB), (SONGS_BG, ACCENT)][usize::from(green)];
+            let (liked, route) = (r == "liked", r.into());
+            let pic = liked.then(|| liked_art(px));
+            let pic = pic.unwrap_or_else(|| art(px, i(c, 0.0).color(fg), bg));
+            let kind = match liked {
+                true => format!("Playlist{}{}", pages::DOT, pages::plural(count, "song")).into(),
+                false => "Library".into(),
+            };
+            item(pic, t, kind, route)
+        });
     let pins: Vec<El> = pins.collect();
+    let (rows, span) = lib_rows(app, hit, pins.len());
     let (k, n) = (pins.len(), rows.len());
     let lo = [span.start + k, 0][usize::from(span.start == 0)];
     let hi = span.end + k;
@@ -994,7 +997,11 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
             "album" => format!("Album{}{by}", pages::DOT).into(),
             _ => format!("Playlist{}{by}", pages::DOT).into(),
         };
-        let pic = cover(app, c, px, k == "artist");
+        let pic = if view == 0 {
+            Space::new().into()
+        } else {
+            cover(app, c, px, k == "artist")
+        };
         item(pic, name, s, format!("{k}:{id}"))
     });
     let mut tiles = pins.into_iter().filter(|_| lo == 0).chain(rows).peekable();
@@ -1011,8 +1018,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let find = task(move |a| {
         a.lib_find = open.then(String::new);
         a.lib_scroll.0 = 0.0;
-        let focus = open.then(|| iced::widget::operation::focus("libfind"));
-        iced::Task::batch([a.covers_now()].into_iter().chain(focus))
+        iced::Task::batch(open.then(|| iced::widget::operation::focus("libfind")))
     });
     let x = tool_btn(i::SEARCH, false, find.clone());
     let field: El = match &app.lib_find {
@@ -1022,10 +1028,9 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
             let t = text_input("Search in Your Library", v).id("libfind");
             let t = t.size(14);
             let t = t.on_input(|v| {
-                task(move |a| {
+                act(move |a| {
                     a.lib_find = Some(v.clone());
                     a.lib_scroll.0 = 0.0;
-                    a.covers_now()
                 })
             });
             let t = t.on_submit(Message::Noop).style(style);

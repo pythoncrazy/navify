@@ -124,7 +124,7 @@ fn find_input<'a>(q: &str, id: &'static str) -> iced::widget::TextInput<'a, Mess
                     _ => iced::Task::none(),
                 },
             );
-            iced::Task::batch([a.covers_now(), later(0.25, go)])
+            later(0.25, go)
         })
     });
     let field = field.icon(theme::glass(16.0, 8.0));
@@ -146,19 +146,11 @@ fn find_box<'a>(
     };
     let style = theme::input([ELEVATED; 2], [BG; 2], [0.0; 2], 4.0);
     let t = text_input(hint, q).id(id).width(w).size(14).style(style);
-    let t = t.on_input(|v| {
-        task(move |a| {
-            a.pl_find = Some(v.clone());
-            a.covers_now()
-        })
-    });
+    let t = t.on_input(|v| act(move |a| a.pl_find = Some(v.clone())));
     let t = t.on_submit(Message::Noop).icon(theme::glass(16.0, 8.0));
     let t = t.font(theme::fw(Normal));
     let t = t.padding(Padding::new(8.0).left(12).right(28));
-    let close = task(|a| {
-        a.pl_find = None;
-        a.covers_now()
-    });
+    let close = act(|a| a.pl_find = None);
     let x = icon_btn(i::X, 14.0, close);
     stack![t, container(x).align_right(Fill).center_y(Fill)]
         .width(w)
@@ -620,21 +612,16 @@ fn disc_rows<'a>(app: &'a App, albums: &'a [Album], f: &str) -> Vec<(f32, f32, &
     v.into_iter().map(row).collect()
 }
 
-pub fn disc_view(app: &App) -> Vec<&Album> {
-    let Some((_, f, _, albums)) = disc_args(app) else {
+pub(crate) fn disc_keys(app: &App) -> Vec<String> {
+    let Some((_, f, _, albums)) = disc_args(app).filter(|_| !app.cfg.settings.disc_grid) else {
         return Vec::new();
     };
-    let rows = disc_rows(app, albums, f);
     let (off, view) = app.scroll();
-    let (cols, cw) = app.grid();
-    let gy = grid_y(app);
-    let (lo, hi) = span(off - gy, off + view - gy, cw + 52.0, rows.len(), 1);
-    let (lo, hi) = ((lo * cols).min(rows.len()), (hi * cols).min(rows.len()));
-    let near = |r: &&(f32, f32, &Album)| r.0 + r.1 > off - view && r.0 < off + 2.0 * view;
-    match app.cfg.settings.disc_grid {
-        true => rows[lo..hi].iter().map(|r| r.2).collect(),
-        false => rows.iter().filter(near).map(|r| r.2).collect(),
-    }
+    disc_rows(app, albums, f)
+        .into_iter()
+        .filter(|(y, h, _)| y + h > off - view && *y < off + 2.0 * view)
+        .map(|(_, _, a)| format!("album:{}", a.id))
+        .collect()
 }
 
 fn disc_label(f: &str) -> &'static str {
@@ -752,10 +739,15 @@ fn state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
         return Some(col.center_x(Fill).padding(80).into());
     }
     let lib = app.pending.contains("lib#0") && !app.cache.contains_key("lib");
-    let hold = app.covers.wait || (key == "home" && lib);
-    if (app.cache.contains_key(key) && !hold) || (app.route == key && app.seeds.contains_key(key)) {
+    if (app.cache.contains_key(key) && !(key == "home" && lib))
+        || (app.route == key && app.seeds.contains_key(key))
+    {
         return None;
     }
+    Some(skeleton(app, key))
+}
+
+fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
     if key == "home" {
         let ((n, tw, th, gap), (k, cw)) = (home_tiles(app), app.grid());
         let r = || Row::with_children((0..n).map(|_| blk(tw, th, 4.0))).spacing(gap);
@@ -772,7 +764,7 @@ fn state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
             column![head, row.padding([0, 12])].spacing(12).into()
         };
         let col = column![tiles].extend((0..2).map(|_| sh())).spacing(40);
-        return Some(col.padding([PAD, 16.0]).width(Fill).into());
+        return col.padding([PAD, 16.0]).width(Fill).into();
     }
     let px = art_px(app);
     let b = |w, h| blk(w, h, 4.0);
@@ -784,7 +776,7 @@ fn state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
     });
     let hero = row![blk(px, px, 6.0), lines.spacing(12)].spacing(PAD);
     let col = column![hero.align_y(iced::Bottom), blk(56.0, 56.0, 28.0)].extend(rows);
-    Some(col.spacing(PAD).padding(PAD).width(Fill).into())
+    col.spacing(PAD).padding(PAD).width(Fill).into()
 }
 
 pub fn route(app: &App) -> El<'_> {
@@ -811,6 +803,9 @@ pub fn route(app: &App) -> El<'_> {
         "profile" => profile(app),
         _ => Some(missing().into()),
     };
+    if page.is_some() && app.covers.wait && !plain && app.covers.loading() {
+        return skeleton(app, r);
+    }
     page.unwrap_or_else(|| Space::new().into())
 }
 
@@ -865,7 +860,23 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let r: Vec<El> = tiles.by_ref().take(n).collect();
         (!r.is_empty()).then(|| Row::with_children(r).spacing(gap).into())
     });
-    let k = app.grid().0;
+    let rows: Vec<_> = rows.collect();
+    let (k, cw) = app.grid();
+    let (off, view) = app.scroll();
+    let height = cw + 52.0 + 8.0 + 24.0 * 1.3;
+    let mut y = PAD + rows.len() as f32 * (th + gap) - gap + 16.0 + 40.0;
+    let mut show = |title: &'static str,
+                    all: Option<String>,
+                    cards: &mut dyn ExactSizeIterator<Item = El<'a>>| {
+        let h = if cards.len() == 0 { 0.0 } else { height };
+        let near = (off - height - 40.0..off + view + height + 40.0).contains(&y);
+        y += h + 40.0;
+        if near {
+            shelf(title, all, cards)
+        } else {
+            Space::new().height(h).into()
+        }
+    };
     let shelves = [
         ("Recently played", "recent"),
         ("Recently added", "newest"),
@@ -873,20 +884,24 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         ("Random picks", "random"),
     ];
     let shelves = shelves.into_iter().zip(h).map(|((t, s), l)| {
-        let l = l.iter().take(k);
-        let cards = l.map(|a| album_card(app, a, a.artist.clone()));
-        shelf(t, Some(format!("albums:{s}")), cards)
+        let mut cards = l
+            .iter()
+            .take(k)
+            .map(|a| album_card(app, a, a.artist.clone()));
+        show(t, Some(format!("albums:{s}")), &mut cards)
     });
     let c = match app.hover.as_deref().and_then(|h| h.strip_prefix("tile:")) {
         Some("") => LIKED,
         Some(id) => head_color(app, id),
         None => h[0].first().map_or(GREY, |a| head_color(app, &a.cover)),
     };
-    let pls = pls.iter().take(k).map(|p| playlist_card(app, p));
-    let pls = shelf("Your playlists", None, pls);
-    let tiles = Column::from_vec(rows.collect()).spacing(gap);
+    let tiles = Column::from_vec(rows).spacing(gap);
     let tiles = container(tiles).padding(Padding::from([0.0, PAD]).bottom(16));
-    let col = column![tiles].extend(shelves).push(pls).spacing(40);
+    let col = column![tiles].extend(shelves);
+    let mut cards = pls.iter().take(k).map(|p| playlist_card(app, p));
+    let col = col
+        .push(show("Your playlists", None, &mut cards))
+        .spacing(40);
     Some(fade(theme::dark(c, 0.08), 256.0, col.padding([PAD, 16.0])))
 }
 
@@ -907,7 +922,7 @@ fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
     let bg = [(0.0, p.color), (1.0, low)];
     let hero: El = if let Some(key) = &p.banner {
         let bh = banner_h(app);
-        let img = app.covers.get(key, 640);
+        let img = app.image(key, 640);
         let img = img.map(|h| image(h).width(Fill).height(bh));
         let img = img.map(|i| i.content_fit(iced::ContentFit::Fill));
         let a = |x| BG.scale_alpha(x);
@@ -1377,10 +1392,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let more = (top.len() > 5).then(|| {
         let label = bold(if all { "Show less" } else { "See more" }, 14.0);
         let b = button(label).padding(16).style(theme::link(SUB));
-        let b = b.on_press(task(|a| {
-            a.popular_all = !a.popular_all;
-            a.covers_now()
-        }));
+        let b = b.on_press(act(|a| a.popular_all = !a.popular_all));
         container(b).padding(Padding::from([0.0, PAD]).bottom(19))
     });
     let rows = top.iter().take(n).enumerate();
@@ -1393,10 +1405,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let chips = GROUPS.iter().enumerate();
     let chips = chips.filter(|(n, (g, _))| *n == 0 || has(g));
     let chips = chips.map(|(n, (_, l))| {
-        let m = task(move |a| {
-            a.disc_chip = n as u8;
-            a.covers_now()
-        });
+        let m = act(move |a| a.disc_chip = n as u8);
         theme::chip_btn(l, app.disc_chip as usize == n, m)
     });
     let latest = |n: usize, x: &Album| match (n, app.disc_chip) {
@@ -1418,7 +1427,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let appears = appears.map(|x| album_card(app, x, year_kind(x)));
     let about = info.filter(|i| !i.biography.is_empty()).map(|info| {
         let w = about_w(app);
-        let pic = app.covers.get(&about_key(app, a), 640).map(|h| {
+        let pic = app.image(&about_key(app, a), 640).map(|h| {
             let img = image(h).width(w).height(516).border_radius(8.0);
             img.content_fit(iced::ContentFit::Fill)
         });
@@ -1468,7 +1477,11 @@ fn artist(app: &App) -> Option<El<'_>> {
         Message::Star(vec![a.id.to_string()], !on),
     );
     let p = Page {
-        art: cover(app, &a.cover, art_px(app), true),
+        art: if banner.is_some() {
+            Space::new().into()
+        } else {
+            cover(app, &a.cover, art_px(app), true)
+        },
         kind: "",
         title: &a.name,
         meta: sub(counts, 14.0).color(TEXT).into(),
@@ -1519,7 +1532,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
             let b = b.on_press(go("genre", &g.name));
             let s = (tw * 0.45).round();
             let art = genre_cover(app, &g.name)
-                .and_then(|c| app.covers.get(c, app.bucket(s)))
+                .and_then(|c| app.image(c, app.bucket(s)))
                 .map(|h| {
                     let img = image(h).width(tw * 0.3).height(tw * 0.3);
                     let img = img.scale(1.5_f32).border_radius(4);
@@ -1558,7 +1571,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
             a.search_tab = n;
             (a.sel, a.picked) = (None, Default::default());
             a.scrolls.remove(&a.route);
-            iced::Task::batch([a.scroll_to(0.0), a.covers_now()])
+            a.scroll_to(0.0)
         });
         theme::chip_btn(l, tab == n, m)
     });
@@ -2533,11 +2546,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             };
             let grid = app.cfg.settings.disc_grid;
             let view = |l: &'a str, c: char, on: bool| {
-                let m = task(move |a| {
-                    let o = a.cfg.settings.clone();
-                    a.cfg.settings.disc_grid = on;
-                    iced::Task::batch([a.settings(o), a.disc_load()])
-                });
+                let m = set(|s, v| s.disc_grid = v, on);
                 item(l, Some(c), grid == on, i::CHECK, m)
             };
             let col = column![
@@ -2561,10 +2570,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
                         _ => n | (16 * u8::from(n == 4)),
                     };
                     let tail = if n == 0 { i::CHECK } else { arrow };
-                    let m = task(move |a| {
-                        (a.menu, a.pl_sort) = (None, next);
-                        a.covers_now()
-                    });
+                    let m = act(move |a| (a.menu, a.pl_sort) = (None, next));
                     item(l, None, n == key, tail, m)
                 });
                 column![section("Sort by")].extend(rows)

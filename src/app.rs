@@ -1,5 +1,6 @@
 use std::{
     any::Any,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
     sync::{Arc, LazyLock, Mutex},
@@ -218,7 +219,10 @@ fn bare(id: &str) -> &str {
     id.split_once('#').map_or(id, |x| x.0)
 }
 
-static SHOWN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+fn superseded(id: &str, current: Option<&String>) -> bool {
+    id.contains('#') && current.is_some_and(|k| k.contains('#') && *k != id)
+}
+
 static SEED: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
 
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
@@ -234,7 +238,6 @@ pub enum Message {
     Scrolled(f32, f32, f32),
     LibScrolled(f32, f32),
     Search(String),
-    SearchGo(u64),
     Play(Vec<Song>, usize, String),
     PlayQueue(usize),
     Toggle,
@@ -286,6 +289,7 @@ pub enum Message {
     Window(window::Id, window::Event),
     Key(String),
     Confirm,
+    Covers,
 }
 
 #[derive(Debug, Default)]
@@ -298,6 +302,10 @@ pub struct Covers {
     failed: HashSet<String>,
     pub wait: bool,
     disk: usize,
+    frame: RefCell<Vec<(String, u32)>>,
+    shown: Vec<(String, u32)>,
+    visible: Arc<Mutex<HashMap<String, String>>>,
+    used: Cell<usize>,
 }
 
 fn slot(size: u32) -> usize {
@@ -306,8 +314,9 @@ fn slot(size: u32) -> usize {
 }
 
 impl Covers {
-    pub fn empty(&self) -> bool {
-        self.map.is_empty()
+    pub(crate) fn loading(&self) -> bool {
+        let missing = |(id, size): &(String, u32)| self.get(id, *size).is_none();
+        self.disk > 0 || self.frame.borrow()[..self.used.get()].iter().any(missing)
     }
 
     pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
@@ -397,7 +406,6 @@ pub struct App {
     pub ratings: HashMap<String, u8>,
     pub plays: HashMap<String, u32>,
     pub search_q: String,
-    pub search_seq: u64,
     pub menu: Option<Menu>,
     pub toast: Option<(u64, String)>,
     pub toast_seq: u64,
@@ -549,7 +557,7 @@ impl App {
         } else {
             app.show()
         };
-        app.covers.wait = app.covers.disk > 0 && !app.stale.is_empty();
+        app.covers.wait = !app.stale.is_empty();
         let prune = app.disk(Some(300 << 20));
         (app, Task::batch([prune, open, start]))
     }
@@ -926,7 +934,7 @@ impl App {
                 let (id, old) = (id.clone(), old.clone());
                 let again = move |a: &mut App| a.pl_fresh(id.clone(), old.clone(), n - 1);
                 let again = same.then(|| later(2.0, task(again)));
-                Task::batch([a.covers_now()].into_iter().chain(again))
+                Task::batch(again)
             })
         };
         let load = |s: Session| async move { s.playlists().await };
@@ -1110,7 +1118,10 @@ impl App {
     }
 
     fn save_later(&mut self) -> Task<Message> {
-        let covers = self.covers_now();
+        let art = self
+            .current_song()
+            .map(|s| (self.cover_key(&s.cover).to_owned(), self.bucket(56.0)));
+        let covers = self.want_covers(art.as_slice());
         if !self.cfg.settings.queue_sync {
             return covers;
         }
@@ -1287,42 +1298,76 @@ impl App {
     }
 
     fn restar(&mut self) {
-        let Some(l) = self.data::<Lib>("lib") else {
+        let Some(mut catalog) = self.catalog.take() else {
             return;
         };
-        let ids = |v: Vec<&str>| v.into_iter().map(String::from).collect::<HashSet<String>>();
-        let songs = ids(l.songs.iter().map(|x| &*x.id).collect());
-        let albums = ids(l.albums.iter().map(|x| &*x.id).collect());
-        let artists = ids(l.artists.iter().map(|x| &*x.id).collect());
-        if let Some(t) = &mut self.catalog {
-            let t = Arc::make_mut(t);
-            t.0.iter_mut()
-                .for_each(|x| x.starred = artists.contains(&*x.id));
-            t.1.iter_mut()
-                .for_each(|x| x.starred = albums.contains(&x.id));
-            t.2.iter_mut()
-                .for_each(|x| x.starred = songs.contains(&x.id));
+        if let Some(l) = self.data::<Lib>("lib") {
+            let t = Arc::make_mut(&mut catalog);
+            macro_rules! sync {
+                ($src:expr, $dest:expr) => {{
+                    let ids: HashSet<&str> = $src.iter().map(|x| &*x.id).collect();
+                    $dest
+                        .iter_mut()
+                        .for_each(|x| x.starred = ids.contains(&*x.id));
+                }};
+            }
+            sync!(l.artists, t.0);
+            sync!(l.albums, t.1);
+            sync!(l.songs, t.2);
         }
+        self.catalog = Some(catalog);
     }
 
     fn drop_local(&mut self) -> Task<Message> {
-        const LOCAL: [&str; 9] = [
-            "liked", "songs", "albums", "artists", "genres", "genre:", "artist:", "top:",
-            "appears:",
-        ];
-        let local = |k: &str| LOCAL.iter().any(|p| k.starts_with(p)) || k.starts_with("playlist:");
+        let local = |k: &str| {
+            matches!(
+                k.split(':').next(),
+                Some(
+                    "liked"
+                        | "songs"
+                        | "albums"
+                        | "artists"
+                        | "genres"
+                        | "genre"
+                        | "artist"
+                        | "top"
+                        | "appears"
+                        | "playlist"
+                )
+            )
+        };
         self.cache.retain(|k, _| !local(k));
         let key = self.key_of(&self.route);
         let id = key.strip_prefix("artist:").map(String::from);
         let parts = id.map(|id| ["top", "appears"].map(|k| format!("{k}:{id}")));
-        let keys: Vec<String> = std::iter::once(key)
-            .chain(parts.into_iter().flatten())
-            .collect();
-        Task::batch(keys.iter().map(|k| self.request(k, 0)).collect::<Vec<_>>())
+        Task::batch(
+            std::iter::once(key)
+                .chain(parts.into_iter().flatten())
+                .map(|k| self.request(&k, 0)),
+        )
     }
 
     pub fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
         self.catalog_covers.get(id).map_or(id, String::as_str)
+    }
+
+    pub(crate) fn image(&self, id: &str, size: u32) -> Option<image::Handle> {
+        let id = self.cover_key(id);
+        if bare(id).rsplit(':').next().is_none_or(str::is_empty) {
+            return None;
+        }
+        let n = self.covers.used.get();
+        let mut frame = self.covers.frame.borrow_mut();
+        if let Some((key, bucket)) = frame.get_mut(n) {
+            if key != id {
+                id.clone_into(key);
+            }
+            *bucket = size;
+        } else {
+            frame.push((id.into(), size));
+        }
+        self.covers.used.set(n + 1);
+        self.covers.get(id, size)
     }
 
     fn prefetch(&self) -> Task<Message> {
@@ -1631,26 +1676,16 @@ impl App {
                     (a.queue, a.shuffle) = (songs.clone(), None);
                     a.ready(false);
                 }
-                Task::batch([a.covers_now(), a.about()])
+                a.about()
             })
         };
         let fail = "Could not restore the play queue.";
         self.call(|s| async move { s.play_queue().await }, fail, ok)
     }
 
-    pub fn covers_now(&mut self) -> Task<Message> {
-        let ids = self.visible_covers();
-        *SHOWN.lock().expect("cover set") = ids.iter().map(|(k, _)| bare(k).into()).collect();
-        self.want_covers(ids)
-    }
-
     pub fn disc_load(&mut self) -> Task<Message> {
-        let albums = crate::pages::disc_view(self);
-        let keys = albums.iter().filter(|_| !self.cfg.settings.disc_grid);
-        let keys: Vec<String> = keys.map(|a| format!("album:{}", a.id)).collect();
-        let mut tasks: Vec<_> = keys.iter().map(|k| self.request(k, 0)).collect();
-        tasks.push(self.covers_now());
-        Task::batch(tasks)
+        let keys = crate::pages::disc_keys(self);
+        Task::batch(keys.iter().map(|k| self.request(k, 0)))
     }
 
     pub fn repeat(&mut self) {
@@ -1658,9 +1693,8 @@ impl App {
         self.queue_next_refresh();
     }
 
-    pub fn lib_collapse(&mut self) -> Task<Message> {
+    pub fn lib_collapse(&mut self) {
         self.cfg.settings.lib_collapsed = !self.cfg.settings.lib_collapsed;
-        self.covers_now()
     }
 
     pub fn set_full(&mut self, on: bool) -> Task<Message> {
@@ -1669,30 +1703,38 @@ impl App {
         self.full_size = self.full_size.filter(|_| on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
         let mode = self.win.map(|id| set_mode(id, mode));
-        Task::batch([Task::batch(mode), self.covers_now()])
+        Task::batch(mode)
     }
 
-    fn want_covers(&mut self, ids: impl IntoIterator<Item = (String, u32)>) -> Task<Message> {
+    fn want_covers(&mut self, ids: &[(String, u32)]) -> Task<Message> {
         let Some(s) = self.session.clone() else {
             return Task::none();
         };
+        let visible = self.covers.visible.clone();
+        let set = visible.lock().expect("cover set");
         let mut need = Vec::new();
-        for (id, size) in ids {
-            let id = self.cover_key(&id).to_string();
+        for &(ref id, size) in ids {
             self.covers.tick += 1;
-            let (b, hash) = id.split_once('#').unwrap_or((&id, ""));
+            let (b, hash) = id.split_once('#').unwrap_or((id.as_str(), ""));
             let (t, e) = (self.covers.tick, self.covers.map.get_mut(b));
             let e = e.filter(|(h, _)| hash.is_empty() || h == hash);
             let have = e.and_then(|(_, e)| e[slot(size)].as_mut());
             let have = have.map(|s| s.0 = t).is_some();
-            let bad = self.covers.failed.contains(b);
+            let bad = self.covers.failed.contains(id);
             let raw = b.rsplit(':').next().unwrap_or_default();
-            if raw.is_empty() || have || bad || !self.covers.want.insert((b.into(), size)) {
+            let current = set.get(b);
+            let clash = superseded(id, current);
+            if raw.is_empty()
+                || have
+                || bad
+                || clash
+                || !self.covers.want.insert((id.clone(), size))
+            {
                 continue;
             }
-            let seen = SHOWN.lock().expect("cover set").contains(b);
-            need.push((id, size, seen));
+            need.push((id.clone(), size, current.is_some()));
         }
+        drop(set);
         if need.is_empty() {
             return Task::none();
         }
@@ -1758,13 +1800,20 @@ impl App {
         };
         let apply = |a: &mut App, out: Batch| {
             let mut err = None;
+            let visible = a.covers.visible.clone();
+            let visible = visible.lock().expect("cover set");
             for (id, size, r) in out {
-                a.covers.want.remove(&(bare(&id).into(), size));
+                a.covers.want.remove(&(id.clone(), size));
+                if superseded(&id, visible.get(bare(&id))) {
+                    continue;
+                }
                 match r {
                     Ok(d) => a.covers.insert(id, size, d),
-                    Err(e) if e.is_empty() => {}
+                    Err(e) if e.is_empty() => {
+                        a.covers.shown.retain(|(k, z)| k != &id || *z != size)
+                    }
                     Err(e) => {
-                        a.covers.failed.insert(bare(&id).into());
+                        a.covers.failed.insert(id.clone());
                         err = Some(e);
                     }
                 }
@@ -1807,9 +1856,11 @@ impl App {
                 let mut tasks: Vec<_> = apply(a, out.clone()).into_iter().collect();
                 for (k, sz, seen) in miss.clone() {
                     let (s, own, colors) = (s.clone(), s.clone(), a.covers.color.clone());
+                    let visible = visible.clone();
                     let net = async move {
                         let _net = NET.acquire().await.expect("the cover semaphore is open");
-                        let gone = seen && !SHOWN.lock().expect("cover set").contains(bare(&k));
+                        let gone =
+                            seen && !visible.lock().expect("cover set").contains_key(bare(&k));
                         let r = match gone {
                             true => Err(String::new()),
                             false => s.cover(&k, sz).await.map_err(|e| e.to_string()),
@@ -1893,7 +1944,10 @@ impl App {
         let route = self.history[self.hi].clone();
         (self.route, self.pl_find, self.pl_more) = (route.clone(), None, None);
         self.covers.wait = false;
-        self.covers.failed.clear();
+        if !self.covers.failed.is_empty() {
+            self.covers.failed.clear();
+            self.covers.shown.clear();
+        }
         self.panel = [self.panel, 0][usize::from(self.panel == 4)];
         (self.menu, self.sel, self.picked) = (None, None, BTreeSet::new());
         let keep = |h: &String| h.starts_with("lib") || h == "queue" || h == "search";
@@ -1904,7 +1958,7 @@ impl App {
         }
         let q = route.strip_prefix("search:").unwrap_or("");
         if self.search_q.trim() != q {
-            (self.search_q, self.search_seq) = (q.into(), self.search_seq + 1);
+            self.search_q = q.into();
         }
         let key = self.key_of(&route);
         self.seeds.extend(self.seed(&key).map(|v| (key.clone(), v)));
@@ -2119,7 +2173,7 @@ impl App {
         let grid = Task::batch(grid.then(|| self.disc_load()));
         let zoom = Task::batch(zoom.then(|| self.update(Message::Resize(w, h))));
         let heard = Task::batch(heard.then(|| self.listen(self.playing)));
-        Task::batch([grid, zoom, heard, self.covers_now(), self.persist()])
+        Task::batch([grid, zoom, heard, self.persist()])
     }
 
     fn reset(&mut self) -> Task<Message> {
@@ -2224,9 +2278,6 @@ impl App {
             let rows = self.pl_view_of().filter(|_| pl);
             let (r, f) = (self.route.clone(), self.pl_find.clone());
             self.pl_view = (r, f, self.pl_sort, data, rows);
-            if (diff || same) && pl {
-                t = Task::batch([t, self.covers_now()]);
-            }
         }
         let awake = self.playing && self.cfg.settings.awake;
         if awake != self.awake.0 {
@@ -2301,6 +2352,28 @@ impl App {
             return layer_focus(true, |_, n| n.min(2) - 1);
         }
         match m {
+            Message::Covers if !self.hidden && self.session.is_some() => {
+                let c = &mut self.covers;
+                let mut ids = std::mem::take(&mut c.shown);
+                std::mem::swap(&mut ids, c.frame.get_mut());
+                {
+                    let mut visible = c.visible.lock().expect("cover set");
+                    visible.clear();
+                    for (id, _) in &ids {
+                        let key = visible
+                            .entry(bare(id).to_owned())
+                            .or_insert_with(|| id.clone());
+                        if !key.contains('#') && id.contains('#') {
+                            key.clone_from(id);
+                        }
+                    }
+                }
+                let load = self.want_covers(&ids);
+                self.covers.shown = ids;
+                self.covers.wait &= self.covers.disk > 0;
+                return load;
+            }
+            Message::Covers => {}
             Message::Confirm => {
                 let t = self.held.take().map_or_else(Task::none, |m| self.update(m));
                 self.modal = None;
@@ -2312,8 +2385,7 @@ impl App {
                     eprintln!("LOAD-ERR {key} {e}");
                 }
                 if self.cache.contains_key(&key) || key != self.key_of(&self.route) {
-                    let load = (key == "lib" && self.route == "home").then(|| self.disc_load());
-                    return Task::batch([self.warn(e.clone(), &e)].into_iter().chain(load));
+                    return self.warn(e.clone(), &e);
                 }
                 self.seeds.remove(&key);
                 self.cache.insert(key, (Instant::now(), Arc::new(e)));
@@ -2344,6 +2416,7 @@ impl App {
                     .filter(|m| !m.is_empty());
                 let seeded = self.seeds.remove(&key).is_some();
                 let old = self.cache.get(&key).map(|c| &c.1);
+                let old_missing = old.is_none();
                 let join = |old: &AnyData| {
                     pager!(v, b => old.downcast_ref::<Page<_>>().and_then(|a| match off {
                         0 => {
@@ -2381,20 +2454,10 @@ impl App {
                 let banner = Task::batch([fresh, Task::batch(banner.map(|k| self.request(&k, 0)))]);
                 let setup = shot_key(self.shot.as_deref()).is_some_and(|k| k == key);
                 let setup = Task::batch(setup.then(|| self.apply_shot_setup()));
-                let wait = self.route == "home"
-                    && matches!(key.as_str(), "home" | "lib")
-                    && (self.pending.contains("home#0") || self.pending.contains("lib#0"));
-                if wait {
-                    return Task::batch([setup, banner]);
-                }
-                let d0 = self.covers.disk;
-                let load = self.disc_load();
                 let active =
                     key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
-                if off == 0 && !seeded && self.covers.disk > d0 && active {
-                    self.covers.wait = true;
-                }
-                return Task::batch([load, setup, banner]);
+                self.covers.wait |= off == 0 && !seeded && active && old_missing;
+                return Task::batch([self.disc_load(), setup, banner]);
             }
             Message::Nav(r) => return self.nav(r),
             Message::Back | Message::Fwd => {
@@ -2419,19 +2482,19 @@ impl App {
                 return Task::batch([more, Task::batch(moved.then(|| self.disc_load()))]);
             }
             Message::Search(q) => {
-                (self.search_q, self.search_seq) = (q, self.search_seq + 1);
-                return self.update(Message::SearchGo(self.search_seq));
-            }
-            Message::SearchGo(n) if n == self.search_seq => {
+                self.search_q = q;
                 let q = self.search_q.trim();
+                let r = if q.is_empty() {
+                    "search".into()
+                } else {
+                    format!("search:{q}")
+                };
                 if let Some((ix, hay)) = self.catalog.as_ref().zip(self.catalog_hay.as_ref())
                     && !q.is_empty()
                 {
                     let hits: AnyData = Arc::new(crate::api::find(ix, hay, q, 20));
-                    self.cache
-                        .insert(format!("search:{q}"), (Instant::now(), hits));
+                    self.cache.insert(r.clone(), (Instant::now(), hits));
                 }
-                let r = format!("search{}{q}", if q.is_empty() { "" } else { ":" });
                 return match (r == self.route, self.route.starts_with("search")) {
                     (true, _) => self.request(&r, 0),
                     (false, true) => {
@@ -2442,7 +2505,7 @@ impl App {
                     (false, false) => self.nav(r),
                 };
             }
-            Message::SearchGo(_) | Message::Noop => {}
+            Message::Noop => {}
             Message::Play(songs, i, source) => {
                 self.ctx.clear();
                 return self.start(songs, source, i, self.shuffle.is_some());
@@ -2469,7 +2532,7 @@ impl App {
                     None => {
                         let done = self.halt();
                         (self.index, self.position) = (0, 0.0);
-                        Task::batch([done, self.covers_now()])
+                        done
                     }
                 };
             }
@@ -2536,7 +2599,7 @@ impl App {
                     a.star(&back, !on);
                     Task::none()
                 });
-                return Task::batch([self.covers_now(), star]);
+                return star;
             }
             Message::Rate(id, n) => {
                 let old = self.ratings.insert(id.clone(), n);
@@ -2628,12 +2691,7 @@ impl App {
                         return self.set_full(false);
                     }
                     (self.sel, self.picked) = (None, BTreeSet::new());
-                    if self.pl_find.take().is_some()
-                        | self.lib_find.take().is_some()
-                        | self.pl_more.take().is_some()
-                    {
-                        return self.covers_now();
-                    }
+                    (self.pl_find, self.lib_find, self.pl_more) = (None, None, None);
                 }
                 (self.menu, self.modal, self.recording, self.held) = (None, None, None, None);
             }
@@ -2758,13 +2816,13 @@ impl App {
                 }
                 let scan = (self.panel == 3).then(scan_devices);
                 let find = (self.panel == 4).then(|| op::focus("pladd"));
-                let t = [self.covers_now(), self.about(), self.history()];
+                let t = [self.about(), self.history()];
                 return Task::batch(t.into_iter().chain(scan).chain(find));
             }
             Message::Drag(d) => {
                 self.drag = d;
                 if d.is_none() {
-                    return Task::batch([self.persist(), self.covers_now()]);
+                    return self.persist();
                 }
             }
             Message::LField(i, v) => {
@@ -2901,7 +2959,8 @@ impl App {
                     }
                     let b = banner.as_ref().map(|b| a.request(b, 0));
                     let p = held.then(|| a.request(&key, 0));
-                    let c = a.want_covers(cover.clone().map(|c| (c.to_string(), size)));
+                    let c = cover.as_deref().map(|c| (a.cover_key(c).to_owned(), size));
+                    let c = a.want_covers(c.as_slice());
                     Task::batch(b.into_iter().chain(p).chain([c]))
                 };
                 tasks.push(later(0.15, task(rest)));
@@ -3059,11 +3118,7 @@ impl App {
                     _ => return Task::batch(more),
                 };
                 self.scrolls.insert(key, (to.max(0.0), view));
-                return Task::batch(
-                    [self.scroll_to(to.max(0.0)), self.covers_now()]
-                        .into_iter()
-                        .chain(more),
-                );
+                return Task::batch(more.into_iter().chain([self.scroll_to(to.max(0.0))]));
             }
             Message::Resize(w, h) if w <= 100.0 || h <= 100.0 => {}
             Message::Resize(w, h) => {
@@ -3074,28 +3129,20 @@ impl App {
                     self.cfg.settings.window = size;
                 }
                 self.scrolls.values_mut().for_each(|s| s.1 = h - 152.0);
-                return self.covers_now();
+                return self.disc_load();
             }
-            Message::LibScrolled(off, view) => {
-                let old = crate::view::lib_rows(self).1;
-                self.lib_scroll = (off, view);
-                if crate::view::lib_rows(self).1 != old {
-                    return self.covers_now();
-                }
-            }
+            Message::LibScrolled(off, view) => self.lib_scroll = (off, view),
             Message::Modal(id, kind) => {
                 self.menu = None;
                 if let 5 | 6 = kind {
                     let k = format!("{}:{id}", ["song", "artist"][kind as usize - 5]);
                     let load = self.request(&k, 0);
                     self.modal = Some((id, kind));
-                    let covers = (kind == 6).then(|| self.covers_now());
-                    return Task::batch([load].into_iter().chain(covers));
+                    return load;
                 }
                 let Some(p) = self.playlist(&id) else {
                     return self.toast("The playlist is not available.");
                 };
-                let cover = (kind == 1).then(|| (p.cover.to_string(), self.bucket(180.0)));
                 if kind == 1 {
                     (self.new_pl, self.new_pl_desc, self.new_pl_public) = (
                         p.name.clone(),
@@ -3105,8 +3152,7 @@ impl App {
                 }
                 self.modal = Some((id, kind));
                 let all = op::select_all(iced::widget::Id::new("layer"));
-                let focus = layer_focus(true, |_, n| n.min(2) - 1).chain(all);
-                return Task::batch([self.want_covers(cover), focus]);
+                return layer_focus(true, |_, n| n.min(2) - 1).chain(all);
             }
             Message::Edit(id, name, comment, public) => {
                 (self.menu, self.modal) = (None, None);
@@ -3440,179 +3486,19 @@ impl App {
         self.start(songs, src, if sh { usize::MAX } else { 0 }, sh)
     }
 
-    fn visible_covers(&self) -> Vec<(String, u32)> {
-        let (off, view) = self.scroll();
-        let (cols, cw) = self.grid();
-        use crate::pages::{DIR_Y, PAD};
-        let span = |n: usize, h: f32, per: usize, y0: f32| {
-            let vis = (view / h) as usize;
-            let lo = (((off - y0) / h).max(0.0) as usize).min(n.div_ceil(per).saturating_sub(vis));
-            (lo.saturating_sub(1) * per).min(n)..((lo + vis + 3) * per).min(n)
-        };
-        let y0 = crate::pages::list_y(self);
-        let rows = |v: &[Song]| match self.row_h() < 56.0 {
-            true => 0..0,
-            false => span(v.len(), 56.0, 1, y0),
-        };
-        let tiles = |n: usize| span(n, cw + 52.0, cols, crate::pages::grid_y(self));
-        let (key, lib) = (self.route.as_str(), self.data::<Lib>("lib"));
-        let pls = lib.map_or(&[][..], |l| &l.playlists[..]);
-        let (mut big, mut small): (Vec<&str>, Vec<&str>) = Default::default();
-        let mut wide: [Vec<&str>; 4] = Default::default();
-        let (_, gcols, tw, th) = crate::pages::browse(self);
-        let (mut head, mut banner, mut about): (Vec<&str>, _, _) = Default::default();
-        if let Some((a, _)) = self.data::<(Album, Vec<Song>)>(key) {
-            head.push(&a.cover);
-            big.extend(
-                crate::pages::more_by(self, a)
-                    .into_iter()
-                    .map(|x| &*x.cover),
-            );
-            let art = a.artists.first().map(|x| &*x.cover);
-            small.push(art.filter(|c| !c.is_empty()).unwrap_or(&a.artist_id[..]));
-        } else if let Some((p, s)) = self.data::<(Playlist, Vec<Song>)>(key) {
-            let empty = s.is_empty() && p.song_count == 0;
-            let empty = empty || (self.panel != 4 && self.pl_more.is_some());
-            let s = self.songs_of(key).map_or(&s[..], |x| x.0);
-            if empty {
-                small.extend(crate::pages::finder_songs(self).map(|s| &*s.cover));
-            }
-            head.push(&p.cover);
-            small.extend(s[rows(s)].iter().map(|s| &*s.cover));
-        } else if let Some((s, _)) = self.data::<Page<Song>>(key) {
-            small.extend(s[rows(s)].iter().map(|s| &*s.cover));
-        } else if let Some((_, s)) = self.data::<(String, Vec<Song>)>(key) {
-            let s = &s[span(s.len(), self.row_h(), 1, DIR_Y)];
-            small.extend(s.iter().filter(|s| !s.is_dir).map(|s| &*s.cover));
-        } else if key.starts_with("discography:") {
-            big.extend(crate::pages::disc_view(self).iter().map(|a| &*a.cover));
-        } else if let Some((a, albums)) = self.data::<(Artist, Vec<Album>)>(key) {
-            let id = &key["artist:".len()..];
-            let top = self.data::<Vec<Song>>(&format!("top:{id}"));
-            let info = self.data::<Info>(&format!("info:{id}"));
-            let appears = self.data::<Vec<Album>>(&format!("appears:{id}"));
-            let shelf = crate::pages::disc_shelf(self, albums);
-            about = info
-                .filter(|i| !i.biography.is_empty())
-                .map(|_| (crate::pages::about_key(self, a), 640));
-            banner = crate::pages::banner(self, a);
-            if banner.is_none() {
-                head.push(&a.cover);
-            }
-            let pop = [5, 10][usize::from(self.popular_all)];
-            let top = top.iter().flat_map(|v| v.iter().take(pop));
-            small.extend(top.map(|s| &*s.cover));
-            big.extend(shelf.iter().map(|x| &*x.cover));
-            let latest = crate::pages::by_date(albums.iter());
-            big.extend(latest.first().map(|x| &*x.cover));
-            let similar = info.map_or(&[][..], |i| &i.similar);
-            big.extend(similar.iter().take(cols).map(|x| &*x.cover));
-            let appears = appears.map_or(&[][..], |v| &v[..]);
-            big.extend(appears.iter().take(cols).map(|x| &*x.cover));
-        } else if let Some((ar, sg)) = self.data::<(Vec<Artist>, Vec<Song>)>(key) {
-            small.extend(sg.iter().map(|s| &*s.cover));
-            big.extend(ar.iter().take(cols).map(|a| &*a.cover));
-            big.extend(crate::pages::public(self).take(cols).map(|p| &*p.cover));
-        } else if let Some((p, _)) = self.data::<Page<Album>>(key) {
-            big.extend(p[tiles(p.len())].iter().map(|a| &*a.cover));
-        } else if let Some((p, _)) = self.data::<Page<Artist>>(key) {
-            big.extend(p[tiles(p.len())].iter().map(|a| &*a.cover));
-        } else if let Some((ar, al, sg)) = self.data::<Trio>(key) {
-            let q = key.strip_prefix("search:").unwrap_or("");
-            let cid = |(k, i): (usize, usize)| match k {
-                0 => &*ar[i].cover,
-                1 => &*al[i].cover,
-                _ => &*sg[i].cover,
-            };
-            match self.search_tab {
-                0 if !ar.is_empty() || !al.is_empty() || !sg.is_empty() => {
-                    let (top, mix) = crate::pages::search_hits((ar, al, sg), q);
-                    wide[0].extend(top.map(cid));
-                    wide[1].extend(mix.into_iter().map(cid));
-                }
-                1 => small.extend(sg.iter().map(|s| &*s.cover)),
-                2 => big.extend(al[tiles(al.len())].iter().map(|a| &*a.cover)),
-                3 => big.extend(ar[tiles(ar.len())].iter().map(|a| &*a.cover)),
-                _ => {
-                    let pls = crate::pages::matching_playlists(self, q);
-                    big.extend(pls[tiles(pls.len())].iter().map(|p| &*p.cover));
-                }
-            }
-        } else if let Some(gs) = self
-            .data::<Vec<crate::api::Genre>>("genres")
-            .filter(|_| key == "search")
-        {
-            let gs = &gs[span(gs.len(), th + 24.0, gcols, 104.0)];
-            let art = gs.iter();
-            let art = art.filter_map(|g| crate::pages::genre_cover(self, &g.name));
-            wide[2].extend(art);
-        } else if let Some(h) = self.data::<Home>(key) {
-            let pins = pls.iter().take(3).map(|p| &*p.cover);
-            wide[3].extend(pins.chain(h[0].iter().map(|a| &*a.cover)).take(7));
-            let hs = cw + 132.0;
-            let (per, _, th, gap) = crate::pages::home_tiles(self);
-            let tiles = (1 + pls.len().min(3) + h[0].len()).min(8);
-            let y0 = PAD + tiles.div_ceil(per) as f32 * (th + gap) - gap + 40.0;
-            let shelves = h.iter();
-            let shelves = shelves.map(|l| l.iter().take(cols).map(|a| &*a.cover).collect());
-            let shelves = shelves.chain([pls.iter().take(cols).map(|p| &*p.cover).collect()]);
-            let shelves = shelves.filter(|l: &Vec<_>| !l.is_empty()).enumerate();
-            for (n, l) in shelves {
-                let y = y0 + n as f32 * hs;
-                let shown = (off - hs..off + view + hs).contains(&y);
-                big.extend(l.into_iter().filter(|_| shown));
-            }
-        }
-        let now = self.current_song().map(|s| &*s.cover);
-        small.extend(now);
-        let ahead = [0, 1, 100, 0, 0][self.panel as usize];
-        match self.panel {
-            4 => small.extend(crate::pages::add_songs(self).map(|s| &*s.cover)),
-            2 if self.recent_tab => small.extend(crate::pages::recent(self).map(|s| &*s.cover)),
-            _ => {}
-        }
-        let next = (self.index + 1..self.queue.len()).take(ahead);
-        small.extend(next.map(|n| &*self.queue[self.real_at(n)].cover));
-        let (rows, span) = crate::view::lib_rows(self);
-        let (view, _, lw, _) = self.lib_layout();
-        let lib = Vec::from_iter(rows[span].iter().filter(|_| view > 0).map(|r| r.0));
-        let lib_px = [48.0, 48.0, lw - 8.0, lw - 24.0][view as usize];
-        let now = Vec::from_iter(now.filter(|_| self.panel == 1 || self.full));
-        let side = [self.right_w() - 32.0, 300.0][usize::from(self.full)];
-        let lead = self.lead_artist().filter(|_| self.panel == 1 && !self.full);
-        let lead = lead.map(|id| (format!("w:{}", self.artist_cover(id)), self.bucket(side)));
-        let art = crate::pages::art_px(self);
-        let [top, rows, genre, tiles] = wide;
-        let lists = [
-            (head, art),
-            (tiles, crate::pages::home_tiles(self).2),
-            (big, cw - 24.0),
-            (lib, lib_px),
-            (small, 56.0),
-            (now, side),
-            (top, 72.0),
-            (rows, 64.0),
-            (genre, (tw * 0.45).round()),
-        ];
-        let lists = lists.into_iter().map(|(v, px)| (v, self.bucket(px)));
-        banner
-            .filter(|k| !k.is_empty())
-            .map(|k| (k, 640))
-            .into_iter()
-            .chain(lists.flat_map(|(v, b)| v.into_iter().map(move |c| (c.to_string(), b))))
-            .chain(lead)
-            .chain(about)
-            .chain(self.modal.as_ref().and_then(|(id, k)| match k {
-                1 => Some((self.playlist(id)?.cover.to_string(), self.bucket(180.0))),
-                6 => Some((format!("b18:{}", self.artist_cover(id)), 640)),
-                _ => None,
-            }))
-            .collect()
-    }
-
     pub fn view(&self) -> iced::Element<'_, Message> {
-        let lyr = crate::pages::lyric_line(self);
-        crate::view::smooth(crate::view::view(self), self.cfg.settings.smooth, lyr)
+        self.covers.used.set(0);
+        let body = crate::view::view(self);
+        let mut frame = self.covers.frame.borrow_mut();
+        frame.truncate(self.covers.used.get());
+        let changed = *frame != self.covers.shown || (self.covers.wait && self.covers.disk == 0);
+        let load = !self.hidden && self.session.is_some() && changed;
+        crate::view::smooth(
+            body,
+            self.cfg.settings.smooth,
+            crate::pages::lyric_line(self),
+            load,
+        )
     }
 
     pub fn title(&self) -> String {
@@ -3751,7 +3637,7 @@ pub const KEYS: [KeyAction; 27] = [
         task(|a| {
             a.cfg.settings.lib_collapsed = false;
             a.lib_find.get_or_insert_default();
-            Task::batch([a.covers_now(), op::focus("libfind")])
+            op::focus("libfind")
         })
     }),
     ("settings", "Settings", "C+,", || {
@@ -3799,7 +3685,7 @@ pub const KEYS: [KeyAction; 27] = [
         Message::Nav("liked".into())
     }),
     ("library", "Collapse Your Library", "Alt+Shift+L", || {
-        task(App::lib_collapse)
+        act(App::lib_collapse)
     }),
     ("now_playing", "Now playing view", "Alt+Shift+J", || {
         Message::Panel(1)
@@ -4161,3 +4047,85 @@ static CH: LazyLock<(UnboundedSender<Message>, Rx)> = LazyLock::new(|| {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     (tx, Mutex::new(Some(rx)))
 });
+
+#[cfg(test)]
+#[test]
+fn the_view_declares_only_visible_covers() {
+    let mut app = App {
+        session: Some(Session::new(crate::api::Server::default())),
+        route: "songs".into(),
+        ..Default::default()
+    };
+    let mut songs: Vec<_> = (0..150)
+        .map(|n| Song {
+            id: n.to_string(),
+            cover: format!("c{n}").into(),
+            ..Default::default()
+        })
+        .collect();
+    songs[2].cover = "".into();
+    let data: AnyData = Arc::new((songs, 150usize));
+    app.cache.insert("songs".into(), (Instant::now(), data));
+    let has = |a: &App, k: &str| {
+        a.covers
+            .frame
+            .borrow()
+            .iter()
+            .any(|(id, z)| id == k && *z == 128)
+    };
+    drop(app.view());
+    assert!(has(&app, "c0"));
+    assert!(!has(&app, "c149"));
+    assert!(!has(&app, ""));
+    let _ = app.handle(Message::Covers);
+    drop(app.view());
+    assert_eq!(*app.covers.frame.borrow(), app.covers.shown);
+    app.scrolls.insert("songs".into(), (4000.0, 648.0));
+    drop(app.view());
+    assert!(has(&app, "c70"));
+    assert!(!has(&app, "c0") && !has(&app, "c149"));
+    app.cfg.settings.compact = true;
+    drop(app.view());
+    assert!(app.covers.frame.borrow().is_empty());
+    app.cfg.settings.compact = false;
+    app.panel = 2;
+    app.recent_tab = true;
+    app.recent.push(Song {
+        cover: "recent".into(),
+        ..Default::default()
+    });
+    drop(app.view());
+    assert!(has(&app, "recent"));
+    app.recent[0].cover = "recent#1".into();
+    drop(app.view());
+    let _ = app.handle(Message::Covers);
+    app.recent[0].cover = "recent#2".into();
+    drop(app.view());
+    let _ = app.handle(Message::Covers);
+    assert!(app.covers.want.contains(&("recent#2".into(), 128)));
+}
+
+#[cfg(test)]
+#[test]
+fn home_virtualizes_offscreen_shelves() {
+    let mut app = App {
+        session: Some(Session::new(crate::api::Server::default())),
+        route: "home".into(),
+        ..Default::default()
+    };
+    app.cfg.settings.window = (1280.0, 600.0);
+    let album = |c: String| Album {
+        cover: c.into(),
+        ..Default::default()
+    };
+    let home: Home = std::array::from_fn(|s| (0..8).map(|i| album(format!("s{s}-{i}"))).collect());
+    let data: AnyData = Arc::new(home);
+    app.cache.insert("home".into(), (Instant::now(), data));
+    let has = |a: &App, k: &str| a.covers.frame.borrow().iter().any(|(id, _)| id == k);
+    drop(app.view());
+    assert!(has(&app, "s0-0"));
+    assert!(!has(&app, "s3-0"));
+    app.scrolls.insert("home".into(), (800.0, 448.0));
+    drop(app.view());
+    assert!(has(&app, "s3-0"));
+}
