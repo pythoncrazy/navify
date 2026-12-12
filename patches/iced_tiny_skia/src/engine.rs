@@ -2,12 +2,12 @@ use crate::core::renderer::Quad;
 use crate::core::{
     Background, Color, Gradient, Rectangle, Size, Transformation, Vector,
 };
-use crate::graphics::{Image, Text};
+use crate::graphics::Image;
 use crate::text;
 
 #[derive(Debug)]
 pub struct Engine {
-    text_pipeline: text::Pipeline,
+    pub(crate) text_pipeline: text::Pipeline,
 
     #[cfg(feature = "image")]
     pub(crate) raster_pipeline: crate::raster::Pipeline,
@@ -16,7 +16,7 @@ pub struct Engine {
 impl Engine {
     pub fn new() -> Self {
         Self {
-            text_pipeline: text::Pipeline::new(),
+            text_pipeline: text::Pipeline::default(),
             #[cfg(feature = "image")]
             raster_pipeline: crate::raster::Pipeline::new(),
         }
@@ -184,13 +184,7 @@ impl Engine {
                                 .map(|stop| {
                                     tiny_skia::GradientStop::new(
                                         stop.offset,
-                                        tiny_skia::Color::from_rgba(
-                                            stop.color.b,
-                                            stop.color.g,
-                                            stop.color.r,
-                                            stop.color.a,
-                                        )
-                                        .expect("Create color"),
+                                        into_color(stop.color),
                                     )
                                 })
                                 .collect();
@@ -251,6 +245,18 @@ impl Engine {
                 .min(border_bounds.height / 2.0);
             }
 
+            let paint = tiny_skia::Paint {
+                shader: tiny_skia::Shader::SolidColor(into_color(
+                    quad.border.color,
+                )),
+                anti_alias: true,
+                ..tiny_skia::Paint::default()
+            };
+            let stroke = tiny_skia::Stroke {
+                width: border_width,
+                ..tiny_skia::Stroke::default()
+            };
+
             // Stroking a path works well in this case
             if is_simple_border {
                 let border_path =
@@ -258,17 +264,8 @@ impl Engine {
 
                 pixels.stroke_path(
                     &border_path,
-                    &tiny_skia::Paint {
-                        shader: tiny_skia::Shader::SolidColor(into_color(
-                            quad.border.color,
-                        )),
-                        anti_alias: true,
-                        ..tiny_skia::Paint::default()
-                    },
-                    &tiny_skia::Stroke {
-                        width: border_width,
-                        ..tiny_skia::Stroke::default()
-                    },
+                    &paint,
+                    &stroke,
                     transform,
                     clip_mask,
                 );
@@ -313,17 +310,8 @@ impl Engine {
 
                 temp_pixmap.stroke_path(
                     &border_radius_path,
-                    &tiny_skia::Paint {
-                        shader: tiny_skia::Shader::SolidColor(into_color(
-                            quad.border.color,
-                        )),
-                        anti_alias: true,
-                        ..tiny_skia::Paint::default()
-                    },
-                    &tiny_skia::Stroke {
-                        width: border_width,
-                        ..tiny_skia::Stroke::default()
-                    },
+                    &paint,
+                    &stroke,
                     transform,
                     Some(&quad_mask),
                 );
@@ -335,155 +323,6 @@ impl Engine {
                     &tiny_skia::PixmapPaint::default(),
                     transform,
                     clip_mask,
-                );
-            }
-        }
-    }
-
-    pub fn draw_text(
-        &mut self,
-        text: &Text,
-        transformation: Transformation,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_bounds: Rectangle,
-    ) {
-        match text {
-            Text::Paragraph {
-                paragraph,
-                position,
-                color,
-                clip_bounds: local_clip_bounds,
-                transformation: local_transformation,
-            } => {
-                let transformation = transformation * *local_transformation;
-                let Some(clip_bounds) = clip_bounds
-                    .intersection(&(*local_clip_bounds * transformation))
-                else {
-                    return;
-                };
-
-                let physical_bounds =
-                    Rectangle::new(*position, paragraph.min_bounds)
-                        * transformation;
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| area(clip_bounds));
-
-                self.text_pipeline.draw_paragraph(
-                    paragraph,
-                    *position,
-                    *color,
-                    pixels,
-                    clip_mask,
-                    transformation,
-                );
-            }
-            Text::Editor {
-                editor,
-                position,
-                color,
-                clip_bounds: local_clip_bounds,
-                transformation: local_transformation,
-            } => {
-                let transformation = transformation * *local_transformation;
-                let Some(clip_bounds) = clip_bounds
-                    .intersection(&(*local_clip_bounds * transformation))
-                else {
-                    return;
-                };
-
-                let physical_bounds =
-                    Rectangle::new(*position, editor.bounds) * transformation;
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| area(clip_bounds));
-
-                self.text_pipeline.draw_editor(
-                    editor,
-                    *position,
-                    *color,
-                    pixels,
-                    clip_mask,
-                    transformation,
-                );
-            }
-            Text::Cached {
-                content,
-                bounds,
-                color,
-                size,
-                line_height,
-                font,
-                align_x,
-                align_y,
-                shaping,
-                clip_bounds: local_clip_bounds,
-            } => {
-                let physical_bounds = *local_clip_bounds * transformation;
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| area(clip_bounds));
-
-                self.text_pipeline.draw_cached(
-                    content,
-                    *bounds,
-                    *color,
-                    *size,
-                    *line_height,
-                    *font,
-                    *align_x,
-                    *align_y,
-                    *shaping,
-                    pixels,
-                    clip_mask,
-                    transformation,
-                );
-            }
-            Text::Raw {
-                raw,
-                transformation: local_transformation,
-            } => {
-                let Some(buffer) = raw.buffer.upgrade() else {
-                    return;
-                };
-
-                let transformation = transformation * *local_transformation;
-                let (width, height) = buffer.size();
-
-                let physical_bounds = Rectangle::new(
-                    raw.position,
-                    Size::new(
-                        width.unwrap_or(clip_bounds.width),
-                        height.unwrap_or(clip_bounds.height),
-                    ),
-                ) * transformation;
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| area(clip_bounds));
-
-                self.text_pipeline.draw_raw(
-                    &buffer,
-                    raw.position,
-                    raw.color,
-                    pixels,
-                    clip_mask,
-                    transformation,
                 );
             }
         }
@@ -771,7 +610,8 @@ pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
             let from = (at.floor().max(0.0) as usize).min(max);
             (from, ((at + size).ceil().max(0.0) as usize + 1).min(max))
         };
-        let ((x0, x1), (y0, y1)) = (span(old.x, old.width, w), span(old.y, old.height, h));
+        let ((x0, x1), (y0, y1)) =
+            (span(old.x, old.width, w), span(old.y, old.height, h));
         let data = clip_mask.data_mut();
         for y in y0..y1 {
             data[y * w + x0..y * w + x1].fill(0);

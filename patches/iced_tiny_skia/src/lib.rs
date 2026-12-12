@@ -22,6 +22,7 @@ use crate::core::{
     Background, Color, Font, Pixels, Point, Rectangle, Size, Transformation,
 };
 use crate::engine::Engine;
+use crate::graphics::Text;
 use crate::graphics::Viewport;
 use crate::graphics::compositor;
 use crate::graphics::text::{Editor, Paragraph};
@@ -67,7 +68,9 @@ impl Renderer {
         engine::MASK.set(None);
 
         let full = [Rectangle::with_size(viewport.logical_size())];
-        let damage = match damage.iter().map(Rectangle::area).sum::<f32>() > full[0].area() / 2.0 {
+        let damage = match damage.iter().map(Rectangle::area).sum::<f32>()
+            > full[0].area() / 2.0
+        {
             true => &full[..],
             false => damage,
         };
@@ -144,7 +147,12 @@ impl Renderer {
                     let render_span = debug::render(debug::Primitive::Text);
 
                     for text in &layer.text {
-                        self.engine.draw_text(text, scale, pixels, layer_bounds);
+                        self.engine.text_pipeline.draw(
+                            text,
+                            scale,
+                            pixels,
+                            layer_bounds,
+                        );
                     }
 
                     render_span.finish();
@@ -175,11 +183,12 @@ impl core::Renderer for Renderer {
 
     fn fill_quad(
         &mut self,
-        quad: renderer::Quad,
+        mut quad: renderer::Quad,
         background: impl Into<Background>,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_quad(quad, background.into(), transformation);
+        quad.bounds = quad.bounds * transformation;
+        layer.quads.push((quad, background.into()));
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
@@ -233,14 +242,13 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-
-        layer.draw_paragraph(
-            text,
+        layer.text.push(Text::Paragraph {
+            paragraph: text.downgrade(),
             position,
             color,
             clip_bounds,
             transformation,
-        );
+        });
     }
 
     fn fill_editor(
@@ -251,7 +259,13 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_editor(editor, position, color, clip_bounds, transformation);
+        layer.text.push(Text::Editor {
+            editor: editor.downgrade(),
+            position,
+            color,
+            clip_bounds,
+            transformation,
+        });
     }
 
     fn fill_text(
@@ -262,14 +276,29 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_text(text, position, color, clip_bounds, transformation);
+        layer.text.push(Text::Cached {
+            content: text.content,
+            bounds: Rectangle::new(position, text.bounds) * transformation,
+            color,
+            size: text.size * transformation.scale_factor(),
+            line_height: text.line_height.to_absolute(text.size)
+                * transformation.scale_factor(),
+            font: text.font,
+            align_x: text.align_x,
+            align_y: text.align_y,
+            shaping: text.shaping,
+            clip_bounds: clip_bounds * transformation,
+        });
     }
 }
 
 impl graphics::text::Renderer for Renderer {
     fn fill_raw(&mut self, raw: graphics::text::Raw) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_text_raw(raw, transformation);
+        layer.text.push(Text::Raw {
+            raw,
+            transformation,
+        });
     }
 }
 
@@ -308,7 +337,15 @@ impl core::image::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_raster(image, bounds, clip_bounds, transformation);
+        layer.images.push(graphics::Image::Raster {
+            image: core::Image {
+                border_radius: image.border_radius
+                    * transformation.scale_factor(),
+                ..image
+            },
+            bounds: bounds * transformation,
+            clip_bounds: clip_bounds * transformation,
+        });
     }
 }
 

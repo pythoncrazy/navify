@@ -1,181 +1,167 @@
 use crate::core::alignment;
-use crate::core::text::{Alignment, Shaping};
-use crate::core::{Color, Font, Pixels, Point, Rectangle, Transformation};
-use crate::graphics::text::cache::{self, Cache};
-use crate::graphics::text::editor;
-use crate::graphics::text::font_system;
-use crate::graphics::text::paragraph;
-
+use crate::core::text::Alignment;
+use crate::core::{Color, Point, Rectangle, Size, Transformation};
+use crate::engine::area;
+use crate::graphics::text::{Text, cache, font_system};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::hash_map;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Pipeline {
     glyph_cache: GlyphCache,
-    cache: RefCell<Cache>,
+    cache: cache::Cache,
 }
 
 impl Pipeline {
-    pub fn new() -> Self {
-        Pipeline {
-            glyph_cache: GlyphCache::new(),
-            cache: RefCell::new(Cache::new()),
+    pub fn draw(
+        &mut self,
+        text: &Text,
+        scale: Transformation,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        clip: Rectangle,
+    ) {
+        let mask = |bounds: Rectangle, clip: Rectangle| {
+            clip.intersects(&bounds)
+                .then(|| (!bounds.is_within(&clip)).then(|| area(clip)))
+        };
+        let mut render = |buffer: &cosmic_text::Buffer,
+                          position: Point,
+                          size: Size,
+                          color: Color,
+                          local: Transformation,
+                          bounds: Option<Rectangle>| {
+            let transform = scale * local;
+            let clip = match bounds {
+                Some(b) => clip.intersection(&(b * transform))?,
+                None => clip,
+            };
+            let mask = mask(Rectangle::new(position, size) * transform, clip)?;
+            let mut fonts = font_system().write().expect("Write font system");
+            draw(
+                fonts.raw(),
+                &mut self.glyph_cache,
+                buffer,
+                position,
+                color,
+                pixels,
+                mask,
+                transform,
+            );
+            Some(())
+        };
+        match text {
+            Text::Paragraph {
+                paragraph,
+                position,
+                color,
+                clip_bounds,
+                transformation,
+            } => {
+                if let Some(p) = paragraph.upgrade() {
+                    let _ = render(
+                        p.buffer(),
+                        *position,
+                        paragraph.min_bounds,
+                        *color,
+                        *transformation,
+                        Some(*clip_bounds),
+                    );
+                }
+            }
+            Text::Editor {
+                editor,
+                position,
+                color,
+                clip_bounds,
+                transformation,
+            } => {
+                if let Some(e) = editor.upgrade() {
+                    let _ = render(
+                        e.buffer(),
+                        *position,
+                        editor.bounds,
+                        *color,
+                        *transformation,
+                        Some(*clip_bounds),
+                    );
+                }
+            }
+            Text::Raw {
+                raw,
+                transformation,
+            } => {
+                if let Some(b) = raw.buffer.upgrade() {
+                    let (w, h) = b.size();
+                    let size = Size::new(
+                        w.unwrap_or(clip.width),
+                        h.unwrap_or(clip.height),
+                    );
+                    let _ = render(
+                        &b,
+                        raw.position,
+                        size,
+                        raw.color,
+                        *transformation,
+                        None,
+                    );
+                }
+            }
+            Text::Cached {
+                content,
+                bounds,
+                color,
+                size,
+                line_height,
+                font,
+                align_x,
+                align_y,
+                shaping,
+                clip_bounds,
+            } => {
+                let Some(mask) = mask(*clip_bounds * scale, clip) else {
+                    return;
+                };
+                let mut fonts =
+                    font_system().write().expect("Write font system");
+                let key = cache::Key {
+                    bounds: bounds.size(),
+                    content,
+                    font: *font,
+                    size: (*size).into(),
+                    line_height: (*line_height).into(),
+                    shaping: *shaping,
+                    align_x: *align_x,
+                };
+                let (_, entry) = self.cache.allocate(fonts.raw(), key);
+                let Size { width, height } = entry.min_bounds;
+                let x = match align_x {
+                    Alignment::Default
+                    | Alignment::Left
+                    | Alignment::Justified => bounds.x,
+                    Alignment::Center => bounds.x - width / 2.0,
+                    Alignment::Right => bounds.x - width,
+                };
+                let y = match align_y {
+                    alignment::Vertical::Top => bounds.y,
+                    alignment::Vertical::Center => bounds.y - height / 2.0,
+                    alignment::Vertical::Bottom => bounds.y - height,
+                };
+                draw(
+                    fonts.raw(),
+                    &mut self.glyph_cache,
+                    &entry.buffer,
+                    Point::new(x, y),
+                    *color,
+                    pixels,
+                    mask,
+                    scale,
+                );
+            }
         }
     }
 
-    // TODO: Shared engine
-    #[allow(dead_code)]
-    pub fn load_font(&mut self, bytes: Cow<'static, [u8]>) {
-        font_system()
-            .write()
-            .expect("Write font system")
-            .load_font(bytes);
-
-        self.cache = RefCell::new(Cache::new());
-    }
-
-    pub fn draw_paragraph(
-        &mut self,
-        paragraph: &paragraph::Weak,
-        position: Point,
-        color: Color,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<[i32; 4]>,
-        transformation: Transformation,
-    ) {
-        let Some(paragraph) = paragraph.upgrade() else {
-            return;
-        };
-
-        let mut font_system = font_system().write().expect("Write font system");
-
-        draw(
-            font_system.raw(),
-            &mut self.glyph_cache,
-            paragraph.buffer(),
-            position,
-            color,
-            pixels,
-            clip_mask,
-            transformation,
-        );
-    }
-
-    pub fn draw_editor(
-        &mut self,
-        editor: &editor::Weak,
-        position: Point,
-        color: Color,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<[i32; 4]>,
-        transformation: Transformation,
-    ) {
-        let Some(editor) = editor.upgrade() else {
-            return;
-        };
-
-        let mut font_system = font_system().write().expect("Write font system");
-
-        draw(
-            font_system.raw(),
-            &mut self.glyph_cache,
-            editor.buffer(),
-            position,
-            color,
-            pixels,
-            clip_mask,
-            transformation,
-        );
-    }
-
-    pub fn draw_cached(
-        &mut self,
-        content: &str,
-        bounds: Rectangle,
-        color: Color,
-        size: Pixels,
-        line_height: Pixels,
-        font: Font,
-        align_x: Alignment,
-        align_y: alignment::Vertical,
-        shaping: Shaping,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<[i32; 4]>,
-        transformation: Transformation,
-    ) {
-        let line_height = f32::from(line_height);
-
-        let mut font_system = font_system().write().expect("Write font system");
-        let font_system = font_system.raw();
-
-        let key = cache::Key {
-            bounds: bounds.size(),
-            content,
-            font,
-            size: size.into(),
-            line_height,
-            shaping,
-            align_x,
-        };
-
-        let (_, entry) = self.cache.get_mut().allocate(font_system, key);
-
-        let width = entry.min_bounds.width;
-        let height = entry.min_bounds.height;
-
-        let x = match align_x {
-            Alignment::Default | Alignment::Left | Alignment::Justified => {
-                bounds.x
-            }
-            Alignment::Center => bounds.x - width / 2.0,
-            Alignment::Right => bounds.x - width,
-        };
-
-        let y = match align_y {
-            alignment::Vertical::Top => bounds.y,
-            alignment::Vertical::Center => bounds.y - height / 2.0,
-            alignment::Vertical::Bottom => bounds.y - height,
-        };
-
-        draw(
-            font_system,
-            &mut self.glyph_cache,
-            &entry.buffer,
-            Point::new(x, y),
-            color,
-            pixels,
-            clip_mask,
-            transformation,
-        );
-    }
-
-    pub fn draw_raw(
-        &mut self,
-        buffer: &cosmic_text::Buffer,
-        position: Point,
-        color: Color,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<[i32; 4]>,
-        transformation: Transformation,
-    ) {
-        let mut font_system = font_system().write().expect("Write font system");
-
-        draw(
-            font_system.raw(),
-            &mut self.glyph_cache,
-            buffer,
-            position,
-            color,
-            pixels,
-            clip_mask,
-            transformation,
-        );
-    }
-
     pub fn trim_cache(&mut self) {
-        self.cache.get_mut().trim();
+        self.cache.trim();
         self.glyph_cache.trim();
     }
 }
@@ -251,10 +237,6 @@ impl GlyphCache {
     const TRIM_INTERVAL: usize = 300;
     const CAPACITY_LIMIT: usize = 16 * 1024;
 
-    fn new() -> Self {
-        GlyphCache::default()
-    }
-
     fn allocate(
         &mut self,
         cache_key: cosmic_text::CacheKey,
@@ -276,54 +258,24 @@ impl GlyphCache {
                 return None;
             }
 
-            let mut buffer = vec![0u32; glyph_size];
-
-            match image.content {
+            let pixel = |r, g, b, a| {
+                bytemuck::cast::<_, u32>(
+                    tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
+                )
+            };
+            let buffer = match image.content {
                 cosmic_text::SwashContent::Mask => {
-                    let mut i = 0;
-
-                    // TODO: Blend alpha
-
-                    for _y in 0..image.placement.height {
-                        for _x in 0..image.placement.width {
-                            buffer[i] = bytemuck::cast(
-                                tiny_skia::ColorU8::from_rgba(
-                                    b,
-                                    g,
-                                    r,
-                                    image.data[i],
-                                )
-                                .premultiply(),
-                            );
-
-                            i += 1;
-                        }
-                    }
+                    image.data.iter().map(|&a| pixel(r, g, b, a)).collect()
                 }
-                cosmic_text::SwashContent::Color => {
-                    let mut i = 0;
-
-                    for _y in 0..image.placement.height {
-                        for _x in 0..image.placement.width {
-                            // TODO: Blend alpha
-                            buffer[i >> 2] = bytemuck::cast(
-                                tiny_skia::ColorU8::from_rgba(
-                                    image.data[i + 2],
-                                    image.data[i + 1],
-                                    image.data[i],
-                                    image.data[i + 3],
-                                )
-                                .premultiply(),
-                            );
-
-                            i += 4;
-                        }
-                    }
-                }
+                cosmic_text::SwashContent::Color => image
+                    .data
+                    .chunks_exact(4)
+                    .map(|c| pixel(c[0], c[1], c[2], c[3]))
+                    .collect(),
                 cosmic_text::SwashContent::SubpixelMask => {
-                    // TODO
+                    vec![0; glyph_size]
                 }
-            }
+            };
 
             let _ = entry.insert((buffer, image.placement));
         }

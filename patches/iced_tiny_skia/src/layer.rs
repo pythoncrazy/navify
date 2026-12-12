@@ -1,8 +1,8 @@
 use crate::core::renderer::Quad;
-use crate::core::{self, Background, Color, Point, Rectangle, Transformation};
+use crate::core::{Background, Rectangle};
 use crate::graphics::damage;
 use crate::graphics::layer;
-use crate::graphics::text::{Editor, Paragraph, Text};
+use crate::graphics::text::Text;
 use crate::graphics::{self, Image};
 
 pub type Stack = layer::Stack<Layer>;
@@ -16,112 +16,6 @@ pub struct Layer {
 }
 
 impl Layer {
-    pub fn draw_quad(
-        &mut self,
-        mut quad: Quad,
-        background: Background,
-        transformation: Transformation,
-    ) {
-        quad.bounds = quad.bounds * transformation;
-        self.quads.push((quad, background));
-    }
-
-    pub fn draw_paragraph(
-        &mut self,
-        paragraph: &Paragraph,
-        position: Point,
-        color: Color,
-        clip_bounds: Rectangle,
-        transformation: Transformation,
-    ) {
-        let paragraph = Text::Paragraph {
-            paragraph: paragraph.downgrade(),
-            position,
-            color,
-            clip_bounds,
-            transformation,
-        };
-
-        self.text.push(paragraph);
-    }
-
-    pub fn draw_editor(
-        &mut self,
-        editor: &Editor,
-        position: Point,
-        color: Color,
-        clip_bounds: Rectangle,
-        transformation: Transformation,
-    ) {
-        let editor = Text::Editor {
-            editor: editor.downgrade(),
-            position,
-            color,
-            clip_bounds,
-            transformation,
-        };
-
-        self.text.push(editor);
-    }
-
-    pub fn draw_text(
-        &mut self,
-        text: core::Text,
-        position: Point,
-        color: Color,
-        clip_bounds: Rectangle,
-        transformation: Transformation,
-    ) {
-        let text = Text::Cached {
-            content: text.content,
-            bounds: Rectangle::new(position, text.bounds) * transformation,
-            color,
-            size: text.size * transformation.scale_factor(),
-            line_height: text.line_height.to_absolute(text.size)
-                * transformation.scale_factor(),
-            font: text.font,
-            align_x: text.align_x,
-            align_y: text.align_y,
-            shaping: text.shaping,
-            clip_bounds: clip_bounds * transformation,
-        };
-
-        self.text.push(text);
-    }
-
-    pub fn draw_text_raw(
-        &mut self,
-        raw: graphics::text::Raw,
-        transformation: Transformation,
-    ) {
-        let raw = Text::Raw {
-            raw,
-            transformation,
-        };
-
-        self.text.push(raw);
-    }
-
-    pub fn draw_raster(
-        &mut self,
-        image: core::Image,
-        bounds: Rectangle,
-        clip_bounds: Rectangle,
-        transformation: Transformation,
-    ) {
-        let image = Image::Raster {
-            image: core::Image {
-                border_radius: image.border_radius
-                    * transformation.scale_factor(),
-                ..image
-            },
-            bounds: bounds * transformation,
-            clip_bounds: clip_bounds * transformation,
-        };
-
-        self.images.push(image);
-    }
-
     pub fn damage(previous: &Self, current: &Self) -> Vec<Rectangle> {
         if previous.bounds != current.bounds {
             return vec![previous.bounds, current.bounds];
