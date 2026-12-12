@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::app::Message;
 
 const MENU: [(&str, Message); 5] = [
-    ("Show Navify", Message::Window(true)),
+    ("Show Navify", Message::ShowWindow),
     ("Play or pause", Message::Toggle),
     ("Next track", Message::Next(true)),
     ("Previous track", Message::Prev),
@@ -149,7 +149,7 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
                 ..
             }
         ) {
-            drop(tx.send(Message::Window(true)));
+            drop(tx.send(Message::ShowWindow));
         }
     }));
     let img = icon();

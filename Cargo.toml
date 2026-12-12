@@ -91,6 +91,7 @@ features = ["crypto-rust"]
 dbus = "0.9.12"
 dbus-crossroads = "0.5.3"
 wayland-client = "0.31.15"
+x11rb = { version = "0.13.2", default-features = false }
 wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
@@ -157,3 +158,4 @@ tiny-skia-path.opt-level = 3
 iced_tiny_skia = { path = "patches/iced_tiny_skia" }
 symphonia-bundle-flac = { path = "patches/symphonia-bundle-flac" }
 symphonia-format-ogg = { path = "patches/symphonia-format-ogg" }
+sctk-adwaita = { git = "https://github.com/pythoncrazy/weather-rs", rev = "85a02ee1decad613ca3b59bca426a37c10ff7059" }

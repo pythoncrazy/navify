@@ -13,63 +13,76 @@ pub struct Config {
     pub settings: Settings,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    pub replaygain: String,
-    pub preamp_db: f32,
-    pub crossfade_secs: f32,
-    pub volume: f32,
-    pub transcode_format: String,
-    pub transcode_max_bitrate: u32,
-    pub queue_sync: bool,
-    pub scrobble: bool,
-    pub fallback_db: f32,
-    pub device: String,
-    pub zoom: f32,
-    pub window: (f32, f32),
-    pub remaining: bool,
-    pub disc_grid: bool,
-    pub system_frame: bool,
-    pub tray: bool,
-    pub panels: (f32, f32),
-    pub lib_collapsed: bool,
-    pub banners: bool,
-    pub lib_sort: u8,
-    pub scrobble_pct: f32,
-    pub seek_secs: f32,
-    pub rg_clip: bool,
-    pub lyrics_offset: f32,
-    pub lyrics_size: f32,
-    pub compact: bool,
-    pub scrobble_by_time: bool,
-    pub scrobble_secs: f32,
-    pub lyrics_follow: bool,
-    pub play_mode: u8,
-    pub ratings: bool,
-    pub plays: bool,
-    pub start_min: bool,
-    pub min_tray: bool,
-    pub queue_skip: String,
-    pub confirm_queue: bool,
-    pub keys: std::collections::BTreeMap<String, String>,
-    pub notify: bool,
-    pub awake: bool,
-    pub vol_step: f32,
-    pub lyrics_align: u8,
-    pub smooth: bool,
-    pub hide_album: bool,
-    pub hide_added: bool,
-    pub hide_plays: bool,
-    pub hide_duration: bool,
-    pub lib_view: u8,
-    pub pins: Vec<String>,
+macro_rules! settings {
+    ($($field:ident: $ty:ty = $value:expr),+ $(,)?) => {
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct Settings { $(pub $field: $ty,)+ }
+
+        impl Default for Settings {
+            fn default() -> Self {
+                Self { $($field: $value,)+ }
+            }
+        }
+    };
+}
+
+settings! {
+    replaygain: String = "track".into(),
+    preamp_db: f32 = 0.0,
+    crossfade_secs: f32 = 0.0,
+    volume: f32 = 0.8,
+    transcode_format: String = String::new(),
+    transcode_max_bitrate: u32 = 0,
+    queue_sync: bool = true,
+    scrobble: bool = true,
+    fallback_db: f32 = 0.0,
+    device: String = String::new(),
+    zoom: f32 = 1.0,
+    window: (f32, f32) = (1280.0, 800.0),
+    remaining: bool = false,
+    disc_grid: bool = false,
+    tray: bool = false,
+    panels: (f32, f32) = (300.0, 320.0),
+    lib_collapsed: bool = false,
+    banners: bool = true,
+    lib_sort: u8 = 0,
+    scrobble_pct: f32 = 50.0,
+    seek_secs: f32 = 5.0,
+    rg_clip: bool = true,
+    lyrics_offset: f32 = 0.0,
+    lyrics_size: f32 = 32.0,
+    compact: bool = false,
+    scrobble_by_time: bool = false,
+    scrobble_secs: f32 = 240.0,
+    lyrics_follow: bool = true,
+    play_mode: u8 = 0,
+    ratings: bool = false,
+    plays: bool = false,
+    start_min: bool = false,
+    min_tray: bool = false,
+    queue_skip: String = String::new(),
+    confirm_queue: bool = false,
+    keys: std::collections::BTreeMap<String, String> = Default::default(),
+    notify: bool = false,
+    awake: bool = false,
+    vol_step: f32 = 10.0,
+    lyrics_align: u8 = 0,
+    smooth: bool = true,
+    hide_album: bool = false,
+    hide_added: bool = false,
+    hide_plays: bool = false,
+    hide_duration: bool = false,
+    lib_view: u8 = 1,
+    pins: Vec<String> = Vec::new(),
 }
 
 impl Settings {
+    pub(crate) const ZOOMS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+
     pub fn check(&self) -> Result<(), &'static str> {
         let within = |v: f32, lo: f32, hi: f32| (lo..=hi).contains(&v);
-        let ok = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5].contains(&self.zoom)
+        let ok = Self::ZOOMS.contains(&self.zoom)
             && ["off", "track", "album"].contains(&self.replaygain.as_str())
             && self.lib_sort < 3
             && self.lib_view < 4
@@ -89,61 +102,6 @@ impl Settings {
             && within(self.panels.1, 280.0, 420.0);
         ok.then_some(())
             .ok_or("A value in the settings is out of range.")
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            replaygain: "track".to_string(),
-            preamp_db: 0.0,
-            crossfade_secs: 0.0,
-            volume: 0.8,
-            transcode_format: String::new(),
-            transcode_max_bitrate: 0,
-            queue_sync: true,
-            scrobble: true,
-            fallback_db: 0.0,
-            device: String::new(),
-            zoom: 1.0,
-            window: (1280.0, 800.0),
-            remaining: false,
-            disc_grid: false,
-            system_frame: true,
-            tray: false,
-            panels: (300.0, 320.0),
-            lib_collapsed: false,
-            banners: true,
-            lib_sort: 0,
-            scrobble_pct: 50.0,
-            seek_secs: 5.0,
-            rg_clip: true,
-            lyrics_offset: 0.0,
-            lyrics_size: 32.0,
-            compact: false,
-            scrobble_by_time: false,
-            scrobble_secs: 240.0,
-            lyrics_follow: true,
-            smooth: true,
-            hide_album: false,
-            hide_added: false,
-            hide_plays: false,
-            hide_duration: false,
-            lib_view: 1,
-            pins: Vec::new(),
-            play_mode: 0,
-            ratings: false,
-            plays: false,
-            start_min: false,
-            min_tray: false,
-            queue_skip: String::new(),
-            confirm_queue: false,
-            keys: Default::default(),
-            notify: false,
-            awake: false,
-            vol_step: 10.0,
-            lyrics_align: 0,
-        }
     }
 }
 

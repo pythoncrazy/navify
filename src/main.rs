@@ -6,26 +6,28 @@ use navify::app::{App, Message};
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use wayland_client::globals::{Global, GlobalListContents as G};
-    use wayland_client::protocol::wl_registry::{Event as E, WlRegistry as R};
-    use wayland_client::{Connection as C, Dispatch, QueueHandle as Q};
+    use std::env;
 
-    pub struct Probe;
+    use x11rb::connection::RequestConnection;
 
-    impl Dispatch<R, G> for Probe {
-        fn event(_: &mut Self, _: &R, _: E, _: &G, _: &C, _: &Q<Self>) {}
-    }
-
-    pub fn x11() -> bool {
-        let set = ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"].map(std::env::var_os);
-        let ssd = || {
-            let c = C::connect_to_env().ok()?;
-            let (globals, _) = wayland_client::globals::registry_queue_init::<Probe>(&c).ok()?;
-            let has = |l: &[Global]| l.iter().any(|g| g.interface.starts_with("zxdg_decoration"));
-            Some(globals.contents().with_list(has))
-        };
-        let frame = || navify::config::Config::load().settings.system_frame;
-        set.map(|v| v.is_some()) == [true, true, false] && ssd().is_none_or(|s| !s && frame())
+    pub fn display() {
+        let set = |k| env::var_os(k).is_some_and(|v| !v.is_empty());
+        if set("WAYLAND_SOCKET") || !set("DISPLAY") {
+            return;
+        }
+        if set("WAYLAND_DISPLAY") {
+            if wayland_client::Connection::connect_to_env().is_ok() {
+                return;
+            }
+            unsafe { env::remove_var("WAYLAND_DISPLAY") };
+        }
+        if !set("ICED_BACKEND")
+            && !set("WGPU_BACKEND")
+            && x11rb::connect(None)
+                .is_ok_and(|(c, _)| matches!(c.extension_information("DRI3"), Ok(None)))
+        {
+            unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
+        }
     }
 
     pub fn install() -> std::io::Result<()> {
@@ -78,9 +80,7 @@ fn main() -> iced::Result {
     }
     unsafe { std::env::set_var("TOKIO_WORKER_THREADS", "2") };
     #[cfg(target_os = "linux")]
-    if linux::x11() {
-        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
-    }
+    linux::display();
     std::thread::spawn(navify::api::Session::client);
     std::thread::spawn(iced::advanced::graphics::text::font_system);
     let fonts: [&[u8]; 6] = [

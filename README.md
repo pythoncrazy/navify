@@ -105,9 +105,9 @@ Change the name of `PKGBUILD-<target>` to `PKGBUILD`, then run `makepkg -si`.
 On other systems, make the AppImage executable with `chmod +x` and start it.
 To add the menu entry and the icons to `~/.local/share`, run the AppImage with `--install` one time.
 
-The program needs ALSA and D-Bus. Navify uses Wayland or X11.
-On desktops that do not draw title bars for Wayland windows, such as GNOME,
-Navify uses X11 to get the system title bar. You can change this in the settings.
+The program needs ALSA and D-Bus.
+Navify uses Wayland when it is available. On GNOME, the title bar uses the GTK 3 theme if GTK 3 is available.
+On X11 displays without DRI3, Navify uses the software renderer unless you select a renderer.
 
 The tray icon needs a StatusNotifierItem host. KDE, XFCE, Cinnamon, and waybar have one.
 On GNOME, install the AppIndicator extension.

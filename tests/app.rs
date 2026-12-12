@@ -376,6 +376,9 @@ fn library_collapses_when_the_main_panel_is_too_narrow() {
 
 #[test]
 fn settings_check_rejects_values_out_of_range() {
+    let legacy = json!({"system_frame": true, "tray": true, "zoom": 1.25});
+    let saved: navify::config::Settings = serde_json::from_value(legacy).expect("old settings");
+    assert!(saved.tray && saved.zoom == 1.25 && saved.window == (1280.0, 800.0));
     let mut s = navify::config::Settings::default();
     assert!(s.check().is_ok());
     s.crossfade_secs = 60.0;
@@ -464,4 +467,32 @@ async fn play_from_a_part_of_a_list_starts_at_once() {
     let _ = app.update(Message::PlayAt("songs".into(), 5));
     assert_eq!(app.current_song().map(|s| s.id.as_str()), Some("5"));
     assert!(app.playing && app.queue.len() == 100 && app.ctx == "songs");
+}
+
+#[test]
+fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
+    let mut app = App::default();
+    app.cfg.settings.zoom = 1.25;
+    let _ = app.update(Message::Resize(960.0, 640.0));
+    let _ = app.update(Message::Resize(1.0, 480.0));
+    assert_eq!(app.view_size(), (960.0, 640.0));
+    let _ = app.set_full(true);
+    let _ = app.update(Message::Resize(1600.0, 900.0));
+    assert_eq!(app.view_size(), (1600.0, 900.0));
+    assert_eq!(app.cfg.settings.window, (1200.0, 800.0));
+    let _ = app.set_full(false);
+    assert_eq!(app.view_size(), (960.0, 640.0));
+}
+
+#[test]
+fn a_late_window_event_cannot_change_a_new_window() {
+    let mut app = App::default();
+    let old = iced::window::Id::unique();
+    let _ = app.update(Message::ShowWindow);
+    let size = app.view_size();
+    let resize = iced::window::Event::Resized(iced::Size::new(900.0, 600.0));
+    let _ = app.update(Message::Window(old, resize));
+    let _ = app.update(Message::Minimized(old));
+    assert_eq!(app.view_size(), size);
+    assert!(!app.hidden);
 }

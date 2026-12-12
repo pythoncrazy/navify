@@ -8,7 +8,7 @@ use std::{
 
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::operation::{self as op, AbsoluteOffset};
-use iced::{Color, Task, widget::image, widget::text_editor};
+use iced::{Color, Task, widget::image, widget::text_editor, window};
 use navify_audio::Track;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -280,7 +280,10 @@ pub enum Message {
     PlayAt(String, usize),
     Arrow(bool),
     Resize(f32, f32),
-    Window(bool),
+    ShowWindow,
+    CloseWindow,
+    Minimized(window::Id),
+    Window(window::Id, window::Event),
     Key(String),
     Confirm,
 }
@@ -374,7 +377,8 @@ pub struct App {
     pub player: Option<navify_audio::Player>,
     media: Option<souvlaki::MediaControls>,
     pub tray: Option<Box<dyn Any>>,
-    win: Option<iced::window::Id>,
+    win: Option<window::Id>,
+    full_size: Option<(f32, f32)>,
     os: (String, bool, bool),
     pub queue: Vec<Song>,
     pub index: usize,
@@ -505,11 +509,11 @@ impl App {
 
     pub fn boot() -> (Self, Task<Message>) {
         let mut app = Self::new();
-        app.hidden = app.cfg.settings.start_min;
         let env = |k| std::env::var(k).ok();
         let creds = env("NAVIFY_URL").zip(env("NAVIFY_USER"));
         let creds = creds.zip(env("NAVIFY_PASS"));
-        let open = Task::batch(app.shot.is_none().then(|| app.open()));
+        let min = app.cfg.settings.start_min;
+        let open = Task::batch(app.shot.is_none().then(|| app.open(min)));
         let start = if app.session.is_none()
             && !app.shot.as_deref().is_some_and(|s| s.starts_with("login"))
             && let Some(((u, n), p)) = creds
@@ -638,16 +642,20 @@ impl App {
         SIZES.into_iter().find(|&s| s as f32 >= need).unwrap_or(640)
     }
 
-    fn open(&self) -> Task<Message> {
-        use iced::{Size, window};
-        let icon = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
-        let (icon, (w, h)) = (icon.into_rgba8(), self.cfg.settings.window);
-        let icon = window::icon::from_rgba(icon.to_vec(), icon.width(), icon.height());
+    fn open(&mut self, minimize: bool) -> Task<Message> {
+        use iced::Size;
+        use window::raw_window_handle::RawWindowHandle;
+        let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
+        let icon = png.into_rgba8();
+        let (iw, ih) = icon.dimensions();
+        let icon = window::icon::from_rgba(icon.into_raw(), iw, ih);
+        let (w, h) = self.cfg.settings.window;
+        let st = &self.cfg.settings;
         let settings = window::Settings {
             size: Size::new(w.max(800.0), h.max(600.0)) * (1.0 / self.scale()),
             min_size: Some(Size::new(800.0, 600.0)),
             exit_on_close_request: false,
-            visible: !(self.hidden && self.cfg.settings.tray),
+            visible: !(minimize && (st.tray || st.min_tray)),
             icon: Some(icon.expect("the bundled icon has a valid size")),
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
@@ -656,11 +664,40 @@ impl App {
             },
             ..Default::default()
         };
-        window::open(settings).1.map(|id| task(move |a| a.win(id)))
+        let (id, open) = window::open(settings);
+        self.win = Some(id);
+        let handle = |id| {
+            window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+                _ => 0,
+            })
+        };
+        open.then(handle)
+            .map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize)))
+    }
+
+    fn save(&self) -> Task<Message> {
+        let q = self.loaded.then(|| self.save_queue());
+        Task::batch(q.into_iter().chain([self.persist(), self.save_data()]))
+    }
+
+    fn hide(&mut self) -> Task<Message> {
+        let Some(id) = self.win else {
+            return Task::none();
+        };
+        (self.hidden, self.full, self.full_size) = (true, false, None);
+        let hide = if cfg!(windows) {
+            window::set_mode(id, window::Mode::Hidden)
+        } else {
+            self.win = None;
+            window::close(id)
+        };
+        Task::batch([hide, self.save()])
     }
 
     pub fn view_size(&self) -> (f32, f32) {
-        let (s, (w, h)) = (self.scale(), self.cfg.settings.window);
+        let (w, h) = self.full_size.unwrap_or(self.cfg.settings.window);
+        let s = self.scale();
         (w / s, h / s)
     }
 
@@ -1631,9 +1668,10 @@ impl App {
     }
 
     pub fn set_full(&mut self, on: bool) -> Task<Message> {
-        use iced::window::{Mode, set_mode};
+        use window::{Mode, set_mode};
         self.full = on;
-        let mode = [Mode::Windowed, Mode::Fullscreen][usize::from(on)];
+        self.full_size = self.full_size.filter(|_| on);
+        let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
         let mode = self.win.map(|id| set_mode(id, mode));
         Task::batch([Task::batch(mode), self.covers_now()])
     }
@@ -1911,11 +1949,6 @@ impl App {
             true => self.lyric = true,
             false => tasks.push(self.scroll_to(self.scrolls.get(&route).map_or(0.0, |s| s.0))),
         }
-        if route == "login" {
-            let l = &self.login;
-            let n = [&l.url, &l.user].iter().position(|v| v.is_empty());
-            tasks.push(op::focus(format!("login{}", n.unwrap_or(2))));
-        }
         if route == "settings" {
             tasks.extend([scan_devices(), self.disk(None)]);
         }
@@ -2102,6 +2135,8 @@ impl App {
 
     fn reset(&mut self) -> Task<Message> {
         let h = self.halt();
+        let win = self.win.filter(|_| self.full);
+        let unfull = Task::batch(win.map(|id| window::set_mode(id, window::Mode::Windowed)));
         (self.queue, self.shuffle, self.index, self.position) = (Vec::new(), None, 0, 0.0);
         (self.ctx, self.source, self.qmove, self.catalog) = Default::default();
         (self.catalog_hay, self.catalog_covers, self.catalog_scan) = Default::default();
@@ -2112,8 +2147,9 @@ impl App {
         (self.sel, self.picked, self.pl_find, self.pl_more) = Default::default();
         (self.lib_find, self.full, self.stale, self.dirty) = Default::default();
         (self.route, self.expired) = Default::default();
+        self.full_size = None;
         self.save_seq += 1;
-        h
+        Task::batch([h, unfull])
     }
 
     fn halt(&mut self) -> Task<Message> {
@@ -2252,6 +2288,7 @@ impl App {
     }
 
     fn handle(&mut self, m: Message) -> Task<Message> {
+        use window::Event as W;
         let st = &self.cfg.settings;
         let q = (st.confirm_queue && !self.queue.is_empty()).then(|| (String::new(), 4));
         let hold = match &m {
@@ -2803,36 +2840,48 @@ impl App {
                 })
                 .chain(self.disk(None));
             }
-            Message::Close => {
-                let q = self.loaded.then(|| self.save_queue());
-                let save = Task::batch(q.into_iter().chain([self.persist(), self.save_data()]));
+            Message::Window(id, _) | Message::Minimized(id) if self.win != Some(id) => {}
+            Message::Window(_, W::Focused) => self.hidden = false,
+            Message::Window(id, W::Unfocused) => {
+                (self.drag, self.qmove, self.seek_preview) = (None, None, None);
+                DOWN.store(false, Relaxed);
+                MODS.store(0, Relaxed);
+                let check = move |_| window::is_minimized(id);
+                return later(0.3, Message::Noop)
+                    .then(check)
+                    .map(move |min| match min {
+                        Some(true) => Message::Minimized(id),
+                        _ => Message::Noop,
+                    });
+            }
+            Message::Window(_, W::CloseRequested) => return self.handle(Message::CloseWindow),
+            Message::Window(_, W::Opened { size: s, .. } | W::Resized(s)) => {
+                return self.handle(Message::Resize(s.width, s.height));
+            }
+            Message::Window(..) => {}
+            Message::Minimized(_) => {
+                self.hidden = true;
+                if st.min_tray && self.tray.is_some() {
+                    return self.hide();
+                }
+            }
+            Message::CloseWindow if st.tray && self.tray.is_some() => return self.hide(),
+            Message::CloseWindow | Message::Close => {
+                let save = self.save();
                 self.player.iter().for_each(|p| p.set_paused(true));
                 std::mem::forget(self.media.take());
                 let late = later(3.0, Message::Noop).then(|_| iced::exit());
                 return Task::batch([save.collect().then(|_| iced::exit()), late]);
             }
-            Message::Window(false) if self.tray.is_none() || !self.cfg.settings.tray => {
-                let min = self.win.map(|id| iced::window::minimize(id, true));
-                return Task::batch(min);
-            }
-            Message::Window(show) => {
-                use iced::window::{self as w, Mode};
+            Message::ShowWindow => {
+                self.hidden = false;
                 let Some(id) = self.win else {
-                    self.hidden = false;
-                    return self.open();
+                    return self.open(false);
                 };
-                if show {
-                    return w::set_mode(id, Mode::Windowed).chain(w::gain_focus(id));
-                }
-                (self.hidden, self.full) = (true, false);
-                self.win = self.win.filter(|_| cfg!(windows));
-                let close = match cfg!(windows) {
-                    true => w::set_mode(id, Mode::Hidden),
-                    false => w::close(id),
-                };
-                let q = self.loaded.then(|| self.save_queue());
-                let save = [self.persist(), self.save_data(), close];
-                return Task::batch(q.into_iter().chain(save));
+                let win = cfg!(windows) && !self.full;
+                let show = win.then(|| window::set_mode(id, window::Mode::Windowed));
+                let show = Task::batch(show).chain(window::minimize(id, false));
+                return show.chain(window::gain_focus(id));
             }
             Message::Warm(r) => {
                 self.aim = Some(r.clone());
@@ -3027,11 +3076,14 @@ impl App {
                         .chain(more),
                 );
             }
-            Message::Resize(w, h) if w == 0.0 || h == 0.0 => {}
+            Message::Resize(w, h) if w <= 100.0 || h <= 100.0 => {}
             Message::Resize(w, h) => {
-                let s = self.scale();
-                self.cfg.settings.window = (w * s, h * s);
-                let h = self.view_size().1;
+                let size = (w * self.scale(), h * self.scale());
+                if self.full {
+                    self.full_size = Some(size);
+                } else {
+                    self.cfg.settings.window = size;
+                }
                 self.scrolls.values_mut().for_each(|s| s.1 = h - 152.0);
                 return self.covers_now();
             }
@@ -3216,32 +3268,27 @@ impl App {
         })
     }
 
-    fn win(&mut self, id: iced::window::Id) -> Task<Message> {
-        use iced::window::raw_window_handle::RawWindowHandle;
-        use iced::window::{self as w, Mode};
-        self.win = Some(id);
+    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool) -> Task<Message> {
+        if self.win != Some(id) {
+            return Task::none();
+        }
         if self.tray.is_none() {
             let tray = crate::tray::spawn(CH.0.clone());
             let tray = tray.inspect_err(|e| eprintln!("The tray icon is not available. {e}"));
             self.tray = tray.ok();
         }
         let scroll = self.scroll_to(self.scrolls.get(&self.route).map_or(0.0, |s| s.0));
-        if self.media.is_some() {
-            return scroll;
-        }
-        let hwnd = iced::window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-            _ => 0,
-        });
-        let min = self
-            .hidden
-            .then(|| match self.tray.is_some() && self.cfg.settings.tray {
-                true => Task::done(Message::Window(false)),
-                false => w::set_mode(id, Mode::Windowed).chain(w::minimize(id, true)),
-            });
-        scroll
-            .chain(hwnd.map(|h| task(move |a| a.media_init(h))))
-            .chain(Task::batch(min))
+        let media = self.media.is_none().then(|| self.media_init(hwnd));
+        let st = &self.cfg.settings;
+        let min = if !minimize {
+            Task::none()
+        } else if self.tray.is_some() && (st.tray || st.min_tray) {
+            self.hide()
+        } else {
+            self.hidden = true;
+            window::set_mode(id, window::Mode::Windowed).chain(window::minimize(id, true))
+        };
+        Task::batch([scroll, min].into_iter().chain(media))
     }
 
     fn media_init(&mut self, hwnd: isize) -> Task<Message> {
@@ -3278,7 +3325,7 @@ impl App {
             E::SetPosition(p) => Message::Seek(p.0.as_secs_f32()),
             E::SetVolume(v) => Message::Vol(v.clamp(0.0, 1.0) as f32),
             E::Quit => Message::Close,
-            E::Raise => Message::Window(true),
+            E::Raise => Message::ShowWindow,
             _ => return Task::none(),
         };
         self.update(m)
@@ -3596,28 +3643,14 @@ impl App {
         use iced::mouse::{Button, Event as M};
         use iced::{Event, event, window::Event as W};
         let mut subs = vec![
-            event::listen_with(|e, status, _| match e {
-                Event::Window(W::Focused) => Some(act(|a| a.hidden = false)),
-                Event::Window(W::Unfocused) => Some(task(|_| {
-                    later(0.3, Message::Noop)
-                        .then(|_| iced::window::latest())
-                        .and_then(iced::window::is_minimized)
-                        .map(|m| {
-                            task(move |a| {
-                                let min = m == Some(true);
-                                a.hidden |= min;
-                                let tray = min && a.cfg.settings.min_tray && a.tray.is_some();
-                                Task::batch(tray.then(|| a.update(Message::Window(false))))
-                            })
-                        })
-                })),
-                Event::Window(W::CloseRequested) => {
-                    Some(task(|a| match a.tray.is_some() && a.cfg.settings.tray {
-                        true => a.update(Message::Window(false)),
-                        false => a.update(Message::Close),
-                    }))
-                }
-                Event::Window(W::Resized(s)) => Some(Message::Resize(s.width, s.height)),
+            event::listen_with(|e, status, id| match e {
+                Event::Window(
+                    e @ (W::Focused
+                    | W::Unfocused
+                    | W::CloseRequested
+                    | W::Opened { .. }
+                    | W::Resized(_)),
+                ) => Some(Message::Window(id, e)),
                 Event::Keyboard(K::KeyPressed { key, modifiers, .. }) => {
                     keys(&key, modifiers, status)
                 }
@@ -3745,9 +3778,7 @@ pub const KEYS: [KeyAction; 27] = [
             _ => a.modal = Some((String::new(), 3)),
         })
     }),
-    ("close", "Close the window", "C+W", || {
-        Message::Window(false)
-    }),
+    ("close", "Close the window", "C+W", || Message::CloseWindow),
     ("quit", "Quit", "C+Q", || Message::Close),
     ("log_out", "Log out", "Alt+Shift+F6", || Message::LogOut),
     ("toggle", "Play or pause", "Space", || Message::Toggle),

@@ -2002,7 +2002,7 @@ fn settings<'a>(app: &'a App) -> El<'a> {
         0 => (b, "No limit".into()),
         b => (b, format!("{b} kbps")),
     });
-    let zooms = [0.8f32, 0.9, 1.0, 1.1, 1.25, 1.5].map(|z| (z, format!("{:.0}%", z * 100.0)));
+    let zooms = Settings::ZOOMS.map(|z| (z, format!("{:.0}%", z * 100.0)));
     let formats = [
         ("", "Original"),
         ("mp3", "MP3"),
@@ -2015,36 +2015,20 @@ fn settings<'a>(app: &'a App) -> El<'a> {
         (2, "Add to the end"),
         (1, "Shuffle"),
     ];
-    let device = pick!(devices(app), device);
     let gain = [("off", "Off"), ("track", "Track"), ("album", "Album")];
-    let gain = pick!(gain, replaygain);
-    let preamp = num!(preamp_db, -15.0..=15.0, " dB");
-    let fallback = num!(fallback_db, -15.0..=15.0, " dB");
-    let fade = num!(crossfade_secs, 0.0..=12.0, " s");
     let pct = match st.scrobble_by_time {
         true => num!(scrobble_secs, 10.0..=600.0, " s"),
         false => num!(scrobble_pct, 10.0..=100.0, "%"),
     };
     let by = [(false, "Part of the track"), (true, "Time played")];
-    let by = pick!(by, scrobble_by_time);
-    let mode = pick!(modes, play_mode);
     let skip = text_input("live, remix, intro", &st.queue_skip);
     let skip = skip.on_input(|v| set(|s, v| s.queue_skip = v, v));
     let skip = skip.on_submit(Message::Noop).width(271);
     let skip = skip.style(theme::input([ELEVATED; 2], [GREY; 2], [0.0, 1.0], 4.0));
     let skip = skip.font(theme::fw(Normal)).padding([7, 12]).size(14);
-    let step = num!(seek_secs, 1.0..=30.0, " s");
-    let vol_step = num!(vol_step, 1.0..=25.0, "%");
     let align = pick!([(0u8, "Left"), (1, "Center"), (2, "Right")], lyrics_align);
-    let lag = num!(lyrics_offset, -5.0..=5.0, " s");
-    let size = num!(lyrics_size, 20.0..=48.0, " px");
-    let format = pick!(formats, transcode_format);
-    let rate = pick!(rates, transcode_max_bitrate);
-    let zoom = pick!(zooms, zoom);
     let banners_label =
         "Show artist banners from TheAudioDB (this sends artist names to TheAudioDB)";
-    let frame_label = "Use the system title bar on Wayland desktops that do not draw one";
-    let frame_label = format!("{frame_label} (restart to apply)");
     let tray_label = "Keep Navify in the system tray when you close the window";
     let none = [" (no system tray found)", ""][usize::from(app.tray.is_some())];
     let tray_label = format!("{tray_label}{none}");
@@ -2099,46 +2083,58 @@ fn settings<'a>(app: &'a App) -> El<'a> {
     let reset = theme::pill_btn(bold("Reset", 14.0), set(|s, ()| s.keys.clear(), ()));
     let mut rows = vec![
         head("Playback"),
-        line("Output device", device),
-        line("ReplayGain", gain),
-        line("Preamp", preamp),
-        line("Gain for tracks without ReplayGain", fallback),
+        line("Output device", pick!(devices(app), device)),
+        line("ReplayGain", pick!(gain, replaygain)),
+        line("Preamp", num!(preamp_db, -15.0..=15.0, " dB")),
+        line(
+            "Gain for tracks without ReplayGain",
+            num!(fallback_db, -15.0..=15.0, " dB"),
+        ),
         on!("Limit the gain to stop clipping", rg_clip),
-        line("Crossfade", fade),
-        line("Seek step for keys and media controls", step),
-        line("Volume step for keys and the mouse wheel", vol_step),
-        line("Action of the play buttons and double-click", mode),
+        line("Crossfade", num!(crossfade_secs, 0.0..=12.0, " s")),
+        line(
+            "Seek step for keys and media controls",
+            num!(seek_secs, 1.0..=30.0, " s"),
+        ),
+        line(
+            "Volume step for keys and the mouse wheel",
+            num!(vol_step, 1.0..=25.0, "%"),
+        ),
+        line(
+            "Action of the play buttons and double-click",
+            pick!(modes, play_mode),
+        ),
         head("Queue"),
         on!("Ask before you replace the queue", confirm_queue),
         line("Do not add songs with these words (use commas)", skip),
         head("Streaming"),
-        line("Transcode format", format),
-        line("Maximum bitrate", rate),
+        line("Transcode format", pick!(formats, transcode_format)),
+        line("Maximum bitrate", pick!(rates, transcode_max_bitrate)),
         head("Library"),
         on!("Sync the play queue with the server", queue_sync),
         on!("Send played tracks to the server (scrobble)", scrobble),
-        line("Scrobble by", by),
+        line("Scrobble by", pick!(by, scrobble_by_time)),
         line("Scrobble after", pct),
         head("Display"),
-        line("Zoom", zoom),
+        line("Zoom", pick!(zooms, zoom)),
         on!(banners_label, banners),
         on!("Show the rating column", ratings),
         on!("Show the play count column", plays),
         on!("Smooth scrolling", smooth),
         on!("Scroll the lyrics with the track", lyrics_follow),
-        line("Lyrics offset (positive shows the lines later)", lag),
-        line("Lyrics text size", size),
+        line(
+            "Lyrics offset (positive shows the lines later)",
+            num!(lyrics_offset, -5.0..=5.0, " s"),
+        ),
+        line("Lyrics text size", num!(lyrics_size, 20.0..=48.0, " px")),
         line("Lyrics alignment", align),
-    ];
-    rows.extend(cfg!(target_os = "linux").then(|| on!(frame_label, system_frame)));
-    rows.extend([
         on!(tray_label, tray),
         on!("Start minimized", start_min),
         on!("Show a notification when a new track starts", notify),
         on!("Keep the computer awake while music plays", awake),
         on!("Hide in the tray when you minimize the window", min_tray),
         head("Keyboard shortcuts"),
-    ]);
+    ];
     rows.extend(crate::app::KEYS.iter().map(|k| {
         let on = app.recording == Some(k.0);
         let label = match crate::app::key_label(app.binding(k.0)) {
@@ -2163,25 +2159,26 @@ fn settings<'a>(app: &'a App) -> El<'a> {
         line("Version", version),
     ]);
     let q = app.pl_find.as_deref().unwrap_or_default().to_lowercase();
-    let hit = rows.iter().map(|r| !r.0 && r.1.to_lowercase().contains(&q));
-    let hit: Vec<bool> = hit.collect();
-    let shown = |n: usize| {
-        let next = hit[n + 1..].iter().zip(&rows[n + 1..]);
-        let mut next = next.take_while(|(_, r)| !r.0);
-        hit[n] || rows[n].0 && next.any(|(h, _)| *h)
-    };
-    let shown: Vec<bool> = (0..rows.len()).map(shown).collect();
+    let mut visible = Vec::new();
+    let mut section = None;
+    for (heading, label, row) in rows {
+        if heading {
+            section = Some(row);
+        } else if q.is_empty() || label.to_lowercase().contains(&q) {
+            visible.extend(section.take());
+            visible.push(row);
+        }
+    }
     let bottom = iced::widget::tooltip::Position::Bottom;
     let shut = |m| tip(icon_btn(i::SEARCH, 16.0, m), "Search settings", bottom);
     let find = find_box(app, "Search settings", "setfind", 240.0, shut);
     let title = row![bold("Settings", 32.0), Space::new().width(Fill), find];
     let title = container(title.height(55)).padding(padding::bottom(4));
-    let rows = rows.into_iter().zip(shown).filter(|r| r.1).map(|r| r.0.2);
-    let none = hit.iter().all(|h| !h).then(|| {
+    let none = visible.is_empty().then(|| {
         let t = txt(format!("No settings match \"{q}\""), 16.0).color(SUB);
         container(t).padding(padding::top(PAD)).into()
     });
-    let col = column![title].extend(rows).extend(none).max_width(836);
+    let col = column![title].extend(visible).extend(none).max_width(836);
     container(col).padding(32).center_x(Fill).into()
 }
 
