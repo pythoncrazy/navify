@@ -85,13 +85,31 @@ pub fn list_y(app: &App) -> f32 {
     hero_h(app) + BAR + HEAD + [0.0, 42.0][usize::from(tools)]
 }
 
+pub(crate) fn matching_playlists<'a>(app: &'a App, q: &str) -> Vec<&'a Playlist> {
+    let q = q.to_lowercase();
+    let lists = app
+        .data::<Lib>("lib")
+        .into_iter()
+        .flat_map(|l| &l.playlists);
+    lists
+        .filter(|p| p.name.to_lowercase().contains(&q))
+        .collect()
+}
+
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
     let q = app.pl_more.as_deref().unwrap_or("").trim();
-    let hits = app.data::<Trio>(&format!("search:{q}"));
-    let hits = hits.filter(|_| !q.is_empty());
-    let recent = q.is_empty().then_some(&app.recent[..]);
-    let all = hits.map(|t| &t.2[..]).or(recent).unwrap_or(&[]);
-    all.iter().take(20)
+    let songs = if q.is_empty() {
+        &app.recent[..]
+    } else {
+        app.data::<Trio>(&format!("search:{q}"))
+            .map_or(&[][..], |t| &t.2)
+    };
+    songs.iter().take(20)
+}
+
+pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
+    let typed = app.pl_more.as_deref().is_some_and(|q| !q.trim().is_empty());
+    add_songs(app).take(if typed { 10 } else { 0 })
 }
 
 fn find_input<'a>(q: &str, id: &'static str) -> iced::widget::TextInput<'a, Message> {
@@ -1111,11 +1129,8 @@ fn finder<'a>(app: &'a App, p: &'a Playlist, empty: bool) -> El<'a> {
     let head = row![head, x].align_y(Center);
     let style = theme::input([ELEVATED; 2], [ELEVATED; 2], [0.0; 2], 4.0);
     let field = find_input(q, "plmore").width(360).size(14).style(style);
-    let q = q.trim();
-    let hits = app.data::<Trio>(&format!("search:{q}"));
-    let hits = hits.filter(|_| !q.is_empty());
     let w = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
-    let rows = hits.into_iter().flat_map(|t| t.2.iter().take(10)).map(|s| {
+    let rows = finder_songs(app).map(|s| {
         let art = cover(app, &s.cover, 40.0, false);
         let add = Message::PlAdd(p.id.clone(), vec![s.id.clone()]);
         let add = theme::pill_btn(bold("Add", 14.0), add);
@@ -1526,10 +1541,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
         return Some(container(col.width(w + 24.0)).center_x(Fill).into());
     }
     let (artists_res, albums_res, songs_res) = app.data::<Trio>(&app.route)?;
-    let ql = q.to_lowercase();
-    let pls = app.data::<Lib>("lib").map_or(&[][..], |l| &l.playlists[..]);
-    let pls = pls.iter().filter(|p| p.name.to_lowercase().contains(&ql));
-    let pls: Vec<&Playlist> = pls.collect();
+    let pls = matching_playlists(app, q);
     let only_pls = artists_res.is_empty() && albums_res.is_empty() && songs_res.is_empty();
     if only_pls && pls.is_empty() {
         let title = bold(format!("No results found for \u{201c}{q}\u{201d}"), 24.0);
@@ -1578,43 +1590,28 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
         _ => {
             let (top, mix) = search_hits((artists_res, albums_res, songs_res), q);
             let rw = (app.main_w() - 2.0 * PAD).min(1152.0);
+            let kinds = ["Artist", "Album", "Song"];
             let pick = |(k, i): Hit| {
-                let (cid, name, by, id, on, nav) = match k {
+                let (cid, name, id, on, nav, by): (&str, &str, &str, bool, _, &str) = match k {
                     0 => {
                         let a = &artists_res[i];
-                        (
-                            &a.cover,
-                            &a.name[..],
-                            "",
-                            &a.id[..],
-                            a.starred,
-                            go("artist", &a.id),
-                        )
+                        (&a.cover, &a.name, &a.id, a.starred, go("artist", &a.id), "")
                     }
                     1 => {
                         let a = &albums_res[i];
                         let nav = go("album", &a.id);
-                        (
-                            &a.cover,
-                            &a.name[..],
-                            &a.artist[..],
-                            &a.id[..],
-                            a.starred,
-                            nav,
-                        )
+                        (&a.cover, &a.name, &a.id, a.starred, nav, &a.artist)
                     }
                     _ => {
                         let s = &songs_res[i];
                         let nav = go("album", &s.album_id);
-                        (
-                            &s.cover,
-                            &s.title[..],
-                            &s.artist[..],
-                            &s.id[..],
-                            s.starred,
-                            nav,
-                        )
+                        (&s.cover, &s.title, &s.id, s.starred, nav, &s.artist)
                     }
+                };
+                let by = if k == 0 {
+                    kinds[k].to_owned()
+                } else {
+                    format!("{}{DOT}{by}", kinds[k])
                 };
                 let ctx = || format!("{}:{id}", ["artist", "album"][k]);
                 let live = match k {
@@ -1641,13 +1638,8 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
                     _ => heart_btn(id, on, 16.0),
                 }
             };
-            let kinds = ["Artist", "Album", "Song"];
             let top = top.map(|h| {
-                let (cid, name, artist, id, on, live, nav, play, menu) = pick(h);
-                let line = match h.0 {
-                    0 => kinds[0].to_string(),
-                    k => format!("{}{DOT}{artist}", kinds[k]),
-                };
+                let (cid, name, line, id, on, live, nav, play, menu) = pick(h);
                 let tw = rw - 32.0 - 72.0 - 24.0 - 3.0 * 16.0 - 100.0 - 48.0;
                 let text = column![ell(name, tw, 24.0, Bold), sub(line, 14.0)].spacing(2);
                 let green = theme::filled(play_icon(app, live), 19.0).color(BG).center();
@@ -1661,7 +1653,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
             });
             let tw = (rw - 28.0 - 120.0 - 32.0) * 6.0 / 7.0 - 60.0;
             let rows = mix.into_iter().enumerate().map(|(n, h)| -> El<'a> {
-                let (cid, name, artist, id, on, live, nav, play, menu) = pick(h);
+                let (cid, name, by, id, on, live, nav, play, menu) = pick(h);
                 let hk = format!("{}#m{n}", app.route);
                 let hot = app.hover.as_deref() == Some(hk.as_str());
                 let round = h.0 == 0;
@@ -1670,10 +1662,6 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
                 let over = btn(over, play.clone()).width(48).height(48);
                 let rad = if round { 24.0 } else { 4.0 };
                 let over = container(over).style(fill(Color { a: 0.5, ..BG }, rad));
-                let by = match h.0 {
-                    0 => kinds[0].into(),
-                    k => format!("{}{DOT}{artist}", kinds[k]),
-                };
                 let text = column![
                     ell(name, tw, 16.0, Normal),
                     ell(by, tw, 14.0, Normal).color(SUB)
@@ -1727,24 +1715,33 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
 }
 
 pub fn search_hits(t: (&[Artist], &[Album], &[Song]), q: &str) -> (Option<Hit>, Vec<Hit>) {
-    let names: [Vec<&str>; 3] = [
-        t.0.iter().map(|a| &*a.name).collect(),
-        t.1.iter().map(|a| a.name.as_str()).collect(),
-        t.2.iter().map(|s| s.title.as_str()).collect(),
-    ];
-    let (ql, names) = (q.to_lowercase(), &names);
-    let first = |f: &dyn Fn(String) -> bool| {
-        let at = |k: usize| names[k].iter().position(|n| f(n.to_lowercase()));
-        (0..3).find_map(|k| at(k).map(|i| (k, i)))
-    };
-    let top = first(&|n| n == ql).or_else(|| first(&|n| n.starts_with(&ql)));
-    let some = [2, 1, 0].into_iter().find(|&k| !names[k].is_empty());
-    let top = top.or(some.map(|k| (k, 0)));
-    let take = |k: usize, r: std::ops::Range<usize>| {
-        r.filter(move |&i| i < names[k].len()).map(move |i| (k, i))
-    };
-    let mix = take(2, 0..6).chain(take(0, 0..2)).chain(take(1, 0..4));
-    let mix = mix.chain(take(2, 6..10));
+    let lengths = [t.0.len(), t.1.len(), t.2.len()];
+    let q = q.to_lowercase();
+    let mut prefix = None;
+    let mut all = lengths
+        .into_iter()
+        .enumerate()
+        .flat_map(|(k, n)| (0..n).map(move |i| (k, i)));
+    let exact = all.find(|&(k, i)| {
+        let name: &str = match k {
+            0 => &t.0[i].name,
+            1 => &t.1[i].name,
+            _ => &t.2[i].title,
+        };
+        let name = name.to_lowercase();
+        if prefix.is_none() && name.starts_with(&q) {
+            prefix = Some((k, i));
+        }
+        name == q
+    });
+    let first = || (0..3).rev().find(|&k| lengths[k] != 0).map(|k| (k, 0));
+    let top = exact.or(prefix).or_else(first);
+    let order = [(2, 0..6), (0, 0..2), (1, 0..4), (2, 6..10)];
+    let mix = order.into_iter().flat_map(|(k, range)| {
+        range
+            .take_while(move |&i| i < lengths[k])
+            .map(move |i| (k, i))
+    });
     (top, mix.filter(|h| Some(*h) != top).collect())
 }
 

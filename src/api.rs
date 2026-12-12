@@ -158,6 +158,16 @@ pub struct Album {
     pub album_artists: Arc<[Artist]>,
 }
 
+impl Album {
+    pub(crate) fn by(&self, id: &str) -> bool {
+        self.artist_id == id || self.album_artists.iter().any(|a| *a.id == *id)
+    }
+
+    pub(crate) fn genre_names(&self) -> impl Iterator<Item = &String> {
+        self.genres.iter().map(|g| &g.name).chain([&self.genre])
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Song {
@@ -956,8 +966,7 @@ impl Session {
         }
         let q = json!({"role_artist_id": id, "_sort": "max_year", "_order": "DESC"});
         let (v, _): (Vec<Album>, _) = self.nd("album", q).await?;
-        let own = |a: &Album| a.artist_id == id || a.album_artists.iter().any(|x| *x.id == *id);
-        Ok(v.into_iter().filter(|a| !own(a)).collect())
+        Ok(v.into_iter().filter(|a| !a.by(id)).collect())
     }
 
     pub async fn top_songs(&self, id: &str) -> Result<Vec<Song>> {

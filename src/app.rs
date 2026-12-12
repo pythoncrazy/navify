@@ -994,18 +994,14 @@ impl App {
             let was = self.starred.insert(id, on);
             if let Some(mut s) = song {
                 let had = usize::from(was.unwrap_or(s.starred));
+                s.starred = on;
                 self.edit::<Lib>("lib", |l| {
                     l.liked = (l.liked + on as usize).saturating_sub(had);
                     l.songs.retain(|x| x.id != s.id);
-                    l.songs.splice(
-                        0..0,
-                        on.then(|| Song {
-                            starred: true,
-                            ..s.clone()
-                        }),
-                    );
+                    if on {
+                        l.songs.insert(0, s.clone());
+                    }
                 });
-                s.starred = on;
                 self.edit::<Page<Song>>("liked", |(items, total)| {
                     let had = items.iter().any(|x| x.id == s.id);
                     items.retain(|x| x.id != s.id);
@@ -1985,9 +1981,7 @@ impl App {
         }
         Some(match (kind, arg) {
             ("genres", _) => {
-                let all = albums
-                    .iter()
-                    .flat_map(|a| a.genres.iter().map(|g| &g.name).chain([&a.genre]));
+                let all = albums.iter().flat_map(Album::genre_names);
                 let mut all: Vec<&String> = all.filter(|g| !g.is_empty()).collect();
                 all.sort_by_cached_key(|g| (low(g), *g));
                 all.dedup();
@@ -2013,11 +2007,9 @@ impl App {
             }
             ("albums" | "genre", _) => {
                 let (sort, genre) = [(arg, None), ("", Some(arg))][usize::from(kind == "genre")];
-                let named = |a: &Album, g: &str| {
-                    let mut all = a.genres.iter().map(|x| &x.name).chain([&a.genre]);
-                    all.any(|x| x.eq_ignore_ascii_case(g))
+                let g = |a: &&Album| {
+                    genre.is_none_or(|g| a.genre_names().any(|n| n.eq_ignore_ascii_case(g)))
                 };
-                let g = |a: &&Album| genre.is_none_or(|g| named(a, g));
                 let mut v: Vec<Album> = albums.iter().filter(g).cloned().collect();
                 match sort {
                     "" | "newest" => v.sort_by_cached_key(|x| Reverse(x.created.clone())),
@@ -2036,12 +2028,11 @@ impl App {
             }
             ("artist" | "top" | "appears", id) => {
                 let on = |s: &&Song| *s.artist_id == *id || s.artists.iter().any(|a| *a.id == *id);
-                let own =
-                    |a: &Album| a.artist_id == id || a.album_artists.iter().any(|x| *x.id == *id);
                 match kind {
                     "artist" => {
                         let mut a = artists.iter().find(|a| *a.id == *id)?.clone();
-                        let mut v: Vec<Album> = albums.iter().filter(|a| own(a)).cloned().collect();
+                        let mut v: Vec<Album> =
+                            albums.iter().filter(|a| a.by(id)).cloned().collect();
                         v.sort_by_key(|a| Reverse(a.year));
                         a.song_count = v.iter().map(|x| x.song_count).sum();
                         Arc::new((a, v))
@@ -2057,7 +2048,7 @@ impl App {
                             songs.iter().filter(on).map(|s| &*s.album_id).collect();
                         let mut v: Vec<Album> = albums
                             .iter()
-                            .filter(|a| ids.contains(&*a.id) && !own(a))
+                            .filter(|a| ids.contains(&*a.id) && !a.by(id))
                             .cloned()
                             .collect();
                         v.sort_by_key(|a| Reverse(a.year));
@@ -2092,9 +2083,7 @@ impl App {
                 Arc::new((self.find_album(id).or_else(|| album(id))?, v))
             }
             "artist" => {
-                let by =
-                    |a: &&Album| a.artist_id == id || a.album_artists.iter().any(|x| *x.id == *id);
-                let mut v: Vec<Album> = albums.iter().filter(by).cloned().collect();
+                let mut v: Vec<Album> = albums.iter().filter(|a| a.by(id)).cloned().collect();
                 v.sort_by_key(|a| std::cmp::Reverse(a.year));
                 let artist = self
                     .find_artist(id)
@@ -3485,11 +3474,9 @@ impl App {
             let empty = s.is_empty() && p.song_count == 0;
             let empty = empty || (self.panel != 4 && self.pl_more.is_some());
             let s = self.songs_of(key).map_or(&s[..], |x| x.0);
-            let q = self.pl_more.as_deref().unwrap_or("").trim();
-            let hits = self.data::<Trio>(&format!("search:{q}"));
-            let hits = hits.filter(|_| empty && !q.is_empty());
-            let hits = hits.iter().flat_map(|t| t.2.iter().take(10));
-            small.extend(hits.map(|s| &*s.cover));
+            if empty {
+                small.extend(crate::pages::finder_songs(self).map(|s| &*s.cover));
+            }
             head.push(&p.cover);
             small.extend(s[rows(s)].iter().map(|s| &*s.cover));
         } else if let Some((s, _)) = self.data::<Page<Song>>(key) {
@@ -3532,17 +3519,11 @@ impl App {
             big.extend(p[tiles(p.len())].iter().map(|a| &*a.cover));
         } else if let Some((ar, al, sg)) = self.data::<Trio>(key) {
             let q = key.strip_prefix("search:").unwrap_or("");
-            let cid = |(k, i): (usize, usize)| {
-                [
-                    &ar.get(i).map(|a| &*a.cover),
-                    &al.get(i).map(|a| &*a.cover),
-                    &sg.get(i).map(|s| &*s.cover),
-                ][k]
-                    .expect("a search hit")
+            let cid = |(k, i): (usize, usize)| match k {
+                0 => &*ar[i].cover,
+                1 => &*al[i].cover,
+                _ => &*sg[i].cover,
             };
-            let ql = q.to_lowercase();
-            let pls = pls.iter().filter(|p| p.name.to_lowercase().contains(&ql));
-            let pls: Vec<_> = pls.collect();
             match self.search_tab {
                 0 if !ar.is_empty() || !al.is_empty() || !sg.is_empty() => {
                     let (top, mix) = crate::pages::search_hits((ar, al, sg), q);
@@ -3552,7 +3533,10 @@ impl App {
                 1 => small.extend(sg.iter().map(|s| &*s.cover)),
                 2 => big.extend(al[tiles(al.len())].iter().map(|a| &*a.cover)),
                 3 => big.extend(ar[tiles(ar.len())].iter().map(|a| &*a.cover)),
-                _ => big.extend(pls[tiles(pls.len())].iter().map(|p| &*p.cover)),
+                _ => {
+                    let pls = crate::pages::matching_playlists(self, q);
+                    big.extend(pls[tiles(pls.len())].iter().map(|p| &*p.cover));
+                }
             }
         } else if let Some(gs) = self
             .data::<Vec<crate::api::Genre>>("genres")
@@ -3582,10 +3566,11 @@ impl App {
         let now = self.current_song().map(|s| &*s.cover);
         small.extend(now);
         let ahead = [0, 1, 100, 0, 0][self.panel as usize];
-        let add = crate::pages::add_songs(self).filter(|_| self.panel == 4);
-        small.extend(add.map(|s| &*s.cover));
-        let recent = crate::pages::recent(self).filter(|_| self.panel == 2 && self.recent_tab);
-        small.extend(recent.map(|s| &*s.cover));
+        match self.panel {
+            4 => small.extend(crate::pages::add_songs(self).map(|s| &*s.cover)),
+            2 if self.recent_tab => small.extend(crate::pages::recent(self).map(|s| &*s.cover)),
+            _ => {}
+        }
         let next = (self.index + 1..self.queue.len()).take(ahead);
         small.extend(next.map(|n| &*self.queue[self.real_at(n)].cover));
         let (rows, span) = crate::view::lib_rows(self);

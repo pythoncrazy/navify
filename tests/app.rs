@@ -496,3 +496,23 @@ fn a_late_window_event_cannot_change_a_new_window() {
     assert_eq!(app.view_size(), size);
     assert!(!app.hidden);
 }
+
+#[test]
+fn search_prefers_exact_names_and_shows_the_top_hit_once() {
+    let artists = [Artist {
+        name: "Another".into(),
+        ..Artist::default()
+    }];
+    let albums = [Album {
+        name: "An".into(),
+        ..Album::default()
+    }];
+    let songs = [Song {
+        title: "An".into(),
+        ..Song::default()
+    }];
+    let hits = |q| navify::pages::search_hits((&artists, &albums, &songs), q);
+    assert_eq!(hits("AN"), (Some((1, 0)), vec![(2, 0), (0, 0)]));
+    assert_eq!(hits("a").0, Some((0, 0)));
+    assert_eq!(hits("other").0, Some((2, 0)));
+}
