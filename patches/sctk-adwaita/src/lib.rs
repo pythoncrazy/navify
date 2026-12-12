@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tiny_skia::{Color, FillRule, Mask, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Point, Rect, Transform};
+use tiny_skia::{Color, FillRule, Mask, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Transform};
 
 use smithay_client_toolkit::reexports::client::backend::ObjectId;
 use smithay_client_toolkit::reexports::client::protocol::wl_shm;
@@ -180,44 +180,22 @@ where
         let right_corner_x = (header_width + BORDER_SIZE).saturating_sub(RESIZE_HANDLE_CORNER_SIZE);
         let top_corner_y = RESIZE_HANDLE_CORNER_SIZE;
         let bottom_corner_y = side_height.saturating_sub(RESIZE_HANDLE_CORNER_SIZE);
+        use Location::*;
+        let edge = |p: f64, lo: u32, hi: u32, first, middle, last| {
+            if p <= f64::from(lo) {
+                first
+            } else if p >= f64::from(hi) {
+                last
+            } else {
+                middle
+            }
+        };
         match location {
-            Location::Head | Location::Button(_) => self.buttons.find_button(x, y),
-            Location::Top | Location::TopLeft | Location::TopRight => {
-                if x <= f64::from(left_corner_x) {
-                    Location::TopLeft
-                } else if x >= f64::from(right_corner_x) {
-                    Location::TopRight
-                } else {
-                    Location::Top
-                }
-            }
-            Location::Bottom | Location::BottomLeft | Location::BottomRight => {
-                if x <= f64::from(left_corner_x) {
-                    Location::BottomLeft
-                } else if x >= f64::from(right_corner_x) {
-                    Location::BottomRight
-                } else {
-                    Location::Bottom
-                }
-            }
-            Location::Left => {
-                if y <= f64::from(top_corner_y) {
-                    Location::TopLeft
-                } else if y >= f64::from(bottom_corner_y) {
-                    Location::BottomLeft
-                } else {
-                    Location::Left
-                }
-            }
-            Location::Right => {
-                if y <= f64::from(top_corner_y) {
-                    Location::TopRight
-                } else if y >= f64::from(bottom_corner_y) {
-                    Location::BottomRight
-                } else {
-                    Location::Right
-                }
-            }
+            Head | Button(_) => self.buttons.find_button(x, y),
+            Top | TopLeft | TopRight => edge(x, left_corner_x, right_corner_x, TopLeft, Top, TopRight),
+            Bottom | BottomLeft | BottomRight => edge(x, left_corner_x, right_corner_x, BottomLeft, Bottom, BottomRight),
+            Left => edge(y, top_corner_y, bottom_corner_y, TopLeft, Left, BottomLeft),
+            Right => edge(y, top_corner_y, bottom_corner_y, TopRight, Right, BottomRight),
             other => other,
         }
     }
@@ -599,38 +577,23 @@ fn draw_headerbar(
         let left_buttons_end_x = buttons.left_buttons_end_x().unwrap_or(0.0) * scale;
         let right_buttons_start_x = buttons.right_buttons_start_x().unwrap_or(header_w / scale) * scale;
 
-        {
-            // We have enough space to center text
-            let (x, y, text_canvas_start_x) =
-                if (x + text_w < right_buttons_start_x - offset_x) && (x > left_buttons_end_x + offset_x) {
-                    let text_canvas_start_x = x;
-
-                    (x, y, text_canvas_start_x)
-                } else {
-                    let x = left_buttons_end_x + offset_x;
-                    let text_canvas_start_x = left_buttons_end_x + offset_x;
-
-                    (x, y, text_canvas_start_x)
-                };
-
-            let text_canvas_end_x = right_buttons_start_x - x - offset_x;
-            // Ensure that text start within the bounds.
-            let x = x.max(margin_h + offset_x);
-
-            if let Some(clip) = Rect::from_xywh(text_canvas_start_x, 0., text_canvas_end_x, canvas_h) {
-                if let Some(mut mask) = Mask::new(canvas_w as u32, canvas_h as u32) {
-                    mask.fill_path(&PathBuilder::from_rect(clip), FillRule::Winding, false, Transform::identity());
-                    pixmap.draw_pixmap(
-                        x.round() as i32,
-                        y as i32,
-                        text_pixmap.as_ref(),
-                        &PixmapPaint::default(),
-                        Transform::identity(),
-                        Some(&mask),
-                    );
-                } else {
-                    log::error!("Invalid mask width and height: w: {}, h: {}", canvas_w as u32, canvas_h as u32);
-                }
+        let start = left_buttons_end_x + offset_x;
+        let end = right_buttons_start_x - offset_x;
+        let start = if x > start && x + text_w < end { x } else { start };
+        let x = start.max(margin_h + offset_x);
+        if let Some(clip) = Rect::from_xywh(start, 0., end - start, canvas_h) {
+            if let Some(mut mask) = Mask::new(canvas_w as u32, canvas_h as u32) {
+                mask.fill_path(&PathBuilder::from_rect(clip), FillRule::Winding, false, Transform::identity());
+                pixmap.draw_pixmap(
+                    x.round() as i32,
+                    y as i32,
+                    text_pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    Some(&mask),
+                );
+            } else {
+                log::error!("Invalid mask width and height: w: {}, h: {}", canvas_w as u32, canvas_h as u32);
             }
         }
     }
@@ -644,63 +607,24 @@ fn draw_headerbar_bg(pixmap: &mut PixmapMut, scale: f32, colors: &ColorMap, stat
     let w = pixmap.width() as f32;
     let h = pixmap.height() as f32;
 
-    let radius =
+    let r =
         if state.intersects(WindowState::MAXIMIZED | WindowState::TILED) { 0. } else { CORNER_RADIUS as f32 * scale };
-
-    let bg = rounded_headerbar_shape(0., 0., w, h, radius)?;
+    let k = r * 0.552_284_8;
+    let mut path = PathBuilder::new();
+    path.move_to(0., h);
+    path.line_to(0., r);
+    path.cubic_to(0., r - k, r - k, 0., r, 0.);
+    path.line_to(w - r, 0.);
+    path.cubic_to(w - r + k, 0., w, r - k, w, r);
+    path.line_to(w, h);
+    path.close();
+    let bg = path.finish()?;
 
     pixmap.fill_path(&bg, &colors.headerbar_paint(), FillRule::Winding, Transform::identity(), None);
 
     pixmap.fill_rect(Rect::from_xywh(0., h - 1., w, h)?, &colors.border_paint(), Transform::identity(), None);
 
     Some(())
-}
-
-fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path> {
-    // https://stackoverflow.com/a/27863181
-    let cubic_bezier_circle = 0.552_284_8 * radius;
-
-    let mut pb = PathBuilder::new();
-    let mut cursor = Point::from_xy(x, y);
-
-    // !!!
-    // This code is heavily "inspired" by https://gitlab.com/snakedye/snui/
-    // So technically it should be licensed under MPL-2.0, sorry about that 🥺 👉👈
-    // !!!
-
-    // Positioning the cursor
-    cursor.y += radius;
-    pb.move_to(cursor.x, cursor.y);
-
-    // Drawing the outline
-    let next = Point::from_xy(cursor.x + radius, cursor.y - radius);
-    pb.cubic_to(cursor.x, cursor.y - cubic_bezier_circle, next.x - cubic_bezier_circle, next.y, next.x, next.y);
-    cursor = next;
-    pb.line_to(
-        {
-            cursor.x = x + width - radius;
-            cursor.x
-        },
-        cursor.y,
-    );
-    let next = Point::from_xy(cursor.x + radius, cursor.y + radius);
-    pb.cubic_to(cursor.x + cubic_bezier_circle, cursor.y, next.x, next.y - cubic_bezier_circle, next.x, next.y);
-    cursor = next;
-    pb.line_to(cursor.x, {
-        cursor.y = y + height;
-        cursor.y
-    });
-    pb.line_to(
-        {
-            cursor.x = x;
-            cursor.x
-        },
-        cursor.y,
-    );
-
-    pb.close();
-
-    pb.finish()
 }
 
 // returns horizontal margin, logical points

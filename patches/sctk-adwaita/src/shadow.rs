@@ -1,6 +1,6 @@
 use crate::{parts::DecorationParts, theme};
 use std::collections::BTreeMap;
-use tiny_skia::{Pixmap, PixmapMut, PixmapRef, Point, PremultipliedColorU8};
+use tiny_skia::{Pixmap, PixmapMut, Point, PremultipliedColorU8};
 
 // These values were generated from a screenshot of an libadwaita window using a script.
 // For more details see: https://github.com/PolyMeilex/sctk-adwaita/pull/43
@@ -54,273 +54,83 @@ impl RenderedShadow {
         RenderedShadow { side, edges }
     }
 
-    fn side_draw(
-        &self,
-        flipped: bool,
-        rotated: bool,
-        stack: usize,
-        dst_pixmap: &mut PixmapMut,
-        dst_left: usize,
-        dst_top: usize,
-    ) {
-        fn iter_copy<'a>(
-            src: impl Iterator<Item = &'a PremultipliedColorU8>,
-            dst: impl Iterator<Item = &'a mut PremultipliedColorU8>,
-        ) {
-            src.zip(dst).for_each(|(src, dst)| *dst = *src)
-        }
-
-        let dst_width = dst_pixmap.width() as usize;
-        let dst_pixels = dst_pixmap.pixels_mut();
-        match (flipped, rotated) {
-            (false, false) => (0..stack).for_each(|i| {
-                let dst = dst_pixels.iter_mut().skip((dst_top + i) * dst_width + dst_left);
-                iter_copy(self.side.pixels().iter(), dst);
-            }),
-            (false, true) => (0..stack).for_each(|i| {
-                let dst = dst_pixels.iter_mut().skip(dst_top * dst_width + dst_left + i).step_by(dst_width);
-                iter_copy(self.side.pixels().iter(), dst);
-            }),
-            (true, false) => (0..stack).for_each(|i| {
-                let dst = dst_pixels.iter_mut().skip((dst_top + i) * dst_width + dst_left);
-                iter_copy(self.side.pixels().iter().rev(), dst);
-            }),
-            (true, true) => (0..stack).for_each(|i| {
-                let dst = dst_pixels.iter_mut().skip(dst_top * dst_width + dst_left + i).step_by(dst_width);
-                iter_copy(self.side.pixels().iter().rev(), dst);
-            }),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn edges_draw(
-        &self,
-        src_x_offset: isize,
-        src_y_offset: isize,
-        dst_pixmap: &mut PixmapMut,
-        dst_rect_left: usize,
-        dst_rect_top: usize,
-        dst_rect_width: usize,
-        dst_rect_height: usize,
-    ) {
-        let src_width = self.edges.width() as usize;
-        let src_pixels = self.edges.pixels();
-        let dst_width = dst_pixmap.width() as usize;
-        let dst_pixels = dst_pixmap.pixels_mut();
-        for y in 0..dst_rect_height {
-            let dst_y = dst_rect_top + y;
-            let src_y = y as isize + src_y_offset;
-            if src_y < 0 {
-                continue;
+    fn draw(&self, dst: &mut PixmapMut, scale: u32, part: usize) {
+        use DecorationParts as P;
+        let (w, h) = (dst.width() as usize, dst.height() as usize);
+        let s = (SHADOW_SIZE * scale) as usize;
+        let b = (theme::VISIBLE_BORDER_SIZE * scale) as usize;
+        let r = (theme::CORNER_RADIUS * scale) as usize;
+        let mid = s + r;
+        let stride = self.edges.width() as usize;
+        let edges = self.edges.pixels();
+        let side = self.side.pixels();
+        let pixels = dst.pixels_mut();
+        let mut corner = |(x, y): (usize, usize), (sx, sy): (usize, usize), width: usize, height: usize| {
+            let n = width.min(w.saturating_sub(x)).min(stride - sx);
+            if n == 0 {
+                return;
             }
-
-            let src_y = src_y as usize;
-            for x in 0..dst_rect_width {
-                let dst_x = dst_rect_left + x;
-                let src_x = x as isize + src_x_offset;
-                if src_x < 0 {
-                    continue;
-                }
-
-                let src = src_pixels.get(src_y * src_width + src_x as usize);
-                let dst = dst_pixels.get_mut(dst_y * dst_width + dst_x);
-                if let (Some(src), Some(dst)) = (src, dst) {
-                    *dst = *src;
+            for i in 0..height.min(h.saturating_sub(y)).min(stride - sy) {
+                let to = (y + i) * w + x;
+                let from = (sy + i) * stride + sx;
+                pixels[to..to + n].copy_from_slice(&edges[from..from + n]);
+            }
+        };
+        match part {
+            P::TOP | P::BOTTOM => {
+                let top = part == P::TOP;
+                let (y, sy) = if top { (b, 0) } else { (0, mid + r - b) };
+                let right = mid.max(w.saturating_sub(mid));
+                corner((0, y), (0, sy), mid, h);
+                corner((right, y), (mid, sy), mid, h);
+                if right > mid {
+                    for (i, row) in pixels.chunks_exact_mut(w).skip(b).take(s).enumerate() {
+                        row[mid..right].fill(side[if top { s - 1 - i } else { i }]);
+                    }
                 }
             }
-        }
-    }
-
-    fn draw(&self, dst_pixmap: &mut PixmapMut, scale: u32, part_idx: usize) {
-        let shadow_size = (SHADOW_SIZE * scale) as usize;
-        let visible_border_size = (theme::VISIBLE_BORDER_SIZE * scale) as usize;
-        let corner_radius = (theme::CORNER_RADIUS * scale) as usize;
-        assert!(corner_radius > visible_border_size);
-
-        let dst_width = dst_pixmap.width() as usize;
-        let dst_height = dst_pixmap.height() as usize;
-        let edges_half = self.edges.width() as usize / 2;
-        match part_idx {
-            DecorationParts::TOP => {
-                let left_edge_width = edges_half;
-                let right_edge_width = edges_half;
-                let side_width = dst_width.saturating_sub(left_edge_width).saturating_sub(right_edge_width);
-
-                self.edges_draw(0, -(visible_border_size as isize), dst_pixmap, 0, 0, left_edge_width, dst_height);
-
-                self.side_draw(true, true, side_width, dst_pixmap, left_edge_width, visible_border_size);
-
-                self.edges_draw(
-                    edges_half as isize,
-                    -(visible_border_size as isize),
-                    dst_pixmap,
-                    left_edge_width + side_width,
-                    0,
-                    right_edge_width,
-                    dst_height,
-                );
+            P::LEFT | P::RIGHT => {
+                let left = part == P::LEFT;
+                let (x, sx) = if left { (0, 0) } else { (b, mid + r) };
+                let bottom = r.max(h.saturating_sub(r - b));
+                corner((x, 0), (sx, s), s, r);
+                corner((x, bottom), (sx, mid), s, r - b);
+                for row in pixels.chunks_exact_mut(w).take(bottom).skip(r) {
+                    if left {
+                        for (dst, src) in row.iter_mut().zip(side.iter().rev()) {
+                            *dst = *src;
+                        }
+                    } else {
+                        row[b..b + s].copy_from_slice(side);
+                    }
+                }
             }
-            DecorationParts::LEFT => {
-                let top_edge_height = corner_radius;
-                let bottom_edge_height = corner_radius - visible_border_size;
-                let side_height = dst_height.saturating_sub(top_edge_height).saturating_sub(bottom_edge_height);
-
-                self.edges_draw(
-                    0,
-                    shadow_size as isize,
-                    dst_pixmap,
-                    0,
-                    0,
-                    dst_width.saturating_sub(visible_border_size),
-                    top_edge_height,
-                );
-
-                self.side_draw(true, false, side_height, dst_pixmap, 0, top_edge_height);
-
-                self.edges_draw(
-                    0,
-                    edges_half as isize,
-                    dst_pixmap,
-                    0,
-                    top_edge_height + side_height,
-                    dst_width.saturating_sub(visible_border_size),
-                    bottom_edge_height,
-                );
-            }
-            DecorationParts::RIGHT => {
-                let top_edge_height = corner_radius;
-                let bottom_edge_height = corner_radius - visible_border_size;
-                let side_height = dst_height.saturating_sub(top_edge_height).saturating_sub(bottom_edge_height);
-
-                self.edges_draw(
-                    edges_half as isize + corner_radius as isize,
-                    shadow_size as isize,
-                    dst_pixmap,
-                    visible_border_size,
-                    0,
-                    dst_width.saturating_sub(visible_border_size),
-                    top_edge_height,
-                );
-
-                self.side_draw(false, false, side_height, dst_pixmap, visible_border_size, top_edge_height);
-
-                self.edges_draw(
-                    edges_half as isize + corner_radius as isize,
-                    edges_half as isize,
-                    dst_pixmap,
-                    visible_border_size,
-                    top_edge_height + side_height,
-                    dst_width.saturating_sub(visible_border_size),
-                    bottom_edge_height,
-                );
-            }
-            DecorationParts::BOTTOM => {
-                let left_edge_width = edges_half;
-                let right_edge_width = edges_half;
-                let side_width = dst_width.saturating_sub(left_edge_width).saturating_sub(right_edge_width);
-
-                self.edges_draw(
-                    0,
-                    edges_half as isize + (corner_radius - visible_border_size) as isize,
-                    dst_pixmap,
-                    0,
-                    0,
-                    left_edge_width,
-                    dst_height,
-                );
-
-                self.side_draw(false, true, side_width, dst_pixmap, left_edge_width, visible_border_size);
-
-                self.edges_draw(
-                    edges_half as isize,
-                    edges_half as isize + (corner_radius - visible_border_size) as isize,
-                    dst_pixmap,
-                    left_edge_width + side_width,
-                    0,
-                    right_edge_width,
-                    dst_height,
-                );
-            }
-            DecorationParts::HEADER => {
-                self.edges_draw(
-                    shadow_size as isize,
-                    shadow_size as isize,
-                    dst_pixmap,
-                    0,
-                    0,
-                    corner_radius,
-                    corner_radius,
-                );
-
-                self.edges_draw(
-                    edges_half as isize,
-                    shadow_size as isize,
-                    dst_pixmap,
-                    dst_width.saturating_sub(corner_radius),
-                    0,
-                    corner_radius,
-                    corner_radius,
-                );
+            P::HEADER => {
+                corner((0, 0), (s, s), r, r);
+                corner((w.saturating_sub(r), 0), (mid, s), r, r);
             }
             _ => unreachable!(),
         }
     }
 }
 
-#[derive(Debug)]
-struct CachedPart {
-    pixmap: Pixmap,
-    scale: u32,
-    active: bool,
-}
-
-impl CachedPart {
-    fn new(dst_pixmap: &PixmapRef, rendered: &RenderedShadow, scale: u32, active: bool, part_idx: usize) -> CachedPart {
-        #[allow(clippy::unwrap_used)]
-        let mut pixmap = Pixmap::new(dst_pixmap.width(), dst_pixmap.height()).unwrap();
-        rendered.draw(&mut pixmap.as_mut(), scale, part_idx);
-
-        CachedPart { pixmap, scale, active }
-    }
-
-    fn matches(&self, dst_pixmap: &PixmapRef, dst_scale: u32, dst_active: bool) -> bool {
-        self.pixmap.width() == dst_pixmap.width()
-            && self.pixmap.height() == dst_pixmap.height()
-            && self.scale == dst_scale
-            && self.active == dst_active
-    }
-
-    fn draw(&self, dst_pixmap: &mut PixmapMut) {
-        let src_data = self.pixmap.data();
-        dst_pixmap.data_mut()[..src_data.len()].copy_from_slice(src_data);
-    }
-}
-
 #[derive(Default, Debug)]
 pub struct Shadow {
-    part_cache: [Option<CachedPart>; 5],
-    // (scale, active) -> RenderedShadow
+    parts: [Option<(u32, bool, Pixmap)>; 5],
     rendered: BTreeMap<(u32, bool), RenderedShadow>,
 }
 
 impl Shadow {
-    pub fn draw(&mut self, pixmap: &mut PixmapMut, scale: u32, active: bool, part_idx: usize) {
-        let cache = &mut self.part_cache[part_idx];
-
-        if let Some(cache_value) = cache {
-            if !cache_value.matches(&pixmap.as_ref(), scale, active) {
-                *cache = None;
-            }
+    pub fn draw(&mut self, dst: &mut PixmapMut, scale: u32, active: bool, part: usize) {
+        let cache = &mut self.parts[part];
+        let (w, h) = (dst.width(), dst.height());
+        if cache.as_ref().is_none_or(|(s, a, p)| (*s, *a, p.width(), p.height()) != (scale, active, w, h)) {
+            let shadow = self.rendered.entry((scale, active)).or_insert_with(|| RenderedShadow::new(scale, active));
+            let mut pixels = Pixmap::new(w, h).expect("valid destination size");
+            shadow.draw(&mut pixels.as_mut(), scale, part);
+            *cache = Some((scale, active, pixels));
         }
-
-        if cache.is_none() {
-            let rendered = self.rendered.entry((scale, active)).or_insert_with(|| RenderedShadow::new(scale, active));
-
-            *cache = Some(CachedPart::new(&pixmap.as_ref(), rendered, scale, active, part_idx));
-        }
-
-        // We filled the cache above.
-        #[allow(clippy::unwrap_used)]
-        cache.as_ref().unwrap().draw(pixmap);
+        let (_, _, pixels) = cache.as_ref().expect("cached shadow");
+        dst.data_mut().copy_from_slice(pixels.data());
     }
 }

@@ -1,4 +1,3 @@
-use log::{debug, warn};
 use smithay_client_toolkit::reexports::csd_frame::{WindowManagerCapabilities, WindowState};
 use tiny_skia::{FillRule, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
@@ -7,28 +6,34 @@ use crate::{Location, SkiaResult};
 
 #[derive(Debug)]
 pub(crate) struct Buttons {
-    // Sorted by order vec of buttons for the left and right sides
+    layout: [Vec<ButtonKind>; 2],
     buttons_left: Vec<Button>,
     buttons_right: Vec<Button>,
-    layout_config: Option<(String, String)>,
-}
-
-type ButtonLayout = (Vec<Button>, Vec<Button>);
-
-impl Default for Buttons {
-    fn default() -> Self {
-        let (buttons_left, buttons_right) = Buttons::get_default_buttons_layout();
-
-        Self { buttons_left, buttons_right, layout_config: None }
-    }
 }
 
 impl Buttons {
-    pub fn new(layout_config: Option<(String, String)>) -> Self {
-        match Buttons::parse_button_layout(layout_config.clone()) {
-            Some((buttons_left, buttons_right)) => Self { buttons_left, buttons_right, layout_config },
-            _ => Self::default(),
+    pub fn new(layout: Option<(String, String)>) -> Self {
+        let parse = |s: &str| {
+            s.split(',')
+                .take(3)
+                .filter_map(|name| match name {
+                    "close" => Some(ButtonKind::Close),
+                    "maximize" => Some(ButtonKind::Maximize),
+                    "minimize" => Some(ButtonKind::Minimize),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (left, right) = layout.unwrap_or_default();
+        let left = parse(&left);
+        let mut right = parse(&right);
+        if left.is_empty() && right.is_empty() {
+            right = vec![ButtonKind::Minimize, ButtonKind::Maximize, ButtonKind::Close];
         }
+        right.reverse();
+        let mut buttons = Self { layout: [left, right], buttons_left: Vec::new(), buttons_right: Vec::new() };
+        buttons.update_wm_capabilities(WindowManagerCapabilities::all());
+        buttons
     }
 
     /// Rearrange the buttons with the new width.
@@ -71,25 +76,14 @@ impl Buttons {
         Location::Head
     }
 
-    pub fn update_wm_capabilities(&mut self, wm_capabilites: WindowManagerCapabilities) {
-        let supports_maximize = wm_capabilites.contains(WindowManagerCapabilities::MAXIMIZE);
-        let supports_minimize = wm_capabilites.contains(WindowManagerCapabilities::MINIMIZE);
-
-        self.update_buttons(supports_maximize, supports_minimize);
-    }
-
-    pub fn update_buttons(&mut self, supports_maximize: bool, supports_minimize: bool) {
-        let is_supported = |button: &Button| match button.kind {
+    pub fn update_wm_capabilities(&mut self, caps: WindowManagerCapabilities) {
+        let supported = |kind: &ButtonKind| match kind {
             ButtonKind::Close => true,
-            ButtonKind::Maximize => supports_maximize,
-            ButtonKind::Minimize => supports_minimize,
+            ButtonKind::Maximize => caps.contains(WindowManagerCapabilities::MAXIMIZE),
+            ButtonKind::Minimize => caps.contains(WindowManagerCapabilities::MINIMIZE),
         };
-
-        let (buttons_left, buttons_right) = Buttons::parse_button_layout(self.layout_config.clone())
-            .unwrap_or_else(Buttons::get_default_buttons_layout);
-
-        self.buttons_left = buttons_left.into_iter().filter(is_supported).collect();
-        self.buttons_right = buttons_right.into_iter().filter(is_supported).collect();
+        [self.buttons_left, self.buttons_right] =
+            self.layout.each_ref().map(|side| side.iter().copied().filter(supported).map(Button::new).collect());
     }
 
     pub fn right_buttons_start_x(&self) -> Option<f32> {
@@ -119,70 +113,9 @@ impl Buttons {
 
     /// The buttons that fit between `start_x` and `end_x`.
     pub fn visible(&self, start_x: f32, end_x: f32) -> impl Iterator<Item = &Button> {
-        let left_buttons_right_limit = self.right_buttons_start_x().unwrap_or(end_x).min(end_x) - metrics().spacing;
-        let buttons_left = self.buttons_left.iter().map(|x| (x, Side::Left));
-        let buttons_right = self.buttons_right.iter().map(|x| (x, Side::Right));
-
-        buttons_left
-            .chain(buttons_right)
-            .filter(move |(button, side)| {
-                button.x() >= start_x && button.end_x() <= end_x
-                // If we have buttons from both sides and they overlap, prefer the right side
-                && (*side == Side::Right || button.end_x() < left_buttons_right_limit)
-            })
-            .map(|(button, _)| button)
-    }
-
-    fn parse_button_layout(sides: Option<(String, String)>) -> Option<ButtonLayout> {
-        let Some((left_side, right_side)) = sides else {
-            return None;
-        };
-
-        let buttons_left = Buttons::parse_button_layout_side(left_side, Side::Left);
-        let buttons_right = Buttons::parse_button_layout_side(right_side, Side::Right);
-
-        if buttons_left.is_empty() && buttons_right.is_empty() {
-            warn!("No valid buttons found in configuration");
-            return None;
-        }
-
-        Some((buttons_left, buttons_right))
-    }
-
-    fn parse_button_layout_side(config: String, side: Side) -> Vec<Button> {
-        let mut buttons: Vec<Button> = vec![];
-
-        for button in config.split(',').take(3) {
-            let button_kind = match button {
-                "close" => ButtonKind::Close,
-                "maximize" => ButtonKind::Maximize,
-                "minimize" => ButtonKind::Minimize,
-                "appmenu" => {
-                    debug!("Ignoring \"appmenu\" button");
-                    continue;
-                }
-                _ => {
-                    warn!("Ignoring unknown button type: {button}");
-                    continue;
-                }
-            };
-
-            buttons.push(Button::new(button_kind));
-        }
-
-        // For the right side, we need to revert the order
-        if side == Side::Right {
-            buttons.into_iter().rev().collect()
-        } else {
-            buttons
-        }
-    }
-
-    fn get_default_buttons_layout() -> ButtonLayout {
-        (
-            vec![],
-            vec![Button::new(ButtonKind::Close), Button::new(ButtonKind::Maximize), Button::new(ButtonKind::Minimize)],
-        )
+        let limit = self.right_buttons_start_x().unwrap_or(end_x).min(end_x) - metrics().spacing;
+        let left = self.buttons_left.iter().filter(move |b| b.end_x() < limit);
+        left.chain(&self.buttons_right).filter(move |b| b.x() >= start_x && b.end_x() <= end_x)
     }
 }
 
@@ -261,88 +194,36 @@ impl Button {
         button_icon_paint.anti_alias = self.kind == ButtonKind::Close;
 
         // Draw the icon.
-        match self.kind {
+        let mut path = PathBuilder::new();
+        let d = 4.0 * scale;
+        let width = match self.kind {
+            ButtonKind::Minimize => {
+                pixmap.fill_rect(Rect::from_xywh(x - d, y + d, 2.0 * d, scale)?, &button_icon_paint, Transform::identity(), None);
+                return Some(());
+            }
             ButtonKind::Close => {
-                let x_icon = {
-                    let size = 3.5 * scale;
-                    let mut pb = PathBuilder::new();
-
-                    {
-                        let sx = x - size;
-                        let sy = y - size;
-                        let ex = x + size;
-                        let ey = y + size;
-
-                        pb.move_to(sx, sy);
-                        pb.line_to(ex, ey);
-                        pb.close();
-                    }
-
-                    {
-                        let sx = x - size;
-                        let sy = y + size;
-                        let ex = x + size;
-                        let ey = y - size;
-
-                        pb.move_to(sx, sy);
-                        pb.line_to(ex, ey);
-                        pb.close();
-                    }
-
-                    pb.finish()?
-                };
-
-                pixmap.stroke_path(
-                    &x_icon,
-                    &button_icon_paint,
-                    &Stroke { width: 1.1 * scale, ..Default::default() },
-                    Transform::identity(),
-                    None,
-                );
+                let r = 3.5 * scale;
+                for dy in [-r, r] {
+                    path.move_to(x - r, y + dy);
+                    path.line_to(x + r, y - dy);
+                    path.close();
+                }
+                1.1 * scale
             }
             ButtonKind::Maximize => {
-                let path2 = {
-                    let size = 8.0 * scale;
-                    let hsize = size / 2.0;
-                    let mut pb = PathBuilder::new();
-
-                    let x = x - hsize;
-                    let y = y - hsize;
-                    if state.contains(WindowState::MAXIMIZED) {
-                        let offset = 2.0 * scale;
-                        if let Some(rect) = Rect::from_xywh(x, y + offset, size - offset, size - offset) {
-                            pb.push_rect(rect);
-                            pb.move_to(rect.left() + offset, rect.top() - offset);
-                            pb.line_to(rect.right() + offset, rect.top() - offset);
-                            pb.line_to(rect.right() + offset, rect.bottom() - offset + 0.5);
-                        }
-                    } else if let Some(rect) = Rect::from_xywh(x, y, size, size) {
-                        pb.push_rect(rect);
-                    }
-
-                    pb.finish()?
-                };
-
-                pixmap.stroke_path(
-                    &path2,
-                    &button_icon_paint,
-                    &Stroke { width: 1.0 * scale, ..Default::default() },
-                    Transform::identity(),
-                    None,
-                );
+                let offset = if state.contains(WindowState::MAXIMIZED) { 2.0 * scale } else { 0.0 };
+                let size = 2.0 * d - offset;
+                let rect = Rect::from_xywh(x - d, y - d + offset, size, size)?;
+                path.push_rect(rect);
+                if offset > 0.0 {
+                    path.move_to(rect.left() + offset, y - d);
+                    path.line_to(x + d, y - d);
+                    path.line_to(x + d, rect.bottom() - offset + 0.5);
+                }
+                scale
             }
-            ButtonKind::Minimize => {
-                let len = 8.0 * scale;
-                let hlen = len / 2.0;
-                pixmap.fill_rect(
-                    Rect::from_xywh(x - hlen, y + hlen, len, scale)?,
-                    &button_icon_paint,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
-
+        };
+        pixmap.stroke_path(&path.finish()?, &button_icon_paint, &Stroke { width, ..Default::default() }, Transform::identity(), None);
         Some(())
     }
 }
@@ -352,10 +233,4 @@ pub enum ButtonKind {
     Close,
     Maximize,
     Minimize,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Side {
-    Left,
-    Right,
 }

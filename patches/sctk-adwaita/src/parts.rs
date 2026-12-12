@@ -37,94 +37,20 @@ impl DecorationParts {
         State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
     {
         // XXX the order must be in sync with associated constants.
+        let b = BORDER_SIZE;
+        let grip = RESIZE_HANDLE_SIZE;
+        let inset = (b - grip) as i32;
+        let left = -(b as i32);
+        let top = -(header_size() as i32);
+        let rect = |x, y, width, height| Rect { x, y, width, height };
+        let part = |surface, input| Part::new(base_surface, subcompositor, queue_handle, surface, input);
         let parts = [
-            // Top.
-            Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
-                Rect {
-                    x: -(BORDER_SIZE as i32),
-                    y: -(header_size() as i32 + BORDER_SIZE as i32),
-                    width: 0, // Defined by `Self::resize`.
-                    height: BORDER_SIZE,
-                },
-                Some(Rect {
-                    x: BORDER_SIZE as i32 - RESIZE_HANDLE_SIZE as i32,
-                    y: BORDER_SIZE as i32 - RESIZE_HANDLE_SIZE as i32,
-                    width: 0, // Defined by `Self::resize`.
-                    height: RESIZE_HANDLE_SIZE,
-                }),
-            ),
-            // Left.
-            Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
-                Rect {
-                    x: -(BORDER_SIZE as i32),
-                    y: -(header_size() as i32),
-                    width: BORDER_SIZE,
-                    height: 0, // Defined by `Self::resize`.
-                },
-                Some(Rect {
-                    x: BORDER_SIZE as i32 - RESIZE_HANDLE_SIZE as i32,
-                    y: 0,
-                    width: RESIZE_HANDLE_SIZE,
-                    height: 0, // Defined by `Self::resize`.
-                }),
-            ),
-            // Right.
-            Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
-                Rect {
-                    x: 0, // Defined by `Self::resize`.
-                    y: -(header_size() as i32),
-                    width: BORDER_SIZE,
-                    height: 0, // Defined by `Self::resize`.
-                },
-                Some(Rect {
-                    x: 0,
-                    y: 0,
-                    width: RESIZE_HANDLE_SIZE,
-                    height: 0, // Defined by `Self::resize`.
-                }),
-            ),
-            // Bottom.
-            Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
-                Rect {
-                    x: -(BORDER_SIZE as i32),
-                    y: 0,     // Defined by `Self::resize`.
-                    width: 0, // Defined by `Self::resize`.
-                    height: BORDER_SIZE,
-                },
-                Some(Rect {
-                    x: BORDER_SIZE as i32 - RESIZE_HANDLE_SIZE as i32,
-                    y: 0,
-                    width: 0, // Defined by `Self::resize`,
-                    height: RESIZE_HANDLE_SIZE,
-                }),
-            ),
-            // Header.
-            Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
-                Rect {
-                    x: 0,
-                    y: -(header_size() as i32),
-                    width: 0, // Defined by `Self::resize`.
-                    height: header_size(),
-                },
-                None,
-            ),
+            part(rect(left, top + left, 0, b), Some(rect(inset, inset, 0, grip))),
+            part(rect(left, top, b, 0), Some(rect(inset, 0, grip, 0))),
+            part(rect(0, top, b, 0), Some(rect(0, 0, grip, 0))),
+            part(rect(left, 0, 0, b), Some(rect(inset, 0, 0, grip))),
+            part(rect(0, top, 0, header_size()), None),
         ];
-
         Self { parts }
     }
 
@@ -147,27 +73,20 @@ impl DecorationParts {
         }
     }
 
-    // These unwraps are guaranteed to succeed because the affected options are filled above
-    // and then never emptied afterwards.
-    #[allow(clippy::unwrap_used)]
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.parts[Self::HEADER].surface_rect.width = width;
-
-        self.parts[Self::BOTTOM].surface_rect.width = width + 2 * BORDER_SIZE;
+        for i in [Self::TOP, Self::BOTTOM] {
+            let part = &mut self.parts[i];
+            part.surface_rect.width = width + 2 * BORDER_SIZE;
+            part.input_rect.as_mut().expect("border input").width = width + 2 * RESIZE_HANDLE_SIZE;
+        }
+        for i in [Self::LEFT, Self::RIGHT] {
+            let part = &mut self.parts[i];
+            part.surface_rect.height = height + header_size();
+            part.input_rect.as_mut().expect("border input").height = height + header_size();
+        }
         self.parts[Self::BOTTOM].surface_rect.y = height as i32;
-        self.parts[Self::BOTTOM].input_rect.as_mut().unwrap().width =
-            self.parts[Self::BOTTOM].surface_rect.width - (BORDER_SIZE * 2) + (RESIZE_HANDLE_SIZE * 2);
-
-        self.parts[Self::TOP].surface_rect.width = self.parts[Self::BOTTOM].surface_rect.width;
-        self.parts[Self::TOP].input_rect.as_mut().unwrap().width =
-            self.parts[Self::TOP].surface_rect.width - (BORDER_SIZE * 2) + (RESIZE_HANDLE_SIZE * 2);
-
-        self.parts[Self::LEFT].surface_rect.height = height + header_size();
-        self.parts[Self::LEFT].input_rect.as_mut().unwrap().height = self.parts[Self::LEFT].surface_rect.height;
-
-        self.parts[Self::RIGHT].surface_rect.height = self.parts[Self::LEFT].surface_rect.height;
         self.parts[Self::RIGHT].surface_rect.x = width as i32;
-        self.parts[Self::RIGHT].input_rect.as_mut().unwrap().height = self.parts[Self::RIGHT].surface_rect.height;
+        self.parts[Self::HEADER].surface_rect.width = width;
     }
 
     pub fn header(&self) -> &Part {
