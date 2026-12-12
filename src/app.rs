@@ -3780,6 +3780,9 @@ fn decode(
             false if big => img.write_to(&mut out, ::image::ImageFormat::Png).ok()?,
             false => return None,
         }
+        if !big && out.get_ref().len() >= raw.len() {
+            return None;
+        }
         std::fs::write(&tmp, out.get_ref()).ok()?;
         std::fs::rename(&tmp, file).ok()?;
         Some(bytes::Bytes::from(out.into_inner()))
