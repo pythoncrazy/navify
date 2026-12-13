@@ -8,7 +8,7 @@ use iced::widget::{
 use iced::{Center, Color, Fill, FillPortion, Padding, Right, Shrink, color, padding};
 
 use crate::api::{Album, Artist, Genre, Info, Lyrics, Playlist, Server, Song, Trio};
-use crate::app::{App, Home, Lib, Menu, MenuKind, Message, act, later, set, task};
+use crate::app::{App, Home, Lib, Menu, MenuKind, Message, Rows, act, later, set, task};
 use crate::config::Settings;
 use crate::theme::{
     self, ACCENT, BG, CLEAR, ELEVATED, SUB, TEXT, bold, ell, fill, icon as i, link_btn, sub, txt,
@@ -386,12 +386,12 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols) -> El<'a> 
     let hk = format!("{key}#{n}");
     let hot = app.hover.as_deref() == Some(hk.as_str());
     let sel = app.sel.as_ref().is_some_and(|x| x.0 == key) && app.picked.contains(&n);
-    let copy = |v: &[Song], i: usize| v[..i].iter().filter(|x| x.id == s.id).count();
+    let copy = |v: Rows<'_, Song>, i: usize| v.iter().take(i).filter(|x| x.id == s.id).count();
     let cur = app.current_song().is_some_and(|x| x.id == s.id)
         && (app.ctx != key
-            || app
-                .songs_of(key)
-                .is_none_or(|(v, _)| copy(v, n) == copy(&app.queue, app.real_at(app.index))));
+            || app.songs_of(key).is_none_or(|(v, _)| {
+                copy(v, n) == copy(Rows(&app.queue, None), app.real_at(app.index))
+            }));
     let starred = app.is_starred(&s.id, s.starred);
     let compact = app.row_h() < 56.0;
     let in_album = key.starts_with("album:");
@@ -401,7 +401,7 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols) -> El<'a> 
     let play = if cur { Message::Toggle } else { at.clone() };
     let g = play_icon(app, cur);
     let tagged = |v: &[Song]| v.iter().all(|s| s.track > 0);
-    let tagged = in_album && app.songs_of(key).is_some_and(|v| tagged(v.0));
+    let tagged = in_album && app.songs_of(key).is_some_and(|v| tagged(v.0.0));
     let no = [n + 1, s.track as usize][usize::from(tagged)];
     let num = txt(no, 16.0).color(if cur { ACCENT } else { SUB });
     let idx: El = match (hot, cur && app.playing) {
@@ -495,13 +495,13 @@ fn gaps<'a>(lo: usize, hi: usize, n: usize, h: f32, items: impl Iterator<Item = 
     vgap(col.push(Space::new().height((n - hi) as f32 * h)), lo)
 }
 
-fn vlist<'a>(app: &'a App, songs: &'a [Song], key: &'a str, c: Cols, y0: f32) -> El<'a> {
-    let discs = key.starts_with("album:") && songs.iter().any(|s| s.disc != songs[0].disc);
+fn vlist<'a>(app: &'a App, songs: &Rows<'a, Song>, key: &'a str, c: Cols, y0: f32) -> El<'a> {
+    let discs = key.starts_with("album:") && songs.iter().any(|s| s.disc != songs.at(0).disc);
     let rows = discs.then(|| {
         (0..songs.len())
             .flat_map(|n| {
-                let head = n == 0 || songs[n - 1].disc != songs[n].disc;
-                head.then_some(Err(songs[n].disc))
+                let head = n == 0 || songs.at(n - 1).disc != songs.at(n).disc;
+                head.then_some(Err((songs.at(n).disc, n)))
                     .into_iter()
                     .chain([Ok(n)])
             })
@@ -511,14 +511,10 @@ fn vlist<'a>(app: &'a App, songs: &'a [Song], key: &'a str, c: Cols, y0: f32) ->
     let (off, view) = app.scroll();
     let (lo, hi) = span(off - y0, off - y0 + view, app.row_h(), total, 6);
     let items = (lo..hi).map(|k| match rows.as_ref().map_or(Ok(k), |r| r[k]) {
-        Ok(n) => track(app, &songs[n], n, key, c),
-        Err(d) => {
+        Ok(n) => track(app, songs.at(n), n, key, c),
+        Err((d, first)) => {
             let tag = format!("{key}#d{d}");
             let hot = app.hover.as_ref() == Some(&tag);
-            let first = songs
-                .iter()
-                .position(|s| s.disc == d)
-                .expect("a disc track");
             let glyph = theme::filled(theme::fill::PLAY, 16.0).center();
             let play = btn(glyph, Message::PlayAt(key.into(), first));
             let disc: El = match hot {
@@ -958,7 +954,8 @@ fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
     let pl = app.data::<(Playlist, Vec<Song>)>(&app.route);
     let pl = pl.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
     let none = app.data::<(Vec<Song>, usize)>(&app.route);
-    let none = none.is_some_and(|x| x.1 == 0);
+    let none = none.is_some_and(|x| x.1 == 0)
+        || app.data::<Vec<u32>>(&app.route).is_some_and(Vec::is_empty);
     let empty = app.route == "profile" || pl || none;
     let tables = ["album", "playlist", "liked", "songs"];
     let view = (!empty && tables.contains(&app.route.split(':').next().unwrap_or(""))).then(|| {
@@ -1001,7 +998,7 @@ fn meta<'a>(lead: impl Into<El<'a>>, rest: String) -> El<'a> {
     row![lead.into(), sub(rest, 14.0)].align_y(Center).into()
 }
 
-fn detail_of(app: &App) -> Option<(Page<'_>, &[Song], Cols)> {
+fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
     let key = app.route.as_str();
     let px = art_px(app);
     if let Some((a, songs)) = app.data::<(Album, Vec<Song>)>(key) {
@@ -1042,7 +1039,7 @@ fn detail_of(app: &App) -> Option<(Page<'_>, &[Song], Cols)> {
         let w = c.0 + c.1;
         let fr = (app.main_w() - 2.0 * PAD - 80.0 - c.3) / 7.0;
         let c = [c, (4.0 * fr, w - 4.0 * fr, c.2, c.3)][usize::from(c.1 > 0.0)];
-        return Some((p, songs, c));
+        return Some((p, Rows(songs, None), c));
     }
     if let Some((p, songs)) = app.data::<(Playlist, Vec<Song>)>(key) {
         let len = fmt_long(p.duration);
@@ -1069,17 +1066,18 @@ fn detail_of(app: &App) -> Option<(Page<'_>, &[Song], Cols)> {
             ],
             banner: None,
         };
-        let songs = app.songs_of(key).map_or(&songs[..], |x| x.0);
+        let songs = app.songs_of(key).map_or(Rows(songs, None), |x| x.0);
         let n = songs.len().max(p.song_count as usize);
         return Some((page, songs, cols(app, true, true, n)));
     }
     let liked = key == "liked";
-    let (items, total) = app
-        .data::<(Vec<Song>, usize)>(key)
+    let (items, _) = app
+        .songs_of(key)
         .filter(|_| liked || key.split(':').next() == Some("songs"))?;
+    let total = app.data::<(Vec<Song>, usize)>(key).map_or(0, |x| x.1);
     let server = app.session.as_ref().map(|s| &s.server);
     let (user, native) = server.map_or(("", false), |s| (s.user.as_str(), s.native));
-    let n = (*total).max(items.len());
+    let n = total.max(items.len());
     let len = (liked && items.len() >= n && n > 0)
         .then(|| format!(", {}", fmt_long(items.iter().map(|s| s.duration).sum())));
     let count = (liked || native).then(|| {
@@ -1195,7 +1193,7 @@ fn detail(app: &App) -> Option<El<'_>> {
     });
     let head = (!empty && !(liked && songs.is_empty())).then(|| table_head(app, c, 16.0));
     let body = column![tools, head];
-    let body = body.push(vlist(app, songs, &app.route, c, y0));
+    let body = body.push(vlist(app, &songs, &app.route, c, y0));
     let title = bold("Songs that you like show here", 32.0);
     let hint = txt("To save a song, click the plus icon.", 16.0);
     let like = blank(None, title, hint, "Find songs");
@@ -1778,10 +1776,24 @@ fn library<'a>(app: &'a App, kind: &str, arg: &'a str) -> El<'a> {
     };
     let (cols, cw) = app.grid();
     let g = |n, f: &dyn Fn(usize) -> El<'a>| grid(app, n, cols, cw + 52.0, grid_y(app), f);
-    let artists = app.data::<(Vec<Artist>, usize)>(&app.route).map(|(v, _)| v);
-    let artists = artists.map(|v| g(v.len(), &|n| artist_card(app, &v[n])));
-    let albums = app.data::<(Vec<Album>, usize)>(&app.route).map(|(v, _)| v);
-    let albums = albums.map(|v| g(v.len(), &|n| album_card(app, &v[n], v[n].artist.clone())));
+    let order = app.data::<Vec<u32>>(&app.route).map(Vec::as_slice);
+    let catalog = app.catalog.as_ref().zip(order);
+    let cards = if kind == "artists" {
+        let rows = catalog
+            .map(|(c, idx)| Rows(&c.data.0, Some(idx)))
+            .or_else(|| Some(Rows(&app.data::<(Vec<Artist>, usize)>(&app.route)?.0, None)));
+        rows.map(|v| g(v.len(), &|n| artist_card(app, v.at(n))))
+    } else {
+        let rows = catalog
+            .map(|(c, idx)| Rows(&c.data.1, Some(idx)))
+            .or_else(|| Some(Rows(&app.data::<(Vec<Album>, usize)>(&app.route)?.0, None)));
+        rows.map(|v| {
+            g(v.len(), &|n| {
+                let a = v.at(n);
+                album_card(app, a, a.artist.clone())
+            })
+        })
+    };
     if kind == "genre" {
         let gs = app.data::<Vec<Genre>>("genres");
         let n = gs.and_then(|g| g.iter().position(|x| x.name == arg));
@@ -1792,13 +1804,13 @@ fn library<'a>(app: &'a App, kind: &str, arg: &'a str) -> El<'a> {
         let head = back(&[(0.0, c), (1.0, theme::shade(c, 0.5))], 0.0, head);
         let title = container(heading("Albums", None)).height(32);
         let body = column![Space::new().height(PAD), title, Space::new().height(8)];
-        let body = body.push(albums).width(Fill);
+        let body = body.push(cards).width(Fill);
         return column![head, fade(theme::shade(c, 0.4), 232.0, body)].into();
     }
     let head = column![bold(title, 32.0)].push(chips).spacing(16);
     let head = container(head).padding(Padding::new(PAD).top(72).bottom(0));
     let head = head.height(grid_y(app));
-    column![head, artists.or(albums)].into()
+    column![head, cards].into()
 }
 
 fn folders<'a>(app: &'a App) -> El<'a> {
