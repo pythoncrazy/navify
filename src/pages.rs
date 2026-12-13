@@ -88,15 +88,12 @@ pub fn list_y(app: &App) -> f32 {
     hero_h(app) + BAR + HEAD + [0.0, 42.0][usize::from(tools)]
 }
 
-pub(crate) fn matching_playlists<'a>(app: &'a App, q: &str) -> Vec<&'a Playlist> {
+pub(crate) fn matching_playlists<'a>(app: &'a App, q: &str) -> impl Iterator<Item = &'a Playlist> {
     let q = q.to_lowercase();
-    let lists = app
-        .data::<Lib>("lib")
+    app.data::<Lib>("lib")
         .into_iter()
-        .flat_map(|l| &l.playlists);
-    lists
-        .filter(|p| p.name.to_lowercase().contains(&q))
-        .collect()
+        .flat_map(|l| &l.playlists)
+        .filter(move |p| q.is_empty() || p.name.to_lowercase().contains(&q))
 }
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
@@ -1636,7 +1633,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
         return Some(container(col.width(w + 24.0)).center_x(Fill).into());
     }
     let (artists_res, albums_res, songs_res) = app.data::<Trio>(&app.route)?;
-    let pls = matching_playlists(app, q);
+    let pls: Vec<_> = matching_playlists(app, q).collect();
     let only_pls = artists_res.is_empty() && albums_res.is_empty() && songs_res.is_empty();
     if only_pls && pls.is_empty() {
         let title = bold(format!("No results found for \u{201c}{q}\u{201d}"), 24.0);
@@ -2574,6 +2571,23 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
 
 type Item = Option<(char, String, Message, bool)>;
 
+fn selected(action: impl Fn(Vec<Song>, Message) -> Message + Send + Sync + 'static) -> Message {
+    task(move |a| {
+        let Some(menu) = a.menu.take() else {
+            return iced::Task::none();
+        };
+        let msg = match menu.kind {
+            MenuKind::Song(s) => action(s, Message::Noop),
+            MenuKind::SongIn(s, _, remove) => action(s, remove),
+            _ => {
+                a.menu = Some(menu);
+                return iced::Task::none();
+            }
+        };
+        a.update(msg)
+    })
+}
+
 pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
     let w = [250.0, 328.0][usize::from(matches!(m.kind, MenuKind::User))];
     let entry = |r: Row<'a, Message>, msg: Message, h: f32| -> El<'a> {
@@ -2609,23 +2623,20 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
     let it = |c: char, l: &str, m: Message| Some((c, l.to_string(), m, false));
     let open = |n: u8, c: char, l: &str| Some((c, l.to_string(), opener(n), true));
     let user = app.session.as_ref().map(|s| &s.server);
-    let q = m.find.to_lowercase();
-    let found = |p: &&Playlist| app.owns(p) && p.name.to_lowercase().contains(&q);
     let queue = |r: &str| it(i::LISTPLUS, "Add to queue", Message::PlayCtx(r.into(), 2));
-    let pl_list = |new: Message, add: &dyn Fn(&Playlist) -> Message, skip: &str| -> Vec<Item> {
-        let pls = app.data::<Lib>("lib").into_iter();
-        let pls = pls.flat_map(|l| l.playlists.iter());
-        let pls = pls.filter(|p| found(p) && p.id != skip);
-        let pls: Vec<Item> = pls.map(|p| it(' ', &p.name, add(p))).collect();
-        let gap = (!pls.is_empty()).then_some(None);
-        let new = it(i::PLUS, "New playlist", new);
-        [new].into_iter().chain(gap).chain(pls).collect()
+    let ids = |songs: Vec<Song>| songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
+    let pl_list = |skip: &str, add: &dyn Fn(String) -> Message| {
+        let mut items = vec![it(i::PLUS, "New playlist", add(String::new()))];
+        let pls = matching_playlists(app, &m.find).filter(|p| app.owns(p) && p.id != skip);
+        for p in pls {
+            if items.len() == 1 {
+                items.push(None);
+            }
+            items.push(it(' ', &p.name, add(p.id.clone())));
+        }
+        items
     };
-    let to_pl = |r: String, skip: &str| {
-        let add = |p: &Playlist| Message::AddCtx(r.clone(), p.id.clone());
-        pl_list(Message::AddCtx(r.clone(), String::new()), &add, skip)
-    };
-    let ids = |s: &[Song]| s.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    let to_pl = |r: String, skip: &str| pl_list(skip, &|id| Message::AddCtx(r.clone(), id));
     let pin = |kind: &str, id: &str| {
         let r = format!("{kind}:{id}");
         let on = app.cfg.settings.pins.contains(&r);
@@ -2809,14 +2820,19 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             let top = [account, profile, recents, settings];
             top.into_iter().chain(others).chain([out]).collect()
         }
-        MenuKind::Song(s) | MenuKind::SongIn(s, ..) if level == 1 => {
-            let name = match &s[..] {
-                [x] => x.title.clone(),
-                _ => String::new(),
-            };
-            let add = |p: &Playlist| Message::PlAdd(p.id.clone(), ids(s));
-            pl_list(Message::PlNew(name, ids(s)), &add, "")
-        }
+        MenuKind::Song(_) | MenuKind::SongIn(..) if level == 1 => pl_list("", &|pid| {
+            selected(move |songs, _| {
+                if pid.is_empty() {
+                    let name = match &songs[..] {
+                        [s] => s.title.clone(),
+                        _ => String::new(),
+                    };
+                    Message::PlNew(name, ids(songs))
+                } else {
+                    Message::PlAdd(pid.clone(), ids(songs))
+                }
+            })
+        }),
         MenuKind::Song(songs) | MenuKind::SongIn(songs, ..) => {
             let on = songs.iter().all(|s| app.is_starred(&s.id, s.starred));
             let liked = usize::from(app.route == "liked");
@@ -2824,12 +2840,13 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
                 "Add to Liked Songs",
                 ["Remove from your Liked Songs", "Remove from Liked Songs"][liked],
             ];
-            let q = |next| Message::Queue(songs.clone(), next);
+            let q = |next| selected(move |songs, _| Message::Queue(songs, next));
             let mut v = vec![open(1, i::PLUS, "Add to playlist")];
-            if let MenuKind::SongIn(_, t, rm) = &m.kind {
-                v.push(it(i::MINUS, t, rm.clone()));
+            if let MenuKind::SongIn(_, t, _) = &m.kind {
+                v.push(it(i::MINUS, t, selected(|_, remove| remove)));
             }
-            let (star, k) = (Message::Star(ids(songs), !on), usize::from(on));
+            let star = selected(move |songs, _| Message::Star(ids(songs), !on));
+            let k = usize::from(on);
             v.push(it(['\0', [i::SAVED, '\0'][liked]][k], like[k], star));
             v.push(it(i::LISTPLUS, "Add to queue", q(false)));
             v.push(it(i::QUEUE, "Play next", q(true)));

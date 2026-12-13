@@ -20,8 +20,11 @@ complete = threading.Event()
 loading = threading.Event()
 audio = threading.Event()
 saves = []
+edits = []
 favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
              for i in range(3)]
+mix = favorites.copy()
+removals = []
 
 
 class Library(BaseHTTPRequestHandler):
@@ -61,6 +64,15 @@ class Library(BaseHTTPRequestHandler):
             audio.wait(60)
             self.close_connection = True
             return
+        elif method == "getPlaylists":
+            data["playlists"] = {"playlist": [dict(id="mix", name="Mix", songCount=0)]}
+        elif method == "getPlaylist":
+            data["playlist"] = dict(id="mix", name="Mix", songCount=3, duration=180, entry=mix.copy())
+        elif method == "updatePlaylist":
+            args = parse_qs(url.query)
+            if "songIdToAdd" in args:
+                edits.append((q["playlistId"], args["songIdToAdd"]))
+            removals.extend(args.get("songIndexToRemove", []))
         elif method == "getAlbumList2":
             start, size = int(q["offset"]), int(q["size"])
             shelf = size == 12 and not start
@@ -115,6 +127,12 @@ def desktop(app, warm):
     def pixels(area):
         return sp.check_output(["import", "-window", win, "-crop", area, "-depth", "8", "rgb:-"], timeout=5)
 
+    def wait_pixels(area, expected):
+        until = time.monotonic() + 5
+        while pixels(area) != expected:
+            assert time.monotonic() < until, f"The view did not return to its previous state: {area}"
+            time.sleep(0.1)
+
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
     wait(None, "getStarred2")
@@ -155,6 +173,16 @@ def desktop(app, warm):
         complete.set()
         wait("s0", "savePlayQueue", 2)
         assert saves[-1] == ("s1", [f"s{i}" for i in range(250)]), saves[-1][:1]
+        click(488, 549)
+        x("mousemove", 488, 605, "keydown", "shift", "click", 1, "keyup", "shift", "mousemove", 5, 5)
+        time.sleep(0.25)
+        x("mousemove", 488, 549, "click", 3)
+        time.sleep(0.3)
+        x("mousemove", 600, 700, "click", 1, "mousemove", 5, 5)
+        time.sleep(0.25)
+        x("key", "space", "sleep", 0.3, "key", "space")
+        wait("s0", "savePlayQueue", 3)
+        assert saves[-1] == ("s1", ["s0", "s1", "s0", "s1"] + [f"s{i}" for i in range(2, 250)]), saves[-1]
         x("key", "alt+shift+j")
         wait("s1", "getLyricsBySongId")
         x("key", "alt+shift+j")
@@ -221,6 +249,17 @@ def desktop(app, warm):
     assert requests.count(("getArtists", None)) == 1
     x("key", "alt+shift+s")
     wait("fav2")
+    unselected = pixels("300x163+375+521")
+    x("key", "ctrl+a")
+    time.sleep(0.3)
+    x("mousemove", 480, 549, "click", 3)
+    time.sleep(0.3)
+    x("mousemove", 580, 581, "sleep", 0.4, "mousemove", 770, 581, "sleep", 0.3,
+      "mousemove", 810, 660, "sleep", 0.3, "click", 1, "mousemove", 5, 5)
+    wait(None, "updatePlaylist")
+    assert edits == [("mix", ["fav0", "fav1", "fav2"])], edits
+    x("key", "Escape")
+    wait_pixels("300x163+375+521", unselected)
     for song, y in [("fav1", 605), ("fav2", 549)]:
         reject.clear()
         row = "300x163+375+521"
@@ -229,15 +268,39 @@ def desktop(app, warm):
         wait(song, "unstar")
         assert pixels(row) != liked
         reject.set()
-        until = time.monotonic() + 5
-        while pixels(row) != liked:
-            assert time.monotonic() < until, "The failed edit did not restore the song."
-            time.sleep(0.1)
+        wait_pixels(row, liked)
         if song == "fav1":
             for _ in range(2):
                 x("mousemove", 1092, 549, "sleep", 0.2, "click", 1, "mousemove", 5, 5)
                 time.sleep(0.25)
             assert [k for m, k in requests if m == "unstar"] == ["fav1", "fav0", "fav1"]
+    x("key", "alt+shift+h")
+    time.sleep(0.6)
+    x("mousemove", 1218, 540, "click", "--repeat", 40, "--delay", 20, 4, "mousemove", 5, 5)
+    time.sleep(0.4)
+    click(664, 112)
+    wait("mix", "getPlaylist")
+    x("key", "ctrl+f")
+    time.sleep(0.3)
+    x("type", "--delay", 10, "absent")
+    time.sleep(0.5)
+    before = len(requests)
+    click(369, 421)
+    time.sleep(0.5)
+    assert requests.count(("getPlaylist", "mix")) == 1, requests[-8:]
+    assert not any(m == "stream" for m, _ in requests[before:]), requests[before:]
+    x("key", "ctrl+f")
+    time.sleep(0.2)
+    x("key", "ctrl+a")
+    x("type", "--delay", 10, "favorite 1")
+    time.sleep(0.5)
+    x("mousemove", 480, 599, "click", 3)
+    time.sleep(0.3)
+    x("mousemove", 600, 327, "click", 1, "mousemove", 5, 5)
+    wait(None, "updatePlaylist", 2)
+    assert removals == ["1"], removals
+    x("key", "Escape")
+    time.sleep(0.3)
     x("key", "ctrl+k")
     wait(None, "getGenres")
     x("type", "--delay", 10, "track")
@@ -278,6 +341,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             loading.clear()
             audio.clear()
             saves.clear()
+            edits.clear()
+            removals.clear()
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
                     desktop(app, warm)

@@ -3667,22 +3667,24 @@ impl App {
                     return Task::none();
                 };
                 let row = |&i: &usize| list.get(i).is_some_and(|s| !s.is_dir);
-                let idx: Vec<usize> = self.picked.iter().copied().filter(row).collect();
-                let songs = idx.iter().map(|&i| list.at(i).clone()).collect();
-                let rm = || Message::PlRemove(idx.iter().map(|&i| self.orig(&key, i)).collect());
-                let kind = match self.mine_pl(&key) {
-                    true => MenuKind::SongIn(songs, "Remove from this playlist", rm()),
-                    false => MenuKind::Song(songs),
+                let idx = self.picked.iter().copied().filter(row);
+                let songs: Vec<_> = idx.clone().map(|i| list.at(i).clone()).collect();
+                if songs.is_empty() {
+                    return Task::none();
+                }
+                let kind = if self.mine_pl(&key) {
+                    let rm = Message::PlRemove(idx.map(|i| self.orig(&key, i)).collect());
+                    MenuKind::SongIn(songs, "Remove from this playlist", rm)
+                } else {
+                    MenuKind::Song(songs)
                 };
                 return self.update(Message::Menu(Box::new(kind)));
             }
             Message::SelectAll => {
-                if let Some((list, _)) = self.songs_of(&self.route)
-                    && let Some(first) = (0..list.len()).find(|&i| !list.at(i).is_dir)
-                {
-                    let all = (0..list.len()).filter(|&i| !list.at(i).is_dir).collect();
-                    (self.sel, self.picked, self.anchor) =
-                        (Some((self.route.clone(), first)), all, first);
+                if let Some((list, _)) = self.songs_of(&self.route) {
+                    self.picked = (0..list.len()).filter(|&i| !list.at(i).is_dir).collect();
+                    self.anchor = self.picked.first().copied().unwrap_or(0);
+                    self.sel = self.picked.first().map(|&i| (self.route.clone(), i));
                 }
             }
             Message::DeleteSel => {
@@ -4055,7 +4057,7 @@ impl App {
         let part = self.partial(&route);
         if let Some((v, src)) = self
             .songs_of(&route)
-            .filter(|(v, _)| !v.is_empty() && !part)
+            .filter(|(v, _)| !v.0.is_empty() && !part)
         {
             let src = src.to_owned();
             let v: Vec<Song> = v.iter().filter(|s| !s.is_dir).cloned().collect();
