@@ -15,6 +15,9 @@ root = Path(__file__).resolve().parents[1]
 art = (root / "assets/icons/hicolor/32x32/apps/navify.png").read_bytes()
 requests = []
 reject = threading.Event()
+refresh = threading.Event()
+favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
+             for i in range(3)]
 
 
 class Library(BaseHTTPRequestHandler):
@@ -44,14 +47,14 @@ class Library(BaseHTTPRequestHandler):
         elif method == "getAlbum":
             data["album"] = {"id": key, "name": "Record", "coverArt": "detail"}
         elif method == "getStarred2":
-            data["starred2"] = {"song": [
-                dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
-                for i in range(3)
-            ]}
-        elif method == "unstar" and not reject.is_set():
-            reject.wait(10)
-            self.send_error(500)
-            return
+            data["starred2"] = {"song": favorites.copy()}
+            refresh.wait(10)
+        elif method == "unstar":
+            if not reject.is_set():
+                reject.wait(10)
+                self.send_error(500)
+                return
+            favorites[:] = [s for s in favorites if s["id"] != key]
         image = method == "getCoverArt"
         body = art if image else json.dumps({"subsonic-response": data}).encode()
         self.send_response(200)
@@ -61,13 +64,13 @@ class Library(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def desktop(app):
+def desktop(app, warm):
     def x(*args):
         return sp.check_output(["xdotool", *map(str, args)], timeout=15, text=True).strip()
 
-    def wait(key, method="getCoverArt"):
+    def wait(key, method="getCoverArt", count=1):
         until = time.monotonic() + 10
-        while (method, key) not in requests:
+        while requests.count((method, key)) < count:
             assert app.poll() is None and time.monotonic() < until, (method, key, requests[-12:])
             time.sleep(0.05)
         time.sleep(0.25)
@@ -84,6 +87,27 @@ def desktop(app):
 
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
+    wait(None, "getStarred2")
+    x("key", "alt+shift+s")
+    time.sleep(0.5)
+    assert requests.count(("getStarred2", None)) == 1, requests
+    if warm:
+        reject.set()
+        x("mousemove", 1092, 549, "sleep", 0.2, "click", 1, "mousemove", 5, 5)
+        wait("fav2", "unstar")
+        assert not favorites
+        empty = pixels("300x48+375+525")
+        refresh.set()
+        wait(None, "getStarred2", 2)
+        assert requests.count(("getStarred2", None)) == 2
+        assert pixels("300x48+375+525") == empty, "A late refresh restored a removed song."
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
+    refresh.set()
+    wait("fav2")
+    x("key", "alt+Left")
+    time.sleep(0.5)
     wait("recent0")
     assert ("getCoverArt", "random0") not in requests
     scroll(14)
@@ -167,12 +191,16 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env = {k: v for k, v in os.environ.items() if not k.startswith(("NAVIFY", "NAVIDROME"))}
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
-        with sp.Popen([sys.argv[1]], env=env) as app:
-            try:
-                desktop(app)
-            finally:
-                if app.poll() is None:
-                    app.kill()
+        for warm in (False, True):
+            requests.clear()
+            refresh.clear()
+            with sp.Popen([sys.argv[1]], env=env) as app:
+                try:
+                    desktop(app, warm)
+                finally:
+                    refresh.set()
+                    if app.poll() is None:
+                        app.kill()
     finally:
         reject.set()
         server.shutdown()
