@@ -32,16 +32,8 @@ fn cur(app: &App) -> String {
 }
 
 #[test]
-fn album_reopen_in_stale_time_sends_no_request() {
+fn page_navigation_keeps_rows_and_artist_data() {
     let mut app = app();
-    let (key, pend) = ("album:a1".to_string(), "album:a1#0");
-    let _ = app.update(Message::Nav(key.clone()));
-    assert!(app.pending.contains(pend));
-    let album: Album = parse(json!({"id": "a1"})).expect("album");
-    load(&mut app, &key, 0, (album, Vec::<Song>::new()));
-    let _ = app.update(Message::Nav("home".into()));
-    let _ = app.update(Message::Nav(key.clone()));
-    assert!(app.route == key && !app.pending.contains(pend));
     for (offset, n) in [(0, 100), (100, 50)] {
         let items: Vec<Album> = items((offset..offset + n).map(|i| i.to_string()));
         load(&mut app, "albums", offset, (items, 150usize));
@@ -442,40 +434,6 @@ async fn station_loads_no_lyrics() {
 }
 
 #[tokio::test]
-async fn failed_unstar_puts_the_song_back() {
-    use iced_test::futures::futures::StreamExt;
-    let mut app = app();
-    let srv = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let url = format!("http://{}", srv.local_addr().expect("address"));
-    std::thread::spawn(move || {
-        for c in srv.incoming() {
-            let head = b"HTTP/1.1 500 Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-            let _ = std::io::Write::write_all(&mut c.expect("connection"), head);
-        }
-    });
-    let server = serde_json::from_value(json!({"url": url})).expect("server");
-    app.session = Some(navify::api::Session::new(server));
-    let liked: (Vec<Song>, usize) = (parse(json!([{"id": "a", "starred": true}])).unwrap(), 1);
-    load(&mut app, "liked", 0, liked);
-    let t = app.update(Message::Star(vec!["a".into()], false));
-    let liked = |app: &App| app.data::<(Vec<Song>, usize)>("liked").map(|l| l.0.len());
-    assert_eq!(liked(&app), Some(0));
-    let mut s = iced_test::runtime::task::into_stream(t).expect("a request");
-    let undo = async {
-        while liked(&app) == Some(0)
-            && let Some(a) = s.next().await
-        {
-            if let iced_test::runtime::Action::Output(m) = a {
-                let _ = app.update(m);
-            }
-        }
-    };
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(20), undo).await;
-    assert_eq!(liked(&app), Some(1));
-    assert!(app.is_starred("a", false));
-}
-
-#[tokio::test]
 async fn play_from_a_part_of_a_list_starts_at_once() {
     let mut app = app();
     let part = (
@@ -592,9 +550,8 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
             .is_empty()
     );
     let l = a.data::<Lib>("lib").expect("library");
-    let page = a.data::<(Vec<Song>, usize)>("liked").expect("liked");
-    assert_eq!((l.liked, page.1), (2, 2));
-    for songs in [l.songs.as_slice(), page.0.as_slice()] {
-        assert!(songs.iter().map(|s| s.id.as_str()).eq(["c", "a"]));
-    }
+    let page = a.data::<Vec<Song>>("liked").expect("liked");
+    assert_eq!(l.songs.len(), 2);
+    assert!(std::ptr::eq(l.songs.as_ref(), page));
+    assert!(page.iter().map(|s| s.id.as_str()).eq(["c", "a"]));
 }

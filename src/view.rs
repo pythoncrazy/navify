@@ -1022,7 +1022,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         theme::chip_btn(name, f == n, m)
     });
     let chips = Row::with_children(chips).spacing(8);
-    let count = app.data::<Lib>("lib").map_or(0, |l| l.liked as u32);
+    let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
     let pins = PINS
         .iter()
         .filter(|p| p.0 >> f & 1 == 1 && hit(p.3))

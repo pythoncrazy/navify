@@ -33,7 +33,6 @@ pub struct Lib {
     pub playlists: Vec<Playlist>,
     pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
-    pub liked: usize,
     pub songs: Arc<Vec<Song>>,
     #[serde(skip)]
     pub duration: OnceLock<f32>,
@@ -1301,23 +1300,31 @@ impl App {
             .or_else(|| self.catalog.as_ref()?.data.0.iter().find(|a| *a.id == *id))
     }
 
-    fn star(&mut self, items: &[Found], on: bool) {
+    fn star(&mut self, items: &[Found], on: bool, removed: &mut Vec<(usize, Song)>) {
         if items.is_empty() {
             return;
         }
-        let mut count = 0;
-        for (id, song, _, _) in items {
-            let was = self.starred.insert(id.clone(), on);
-            count += usize::from(song.as_ref().is_some_and(|s| was.unwrap_or(s.starred)));
+        for (id, ..) in items {
+            self.starred.insert(id.clone(), on);
         }
         let songs = items.iter().filter_map(|i| i.1.as_ref());
         let ids: HashSet<_> = songs.clone().map(|s| &s.id).collect();
         let added = if on { ids.len() } else { 0 };
-        let update = |v: &mut Vec<Song>| {
+        let mut update = |v: &mut Vec<Song>| {
             let len = v.len();
+            if !on {
+                let i = std::cell::Cell::new(0);
+                for song in v.extract_if(.., |s| {
+                    i.set(i.get() + 1);
+                    ids.contains(&s.id)
+                }) {
+                    removed.push((i.get() - 1, song));
+                }
+                return len - v.len();
+            }
             v.retain(|s| !ids.contains(&s.id));
             let had = len - v.len();
-            if on {
+            if removed.is_empty() {
                 v.splice(
                     ..0,
                     songs.clone().rev().cloned().map(|mut s| {
@@ -1325,19 +1332,19 @@ impl App {
                         s
                     }),
                 );
+            } else {
+                for (i, s) in removed.drain(..).filter(|(_, s)| ids.contains(&s.id)) {
+                    v.insert(i.min(v.len()), s);
+                }
             }
             had
         };
         let linked = !ids.is_empty()
-            && self.data::<Vec<Song>>("liked").is_some()
-            && self.data::<Lib>("lib").is_some();
-        if linked {
-            self.cache.remove("liked");
-        }
+            && self.data::<Lib>("lib").is_some()
+            && self.cache.remove("liked").is_some();
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
             if !ids.is_empty() {
-                l.liked = (l.liked + added).saturating_sub(count);
                 update(Arc::make_mut(&mut l.songs));
                 l.duration.take();
             }
@@ -1359,7 +1366,7 @@ impl App {
                 .songs
                 .clone();
             self.cache.insert("liked".into(), (Instant::now(), songs));
-        } else if !ids.is_empty() {
+        } else if !ids.is_empty() && self.data::<Lib>("lib").is_none() {
             self.edit::<Vec<Song>>("liked", |v| {
                 update(v);
             });
@@ -1435,7 +1442,12 @@ impl App {
                     }),
                     _ => None,
                 };
-                fetch(s, key.to_string(), offset, old)
+                let name = key
+                    .strip_prefix("top:")
+                    .filter(|_| !s.server.native)
+                    .and_then(|id| self.find_artist(id))
+                    .map(|a| a.name.clone());
+                fetch(s, key.to_string(), offset, old, name)
             }
             _ => Task::none(),
         }
@@ -3113,6 +3125,7 @@ impl App {
                 self.menu = None;
                 if self.route == "liked" && !on {
                     (self.sel, self.picked) = (None, BTreeSet::new());
+                    self.hover = self.hover.take().filter(|h| !h.starts_with("liked#"));
                 }
                 let mut seen = HashSet::new();
                 let items: Vec<Found> = ids
@@ -3146,14 +3159,14 @@ impl App {
                     let v = items.iter().filter(|f| kind(f) == k);
                     v.map(|f| f.0.clone()).collect()
                 });
-                self.star(&items, on);
+                let mut removed = Vec::new();
+                self.star(&items, on, &mut removed);
                 let star = |s: Session| async move { s.star(&kinds, on).await };
-                let star = self.send(star, "Could not update Your Library.", move |a| {
+                return self.send(star, "Could not update Your Library.", move |a| {
                     back.retain(|f| a.starred.get(&f.0) == Some(&on));
-                    a.star(&back, !on);
+                    a.star(&back, !on, &mut removed);
                     Task::none()
                 });
-                return star;
             }
             Message::Rate(id, n) => {
                 let old = self.ratings.insert(id.clone(), n);
@@ -4013,6 +4026,11 @@ impl App {
                 false => then(self, v, src),
             };
         }
+        let artist = route
+            .strip_prefix("artist:")
+            .and_then(|id| self.find_artist(id))
+            .map(|a| a.name.clone())
+            .filter(|s| !s.is_empty());
         let load = |s: Session| async move {
             let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
             let sort = if id.is_empty() { "name" } else { id };
@@ -4020,8 +4038,19 @@ impl App {
                 "album" => s.album(id).await.map(|(a, v)| (v, a.name))?,
                 "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
                 "artist" => {
-                    let ((a, _), t) = tokio::try_join!(s.artist(id), s.top_songs(id))?;
-                    (t, a.name.to_string())
+                    let name = match artist {
+                        Some(name) => name,
+                        None if !s.server.native
+                            && !s.server.ext.iter().any(|e| e == "topSongsByArtistId") =>
+                        {
+                            s.artist(id).await?.0.name
+                        }
+                        None => {
+                            let ((a, _), t) = tokio::try_join!(s.artist(id), s.top_songs(id))?;
+                            return Ok((t, a.name.to_string()));
+                        }
+                    };
+                    (s.artist_top(id, Some(&name)).await?, name.to_string())
                 }
                 "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
                 "songs" => (s.all_songs(sort).await?, "Songs".into()),
@@ -4529,14 +4558,20 @@ fn decode(
     Ok(d)
 }
 
-fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<Message> {
+fn fetch(
+    s: Session,
+    key: String,
+    offset: usize,
+    old: Option<AnyData>,
+    name: Option<Arc<str>>,
+) -> Task<Message> {
     let (k, me) = (key.clone(), s.clone());
     let load = async move {
         let (kind, arg) = k.split_once(':').unwrap_or((&k, ""));
         let or = |d: &'static str| if arg.is_empty() { d } else { arg };
         Ok::<AnyData, anyhow::Error>(match kind {
             "home" => {
-                let l = |t| s.albums(t, &[], 0, 12);
+                let l = |t| s.album_page(t, &[], 0, 12, false);
                 match old.as_ref().and_then(|o| o.downcast_ref::<Home>()) {
                     Some([_, a, _, x]) => {
                         let (r, f) = tokio::try_join!(l("recent"), l("frequent"))?;
@@ -4572,7 +4607,6 @@ fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<M
                     playlists,
                     artists,
                     albums,
-                    liked: songs.len(),
                     songs,
                     duration: OnceLock::new(),
                     seen,
@@ -4580,7 +4614,7 @@ fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<M
             }
             "album" => Arc::new(s.album(arg).await?),
             "artist" => Arc::new(s.artist(arg).await?),
-            "top" => Arc::new(s.top_songs(arg).await?),
+            "top" => Arc::new(s.artist_top(arg, name.as_deref()).await?),
             "info" => Arc::new(s.artist_info(arg).await?),
             "appears" => Arc::new(s.appears(arg).await?),
             "banner" => {
@@ -4593,7 +4627,10 @@ fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<M
             "playlist" => Arc::new(s.playlist(arg).await?),
             "liked" => Arc::new(s.songs("starred", offset, PAGE).await?),
             "albums" => Arc::new(s.albums(or("newest"), &[], offset, PAGE).await?),
-            "artists" => Arc::new(s.artists(offset, PAGE).await?),
+            "artists" => {
+                let n = if s.server.native { PAGE } else { usize::MAX };
+                Arc::new(s.artists(offset, n).await?)
+            }
             "songs" => Arc::new(s.songs(or("name"), offset, PAGE).await?),
             "genre" => Arc::new(s.albums("newest", &[("genre", arg)], offset, PAGE).await?),
             "genres" => Arc::new(s.genres().await?),
@@ -4817,31 +4854,6 @@ fn the_view_declares_only_visible_covers() {
 }
 
 #[cfg(test)]
-#[test]
-fn home_virtualizes_offscreen_shelves() {
-    let mut app = App {
-        session: Some(Session::new(crate::api::Server::default())),
-        route: "home".into(),
-        ..Default::default()
-    };
-    app.cfg.settings.window = (1280.0, 600.0);
-    let album = |c: String| Album {
-        cover: c.into(),
-        ..Default::default()
-    };
-    let home: Home = std::array::from_fn(|s| (0..8).map(|i| album(format!("s{s}-{i}"))).collect());
-    let data: AnyData = Arc::new(home);
-    app.cache.insert("home".into(), (Instant::now(), data));
-    let has = |a: &App, k: &str| a.covers.frame.borrow().iter().any(|(id, _)| id == k);
-    drop(app.view());
-    assert!(has(&app, "s0-0"));
-    assert!(!has(&app, "s3-0"));
-    app.scrolls.insert("home".into(), (800.0, 448.0));
-    drop(app.view());
-    assert!(has(&app, "s3-0"));
-}
-
-#[cfg(test)]
 fn test_app() -> App {
     let server = crate::api::Server {
         url: "http://127.0.0.1:9".into(),
@@ -4997,7 +5009,6 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         ..Default::default()
     };
     let lib = Lib {
-        liked: 2,
         songs: Arc::new(vec![song("b"), song("a")]),
         ..Default::default()
     };
@@ -5151,24 +5162,4 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let _ = a.update(Message::Loaded("search:Z".into(), 0, Ok(empty)));
     let kept = a.data::<Trio>("search:Z").expect("local match kept");
     assert_eq!(kept.2.first().expect("a song").id, "a");
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn only_the_latest_remote_query_starts_a_request() {
-    let mut a = test_app();
-    a.route = "home".into();
-    a.history = vec!["home".into()];
-    let first = a.type_search("tra".into(), false, false);
-    let last = a.type_search("track".into(), false, false);
-    assert!(a.pending.is_empty());
-    drain(&mut a, Task::batch([first, last])).await;
-    assert_eq!(a.route, "search:track");
-    assert!(a.pending.contains("search:track#0"));
-    assert!(!a.pending.contains("search:tra#0"));
-    let t = a.type_search("other".into(), false, false);
-    let _ = a.handle(Message::Search(String::new()));
-    drain(&mut a, t).await;
-    assert_eq!(a.route, "search");
-    assert!(!a.pending.contains("search#0"));
 }

@@ -170,7 +170,7 @@ async fn bad_json_from_the_server_gives_errors() {
         assert!(s.genres().await.is_err());
     }
     assert!(s.album("a").await.is_err());
-    assert!(s.starred().await.is_ok_and(|t| t.0.is_empty()));
+    assert!(s.starred().await.is_err());
 }
 
 #[tokio::test]
