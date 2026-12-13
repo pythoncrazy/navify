@@ -143,35 +143,28 @@ impl Cache {
     ) -> Result<&mut Entry, raster::Error> {
         let frame = self.frame;
 
-        if let hash_map::Entry::Vacant(entry) = self.entries.entry(handle.id())
-        {
-            match decode(handle) {
-                Ok((width, height, pixels)) => {
-                    let _ = entry.insert((
+        let (seen, entry) = match self.entries.entry(handle.id()) {
+            hash_map::Entry::Occupied(e) => e.into_mut(),
+            hash_map::Entry::Vacant(e) => match decode(handle) {
+                Ok((width, height, pixels)) => e.insert((
+                    frame,
+                    Some(Entry {
+                        width,
+                        height,
+                        pixels,
+                        scaled: Vec::new(),
+                        keep: false,
                         frame,
-                        Some(Entry {
-                            width,
-                            height,
-                            pixels,
-                            scaled: Vec::new(),
-                            keep: false,
-                            frame,
-                        }),
-                    ));
-                }
+                    }),
+                )),
                 Err(raster::Error::Empty) => return Err(raster::Error::Empty),
-                Err(error) => {
-                    let _ = entry.insert((frame, None));
+                Err(err) => {
+                    let _ = e.insert((frame, None));
 
-                    return Err(error);
+                    return Err(err);
                 }
-            }
-        }
-
-        let (seen, entry) = self
-            .entries
-            .get_mut(&handle.id())
-            .expect("Image should be allocated");
+            },
+        };
 
         *seen = frame;
 
@@ -189,7 +182,7 @@ impl Cache {
         for entry in self.entries.values_mut().filter_map(|e| e.1.as_mut()) {
             entry.scaled.retain(|s| s.1 + AGE > frame);
 
-            if !entry.keep {
+            if !std::mem::take(&mut entry.keep) {
                 entry.pixels = Vec::new();
             }
         }

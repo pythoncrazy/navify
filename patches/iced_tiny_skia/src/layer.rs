@@ -52,6 +52,17 @@ impl Layer {
         damage.extend(images);
         damage
     }
+
+    fn order(&self) -> impl DoubleEndedIterator<Item = usize> {
+        [
+            !self.quads.is_empty(),
+            !self.images.is_empty(),
+            !self.text.is_empty(),
+        ]
+        .into_iter()
+        .zip([1, 3, 4])
+        .filter_map(|(used, k)| used.then_some(k))
+    }
 }
 
 impl Default for Layer {
@@ -92,35 +103,11 @@ impl graphics::Layer for Layer {
     }
 
     fn start(&self) -> usize {
-        if !self.quads.is_empty() {
-            return 1;
-        }
-
-        if !self.images.is_empty() {
-            return 3;
-        }
-
-        if !self.text.is_empty() {
-            return 4;
-        }
-
-        usize::MAX
+        self.order().next().unwrap_or(usize::MAX)
     }
 
     fn end(&self) -> usize {
-        if !self.text.is_empty() {
-            return 4;
-        }
-
-        if !self.images.is_empty() {
-            return 3;
-        }
-
-        if !self.quads.is_empty() {
-            return 1;
-        }
-
-        0
+        self.order().next_back().unwrap_or(0)
     }
 
     fn merge(&mut self, layer: &mut Self) {

@@ -3,8 +3,7 @@ use crate::core::text::Alignment;
 use crate::core::{Color, Point, Rectangle, Size, Transformation};
 use crate::engine::area;
 use crate::graphics::text::{Text, cache, cosmic_text, font_system};
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::hash_map;
+use rustc_hash::FxHashMap;
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
@@ -178,8 +177,6 @@ fn draw(
 ) {
     let position = position * transformation;
 
-    let mut swash = cosmic_text::SwashCache::new();
-
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
             let physical_glyph = glyph.physical(
@@ -191,7 +188,6 @@ fn draw(
                 physical_glyph.cache_key,
                 glyph.color_opt.map(from_color).unwrap_or(color),
                 font_system,
-                &mut swash,
             ) {
                 let pixmap = tiny_skia::PixmapRef::from_bytes(
                     buffer,
@@ -223,13 +219,13 @@ fn from_color(color: cosmic_text::Color) -> Color {
     Color::from_rgba8(r, g, b, a as f32 / 255.0)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct GlyphCache {
     entries: FxHashMap<
         (cosmic_text::CacheKey, [u8; 3]),
-        (Vec<u32>, cosmic_text::Placement),
+        (usize, Option<(Vec<u32>, cosmic_text::Placement)>),
     >,
-    recently_used: FxHashSet<(cosmic_text::CacheKey, [u8; 3])>,
+    swash: Option<cosmic_text::SwashCache>,
     trim_count: usize,
 }
 
@@ -242,66 +238,64 @@ impl GlyphCache {
         cache_key: cosmic_text::CacheKey,
         color: Color,
         font_system: &mut cosmic_text::FontSystem,
-        swash: &mut cosmic_text::SwashCache,
     ) -> Option<(&[u8], cosmic_text::Placement)> {
         let [r, g, b, _a] = color.into_rgba8();
         let key = (cache_key, [r, g, b]);
+        let Self {
+            entries,
+            swash,
+            trim_count,
+        } = self;
+        let (seen, value) = entries.entry(key).or_insert_with(|| {
+            let mut render = || {
+                let swash =
+                    swash.get_or_insert_with(cosmic_text::SwashCache::new);
+                let image = swash.get_image_uncached(font_system, cache_key)?;
 
-        if let hash_map::Entry::Vacant(entry) = self.entries.entry(key) {
-            // TODO: Outline support
-            let image = swash.get_image_uncached(font_system, cache_key)?;
+                let glyph_size = image.placement.width as usize
+                    * image.placement.height as usize;
 
-            let glyph_size = image.placement.width as usize
-                * image.placement.height as usize;
-
-            if glyph_size == 0 {
-                return None;
-            }
-
-            let pixel = |r, g, b, a| {
-                bytemuck::cast::<_, u32>(
-                    tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
-                )
-            };
-            let buffer = match image.content {
-                cosmic_text::SwashContent::Mask => {
-                    image.data.iter().map(|&a| pixel(r, g, b, a)).collect()
+                if glyph_size == 0 {
+                    return None;
                 }
-                cosmic_text::SwashContent::Color => image
-                    .data
-                    .chunks_exact(4)
-                    .map(|c| pixel(c[0], c[1], c[2], c[3]))
-                    .collect(),
-                cosmic_text::SwashContent::SubpixelMask => {
-                    vec![0; glyph_size]
-                }
+
+                let pixel = |r, g, b, a| {
+                    bytemuck::cast::<_, u32>(
+                        tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
+                    )
+                };
+                let buffer = match image.content {
+                    cosmic_text::SwashContent::Mask => {
+                        image.data.iter().map(|&a| pixel(r, g, b, a)).collect()
+                    }
+                    cosmic_text::SwashContent::Color => image
+                        .data
+                        .chunks_exact(4)
+                        .map(|c| pixel(c[0], c[1], c[2], c[3]))
+                        .collect(),
+                    cosmic_text::SwashContent::SubpixelMask => {
+                        vec![0; glyph_size]
+                    }
+                };
+                Some((buffer, image.placement))
             };
-
-            let _ = entry.insert((buffer, image.placement));
-        }
-
-        let _ = self.recently_used.insert(key);
-
-        self.entries.get(&key).map(|(buffer, placement)| {
-            (bytemuck::cast_slice(buffer.as_slice()), *placement)
-        })
+            (*trim_count, render())
+        });
+        *seen = *trim_count;
+        let (buffer, placement) = value.as_ref()?;
+        Some((bytemuck::cast_slice(buffer), *placement))
     }
 
     pub fn trim(&mut self) {
-        if self.trim_count > Self::TRIM_INTERVAL
-            || self.recently_used.len() >= Self::CAPACITY_LIMIT
-        {
-            self.entries
-                .retain(|key, _| self.recently_used.contains(key));
-
-            self.recently_used.clear();
-
-            self.entries.shrink_to(Self::CAPACITY_LIMIT);
-            self.recently_used.shrink_to(Self::CAPACITY_LIMIT);
-
-            self.trim_count = 0;
+        self.trim_count += 1;
+        let age = if self.entries.len() >= Self::CAPACITY_LIMIT {
+            30
         } else {
-            self.trim_count += 1;
+            Self::TRIM_INTERVAL
+        };
+        if self.trim_count.is_multiple_of(age) {
+            self.entries
+                .retain(|_, (last, _)| self.trim_count - *last <= age);
         }
     }
 }

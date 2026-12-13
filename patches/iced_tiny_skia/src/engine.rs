@@ -1,6 +1,6 @@
 use crate::core::renderer::Quad;
 use crate::core::{
-    Background, Color, Gradient, Rectangle, Size, Transformation, Vector,
+    Background, Color, Gradient, Rectangle, Size, Transformation,
 };
 use crate::graphics::Image;
 use crate::text;
@@ -33,20 +33,10 @@ impl Engine {
 
         let transform = into_transform(transformation);
 
-        // Make sure the border radius is not larger than the bounds
-        let border_width = quad
-            .border
-            .width
-            .min(quad.bounds.width / 2.0)
-            .min(quad.bounds.height / 2.0);
-
-        let mut fill_border_radius = <[f32; 4]>::from(quad.border.radius);
-
-        for radius in &mut fill_border_radius {
-            *radius = (*radius)
-                .min(quad.bounds.width / 2.0)
-                .min(quad.bounds.height / 2.0);
-        }
+        let limit = quad.bounds.width.min(quad.bounds.height) / 2.;
+        let border_width = quad.border.width.min(limit);
+        let radii = <[f32; 4]>::from(quad.border.radius);
+        let fill_border_radius = radii.map(|r| r.min(limit));
 
         let path = || rounded_rectangle(quad.bounds, fill_border_radius);
 
@@ -57,190 +47,83 @@ impl Engine {
         let clip_mask = (crosses && (!solid || border_width > 0.0))
             .then(|| clip(clip_mask, clip_bounds));
 
-        let shadow = quad.shadow;
+        debug_assert_eq!(
+            quad.shadow.color.a, 0.0,
+            "Navify draws no widget shadows"
+        );
 
-        if shadow.color.a > 0.0 {
-            let shadow_bounds = Rectangle {
-                x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
-                y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
-                width: quad.bounds.width + shadow.blur_radius * 2.0,
-                height: quad.bounds.height + shadow.blur_radius * 2.0,
-            } * transformation;
-
-            let radii = fill_border_radius
-                .into_iter()
-                .map(|radius| radius * transformation.scale_factor())
-                .collect::<Vec<_>>();
-            let (x, y, width, height) = (
-                shadow_bounds.x as u32,
-                shadow_bounds.y as u32,
-                shadow_bounds.width as u32,
-                shadow_bounds.height as u32,
-            );
-            let half_width = physical_bounds.width / 2.0;
-            let half_height = physical_bounds.height / 2.0;
-
-            let colors = (y..y + height)
-                .flat_map(|y| (x..x + width).map(move |x| (x as f32, y as f32)))
-                .filter_map(|(x, y)| {
-                    tiny_skia::Size::from_wh(half_width, half_height).map(
-                        |size| {
-                            let shadow_distance = rounded_box_sdf(
-                                Vector::new(
-                                    x - physical_bounds.position().x
-                                        - (shadow.offset.x
-                                            * transformation.scale_factor())
-                                        - half_width,
-                                    y - physical_bounds.position().y
-                                        - (shadow.offset.y
-                                            * transformation.scale_factor())
-                                        - half_height,
-                                ),
-                                size,
-                                &radii,
-                            )
-                            .max(0.0);
-                            let shadow_alpha = 1.0
-                                - smoothstep(
-                                    -shadow.blur_radius
-                                        * transformation.scale_factor(),
-                                    shadow.blur_radius
-                                        * transformation.scale_factor(),
-                                    shadow_distance,
-                                );
-
-                            let mut color = into_color(shadow.color);
-                            color.apply_opacity(shadow_alpha);
-
-                            color.to_color_u8().premultiply()
-                        },
+        let color = |c| tiny_skia::Shader::SolidColor(into_color(c));
+        let shader = match background {
+            Background::Color(c) if c.a == 0.0 => None,
+            Background::Color(c) => Some(color(*c)),
+            Background::Gradient(Gradient::Linear(g)) => {
+                use tiny_skia::{
+                    GradientStop, LinearGradient, Point, SpreadMode, Transform,
+                };
+                let (a, b) = g.angle.to_distance(&quad.bounds);
+                let mut stops: Vec<_> = g
+                    .stops
+                    .iter()
+                    .flatten()
+                    .map(|s| GradientStop::new(s.offset, into_color(s.color)))
+                    .collect();
+                if stops.is_empty() {
+                    stops.push(GradientStop::new(0., tiny_skia::Color::BLACK));
+                }
+                Some(
+                    LinearGradient::new(
+                        Point::from_xy(a.x, a.y),
+                        Point::from_xy(b.x, b.y),
+                        stops,
+                        SpreadMode::Pad,
+                        Transform::identity(),
                     )
-                })
-                .collect();
-
-            if let Some(pixmap) = tiny_skia::IntSize::from_wh(width, height)
-                .and_then(|size| {
-                    tiny_skia::Pixmap::from_vec(
-                        bytemuck::cast_vec(colors),
-                        size,
-                    )
-                })
-            {
-                pixels.draw_pixmap(
-                    x as i32,
-                    y as i32,
-                    pixmap.as_ref(),
-                    &tiny_skia::PixmapPaint::default(),
-                    tiny_skia::Transform::default(),
-                    None,
+                    .expect("Create linear gradient"),
+                )
+            }
+        };
+        if let Some(shader) = shader {
+            let paint = tiny_skia::Paint {
+                shader,
+                anti_alias: true,
+                ..Default::default()
+            };
+            if solid {
+                let cut = if crosses {
+                    physical_bounds.intersection(&snap(clip_bounds))
+                } else {
+                    Some(physical_bounds)
+                };
+                if let Some(r) = cut.and_then(|r| {
+                    tiny_skia::Rect::from_xywh(r.x, r.y, r.width, r.height)
+                }) {
+                    pixels.fill_rect(
+                        r,
+                        &paint,
+                        tiny_skia::Transform::identity(),
+                        clip_mask,
+                    );
+                }
+            } else {
+                pixels.fill_path(
+                    &path(),
+                    &paint,
+                    tiny_skia::FillRule::EvenOdd,
+                    transform,
+                    clip_mask,
                 );
             }
         }
 
-        let cut = match crosses {
-            true => physical_bounds.intersection(&snap(clip_bounds)),
-            false => Some(physical_bounds),
-        };
-        if matches!(background, Background::Color(color) if color.a == 0.0) {
-        } else if let (Background::Color(color), true) = (background, flat)
-            && let Some(cut) = cut
-            && let Some(rect) =
-                tiny_skia::Rect::from_xywh(cut.x, cut.y, cut.width, cut.height)
-        {
-            pixels.fill_rect(
-                rect,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(into_color(*color)),
-                    anti_alias: true,
-                    ..tiny_skia::Paint::default()
-                },
-                tiny_skia::Transform::identity(),
-                clip_mask,
-            );
-        } else {
-            pixels.fill_path(
-                &path(),
-                &tiny_skia::Paint {
-                    shader: match background {
-                        Background::Color(color) => {
-                            tiny_skia::Shader::SolidColor(into_color(*color))
-                        }
-                        Background::Gradient(Gradient::Linear(linear)) => {
-                            let (start, end) =
-                                linear.angle.to_distance(&quad.bounds);
-
-                            let stops: Vec<tiny_skia::GradientStop> = linear
-                                .stops
-                                .into_iter()
-                                .flatten()
-                                .map(|stop| {
-                                    tiny_skia::GradientStop::new(
-                                        stop.offset,
-                                        into_color(stop.color),
-                                    )
-                                })
-                                .collect();
-
-                            tiny_skia::LinearGradient::new(
-                                tiny_skia::Point {
-                                    x: start.x,
-                                    y: start.y,
-                                },
-                                tiny_skia::Point { x: end.x, y: end.y },
-                                if stops.is_empty() {
-                                    vec![tiny_skia::GradientStop::new(
-                                        0.0,
-                                        tiny_skia::Color::BLACK,
-                                    )]
-                                } else {
-                                    stops
-                                },
-                                tiny_skia::SpreadMode::Pad,
-                                tiny_skia::Transform::identity(),
-                            )
-                            .expect("Create linear gradient")
-                        }
-                    },
-                    anti_alias: true,
-                    ..tiny_skia::Paint::default()
-                },
-                tiny_skia::FillRule::EvenOdd,
-                transform,
-                clip_mask,
-            );
-        }
-
         if border_width > 0.0 {
-            // Border path is offset by half the border width
-            let border_bounds = Rectangle {
-                x: quad.bounds.x + border_width / 2.0,
-                y: quad.bounds.y + border_width / 2.0,
-                width: quad.bounds.width - border_width,
-                height: quad.bounds.height - border_width,
-            };
-
-            // Make sure the border radius is correct
-            let mut border_radius = <[f32; 4]>::from(quad.border.radius);
-            let mut is_simple_border = true;
-
-            for radius in &mut border_radius {
-                *radius = if *radius == 0.0 {
-                    // Path should handle this fine
-                    0.0
-                } else if *radius > border_width / 2.0 {
-                    *radius - border_width / 2.0
-                } else {
-                    is_simple_border = false;
-                    0.0
-                }
-                .min(border_bounds.width / 2.0)
-                .min(border_bounds.height / 2.0);
-            }
+            let inset = border_width / 2.;
+            let border_bounds = quad.bounds.shrink(inset);
+            let is_simple_border = radii.iter().all(|&r| r == 0. || r > inset);
+            let limit = border_bounds.width.min(border_bounds.height) / 2.;
+            let border_radius = radii.map(|r| (r - inset).clamp(0., limit));
 
             let paint = tiny_skia::Paint {
-                shader: tiny_skia::Shader::SolidColor(into_color(
-                    quad.border.color,
-                )),
+                shader: color(quad.border.color),
                 anti_alias: true,
                 ..tiny_skia::Paint::default()
             };
@@ -276,12 +159,7 @@ impl Engine {
                 )
                 .unwrap();
 
-                let zero_bounds = Rectangle {
-                    x: 0.0,
-                    y: 0.0,
-                    width: quad.bounds.width,
-                    height: quad.bounds.height,
-                };
+                let zero_bounds = Rectangle::with_size(quad.bounds.size());
                 let path = rounded_rectangle(zero_bounds, fill_border_radius);
 
                 quad_mask.fill_path(
@@ -290,12 +168,7 @@ impl Engine {
                     true,
                     transform,
                 );
-                let path_bounds = Rectangle {
-                    x: border_width / 2.0,
-                    y: border_width / 2.0,
-                    width: quad.bounds.width - border_width,
-                    height: quad.bounds.height - border_width,
-                };
+                let path_bounds = zero_bounds.shrink(inset);
 
                 let border_radius_path =
                     rounded_rectangle(path_bounds, border_radius);
@@ -453,30 +326,6 @@ fn rounded_rectangle(bounds: Rectangle, radii: [f32; 4]) -> tiny_skia::Path {
     path.finish().expect("Build rounded rectangle path")
 }
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let x = ((x - a) / (b - a)).clamp(0.0, 1.0);
-
-    x * x * (3.0 - 2.0 * x)
-}
-
-fn rounded_box_sdf(
-    to_center: Vector,
-    size: tiny_skia::Size,
-    radii: &[f32],
-) -> f32 {
-    let radius = match (to_center.x > 0.0, to_center.y > 0.0) {
-        (true, true) => radii[2],
-        (true, false) => radii[1],
-        (false, true) => radii[3],
-        (false, false) => radii[0],
-    };
-
-    let x = (to_center.x.abs() - size.width() + radius).max(0.0);
-    let y = (to_center.y.abs() - size.height() + radius).max(0.0);
-
-    (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
-}
-
 thread_local! {
     pub static MASK: std::cell::Cell<Option<Rectangle>> = const { std::cell::Cell::new(None) };
 }
@@ -493,54 +342,23 @@ pub(crate) fn area(bounds: Rectangle) -> [i32; 4] {
 }
 
 pub(crate) fn clip(
-    clip_mask: &mut tiny_skia::Mask,
+    mask: &mut tiny_skia::Mask,
     bounds: Rectangle,
 ) -> &tiny_skia::Mask {
-    adjust_clip_mask(clip_mask, bounds);
-    clip_mask
-}
-
-// The mask is new and clear at the start of each frame, so a window at rest
-// keeps no mask. A change of bounds clears only the rows and columns of the
-// last fill, so a frame touches only the pages under its clip bounds.
-pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     let old = MASK.replace(Some(bounds));
-    if old == Some(bounds) {
-        return;
-    }
-    if let Some(old) = old {
-        let (w, h) = (clip_mask.width() as usize, clip_mask.height() as usize);
-        let span = |at: f32, size: f32, max: usize| {
-            let from = (at.floor().max(0.0) as usize).min(max);
-            (from, ((at + size).ceil().max(0.0) as usize + 1).min(max))
+    if old != Some(bounds) {
+        let (w, h) = (mask.width() as usize, mask.height() as usize);
+        let mut fill = |r, value| {
+            let [x0, y0, x1, y1] = area(r).map(|n| n.max(0) as usize);
+            let data = mask.data_mut();
+            for y in y0..y1.min(h) {
+                data[y * w + x0.min(w)..y * w + x1.min(w)].fill(value);
+            }
         };
-        let ((x0, x1), (y0, y1)) =
-            (span(old.x, old.width, w), span(old.y, old.height, h));
-        let data = clip_mask.data_mut();
-        for y in y0..y1 {
-            data[y * w + x0..y * w + x1].fill(0);
+        if let Some(old) = old {
+            fill(old, 0);
         }
+        fill(bounds, 255);
     }
-
-    let path = {
-        let mut builder = tiny_skia::PathBuilder::new();
-        builder.push_rect(
-            tiny_skia::Rect::from_xywh(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-            )
-            .unwrap(),
-        );
-
-        builder.finish().unwrap()
-    };
-
-    clip_mask.fill_path(
-        &path,
-        tiny_skia::FillRule::EvenOdd,
-        false,
-        tiny_skia::Transform::default(),
-    );
+    mask
 }
