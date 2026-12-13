@@ -377,15 +377,6 @@ fn cover_cache_drops_large_covers_over_the_limit() {
 }
 
 #[test]
-fn library_collapses_when_the_main_panel_is_too_narrow() {
-    let mut app = app();
-    let _ = app.update(Message::Resize(1000.0, 800.0));
-    assert!(!app.lib_mini() && app.lib_w() == 300.0);
-    let _ = app.update(Message::Panel(2));
-    assert!(app.lib_mini() && app.main_w() >= 400.0);
-}
-
-#[test]
 fn settings_check_rejects_values_out_of_range() {
     let legacy = json!({"system_frame": true, "tray": true, "zoom": 1.25});
     let saved: navify::config::Settings = serde_json::from_value(legacy).expect("old settings");
@@ -420,31 +411,6 @@ fn settings_check_rejects_values_out_of_range() {
     assert_eq!((lyric_line(&app), lyric_wait(&app)), (1, Some(1000)));
     app.position = 5.0;
     assert_eq!((lyric_line(&app), lyric_wait(&app)), (2, None));
-}
-
-#[tokio::test]
-async fn station_loads_no_lyrics() {
-    let mut app = app();
-    let fm = json!([{"id": "r1", "name": "FM", "streamUrl": "http://x/s"}]);
-    let _ = app.update(Message::Play(parse(fm).expect("stations"), 0, "t".into()));
-    let _ = app.update(Message::Panel(1));
-    let _ = app.update(Message::Nav("lyrics".into()));
-    assert_eq!(app.key_of("lyrics"), "lib");
-    assert!(!app.pending.iter().any(|k| k.starts_with("lyrics:")));
-}
-
-#[tokio::test]
-async fn play_from_a_part_of_a_list_starts_at_once() {
-    let mut app = app();
-    let part = (
-        items::<Vec<Song>>((0..100).map(|i| i.to_string())),
-        250usize,
-    );
-    let _ = app.update(Message::Nav("songs".into()));
-    load(&mut app, "songs", 0, part);
-    let _ = app.update(Message::PlayAt("songs".into(), 5));
-    assert_eq!(app.current_song().map(|s| s.id.as_str()), Some("5"));
-    assert!(app.playing && app.queue.len() == 100 && app.ctx == "songs");
 }
 
 #[test]

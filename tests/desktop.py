@@ -16,6 +16,10 @@ art = (root / "assets/icons/hicolor/32x32/apps/navify.png").read_bytes()
 requests = []
 reject = threading.Event()
 refresh = threading.Event()
+complete = threading.Event()
+loading = threading.Event()
+audio = threading.Event()
+saves = []
 favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
              for i in range(3)]
 
@@ -31,7 +35,33 @@ class Library(BaseHTTPRequestHandler):
         key = q.get("id", q.get("query", q.get("artist")))
         requests.append((method, key))
         data = {"status": "ok"}
-        if method == "getAlbumList2":
+        if method == "getOpenSubsonicExtensions":
+            data["openSubsonicExtensions"] = [{"name": "songLyrics", "versions": [1]}]
+        elif method == "getPlayQueue":
+            data["playQueue"] = {"entry": []}
+        elif method == "savePlayQueue":
+            saves.append((q["current"], parse_qs(url.query).get("id", [])))
+        elif method == "getInternetRadioStations":
+            stream = f"http://127.0.0.1:{self.server.server_port}/local-radio"
+            stations = [dict(id="fm", name="Local FM", streamUrl=stream)]
+            data["internetRadioStations"] = {"internetRadioStation": stations}
+        elif method == "search3" and "songOffset" in q and not q.get("query"):
+            start, size = int(q["songOffset"]), int(q["songCount"])
+            if size > 100:
+                loading.set()
+                complete.wait(15)
+            songs = [dict(id=f"s{i}", title=f"Track {i}", duration=120) for i in range(start, min(start + size, 250))]
+            data["searchResult3"] = {"song": songs}
+        elif method == "local-radio" or method == "stream" and (key or "").startswith("s"):
+            if method == "local-radio":
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", "8000000")
+                self.end_headers()
+            audio.wait(60)
+            self.close_connection = True
+            return
+        elif method == "getAlbumList2":
             start, size = int(q["offset"]), int(q["size"])
             shelf = size == 12 and not start
             tag = q["type"] if shelf else "grid"
@@ -101,6 +131,55 @@ def desktop(app, warm):
         wait(None, "getStarred2", 2)
         assert requests.count(("getStarred2", None)) == 2
         assert pixels("300x48+375+525") == empty, "A late refresh restored a removed song."
+        x("windowsize", "--sync", win, 1000, 800)
+        time.sleep(0.4)
+        assert pixels("8x100+308+130") == bytes(8 * 100 * 3)
+        assert pixels("8x100+80+130") != bytes(8 * 100 * 3)
+        x("key", "alt+shift+q")
+        time.sleep(0.4)
+        assert pixels("8x100+80+130") == bytes(8 * 100 * 3)
+        assert pixels("8x100+664+130") == bytes(8 * 100 * 3)
+        assert pixels("8x100+308+130") != bytes(8 * 100 * 3)
+        x("key", "alt+shift+q")
+        x("windowsize", "--sync", win, 1280, 800)
+        time.sleep(0.4)
+        click(140, 308)
+        wait("s1")
+        assert ("getCoverArt", "s99") not in requests
+        x("mousemove", 488, 605, "click", "--repeat", 2, "--delay", 90, 1, "mousemove", 5, 5)
+        assert loading.wait(5)
+        wait("s1", "stream")
+        x("key", "space")
+        wait("s0", "savePlayQueue")
+        assert saves[-1] == ("s1", [f"s{i}" for i in range(100)]), saves[-1]
+        complete.set()
+        wait("s0", "savePlayQueue", 2)
+        assert saves[-1] == ("s1", [f"s{i}" for i in range(250)]), saves[-1][:1]
+        x("key", "alt+shift+j")
+        wait("s1", "getLyricsBySongId")
+        x("key", "alt+shift+j")
+        time.sleep(0.3)
+        click(140, 437)
+        wait(None, "getInternetRadioStations")
+        click(480, 230)
+        wait(None, "local-radio")
+        x("key", "alt+shift+j")
+        time.sleep(0.3)
+        main = "400x180+336+124"
+        before = pixels(main)
+        click(1027, 756)
+        assert pixels(main) != before
+        x("key", "alt+Left")
+        time.sleep(0.4)
+        assert pixels(main) == before
+        assert [k for m, k in requests if m == "getLyricsBySongId"] == ["s1"]
+        x("key", "alt+shift+j")
+        time.sleep(0.3)
+        click(140, 308)
+        wait("s1")
+        streams = requests.count(("stream", "s0"))
+        x("mousemove", 488, 549, "click", "--repeat", 2, "--delay", 90, 1, "mousemove", 5, 5)
+        wait("s0", "stream", streams + 1)
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -186,21 +265,35 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         url = f"http://127.0.0.1:{server.server_port}"
         config = Path(tmp) / "navify/config.json"
         config.parent.mkdir()
-        settings = dict(queue_sync=False, scrobble=False, banners=False, smooth=False)
-        config.write_text(json.dumps(dict(servers=[dict(id="local", url=url)], active="local", settings=settings)))
+        settings = dict(queue_sync=True, scrobble=False, banners=False, smooth=False)
+        server_cfg = dict(id="local", url=url, ext=["songLyrics"])
+        config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
         env = {k: v for k, v in os.environ.items() if not k.startswith(("NAVIFY", "NAVIDROME"))}
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         for warm in (False, True):
             requests.clear()
             refresh.clear()
-            with sp.Popen([sys.argv[1]], env=env) as app:
+            complete.clear()
+            loading.clear()
+            audio.clear()
+            saves.clear()
+            with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
                     desktop(app, warm)
+                except BaseException:
+                    log.seek(0)
+                    print(log.read().decode(errors="replace")[-3000:], file=sys.stderr)
+                    raise
                 finally:
                     refresh.set()
+                    complete.set()
+                    audio.set()
                     if app.poll() is None:
                         app.kill()
+                log.seek(0)
+                errors = log.read().decode(errors="replace")
+                assert "panicked at" not in errors, errors
     finally:
         reject.set()
         server.shutdown()

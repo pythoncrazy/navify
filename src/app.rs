@@ -3534,7 +3534,11 @@ impl App {
             Message::CloseWindow if st.tray && self.tray.is_some() => return self.hide(),
             Message::CloseWindow | Message::Close => {
                 let save = self.save();
-                self.player.iter().for_each(|p| p.set_paused(true));
+                let audio = self
+                    .player
+                    .take()
+                    .map(|p| Task::perform(p.shutdown(), |()| Message::Noop));
+                let save = Task::batch(audio.into_iter().chain([save]));
                 std::mem::forget(self.media.take());
                 let late = later(3.0, Message::Noop).then(|_| iced::exit());
                 return Task::batch([save.collect().then(|_| iced::exit()), late]);

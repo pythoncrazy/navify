@@ -1,10 +1,11 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::error::Error;
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinSet;
 
 const CHUNK: usize = 512;
@@ -42,13 +44,60 @@ const WAKE: f64 = 0.5;
 const HOLD: Duration = Duration::from_secs(3);
 
 type Io = (Handle, Client);
+
+struct Opening {
+    worker: Option<JoinHandle<()>>,
+    result: oneshot::Receiver<Result<Source, String>>,
+    stop: watch::Sender<()>,
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let worker = self.worker.take().expect("open thread");
+        self.stop.send_replace(());
+        worker.thread().unpark();
+        worker.join().expect("open thread");
+    }
+}
+
+thread_local! {
+    static STOP: RefCell<Option<watch::Receiver<()>>> = const { RefCell::new(None) };
+}
+
+fn wait<T>(rt: &Handle, work: impl Future<Output = T>) -> std::io::Result<T> {
+    let Some(mut stop) = STOP.with_borrow(Clone::clone) else {
+        return Ok(rt.block_on(work));
+    };
+    rt.block_on(async {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => Err(ErrorKind::ConnectionAborted.into()),
+            value = work => Ok(value),
+        }
+    })
+}
+
+impl Opening {
+    fn worker(&self) -> &JoinHandle<()> {
+        self.worker.as_ref().expect("open thread")
+    }
+
+    fn new(open: impl FnOnce() -> Result<Source, String> + Send + 'static) -> Self {
+        let (tx, result) = oneshot::channel();
+        let (stop, rx) = watch::channel(());
+        let worker = thread::spawn(move || {
+            STOP.set(Some(rx));
+            let _ = tx.send(open());
+        });
+        Self {
+            worker: Some(worker),
+            result,
+            stop,
+        }
+    }
+}
 type Res<T> = Result<T, Box<dyn Error>>;
-type Pre = Option<(
-    Track,
-    Option<JoinHandle<Result<Source, String>>>,
-    Arc<Net>,
-    f32,
-)>;
+type Pre = Option<(Track, Option<Opening>, Arc<Net>, f32)>;
 type Events = UnboundedSender<(u64, Event)>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,7 +128,7 @@ pub enum Event {
 }
 
 enum Cmd {
-    Play(Track, f32, u64),
+    Play(Track, f32, u64, watch::Receiver<()>),
     Next(Option<Track>),
     Warm(Track, f32),
     Seek(f32),
@@ -122,7 +171,6 @@ struct Shared {
     mark: AtomicU64,
     plays: AtomicU64,
     seq: AtomicU64,
-    warm: AtomicU64,
 }
 
 fn get(a: &AtomicU32) -> f32 {
@@ -146,10 +194,14 @@ pub struct Player {
     tx: Sender<Cmd>,
     sh: Arc<Shared>,
     th: Thread,
+    stop: watch::Sender<()>,
+    done: Option<oneshot::Receiver<()>>,
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.sh.plays.fetch_add(1, Relaxed);
+        self.stop.send_replace(());
         let _ = self.tx.send(Cmd::Quit);
         self.th.unpark();
     }
@@ -163,9 +215,23 @@ impl Player {
         sh.volume.store(1f32.to_bits(), Relaxed);
         sh.mark.store(u64::MAX, Relaxed);
         let esh = sh.clone();
-        let th = thread::spawn(move || engine(rx, etx, esh, (rt, http)));
+        let (finished, done) = oneshot::channel();
+        let th = thread::spawn(move || {
+            engine(rx, etx, esh, (rt, http));
+            let _ = finished.send(());
+        });
         let th = th.thread().clone();
-        (Player { tx, sh, th }, erx)
+        let stop = watch::channel(()).0;
+        (
+            Player {
+                tx,
+                sh,
+                th,
+                stop,
+                done: Some(done),
+            },
+            erx,
+        )
     }
 
     fn send(&self, cmd: Cmd) {
@@ -177,7 +243,14 @@ impl Player {
         self.sh.set_pos(at.max(0.0), u64::MAX);
         let n = self.sh.plays.fetch_add(1, Relaxed) + 1;
         self.sh.paused.store(false, Relaxed);
-        self.send(Cmd::Play(track, at.max(0.0), n));
+        self.stop.send_replace(());
+        self.send(Cmd::Play(track, at.max(0.0), n, self.stop.subscribe()));
+    }
+
+    pub async fn shutdown(mut self) {
+        let done = self.done.take().expect("one shutdown");
+        drop(self);
+        done.await.expect("the audio engine stops");
     }
 
     pub fn plays(&self) -> u64 {
@@ -204,6 +277,7 @@ impl Player {
 
     pub fn stop(&self) {
         self.sh.plays.fetch_add(1, Relaxed);
+        self.stop.send_replace(());
         self.send(Cmd::Stop);
     }
 
@@ -256,7 +330,7 @@ impl Net0 {
 }
 
 #[derive(Default)]
-struct Net(Mutex<Net0>, Condvar, tokio::sync::Notify);
+struct Net(Mutex<Net0>, Notify, Notify);
 
 impl Net {
     fn new(ahead: u64) -> Arc<Net> {
@@ -393,7 +467,7 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
                         st.data.drain(..cut as usize);
                         st.start += cut;
                     }
-                    net.1.notify_all();
+                    net.1.notify_one();
                     st.len
                         .is_some_and(|_| st.end() > st.want.saturating_add(st.ahead))
                 };
@@ -421,7 +495,7 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
     if let Err(e) = res {
         net.st().err = Some(e.without_url().to_string());
     }
-    net.1.notify_all();
+    net.1.notify_one();
 }
 
 struct Http {
@@ -471,7 +545,9 @@ impl Http {
                 st.jump |= st.len.is_some() && far;
                 self.net.2.notify_one();
             }
-            st = self.net.1.wait(st).expect("net lock");
+            drop(st);
+            wait(&Handle::current(), self.net.1.notified())?;
+            st = self.net.st();
         }
     }
 
@@ -780,7 +856,7 @@ impl Source {
                     .append_pair("timeOffset", &(offset as u32).to_string());
             }
             let mut task = JoinSet::new();
-            let head = rt.block_on(async {
+            let head = wait(rt, async {
                 let (t, get) = (Instant::now(), http.get(url.clone()));
                 let ahead = net.st().ahead;
                 let get = match track.transcoded {
@@ -829,14 +905,14 @@ impl Source {
                             st.tail.1 = bytes;
                         }
                         st.tailing = false;
-                        net.1.notify_all();
+                        net.1.notify_one();
                     });
                     if reusable(&head) {
                         task.spawn(spare(http.clone(), url.clone()));
                     }
                 }
                 Ok(head)
-            })?;
+            })??;
             let raw = !std::mem::replace(&mut track.transcoded, net.st().len.is_none());
             if raw && track.transcoded && offset >= 1.0 {
                 drop(head);
@@ -1053,15 +1129,13 @@ struct Mixer {
 }
 
 impl Mixer {
-    fn early(t: &Track, io: &Io, rate: u32, at: f32, wait: Option<(Arc<Shared>, u64)>) -> Pre {
+    fn early(t: &Track, io: &Io, rate: u32, at: f32, warm: bool) -> Pre {
         let (io, net, track) = (io.clone(), t.net(), t.clone());
         let n = net.clone();
-        let h = thread::spawn(move || {
-            if let Some((sh, turn)) = wait {
+        let h = Opening::new(move || {
+            let _runtime = io.0.enter();
+            if warm {
                 thread::park_timeout(Duration::from_millis(80));
-                if sh.warm.load(Relaxed) != turn && n.st().ahead != AHEAD {
-                    return Err(String::new());
-                }
             }
             Source::open(track, &io, rate, at, n)
         });
@@ -1071,11 +1145,13 @@ impl Mixer {
     fn take_pre(pre: &mut Pre, io: &Io, rate: u32) -> Option<Result<Source, String>> {
         let (t, h, net, at) = pre.take()?;
         net.full();
-        let s = h.map(|h| {
-            h.thread().unpark();
-            h.join().expect("open thread")
+        let s = h.map(|mut h| {
+            h.worker().thread().unpark();
+            match wait(&io.0, &mut h.result) {
+                Ok(r) => r.unwrap_or_else(|_| Err("The audio worker stopped.".into())),
+                Err(e) => Err(e.to_string()),
+            }
         });
-        let s = s.filter(|r| r.as_ref().err().is_none_or(|e| !e.is_empty()));
         let s = s.unwrap_or_else(|| Source::open(t.clone(), io, rate, at, Net::new(AHEAD)));
         Some(s.map(|s| Source { track: t, ..s }))
     }
@@ -1096,13 +1172,13 @@ impl Mixer {
         if let Some((t, None, ..)) = &self.pre
             && (soon || !t.transcoded)
         {
-            self.pre = Self::early(t, io, rate, 0.0, None);
+            self.pre = Self::early(t, io, rate, 0.0, false);
         }
         if let Some(p) = self.pre.as_ref().filter(|_| soon) {
             p.2.full();
         }
         let ready = self.pre.as_ref().and_then(|p| p.1.as_ref());
-        let ready = ready.is_some_and(JoinHandle::is_finished);
+        let ready = ready.is_some_and(|h| h.worker().is_finished());
         let mut ev = None;
         let next = self.pre.as_ref().map(|p| p.0.duration as f64 / 2.0);
         let len = (cf as f64).min(cur.dur / 2.0);
@@ -1156,6 +1232,7 @@ impl Mixer {
 
 #[doc(hidden)]
 pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, cf: f32) -> Res<Vec<f32>> {
+    let _runtime = io.0.enter();
     let (mut mix, mut it) = (Mixer::default(), tracks.into_iter());
     mix.rate = rate;
     let first = it.next().ok_or("no tracks")?;
@@ -1168,7 +1245,7 @@ pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, cf: f32) -> Res<Ve
     let (mut out, mut buf) = (Vec::new(), vec![0.0; CHUNK * 2]);
     while mix.cur.is_some() {
         while let Some((_, Some(h), ..)) = &mix.pre
-            && !h.is_finished()
+            && !h.worker().is_finished()
         {
             thread::sleep(Duration::from_millis(1));
         }
@@ -1274,6 +1351,7 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
 }
 
 fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
+    let _runtime = io.0.enter();
     let mut mix = Mixer::default();
     let mut out: Option<(Stream, Producer<f32>)> = None;
     let (mut written, mut running, mut idle, mut dev, mut asked) =
@@ -1282,7 +1360,12 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
     let (mut used, mut stale, mut dead) = (false, false, false);
     let mut buf = vec![0f32; CHUNK * 2];
     let mut marks = VecDeque::<(u64, Option<f32>, Option<Event>)>::new();
-    let emit = |e: Event| drop(tx.send((sh.seq.load(Relaxed), e)));
+    let emit = |e: Event| {
+        let n = sh.seq.load(Relaxed);
+        if n == sh.plays.load(Relaxed) {
+            let _ = tx.send((n, e));
+        }
+    };
     let fail = |e: String| emit(Event::Error(e));
     loop {
         let (mut play, mut seek, mut prep) = (None, None, 0u32);
@@ -1299,7 +1382,10 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     if let Some(next) = mix.cur.replace(old) {
                         let (t, net, io, rate) =
                             (next.track.clone(), next.net.clone(), io.clone(), mix.rate);
-                        let h = thread::spawn(move || next.moved(&io, rate, 0.0));
+                        let h = Opening::new(move || {
+                            let _runtime = io.0.enter();
+                            next.moved(&io, rate, 0.0)
+                        });
                         mix.pre = Some((t, Some(h), net, 0.0));
                     }
                 } else {
@@ -1315,7 +1401,8 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                 (rebase, stale) = (true, false);
             }
             match cmd {
-                Cmd::Play(t, at, n) => {
+                Cmd::Play(t, at, n, stop) => {
+                    STOP.set(Some(stop));
                     sh.seq.store(n, Relaxed);
                     dead = false;
                     let pre = [&mut mix.pre, &mut mix.warm]
@@ -1343,8 +1430,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     let held = [&mix.pre, &mix.warm].map(|p| p.as_ref().map(|p| &p.0.url));
                     let known = held.into_iter().chain([cur]).any(|u| u == Some(&t.url));
                     if !t.transcoded && !t.url.is_empty() && !known {
-                        let n = sh.warm.fetch_add(1, Relaxed) + 1;
-                        mix.warm = Mixer::early(&t, &io, mix.rate, at, Some((sh.clone(), n)));
+                        mix.warm = Mixer::early(&t, &io, mix.rate, at, true);
                     }
                 }
                 Cmd::Gain(g) => {
@@ -1363,6 +1449,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     }
                 }
                 Cmd::Stop => {
+                    STOP.set(None);
                     (mix.cur, mix.inc, mix.old, mix.pre, mix.warm) = Default::default();
                     (play, seek) = (None, None);
                     sh.set_pos(0.0, u64::MAX);
@@ -1418,6 +1505,9 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
             let Some((t, at, pre, hit)) = play.take() else {
                 break;
             };
+            if sh.seq.load(Relaxed) != sh.plays.load(Relaxed) {
+                break;
+            }
             let s = match (hit, pre) {
                 (Some(s), _) => Source { track: t, ..s }.moved(&io, mix.rate, at),
                 (None, None) => Source::open(t, &io, mix.rate, at, Net::new(AHEAD)),
