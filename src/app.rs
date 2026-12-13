@@ -476,7 +476,7 @@ static SEED: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
 
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
     Task::perform(
-        tokio::time::sleep(Duration::from_secs_f32(secs)),
+        async move { tokio::time::sleep(Duration::from_secs_f32(secs)).await },
         move |()| m,
     )
 }
@@ -667,6 +667,9 @@ pub struct App {
     pub toast: Option<(u64, String)>,
     pub toast_seq: u64,
     pub save_seq: u64,
+    save_stop: Option<iced::task::Handle>,
+    save_dirty: bool,
+    save_lock: Arc<tokio::sync::Mutex<u64>>,
     play_seq: u64,
     play_stop: Option<iced::task::Handle>,
     pub panel: u8,
@@ -938,9 +941,9 @@ impl App {
             .map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize)))
     }
 
-    fn save(&self) -> Task<Message> {
-        let q = self.loaded.then(|| self.save_queue());
-        Task::batch(q.into_iter().chain([self.persist(), self.save_data()]))
+    fn save(&mut self) -> Task<Message> {
+        let q = self.save_queue();
+        Task::batch([q, self.persist(), self.save_data()])
     }
 
     fn hide(&mut self) -> Task<Message> {
@@ -1453,20 +1456,32 @@ impl App {
         if !self.cfg.settings.queue_sync {
             return covers;
         }
+        self.save_dirty = true;
         self.save_seq += 1;
         let n = self.save_seq;
         let save = task(move |a| Task::batch((n == a.save_seq).then(|| a.save_queue())));
-        Task::batch([covers, later(5.0, save)])
+        let (wait, stop) = later(5.0, save).abortable();
+        self.save_stop = Some(stop.abort_on_drop());
+        Task::batch([covers, wait])
     }
 
-    fn save_queue(&self) -> Task<Message> {
-        if !self.cfg.settings.queue_sync {
+    fn save_queue(&mut self) -> Task<Message> {
+        self.save_stop = None;
+        if !self.cfg.settings.queue_sync || !self.loaded && !self.save_dirty {
             return Task::none();
         }
+        self.save_seq += 1;
+        let n = self.save_seq;
+        let lock = self.save_lock.clone();
         let queue = self.queue.clone();
         let index = self.real_at(self.index);
         let pos = (self.pos() * 1000.0) as u64;
-        let save = |s: Session| async move {
+        let save = move |s: Session| async move {
+            let mut last = lock.lock().await;
+            if n <= *last {
+                return Ok(());
+            }
+            *last = n;
             if queue.iter().any(|s| !s.url.is_empty()) {
                 return Ok(());
             }
@@ -1474,7 +1489,12 @@ impl App {
             let cur = queue.get(index).map_or("", |s| &s.id);
             s.save_queue_ids(ids, cur, pos).await
         };
-        self.send(save, "Could not save the play queue.", |_| Task::none())
+        self.call(save, "Could not save the play queue.", move |a, ()| {
+            if a.save_seq == n {
+                a.save_dirty = false;
+            }
+            Task::none()
+        })
     }
 
     fn persist(&self) -> Task<Message> {
@@ -2605,6 +2625,7 @@ impl App {
         let heard = self.loaded && diff!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
         let (grid, zoom) = (diff!(disc_grid), diff!(zoom));
         let gain = diff!(replaygain, preamp_db, fallback_db, rg_clip);
+        let unsync = o.queue_sync && !n.queue_sync;
         if (gain || diff!(transcode_format, transcode_max_bitrate))
             && let (Some(p), Some(s)) = (&self.player, self.current_song())
         {
@@ -2615,10 +2636,16 @@ impl App {
         let grid = Task::batch(grid.then(|| self.disc_load()));
         let zoom = Task::batch(zoom.then(|| self.update(Message::Resize(w, h))));
         let heard = Task::batch(heard.then(|| self.listen(self.playing)));
+        if unsync {
+            self.save_seq += 1;
+            self.save_stop = None;
+            self.save_dirty = false;
+        }
         Task::batch([grid, zoom, heard, self.persist()])
     }
 
     fn reset(&mut self) -> Task<Message> {
+        let save = self.save_queue();
         let h = self.halt();
         let win = self.win.filter(|_| self.full);
         let unfull = Task::batch(win.map(|id| window::set_mode(id, window::Mode::Windowed)));
@@ -2638,8 +2665,9 @@ impl App {
         self.queue_y = 0.0;
         self.full_size = None;
         self.save_seq += 1;
+        (self.save_stop, self.save_dirty, self.save_lock) = Default::default();
         self.replace_play();
-        Task::batch([h, unfull])
+        Task::batch([save, h, unfull])
     }
 
     fn halt(&mut self) -> Task<Message> {
@@ -3017,7 +3045,7 @@ impl App {
                 if self.playing {
                     return l;
                 }
-                (self.position, self.save_seq) = (self.pos(), self.save_seq + 1);
+                self.position = self.pos();
                 return Task::batch([l, self.save_queue()]);
             }
             Message::Prev if self.pos() > 3.0 || self.index == 0 => {
@@ -3043,11 +3071,13 @@ impl App {
                 let again = pos < 5.0 && self.pos() > 10.0;
                 (self.position, self.lyric) = (pos, true);
                 self.player.iter().for_each(|p| p.seek(pos));
+                let save = self.save_later();
                 if again {
                     let done = self.listen(false);
                     (self.scrobbled, self.heard) = (false, 0.0);
-                    return Task::batch([done, self.listen(self.playing)]);
+                    return Task::batch([done, self.listen(self.playing), save]);
                 }
+                return save;
             }
             Message::Shuffle => {
                 self.qmove = None;
@@ -3057,6 +3087,9 @@ impl App {
                     None => (Some(shuffle(0..self.queue.len(), cur)), 0),
                 };
                 self.queue_next_refresh();
+                if self.queue.is_empty() {
+                    return Task::none();
+                }
                 return self.save_later();
             }
             Message::Vol(v) => (self.volume, self.cfg.settings.volume, self.muted) = (v, v, false),
@@ -3156,15 +3189,16 @@ impl App {
             }
             Message::QDel(i) => {
                 (self.qmove, self.menu) = (None, None);
-                let ri = self.real_at(i);
-                if ri < self.queue.len() && i != self.index {
-                    self.queue.remove(ri);
-                    if let Some(o) = &mut self.shuffle {
-                        o.retain(|&x| x != ri);
-                        o.iter_mut().filter(|x| **x > ri).for_each(|x| *x -= 1);
-                    }
-                    self.index -= (i < self.index) as usize;
+                if i >= self.queue.len() || i == self.index {
+                    return Task::none();
                 }
+                let ri = self.real_at(i);
+                self.queue.remove(ri);
+                if let Some(o) = &mut self.shuffle {
+                    o.retain(|&x| x != ri);
+                    o.iter_mut().filter(|x| **x > ri).for_each(|x| *x -= 1);
+                }
+                self.index -= (i < self.index) as usize;
                 self.queue_next_refresh();
                 return self.save_later();
             }
@@ -3379,23 +3413,21 @@ impl App {
                     self.cfg.servers.retain(|s| s.id != id);
                     blocking("", move || config::forget(&id))
                 });
-                let q = Task::batch(self.loaded.then(|| self.save_queue()));
                 let h = self.reset();
                 self.session = None;
                 let (t, n) = (self.persist(), self.nav("login".into()));
-                return Task::batch([q, h, t, n].into_iter().chain(gone));
+                return Task::batch([h, t, n].into_iter().chain(gone));
             }
             Message::UseServer(id) => {
                 let Some(srv) = self.cfg.servers.iter().find(|s| s.id == id).cloned() else {
                     return Task::none();
                 };
-                let q = Task::batch(self.loaded.then(|| self.save_queue()));
                 let h = self.reset();
                 self.login.busy = false;
                 (self.session, self.cfg.active) = (Some(Session::new(srv)), Some(id));
                 let sync = self.sync_index();
                 let (t, n) = (self.persist(), self.nav("home".into()));
-                return Task::batch([q, h, t, n, self.restore(), sync]);
+                return Task::batch([h, t, n, self.restore(), sync]);
             }
             Message::DropServer(id) => {
                 self.cfg.servers.retain(|s| s.id != id);
@@ -4914,6 +4946,34 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     ));
     assert!(!a.cache.contains_key(key));
     assert!(a.pending.contains("playlist:p#0"));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_pending_queue_changes_need_a_save_before_playback() {
+    let mut a = test_app();
+    assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_none());
+    a.queue = vec![Song {
+        id: "restored".into(),
+        duration: 80.,
+        ..Default::default()
+    }]
+    .into();
+    let wait = a.update(Message::Seek(35.0));
+    assert_eq!(a.position, 35.0);
+    let old = a.save_queue();
+    assert!(a.save_stop.is_none());
+    tokio::time::timeout(Duration::from_secs(1), drain(&mut a, wait))
+        .await
+        .expect("the old timer stops");
+    let _ = a.q_clear();
+    let clear = a.save_queue();
+    *a.save_lock.lock().await = a.save_seq;
+    drain(&mut a, old).await;
+    assert!(a.toast.is_none() && a.save_dirty);
+    drain(&mut a, clear).await;
+    assert!(a.toast.is_none() && !a.save_dirty);
+    assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_none());
 }
 
 #[cfg(test)]

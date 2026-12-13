@@ -961,7 +961,8 @@ fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
     let pl = pl.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
     let none = app.data::<(Vec<Song>, usize)>(&app.route);
     let none = none.is_some_and(|x| x.1 == 0)
-        || app.data::<Vec<u32>>(&app.route).is_some_and(Vec::is_empty);
+        || app.data::<Vec<u32>>(&app.route).is_some_and(Vec::is_empty)
+        || app.route == "liked" && app.data::<Vec<Song>>("liked").is_some_and(Vec::is_empty);
     let empty = app.route == "profile" || pl || none;
     let tables = ["album", "playlist", "liked", "songs"];
     let view = (!empty && tables.contains(&app.route.split(':').next().unwrap_or(""))).then(|| {
