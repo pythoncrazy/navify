@@ -53,6 +53,7 @@ fn album_reopen_in_stale_time_sends_no_request() {
     let _ = app.update(Message::Nav("album:120".into()));
     assert!(app.seeds.contains_key("album:120"));
     let _ = app.update(Message::Nav("search:long".into()));
+    assert!(app.seeds.is_empty());
     assert_eq!(app.search_q, "long");
     let _ = app.update(Message::Search(String::new()));
     assert_eq!(app.route, "search");
@@ -158,10 +159,13 @@ fn gain_follows_the_replaygain_settings() {
 #[tokio::test]
 async fn log_out_clears_the_play_state() {
     let mut app = app();
-    let songs = ["a", "b", "c"].map(|id| json!({"id": id, "duration": 1, "playCount": 4}));
+    let songs = ["a", "b", "c"].map(|id| json!({"id": id, "duration": 0.5, "playCount": 4}));
     let songs: Vec<Song> = parse(songs.into()).expect("songs");
-    let _ = app.update(Message::Play(songs.clone(), 1, "t".into()));
-    let _ = app.update(Message::Play(songs, 1, "t".into()));
+    for _ in 0..2 {
+        let _ = app.update(Message::Play(songs.clone(), 1, "t".into()));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let _ = app.update(Message::Toggle);
+    }
     assert!(!app.pending.contains("lyrics:b#0"));
     let _ = app.update(Message::Panel(1));
     assert!(app.pending.contains("lyrics:b#0"));
@@ -537,4 +541,16 @@ fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
         assert!(app.cache.contains_key(key));
     }
     assert!(!app.cache.contains_key("search:00"));
+}
+
+#[tokio::test]
+async fn playback_does_not_count_a_track_before_it_starts() {
+    let mut a = app();
+    a.player = None;
+    a.cfg.settings.crossfade_secs = 12.;
+    let song = parse(json!({"id": "short", "duration": 3})).expect("song");
+    let _ = a.update(Message::Play(vec![song], 0, String::new()));
+    assert!(!a.plays.contains_key("short"));
+    let _ = a.q_clear();
+    assert!(a.plays.is_empty());
 }

@@ -254,7 +254,12 @@ async fn live_reads_are_read_only() -> Result<()> {
 
 #[tokio::test]
 async fn login_keeps_the_address_after_a_redirect() {
-    let new = serve(|_| ok(r#"{"subsonic-response": {"status": "ok"}}"#));
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    let new = serve(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ok(r#"{"subsonic-response": {"status": "ok"}}"#)
+    });
     let to = new.clone();
     let old = serve(move |path| {
         format!(
@@ -263,6 +268,28 @@ async fn login_keeps_the_address_after_a_redirect() {
     });
     let s = Session::login(&old, "u", "p").await.expect("login");
     assert_eq!(s.server.url, new);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let to = new.clone();
+    let bare = serve(move |_| {
+        format!(
+            "HTTP/1.1 307 Moved\r\nConnection: close\r\nLocation: {to}/rest/ping\r\nContent-Length: 0\r\n\r\n"
+        )
+    });
+    let s = Session::login(&bare, "u", "p").await.expect("login");
+    assert_eq!(s.server.url, new);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn redirects_stop_after_the_limit() {
+    let url = serve(|path| {
+        format!(
+            "HTTP/1.1 307 Moved\r\nConnection: close\r\nLocation: {path}\r\nContent-Length: 0\r\n\r\n"
+        )
+    });
+    let login = Session::login(&url, "u", "p");
+    let done = tokio::time::timeout(std::time::Duration::from_secs(3), login).await;
+    assert!(done.expect("redirects stop").is_err());
 }
 
 #[tokio::test]

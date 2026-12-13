@@ -592,7 +592,7 @@ impl Session {
                 let native = ["/api/", "/auth/"].iter().any(|p| first.path().contains(p));
                 match native && first.origin() != a.url().origin() {
                     true => a.stop(),
-                    false => a.follow(),
+                    false => reqwest::redirect::Policy::default().redirect(a),
                 }
             });
             let b = reqwest::Client::builder().user_agent(ua).redirect(same);
@@ -649,13 +649,19 @@ impl Session {
             salt,
             ..Server::default()
         });
-        let probe = s.http.get(s.url("ping", &Value::Null)).send().await;
-        let mut end = probe.map_err(net_err)?.url().clone();
+        let ping_url = s.url("ping", &Value::Null);
+        let probe = s.http.get(&ping_url).send().await.map_err(net_err)?;
+        let mut end = probe.url().clone();
+        let has_query = end.query() == ping_url.split_once('?').map(|p| p.1);
         end.set_query(None);
         if let Some(base) = end.as_str().strip_suffix("/rest/ping") {
             s.server.url = base.into();
         }
-        let ping: Value = s.get("ping", (), "").await?;
+        let ping = if has_query {
+            Self::response(probe).await?
+        } else {
+            s.get::<Value>("ping", (), "").await?
+        };
         let ext = async {
             match ping["openSubsonic"] == true {
                 true => s.extensions().await,
@@ -706,9 +712,7 @@ impl Session {
         self.get(method, q, ptr).await
     }
 
-    async fn get<T: Data>(&self, method: &str, q: impl Into<Value>, ptr: &str) -> Result<T> {
-        let url = self.url(method, &q.into());
-        let res = self.http.get(url).send().await.map_err(net_err)?;
+    async fn response(res: reqwest::Response) -> Result<Value> {
         let status = res.status().as_u16();
         let http = move || anyhow!("The server returned HTTP {status}.");
         let mut v: Value = res.json().await.map_err(|_| match status < 300 {
@@ -718,6 +722,14 @@ impl Session {
         let mut v = take(&mut v, "subsonic-response");
         ensure!(v.is_object(), http());
         failed(&mut v)?;
+        ensure!(status < 300, http());
+        Ok(v)
+    }
+
+    async fn get<T: Data>(&self, method: &str, q: impl Into<Value>, ptr: &str) -> Result<T> {
+        let url = self.url(method, &q.into());
+        let res = self.http.get(url).send().await.map_err(net_err)?;
+        let mut v = Self::response(res).await?;
         parse(v.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
 
