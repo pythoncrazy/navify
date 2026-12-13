@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use cpal::Stream;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use reqwest::header::{CONTENT_RANGE, RANGE};
-use reqwest::{Client, Response, Url};
+use reqwest::header::{CONNECTION, CONTENT_RANGE, RANGE};
+use reqwest::{Client, Response, Url, Version};
 use rtrb::{Producer, RingBuffer};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
@@ -297,6 +297,17 @@ fn range(r: &Response) -> Option<(u64, u64, u64)> {
         .then_some((lo, end, total))
 }
 
+fn reusable(r: &Response) -> bool {
+    r.version() == Version::HTTP_11
+        && !r
+            .headers()
+            .get_all(CONNECTION)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|token| token.trim().eq_ignore_ascii_case("close"))
+}
+
 async fn spare(http: Client, url: Url) {
     if let Ok(mut r) = http.get(url).header(RANGE, "bytes=0-0").send().await
         && let Some((0, 1, _)) = range(&r)
@@ -305,7 +316,8 @@ async fn spare(http: Client, url: Url) {
     }
 }
 
-async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response>) {
+async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
+    let mut first = Some(first);
     let res = async {
         loop {
             let mut resp = match first.take() {
@@ -392,8 +404,9 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                     net.2.notified().await;
                 }
             }
+            let warm = bytes.is_some_and(|size| n < size) && reusable(&resp);
             drop(resp);
-            if bytes.is_some_and(|size| n < size) {
+            if warm {
                 tokio::spawn(spare(http.clone(), url.clone()));
             }
             let mut st = net.st();
@@ -769,19 +782,19 @@ impl Source {
             let mut task = JoinSet::new();
             let head = rt.block_on(async {
                 let (t, get) = (Instant::now(), http.get(url.clone()));
-                let w = reqwest::Error::without_url;
-                if track.transcoded {
-                    let r = get.send().await.and_then(Response::error_for_status);
-                    return Ok::<_, Box<dyn Error>>(r.map_err(w)?);
-                }
                 let ahead = net.st().ahead;
-                let head = format!("bytes=0-{}", ahead - 1);
+                let get = match track.transcoded {
+                    true => get,
+                    false => get.header(RANGE, format!("bytes=0-{}", ahead - 1)),
+                };
                 let head = get
-                    .header(RANGE, head)
                     .send()
                     .await
                     .and_then(Response::error_for_status)
-                    .map_err(w)?;
+                    .map_err(reqwest::Error::without_url)?;
+                if track.transcoded {
+                    return Ok::<_, Box<dyn Error>>(head);
+                }
                 let (end, len) = match range(&head) {
                     Some((0, end, len)) if end <= ahead => (end, len),
                     _ if head.status() == reqwest::StatusCode::PARTIAL_CONTENT => {
@@ -818,15 +831,18 @@ impl Source {
                         st.tailing = false;
                         net.1.notify_all();
                     });
-                    task.spawn(spare(http.clone(), url.clone()));
+                    if reusable(&head) {
+                        task.spawn(spare(http.clone(), url.clone()));
+                    }
                 }
                 Ok(head)
             })?;
             let raw = !std::mem::replace(&mut track.transcoded, net.st().len.is_none());
             if raw && track.transcoded && offset >= 1.0 {
+                drop(head);
                 return Ok(Source::open(track, io, rate, offset, net)?);
             }
-            task.spawn_on(fetch(net.clone(), http.clone(), url, Some(head)), rt);
+            task.spawn_on(fetch(net.clone(), http.clone(), url, head), rt);
             let (n, pos, _task) = (net.clone(), 0, task);
             let (head, map) = (None, None);
             let src = Box::new(Http {

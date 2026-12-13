@@ -61,7 +61,7 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         .parse()
         .expect("url");
     let send = thread::spawn(move || {
-        for (range, body) in [
+        for (i, (range, body)) in [
             ("4-2/5", ""),
             ("0-5/5", ""),
             ("0-18446744073709551615/4", ""),
@@ -69,22 +69,30 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             ("0-3/4", "ab"),
             ("0-3/4", "abcde"),
             ("0-3/4", "abcd"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let (mut c, _) = server.accept().expect("accept");
             BufReader::new(&c)
                 .lines()
                 .map_while(Result::ok)
                 .take_while(|l| !l.is_empty())
                 .for_each(drop);
+            let tail = match i {
+                6 => "Connection: keep-alive\r\nContent-Length: 4",
+                _ => "Connection: close",
+            };
             write!(
                 c,
-                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}\r\nConnection: close\r\n\r\n{body}"
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}\r\n{tail}\r\n\r\n{body}"
             )
             .expect("response");
         }
     });
     for i in 0..7 {
         let r = http.get(url.clone()).send().await.expect("get");
+        assert_eq!(reusable(&r), i == 6);
         if i < 3 {
             assert_eq!(range(&r), None);
             continue;
@@ -93,7 +101,7 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         let net = Net::new(AHEAD);
         net.st().len = Some(4);
         if i == 6 {
-            let h = tokio::spawn(fetch(net.clone(), http.clone(), url.clone(), Some(r)));
+            let h = tokio::spawn(fetch(net.clone(), http.clone(), url.clone(), r));
             tokio::time::timeout(Duration::from_secs(2), async {
                 while net.st().end() != 4 {
                     tokio::task::yield_now().await;
@@ -106,7 +114,7 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         } else {
             tokio::time::timeout(
                 Duration::from_secs(2),
-                fetch(net.clone(), http.clone(), url.clone(), Some(r)),
+                fetch(net.clone(), http.clone(), url.clone(), r),
             )
             .await
             .expect("bad range stops");
