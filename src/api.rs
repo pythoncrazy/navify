@@ -814,8 +814,9 @@ impl Session {
         method: &str,
         ptr: &str,
         mut n: usize,
-        max: usize,
+        mut max: usize,
         q: impl Fn(usize, usize) -> Value,
+        id: fn(&T) -> &str,
     ) -> Result<Vec<T>> {
         let path: Vec<&str> = ["subsonic-response"]
             .into_iter()
@@ -842,14 +843,28 @@ impl Session {
             page.map_err(|e| anyhow!("The server returned an unexpected response: {e}"))
         };
         let mut all = Vec::new();
+        let mut starts = HashSet::new();
+        let mut batch = 1;
         loop {
-            let next = (0..4).map(|i| page(all.len() + i * n, n));
+            let next = (0..batch).map(|i| page(all.len() + i * n, n));
             let next = iced::futures::future::try_join_all(next).await?;
-            let done = next.iter().any(|p| p.len() < n);
-            all.extend(next.into_iter().flatten());
-            if done {
-                all.shrink_to_fit();
-                return Ok(all);
+            batch = 4;
+            for rows in next {
+                let Some(first) = rows.first() else {
+                    all.shrink_to_fit();
+                    return Ok(all);
+                };
+                ensure!(
+                    starts.insert(id(first).to_owned()),
+                    "The server repeated a page."
+                );
+                let len = rows.len();
+                all.extend(rows);
+                if len != n {
+                    max = len.min(max);
+                    batch = 1;
+                    break;
+                }
             }
             n = max.min(n * 2);
         }
@@ -1068,26 +1083,70 @@ impl Session {
     }
 
     pub async fn songs(&self, sort: &str, off: usize, n: usize) -> Paged<Song> {
-        if self.server.native {
-            let (mut list, total): (Vec<Song>, _) =
-                self.nd("song", sorted(sort, 3, off, n)).await?;
-            let played = matches!(sort, "recent" | "frequent");
-            if played && let Some(i) = list.iter().position(|s| s.play_count == 0) {
-                list.truncate(i);
-                return Ok((list, off + i));
-            }
-            return Ok((list, total));
-        }
-        if sort == "starred" {
+        if sort == "starred" && !self.server.native {
             let all = self.starred().await?.2;
             let total = all.len();
             return Ok((all.into_iter().skip(off).take(n).collect(), total));
         }
-        let q = json!({"query": "", "songCount": n, "songOffset": off,
-            "artistCount": 0, "albumCount": 0});
-        let list: Vec<Song> = self.get("search3", q, "/searchResult3/song").await?;
-        let total = off + list.len() + usize::from(list.len() == n);
-        Ok((list, total))
+        self.collect_songs(sort, off, Some(n)).await
+    }
+
+    async fn collect_songs(&self, sort: &str, off: usize, limit: Option<usize>) -> Paged<Song> {
+        let mut songs = Vec::new();
+        let mut starts = HashSet::new();
+        let played = matches!(sort, "recent" | "frequent");
+        let mut expected = 0;
+        loop {
+            let at = off + songs.len();
+            let n = limit.map_or(5000, |n| n.saturating_sub(songs.len()));
+            if n == 0 {
+                return Ok((songs, at));
+            }
+            let (mut page, total): (Vec<Song>, _) = if self.server.native {
+                self.nd("song", sorted(sort, 3, at, n)).await?
+            } else {
+                let q = json!({"query": "", "songCount": n, "songOffset": at,
+                    "artistCount": 0, "albumCount": 0});
+                (self.get("search3", q, "/searchResult3/song").await?, 0)
+            };
+            if self.server.native
+                && played
+                && let Some(i) = page.iter().position(|s| s.play_count == 0)
+            {
+                page.truncate(i);
+                songs.extend(page);
+                return Ok((songs, at + i));
+            }
+            if total > 0 {
+                expected = total;
+            }
+            if page.is_empty() {
+                if limit.is_none() {
+                    ensure!(at >= expected, "The server did not return all the songs.");
+                }
+                return Ok((songs, at));
+            }
+            let end = at + page.len();
+            let complete = total > 0 && end >= total;
+            let full = limit.is_some_and(|n| total > 0 || songs.len() + page.len() >= n);
+            if !songs.is_empty() || !(complete || full) {
+                ensure!(
+                    starts.insert(page[0].id.clone()),
+                    "The server repeated a song page."
+                );
+            }
+            if limit.is_some() {
+                page.truncate(n);
+            }
+            if songs.is_empty() {
+                songs = page;
+            } else {
+                songs.extend(page);
+            }
+            if complete || full {
+                return Ok((songs, if total > 0 { total } else { end + 1 }));
+            }
+        }
     }
 
     pub async fn all_songs(&self, sort: &str) -> Result<Vec<Song>> {
@@ -1095,21 +1154,7 @@ impl Session {
             return Ok(self.starred().await?.2);
         }
         POOL.scope(Default::default(), async {
-            let mut songs = Vec::new();
-            let mut starts = HashSet::new();
-            loop {
-                let (page, total) = self.songs(sort, songs.len(), 5000).await?;
-                let Some(first) = page.first() else { break };
-                ensure!(
-                    starts.insert(first.id.clone()),
-                    "The server repeated a song page."
-                );
-                songs.extend(page);
-                if self.server.native && total > 0 && songs.len() >= total {
-                    break;
-                }
-            }
-            Ok(songs)
+            Ok(self.collect_songs(sort, 0, None).await?.0)
         })
         .await
     }
@@ -1141,10 +1186,16 @@ impl Session {
             500,
             500,
             |o, n| json!({"type": "alphabeticalByName", "size": n, "offset": o}),
+            |a: &Album| &a.id,
         );
-        let songs = self.pages("search3", "/searchResult3/song", 1250, 5000, |o, n| {
-            json!({"query": "", "songCount": n, "songOffset": o, "artistCount": 0, "albumCount": 0})
-        });
+        let songs = self.pages(
+            "search3",
+            "/searchResult3/song",
+            1250,
+            5000,
+            |o, n| json!({"query": "", "songCount": n, "songOffset": o, "artistCount": 0, "albumCount": 0}),
+            |s: &Song| &s.id,
+        );
         let artists = self.index("getArtists", "/artists/index");
         POOL.scope(Default::default(), async {
             tokio::try_join!(artists, albums, songs)

@@ -20,6 +20,7 @@ use crate::config::{self, Config};
 pub const PAGE: usize = 100;
 const STALE: Duration = Duration::from_secs(300);
 const KEEP: usize = 64;
+const INDEX_VERSION: u32 = 4;
 const COVER_CAP: usize = 8 * 1024 * 1024;
 const SIZES: [u32; 4] = [128, 192, 300, 640];
 pub const ICON: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/navify.png");
@@ -1469,12 +1470,14 @@ impl App {
             let i = crate::api::POOL.sync_scope(Default::default(), || {
                 serde_json::from_slice::<Index>(&raw).ok()
             });
-            let i = i.filter(|i| i.server == id && i.v == 3).map(|mut i| {
-                i.data.0.shrink_to_fit();
-                i.data.1.shrink_to_fit();
-                i.data.2.shrink_to_fit();
-                i
-            });
+            let i = i
+                .filter(|i| i.server == id && i.v == INDEX_VERSION)
+                .map(|mut i| {
+                    i.data.0.shrink_to_fit();
+                    i.data.1.shrink_to_fit();
+                    i.data.2.shrink_to_fit();
+                    i
+                });
             drop((raw, z));
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             unsafe {
@@ -1534,7 +1537,8 @@ impl App {
             return Task::none();
         };
         let data = catalog.data.clone();
-        let head = serde_json::json!({"server": s.server.id, "v": 3, "scan": catalog.scan});
+        let head =
+            serde_json::json!({"server": s.server.id, "v": INDEX_VERSION, "scan": catalog.scan});
         let head = head.to_string();
         blocking(
             "Could not save the library index. ",

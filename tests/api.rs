@@ -321,6 +321,60 @@ async fn index_shares_names_and_artists_across_pages() -> Result<()> {
 }
 
 #[tokio::test]
+async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
+    let url = serve(|path| {
+        let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
+        let get = |k: &str| {
+            url.query_pairs()
+                .find(|p| p.0 == k)
+                .expect("parameter")
+                .1
+                .parse::<usize>()
+                .expect("number")
+        };
+        let mut body = json!({"status": "ok"});
+        let rows = |off: usize, n: usize, cap: usize, end: usize| {
+            (off..end)
+                .take(cap.min(n))
+                .map(|i| json!({"id": i.to_string()}))
+                .collect::<Vec<_>>()
+        };
+        if path.contains("getAlbumList2") {
+            let off = get("offset");
+            let cap = if off < 1000 { 500 } else { 137 };
+            body["albumList2"] = json!({"album": rows(off, get("size"), cap, 1801)});
+        } else if path.contains("search3") {
+            body["searchResult3"] =
+                json!({"song": rows(get("songOffset"), get("songCount"), 67, 1403)});
+        }
+        ok(&json!({"subsonic-response": body}).to_string())
+    });
+    let s = Session::new(Server {
+        url,
+        ..Default::default()
+    });
+    let (_, albums, songs) = s.everything().await?;
+    assert_eq!((albums.len(), songs.len()), (1801, 1403));
+    assert!(
+        albums
+            .iter()
+            .enumerate()
+            .all(|(i, a)| a.id == i.to_string())
+    );
+    assert!(songs.iter().enumerate().all(|(i, s)| s.id == i.to_string()));
+    for (off, n, total) in [(0, 100, 101), (1300, 100, 1401), (1400, 3, 1403)] {
+        let (v, t) = s.songs("name", off, 100).await?;
+        assert_eq!((v.len(), t), (n, total));
+        assert!(
+            v.iter()
+                .enumerate()
+                .all(|(i, s)| s.id == (off + i).to_string())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn play_all_follows_server_page_limits() -> Result<()> {
     for native in [false, true] {
         let url = serve(move |path| {
@@ -363,6 +417,14 @@ async fn play_all_follows_server_page_limits() -> Result<()> {
     });
     let s = Session::new(Server {
         url,
+        ..Default::default()
+    });
+    assert!(s.all_songs("name").await.is_err());
+    assert!(s.everything().await.is_err());
+    let url = serve(|_| ok("[]").replacen("Connection:", "X-Total-Count: 12\r\nConnection:", 1));
+    let s = Session::new(Server {
+        url,
+        native: true,
         ..Default::default()
     });
     assert!(s.all_songs("name").await.is_err());
