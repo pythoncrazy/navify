@@ -206,16 +206,20 @@ impl<'a, T> Rows<'a, T> {
 #[derive(Clone)]
 enum Tracks {
     Catalog(Arc<Trio>),
+    Album(Arc<(Album, Vec<Song>)>),
     Playlist(Arc<(Playlist, Vec<Song>)>),
     Liked(Arc<Vec<Song>>),
+    Page(Arc<Page<Song>>),
 }
 
 impl AsRef<[Song]> for Tracks {
     fn as_ref(&self) -> &[Song] {
         match self {
             Self::Catalog(c) => &c.2,
+            Self::Album(a) => &a.1,
             Self::Playlist(p) => &p.1,
             Self::Liked(s) => s,
+            Self::Page(p) => &p.0,
         }
     }
 }
@@ -224,32 +228,43 @@ impl AsRef<[Song]> for Tracks {
 pub struct Queue {
     base: Option<Tracks>,
     added: Arc<Vec<Song>>,
-    order: Arc<Vec<u32>>,
+    order: Option<Arc<Vec<u32>>>,
 }
 
 impl From<Vec<Song>> for Queue {
     fn from(songs: Vec<Song>) -> Self {
-        let n = u32::try_from(songs.len()).expect("queue size");
         Self {
             added: Arc::new(songs),
-            order: Arc::new((0..n).collect()),
-            base: None,
+            ..Default::default()
         }
     }
 }
 
 impl Queue {
     pub fn len(&self) -> usize {
-        self.order.len()
+        self.order
+            .as_ref()
+            .map_or_else(|| self.base().len() + self.added.len(), |v| v.len())
     }
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
+        self.len() == 0
+    }
+    fn order(&mut self) -> &mut Arc<Vec<u32>> {
+        let n = self.len();
+        self.order
+            .get_or_insert_with(|| Arc::new((0..u32::try_from(n).expect("queue size")).collect()))
+    }
+    fn row(&self, i: usize) -> Option<usize> {
+        match &self.order {
+            Some(v) => v.get(i).map(|&n| n as usize),
+            None => Some(i),
+        }
     }
     fn base(&self) -> &[Song] {
         self.base.as_ref().map_or(&[], AsRef::as_ref)
     }
     pub fn get(&self, i: usize) -> Option<&Song> {
-        let row = *self.order.get(i)? as usize;
+        let row = self.row(i)?;
         let base = self.base();
         if row < base.len() {
             base.get(row)
@@ -263,12 +278,15 @@ impl Queue {
     fn insert(&mut self, at: usize, songs: Vec<Song>) {
         let start = self.base().len() + self.added.len();
         let end = u32::try_from(start + songs.len()).expect("queue size");
-        Arc::make_mut(&mut self.order).splice(at..at, start as u32..end);
+        if at != self.len() || self.order.is_some() {
+            Arc::make_mut(self.order()).splice(at..at, start as u32..end);
+        }
         Arc::make_mut(&mut self.added).extend(songs);
     }
     fn remove(&mut self, at: usize) {
         let base = self.base().len();
-        let row = Arc::make_mut(&mut self.order).remove(at) as usize;
+        let order = Arc::make_mut(self.order());
+        let row = order.remove(at) as usize;
         if row < base {
             return;
         }
@@ -276,7 +294,7 @@ impl Queue {
         extra.swap_remove(row - base);
         let old = base + extra.len();
         if row != old {
-            let order = Arc::make_mut(&mut self.order);
+            let order = Arc::make_mut(self.order());
             *order
                 .iter_mut()
                 .find(|i| **i as usize == old)
@@ -287,7 +305,7 @@ impl Queue {
         let Some(song) = rows.get(n) else {
             return false;
         };
-        if std::ptr::eq(rows.0, self.base()) && (self.order[at] as usize) < rows.0.len() {
+        if std::ptr::eq(rows.0, self.base()) && self.row(at).is_some_and(|i| i < rows.0.len()) {
             return std::ptr::eq(song, &self[at]);
         }
         let same = |s: &&Song| s.id == song.id;
@@ -1086,15 +1104,16 @@ impl App {
             return Some((Rows(all, Some(order)), "Songs"));
         }
         let (s, name) = song_list(&self.cache.get(key)?.1)?;
-        Some((Rows(s, self.pl_rows(key)), name))
+        Some((Rows(s, self.pl_rows(key).map(|v| v.as_slice())), name))
     }
 
-    fn pl_rows(&self, key: &str) -> Option<&[u32]> {
-        self.pl_view
-            .4
-            .as_deref()
-            .filter(|_| self.pl_view.0 == key)
-            .map(Vec::as_slice)
+    fn pl_rows(&self, key: &str) -> Option<&Arc<Vec<u32>>> {
+        self.pl_view.4.as_ref().filter(|_| self.pl_view.0 == key)
+    }
+
+    fn partial(&self, key: &str) -> bool {
+        self.data::<Page<Song>>(key)
+            .is_some_and(|p| p.0.len() < p.1)
     }
 
     fn orig(&self, key: &str, i: usize) -> usize {
@@ -1113,21 +1132,23 @@ impl App {
                     .iter()
                     .any(|f| f.to_lowercase().contains(&q))
         };
-        let mut idx: Vec<usize> = (0..songs.len()).filter(|&n| hit(&songs[n])).collect();
+        let song = |i: u32| &songs[i as usize];
+        let all = 0..u32::try_from(songs.len()).expect("playlist size");
+        let mut idx: Vec<_> = all.filter(|&i| hit(song(i))).collect();
         let low = |s: &str| s.to_lowercase();
         match self.pl_sort & 15 {
-            1 => idx.sort_by_cached_key(|&n| low(&songs[n].title)),
-            2 => idx.sort_by_cached_key(|&n| low(&songs[n].artist)),
-            3 => idx.sort_by_cached_key(|&n| low(&songs[n].album)),
-            4 => idx.sort_by_key(|&n| &songs[n].created),
-            5 => idx.sort_by_key(|&n| songs[n].year),
-            6 => idx.sort_by_key(|&n| (songs[n].duration * 1000.0) as u32),
+            1 => idx.sort_by_cached_key(|&n| low(&song(n).title)),
+            2 => idx.sort_by_cached_key(|&n| low(&song(n).artist)),
+            3 => idx.sort_by_cached_key(|&n| low(&song(n).album)),
+            4 => idx.sort_by_key(|&n| &song(n).created),
+            5 => idx.sort_by_key(|&n| song(n).year),
+            6 => idx.sort_by_key(|&n| (song(n).duration * 1000.0) as u32),
             _ => {}
         }
         if self.pl_sort & 16 != 0 {
             idx.reverse();
         }
-        Some(idx.into_iter().map(|i| i as u32).collect())
+        Some(idx)
     }
 
     fn edit<T: Clone + Send + Sync + 'static>(&mut self, key: &str, f: impl FnOnce(&mut T)) {
@@ -1912,46 +1933,30 @@ impl App {
         }
     }
 
-    fn shared_queue(&self, key: &str) -> Option<(Queue, String)> {
-        let page = || Some(&self.cache.get(key)?.1);
-        let (base, order, src) = match key.split(':').next()? {
-            "songs" => {
-                let order = page()?.clone().downcast::<Vec<u32>>().ok()?;
-                (
-                    Tracks::Catalog(self.catalog.as_ref()?.data.clone()),
-                    Some(order),
-                    "Songs".into(),
-                )
-            }
-            "liked" => (
-                Tracks::Liked(self.data::<Lib>("lib")?.songs.clone()),
-                None,
-                "Liked Songs".into(),
-            ),
+    fn shared_queue(&self, key: &str) -> Option<Queue> {
+        let page = || Some(self.cache.get(key)?.1.clone());
+        let mut order = None;
+        let base = match key.split(':').next()? {
+            "liked" => Tracks::Liked(self.data::<Lib>("lib")?.songs.clone()),
+            "album" => Tracks::Album(page()?.downcast().ok()?),
             "playlist" => {
-                let p = page()?.clone().downcast::<(Playlist, Vec<Song>)>().ok()?;
-                let name = p.0.name.clone();
-                let order = self
-                    .pl_view
-                    .4
-                    .as_ref()
-                    .filter(|_| self.pl_view.0 == key)
-                    .cloned();
-                (Tracks::Playlist(p), order, name)
+                order = self.pl_rows(key).cloned();
+                Tracks::Playlist(page()?.downcast().ok()?)
             }
+            "songs" if !self.partial(key) => match page()?.downcast::<Vec<u32>>() {
+                Ok(rows) => {
+                    order = Some(rows);
+                    Tracks::Catalog(self.catalog.as_ref()?.data.clone())
+                }
+                Err(data) => Tracks::Page(data.downcast::<Page<Song>>().ok()?),
+            },
             _ => return None,
         };
-        let order = order.unwrap_or_else(|| {
-            Arc::new((0..u32::try_from(base.as_ref().len()).expect("queue size")).collect())
-        });
-        Some((
-            Queue {
-                base: Some(base),
-                order,
-                ..Default::default()
-            },
-            src,
-        ))
+        Some(Queue {
+            base: Some(base),
+            order,
+            ..Default::default()
+        })
     }
 
     fn start(&mut self, mut queue: Queue, src: String, i: usize, shuffled: bool) -> Task<Message> {
@@ -1974,13 +1979,11 @@ impl App {
                 row += 1;
                 ok
             };
-            if let Some(base) = &queue.base {
+            if let Some(base) = queue.base.clone() {
                 let songs = base.as_ref();
-                Arc::make_mut(&mut queue.order).retain(|&n| retain(&songs[n as usize]));
+                Arc::make_mut(queue.order()).retain(|&n| retain(&songs[n as usize]));
             } else {
                 Arc::make_mut(&mut queue.added).retain(&mut retain);
-                let len = queue.added.len();
-                Arc::make_mut(&mut queue.order).truncate(len);
             }
         }
         (self.queue, self.source, self.scrobbled) = (queue, src, true);
@@ -3594,27 +3597,24 @@ impl App {
                 self.menu = None;
                 let mode = [mode, self.cfg.settings.play_mode][usize::from(mode == 0)];
                 if mode < 2
-                    && let Some((queue, src)) = self.shared_queue(&route)
-                    && !queue.is_empty()
+                    && let Some((rows, src)) = self.songs_of(&route)
+                    && !rows.is_empty()
                 {
-                    self.ctx = route;
                     let sh = mode == 1 || self.shuffle.is_some();
-                    return self.start(queue, src, if sh { usize::MAX } else { 0 }, sh);
-                }
-                let part = self.data::<Page<Song>>(&route);
-                let part = part.is_some_and(|p| p.0.len() < p.1 && !p.0.is_empty());
-                if let Some((v, src)) = self.songs_of(&route)
-                    && part
-                    && mode == 0
-                    && self.shuffle.is_none()
-                {
-                    return self.play_part(
-                        route,
-                        v.iter().cloned().collect(),
-                        src.to_owned(),
-                        0,
-                        false,
-                    );
+                    if let Some(queue) = self.shared_queue(&route) {
+                        let src = src.to_owned();
+                        self.ctx = route;
+                        return self.start(queue, src, if sh { usize::MAX } else { 0 }, sh);
+                    }
+                    if !sh && self.partial(&route) {
+                        return self.play_part(
+                            route,
+                            rows.iter().cloned().collect(),
+                            src.to_owned(),
+                            0,
+                            false,
+                        );
+                    }
                 }
                 let key = route.clone();
                 let play = move |a: &mut App, v, src| {
@@ -3708,17 +3708,14 @@ impl App {
                     return self.play_songs(vec![list.at(n).clone()], src.to_owned(), m);
                 }
                 let sh = m == 1 || self.shuffle.is_some();
-                if let Some((queue, src)) = self.shared_queue(&key) {
+                let src = src.to_owned();
+                if let Some(queue) = self.shared_queue(&key) {
                     self.ctx = key;
                     return self.start(queue, src, n, sh);
                 }
-                let src = src.to_owned();
                 let n = n - list.iter().take(n).filter(|s| s.is_dir).count();
                 let list: Vec<Song> = list.iter().filter(|s| !s.is_dir).cloned().collect();
-                if self
-                    .data::<Page<Song>>(&key)
-                    .is_some_and(|p| p.0.len() < p.1)
-                {
+                if self.partial(&key) {
                     return self.play_part(key, list, src, n, sh);
                 }
                 self.ctx = key;
@@ -3849,7 +3846,7 @@ impl App {
         }
         match self.shuffle.as_mut() {
             Some(o) => move_row(o, f, t),
-            None => move_row(Arc::make_mut(&mut self.queue.order), f, t),
+            None => move_row(Arc::make_mut(self.queue.order()), f, t),
         }
         self.queue_next_refresh();
         self.save_later()
@@ -4055,8 +4052,7 @@ impl App {
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Task<Message> + Send + 'static,
     ) -> Task<Message> {
-        let part = self.data::<Page<Song>>(&route);
-        let part = part.is_some_and(|p| p.0.len() < p.1);
+        let part = self.partial(&route);
         if let Some((v, src)) = self
             .songs_of(&route)
             .filter(|(v, _)| !v.is_empty() && !part)
@@ -4146,9 +4142,16 @@ impl App {
         self.ctx.clone_from(&key);
         let now = self.start(part.into(), src, n, sh);
         let order = self.shuffle.clone();
-        let original = self.queue.order.clone();
+        let original = self.queue.order().clone();
         let rest = move |a: &mut App, v: Vec<Song>, _| {
-            if a.queue.is_empty() || !Arc::ptr_eq(&original, &a.queue.order) || a.shuffle != order {
+            if !a
+                .queue
+                .order
+                .as_ref()
+                .is_some_and(|v| Arc::ptr_eq(v, &original))
+                || a.shuffle != order
+                || a.queue.is_empty()
+            {
                 return Task::none();
             }
             let v: Vec<Song> = v.into_iter().filter(a.kept()).collect();
