@@ -41,17 +41,23 @@ fn setup(titles: &str, format: Option<&str>) -> ((Handle, reqwest::Client), Vec<
     ((rt.handle().clone(), reqwest::Client::new()), tracks)
 }
 
-fn proxy(body: impl Fn(&str) -> Vec<u8> + Send + 'static) -> std::net::SocketAddr {
-    use std::io::{Read, Write};
+fn proxy(body: impl Fn(&str) -> (String, Vec<u8>) + Send + 'static) -> std::net::SocketAddr {
+    use std::io::{BufRead, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let at = l.local_addr().expect("address");
     std::thread::spawn(move || {
         for mut c in l.incoming().map(|c| c.expect("accept")) {
-            let mut b = [0; 4096];
-            let n = c.read(&mut b).expect("read");
-            let body = body(&String::from_utf8_lossy(&b[..n]));
-            let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
-            let _ = c.write_all(head).and_then(|_| c.write_all(&body));
+            let mut req = String::new();
+            let mut reader = std::io::BufReader::new(&c);
+            while reader.read_line(&mut req).expect("request") > 0 && !req.ends_with("\r\n\r\n") {}
+            if req.is_empty() {
+                continue;
+            }
+            let (status, body) = body(&req);
+            let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n");
+            let _ = c
+                .write_all(head.as_bytes())
+                .and_then(|_| c.write_all(&body));
         }
     });
     at
@@ -81,14 +87,14 @@ fn render_gives_exact_length_and_gain() {
             "{case}: {got:.4} s, not {want:.4} s"
         );
     }
-    for (seek, want) in [(0.0, 3.0), (1.0, 2.0)] {
+    for (seek, want) in [(0.0, 3.0), (1.0, 2.0), (0.375, 2.625), (1.375, 1.625)] {
         let (io, mut t) = setup("One", Some("mp3"));
         let up = t[0].url.clone();
         let at = proxy(move |req| {
             let off = req.split("timeOffset=").nth(1).map(|s| s.split(' ').next());
             let url = format!("{up}&timeOffset={}", off.flatten().unwrap_or("0"));
             let body = reqwest::blocking::get(url).and_then(|r| r.bytes());
-            body.expect("get").to_vec()
+            ("200 OK".into(), body.expect("get").to_vec())
         });
         (t[0].url, t[0].transcoded) = (format!("http://{at}/?a=1"), false);
         let pcm = render(io, t, RATE, seek, 0.0).expect("render without range support");
@@ -102,7 +108,7 @@ fn render_gives_exact_length_and_gain() {
     let up = t[0].url.clone();
     let at = proxy(move |_| {
         let body = reqwest::blocking::get(&up).and_then(|r| r.bytes());
-        body.expect("get").repeat(2)
+        ("200 OK".into(), body.expect("get").repeat(2))
     });
     (t[0].url, t[0].transcoded, t[0].duration) = (format!("http://{at}/live"), true, 0.0);
     let pcm = render(io, t, RATE, 0.0, 0.0).expect("render a chained stream");
@@ -161,4 +167,80 @@ fn player_sends_events_on_null_device() {
         got.push(e.expect("engine is running").1);
     }
     assert_eq!(got, [Event::Started(t[1].id.clone()), Event::Ended]);
+}
+
+#[test]
+#[ignore = "needs FFmpeg with libvorbis"]
+fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let run = std::process::Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=d=360:r=48000:a=0.05:seed=123",
+            "-c:a",
+            "libvorbis",
+            "-q:a",
+            "6",
+            "-f",
+            "ogg",
+            "pipe:1",
+        ])
+        .output()
+        .expect("FFmpeg");
+    assert!(run.status.success());
+    let data = run.stdout;
+    let total = data.len();
+    let jumped = Arc::new(AtomicBool::new(false));
+    let jump = jumped.clone();
+    let addr = proxy(move |req| {
+        let req = req.to_ascii_lowercase();
+        let range = req
+            .lines()
+            .find_map(|s| s.strip_prefix("range: bytes="))
+            .expect("range");
+        let (lo, hi) = range.split_once('-').expect("byte bounds");
+        let hi: usize = hi.parse().expect("end");
+        let (lo, hi) = match lo.is_empty() {
+            true => (total.saturating_sub(hi), total - 1),
+            false => {
+                let lo = lo.parse().expect("start");
+                if lo > 0 {
+                    jump.store(true, Ordering::Relaxed);
+                }
+                (lo, hi.min(total - 1))
+            }
+        };
+        let head = format!("206 Partial Content\r\nContent-Range: bytes {lo}-{hi}/{total}");
+        (head, data[lo..=hi].to_vec())
+    });
+    let rt = Runtime::new().expect("runtime");
+    let track = Track {
+        url: format!("http://{addr}/"),
+        gain: 1.0,
+        duration: 360.0,
+        ..Default::default()
+    };
+    let io = (
+        rt.handle().clone(),
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .expect("client"),
+    );
+    let play = |at| render(io.clone(), vec![track.clone()], RATE, at, 0.0).expect("render");
+    let tail = play(341.125);
+    assert!(jumped.load(Ordering::Relaxed));
+    assert_eq!(tail.len(), 906_000 * 2);
+    assert!(play(0.).ends_with(&tail));
 }

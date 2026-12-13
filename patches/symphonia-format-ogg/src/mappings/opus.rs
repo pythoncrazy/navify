@@ -113,7 +113,7 @@ impl PacketParser for OpusPacketParser {
             3 => match packet.get(1) {
                 Some(byte) => {
                     // TOC byte is followed by number of frames. See page 18 section 3.2.5 code 3
-                    let m = byte & 0b11111; // Note: it's actually called "M" in the rfc.
+                    let m = byte & 0b111111; // Note: it's actually called "M" in the rfc.
                     m as u64
                 }
                 None => {

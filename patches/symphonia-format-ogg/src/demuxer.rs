@@ -287,6 +287,7 @@ impl<'s> OggReader<'s> {
                 Some(packet) => {
                     // Skip packets not belonging to the stream being seeked.
                     if packet.track_id != serial {
+                        self.discard_logical_packet();
                         continue;
                     }
 

@@ -28,6 +28,7 @@ The default test run skips tests that need a server. Use a separate local librar
 - Read-only tests: set `NAVIDROME_HOST`, `NAVIDROME_USERNAME`, and `NAVIDROME_PASSWORD` in `.env`. See [.env.example](../.env.example).
 - Local tests: set `NAVIFY_TEST_LOCAL_URL`, `NAVIFY_TEST_LOCAL_USERNAME`, and `NAVIFY_TEST_LOCAL_PASSWORD` in the environment.
 - Linux audio tests: run `export ALSA_CONFIG_PATH="$PWD/crates/audio/tests/null.conf"` from the repository root.
+- Long seek test: install FFmpeg with libvorbis. The test generates six minutes of audio in memory.
 
 Run `cargo test --locked --workspace -- --include-ignored` with both servers available.
 

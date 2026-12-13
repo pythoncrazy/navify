@@ -21,7 +21,7 @@ use rubato::{
 use rusty_opus::OpusDecoder;
 use symphonia::core::audio::Channels;
 use symphonia::core::checksum::Crc32;
-use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_OPUS, CODEC_ID_VORBIS};
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint};
 use symphonia::core::io::{MediaSource, MediaSourceStream, Monitor};
@@ -86,6 +86,7 @@ enum Cmd {
     Gain(f32),
     Device(String),
     Stop,
+    Quit,
 }
 
 pub fn devices() -> Result<Vec<(String, String)>, String> {
@@ -147,6 +148,13 @@ pub struct Player {
     th: Thread,
 }
 
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Quit);
+        self.th.unpark();
+    }
+}
+
 impl Player {
     pub fn new(rt: Handle, http: Client) -> (Player, UnboundedReceiver<(u64, Event)>) {
         let (tx, rx) = channel();
@@ -168,6 +176,7 @@ impl Player {
     pub fn play(&self, track: Track, at: f32) {
         self.sh.set_pos(at.max(0.0), u64::MAX);
         let n = self.sh.plays.fetch_add(1, Relaxed) + 1;
+        self.sh.paused.store(false, Relaxed);
         self.send(Cmd::Play(track, at.max(0.0), n));
     }
 
@@ -267,17 +276,32 @@ impl Net {
     }
 }
 
-fn range(r: &Response) -> Option<(u64, u64)> {
+fn range(r: &Response) -> Option<(u64, u64, u64)> {
+    if r.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return None;
+    }
     let v = r.headers().get(CONTENT_RANGE)?.to_str().ok()?;
-    let (span, len) = v.strip_prefix("bytes ")?.split_once('-')?;
-    Some((span.parse().ok()?, len.split_once('/')?.1.parse().ok()?))
+    let (unit, v) = v.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (span, total) = v.split_once('/')?;
+    let (lo, hi) = span.split_once('-')?;
+    let (lo, hi, total) = (
+        lo.parse::<u64>().ok()?,
+        hi.parse::<u64>().ok()?,
+        total.parse::<u64>().ok()?,
+    );
+    let end = hi.checked_add(1)?;
+    (lo < end && end <= total && r.content_length().is_none_or(|n| n == end - lo))
+        .then_some((lo, end, total))
 }
 
 async fn spare(http: Client, url: Url) {
-    if let Ok(r) = http.get(url).header(RANGE, "bytes=0-0").send().await
-        && r.status() == reqwest::StatusCode::PARTIAL_CONTENT
+    if let Ok(mut r) = http.get(url).header(RANGE, "bytes=0-0").send().await
+        && let Some((0, 1, _)) = range(&r)
     {
-        drop(r.bytes().await);
+        drop(r.chunk().await);
     }
 }
 
@@ -294,9 +318,10 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                             if std::mem::take(&mut st.jump) {
                                 (st.start, st.data) = (st.want, Vec::new());
                             }
-                            if st.end() < len && st.end() < st.want + st.ahead / 2 {
-                                let to =
-                                    st.want + [st.ahead, AHEAD][usize::from(st.want >= st.end())];
+                            if st.end() < len && st.end() < st.want.saturating_add(st.ahead / 2) {
+                                let to = st.want.saturating_add(
+                                    [st.ahead, AHEAD][usize::from(st.want >= st.end())],
+                                );
                                 break (st.end(), len.min(to) - 1);
                             }
                         }
@@ -306,7 +331,10 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                     let r = r.header(RANGE, format!("bytes={from}-{to}")).send().await?;
                     net.st().ttfb = t.elapsed().as_secs_f64();
                     let r = r.error_for_status()?;
-                    if range(&r).map(|r| r.0) != Some(from) {
+                    if !matches!(range(&r), Some((lo, end, total)) if lo == from
+                        && end <= to + 1
+                        && Some(total) == net.st().len)
+                    {
                         let e = "The server does not support range requests.";
                         net.st().err = Some(e.into());
                         return Ok(());
@@ -314,10 +342,11 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                     r
                 }
             };
-            let (t, mut n, size) = (Instant::now(), 0, resp.content_length());
+            let bytes = range(&resp).map(|(lo, end, _)| end - lo);
+            let (t, mut n) = (Instant::now(), 0u64);
             let ahead = || {
                 let st = net.st();
-                st.len.is_none() && !st.jump && st.end() > st.want + AHEAD
+                st.len.is_none() && !st.jump && st.end() > st.want.saturating_add(AHEAD)
             };
             loop {
                 let c = tokio::select! {
@@ -327,11 +356,24 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                         false => continue,
                     },
                 };
-                let Some(c) = c else { break };
+                let Some(c) = c else {
+                    if bytes.is_some_and(|size| n < size) && !net.st().jump {
+                        net.st().err = Some("The audio range is incomplete.".into());
+                        return Ok(());
+                    }
+                    break;
+                };
                 let stop = {
                     let mut st = net.st();
+                    if st.jump {
+                        break;
+                    }
+                    n += c.len() as u64;
+                    if bytes.is_some_and(|size| n > size) {
+                        st.err = Some("The server sent too many audio bytes.".into());
+                        return Ok(());
+                    }
                     st.data.extend_from_slice(&c);
-                    n += c.len();
                     st.rate = n as f64 / (t.elapsed().as_secs_f64() + st.ttfb);
                     let cut = st.want.saturating_sub(BACK).saturating_sub(st.start);
                     let cut = cut.min(st.data.len() as u64);
@@ -340,7 +382,8 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                         st.start += cut;
                     }
                     net.1.notify_all();
-                    st.jump || st.len.is_some_and(|_| st.end() > st.want + st.ahead)
+                    st.len
+                        .is_some_and(|_| st.end() > st.want.saturating_add(st.ahead))
                 };
                 if stop {
                     break;
@@ -350,7 +393,7 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, mut first: Option<Response
                 }
             }
             drop(resp);
-            if size.is_some_and(|s| (n as u64) < s) {
+            if bytes.is_some_and(|size| n < size) {
                 tokio::spawn(spare(http.clone(), url.clone()));
             }
             let mut st = net.st();
@@ -379,9 +422,13 @@ struct Http {
 impl Http {
     fn raw(&self, pos: u64, buf: &mut [u8]) -> std::io::Result<usize> {
         let mut st = self.net.st();
+        if st.len.is_some_and(|l| pos >= l) {
+            return Ok(0);
+        }
         loop {
             let span = [st.tail.1.len() as u64, TAIL][usize::from(st.tailing)];
-            let tail = (st.tail.0..st.tail.0 + span).contains(&pos);
+            let tail =
+                pos >= st.tail.0 && pos - st.tail.0 < span && !(st.start..st.end()).contains(&pos);
             if !tail {
                 st.want = pos;
             }
@@ -402,7 +449,7 @@ impl Http {
             if st.len.is_none() && pos < st.start {
                 return Err(ErrorKind::Unsupported.into());
             }
-            if st.eof || st.len.is_some_and(|l| pos >= l) {
+            if st.eof {
                 return Ok(0);
             }
             if !tail {
@@ -428,32 +475,49 @@ impl Http {
         Ok(v)
     }
 
-    fn page(&self, at: u64) -> std::io::Result<Option<(Vec<u8>, u32, u32)>> {
-        let h = self.fill(at, 27)?;
-        if h.len() < 27 || &h[..4] != b"OggS" {
+    fn header(&self, at: u64) -> std::io::Result<Option<([u8; 27], u32, u32)>> {
+        let Ok(h) = <[u8; 27]>::try_from(self.fill(at, 27)?) else {
+            return Ok(None);
+        };
+        if &h[..5] != b"OggS\0" || h[5] & !7 != 0 {
             return Ok(None);
         }
+        let word = |i: usize| u32::from_le_bytes(h[i..i + 4].try_into().expect("four bytes"));
+        Ok(Some((h, word(14), word(18))))
+    }
+
+    fn opus_head(&self) -> std::io::Result<Option<(u64, u32)>> {
+        let Some((h, serial, _)) = self.header(0)? else {
+            return Ok(None);
+        };
         let n = u64::from(h[26]);
-        let segs = self.fill(at + 27, n)?;
-        let size = 27 + n + segs.iter().map(|&s| u64::from(s)).sum::<u64>();
-        let u32at = |i: usize| u32::from_le_bytes(h[i..i + 4].try_into().expect("four bytes"));
-        Ok(Some((self.fill(at, size)?, u32at(14), u32at(18))))
+        if h[5] != 2 || n == 0 {
+            return Ok(None);
+        }
+        let segs = self.fill(27, n)?;
+        let size = segs.iter().map(|&b| u64::from(b)).sum::<u64>();
+        let at = 27 + n;
+        let opus = segs.len() as u64 == n && size >= 19 && self.fill(at, 8)? == b"OpusHead";
+        Ok(opus.then_some((at + size, serial)))
     }
 
     fn tags(&self, p0: u64, serial: u32) -> std::io::Result<Option<(u64, Vec<u8>, u64)>> {
         let Some(len) = self.net.st().len else {
             return Ok(None);
         };
-        let h = self.fill(p0, 27)?;
-        if h.len() < 27 || &h[..4] != b"OggS" {
+        let Some((h, id, seq)) = self.header(p0)? else {
+            return Ok(None);
+        };
+        let n = u64::from(h[26]);
+        if id != serial || n == 0 || h[5] != 0 {
             return Ok(None);
         }
-        let (n, u32at) = (u64::from(h[26]), |i: usize| {
-            u32::from_le_bytes(h[i..i + 4].try_into().expect("four bytes"))
-        });
-        let (body, at, seq) = (255 * n, p0 + 27 + n, u32at(18));
-        let full = self.fill(p0 + 27, n)?.iter().filter(|&&s| s == 255).count() as u64 == n;
-        if u32at(14) != serial || !full || h[5] & 1 != 0 || self.fill(at, 8)? != b"OpusTags" {
+        let (body, at) = (255 * n, p0 + 27 + n);
+        let segs = self.fill(p0 + 27, n)?;
+        if segs.len() as u64 != n
+            || segs.iter().any(|&b| b != 255)
+            || self.fill(at, 8)? != b"OpusTags"
+        {
             return Ok(None);
         }
         let num = |i: u64| match i + 4 <= body {
@@ -477,16 +541,17 @@ impl Http {
             return Ok(None);
         }
         let vendor = self.fill(at + 8, 4 + vl)?;
-        let next = self.fill(real, 27)?;
-        let u32at = |i: usize| {
-            next.get(i..i + 4)
-                .map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")))
+        let Some((next, id, number)) = self.header(real)? else {
+            return Ok(None);
         };
-        let ok = next.starts_with(b"OggS") && next[5] & 1 == 0;
-        if !ok || u32at(14) != Some(serial) || u32at(18) != Some(seq + k as u32 + 1) {
+        if next[5] & 3 != 0 || id != serial || number != seq.wrapping_add(k as u32).wrapping_add(1)
+        {
             return Ok(None);
         }
         let pkt = [b"OpusTags".as_slice(), &vendor, &[0; 4]].concat();
+        if pkt.len() / 255 + 1 > 255 {
+            return Ok(None);
+        }
         let segs: Vec<u8> = (0..pkt.len() / 255)
             .map(|_| 255)
             .chain([(pkt.len() % 255) as u8])
@@ -512,11 +577,11 @@ impl Http {
 
 impl Read for Http {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.head.is_none() {
-            let p = self.page(0)?.filter(|(p, ..)| {
-                p[5] & 2 != 0 && p[27 + usize::from(p[26])..].starts_with(b"OpusHead")
-            });
-            self.head = Some(p.map(|(p, ser, _)| (p.len() as u64, ser)));
+            self.head = Some(self.opus_head()?);
         }
         if let Some(Some((p0, ser))) = self.head
             && self.pos == p0
@@ -539,7 +604,7 @@ impl Read for Http {
                     self.pos += n as u64;
                     return Ok(n);
                 }
-                self.pos - at - page.len() as u64 + real
+                real.saturating_add(self.pos - at - page.len() as u64)
             }
             _ => self.pos,
         };
@@ -575,7 +640,7 @@ impl MediaSource for Http {
     }
 }
 
-type Decode = Box<dyn FnMut(Option<&Packet>, &mut Vec<f32>) -> Result<(), SymError> + Send>;
+type Decode = Box<dyn FnMut(Option<&Packet>, &mut Vec<f32>) -> Result<usize, SymError> + Send>;
 type Codec = (u32, TimeBase, Option<u64>, f64, u16, Decode);
 
 fn codec(demux: &dyn FormatReader) -> Res<Codec> {
@@ -600,25 +665,31 @@ fn codec(demux: &dyn FormatReader) -> Res<Codec> {
                 let e = |_| SymError::DecodeError("opus");
                 let Some(p) = p else {
                     d = OpusDecoder::new(48_000, 2).map_err(e)?;
-                    return Ok(());
+                    return Ok(0);
                 };
                 let n = d.decode(&p.data, 5760, &mut buf).map_err(e)?;
                 let e = n.saturating_sub(p.trim_end.get() as usize);
                 let s = (p.trim_start.get() as usize).min(e);
                 out.extend(buf[s * 2..e * 2].iter().map(|s| s * gain));
-                Ok(())
+                Ok(0)
             })
         }
         false => {
             let mut d =
                 symphonia::default::get_codecs().make_audio_decoder(p, &Default::default())?;
+            let vorbis = p.codec == CODEC_ID_VORBIS;
             let (mut buf, mut w) = (Vec::<f32>::new(), Vec::<[f32; 2]>::new());
             Box::new(move |p, out| {
                 let Some(p) = p else {
                     d.reset();
-                    return Ok(());
+                    return Ok(0);
                 };
                 let b = d.decode(p)?;
+                if vorbis && b.frames() == 0 {
+                    let secs = |ts| tb.calc_time_saturating(ts).as_secs_f64().max(0.0);
+                    let span = secs(p.pts.saturating_add(p.block_dur())) - secs(p.pts);
+                    return Ok((span * f64::from(sr)).round() as usize);
+                }
                 let ch = b.spec().channels().count().max(1);
                 if w.len() != ch {
                     const L: u64 = 1 | 1 << 4 | 1 << 6 | 1 << 9 | 1 << 12 | 1 << 15;
@@ -648,7 +719,7 @@ fn codec(demux: &dyn FormatReader) -> Res<Codec> {
                     let mix = |j: usize| f.iter().zip(&w).map(|(s, x)| s * x[j]).sum::<f32>();
                     [mix(0), mix(1)]
                 }));
-                Ok(())
+                Ok(0)
             })
         }
     };
@@ -687,13 +758,14 @@ impl Source {
         net: Arc<Net>,
     ) -> Result<Source, String> {
         let (rt, http) = io;
-        let mut url = track.url.clone();
+        let url = track.url.clone();
         let offset = [offset, 0.0][usize::from(track.transcoded && track.duration <= 0.0)];
-        if track.transcoded && offset >= 1.0 {
-            url += &format!("&timeOffset={}", offset as u32);
-        }
         (|| -> Res<Source> {
-            let url: Url = url.parse().map_err(|_| "invalid stream url")?;
+            let mut url: Url = track.url.parse().map_err(|_| "invalid stream url")?;
+            if track.transcoded && offset >= 1.0 {
+                url.query_pairs_mut()
+                    .append_pair("timeOffset", &(offset as u32).to_string());
+            }
             let mut task = JoinSet::new();
             let head = rt.block_on(async {
                 let (t, get) = (Instant::now(), http.get(url.clone()));
@@ -702,30 +774,51 @@ impl Source {
                     let r = get.send().await.and_then(Response::error_for_status);
                     return Ok::<_, Box<dyn Error>>(r.map_err(w)?);
                 }
-                let head = format!("bytes=0-{}", net.st().ahead - 1);
-                let (get, tail) = (get.header(RANGE, head), http.get(url.clone()));
-                let tail = tail.header(RANGE, format!("bytes=-{TAIL}"));
-                let more = async {
-                    task.spawn(spare(http.clone(), url.clone()));
-                    Ok(())
+                let ahead = net.st().ahead;
+                let head = format!("bytes=0-{}", ahead - 1);
+                let head = get
+                    .header(RANGE, head)
+                    .send()
+                    .await
+                    .and_then(Response::error_for_status)
+                    .map_err(w)?;
+                let (end, len) = match range(&head) {
+                    Some((0, end, len)) if end <= ahead => (end, len),
+                    _ if head.status() == reqwest::StatusCode::PARTIAL_CONTENT => {
+                        return Err("The server sent an invalid audio range.".into());
+                    }
+                    _ => return Ok(head),
                 };
-                let (head, tail, ()) =
-                    tokio::try_join!(get.send(), tail.send(), more).map_err(w)?;
-                let (head, tail) = (head.error_for_status(), tail.error_for_status());
-                let (head, tail) = (head.map_err(w)?, tail.map_err(w)?);
-                let (ttfb, len) = (t.elapsed().as_secs_f64(), range(&head).map(|r| r.1));
                 let mut st = net.st();
-                (st.ttfb, st.len) = (ttfb, len);
-                if let Some((at, _)) = range(&tail).filter(|_| len.is_some()) {
+                (st.ttfb, st.len) = (t.elapsed().as_secs_f64(), Some(len));
+                if end < len {
+                    let at = len.saturating_sub(TAIL);
                     (st.tail.0, st.tailing) = (at, true);
                     let net = net.clone();
+                    let tail = http
+                        .get(url.clone())
+                        .header(RANGE, format!("bytes=-{TAIL}"));
                     task.spawn(async move {
-                        let r = tail.bytes().await;
+                        let mut bytes = Vec::new();
+                        if let Ok(mut tail) = tail.send().await
+                            && range(&tail) == Some((at, len, len))
+                        {
+                            while let Ok(Some(chunk)) = tail.chunk().await {
+                                if bytes.len() + chunk.len() > (len - at) as usize {
+                                    bytes.clear();
+                                    break;
+                                }
+                                bytes.extend_from_slice(&chunk);
+                            }
+                        }
                         let mut st = net.st();
-                        st.tail.1 = r.map_or_else(|_| Vec::new(), |b| b.to_vec());
+                        if bytes.len() as u64 == len - at {
+                            st.tail.1 = bytes;
+                        }
                         st.tailing = false;
                         net.1.notify_all();
                     });
+                    task.spawn(spare(http.clone(), url.clone()));
                 }
                 Ok(head)
             })?;
@@ -747,9 +840,9 @@ impl Source {
             let probe = symphonia::default::get_probe();
             let demux = probe.probe(&Hint::new(), mss, Default::default(), Default::default())?;
             let (tid, tb, frames, sr, pre, dec) = codec(&*demux)?;
-            let base = [0.0, offset.trunc() as f64][usize::from(track.transcoded)];
+            let base = [0.0, offset as f64][usize::from(track.transcoded)];
             let dur = frames.map_or(track.duration as f64, |n| {
-                base + n.saturating_sub(pre.into()) as f64 / sr
+                base.trunc() + n.saturating_sub(pre.into()) as f64 / sr
             });
             let mut s = Source {
                 orate: if rate == 0 { sr as u32 } else { rate },
@@ -765,7 +858,7 @@ impl Source {
                 dur,
                 base,
                 done: 0,
-                skip: pre as usize,
+                skip: pre as usize + (base.fract() * sr).round() as usize,
                 lead: 0,
                 owed: 0.0,
                 eof: false,
@@ -802,7 +895,7 @@ impl Source {
             match self.demux.seek(mode, SeekTo::Timestamp { ts, track_id }) {
                 Ok(to) => {
                     let at = self.tb.calc_time_saturating(to.actual_ts).as_secs_f64();
-                    self.skip = ((target - at.max(0.0)) * self.rate).max(0.0) as usize;
+                    self.skip = ((target - at.max(0.0)) * self.rate).round().max(0.0) as usize;
                     base = base.max(at - self.delay);
                 }
                 Err(SymError::SeekError(SeekErrorKind::OutOfRange)) => past = true,
@@ -818,7 +911,7 @@ impl Source {
 
     fn moved(mut self, io: &Io, rate: u32, secs: f32) -> Result<Source, String> {
         let seq = self.net.st().len.is_none();
-        if seq && self.dur > 0.0 && secs as f64 >= self.dur - 0.5 {
+        if seq && self.dur > 0.0 && secs as f64 >= self.dur {
             let r = self.seek(self.dur as f32);
             return r.map(|()| self).map_err(|e| e.to_string());
         }
@@ -880,8 +973,8 @@ impl Source {
                     }
                     let n = self.pcm.len();
                     match (self.dec)(Some(&p), &mut self.pcm) {
-                        Err(SymError::DecodeError(_)) => {}
-                        r => r?,
+                        Err(SymError::DecodeError(_)) => continue,
+                        r => self.skip = self.skip.saturating_sub(r?),
                     }
                     let k = (self.skip * 2).min(self.pcm.len() - n);
                     self.pcm.drain(n..n + k);
@@ -1208,7 +1301,6 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
             match cmd {
                 Cmd::Play(t, at, n) => {
                     sh.seq.store(n, Relaxed);
-                    sh.paused.store(false, Relaxed);
                     dead = false;
                     let pre = [&mut mix.pre, &mut mix.warm]
                         .into_iter()
@@ -1240,7 +1332,9 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     }
                 }
                 Cmd::Gain(g) => {
-                    if let Some(c) = mix.inc.as_mut().or(mix.cur.as_mut()) {
+                    if let Some((t, ..)) = &mut play {
+                        t.gain = g;
+                    } else if let Some(c) = mix.inc.as_mut().or(mix.cur.as_mut()) {
                         c.track.gain = g;
                     }
                 }
@@ -1257,6 +1351,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     (play, seek) = (None, None);
                     sh.set_pos(0.0, u64::MAX);
                 }
+                Cmd::Quit => return,
             }
         }
         if let Some(s) = seek {
@@ -1404,3 +1499,6 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
