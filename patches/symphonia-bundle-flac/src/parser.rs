@@ -17,40 +17,23 @@ use log::warn;
 
 use crate::frame::*;
 
-struct MovingAverage<const N: usize> {
-    samples: [usize; N],
+#[derive(Default)]
+struct MovingAverage {
+    samples: [usize; 4],
     count: usize,
 }
 
-impl<const N: usize> MovingAverage<N> {
+impl MovingAverage {
     /// Push a value onto the moving average filter.
-    pub fn push(&mut self, value: usize) {
-        self.samples[self.count % N] = value;
-        self.count += 1;
-    }
-
-    /// Reset the moving average filter to 0.
-    pub fn reset(&mut self) {
-        self.count = 0;
+    fn push(&mut self, value: usize) {
+        self.samples[self.count % 4] = value;
+        self.count = self.count.wrapping_add(1);
     }
 
     /// Calculate the moving average.
-    pub fn average(&self) -> usize {
-        if self.count >= N {
-            // If greater-than N values were pushed, then N samples must be averaged.
-            self.samples.iter().sum::<usize>() / N
-        }
-        else {
-            // If less-than N values were pushed, then only the available samples need to be
-            // averaged. If 0 samples were pushed, then the average is also 0.
-            self.samples.iter().take(self.count).sum::<usize>().checked_div(self.count).unwrap_or(0)
-        }
-    }
-}
-
-impl<const N: usize> Default for MovingAverage<N> {
-    fn default() -> Self {
-        Self { samples: [0; N], count: 0 }
+    fn average(&self) -> usize {
+        let n = self.count.min(4);
+        self.samples[..n].iter().sum::<usize>().checked_div(n).unwrap_or(0)
     }
 }
 
@@ -70,71 +53,44 @@ struct ParsedPacket {
     sync: SyncInfo,
 }
 
-/// A fragment footer.
-struct FragmentFooter {
-    crc: u16,
-}
-
-impl FragmentFooter {
-    fn new(buf: &[u8]) -> Self {
-        let mut crc = [0; 2];
-        crc[0..2].copy_from_slice(buf);
-
-        FragmentFooter { crc: u16::from_be_bytes(crc) }
-    }
-}
-
-/// A FLAC packet fragment state tracker.
-struct FragmentState {
-    /// A running total CRC16 of a packet if it started at the first byte of this fragment.
-    crc16: Crc16Ansi,
-    /// The running total size of a packet if it started at the first byte of this fragment.
-    total_len: usize,
-}
-
 /// A FLAC packet fragment.
 struct Fragment {
     /// The fragment data.
     data: Box<[u8]>,
-    /// The footer. If the fragment contains a footer (the fragment is either a whole packet, or
-    /// the last fragment of a packet), then the footer contains a valid CRC16 for the packet.
-    footer: FragmentFooter,
+    /// A running total CRC16 of a packet if it started at the first byte of this fragment.
+    crc16: Crc16Ansi,
+    /// The running total size of a packet if it started at the first byte of this fragment.
+    total_len: usize,
     /// True if the CRC16 of this fragment, excluding the footer, matches the CRC16 in the footer.
     crc_match: bool,
-    /// The running fragment state.
-    state: FragmentState,
 }
 
 impl Fragment {
     /// Create a new packet fragment with the given buffer.
-    fn new(data: Box<[u8]>) -> Self {
+    fn new(data: Box<[u8]>) -> Option<Self> {
         let total_len = data.len();
-
-        let (top, bottom) = data.split_at(total_len - 2);
-
-        let footer = FragmentFooter::new(bottom);
-
+        if total_len < 2 {
+            return None;
+        }
         let mut crc16 = Crc16Ansi::new(0);
-        crc16.process_buf_bytes(top);
-        let crc_match = footer.crc == crc16.crc();
-        crc16.process_buf_bytes(bottom);
-
-        Self { data, footer, crc_match, state: FragmentState { crc16, total_len } }
+        let crc_match = Self::check(&mut crc16, &data);
+        Some(Self { data, crc16, total_len, crc_match })
     }
 
-    /// Append the buffer to the CRC.
+    /// Update the CRC16 with the given fragment data. Returns true if the CRC16 of the data,
+    /// excluding the two footer bytes, matches the CRC16 in the footer.
+    fn check(crc: &mut Crc16Ansi, data: &[u8]) -> bool {
+        let (top, footer) = data.split_at(data.len() - 2);
+        crc.process_buf_bytes(top);
+        let valid = crc.crc() == u16::from_be_bytes([footer[0], footer[1]]);
+        crc.process_buf_bytes(footer);
+        valid
+    }
+
+    /// Append the fragment to the running CRC.
     fn update(&mut self, frag: &Fragment) -> bool {
-        let len = frag.data.len();
-
-        let (top, bottom) = frag.data.split_at(len - 2);
-
-        self.state.crc16.process_buf_bytes(top);
-        let crc_match = frag.footer.crc == self.state.crc16.crc();
-        self.state.crc16.process_buf_bytes(bottom);
-
-        self.state.total_len += len;
-
-        crc_match
+        self.total_len += frag.data.len();
+        Self::check(&mut self.crc16, &frag.data)
     }
 
     /// Parse the frame header from the fragment.
@@ -153,75 +109,23 @@ struct PacketBuilder {
     /// info header, if provided.
     max_size: Option<usize>,
     /// The average size of a packet.
-    avg_size: Option<usize>,
+    avg_size: usize,
     /// The last valid header,
     last_header: Option<FrameHeader>,
 }
 
 impl PacketBuilder {
-    fn set_max_frame_size(&mut self, max_size: Option<usize>) {
-        self.max_size = max_size;
-    }
-
-    fn get_max_frame_size(&self) -> usize {
-        self.max_size.unwrap_or(FLAC_MAX_FRAME_SIZE)
-    }
-
-    fn set_avg_frame_size(&mut self, avg_size: Option<usize>) {
-        self.avg_size = avg_size;
-    }
-
-    fn get_max_avg_frame_size(&self) -> usize {
-        self.avg_size.map(|s| 4 * s).unwrap_or(FLAC_MAX_FRAME_SIZE)
-    }
-
-    fn last_header(&self) -> Option<&FrameHeader> {
-        self.last_header.as_ref()
-    }
-
     fn push_fragment(&mut self, frag: Fragment) {
-        // Prune the fragment queue to guard against unbounded growth.
-        if let Some(first) = self.frags.first() {
-            // Pruning heuristics:
-            //
-            // 1) If the stream information block defines a maximum frame size, do not exceed that
-            //    frame size.
-            //
-            // 2) If a maximum frame size is not provided, a frame may never exceed 16MB as per
-            //    the FLAC specification.
-            //
-            // 3) If a maximum frame size is not established, but an average frame size size has
-            //    been determined, do not exceed it by a factor of 4.
-            //
-            // 4) If the fragment would have a depth > 4 after the new fragment is pushed.
-            let prune = if first.state.total_len > self.get_max_frame_size() {
-                warn!(
-                    "dropping fragment: packet would exceed maximum size of {} bytes",
-                    self.get_max_avg_frame_size()
-                );
-                true
-            }
-            else if first.state.total_len > self.get_max_avg_frame_size() {
-                warn!(
-                    "dropping fragment: packet would exeed 4x average historical size of {} bytes",
-                    self.get_max_avg_frame_size()
-                );
-                true
-            }
-            else if self.frags.len() >= 4 {
-                warn!("dropping fragment: packet would exceed fragment count limit");
-                true
-            }
-            else {
-                false
-            };
-
-            if prune {
-                self.frags.remove(0);
-            }
+        // Prune the fragment queue to guard against unbounded growth. A frame may never exceed
+        // 16MB as per the FLAC specification, or the maximum frame size stated in the stream
+        // information block. If an average frame size is established, do not exceed it by a
+        // factor of 4. Do not exceed a depth of 4 fragments, either.
+        let max = self.max_size.unwrap_or(FLAC_MAX_FRAME_SIZE);
+        let limit = if self.avg_size == 0 { max } else { max.min(4 * self.avg_size) };
+        if self.frags.len() >= 4 || self.frags.first().is_some_and(|f| f.total_len > limit) {
+            warn!("dropping fragment: packet exceeds the fragment or size limit");
+            self.frags.remove(0);
         }
-
-        // debug!("saving fragment {}: len={}", self.frags.len(), frag.state.total_len);
 
         self.frags.push(frag);
     }
@@ -243,7 +147,7 @@ impl PacketBuilder {
 
             if let Some(i) = start {
                 // A range of fragments has been found that forms a packet.
-                let total_len = self.frags[i].state.total_len;
+                let total_len = self.frags[i].total_len;
 
                 // debug!("merging {} fragments: total_len={}", self.frags.len() - i + 1, total_len);
 
@@ -303,7 +207,7 @@ pub struct PacketParser {
     /// Stream information.
     info: StreamInfo,
     /// Frame size moving average.
-    fsma: MovingAverage<4>,
+    fsma: MovingAverage,
     /// Packet builder.
     builder: PacketBuilder,
 }
@@ -312,7 +216,7 @@ impl PacketParser {
     /// Perform a soft reset of the parser. Call this after a discontinuity in the stream.
     fn soft_reset(&mut self) {
         self.builder.reset();
-        self.fsma.reset();
+        self.fsma = Default::default();
     }
 
     /// Tries to read a fragment upto the maximum size of a FLAC frame using the reader and returns
@@ -341,6 +245,10 @@ impl PacketParser {
         // Note: This will always read atleast a single byte, or return an error (i.e., EOF).
         let mut end = reader.read_buf(&mut buf)?;
 
+        if end == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
+
         // Invariant: The packet parser was synchronized before starting to read_fragment.
         //
         // If the previous call left the reader on a fragment boundary then we need to skip past one
@@ -358,7 +266,7 @@ impl PacketParser {
             while let Some((offset, sync)) = scan_for_sync_preamble(&buf[pos..end]) {
                 let size = pos + offset;
 
-                let frame = &buf[size..];
+                let frame = &buf[size..end];
 
                 // If the frame buffer passes a quick sanity check, then attempt to parse the
                 // frame header in its entirety.
@@ -366,7 +274,7 @@ impl PacketParser {
                     // Parse the frame header from the frame buffer.
                     if let Ok(header) = read_frame_header(&mut BufReader::new(&frame[2..]), sync) {
                         // Get the last header to check monotonicity in the strict header check.
-                        let last_header = self.builder.last_header();
+                        let last_header = self.builder.last_header.as_ref();
 
                         // Perform a strict header check.
                         if strict_frame_header_check(&self.info, &header, last_header) {
@@ -401,12 +309,14 @@ impl PacketParser {
             // After reading a new chunk of data, reconsider up-to 16 bytes (the maximum FLAC frame
             // header size) of old data such that if a frame header was partially read in the last
             // iteration it will be considered again in the next iteration.
-            pos = end.saturating_sub(FLAC_MAX_FRAME_HEADER_SIZE);
+            pos = end.saturating_sub(FLAC_MAX_FRAME_HEADER_SIZE).max(1);
 
             // Read the new chunk.
             end += match reader.read_buf(&mut buf[end..next_read_end]) {
+                Ok(0) => break 'found end,
                 Ok(read) => read,
-                Err(_) => break 'found end,
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break 'found end,
+                Err(e) => return Err(e.into()),
             }
         };
 
@@ -421,7 +331,7 @@ impl PacketParser {
         // Truncate the buffer at the start of the new frame header.
         buf.truncate(size);
 
-        Ok(Some(Fragment::new(buf.into_boxed_slice())))
+        Ok(Fragment::new(buf.into_boxed_slice()))
     }
 
     /// Reads a fragment using the reader and performs resynchronization when necessary.
@@ -456,7 +366,7 @@ impl PacketParser {
                 // If the required information is available, verify that atleast the expected number
                 // of audio frames were demuxed.
                 if let Some(num_total_frames) = self.info.n_samples {
-                    if let Some(header) = self.builder.last_header() {
+                    if let Some(header) = self.builder.last_header.as_ref() {
                         let sync = calc_sync_info(&self.info, header);
 
                         let num_frames = sync.ts + u64::from(sync.dur);
@@ -485,7 +395,7 @@ impl PacketParser {
         let avg_frame_size = self.fsma.average();
 
         // Update the packet builder with the latest average frame size.
-        self.builder.set_avg_frame_size(Some(avg_frame_size));
+        self.builder.avg_size = avg_frame_size;
 
         // Build a packet.
         let parsed = loop {
@@ -558,7 +468,7 @@ impl PacketParser {
             if info.frame_byte_len_max > 0 { Some(info.frame_byte_len_max as usize) } else { None };
 
         self.info = info;
-        self.builder.set_max_frame_size(max_frame_size);
+        self.builder.max_size = max_frame_size;
         self.soft_reset();
     }
 }
@@ -588,62 +498,27 @@ fn strict_frame_header_check(
     header: &FrameHeader,
     last_header: Option<&FrameHeader>,
 ) -> bool {
-    // Sample rate is fixed for the stream.
-    if let Some(sample_rate) = header.sample_rate {
-        if sample_rate != stream_info.sample_rate {
-            return false;
-        }
-    }
-
-    // Bits per sample is fixed for the stream.
-    if let Some(bps) = header.bits_per_sample {
-        if bps != stream_info.bits_per_sample {
-            return false;
-        }
-    }
-
-    let is_fixed = stream_info.block_len_min == stream_info.block_len_max;
-
-    // All blocks should have a block length within the stated bounds. However, the last block may
-    // be shorter than the minimum.
-    if header.block_num_samples > stream_info.block_len_max {
-        return false;
-    }
-
-    // Get the last sequence number (frame or sample number).
-    let last_seq = match last_header {
-        Some(header) => match header.block_sequence {
-            BlockSequence::BySample(sample) => sample,
-            BlockSequence::ByFrame(frame) => u64::from(frame),
-        },
-        _ => 0,
+    let fixed = stream_info.block_len_min == stream_info.block_len_max;
+    let sequence = |h: &FrameHeader| match h.block_sequence {
+        BlockSequence::BySample(n) => n,
+        BlockSequence::ByFrame(n) => u64::from(n),
+    };
+    let n = sequence(header);
+    let channels = match header.channel_assignment {
+        ChannelAssignment::Independant(n) => n,
+        _ => 2,
     };
 
-    // Sequence scoring: The fragment's blocking strategy is consistent with the stream
-    // information block, and the sequence number (frame number or sample number) is
-    // monotonic given the current state.
-    let is_monotonic = match header.block_sequence {
-        BlockSequence::BySample(sample) => !is_fixed && (sample > last_seq || sample == 0),
-        BlockSequence::ByFrame(frame) => is_fixed && (u64::from(frame) > last_seq || frame == 0),
-    };
-
-    if !is_monotonic {
-        return false;
-    }
-
-    // Channel assignments.
-    let num_frame_channels = match header.channel_assignment {
-        ChannelAssignment::Independant(num) => num,
-        ChannelAssignment::LeftSide => 2,
-        ChannelAssignment::MidSide => 2,
-        ChannelAssignment::RightSide => 2,
-    };
-
-    if num_frame_channels != stream_info.channels.count() as u32 {
-        return false;
-    }
-
-    true
+    // Sample rate, bits per sample, and the number of channels are fixed for the stream. All
+    // blocks should have a block length within the stated bounds, and the sequence number (frame
+    // number or sample number) must be monotonic and consistent with the blocking strategy of
+    // the stream.
+    header.sample_rate.is_none_or(|r| r == stream_info.sample_rate)
+        && header.bits_per_sample.is_none_or(|b| b == stream_info.bits_per_sample)
+        && header.block_num_samples <= stream_info.block_len_max
+        && matches!(header.block_sequence, BlockSequence::ByFrame(_)) == fixed
+        && (n == 0 || n > last_header.map_or(0, sequence))
+        && channels as usize == stream_info.channels.count()
 }
 
 #[inline(always)]
@@ -685,4 +560,10 @@ fn scan_for_sync_preamble(buf: &[u8]) -> Option<(usize, u16)> {
 
     // No preamble found.
     None
+}
+
+#[test]
+fn truncated_fragment_has_no_footer() {
+    assert!(Fragment::new(Box::new([])).is_none());
+    assert!(Fragment::new(Box::new([1])).is_none());
 }
