@@ -320,6 +320,55 @@ async fn index_shares_names_and_artists_across_pages() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn play_all_follows_server_page_limits() -> Result<()> {
+    for native in [false, true] {
+        let url = serve(move |path| {
+            let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
+            let key = if native { "_start" } else { "songOffset" };
+            let off = url
+                .query_pairs()
+                .find(|p| p.0 == key)
+                .expect("offset")
+                .1
+                .parse::<usize>()
+                .expect("number");
+            let songs: Vec<_> = (off..5003)
+                .take(1700)
+                .map(|i| json!({"id": i.to_string()}))
+                .collect();
+            match native {
+                true => ok(&json!(songs).to_string()).replacen(
+                    "Connection:",
+                    "X-Total-Count: 5003\r\nConnection:",
+                    1,
+                ),
+                false => ok(
+                    &json!({"subsonic-response":{"status":"ok","searchResult3":{"song":songs}}})
+                        .to_string(),
+                ),
+            }
+        });
+        let s = Session::new(Server {
+            url,
+            native,
+            ..Default::default()
+        });
+        let songs = s.all_songs("name").await?;
+        assert_eq!(songs.len(), 5003);
+        assert!(songs.iter().enumerate().all(|(i, s)| s.id == i.to_string()));
+    }
+    let url = serve(|_| {
+        ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a"}]}}}"#)
+    });
+    let s = Session::new(Server {
+        url,
+        ..Default::default()
+    });
+    assert!(s.all_songs("name").await.is_err());
+    Ok(())
+}
+
 #[test]
 fn local_search_preserves_rank_and_stable_ties() {
     let song = |id: &str, title: &str, plays| api::Song {

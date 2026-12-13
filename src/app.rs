@@ -638,6 +638,7 @@ pub struct App {
     pub toast_seq: u64,
     pub save_seq: u64,
     play_seq: u64,
+    play_stop: Option<iced::task::Handle>,
     pub panel: u8,
     pub lib_filter: u8,
     pub lib_find: Option<String>,
@@ -1845,7 +1846,7 @@ impl App {
             }
         }
         (self.queue, self.source, self.scrobbled) = (queue, src, true);
-        self.play_seq += 1;
+        self.replace_play();
         let i = at;
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), i));
         if self.queue.is_empty() {
@@ -2528,6 +2529,7 @@ impl App {
         self.queue_y = 0.0;
         self.full_size = None;
         self.save_seq += 1;
+        self.replace_play();
         Task::batch([h, unfull])
     }
 
@@ -2882,7 +2884,7 @@ impl App {
                 return self.start(songs.into(), source, i, self.shuffle.is_some());
             }
             Message::PlayQueue(i) => {
-                self.play_seq += 1;
+                self.replace_play();
                 return self.play_index(i, 0.0);
             }
             Message::Toggle if !self.loaded => return self.play_index(self.index, self.position),
@@ -3203,8 +3205,7 @@ impl App {
             Message::Radio(id) => {
                 self.menu = None;
                 let similar = |s: Session| async move { s.similar_songs(&id, 30).await };
-                self.play_seq += 1;
-                let seq = self.play_seq;
+                let seq = self.replace_play();
                 let ok = move |a: &mut App, v: Vec<Song>| match () {
                     _ if a.play_seq != seq => Task::none(),
                     _ if v.is_empty() => a.toast("No similar songs were found."),
@@ -3392,17 +3393,20 @@ impl App {
                 {
                     return self.play_part(route, v.iter().cloned().collect(), src, 0, false);
                 }
-                self.play_seq += u64::from(mode < 2);
-                let (key, seq) = (route.clone(), self.play_seq);
-                let play = move |a: &mut App, v, src| match mode < 2 {
-                    true if a.play_seq != seq => Task::none(),
-                    true => {
+                let key = route.clone();
+                let play = move |a: &mut App, v, src| {
+                    if mode < 2 {
                         a.ctx = key;
-                        a.play_songs(v, src, mode)
                     }
-                    false => a.play_songs(v, src, mode),
+                    a.play_songs(v, src, mode)
                 };
-                return self.ctx_songs(route, "Nothing to play.", "Could not play.", play);
+                return self.ctx_songs(
+                    route,
+                    mode < 2,
+                    "Nothing to play.",
+                    "Could not play.",
+                    play,
+                );
             }
             Message::LibMenu(route) => {
                 let kind = match route.split_once(':') {
@@ -3424,7 +3428,13 @@ impl App {
                         false => Message::PlAdd(pid, ids),
                     })
                 };
-                return self.ctx_songs(route, "Nothing to add.", "Could not add the songs.", add);
+                return self.ctx_songs(
+                    route,
+                    false,
+                    "Nothing to add.",
+                    "Could not add the songs.",
+                    add,
+                );
             }
             Message::RowMenu(key, n) => {
                 if !self.sel.as_ref().is_some_and(|s| s.0 == key) || !self.picked.contains(&n) {
@@ -3622,7 +3632,7 @@ impl App {
     }
 
     pub fn q_clear(&mut self) -> Task<Message> {
-        self.play_seq += 1;
+        self.replace_play();
         let done = self.halt();
         (self.queue, self.index, self.position) = (Default::default(), 0, 0.0);
         (self.ctx, self.source, self.qmove) = (String::new(), String::new(), None);
@@ -3816,6 +3826,7 @@ impl App {
     fn ctx_songs(
         &mut self,
         route: String,
+        replace: bool,
         empty: &'static str,
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Task<Message> + Send + 'static,
@@ -3834,7 +3845,6 @@ impl App {
         }
         let load = |s: Session| async move {
             let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
-            let all = |sort| s.songs(sort, 0, PAGE * 50);
             let sort = if id.is_empty() { "name" } else { id };
             Ok::<_, anyhow::Error>(match kind {
                 "album" => s.album(id).await.map(|(a, v)| (v, a.name))?,
@@ -3843,16 +3853,37 @@ impl App {
                     let ((a, _), t) = tokio::try_join!(s.artist(id), s.top_songs(id))?;
                     (t, a.name.to_string())
                 }
-                "liked" => (all("starred").await?.0, "Liked Songs".into()),
-                "songs" => (all(sort).await?.0, "Songs".into()),
+                "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
+                "songs" => (s.all_songs(sort).await?, "Songs".into()),
                 _ => (Vec::new(), String::new()),
             })
         };
-        let ok = move |a: &mut App, (v, src): (Vec<Song>, String)| match v.is_empty() {
-            true => a.toast(empty),
-            false => then(a, v, src),
+        let seq = replace.then(|| self.replace_play());
+        let ok = move |a: &mut App, (v, src): (Vec<Song>, String)| {
+            if let Some(seq) = seq {
+                if a.play_seq != seq {
+                    return Task::none();
+                }
+                a.play_stop = None;
+            }
+            match v.is_empty() {
+                true => a.toast(empty),
+                false => then(a, v, src),
+            }
         };
-        self.call(load, fail, ok)
+        let load = self.call(load, fail, ok);
+        if !replace {
+            return load;
+        }
+        let (load, stop) = load.abortable();
+        self.play_stop = Some(stop.abort_on_drop());
+        load
+    }
+
+    fn replace_play(&mut self) -> u64 {
+        self.play_stop = None;
+        self.play_seq += 1;
+        self.play_seq
     }
 
     fn play_part(
@@ -3863,37 +3894,55 @@ impl App {
         n: usize,
         sh: bool,
     ) -> Task<Message> {
+        if !self.cfg.settings.queue_skip.is_empty() && !part.iter().any(self.kept()) {
+            let ctx = key.clone();
+            let start = move |a: &mut App, songs: Vec<Song>, src| {
+                a.ctx = ctx;
+                a.start(songs.into(), src, n, sh)
+            };
+            return self.ctx_songs(key, true, "Nothing to play.", "Could not play.", start);
+        }
         self.ctx.clone_from(&key);
         let now = self.start(part.into(), src, n, sh);
-        let (seq, order) = (self.play_seq, self.shuffle.clone());
+        let order = self.shuffle.clone();
         let original = self.queue.order.clone();
         let rest = move |a: &mut App, v: Vec<Song>, _| {
-            if a.play_seq != seq || !Arc::ptr_eq(&original, &a.queue.order) || a.shuffle != order {
+            if a.queue.is_empty() || !Arc::ptr_eq(&original, &a.queue.order) || a.shuffle != order {
                 return Task::none();
             }
-            let cur = a.current_song().map(|s| s.id.clone());
             let v: Vec<Song> = v.into_iter().filter(a.kept()).collect();
-            let at = v.iter().position(|s| Some(&s.id) == cur.as_ref());
-            let Some(at) = at else {
+            let cur = a.real_at(a.index);
+            let same = |i: usize| v.get(i).is_some_and(|s| s.id == a.queue[i].id);
+            let at = if same(cur) {
+                cur
+            } else if let Some(i) = v.iter().position(|s| s.id == a.queue[cur].id) {
+                i
+            } else {
                 return Task::none();
             };
-            let pos = |i: &usize| v.iter().position(|s| s.id == a.queue[*i].id);
             if let Some(order) = &a.shuffle {
-                let mut done: Vec<usize> = order[..a.index]
-                    .iter()
-                    .filter_map(pos)
-                    .filter(|&p| p != at)
-                    .collect();
+                let mut done = Vec::with_capacity(v.len());
                 let mut seen = HashSet::new();
-                done.retain(|&i| seen.insert(i));
+                for &i in &order[..a.index] {
+                    let p = if same(i) {
+                        Some(i)
+                    } else {
+                        v.iter().position(|s| s.id == a.queue[i].id)
+                    };
+                    if let Some(p) = p
+                        && p != at
+                        && seen.insert(p)
+                    {
+                        done.push(p);
+                    }
+                }
                 let index = done.len();
                 done.extend(
                     shuffle(0..v.len(), at)
                         .into_iter()
                         .filter(|i| !seen.contains(i)),
                 );
-                a.shuffle = Some(done);
-                a.index = index;
+                (a.index, a.shuffle) = (index, Some(done));
             } else {
                 a.index = at;
             }
@@ -3902,7 +3951,7 @@ impl App {
             a.save_later()
         };
         let fail = "Could not load all the songs of the list.";
-        let rest = self.ctx_songs(key, "Nothing to play.", fail, rest);
+        let rest = self.ctx_songs(key, true, "Nothing to play.", fail, rest);
         Task::batch([now, rest])
     }
 
@@ -4628,6 +4677,18 @@ fn test_app() -> App {
         session: Some(Session::new(server)),
         ..Default::default()
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_new_queue_stops_the_previous_download() {
+    let mut a = test_app();
+    let t = a.update(Message::PlayCtx("songs".into(), 0));
+    assert!(a.play_stop.is_some());
+    let _ = a.q_clear();
+    assert!(a.play_stop.is_none());
+    drain(&mut a, t).await;
+    assert!(a.toast.is_none() && a.queue.is_empty());
 }
 
 #[cfg(test)]

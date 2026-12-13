@@ -1044,21 +1044,46 @@ impl Session {
             let (mut list, total): (Vec<Song>, _) =
                 self.nd("song", sorted(sort, 3, off, n)).await?;
             let played = matches!(sort, "recent" | "frequent");
-            let cut = list.iter().position(|s| played && s.play_count == 0);
-            return Ok(match cut {
-                Some(i) => (list.drain(..i).collect(), off + i),
-                None => (list, total),
-            });
+            if played && let Some(i) = list.iter().position(|s| s.play_count == 0) {
+                list.truncate(i);
+                return Ok((list, off + i));
+            }
+            return Ok((list, total));
         }
         if sort == "starred" {
             let all = self.starred().await?.2;
-            return Ok((all.iter().skip(off).take(n).cloned().collect(), all.len()));
+            let total = all.len();
+            return Ok((all.into_iter().skip(off).take(n).collect(), total));
         }
         let q = json!({"query": "", "songCount": n, "songOffset": off,
             "artistCount": 0, "albumCount": 0});
         let list: Vec<Song> = self.get("search3", q, "/searchResult3/song").await?;
         let total = off + list.len() + usize::from(list.len() == n);
         Ok((list, total))
+    }
+
+    pub async fn all_songs(&self, sort: &str) -> Result<Vec<Song>> {
+        if sort == "starred" && !self.server.native {
+            return Ok(self.starred().await?.2);
+        }
+        POOL.scope(Default::default(), async {
+            let mut songs = Vec::new();
+            let mut starts = HashSet::new();
+            loop {
+                let (page, total) = self.songs(sort, songs.len(), 5000).await?;
+                let Some(first) = page.first() else { break };
+                ensure!(
+                    starts.insert(first.id.clone()),
+                    "The server repeated a song page."
+                );
+                songs.extend(page);
+                if self.server.native && total > 0 && songs.len() >= total {
+                    break;
+                }
+            }
+            Ok(songs)
+        })
+        .await
     }
 
     pub async fn top(&self) -> Result<(Vec<Artist>, Vec<Song>)> {
