@@ -405,8 +405,9 @@ fn settings_check_rejects_values_out_of_range() {
     s = serde_json::from_value(json!({"zoom": 3.0})).expect("settings");
     assert!(s.check().is_err());
     let mut app = app();
-    app.queue = items(["a".into()]);
-    app.queue[0].duration = 10.0;
+    let mut songs = items::<Vec<Song>>(["a".into()]);
+    songs[0].duration = 10.0;
+    app.queue = songs.into();
     let _ = app.update(Message::Nav("lyrics".into()));
     let lyr = Lyrics {
         synced: true,

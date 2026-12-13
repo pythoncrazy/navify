@@ -2245,6 +2245,7 @@ dependencies = [
  "dbus",
  "dbus-crossroads",
  "dbus-secret-service-keyring-store",
+ "fastrand",
  "flate2",
  "iced",
  "iced_test",

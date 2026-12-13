@@ -375,11 +375,20 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols) -> El<'a> 
     let hk = format!("{key}#{n}");
     let hot = app.hover.as_deref() == Some(hk.as_str());
     let sel = app.sel.as_ref().is_some_and(|x| x.0 == key) && app.picked.contains(&n);
-    let copy = |v: Rows<'_, Song>, i: usize| v.iter().take(i).filter(|x| x.id == s.id).count();
+    let same = |x: &&Song| x.id == s.id;
     let cur = app.current_song().is_some_and(|x| x.id == s.id)
         && (app.ctx != key
             || app.songs_of(key).is_none_or(|(v, _)| {
-                copy(v, n) == copy(Rows(&app.queue, None), app.real_at(app.index))
+                if app.queue.shares(&v) {
+                    return n == app.real_at(app.index);
+                }
+                v.iter().take(n).filter(same).count()
+                    == app
+                        .queue
+                        .iter()
+                        .take(app.real_at(app.index))
+                        .filter(same)
+                        .count()
             }));
     let starred = app.is_starred(&s.id, s.starred);
     let compact = app.row_h() < 56.0;
@@ -2392,7 +2401,7 @@ pub fn add_panel(app: &App) -> El<'_> {
     column![head, field, scrollable(pane(list)).style(theme::scroll)].into()
 }
 
-pub fn queue_panel(app: &App) -> El<'_> {
+pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     let w = app.right_w() - 16.0;
     let note = |t: String| container(sub(t, 14.0)).padding(8);
     let tab = |t: &'static str, on: bool| {
@@ -2412,14 +2421,7 @@ pub fn queue_panel(app: &App) -> El<'_> {
         tab("Recently played", app.recent_tab)
     ];
     let head = container(panel_head(tabs.spacing(24), 2)).padding(padding::left(3));
-    if app.recent_tab {
-        let past = recent(app).map(|s| queue_row(app, s, None, w));
-        let past = Column::with_children(past).padding(Padding::new(8.0).top(0));
-        let none = recent(app).next().is_none();
-        let past = past.push(none.then(|| note("You did not play a track.".into())));
-        return column![head, scrollable(pane(past)).style(theme::scroll)].into();
-    }
-    if app.queue.is_empty() {
+    if !app.recent_tab && app.queue.is_empty() {
         let hint = "Click \"Add to queue\" in the menu of a song to show it here.";
         let body = blank(
             Some(crate::view::queue_icon(32.0, TEXT)),
@@ -2430,10 +2432,39 @@ pub fn queue_panel(app: &App) -> El<'_> {
         let body = container(body).padding([0, 22]).center(Fill);
         return column![head, body].into();
     }
-    let next = (app.index + 1..app.queue.len()).take(100);
-    let next = next.filter_map(|n| app.queue.get(app.real_at(n)).map(|s| (n, s)));
-    let next: Vec<El> = next.map(|(n, s)| queue_row(app, s, Some(n), w)).collect();
-    let more = app.queue.len().saturating_sub(app.index + 101);
+    let y = app.queue_y;
+    let height = (app.view_size().1 - 208.0).max(64.0);
+    let window = |top: f32, n: usize| {
+        let y = top.min((n as f32 * 64.0 - height).max(0.0));
+        span(y, y + height, 64.0, n, 6)
+    };
+    let panel = move |list: Column<'a, Message>| -> El<'a> {
+        let list = list.padding(Padding::new(8.0).top(0));
+        let scroll = scrollable(pane(list)).style(theme::scroll);
+        let scroll = scroll.on_scroll(move |v| {
+            let off = v.absolute_offset().y;
+            match (off / 64.0) as usize == (y / 64.0) as usize {
+                true => Message::Noop,
+                false => act(move |a| a.queue_y = off),
+            }
+        });
+        El::from(column![head, scroll])
+    };
+    if app.recent_tab {
+        let past: Vec<_> = recent(app).collect();
+        let n = past.len();
+        let (lo, hi) = window(y, n);
+        let rows = past[lo..hi].iter().map(|s| queue_row(app, s, None, w));
+        let empty = (n == 0).then(|| note("You did not play a track.".into()));
+        return panel(column![gaps(lo, hi, n, 64.0, rows), empty]);
+    }
+    let start = app.index + 1;
+    let left = app.queue.len().saturating_sub(start);
+    let n = left.min(100);
+    let (lo, hi) = window(y - 154.0, n);
+    let rows =
+        (start + lo..start + hi).map(|i| queue_row(app, &app.queue[app.real_at(i)], Some(i), w));
+    let next = gaps(lo, hi, n, 64.0, rows);
     let title = |t: String| {
         let t = container(ell(t, w - 16.0, 16.0, Bold));
         t.padding(Padding::new(8.0).top(16))
@@ -2449,10 +2480,8 @@ pub fn queue_panel(app: &App) -> El<'_> {
     let clear = theme::ulink("Clear queue", f32::INFINITY, 14.0, Bold, SUB, m);
     let from = row![ell(from, w - 116.0, 16.0, Bold).width(Fill), clear].align_y(Center);
     let from = container(from).padding(Padding::new(8.0).top(16));
-    let list = column![now, (!next.is_empty()).then_some(from)].extend(next);
-    let list = list.push((more > 0).then(|| note(format!("{more} more songs"))));
-    let list = list.padding(Padding::new(8.0).top(0));
-    column![head, scrollable(pane(list)).style(theme::scroll)].into()
+    let list = column![now, (n > 0).then_some(from), next];
+    panel(list.push((left > n).then(|| note(format!("{} more songs", left - n)))))
 }
 
 type Item = Option<(char, String, Message, bool)>;

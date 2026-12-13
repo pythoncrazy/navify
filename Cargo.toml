@@ -53,6 +53,7 @@ minimum-system-version = "11.0"
 [dependencies]
 anyhow = "1.0.105"
 bytes = "1.12.2"
+fastrand = "2.5.0"
 keyring-core = "1.1.0"
 md5 = { version = "0.8.1", default-features = false }
 reqwest = { workspace = true, features = ["json", "gzip", "http2"] }
