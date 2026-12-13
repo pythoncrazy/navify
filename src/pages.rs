@@ -375,21 +375,11 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bo
     let hk = format!("{key}#{n}");
     let hot = app.hover.as_deref() == Some(hk.as_str());
     let sel = app.sel.as_ref().is_some_and(|x| x.0 == key) && app.picked.contains(&n);
-    let same = |x: &&Song| x.id == s.id;
     let cur = app.current_song().is_some_and(|x| x.id == s.id)
         && (app.ctx != key
-            || app.songs_of(key).is_none_or(|(v, _)| {
-                if app.queue.shares(&v) {
-                    return n == app.real_at(app.index);
-                }
-                v.iter().take(n).filter(same).count()
-                    == app
-                        .queue
-                        .iter()
-                        .take(app.real_at(app.index))
-                        .filter(same)
-                        .count()
-            }));
+            || app
+                .songs_of(key)
+                .is_none_or(|(v, _)| app.queue.is_row(app.real_at(app.index), &v, n)));
     let starred = app.is_starred(&s.id, s.starred);
     let compact = app.row_h() < 56.0;
     let in_album = key.starts_with("album:");
@@ -781,7 +771,7 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
     col.spacing(PAD).padding(PAD).width(Fill).into()
 }
 
-pub fn route(app: &App) -> El<'_> {
+pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let r = app.route.as_str();
     let (kind, arg) = r.split_once(':').unwrap_or((r, ""));
     let plain = matches!(kind, "settings" | "lyrics" | "search" | "genres" | "login");
@@ -789,12 +779,16 @@ pub fn route(app: &App) -> El<'_> {
     if (!plain || (matches!(kind, "search" | "genres") && (!arg.is_empty() || failed)))
         && let Some(s) = state(app, &app.key_of(r))
     {
-        return s;
+        return (s, None);
     }
     let missing = || container(sub("This page does not exist.", 14.0)).padding(40);
+    let mut header = None;
     let page = match kind {
         "home" => home(app),
-        "album" | "playlist" | "liked" | "songs" => detail(app),
+        "album" | "playlist" | "liked" | "songs" => detail_of(app).map(|(p, songs, c)| {
+            header = Some((p.title, p.color, (!songs.is_empty()).then_some(c)));
+            detail(app, p, songs, c)
+        }),
         "artist" => artist(app),
         "discography" => discography(app),
         "search" | "genres" => search(app, arg),
@@ -806,9 +800,12 @@ pub fn route(app: &App) -> El<'_> {
         _ => Some(missing().into()),
     };
     if page.is_some() && app.covers.wait && !plain && app.covers.loading() {
-        return skeleton(app, r);
+        return (skeleton(app, r), None);
     }
-    page.unwrap_or_else(|| Space::new().into())
+    (
+        page.unwrap_or_else(|| Space::new().into()),
+        sticky(app, header),
+    )
 }
 
 pub fn home_tiles(app: &App) -> (usize, f32, f32, f32) {
@@ -1085,8 +1082,14 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
     let server = app.session.as_ref().map(|s| &s.server);
     let (user, native) = server.map_or(("", false), |s| (s.user.as_str(), s.native));
     let n = total.max(items.len());
-    let len = (liked && items.len() >= n && n > 0)
-        .then(|| format!(", {}", fmt_long(items.iter().map(|s| s.duration).sum())));
+    let len = (liked && items.len() >= n && n > 0).then(|| {
+        let sum = || items.iter().map(|s| s.duration).sum();
+        let lib = app
+            .data::<Lib>("lib")
+            .filter(|l| std::ptr::eq(items.0, l.songs.as_slice()));
+        let seconds = lib.map_or_else(sum, |l| *l.duration.get_or_init(sum));
+        format!(", {}", fmt_long(seconds))
+    });
     let count = (liked || native).then(|| {
         let songs = plural(n as u32, "song");
         format!("{DOT}{songs}{}", len.unwrap_or_default())
@@ -1178,8 +1181,7 @@ pub fn more_by<'a>(app: &'a App, a: &Album) -> Vec<&'a Album> {
     v
 }
 
-fn detail(app: &App) -> Option<El<'_>> {
-    let (p, songs, c) = detail_of(app)?;
+fn detail<'a>(app: &'a App, p: Page<'a>, songs: Rows<'a, Song>, c: Cols) -> El<'a> {
     let loaded = app.cache.contains_key(&app.route);
     let y0 = list_y(app);
     let pl = own_pl(app);
@@ -1201,15 +1203,20 @@ fn detail(app: &App) -> Option<El<'_>> {
     let head = (!empty && !(liked && songs.is_empty())).then(|| table_head(app, c, 16.0));
     let body = column![tools, head];
     let body = body.push(vlist(app, &songs, &app.route, c, y0));
-    let title = bold("Songs that you like show here", 32.0);
-    let hint = txt("To save a song, click the plus icon.", 16.0);
-    let like = blank(None, title, hint, "Find songs");
-    let other = sub("There are no songs to show.", 16.0);
-    let none: El = match liked {
-        true => container(like).center_x(Fill).padding(64).into(),
-        false => container(other).padding(PAD).into(),
-    };
-    let body = body.push((loaded && songs.is_empty() && !empty).then_some(none));
+    let none = (loaded && songs.is_empty() && !empty).then(|| -> El<'a> {
+        if !liked {
+            return container(sub("There are no songs to show.", 16.0))
+                .padding(PAD)
+                .into();
+        }
+        let title = bold("Songs that you like show here", 32.0);
+        let hint = txt("To save a song, click the plus icon.", 16.0);
+        container(blank(None, title, hint, "Find songs"))
+            .center_x(Fill)
+            .padding(64)
+            .into()
+    });
+    let body = body.push(none);
     let find = pl.filter(|_| loaded || empty);
     let body = body.push(find.map(|(p, _)| finder(app, p, empty)));
     let foot = app
@@ -1236,7 +1243,7 @@ fn detail(app: &App) -> Option<El<'_>> {
                 .spacing(66)
                 .padding(padding::bottom(PAD))
         });
-    Some(page(app, p, body.push(foot).into()))
+    page(app, p, body.push(foot).into())
 }
 
 fn blank<'a>(
@@ -1258,7 +1265,7 @@ fn blank<'a>(
     col.spacing(8).align_x(Center).into()
 }
 
-pub fn sticky<'a>(app: &'a App) -> Option<El<'a>> {
+fn sticky<'a>(app: &'a App, header: Option<(&'a str, Color, Option<Cols>)>) -> Option<El<'a>> {
     let off = app.scrolls.get(&app.route).map_or(0.0, |s| s.0);
     let bar = |c: El<'a>, bg: Color| {
         let b = container(c).padding([0, 16]).center_y(64).width(Fill);
@@ -1305,10 +1312,10 @@ pub fn sticky<'a>(app: &'a App) -> Option<El<'a>> {
             let color = head_color(app, b.as_deref().unwrap_or(&a.cover));
             (&a.name[..], color, None, b.is_some(), true)
         }
-        None => detail_of(app).map(|(p, s, c)| {
-            let some = !s.is_empty();
-            (p.title, p.color, some.then_some(c), false, some)
-        })?,
+        None => {
+            let (title, color, cols) = header?;
+            (title, color, cols, false, cols.is_some())
+        }
     };
     let top = [hero_h(app), banner_h(app)][usize::from(banner)];
     if off <= top - 24.0 {

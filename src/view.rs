@@ -1617,7 +1617,8 @@ pub fn view(app: &App) -> El<'_> {
         let body = back(&bg, 0.0, body);
         return stack![body].extend(over).into();
     }
-    let mut scroll = scrollable(pane(pages::route(app))).id(SCROLL);
+    let (page, sticky) = pages::route(app);
+    let mut scroll = scrollable(pane(page)).id(SCROLL);
     if !matches!(app.route.as_str(), "lyrics" | "settings") {
         let ((old_y, old_h), step) = (app.scroll(), app.row_h());
         let (t0, t1) = (pages::grid_y(app) - 120.0, pages::hero_h(app) - 24.0);
@@ -1634,7 +1635,7 @@ pub fn view(app: &App) -> El<'_> {
         });
     }
     let scroll = scroll.style(theme::scroll).height(Fill);
-    let main = stack![scroll].extend(pages::sticky(app));
+    let main = stack![scroll].extend(sticky);
     let main = container(main).width(Fill).height(Fill).clip(true);
     let gap = || container(Space::new().width(8).height(Fill)).style(fill(BG, 0.0));
     let grip = |n| {

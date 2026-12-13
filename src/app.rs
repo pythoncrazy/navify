@@ -3,7 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -35,6 +35,8 @@ pub struct Lib {
     pub albums: Vec<Album>,
     pub liked: usize,
     pub songs: Arc<Vec<Song>>,
+    #[serde(skip)]
+    pub duration: OnceLock<f32>,
     pub seen: Vec<(usize, Box<str>)>,
 }
 
@@ -271,10 +273,15 @@ impl Queue {
                 .expect("moved song") = row as u32;
         }
     }
-    pub(crate) fn shares(&self, rows: &Rows<'_, Song>) -> bool {
-        rows.1
-            .is_some_and(|v| std::ptr::eq(v, self.order.as_slice()))
-            && std::ptr::eq(rows.0, self.base())
+    pub(crate) fn is_row(&self, at: usize, rows: &Rows<'_, Song>, n: usize) -> bool {
+        let Some(song) = rows.get(n) else {
+            return false;
+        };
+        if std::ptr::eq(rows.0, self.base()) && (self.order[at] as usize) < rows.0.len() {
+            return std::ptr::eq(song, &self[at]);
+        }
+        let same = |s: &&Song| s.id == song.id;
+        rows.iter().take(n).filter(same).count() == self.iter().take(at).filter(same).count()
     }
 }
 
@@ -1332,6 +1339,7 @@ impl App {
             if !ids.is_empty() {
                 l.liked = (l.liked + added).saturating_sub(count);
                 update(Arc::make_mut(&mut l.songs));
+                l.duration.take();
             }
             for mut a in items.iter().filter_map(|i| i.2.clone()) {
                 l.albums.retain(|x| x.id != a.id);
@@ -4566,6 +4574,7 @@ fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<M
                     albums,
                     liked: songs.len(),
                     songs,
+                    duration: OnceLock::new(),
                     seen,
                 })
             }
@@ -4984,6 +4993,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         id: id.into(),
         title: id.into(),
         starred: true,
+        duration: 15.0,
         ..Default::default()
     };
     let lib = Lib {
@@ -5004,8 +5014,18 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         &a.queue[1],
         &a.data::<Lib>("lib").expect("library").songs[1]
     ));
+    drop(a.view());
+    assert_eq!(
+        a.data::<Lib>("lib").expect("library").duration.get(),
+        Some(&30.0)
+    );
     let _ = a.update(Message::Star(vec!["a".into()], false));
     assert_eq!(a.songs_of("liked").expect("liked").0.len(), 1);
+    drop(a.view());
+    assert_eq!(
+        a.data::<Lib>("lib").expect("library").duration.get(),
+        Some(&15.0)
+    );
     assert_eq!(a.current_song().expect("playing").id, "a");
     let key = "playlist:p";
     let p = Playlist {
@@ -5024,7 +5044,9 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     a.pl_sort = 1;
     let _ = a.update(Message::Noop);
     let _ = a.update(Message::PlayAt(key.into(), 2));
-    assert!(a.queue.shares(&a.songs_of(key).expect("playlist").0));
+    let rows = a.songs_of(key).expect("playlist").0;
+    assert!(std::ptr::eq(&a.queue[2], rows.at(2)));
+    assert!(a.queue.is_row(2, &rows, 2) && !a.queue.is_row(2, &rows, 1));
     assert_eq!((a.index, a.source.as_str()), (2, "Mix"));
     let _ = a.update(Message::PlRemove(vec![0]));
     assert_eq!(a.songs_of(key).expect("playlist").0.len(), 2);
@@ -5033,6 +5055,10 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     let _ = a.update(Message::QDel(1));
     assert!(a.queue.iter().map(|s| s.id.as_str()).eq(["a", "b", "x"]));
     assert_eq!(a.current_song().expect("playing").id, "b");
+    let _ = a.update(Message::PlayAt(key.into(), 1));
+    let _ = a.update(Message::QDel(0));
+    let rows = a.songs_of(key).expect("playlist").0;
+    assert!(a.queue.is_row(0, &rows, 1) && !a.queue.is_row(0, &rows, 0));
 }
 
 #[cfg(test)]
