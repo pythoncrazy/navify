@@ -84,7 +84,7 @@ pub struct AdwaitaFrame<State> {
     wm_capabilities: WindowManagerCapabilities,
     mouse: MouseState,
     theme: ColorTheme,
-    title: Option<String>,
+    title: String,
     title_text: Option<TitleText>,
     shadow: Shadow,
 }
@@ -120,8 +120,8 @@ where
             dirty: true,
             scale_factor: 1,
             should_sync: true,
-            title: None,
-            title_text: gtk.is_none().then(|| TitleText::new(theme.active.font_color)),
+            title: String::new(),
+            title_text: gtk.is_none().then_some(TitleText::default()),
             theme,
             buttons: Buttons::new(gtk.and_then(|s| s.layout.clone()).or_else(get_button_layout_config)),
             mouse: MouseState::new(gtk.map(|s| s.titlebar).unwrap_or_default()),
@@ -140,40 +140,6 @@ where
 
     fn header_height(&self) -> u32 {
         if self.decorations.is_some() && !self.state.contains(WindowState::FULLSCREEN) { header_size() } else { 0 }
-    }
-
-    /// What the GTK title bar shows now.
-    fn header_draw(&self, width: u32, window_height: u32) -> gtk::HeaderDraw {
-        let metrics = theme::metrics();
-        let width = width as f32;
-        let buttons = self
-            .buttons
-            .visible(0., width)
-            .map(|button| {
-                let kind = button.kind();
-                let enabled = self.resizable || kind != ButtonKind::Maximize;
-                let look = match self.mouse.location {
-                    Location::Button(at) if at == kind && enabled => {
-                        if self.mouse.pressed == Some(kind) {
-                            gtk::ButtonLook::Pressed
-                        } else {
-                            gtk::ButtonLook::Hover
-                        }
-                    }
-                    _ => gtk::ButtonLook::Normal,
-                };
-                gtk::ButtonDraw { kind, x: button.x(), look }
-            })
-            .collect();
-        let start = self.buttons.left_buttons_end_x().map_or(metrics.inset.0, |x| x + metrics.spacing);
-        let end = self.buttons.right_buttons_start_x().map_or(width - metrics.inset.1, |x| x - metrics.spacing);
-        gtk::HeaderDraw {
-            state: self.state,
-            title: self.title.clone().unwrap_or_default(),
-            buttons,
-            title_room: (start, end),
-            window_height,
-        }
     }
 
     fn redraw_inner(&mut self) -> Option<bool> {
@@ -201,7 +167,6 @@ where
         let window_width = decorations.header().surface_rect.width;
         let window_height = decorations.side_height();
         let header = header_size();
-        let header_draw = gtk.then(|| self.header_draw(window_width, window_height));
 
         // Draw the borders.
         for (idx, part) in decorations.parts().filter(|(idx, _)| *idx == DecorationParts::HEADER || draw_borders) {
@@ -234,8 +199,20 @@ where
             if gtk {
                 canvas.fill(0);
                 let canvas = gtk::Canvas { pixels: canvas, width: rect.width, height: rect.height, scale };
-                if let (DecorationParts::HEADER, Some(header_draw)) = (idx, &header_draw) {
-                    gtk::draw_header(canvas, header_draw);
+                if idx == DecorationParts::HEADER {
+                    let m = theme::metrics();
+                    let w = window_width as f32;
+                    let start = self.buttons.left_buttons_end_x().map_or(m.inset.0, |x| x + m.spacing);
+                    let end = self.buttons.right_buttons_start_x().map_or(w - m.inset.1, |x| x - m.spacing);
+                    let location = self.mouse.location;
+                    let pressed = self.mouse.pressed;
+                    let resizable = self.resizable;
+                    let buttons = self.buttons.visible(0., w).map(|b| {
+                        let kind = b.kind();
+                        let hover = location == Location::Button(kind) && (resizable || kind != ButtonKind::Maximize);
+                        (kind, b.x(), hover, hover && pressed == Some(kind))
+                    });
+                    gtk::draw_header(canvas, self.state, &self.title, (start, end), window_height, buttons);
                 } else {
                     let origin = (part.surface_rect.x, part.surface_rect.y + header as i32);
                     gtk::draw_shadow(canvas, origin, (window_width, window_height), self.state);
@@ -254,14 +231,13 @@ where
 
                 match idx {
                     DecorationParts::HEADER => {
-                        if let Some(title_text) = self.title_text.as_mut() {
-                            title_text.update_scale(scale);
-                            title_text.update_color(colors.font_color);
-                        }
+                        let font_color = colors.font_color;
+                        let title = &self.title;
+                        let text = self.title_text.as_mut().and_then(|t| t.pixmap(title, scale, font_color));
 
                         draw_headerbar(
                             &mut pixmap,
-                            self.title_text.as_ref().and_then(TitleText::pixmap),
+                            text,
                             scale as f32,
                             self.resizable,
                             &self.state,
@@ -399,16 +375,17 @@ where
     }
 
     fn set_title(&mut self, title: impl Into<String>) {
-        let new_title = title.into();
-        if self.title.as_ref() == Some(&new_title) {
-            return;
+        let mut title = title.into();
+        if self.title_text.is_none() {
+            title.retain(|c| c != '\0');
         }
-        if let Some(title_text) = self.title_text.as_mut() {
-            title_text.update_title(new_title.clone());
+        if self.title != title {
+            self.title = title;
+            if let Some(text) = &mut self.title_text {
+                text.invalidate();
+            }
+            self.dirty = true;
         }
-
-        self.title = Some(new_title);
-        self.dirty = true;
     }
 
     fn on_click(&mut self, timestamp: Duration, click: FrameClick, pressed: bool) -> Option<FrameAction> {

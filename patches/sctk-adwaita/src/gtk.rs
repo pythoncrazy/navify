@@ -123,32 +123,6 @@ const PANGO_SCALE: c_int = 1024;
 const ICON_SIZE: c_int = 16;
 const HEADER: &str = "headerbar.titlebar.default-decoration";
 
-/// A title bar button's state under the pointer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ButtonLook {
-    Normal,
-    Hover,
-    Pressed,
-}
-
-/// One button to draw, at `x` logical points from the left of the header.
-pub(crate) struct ButtonDraw {
-    pub kind: ButtonKind,
-    pub x: f32,
-    pub look: ButtonLook,
-}
-
-/// Everything a header draw needs besides the buffer.
-pub(crate) struct HeaderDraw {
-    pub state: WindowState,
-    pub title: String,
-    pub buttons: Vec<ButtonDraw>,
-    /// The x range the title may use, between the buttons, in logical points.
-    pub title_room: (f32, f32),
-    /// The window's height, title bar included, in logical points.
-    pub window_height: u32,
-}
-
 /// A buffer of the frame: `Argb8888` pixels and its device scale.
 pub(crate) struct Canvas<'a> {
     pub pixels: &'a mut [u8],
@@ -161,9 +135,9 @@ struct Gtk {
     api: Api,
     /// Style contexts by CSS selector chain and state, kept for the life of the process like
     /// Chromium's `GtkCssContext` caches.
-    contexts: HashMap<(String, u32), Ptr>,
+    contexts: HashMap<(WindowState, &'static str, u32), Ptr>,
     /// Symbolic icon surfaces by name, state and scale.
-    icons: HashMap<(&'static str, u32, u32), Ptr>,
+    icons: HashMap<(&'static std::ffi::CStr, u32, u32), Ptr>,
 }
 
 // winit creates and draws frames on the event thread. Other threads only read settings.
@@ -183,7 +157,10 @@ pub(crate) fn settings() -> Option<&'static Settings> {
         let mut gtk = Gtk::open()?;
         let settings = Settings {
             metrics: gtk.metrics(),
-            layout: gtk.setting(c"gtk-decoration-layout").map(|layout| split_layout(&layout)),
+            layout: gtk.setting(c"gtk-decoration-layout").map(|layout| {
+                let (left, right) = layout.split_once(':').unwrap_or(("", &layout));
+                (left.to_owned(), right.to_owned())
+            }),
             titlebar: gtk.titlebar_actions(),
         };
         GTK.set(Some(gtk));
@@ -196,10 +173,33 @@ fn draw(f: impl FnOnce(&mut Gtk)) {
 }
 
 /// Draws the title bar into `canvas`, which covers the header exactly.
-pub(crate) fn draw_header(canvas: Canvas, header: &HeaderDraw) {
+pub(crate) fn draw_header(
+    canvas: Canvas,
+    state: WindowState,
+    title: &str,
+    room: (f32, f32),
+    window_height: u32,
+    buttons: impl Iterator<Item = (ButtonKind, f32, bool, bool)>,
+) {
+    let scale = canvas.scale;
+    let width = f64::from(canvas.width / scale);
+    let height = f64::from(canvas.height / scale);
     draw(|gtk| {
-        gtk.pump();
-        gtk.draw_header(canvas, header);
+        // SAFETY: a non-blocking iteration of the default main context.
+        unsafe { while (gtk.api.g_main_context_iteration)(null_mut(), 0) != 0 {} }
+        gtk.with_cairo(canvas, |gtk, cr| {
+            // The shadow shows through the header's rounded corners.
+            if !state.contains(WindowState::MAXIMIZED) {
+                gtk.decoration(cr, (width as u32, window_height), state);
+            }
+            let bar = gtk.context(state, HEADER, 0);
+            gtk.paint(bar, cr, (0., 0., width, height));
+            gtk.title(cr, state, title, room, (width, height));
+            for (kind, x, hover, pressed) in buttons {
+                let flags = if pressed { STATE_PRELIGHT | STATE_ACTIVE } else if hover { STATE_PRELIGHT } else { 0 };
+                gtk.button(cr, state, (kind, x), flags, height, scale);
+            }
+        });
     });
 }
 
@@ -259,24 +259,27 @@ impl Gtk {
         }
     }
 
-    /// Handles GDK's pending display events (theme and setting changes) without blocking.
-    fn pump(&self) {
-        // SAFETY: a non-blocking iteration of the default main context.
-        unsafe { while (self.api.g_main_context_iteration)(null_mut(), 0) != 0 {} }
-    }
-
-    /// A style context for `chain`, CSS nodes separated by spaces (`name.class.class`), each
-    /// in `state`. Chromium's `AppendCssNodeToStyleContext`.
-    fn context(&mut self, chain: &str, state: u32) -> Ptr {
-        if let Some(ctx) = self.contexts.get(&(chain.to_owned(), state)) {
-            return *ctx;
+    /// A style context for `node` (`name.class.class`) in `state`, with the extra state
+    /// flags of a hover or press. Chromium's `AppendCssNodeToStyleContext`.
+    fn context(&mut self, state: WindowState, node: &'static str, extra: u32) -> Ptr {
+        let flags = backdrop(state) | extra;
+        let key = (state & (WindowState::MAXIMIZED | WindowState::TILED), node, flags);
+        if let Some(&ctx) = self.contexts.get(&key) {
+            return ctx;
         }
-        let parent = match chain.rsplit_once(' ') {
+        let parent = match node {
+            "window" => null_mut(),
             // Ancestors share only the backdrop state: hovering a button is not hovering the bar.
-            Some((parent, _)) => self.context(parent, state & STATE_BACKDROP),
-            None => null_mut(),
+            HEADER | "decoration" => self.context(state, "window", 0),
+            _ => self.context(state, HEADER, 0),
         };
-        let node = chain.rsplit(' ').next().unwrap_or(chain);
+        let window;
+        let node = if node == "window" {
+            window = window_node(state);
+            &window[..]
+        } else {
+            node
+        };
         let api = &self.api;
         // SAFETY: plain GTK object construction; `parent` is a live context or null.
         let ctx = unsafe {
@@ -299,10 +302,10 @@ impl Gtk {
             if !parent.is_null() {
                 (api.gtk_style_context_set_parent)(ctx, parent);
             }
-            (api.gtk_style_context_set_state)(ctx, state);
+            (api.gtk_style_context_set_state)(ctx, flags);
             ctx
         };
-        self.contexts.insert((chain.to_owned(), state), ctx);
+        self.contexts.insert(key, ctx);
         ctx
     }
 
@@ -339,13 +342,13 @@ impl Gtk {
     }
 
     fn metrics(&mut self) -> Metrics {
-        let header = self.context(&format!("{} {HEADER}", window_node(WindowState::ACTIVATED)), 0);
+        let header = self.context(WindowState::ACTIVATED, HEADER, 0);
         let padding = self.border(header, 0, self.api.gtk_style_context_get_padding);
         let border = self.border(header, 0, self.api.gtk_style_context_get_border);
-        let (_, header_height) = self.size(header, 0);
-        let button = self.context(&button_chain(WindowState::ACTIVATED, ButtonKind::Close), 0);
+        let content = self.int(header, 0, c"min-height");
+        let header_height = content + padding.height() + border.height();
+        let button = self.context(WindowState::ACTIVATED, "button.titlebutton.close", 0);
         let (button_w, button_h) = self.size(button, 0);
-        let content = header_height - padding.height() - border.height();
         Metrics {
             header: header_height.max(1) as u32,
             button: (button_w.max(ICON_SIZE) as f32, button_h.max(ICON_SIZE) as f32),
@@ -357,6 +360,14 @@ impl Gtk {
             ),
             // `GtkHeaderBar`'s default `spacing` style property.
             spacing: 6.,
+        }
+    }
+
+    fn paint(&self, ctx: Ptr, cr: Ptr, (x, y, w, h): (f64, f64, f64, f64)) {
+        // SAFETY: rendering into a live cairo context.
+        unsafe {
+            (self.api.gtk_render_background)(ctx, cr, x, y, w, h);
+            (self.api.gtk_render_frame)(ctx, cr, x, y, w, h);
         }
     }
 
@@ -389,54 +400,23 @@ impl Gtk {
     /// Chromium's `WindowFrameProviderGtk`: the `decoration` node's shadow and outline around
     /// the window box at the origin.
     fn decoration(&mut self, cr: Ptr, (width, height): (u32, u32), state: WindowState) {
-        let flags = backdrop(state);
-        let ctx = self.context(&format!("{} decoration", window_node(state)), flags);
-        // SAFETY: rendering into a live cairo context.
-        unsafe {
-            (self.api.gtk_render_background)(ctx, cr, 0., 0., f64::from(width), f64::from(height));
-            (self.api.gtk_render_frame)(ctx, cr, 0., 0., f64::from(width), f64::from(height));
-        }
-    }
-
-    fn draw_header(&mut self, canvas: Canvas, header: &HeaderDraw) {
-        let scale = canvas.scale;
-        let width = f64::from(canvas.width / scale);
-        let height = f64::from(canvas.height / scale);
-        self.with_cairo(canvas, |gtk, cr| {
-            let state = header.state;
-            let flags = backdrop(state);
-            let window = window_node(state);
-            // The shadow shows through the header's rounded corners.
-            if !state.contains(WindowState::MAXIMIZED) {
-                gtk.decoration(cr, (width as u32, header.window_height), state);
-            }
-            let bar = gtk.context(&format!("{window} {HEADER}"), flags);
-            // SAFETY: rendering into a live cairo context.
-            unsafe {
-                (gtk.api.gtk_render_background)(bar, cr, 0., 0., width, height);
-                (gtk.api.gtk_render_frame)(bar, cr, 0., 0., width, height);
-            }
-            gtk.title(cr, &format!("{window} {HEADER} label.title"), flags, header, width, height);
-            for button in &header.buttons {
-                gtk.button(cr, state, button, height, scale);
-            }
-        });
+        let ctx = self.context(state, "decoration", 0);
+        self.paint(ctx, cr, (0., 0., f64::from(width), f64::from(height)));
     }
 
     /// The title, centred on the whole bar like `GtkHeaderBar` when it fits between the
     /// buttons, else pushed beside them and ellipsized.
-    fn title(&mut self, cr: Ptr, chain: &str, flags: u32, header: &HeaderDraw, width: f64, height: f64) {
-        if header.title.is_empty() {
+    fn title(&mut self, cr: Ptr, state: WindowState, title: &str, (start, end): (f32, f32), (width, height): (f64, f64)) {
+        let (start, end) = (f64::from(start), f64::from(end));
+        if title.is_empty() || end <= start {
             return;
         }
-        let ctx = self.context(chain, flags);
+        let Ok(len) = c_int::try_from(title.len()) else { return };
+        let ctx = self.context(state, "label.title", 0);
+        let flags = backdrop(state);
         let api = &self.api;
-        let (start, end) = (f64::from(header.title_room.0), f64::from(header.title_room.1));
-        if end <= start {
-            return;
-        }
-        let text = CString::new(header.title.replace('\0', "")).unwrap_or_default();
-        // SAFETY: a pango layout on a live cairo context, freed before returning.
+        // SAFETY: a pango layout on a live cairo context, freed before returning. `title`
+        // outlives the call and has no NUL bytes (stripped in `set_title`).
         unsafe {
             let layout = (api.pango_cairo_create_layout)(cr);
             let context = (api.pango_layout_get_context)(layout);
@@ -455,7 +435,7 @@ impl Gtk {
                 (api.pango_layout_set_font_description)(layout, font);
                 (api.pango_font_description_free)(font);
             }
-            (api.pango_layout_set_text)(layout, text.as_ptr(), -1);
+            (api.pango_layout_set_text)(layout, title.as_ptr().cast(), len);
             (api.pango_layout_set_ellipsize)(layout, PANGO_ELLIPSIZE_END);
             (api.pango_layout_set_width)(layout, ((end - start) as c_int) * PANGO_SCALE);
             let (mut w, mut h) = (0, 0);
@@ -467,25 +447,26 @@ impl Gtk {
         }
     }
 
-    fn button(&mut self, cr: Ptr, state: WindowState, button: &ButtonDraw, height: f64, scale: u32) {
-        let flags = backdrop(state)
-            | match button.look {
-                ButtonLook::Normal => 0,
-                ButtonLook::Hover => STATE_PRELIGHT,
-                ButtonLook::Pressed => STATE_PRELIGHT | STATE_ACTIVE,
-            };
-        let ctx = self.context(&button_chain(state, button.kind), flags);
+    fn button(&mut self, cr: Ptr, state: WindowState, (kind, x): (ButtonKind, f32), flags: u32, height: f64, scale: u32) {
+        let (node, name) = match kind {
+            ButtonKind::Close => ("button.titlebutton.close", c"window-close-symbolic"),
+            ButtonKind::Minimize => ("button.titlebutton.minimize", c"window-minimize-symbolic"),
+            ButtonKind::Maximize => {
+                let restore = state.contains(WindowState::MAXIMIZED);
+                ("button.titlebutton.maximize", if restore { c"window-restore-symbolic" } else { c"window-maximize-symbolic" })
+            }
+        };
+        let ctx = self.context(state, node, flags);
+        let flags = flags | backdrop(state);
         let (w, h) = self.size(ctx, flags);
         let (w, h) = (f64::from(w.max(ICON_SIZE)), f64::from(h.max(ICON_SIZE)));
-        let x = f64::from(button.x);
+        let x = f64::from(x);
         let y = ((height - h) / 2.).floor();
-        let name = icon(button.kind, state);
         let icon = self.icon(ctx, name, flags, scale);
         let api = &self.api;
+        self.paint(ctx, cr, (x, y, w, h));
         // SAFETY: rendering into a live cairo context.
         unsafe {
-            (api.gtk_render_background)(ctx, cr, x, y, w, h);
-            (api.gtk_render_frame)(ctx, cr, x, y, w, h);
             if !icon.is_null() {
                 let size = f64::from(ICON_SIZE);
                 (api.gtk_render_icon_surface)(
@@ -501,17 +482,16 @@ impl Gtk {
 
     /// The symbolic icon `name`, recoloured for the button's state like
     /// `NavButtonProviderGtk`.
-    fn icon(&mut self, ctx: Ptr, name: &'static str, flags: u32, scale: u32) -> Ptr {
+    fn icon(&mut self, ctx: Ptr, name: &'static std::ffi::CStr, flags: u32, scale: u32) -> Ptr {
         if let Some(icon) = self.icons.get(&(name, flags, scale)) {
             return *icon;
         }
         let api = &self.api;
-        let cname = CString::new(name).unwrap_or_default();
         // SAFETY: GTK icon lookup; the pixbuf and info are released once the surface exists.
         let surface = unsafe {
             let info = (api.gtk_icon_theme_lookup_icon_for_scale)(
                 (api.gtk_icon_theme_get_default)(),
-                cname.as_ptr(),
+                name.as_ptr(),
                 ICON_SIZE,
                 scale as c_int,
                 0,
@@ -536,12 +516,6 @@ impl Gtk {
     }
 }
 
-/// `gtk-decoration-layout`'s buttons left and right of the title.
-fn split_layout(layout: &str) -> (String, String) {
-    let (left, right) = layout.split_once(':').unwrap_or(("", layout));
-    (left.to_owned(), right.to_owned())
-}
-
 /// The `window` node with GTK's classes for the window's state.
 fn window_node(state: WindowState) -> String {
     let mut node = String::from("window.background.csd");
@@ -562,24 +536,6 @@ fn window_node(state: WindowState) -> String {
         }
     }
     node
-}
-
-fn button_chain(state: WindowState, kind: ButtonKind) -> String {
-    let class = match kind {
-        ButtonKind::Close => "close",
-        ButtonKind::Maximize => "maximize",
-        ButtonKind::Minimize => "minimize",
-    };
-    format!("{} {HEADER} button.titlebutton.{class}", window_node(state))
-}
-
-fn icon(kind: ButtonKind, state: WindowState) -> &'static str {
-    match kind {
-        ButtonKind::Close => "window-close-symbolic",
-        ButtonKind::Maximize if state.contains(WindowState::MAXIMIZED) => "window-restore-symbolic",
-        ButtonKind::Maximize => "window-maximize-symbolic",
-        ButtonKind::Minimize => "window-minimize-symbolic",
-    }
 }
 
 fn backdrop(state: WindowState) -> u32 {

@@ -1,54 +1,47 @@
-use ab_glyph::{point, Font, FontRef, Glyph, PxScale, PxScaleFont, ScaleFont};
+use ab_glyph::{point, Font, FontRef, ScaleFont};
 use tiny_skia::{Color, Pixmap, PremultipliedColorU8};
 
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/Figtree-Medium.ttf");
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TitleText {
-    title: String,
-    size: PxScale,
-    color: Color,
+    key: Option<(u32, Color)>,
     pixmap: Option<Pixmap>,
 }
 
 impl TitleText {
-    pub fn new(color: Color) -> Self {
-        Self { title: String::new(), size: PxScale::from(16.0), color, pixmap: None }
+    pub fn invalidate(&mut self) {
+        self.key = None;
     }
 
-    pub fn update_scale(&mut self, scale: u32) {
-        let new_scale = PxScale::from(16.0 * scale as f32);
-        if (self.size.x - new_scale.x).abs() > f32::EPSILON {
-            self.size = new_scale;
-            self.pixmap = self.render();
+    pub fn pixmap(&mut self, title: &str, scale: u32, color: Color) -> Option<&Pixmap> {
+        if self.key != Some((scale, color)) {
+            self.pixmap = Self::render(title, scale, color);
+            self.key = Some((scale, color));
         }
-    }
-
-    pub fn update_title(&mut self, title: impl Into<String>) {
-        let new_title = title.into();
-        if new_title != self.title {
-            self.title = new_title;
-            self.pixmap = self.render();
-        }
-    }
-
-    pub fn update_color(&mut self, color: Color) {
-        if color != self.color {
-            self.color = color;
-            self.pixmap = self.render();
-        }
-    }
-
-    pub fn pixmap(&self) -> Option<&Pixmap> {
         self.pixmap.as_ref()
     }
 
-    /// Render returning the new `Pixmap`.
-    fn render(&self) -> Option<Pixmap> {
+    fn render(title: &str, scale: u32, color: Color) -> Option<Pixmap> {
         let font = FontRef::try_from_slice(FONT).expect("the bundled title font");
-        let font = font.as_scaled(self.size);
+        let font = font.as_scaled(16. * scale as f32);
 
-        let glyphs = self.layout(&font);
+        let mut caret = point(0.0, font.ascent());
+        let mut previous = None;
+        let glyphs: Vec<_> = title
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| {
+                let mut glyph = font.scaled_glyph(c);
+                if let Some(id) = previous {
+                    caret.x += font.kern(id, glyph.id);
+                }
+                glyph.position = caret;
+                previous = Some(glyph.id);
+                caret.x += font.h_advance(glyph.id);
+                glyph
+            })
+            .collect();
         let last_glyph = glyphs.last()?;
         // + 2 because ab_glyph likes to draw outside of its area,
         // so we add 1px border around the pixmap
@@ -80,9 +73,9 @@ impl TitleText {
 
                     let new_alpha = c + (old_alpha_u8 as f32 / 255.0);
                     if let Some(px) = PremultipliedColorU8::from_rgba(
-                        (self.color.red() * new_alpha * 255.0) as _,
-                        (self.color.green() * new_alpha * 255.0) as _,
-                        (self.color.blue() * new_alpha * 255.0) as _,
+                        (color.red() * new_alpha * 255.0) as _,
+                        (color.green() * new_alpha * 255.0) as _,
+                        (color.blue() * new_alpha * 255.0) as _,
                         (new_alpha * 255.0) as _,
                     ) {
                         *pixel = px;
@@ -92,28 +85,5 @@ impl TitleText {
         }
 
         Some(pixmap)
-    }
-
-    /// Simple single-line glyph layout.
-    fn layout(&self, font: &PxScaleFont<impl Font>) -> Vec<Glyph> {
-        let mut caret = point(0.0, font.ascent());
-        let mut last_glyph: Option<Glyph> = None;
-        let mut target = Vec::new();
-        for c in self.title.chars() {
-            if c.is_control() {
-                continue;
-            }
-            let mut glyph = font.scaled_glyph(c);
-            if let Some(previous) = last_glyph.take() {
-                caret.x += font.kern(previous.id, glyph.id);
-            }
-            glyph.position = caret;
-
-            last_glyph = Some(glyph.clone());
-            caret.x += font.h_advance(glyph.id);
-
-            target.push(glyph);
-        }
-        target
     }
 }
