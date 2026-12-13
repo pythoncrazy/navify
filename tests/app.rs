@@ -275,11 +275,26 @@ async fn queue_and_pages_stay_in_order() {
     };
     load(&mut app, "albums", 0, page(0));
     app.sel = Some(("albums".into(), 5));
+    let snap = app.cache["albums"].1.clone();
     load(&mut app, "albums", 100, page(100));
     load(&mut app, "albums", 100, page(100));
     let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
     assert!(p.0.len() == 200 && p.0[150].id == "150");
     assert_eq!(app.sel, Some(("albums".into(), 5)));
+    let old = snap
+        .downcast_ref::<(Vec<Album>, usize)>()
+        .expect("old page");
+    assert_eq!(old.0.len(), 100);
+    let mut first: Vec<Album> = items((0..100).map(|i| i.to_string()));
+    first[0].name = "New".into();
+    load(&mut app, "albums", 0, (first, 300usize));
+    let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
+    assert!(p.0.len() == 200 && p.0[0].name == "New" && p.0[150].id == "150");
+    let mut first: Vec<Album> = items((0..100).map(|i| i.to_string()));
+    first[0].id = "changed".into();
+    load(&mut app, "albums", 0, (first, 300usize));
+    let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
+    assert_eq!(p.0.len(), 100);
 }
 
 #[tokio::test]

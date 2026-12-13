@@ -749,7 +749,9 @@ fn top_bar(app: &App) -> El<'_> {
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
     let hint = "What do you want to play?";
     let search = text_input(hint, &app.search_q);
-    let search = search.id("search").on_input(Message::Search);
+    let search = search
+        .id("search")
+        .on_input(|v| task(move |a| a.type_search(v.clone(), false, false)));
     let search = search.on_submit(task(|a| a.update(Message::Search(a.search_q.clone()))));
     let search = search.style(style).icon(theme::glass(22.0, 12.0));
     let search = search.width(474).size(16).font(theme::fw(Normal));

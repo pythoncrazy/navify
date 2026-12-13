@@ -8,7 +8,7 @@ use iced::widget::{
 use iced::{Center, Color, Fill, FillPortion, Padding, Right, Shrink, color, padding};
 
 use crate::api::{Album, Artist, Genre, Info, Lyrics, Playlist, Server, Song, Trio};
-use crate::app::{App, Home, Lib, Menu, MenuKind, Message, Rows, act, later, set, task};
+use crate::app::{App, Home, Lib, Menu, MenuKind, Message, Rows, act, set, task};
 use crate::config::Settings;
 use crate::theme::{
     self, ACCENT, BG, CLEAR, ELEVATED, SUB, TEXT, bold, ell, fill, icon as i, link_btn, sub, txt,
@@ -114,21 +114,10 @@ pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
 
 fn find_input<'a>(q: &str, id: &'static str) -> iced::widget::TextInput<'a, Message> {
     let field = text_input("Search for songs", q).id(id);
-    let field = field.on_input(|v| {
-        task(move |a| {
-            a.pl_more = Some(v.clone());
-            let v = v.trim().to_string();
-            let go = task(
-                move |a| match a.pl_more.as_deref().map(str::trim) == Some(&v) {
-                    true if !v.is_empty() => a.request(&format!("search:{v}"), 0),
-                    _ => iced::Task::none(),
-                },
-            );
-            later(0.25, go)
-        })
-    });
+    let field = field.on_input(|v| task(move |a| a.type_search(v.clone(), true, false)));
     let field = field.icon(theme::glass(16.0, 8.0));
-    field.on_submit(Message::Noop).font(theme::fw(Normal))
+    let submit = task(|a| a.type_search(a.pl_more.clone().unwrap_or_default(), true, true));
+    field.on_submit(submit).font(theme::fw(Normal))
 }
 
 fn find_box<'a>(

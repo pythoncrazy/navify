@@ -111,12 +111,46 @@ fn indexed(key: &str) -> bool {
         "liked" | "artists" | "genres" | "genre" | "artist" | "top" | "appears" | "playlist" => {
             true
         }
+        "search" => !sort.is_empty(),
         _ => false,
     }
 }
 
 type Page<T> = (Vec<T>, usize);
 pub type AnyData = Arc<dyn Any + Send + Sync>;
+
+fn unique<T: Clone + Send + Sync + 'static>(v: &mut AnyData) -> &mut T {
+    if Arc::get_mut(v).is_none() {
+        *v = Arc::new(v.downcast_ref::<T>().expect("page type").clone());
+    }
+    Arc::get_mut(v)
+        .and_then(|x| x.downcast_mut::<T>())
+        .expect("unique page")
+}
+
+fn merge<T: Clone + Send + Sync + 'static>(
+    old: &mut AnyData,
+    b: &Page<T>,
+    off: usize,
+    same: impl Fn((&T, &T)) -> bool,
+) -> Option<AnyData> {
+    let a = old.downcast_ref::<Page<T>>()?;
+    let reuse = match off {
+        0 => a.1 == b.1 && a.0.len() > b.0.len() && a.0.iter().zip(&b.0).all(same),
+        _ => a.0.len() == off,
+    };
+    if !reuse {
+        return None;
+    }
+    let a = unique::<Page<T>>(old);
+    if off == 0 {
+        a.0[..b.0.len()].clone_from_slice(&b.0);
+    } else {
+        a.0.extend_from_slice(&b.0);
+    }
+    a.1 = if b.0.is_empty() && off > 0 { off } else { b.1 };
+    Some(old.clone())
+}
 type Decoded = (Color, image::Handle, usize);
 type Slot = Option<(u64, image::Handle, usize)>;
 pub(crate) struct Rows<'a, T>(pub &'a [T], pub Option<&'a [u32]>);
@@ -518,6 +552,7 @@ pub struct App {
     pub ratings: HashMap<String, u8>,
     pub plays: HashMap<String, u32>,
     pub search_q: String,
+    search_stop: [Option<iced::task::Handle>; 2],
     pub menu: Option<Menu>,
     pub toast: Option<(u64, String)>,
     pub toast_seq: u64,
@@ -950,12 +985,7 @@ impl App {
         if let Some((_, v)) = self.cache.get_mut(key)
             && v.is::<T>()
         {
-            if Arc::get_mut(v).is_none() {
-                *v = Arc::new(v.downcast_ref::<T>().expect("page type").clone());
-            }
-            f(Arc::get_mut(v)
-                .and_then(|x| x.downcast_mut::<T>())
-                .expect("unique page"));
+            f(unique::<T>(v));
         }
     }
 
@@ -1092,32 +1122,29 @@ impl App {
     }
 
     fn find_album(&self, id: &str) -> Option<Album> {
-        self.cache
-            .values()
-            .find_map(|(_, v)| {
-                let home = v.downcast_ref::<Home>().into_iter().flatten();
-                let lists = [
-                    v.downcast_ref::<Page<Album>>().map(|p| &p.0[..]),
-                    v.downcast_ref::<Trio>().map(|r| &r.1[..]),
-                    v.downcast_ref::<(Artist, Vec<Album>)>().map(|x| &x.1[..]),
-                    v.downcast_ref::<Vec<Album>>().map(|x| &x[..]),
-                    v.downcast_ref::<Lib>().map(|l| &l.albums[..]),
-                    v.downcast_ref::<(Album, Vec<Song>)>()
-                        .map(|x| std::slice::from_ref(&x.0)),
-                ];
-                let all = lists.into_iter().flatten();
-                let mut all = all.chain(home.map(|v| &v[..])).flatten();
-                all.find(|a| a.id == id).cloned()
-            })
-            .or_else(|| {
-                self.catalog
-                    .as_ref()?
-                    .data
-                    .1
-                    .iter()
-                    .find(|a| a.id == id)
-                    .cloned()
-            })
+        let catalog = self
+            .catalog
+            .as_ref()
+            .map(|c| &c.data.1[..])
+            .unwrap_or_default();
+        let cached = self.cache.values().flat_map(|(_, v)| {
+            let home = v.downcast_ref::<Home>().into_iter().flatten();
+            let lists = [
+                v.downcast_ref::<Page<Album>>().map(|p| &p.0[..]),
+                v.downcast_ref::<Trio>().map(|r| &r.1[..]),
+                v.downcast_ref::<(Artist, Vec<Album>)>().map(|x| &x.1[..]),
+                v.downcast_ref::<Vec<Album>>().map(|x| &x[..]),
+                v.downcast_ref::<Lib>().map(|l| &l.albums[..]),
+                v.downcast_ref::<(Album, Vec<Song>)>()
+                    .map(|x| std::slice::from_ref(&x.0)),
+            ];
+            lists
+                .into_iter()
+                .flatten()
+                .chain(home.map(Vec::as_slice))
+                .flatten()
+        });
+        cached.chain(catalog).find(|a| a.id == id).cloned()
     }
 
     pub fn find_artist(&self, id: &str) -> Option<&Artist> {
@@ -1480,9 +1507,16 @@ impl App {
         let key = self.key_of(&self.route);
         let id = key.strip_prefix("artist:").map(String::from);
         let parts = id.map(|id| ["top", "appears"].map(|k| format!("{k}:{id}")));
+        let finder = self
+            .pl_more
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| format!("search:{q}"));
         Task::batch(
             std::iter::once(key)
                 .chain(parts.into_iter().flatten())
+                .chain(finder)
                 .map(|k| self.request(&k, 0)),
         )
     }
@@ -2061,6 +2095,51 @@ impl App {
         })
     }
 
+    pub(crate) fn type_search(
+        &mut self,
+        text: String,
+        finder: bool,
+        submit: bool,
+    ) -> Task<Message> {
+        let i = usize::from(finder);
+        self.search_stop[i] = None;
+        let input = if finder {
+            self.pl_more.get_or_insert_default()
+        } else {
+            &mut self.search_q
+        };
+        input.clone_from(&text);
+        let q = text.trim();
+        if finder && q.is_empty() {
+            return Task::none();
+        }
+        let key = format!("search:{q}");
+        let immediate =
+            submit || q.is_empty() || self.catalog.is_some() || self.data::<Trio>(&key).is_some();
+        let run = move |a: &mut App| {
+            let current = if finder {
+                a.pl_more.as_ref()
+            } else {
+                Some(&a.search_q)
+            };
+            if current != Some(&text) {
+                return Task::none();
+            }
+            a.search_stop[i] = None;
+            if finder {
+                a.request(&key, 0)
+            } else {
+                a.handle(Message::Search(text))
+            }
+        };
+        let Some(session) = self.session.clone().filter(|_| !immediate) else {
+            return run(self);
+        };
+        let (delay, stop) = later(0.12, reply(session, run)).abortable();
+        self.search_stop[i] = Some(stop.abort_on_drop());
+        delay
+    }
+
     fn nav(&mut self, route: String) -> Task<Message> {
         if route == self.route && !route.starts_with("search") {
             return Task::none();
@@ -2102,6 +2181,7 @@ impl App {
     }
 
     fn show(&mut self) -> Task<Message> {
+        self.search_stop = Default::default();
         let route = self.history[self.hi].clone();
         (self.route, self.pl_find, self.pl_more) = (route.clone(), None, None);
         self.covers.wait = false;
@@ -2148,6 +2228,14 @@ impl App {
             return Some(Arc::new((l.songs.clone(), l.songs.len())));
         }
         let catalog = self.catalog.as_ref()?;
+        if let Some(q) = key.strip_prefix("search:") {
+            return Some(Arc::new(crate::api::find(
+                &catalog.data,
+                &catalog.hay,
+                q,
+                20,
+            )));
+        }
         if let Some(id) = key.strip_prefix("playlist:") {
             let p = self.playlist(id).filter(|p| p.rules.is_null())?;
             let ids = &self
@@ -2296,6 +2384,7 @@ impl App {
         (self.asked, self.catalog_at, self.home_wait) = Default::default();
         self.sidebar.take();
         (self.aim, self.warmed, self.warm_stop) = Default::default();
+        (self.search_q, self.search_stop) = Default::default();
         (self.route, self.expired) = Default::default();
         self.full_size = None;
         self.save_seq += 1;
@@ -2487,6 +2576,18 @@ impl App {
             (self.menu, self.modal, self.held) = (None, Some(h), Some(m));
             return layer_focus(true, |_, n| n.min(2) - 1);
         }
+        if let Message::Loaded(key, off, result) = &m {
+            self.pending.remove(&format!("{key}#{off}"));
+            if self.data::<Vec<u32>>(key).is_some() {
+                return Task::none();
+            }
+            if let Some(q) = key.strip_prefix("search:") {
+                let live = self.route == *key || self.pl_more.as_deref().map(str::trim) == Some(q);
+                if self.catalog.is_some() || !live && result.is_err() {
+                    return Task::none();
+                }
+            }
+        }
         match m {
             Message::Covers if !self.hidden && self.session.is_some() => {
                 let c = &mut self.covers;
@@ -2516,7 +2617,6 @@ impl App {
                 return t;
             }
             Message::Loaded(key, 0, _) if self.asked.get(&key) == Some(&None) => {
-                self.pending.remove(&format!("{key}#0"));
                 self.asked.remove(&key);
                 if self.dirty.contains_key(&key) {
                     return Task::none();
@@ -2524,11 +2624,7 @@ impl App {
                 self.stale.insert(key.clone());
                 return self.request(&key, 0);
             }
-            Message::Loaded(key, off, _) if self.data::<Vec<u32>>(&key).is_some() => {
-                self.pending.remove(&format!("{key}#{off}"));
-            }
-            Message::Loaded(key, off, Err(e)) => {
-                self.pending.remove(&format!("{key}#{off}"));
+            Message::Loaded(key, _, Err(e)) => {
                 if self.shot.is_some() {
                     eprintln!("LOAD-ERR {key} {e}");
                 }
@@ -2540,7 +2636,6 @@ impl App {
                 self.cache.insert(key, (Instant::now(), Arc::new(e)));
             }
             Message::Loaded(key, off, Ok(v)) => {
-                self.pending.remove(&format!("{key}#{off}"));
                 self.told = None;
                 self.stale.remove(&key);
                 if let Some((p, songs)) = v.downcast_ref::<(Playlist, Vec<Song>)>()
@@ -2562,20 +2657,10 @@ impl App {
                     .map(|a| a.music_brainz_id.clone())
                     .filter(|m| !m.is_empty());
                 let seeded = self.seeds.remove(&key).is_some();
-                let old = self.cache.get(&key).map(|c| &c.1);
+                let old = self.cache.get_mut(&key).map(|c| &mut c.1);
                 let old_missing = old.is_none();
-                let join = |old: &AnyData| {
-                    pager!(v, b => old.downcast_ref::<Page<_>>().and_then(|a| match off {
-                        0 => {
-                            let join = || [&b.0[..], &a.0[b.0.len()..]].concat();
-                            (a.1 == b.1
-                                && a.0.len() > b.0.len()
-                                && a.0.iter().zip(&b.0).all(|(x, y)| x.id == y.id))
-                            .then(join)
-                        }
-                        _ => (a.0.len() == off).then(|| [&a.0[..], &b.0[..]].concat()),
-                    }).map(|r| Arc::new((r, b.1)) as AnyData))
-                };
+                let join =
+                    |old: &mut AnyData| pager!(v, b => merge(old, b, off, |(x, y)| x.id == y.id));
                 let mut v = match old.and_then(join) {
                     None if off == 0 => v,
                     Some(v) => v,
@@ -2630,6 +2715,7 @@ impl App {
                 return Task::batch([more, Task::batch(moved.then(|| self.disc_load()))]);
             }
             Message::Search(q) => {
+                self.search_stop[0] = None;
                 self.search_q = q;
                 let q = self.search_q.trim();
                 let r = if q.is_empty() {
@@ -2637,14 +2723,11 @@ impl App {
                 } else {
                     format!("search:{q}")
                 };
-                if let Some(ix) = &self.catalog
-                    && !q.is_empty()
-                {
-                    let hits: AnyData = Arc::new(crate::api::find(&ix.data, &ix.hay, q, 20));
-                    self.cache.insert(r.clone(), (Instant::now(), hits));
-                }
                 return match (r == self.route, self.route.starts_with("search")) {
-                    (true, _) => self.request(&r, 0),
+                    (true, _) => {
+                        let k = self.key_of(&r);
+                        self.request(&k, 0)
+                    }
                     (false, true) => {
                         self.history.truncate(self.hi + 1);
                         self.history[self.hi] = r;
@@ -4358,17 +4441,33 @@ fn home_virtualizes_offscreen_shelves() {
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn a_canceled_edit_releases_the_playlist() {
-    use iced::futures::StreamExt;
+fn test_app() -> App {
     let server = crate::api::Server {
         url: "http://127.0.0.1:9".into(),
         ..Default::default()
     };
-    let mut a = App {
+    App {
         session: Some(Session::new(server)),
         ..Default::default()
-    };
+    }
+}
+
+#[cfg(test)]
+async fn drain(a: &mut App, t: Task<Message>) {
+    use iced::futures::StreamExt;
+    let mut s = iced_test::runtime::task::into_stream(t).expect("a stream");
+    while let Some(x) = s.next().await {
+        if let iced_test::runtime::Action::Output(m) = x {
+            let _ = a.handle(m);
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_canceled_edit_releases_the_playlist() {
+    use iced::futures::StreamExt;
+    let mut a = test_app();
     let edit = |a: &mut App| a.pl_send("p".into(), "Added to", vec!["s".into()], Vec::new());
     drop(edit(&mut a));
     let mut stream = iced_test::runtime::task::into_stream(edit(&mut a)).expect("playlist edit");
@@ -4395,14 +4494,7 @@ async fn a_canceled_edit_releases_the_playlist() {
 #[cfg(test)]
 #[tokio::test]
 async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
-    let server = crate::api::Server {
-        url: "http://127.0.0.1:9".into(),
-        ..Default::default()
-    };
-    let mut a = App {
-        session: Some(Session::new(server)),
-        ..Default::default()
-    };
+    let mut a = test_app();
     let key = "playlist:p";
     let _ = a.request(key, 0);
     let _ = a.pl_send("p".into(), "Added to", vec!["s".into()], Vec::new());
@@ -4424,14 +4516,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
         title: title.into(),
         ..Default::default()
     };
-    let server = crate::api::Server {
-        url: "http://127.0.0.1:9".into(),
-        ..Default::default()
-    };
-    let mut a = App {
-        session: Some(Session::new(server)),
-        ..Default::default()
-    };
+    let mut a = test_app();
     let pl = Playlist {
         id: "p".into(),
         changed: "v1".into(),
@@ -4474,4 +4559,36 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
         .map(|s| s.id.as_str())
         .collect::<String>();
     assert_eq!(rows, "bab");
+    let _ = a.type_search("Z".into(), true, false);
+    assert_eq!(
+        crate::pages::add_songs(&a).next().expect("local match").id,
+        "a"
+    );
+    assert!(!a.pending.contains("search:Z#0"));
+    let _ = a.type_search("Z".into(), false, false);
+    assert_eq!(a.route, "search:Z");
+    let empty = Arc::new(Trio::default());
+    let _ = a.update(Message::Loaded("search:Z".into(), 0, Ok(empty)));
+    let kept = a.data::<Trio>("search:Z").expect("local match kept");
+    assert_eq!(kept.2.first().expect("a song").id, "a");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_the_latest_remote_query_starts_a_request() {
+    let mut a = test_app();
+    a.route = "home".into();
+    a.history = vec!["home".into()];
+    let first = a.type_search("tra".into(), false, false);
+    let last = a.type_search("track".into(), false, false);
+    assert!(a.pending.is_empty());
+    drain(&mut a, Task::batch([first, last])).await;
+    assert_eq!(a.route, "search:track");
+    assert!(a.pending.contains("search:track#0"));
+    assert!(!a.pending.contains("search:tra#0"));
+    let t = a.type_search("other".into(), false, false);
+    let _ = a.handle(Message::Search(String::new()));
+    drain(&mut a, t).await;
+    assert_eq!(a.route, "search");
+    assert!(!a.pending.contains("search#0"));
 }
