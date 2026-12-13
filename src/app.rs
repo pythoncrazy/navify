@@ -216,11 +216,14 @@ fn scan_devices() -> Task<Message> {
     })
 }
 
-fn ours(s: &Session, m: Message) -> Message {
-    let s = s.clone();
+fn reply(s: Session, f: impl FnOnce(&mut App) -> Task<Message> + Send + 'static) -> Message {
+    let pending = Mutex::new(Some(f));
     task(move |a| {
-        let same = a.session.as_ref().is_some_and(|x| x.same(&s));
-        Task::batch(same.then(|| a.update(m.clone())))
+        let f = pending.lock().expect("server reply").take();
+        match f {
+            Some(f) if a.session.as_ref().is_some_and(|cur| cur.same(&s)) => f(a),
+            _ => Task::none(),
+        }
     })
 }
 
@@ -240,7 +243,7 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
     })
 }
 
-fn reload(pid: &str) -> impl Fn(&mut App) -> Task<Message> + Clone + Send + Sync + 'static {
+fn reload(pid: &str) -> impl Fn(&mut App) -> Task<Message> + Send + Sync + 'static {
     let key = format!("playlist:{pid}");
     move |a| {
         let shown = a.cache.remove(&key).is_some() && a.route == key;
@@ -261,7 +264,10 @@ fn superseded(id: &str, current: Option<&String>) -> bool {
 static SEED: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
 
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
-    Task::future(tokio::time::sleep(Duration::from_secs_f32(secs))).map(move |()| m.clone())
+    Task::perform(
+        tokio::time::sleep(Duration::from_secs_f32(secs)),
+        move |()| m,
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -567,21 +573,18 @@ impl App {
                 let me = s.clone();
                 Task::perform(async move { s.extensions().await }, move |r| {
                     let Ok(ext) = r else { return Message::Noop };
-                    ours(
-                        &me,
-                        task(move |a| {
-                            let cur = a.session.as_mut().expect("a session");
-                            if cur.server.ext == ext {
-                                return Task::none();
-                            }
-                            cur.server.ext = ext.clone();
-                            let id = cur.server.id.clone();
-                            let saved = a.cfg.servers.iter_mut().filter(|v| v.id == id);
-                            saved.for_each(|v| v.ext = ext.clone());
-                            a.cache.retain(|k, _| !k.starts_with("lyrics:"));
-                            Task::batch([a.persist(), a.about()])
-                        }),
-                    )
+                    reply(me, move |a| {
+                        let cur = a.session.as_mut().expect("a session");
+                        if cur.server.ext == ext {
+                            return Task::none();
+                        }
+                        cur.server.ext = ext.clone();
+                        let id = cur.server.id.clone();
+                        let saved = a.cfg.servers.iter_mut().filter(|v| v.id == id);
+                        saved.for_each(|v| v.ext = ext.clone());
+                        a.cache.retain(|k, _| !k.starts_with("lyrics:"));
+                        Task::batch([a.persist(), a.about()])
+                    })
                 })
             });
             let sync = app.sync_index();
@@ -896,6 +899,9 @@ impl App {
         rm: Vec<usize>,
     ) -> Task<Message> {
         self.menu = None;
+        let Some(session) = self.session.clone() else {
+            return Task::none();
+        };
         let p = self.playlist(&pid);
         let done = format!("{verb} {}.", p.map_or("", |p| &p.name));
         let fresh = self.pl_fresh(
@@ -931,7 +937,7 @@ impl App {
                 r
             }
         };
-        let sent = task(move |a| {
+        let sent = reply(session, move |a| {
             let Some(busy) = a.dirty.get_mut(&key) else {
                 return Task::none();
             };
@@ -952,22 +958,20 @@ impl App {
     }
 
     fn pl_fresh(&self, id: String, old: String, n: u8) -> Task<Message> {
-        let ok = move |p: Vec<Playlist>| {
-            let (id, old) = (id.clone(), old.clone());
-            task(move |a| {
-                let new = p.iter().find(|x| x.id == id).map(|x| x.cover.clone());
-                if let Some(c) = &new {
-                    let key = format!("playlist:{id}");
-                    a.edit::<(Playlist, Vec<Song>)>(&key, |(x, _)| x.cover.clone_from(c));
-                }
-                a.edit::<Lib>("lib", |l| l.playlists = p.clone());
-                let hash = |c: &str| c.split_once('#').map_or("", |x| x.1).to_string();
-                let same = n > 0 && new.as_deref().map(hash) == Some(hash(&old));
-                let (id, old) = (id.clone(), old.clone());
-                let again = move |a: &mut App| a.pl_fresh(id.clone(), old.clone(), n - 1);
-                let again = same.then(|| later(2.0, task(again)));
-                Task::batch(again)
-            })
+        fn hash(c: &str) -> &str {
+            c.split_once('#').map_or("", |x| x.1)
+        }
+        let ok = move |a: &mut App, p: Vec<Playlist>| {
+            let new = p.iter().find(|x| x.id == id).map(|x| &x.cover);
+            if let Some(c) = new {
+                a.edit::<(Playlist, Vec<Song>)>(&format!("playlist:{id}"), |(x, _)| {
+                    x.cover.clone_from(c)
+                });
+            }
+            let same = new.is_some_and(|c| hash(c) == hash(&old));
+            a.edit::<Lib>("lib", |l| l.playlists = p);
+            let again = a.session.clone().filter(|_| n > 0 && same);
+            Task::batch(again.map(|s| later(2.0, reply(s, move |a| a.pl_fresh(id, old, n - 1)))))
         };
         let load = |s: Session| async move { s.playlists().await };
         self.call(load, "Could not load the playlists.", ok)
@@ -1202,7 +1206,7 @@ impl App {
             return Task::none();
         };
         self.home_wait = Some(false);
-        let (id, me) = (s.server.id.clone(), s.clone());
+        let id = s.server.id.clone();
         let file = crate::api::cache_dir("").join("index");
         let disk = move || -> Option<Catalog> {
             #[derive(serde::Deserialize)]
@@ -1233,19 +1237,15 @@ impl App {
             Some(Catalog::new(i.scan, i.data))
         };
         Task::perform(tokio::task::spawn_blocking(disk), move |r| {
-            let d = Mutex::new(r.expect("index load"));
-            ours(
-                &me,
-                task(move |a| {
-                    let d = d.lock().expect("index lock").take();
-                    let set = d.map(|catalog| {
-                        a.catalog = Some(catalog);
-                        a.drop_local()
-                    });
-                    let home = (a.home_wait.take() == Some(true)).then(|| a.request("home", 0));
-                    Task::batch(set.into_iter().chain(home).chain([a.index_check()]))
-                }),
-            )
+            let data = r.expect("index load");
+            reply(s, move |a| {
+                let set = data.map(|catalog| {
+                    a.catalog = Some(catalog);
+                    a.drop_local()
+                });
+                let home = (a.home_wait.take() == Some(true)).then(|| a.request("home", 0));
+                Task::batch(set.into_iter().chain(home).chain([a.index_check()]))
+            })
         })
     }
 
@@ -1272,15 +1272,12 @@ impl App {
                 tokio::task::spawn_blocking(move || Catalog::new(now, t)).await?,
             ))
         };
-        let set = |r: Option<Catalog>| {
-            let r = Mutex::new(r);
-            task(move |a| {
-                let set = (r.lock().expect("index lock").take()).map(|catalog| {
-                    a.catalog = Some(catalog);
-                    [a.drop_local(), a.save_index()]
-                });
-                Task::batch(set.into_iter().flatten().chain([a.prefetch()]))
-            })
+        let set = |a: &mut App, data: Option<Catalog>| {
+            let set = data.map(|catalog| {
+                a.catalog = Some(catalog);
+                [a.drop_local(), a.save_index()]
+            });
+            Task::batch(set.into_iter().flatten().chain([a.prefetch()]))
         };
         self.call(check, "Could not load the library index.", set)
     }
@@ -1697,16 +1694,14 @@ impl App {
         if !self.cfg.settings.queue_sync || self.shot.is_some() {
             return Task::none();
         }
-        let ok = |(songs, cur, pos): (Vec<Song>, String, u64)| {
-            task(move |a| {
-                if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
-                    a.position = pos as f32 / 1000.0;
-                    a.index = songs.iter().position(|s| s.id == cur).unwrap_or(0);
-                    (a.queue, a.shuffle) = (songs.clone(), None);
-                    a.ready(false);
-                }
-                a.about()
-            })
+        let ok = |a: &mut App, (songs, cur, pos): (Vec<Song>, String, u64)| {
+            if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
+                a.position = pos as f32 / 1000.0;
+                a.index = songs.iter().position(|s| s.id == cur).unwrap_or(0);
+                (a.queue, a.shuffle) = (songs, None);
+                a.ready(false);
+            }
+            a.about()
         };
         let fail = "Could not restore the play queue.";
         self.call(|s| async move { s.play_queue().await }, fail, ok)
@@ -1878,13 +1873,14 @@ impl App {
             (dec(hit, colors, &s).await, miss)
         };
         Task::perform(load, move |(out, miss)| {
-            let s = s2.clone();
-            let t = task(move |a| {
+            reply(s2, move |a| {
                 a.covers.disk = a.covers.disk.saturating_sub(1);
                 a.covers.wait &= a.covers.disk > 0;
-                let mut tasks: Vec<_> = apply(a, out.clone()).into_iter().collect();
-                for (k, sz, seen) in miss.clone() {
-                    let (s, own, colors) = (s.clone(), s.clone(), a.covers.color.clone());
+                let mut tasks: Vec<_> = apply(a, out).into_iter().collect();
+                for (k, sz, seen) in miss {
+                    let s = a.session.as_ref().expect("a session").clone();
+                    let own = s.clone();
+                    let colors = a.covers.color.clone();
                     let visible = visible.clone();
                     let net = async move {
                         let _net = NET.acquire().await.expect("the cover semaphore is open");
@@ -1898,12 +1894,11 @@ impl App {
                         dec(vec![(k, sz, r)], colors, &s).await
                     };
                     tasks.push(Task::perform(net, move |res| {
-                        ours(&own, task(move |a| Task::batch(apply(a, res.clone()))))
+                        reply(own, move |a| Task::batch(apply(a, res)))
                     }));
                 }
                 Task::batch(tasks)
-            });
-            ours(&s2, t)
+            })
         })
     }
 
@@ -1911,7 +1906,7 @@ impl App {
         &self,
         f: impl FnOnce(Session) -> F,
         fail: &'static str,
-        ok: impl Fn(T) -> Message + Send + 'static,
+        ok: impl FnOnce(&mut App, T) -> Task<Message> + Send + 'static,
     ) -> Task<Message>
     where
         F: Future<Output = anyhow::Result<T>> + Send + 'static,
@@ -1921,25 +1916,26 @@ impl App {
             return Task::none();
         };
         Task::perform(f(s.clone()), move |r| {
-            ours(&s, r.map_or_else(|e| say(format!("{fail} {e}")), &ok))
+            reply(s, move |a| match r {
+                Ok(value) => ok(a, value),
+                Err(e) => a.toast(&format!("{fail} {e}")),
+            })
         })
     }
 
-    fn send<F, U>(&self, f: impl FnOnce(Session) -> F, fail: &str, undo: U) -> Task<Message>
+    fn send<F, U>(&self, f: impl FnOnce(Session) -> F, fail: &'static str, undo: U) -> Task<Message>
     where
         F: Future<Output = anyhow::Result<()>> + Send + 'static,
-        U: Fn(&mut App) -> Task<Message> + Clone + Send + Sync + 'static,
+        U: FnOnce(&mut App) -> Task<Message> + Send + 'static,
     {
         let Some(s) = self.session.clone() else {
             return Task::none();
         };
-        let fail = fail.to_string();
         Task::perform(f(s.clone()), move |r| match r {
             Ok(()) => Message::Noop,
-            Err(e) => {
-                let (undo, text) = (undo.clone(), format!("{fail} {e}"));
-                ours(&s, task(move |a| Task::batch([undo(a), a.toast(&text)])))
-            }
+            Err(e) => reply(s, move |a| {
+                Task::batch([undo(a), a.toast(&format!("{fail} {e}"))])
+            }),
         })
     }
 
@@ -2631,7 +2627,7 @@ impl App {
                         .or(ar.as_ref().map(|a| a.starred))
                 };
                 let back = items.iter().filter(|f| was(f) != Some(on)).cloned();
-                let back: Vec<Found> = back.collect();
+                let mut back: Vec<Found> = back.collect();
                 let kind = |f: &Found| usize::from(f.2.is_some()) + 2 * usize::from(f.3.is_some());
                 let kinds: [Vec<String>; 3] = [0, 1, 2].map(|k| {
                     let v = items.iter().filter(|f| kind(f) == k);
@@ -2640,8 +2636,7 @@ impl App {
                 self.star(&items, on);
                 let star = |s: Session| async move { s.star(&kinds, on).await };
                 let star = self.send(star, "Could not update Your Library.", move |a| {
-                    let back = back.iter().filter(|f| a.starred.get(&f.0) == Some(&on));
-                    let back: Vec<Found> = back.cloned().collect();
+                    back.retain(|f| a.starred.get(&f.0) == Some(&on));
                     a.star(&back, !on);
                     Task::none()
                 });
@@ -2656,7 +2651,7 @@ impl App {
                 return self.send(rate, "Could not set the rating.", move |a| {
                     if a.ratings.get(&back) == Some(&n) {
                         match old {
-                            Some(v) => a.ratings.insert(back.clone(), v),
+                            Some(v) => a.ratings.insert(back, v),
                             None => a.ratings.remove(&back),
                         };
                     }
@@ -2797,17 +2792,16 @@ impl App {
                     false => name,
                 };
                 let make = |s: Session| async move { s.playlist_create(&name, &ids).await };
-                return self.call(make, "Could not make the playlist.", |p: Playlist| {
-                    task(move |a| {
-                        let name = p.name.to_lowercase();
-                        a.edit::<Lib>("lib", |l| {
-                            let at = l
-                                .playlists
-                                .partition_point(|x| x.name.to_lowercase() < name);
-                            l.playlists.insert(at, p.clone())
-                        });
-                        a.nav(format!("playlist:{}", p.id))
-                    })
+                return self.call(make, "Could not make the playlist.", |a, p: Playlist| {
+                    let route = format!("playlist:{}", p.id);
+                    let name = p.name.to_lowercase();
+                    a.edit::<Lib>("lib", |l| {
+                        let at = l
+                            .playlists
+                            .partition_point(|x| x.name.to_lowercase() < name);
+                        l.playlists.insert(at, p);
+                    });
+                    a.nav(route)
                 });
             }
             Message::PlDel(id) => {
@@ -2846,12 +2840,10 @@ impl App {
                 let similar = |s: Session| async move { s.similar_songs(&id, 30).await };
                 self.play_seq += 1;
                 let seq = self.play_seq;
-                let ok = move |v: Vec<Song>| match v.is_empty() {
-                    true => say("No similar songs were found.".into()),
-                    false => task(move |a| match a.play_seq == seq {
-                        true => a.update(Message::Play(v.clone(), 0, "Radio".into())),
-                        false => Task::none(),
-                    }),
+                let ok = move |a: &mut App, v: Vec<Song>| match () {
+                    _ if a.play_seq != seq => Task::none(),
+                    _ if v.is_empty() => a.toast("No similar songs were found."),
+                    _ => a.update(Message::Play(v, 0, "Radio".into())),
                 };
                 return self.call(similar, "Could not start the radio.", ok);
             }
@@ -3031,7 +3023,7 @@ impl App {
                 let play = move |a: &mut App, v, src| match mode < 2 {
                     true if a.play_seq != seq => Task::none(),
                     true => {
-                        a.ctx.clone_from(&key);
+                        a.ctx = key;
                         a.play_songs(v, src, mode)
                     }
                     false => a.play_songs(v, src, mode),
@@ -3055,7 +3047,7 @@ impl App {
                     let ids = v.into_iter().map(|s| s.id).collect();
                     a.update(match pid.is_empty() {
                         true => Message::PlNew(src, ids),
-                        false => Message::PlAdd(pid.clone(), ids),
+                        false => Message::PlAdd(pid, ids),
                     })
                 };
                 return self.ctx_songs(route, "Nothing to add.", "Could not add the songs.", add);
@@ -3305,32 +3297,30 @@ impl App {
 
     fn expired(&mut self, key: String) -> Task<Message> {
         self.pending.retain(|p| !p.starts_with(&format!("{key}#")));
-        let Some(srv) = self.session.as_ref().map(|s| s.server.clone()) else {
+        let Some(session) = self.session.clone() else {
             return Task::none();
         };
         self.expired.0.push(key);
         if self.expired.0.len() > 1 {
             return Task::none();
         }
-        let id = srv.id.clone();
+        let srv = &session.server;
+        let (id, url, user) = (srv.id.clone(), srv.url.clone(), srv.user.clone());
         let ok = self.expired.1.is_none_or(|t| t.elapsed() > STALE);
+        let lookup = id.clone();
         let again = async move {
             anyhow::ensure!(ok, "The server refused the new session.");
-            let pass = tokio::task::spawn_blocking(move || config::recall(&srv.id));
+            let pass = tokio::task::spawn_blocking(move || config::recall(&lookup));
             match pass.await?? {
-                Some(p) => Session::login(&srv.url, &srv.user, &p).await.map(Some),
+                Some(p) => Session::login(&url, &user, &p).await.map(Some),
                 None => Ok(None),
             }
         };
         Task::perform(again, move |r| {
-            let r = r.map_err(|e| e.to_string());
-            task(move |a| {
-                if a.session.as_ref().is_none_or(|s| s.server.id != id) {
-                    return Task::none();
-                }
+            reply(session, move |a| {
                 let keys = std::mem::take(&mut a.expired.0);
                 let cur = a.session.as_mut().expect("a session");
-                let note = match r.clone() {
+                let note = match r {
                     Ok(Some(s)) => {
                         cur.renew(s.server);
                         let saved = a.cfg.servers.iter_mut().find(|v| v.id == id);
@@ -3444,7 +3434,7 @@ impl App {
         route: String,
         empty: &'static str,
         fail: &'static str,
-        then: impl Fn(&mut App, Vec<Song>, String) -> Task<Message> + Clone + Send + Sync + 'static,
+        then: impl FnOnce(&mut App, Vec<Song>, String) -> Task<Message> + Send + 'static,
     ) -> Task<Message> {
         let part = self.data::<Page<Song>>(&route);
         let part = part.is_some_and(|p| p.0.len() < p.1);
@@ -3474,12 +3464,9 @@ impl App {
                 _ => (Vec::new(), String::new()),
             })
         };
-        let ok = move |(v, src): (Vec<Song>, String)| match v.is_empty() {
-            true => say(empty.into()),
-            false => {
-                let then = then.clone();
-                task(move |a| then(a, v.clone(), src.clone()))
-            }
+        let ok = move |a: &mut App, (v, src): (Vec<Song>, String)| match v.is_empty() {
+            true => a.toast(empty),
+            false => then(a, v, src),
         };
         self.call(load, fail, ok)
     }
@@ -3997,13 +3984,16 @@ fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<M
         })
     };
     Task::perform(load, move |r| {
-        let io = r.as_ref().err();
-        let io = io.and_then(|e| e.downcast_ref::<std::io::Error>());
-        let m = match io.map(std::io::Error::kind) {
-            Some(std::io::ErrorKind::PermissionDenied) => task(move |a| a.expired(key.clone())),
-            _ => Message::Loaded(key, offset, r.map_err(|e| e.to_string())),
-        };
-        ours(&me, m)
+        let io = r
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<std::io::Error>());
+        let expired = io.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let result = r.map_err(|e| e.to_string());
+        reply(me, move |a| match expired {
+            true => a.expired(key),
+            false => a.handle(Message::Loaded(key, offset, result)),
+        })
     })
 }
 
@@ -4099,6 +4089,28 @@ static CH: LazyLock<(UnboundedSender<Message>, Rx)> = LazyLock::new(|| {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     (tx, Mutex::new(Some(rx)))
 });
+
+#[cfg(test)]
+#[test]
+fn replies_apply_once_and_only_to_the_original_session() {
+    let session = Session::new(crate::api::Server::default());
+    let mut app = App {
+        session: Some(session.clone()),
+        ..Default::default()
+    };
+    let change = |a: &mut App| {
+        a.index += 1;
+        Task::none()
+    };
+    let done = reply(session.clone(), change);
+    let _ = app.handle(done.clone());
+    let _ = app.handle(done);
+    assert_eq!(app.index, 1);
+    let late = reply(session.clone(), change);
+    app.session = Some(Session::new(session.server));
+    let _ = app.handle(late);
+    assert_eq!(app.index, 1);
+}
 
 #[cfg(test)]
 #[test]
