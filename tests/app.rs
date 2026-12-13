@@ -594,7 +594,7 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     let l = a.data::<Lib>("lib").expect("library");
     let page = a.data::<(Vec<Song>, usize)>("liked").expect("liked");
     assert_eq!((l.liked, page.1), (2, 2));
-    for songs in [&l.songs, &page.0] {
+    for songs in [l.songs.as_slice(), page.0.as_slice()] {
         assert!(songs.iter().map(|s| s.id.as_str()).eq(["c", "a"]));
     }
 }

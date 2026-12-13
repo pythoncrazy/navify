@@ -34,7 +34,7 @@ pub struct Lib {
     pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub liked: usize,
-    pub songs: Vec<Song>,
+    pub songs: Arc<Vec<Song>>,
     pub seen: Vec<(usize, Box<str>)>,
 }
 
@@ -191,9 +191,26 @@ impl<'a, T> Rows<'a, T> {
     }
 }
 
+#[derive(Clone)]
+enum Tracks {
+    Catalog(Arc<Trio>),
+    Playlist(Arc<(Playlist, Vec<Song>)>),
+    Liked(Arc<Vec<Song>>),
+}
+
+impl AsRef<[Song]> for Tracks {
+    fn as_ref(&self) -> &[Song] {
+        match self {
+            Self::Catalog(c) => &c.2,
+            Self::Playlist(p) => &p.1,
+            Self::Liked(s) => s,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Queue {
-    catalog: Option<Arc<Trio>>,
+    base: Option<Tracks>,
     added: Arc<Vec<Song>>,
     order: Arc<Vec<u32>>,
 }
@@ -204,7 +221,7 @@ impl From<Vec<Song>> for Queue {
         Self {
             added: Arc::new(songs),
             order: Arc::new((0..n).collect()),
-            catalog: None,
+            base: None,
         }
     }
 }
@@ -217,7 +234,7 @@ impl Queue {
         self.order.is_empty()
     }
     fn base(&self) -> &[Song] {
-        self.catalog.as_ref().map_or(&[], |c| &c.2)
+        self.base.as_ref().map_or(&[], AsRef::as_ref)
     }
     pub fn get(&self, i: usize) -> Option<&Song> {
         let row = *self.order.get(i)? as usize;
@@ -268,6 +285,7 @@ impl std::ops::Index<usize> for Queue {
     }
 }
 
+type PlView = (String, Option<String>, u8, usize, Option<Arc<Vec<u32>>>);
 type Lists = HashMap<String, (String, Vec<String>)>;
 type EditResult = oneshot::Receiver<Result<(), String>>;
 type Found = (String, Option<Song>, Option<Album>, Option<Artist>);
@@ -698,7 +716,7 @@ pub struct App {
     pub pl_find: Option<String>,
     pub pl_more: Option<String>,
     pub pl_sort: u8,
-    pl_view: (String, Option<String>, u8, usize, Option<Vec<u32>>),
+    pl_view: PlView,
 }
 
 fn shot_key(shot: Option<&str>) -> Option<String> {
@@ -1034,7 +1052,11 @@ impl App {
     }
 
     fn pl_rows(&self, key: &str) -> Option<&[u32]> {
-        self.pl_view.4.as_deref().filter(|_| self.pl_view.0 == key)
+        self.pl_view
+            .4
+            .as_deref()
+            .filter(|_| self.pl_view.0 == key)
+            .map(Vec::as_slice)
     }
 
     fn orig(&self, key: &str, i: usize) -> usize {
@@ -1194,7 +1216,10 @@ impl App {
             .values()
             .filter_map(|(_, v)| song_list(v))
             .flat_map(|(s, _)| s);
-        let liked = self.data::<Lib>("lib").into_iter().flat_map(|l| &l.songs);
+        let liked = self
+            .data::<Lib>("lib")
+            .into_iter()
+            .flat_map(|l| l.songs.iter());
         let single = ids.first().filter(|_| by.len() == 1);
         let mut left = by.len();
         let all = lists
@@ -1293,11 +1318,17 @@ impl App {
             }
             had
         };
+        let linked = !ids.is_empty()
+            && self.data::<Vec<Song>>("liked").is_some()
+            && self.data::<Lib>("lib").is_some();
+        if linked {
+            self.cache.remove("liked");
+        }
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
             if !ids.is_empty() {
                 l.liked = (l.liked + added).saturating_sub(count);
-                update(&mut l.songs);
+                update(Arc::make_mut(&mut l.songs));
             }
             for mut a in items.iter().filter_map(|i| i.2.clone()) {
                 l.albums.retain(|x| x.id != a.id);
@@ -1310,7 +1341,17 @@ impl App {
                 l.artists.extend(on.then_some(a));
             }
         });
-        if !ids.is_empty() {
+        if linked {
+            let songs = self
+                .data::<Lib>("lib")
+                .expect("linked library")
+                .songs
+                .clone();
+            self.cache.insert("liked".into(), (Instant::now(), songs));
+        } else if !ids.is_empty() {
+            self.edit::<Vec<Song>>("liked", |v| {
+                update(v);
+            });
             self.edit::<Page<Song>>("liked", |(v, total)| {
                 *total = (*total + added).saturating_sub(update(v));
             });
@@ -1593,18 +1634,21 @@ impl App {
             .get("lib")
             .and_then(|(_, v)| v.downcast_ref::<Lib>());
         if let (Some(l), Some(c)) = (lib, &mut self.catalog) {
-            let t = Arc::make_mut(&mut c.data);
             macro_rules! sync {
-                ($src:expr, $dest:expr) => {{
+                ($src:expr, $i:tt) => {{
                     let ids: HashSet<&str> = $src.iter().map(|x| &*x.id).collect();
-                    $dest
-                        .iter_mut()
-                        .for_each(|x| x.starred = ids.contains(&*x.id));
+                    if Arc::strong_count(&c.data) == 1
+                        || c.data.$i.iter().any(|x| x.starred != ids.contains(&*x.id))
+                    {
+                        for x in &mut Arc::make_mut(&mut c.data).$i {
+                            x.starred = ids.contains(&*x.id);
+                        }
+                    }
                 }};
             }
-            sync!(l.artists, t.0);
-            sync!(l.albums, t.1);
-            sync!(l.songs, t.2);
+            sync!(l.artists, 0);
+            sync!(l.albums, 1);
+            sync!(l.songs, 2);
         }
         let indexed_here = |k: &str| {
             k == "liked" || k.starts_with("playlist:") || self.catalog.is_some() && indexed(k)
@@ -1820,37 +1864,70 @@ impl App {
         }
     }
 
-    fn catalog_queue(&self, key: &str) -> Option<Queue> {
-        if key.split(':').next() != Some("songs") {
-            return None;
-        }
-        let catalog = self.catalog.as_ref()?;
-        let order = self.cache.get(key)?.1.clone().downcast::<Vec<u32>>().ok()?;
-        Some(Queue {
-            catalog: Some(catalog.data.clone()),
-            order,
-            ..Default::default()
-        })
+    fn shared_queue(&self, key: &str) -> Option<(Queue, String)> {
+        let page = &self.cache.get(key)?.1;
+        let (base, order, src) = match key.split(':').next()? {
+            "songs" => {
+                let order = page.clone().downcast::<Vec<u32>>().ok()?;
+                (
+                    Tracks::Catalog(self.catalog.as_ref()?.data.clone()),
+                    Some(order),
+                    "Songs".into(),
+                )
+            }
+            "liked" => (
+                Tracks::Liked(page.clone().downcast::<Vec<Song>>().ok()?),
+                None,
+                "Liked Songs".into(),
+            ),
+            "playlist" => {
+                let p = page.clone().downcast::<(Playlist, Vec<Song>)>().ok()?;
+                let name = p.0.name.clone();
+                let order = self
+                    .pl_view
+                    .4
+                    .as_ref()
+                    .filter(|_| self.pl_view.0 == key)
+                    .cloned();
+                (Tracks::Playlist(p), order, name)
+            }
+            _ => return None,
+        };
+        let order = order.unwrap_or_else(|| {
+            Arc::new((0..u32::try_from(base.as_ref().len()).expect("queue size")).collect())
+        });
+        Some((
+            Queue {
+                base: Some(base),
+                order,
+                ..Default::default()
+            },
+            src,
+        ))
     }
 
     fn start(&mut self, mut queue: Queue, src: String, i: usize, shuffled: bool) -> Task<Message> {
         let done = Task::batch(self.loaded.then(|| self.listen(false)));
         let had = !queue.is_empty();
         let mut at = i;
-        let dirs = queue.catalog.is_some() && self.catalog.as_ref().is_some_and(|c| c.has_dirs);
+        let dirs = match &queue.base {
+            Some(Tracks::Catalog(_)) => self.catalog.as_ref().is_some_and(|c| c.has_dirs),
+            Some(s) => s.as_ref().iter().any(|s| s.is_dir),
+            None => false,
+        };
         if dirs || !self.cfg.settings.queue_skip.is_empty() {
             let mut keep = self.kept();
             let mut row = 0;
             let mut retain = |song: &Song| {
                 let ok = (!dirs || !song.is_dir) && keep(song);
-                if !ok && row < i {
+                if !ok && row < i && i != usize::MAX {
                     at -= 1;
                 }
                 row += 1;
                 ok
             };
-            if let Some(base) = &queue.catalog {
-                let songs = &base.2;
+            if let Some(base) = &queue.base {
+                let songs = base.as_ref();
                 Arc::make_mut(&mut queue.order).retain(|&n| retain(&songs[n as usize]));
             } else {
                 Arc::make_mut(&mut queue.added).retain(&mut retain);
@@ -2383,7 +2460,7 @@ impl App {
 
     fn local(&self, key: &str) -> Option<AnyData> {
         if let Some(l) = self.data::<Lib>("lib").filter(|_| key == "liked") {
-            return Some(Arc::new((l.songs.clone(), l.songs.len())));
+            return Some(l.songs.clone());
         }
         let catalog = self.catalog.as_ref()?;
         if let Some(q) = key.strip_prefix("search:") {
@@ -2682,7 +2759,7 @@ impl App {
             if same && (diff || pl) && self.sel.as_ref().is_some_and(|s| s.0 == self.route) {
                 (self.sel, self.picked) = (None, BTreeSet::new());
             }
-            let rows = self.pl_view_of().filter(|_| pl);
+            let rows = self.pl_view_of().filter(|_| pl).map(Arc::new);
             let (r, f) = (self.route.clone(), self.pl_find.clone());
             self.pl_view = (r, f, self.pl_sort, data, rows);
         }
@@ -2763,7 +2840,9 @@ impl App {
         }
         if let Message::Loaded(key, off, result) = &m {
             self.pending.remove(&format!("{key}#{off}"));
-            if self.data::<Vec<u32>>(key).is_some() {
+            if self.data::<Vec<u32>>(key).is_some()
+                || key == "liked" && self.data::<Vec<Song>>(key).is_some()
+            {
                 return Task::none();
             }
             if let Some(q) = key.strip_prefix("search:") {
@@ -3420,12 +3499,12 @@ impl App {
                 self.menu = None;
                 let mode = [mode, self.cfg.settings.play_mode][usize::from(mode == 0)];
                 if mode < 2
-                    && let Some(queue) = self.catalog_queue(&route)
+                    && let Some((queue, src)) = self.shared_queue(&route)
                     && !queue.is_empty()
                 {
                     self.ctx = route;
                     let sh = mode == 1 || self.shuffle.is_some();
-                    return self.start(queue, "Songs".into(), if sh { usize::MAX } else { 0 }, sh);
+                    return self.start(queue, src, if sh { usize::MAX } else { 0 }, sh);
                 }
                 let part = self.data::<Page<Song>>(&route);
                 let part = part.is_some_and(|p| p.0.len() < p.1 && !p.0.is_empty());
@@ -3529,16 +3608,16 @@ impl App {
                 if list.get(n).is_none_or(|s| s.is_dir) {
                     return Task::none();
                 }
-                let src = src.to_owned();
                 let m = self.cfg.settings.play_mode;
                 if let 2 | 3 = m {
-                    return self.play_songs(vec![list.at(n).clone()], src, m);
+                    return self.play_songs(vec![list.at(n).clone()], src.to_owned(), m);
                 }
                 let sh = m == 1 || self.shuffle.is_some();
-                if let Some(queue) = self.catalog_queue(&key) {
+                if let Some((queue, src)) = self.shared_queue(&key) {
                     self.ctx = key;
                     return self.start(queue, src, n, sh);
                 }
+                let src = src.to_owned();
                 let n = n - list.iter().take(n).filter(|s| s.is_dir).count();
                 let list: Vec<Song> = list.iter().filter(|s| !s.is_dir).cloned().collect();
                 if self
@@ -4439,13 +4518,16 @@ fn fetch(s: Session, key: String, offset: usize, old: Option<AnyData>) -> Task<M
                 };
                 let (playlists, seen) = tokio::try_join!(s.playlists(), seen)?;
                 let old = old.as_ref().and_then(|o| o.downcast_ref::<Lib>());
-                let (artists, albums, mut songs) = match old {
+                let (artists, albums, songs) = match old {
                     Some(o) if !seen.is_empty() && o.seen == seen => {
                         (o.artists.clone(), o.albums.clone(), o.songs.clone())
                     }
-                    _ => s.starred().await?,
+                    _ => {
+                        let (ar, al, mut songs) = s.starred().await?;
+                        songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
+                        (ar, al, Arc::new(songs))
+                    }
                 };
-                songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
                 Arc::new(Lib {
                     playlists,
                     artists,
@@ -4832,6 +4914,65 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     ));
     assert!(!a.cache.contains_key(key));
     assert!(a.pending.contains("playlist:p#0"));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
+    let mut a = test_app();
+    let song = |id: &str| Song {
+        id: id.into(),
+        title: id.into(),
+        starred: true,
+        ..Default::default()
+    };
+    let lib = Lib {
+        liked: 2,
+        songs: Arc::new(vec![song("b"), song("a")]),
+        ..Default::default()
+    };
+    a.cache
+        .insert("lib".into(), (Instant::now(), Arc::new(lib)));
+    let _ = a.update(Message::Nav("liked".into()));
+    let _ = a.update(Message::Loaded(
+        "liked".into(),
+        0,
+        Ok(Arc::new((Vec::<Song>::new(), 0usize))),
+    ));
+    let _ = a.update(Message::PlayAt("liked".into(), 1));
+    assert!(std::ptr::eq(
+        &a.queue[1],
+        &a.data::<Lib>("lib").expect("library").songs[1]
+    ));
+    let _ = a.update(Message::Star(vec!["a".into()], false));
+    assert_eq!(a.songs_of("liked").expect("liked").0.len(), 1);
+    assert_eq!(a.current_song().expect("playing").id, "a");
+    let key = "playlist:p";
+    let p = Playlist {
+        id: "p".into(),
+        name: "Mix".into(),
+        ..Default::default()
+    };
+    a.cache.insert(
+        key.into(),
+        (
+            Instant::now(),
+            Arc::new((p, vec![song("b"), song("a"), song("b")])),
+        ),
+    );
+    let _ = a.update(Message::Nav(key.into()));
+    a.pl_sort = 1;
+    let _ = a.update(Message::Noop);
+    let _ = a.update(Message::PlayAt(key.into(), 2));
+    assert!(a.queue.shares(&a.songs_of(key).expect("playlist").0));
+    assert_eq!((a.index, a.source.as_str()), (2, "Mix"));
+    let _ = a.update(Message::PlRemove(vec![0]));
+    assert_eq!(a.songs_of(key).expect("playlist").0.len(), 2);
+    assert!(a.queue.iter().map(|s| s.id.as_str()).eq(["a", "b", "b"]));
+    let _ = a.update(Message::Queue(vec![song("x")], false));
+    let _ = a.update(Message::QDel(1));
+    assert!(a.queue.iter().map(|s| s.id.as_str()).eq(["a", "b", "x"]));
+    assert_eq!(a.current_song().expect("playing").id, "b");
 }
 
 #[cfg(test)]
