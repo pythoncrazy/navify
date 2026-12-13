@@ -2,7 +2,7 @@ use crate::core::alignment;
 use crate::core::text::Alignment;
 use crate::core::{Color, Point, Rectangle, Size, Transformation};
 use crate::engine::area;
-use crate::graphics::text::{Text, cache, font_system};
+use crate::graphics::text::{Text, cache, cosmic_text, font_system};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::hash_map;
 

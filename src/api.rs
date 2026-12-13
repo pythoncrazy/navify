@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
-use md5::Digest;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::fs;
@@ -639,13 +638,13 @@ impl Session {
         let name = host.ok_or_else(|| anyhow!("The server address is not valid."))?;
         let [a, b] = [1, 2].map(|n| RandomState::new().hash_one(n));
         let salt = format!("{a:016x}{b:016x}");
-        let digest = md5::Md5::digest(format!("{pass}{salt}"));
+        let digest = md5::compute(format!("{pass}{salt}"));
         let id = BuildHasherDefault::<DefaultHasher>::default().hash_one((&url, user));
         let mut s = Session::new(Server {
             id: format!("{id:016x}"),
             name: name.to_string(),
             user: user.to_string(),
-            token: format!("{:032x}", u128::from_be_bytes(digest.into())),
+            token: format!("{digest:x}"),
             url,
             salt,
             ..Server::default()

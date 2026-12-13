@@ -36,7 +36,7 @@ pub struct Renderer {
     default_font: Font,
     default_text_size: Pixels,
     layers: layer::Stack,
-    engine: Engine, // TODO: Shared engine
+    engine: Engine,
 }
 
 impl Renderer {
@@ -45,7 +45,7 @@ impl Renderer {
             default_font,
             default_text_size,
             layers: layer::Stack::new(),
-            engine: Engine::new(),
+            engine: Engine::default(),
         }
     }
 

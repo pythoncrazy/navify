@@ -6,18 +6,12 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::hash_map;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Pipeline {
     cache: RefCell<Cache>,
 }
 
 impl Pipeline {
-    pub fn new() -> Self {
-        Self {
-            cache: RefCell::new(Cache::default()),
-        }
-    }
-
     pub fn load(
         &self,
         handle: &raster::Handle,
@@ -48,7 +42,7 @@ impl Pipeline {
         transform: tiny_skia::Transform,
         clip: Option<(&mut tiny_skia::Mask, Rectangle)>,
     ) {
-        let mut cache = self.cache.borrow_mut();
+        let cache = self.cache.get_mut();
 
         let Ok(entry) = cache.allocate(handle) else {
             return;
@@ -126,7 +120,7 @@ impl Pipeline {
     }
 
     pub fn trim_cache(&mut self) {
-        self.cache.borrow_mut().trim();
+        self.cache.get_mut().trim();
     }
 }
 

@@ -5,7 +5,7 @@ use crate::core::{
 use crate::graphics::Image;
 use crate::text;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Engine {
     pub(crate) text_pipeline: text::Pipeline,
 
@@ -14,14 +14,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new() -> Self {
-        Self {
-            text_pipeline: text::Pipeline::default(),
-            #[cfg(feature = "image")]
-            raster_pipeline: crate::raster::Pipeline::new(),
-        }
-    }
-
     pub fn draw_quad(
         &mut self,
         quad: &Quad,
@@ -405,148 +397,60 @@ fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
     }
 }
 
-fn rounded_rectangle(
-    bounds: Rectangle,
-    border_radius: [f32; 4],
-) -> tiny_skia::Path {
-    let [top_left, top_right, bottom_right, bottom_left] = border_radius;
-
-    if top_left == 0.0
-        && top_right == 0.0
-        && bottom_right == 0.0
-        && bottom_left == 0.0
-    {
-        return tiny_skia::PathBuilder::from_rect(
-            tiny_skia::Rect::from_xywh(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-            )
-            .expect("Build quad rectangle"),
-        );
+fn rounded_rectangle(bounds: Rectangle, radii: [f32; 4]) -> tiny_skia::Path {
+    let Rectangle {
+        x,
+        y,
+        width,
+        height,
+    } = bounds;
+    if radii == [0.0; 4] {
+        let rect = tiny_skia::Rect::from_xywh(x, y, width, height)
+            .expect("Build quad rectangle");
+        return tiny_skia::PathBuilder::from_rect(rect);
     }
-
-    if top_left == top_right
-        && top_left == bottom_right
-        && top_left == bottom_left
-        && top_left == bounds.width / 2.0
-        && top_left == bounds.height / 2.0
-    {
-        return tiny_skia::PathBuilder::from_circle(
-            bounds.x + bounds.width / 2.0,
-            bounds.y + bounds.height / 2.0,
-            top_left,
-        )
-        .expect("Build circle path");
+    let [tl, tr, br, bl] = radii;
+    if radii == [tl; 4] && tl == width / 2.0 && tl == height / 2.0 {
+        return tiny_skia::PathBuilder::from_circle(x + tl, y + tl, tl)
+            .expect("Build circle path");
     }
-
-    let mut builder = tiny_skia::PathBuilder::new();
-
-    builder.move_to(bounds.x + top_left, bounds.y);
-    builder.line_to(bounds.x + bounds.width - top_right, bounds.y);
-
-    if top_right > 0.0 {
-        arc_to(
-            &mut builder,
-            bounds.x + bounds.width - top_right,
-            bounds.y,
-            bounds.x + bounds.width,
-            bounds.y + top_right,
-            top_right,
-        );
-    }
-
-    maybe_line_to(
-        &mut builder,
-        bounds.x + bounds.width,
-        bounds.y + bounds.height - bottom_right,
-    );
-
-    if bottom_right > 0.0 {
-        arc_to(
-            &mut builder,
-            bounds.x + bounds.width,
-            bounds.y + bounds.height - bottom_right,
-            bounds.x + bounds.width - bottom_right,
-            bounds.y + bounds.height,
-            bottom_right,
-        );
-    }
-
-    maybe_line_to(
-        &mut builder,
-        bounds.x + bottom_left,
-        bounds.y + bounds.height,
-    );
-
-    if bottom_left > 0.0 {
-        arc_to(
-            &mut builder,
-            bounds.x + bottom_left,
-            bounds.y + bounds.height,
-            bounds.x,
-            bounds.y + bounds.height - bottom_left,
-            bottom_left,
-        );
-    }
-
-    maybe_line_to(&mut builder, bounds.x, bounds.y + top_left);
-
-    if top_left > 0.0 {
-        arc_to(
-            &mut builder,
-            bounds.x,
-            bounds.y + top_left,
-            bounds.x + top_left,
-            bounds.y,
-            top_left,
-        );
-    }
-
-    builder.finish().expect("Build rounded rectangle path")
-}
-
-fn maybe_line_to(path: &mut tiny_skia::PathBuilder, x: f32, y: f32) {
-    if path.last_point() != Some(tiny_skia::Point { x, y }) {
-        path.line_to(x, y);
-    }
-}
-
-fn arc_to(
-    path: &mut tiny_skia::PathBuilder,
-    x_from: f32,
-    y_from: f32,
-    x_to: f32,
-    y_to: f32,
-    radius: f32,
-) {
-    let svg_arc = kurbo::SvgArc {
-        from: kurbo::Point::new(f64::from(x_from), f64::from(y_from)),
-        to: kurbo::Point::new(f64::from(x_to), f64::from(y_to)),
-        radii: kurbo::Vec2::new(f64::from(radius), f64::from(radius)),
-        x_rotation: 0.0,
-        large_arc: false,
-        sweep: true,
-    };
-
-    match kurbo::Arc::from_svg_arc(&svg_arc) {
-        Some(arc) => {
-            arc.to_cubic_beziers(0.1, |p1, p2, p| {
+    let (right, bottom) = (x + width, y + height);
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(x + tl, y);
+    for (cx, cy, dx, dy, r) in [
+        (right, y, 1.0, 0.0, tr),
+        (right, bottom, 0.0, 1.0, br),
+        (x, bottom, -1.0, 0.0, bl),
+        (x, y, 0.0, -1.0, tl),
+    ] {
+        let (x0, y0) = (cx - dx * r, cy - dy * r);
+        let (x1, y1) = (cx - dy * r, cy + dx * r);
+        if path.last_point() != Some(tiny_skia::Point::from_xy(x0, y0)) {
+            path.line_to(x0, y0);
+        }
+        if r <= 0.0 {
+            continue;
+        }
+        let corner = kurbo::SvgArc {
+            from: (x0 as f64, y0 as f64).into(),
+            to: (x1 as f64, y1 as f64).into(),
+            radii: (r as f64, r as f64).into(),
+            x_rotation: 0.0,
+            large_arc: false,
+            sweep: true,
+        };
+        if let Some(arc) = kurbo::Arc::from_svg_arc(&corner) {
+            arc.to_cubic_beziers(0.1, |a, b, p| {
                 path.cubic_to(
-                    p1.x as f32,
-                    p1.y as f32,
-                    p2.x as f32,
-                    p2.y as f32,
-                    p.x as f32,
+                    a.x as f32, a.y as f32, b.x as f32, b.y as f32, p.x as f32,
                     p.y as f32,
                 );
             });
-        }
-        None => {
-            path.line_to(x_to, y_to);
+        } else {
+            path.line_to(x1, y1);
         }
     }
+    path.finish().expect("Build rounded rectangle path")
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {

@@ -12,8 +12,7 @@ wayland = ["softbuffer/wayland", "softbuffer/wayland-dlopen"]
 x11 = ["softbuffer/x11", "softbuffer/x11-dlopen"]
 
 [dependencies]
-bytemuck = { version = "1", features = ["derive"] }
-cosmic-text = "0.15"
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 iced_debug = "0.14"
 iced_graphics = "0.14"
 kurbo = "0.13.1"

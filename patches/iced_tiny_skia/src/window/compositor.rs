@@ -1,4 +1,4 @@
-use crate::core::{Color, Rectangle, Size};
+use crate::core::{Color, Rectangle};
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
@@ -60,11 +60,9 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let window = softbuffer::Surface::new(
-            &self.context,
-            Box::new(window.clone()) as _,
-        )
-        .expect("Create softbuffer surface for window");
+        let window =
+            softbuffer::Surface::new(&self.context, Box::new(window) as _)
+                .expect("Create softbuffer surface for window");
 
         let mut surface = Surface {
             window,
@@ -204,8 +202,11 @@ pub fn present(
 
         renderer.draw(
             &mut pixels,
-            &mut tiny_skia::Mask::new(physical_size.width, physical_size.height)
-                .expect("Create clip mask"),
+            &mut tiny_skia::Mask::new(
+                physical_size.width,
+                physical_size.height,
+            )
+            .expect("Create clip mask"),
             viewport,
             &damage,
             background_color,
@@ -222,44 +223,20 @@ pub fn screenshot(
     background_color: Color,
 ) -> Vec<u8> {
     let size = viewport.physical_size();
-
-    let mut offscreen_buffer: Vec<u32> =
-        vec![0; size.width as usize * size.height as usize];
-
+    let mut pixels = tiny_skia::Pixmap::new(size.width, size.height)
+        .expect("Create offscreen pixel map");
     let mut clip_mask = tiny_skia::Mask::new(size.width, size.height)
         .expect("Create clip mask");
-
     renderer.draw(
-        &mut tiny_skia::PixmapMut::from_bytes(
-            bytemuck::cast_slice_mut(&mut offscreen_buffer),
-            size.width,
-            size.height,
-        )
-        .expect("Create offscreen pixel map"),
+        &mut pixels.as_mut(),
         &mut clip_mask,
         viewport,
-        &[Rectangle::with_size(Size::new(
-            size.width as f32,
-            size.height as f32,
-        ))],
+        &[Rectangle::with_size(viewport.logical_size())],
         background_color,
     );
-
-    offscreen_buffer.iter().fold(
-        Vec::with_capacity(offscreen_buffer.len() * 4),
-        |mut acc, pixel| {
-            const A_MASK: u32 = 0xFF_00_00_00;
-            const R_MASK: u32 = 0x00_FF_00_00;
-            const G_MASK: u32 = 0x00_00_FF_00;
-            const B_MASK: u32 = 0x00_00_00_FF;
-
-            let a = ((A_MASK & pixel) >> 24) as u8;
-            let r = ((R_MASK & pixel) >> 16) as u8;
-            let g = ((G_MASK & pixel) >> 8) as u8;
-            let b = (B_MASK & pixel) as u8;
-
-            acc.extend([r, g, b, a]);
-            acc
-        },
-    )
+    let mut rgba = pixels.take();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    rgba
 }
