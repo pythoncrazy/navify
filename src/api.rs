@@ -585,15 +585,21 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
     })
 }
 
-fn pairs(q: &Value) -> Vec<(&str, String)> {
+fn pairs(q: &Value) -> impl Iterator<Item = (&str, String)> {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
     let all = q.as_object().into_iter().flatten();
-    all.flat_map(|(k, v)| {
+    all.flat_map(move |(k, v)| {
         let vs = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
         let vs = vs.iter().filter(|v| !v.is_null());
         vs.map(move |v| (k.as_str(), text(v)))
     })
-    .collect()
+}
+
+fn bulk(method: &str) -> bool {
+    matches!(
+        method,
+        "savePlayQueue" | "createPlaylist" | "updatePlaylist" | "star" | "unstar"
+    )
 }
 
 fn sort_row(sort: &str) -> &'static [&'static str; 4] {
@@ -637,8 +643,9 @@ impl Session {
             );
             let same = reqwest::redirect::Policy::custom(|a| {
                 let first = &a.previous()[0];
-                let native = ["/api/", "/auth/"].iter().any(|p| first.path().contains(p));
-                match native && first.origin() != a.url().origin() {
+                let private = ["/api/", "/auth/"].iter().any(|p| first.path().contains(p))
+                    || first.path().rsplit('/').next().is_some_and(bulk);
+                match private && first.origin() != a.url().origin() {
                     true => a.stop(),
                     false => reqwest::redirect::Policy::default().redirect(a),
                 }
@@ -746,13 +753,17 @@ impl Session {
         Ok(Session::new(s.server))
     }
 
-    pub fn url(&self, method: &str, q: &Value) -> String {
+    fn api_url(&self, method: &str, q: &Value) -> reqwest::Url {
         let (s, url) = (&self.server, format!("{}/rest/{method}", self.server.url));
         let auth = json!({"u": s.user, "t": s.token, "s": s.salt,
             "v": "1.16.1", "c": "navify", "f": "json"});
-        let all = pairs(&auth).into_iter().chain(pairs(q));
+        let all = pairs(&auth).chain(pairs(q));
         let url = reqwest::Url::parse_with_params(&url, all);
-        url.expect("the server URL is valid").to_string()
+        url.expect("the server URL is valid")
+    }
+
+    pub fn url(&self, method: &str, q: &Value) -> String {
+        self.api_url(method, q).into()
     }
 
     pub async fn rest<T: Data>(&self, method: &str, q: &Q<'_>, ptr: &str) -> Result<T> {
@@ -774,9 +785,26 @@ impl Session {
         Ok(v)
     }
 
+    fn request(&self, method: &str, mut url: String) -> reqwest::RequestBuilder {
+        if bulk(method) && self.server.ext.iter().any(|e| e == "formPost") {
+            let at = url.find('?').expect("the URL has API parameters");
+            let body = url.split_off(at + 1);
+            url.truncate(at);
+            self.http
+                .post(url)
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                )
+                .body(body)
+        } else {
+            self.http.get(url)
+        }
+    }
+
     async fn get<T: Data>(&self, method: &str, q: impl Into<Value>, ptr: &str) -> Result<T> {
         let url = self.url(method, &q.into());
-        let res = self.http.get(url).send().await.map_err(net_err)?;
+        let res = self.request(method, url).send().await.map_err(net_err)?;
         let mut v = Self::response(res).await?;
         parse(v.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
@@ -1236,8 +1264,28 @@ impl Session {
     }
 
     pub async fn save_play_queue(&self, ids: &[String], current: &str, pos: u64) -> Result<()> {
-        let q = json!({"id": ids, "current": current, "position": pos});
-        self.act("savePlayQueue", q).await
+        self.save_queue_ids(ids.iter().map(String::as_str), current, pos)
+            .await
+    }
+
+    pub(crate) async fn save_queue_ids<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str> + Send,
+        current: &str,
+        pos: u64,
+    ) -> Result<()> {
+        let method = "savePlayQueue";
+        let mut url = self.api_url(method, &Value::Null);
+        url.query_pairs_mut()
+            .extend_pairs(ids.map(|id| ("id", id)))
+            .append_pair("current", current)
+            .append_pair("position", &pos.to_string());
+        let res = self
+            .request(method, url.into())
+            .send()
+            .await
+            .map_err(net_err)?;
+        Self::response(res).await.map(drop)
     }
 }
 

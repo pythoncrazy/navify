@@ -1419,9 +1419,9 @@ impl App {
             if queue.iter().any(|s| !s.url.is_empty()) {
                 return Ok(());
             }
-            let ids: Vec<_> = queue.iter().map(|s| s.id.clone()).collect();
+            let ids = queue.iter().map(|s| &*s.id);
             let cur = queue.get(index).map_or("", |s| &s.id);
-            s.save_play_queue(&ids, cur, pos).await
+            s.save_queue_ids(ids, cur, pos).await
         };
         self.send(save, "Could not save the play queue.", |_| Task::none())
     }
