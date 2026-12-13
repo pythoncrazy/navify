@@ -38,42 +38,25 @@ impl Buttons {
 
     /// Rearrange the buttons with the new width.
     pub fn arrange(&mut self, width: u32, margin_h: f32) {
-        let metrics = metrics();
-        let mut left_x = metrics.inset.0 + margin_h;
-        let mut right_x = width as f32 - metrics.inset.1;
-
-        for button in &mut self.buttons_left {
-            button.offset = left_x;
-
-            // Add the button size plus spacing
-            left_x += metrics.button.0 + metrics.spacing;
+        let m = metrics();
+        let step = m.button.0 + m.spacing;
+        for (i, button) in self.buttons_left.iter_mut().enumerate() {
+            button.offset = m.inset.0 + margin_h + i as f32 * step;
         }
-
-        for button in &mut self.buttons_right {
-            // Subtract the button size.
-            right_x -= metrics.button.0;
-
-            // Update it
-            button.offset = right_x;
-
-            // Subtract spacing for the next button.
-            right_x -= metrics.spacing;
+        for (i, button) in self.buttons_right.iter_mut().enumerate() {
+            button.offset = width as f32 - m.inset.1 - m.button.0 - i as f32 * step;
         }
     }
 
     /// Find the coordinate of the button.
-    pub fn find_button(&self, x: f64, y: f64) -> Location {
-        let x = x as f32;
-        let y = y as f32;
-        let buttons = self.buttons_left.iter().chain(self.buttons_right.iter());
-
-        for button in buttons {
-            if button.contains(x, y) {
-                return Location::Button(button.kind);
-            }
+    pub fn find_button(&self, x: f64, y: f64, width: u32) -> Location {
+        let m = metrics();
+        if !(y > f64::from(m.button_top) && y < f64::from(m.button_top + m.button.1)) {
+            return Location::Head;
         }
-
-        Location::Head
+        self.visible(0., width as f32)
+            .find(|b| x > f64::from(b.x()) && x < f64::from(b.end_x()))
+            .map_or(Location::Head, |b| Location::Button(b.kind))
     }
 
     pub fn update_wm_capabilities(&mut self, caps: WindowManagerCapabilities) {
@@ -83,7 +66,7 @@ impl Buttons {
             ButtonKind::Minimize => caps.contains(WindowManagerCapabilities::MINIMIZE),
         };
         [self.buttons_left, self.buttons_right] =
-            self.layout.each_ref().map(|side| side.iter().copied().filter(supported).map(Button::new).collect());
+            self.layout.each_ref().map(|side| side.iter().copied().filter(supported).map(|kind| Button { offset: 0., kind }).collect());
     }
 
     pub fn right_buttons_start_x(&self) -> Option<f32> {
@@ -92,23 +75,6 @@ impl Buttons {
 
     pub fn left_buttons_end_x(&self) -> Option<f32> {
         self.buttons_left.last().map(|button| button.end_x())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &self,
-        start_x: f32,
-        end_x: f32,
-        scale: f32,
-        colors: &ColorMap,
-        mouse_location: Location,
-        pixmap: &mut PixmapMut,
-        resizable: bool,
-        state: &WindowState,
-    ) {
-        for button in self.visible(start_x, end_x) {
-            button.draw(scale, colors, mouse_location, pixmap, resizable, state);
-        }
     }
 
     /// The buttons that fit between `start_x` and `end_x`.
@@ -128,40 +94,16 @@ pub(crate) struct Button {
 }
 
 impl Button {
-    pub fn new(kind: ButtonKind) -> Self {
-        Self { offset: 0., kind }
-    }
-
     pub fn kind(&self) -> ButtonKind {
         self.kind
-    }
-
-    pub fn radius(&self) -> f32 {
-        metrics().button.0 / 2.0
     }
 
     pub fn x(&self) -> f32 {
         self.offset
     }
 
-    pub fn center_x(&self) -> f32 {
-        self.offset + self.radius()
-    }
-
-    pub fn center_y(&self) -> f32 {
-        metrics().button_top + metrics().button.1 / 2.0
-    }
-
     pub fn end_x(&self) -> f32 {
         self.offset + metrics().button.0
-    }
-
-    fn contains(&self, x: f32, y: f32) -> bool {
-        let metrics = metrics();
-        x > self.offset
-            && x < self.offset + metrics.button.0
-            && y > metrics.button_top
-            && y < metrics.button_top + metrics.button.1
     }
 
     pub fn draw(
@@ -181,9 +123,11 @@ impl Button {
             };
 
         // Convert to pixels.
-        let x = self.center_x() * scale;
-        let y = self.center_y() * scale;
-        let radius = self.radius() * scale;
+        let m = metrics();
+        let radius = m.button.0 / 2.;
+        let x = (self.offset + radius) * scale;
+        let y = (m.button_top + m.button.1 / 2.) * scale;
+        let radius = radius * scale;
 
         // Draw the button background.
         let circle = PathBuilder::from_circle(x, y, radius)?;

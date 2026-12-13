@@ -4,10 +4,7 @@ use smithay_client_toolkit::reexports::csd_frame::{
     CursorIcon, FrameAction, ResizeEdge, WindowManagerCapabilities, WindowState,
 };
 
-use crate::{
-    buttons::ButtonKind,
-    theme::{header_size, BORDER_SIZE},
-};
+use crate::{buttons::ButtonKind, theme::header_size};
 
 /// Time to register the next click as a double click.
 ///
@@ -84,13 +81,16 @@ impl TitlebarAction {
                 })
             }
             Self::Minimize if can(WindowManagerCapabilities::MINIMIZE) => Some(FrameAction::Minimize),
-            Self::Menu if can(WindowManagerCapabilities::WINDOW_MENU) => Some(FrameAction::ShowMenu(
-                // XXX this could be one 1pt off when the frame is not maximized, but it's not
-                // like it really matters in the end.
-                position.0 as i32 - BORDER_SIZE as i32,
-                // We must offset it by header size for precise position.
-                position.1 as i32 - header_size() as i32,
-            )),
+            Self::Menu if can(WindowManagerCapabilities::WINDOW_MENU) => {
+                // The menu is relative to the base surface: the GTK header starts at x=0, the
+                // fallback one at -1 except when maximized.
+                let offset = if crate::gtk::settings().is_none() && !state.contains(WindowState::MAXIMIZED) {
+                    crate::theme::VISIBLE_BORDER_SIZE as i32
+                } else {
+                    0
+                };
+                Some(FrameAction::ShowMenu(position.0 as i32 - offset, position.1 as i32 - header_size() as i32))
+            }
             _ => None,
         }
     }
@@ -110,45 +110,44 @@ impl MouseState {
         state: &WindowState,
         wm_capabilities: &WindowManagerCapabilities,
     ) -> Option<FrameAction> {
-        let maximized = state.contains(WindowState::MAXIMIZED);
+        let prior = self.pressed.take();
         // Like GTK, a button acts when released over the button it was pressed on.
-        let pressed_button = match self.location {
-            Location::Button(kind) if pressed => Some(kind),
-            _ => None,
-        };
-        let released_on = |kind| !pressed && self.pressed == Some(kind);
-        let action = match self.location {
-            Location::Top if resizable => FrameAction::Resize(ResizeEdge::Top),
-            Location::TopLeft if resizable => FrameAction::Resize(ResizeEdge::TopLeft),
-            Location::Left if resizable => FrameAction::Resize(ResizeEdge::Left),
-            Location::BottomLeft if resizable => FrameAction::Resize(ResizeEdge::BottomLeft),
-            Location::Bottom if resizable => FrameAction::Resize(ResizeEdge::Bottom),
-            Location::BottomRight if resizable => FrameAction::Resize(ResizeEdge::BottomRight),
-            Location::Right if resizable => FrameAction::Resize(ResizeEdge::Right),
-            Location::TopRight if resizable => FrameAction::Resize(ResizeEdge::TopRight),
-            Location::Button(ButtonKind::Close) if released_on(ButtonKind::Close) => FrameAction::Close,
-            Location::Button(ButtonKind::Maximize) if released_on(ButtonKind::Maximize) && !maximized => {
-                FrameAction::Maximize
-            }
-            Location::Button(ButtonKind::Maximize) if released_on(ButtonKind::Maximize) && maximized => {
-                FrameAction::UnMaximize
-            }
-            Location::Button(ButtonKind::Minimize) if released_on(ButtonKind::Minimize) => FrameAction::Minimize,
-            Location::Head if pressed => match self.last_normal_click.replace(timestamp) {
-                Some(last) if timestamp.saturating_sub(last) < DOUBLE_CLICK_DURATION => {
-                    self.last_normal_click = None;
-                    self.titlebar.double_click.act(self.position, state, wm_capabilities)?
-                }
-                _ => FrameAction::Move,
-            },
-            _ => {
-                self.pressed = pressed_button;
+        if !pressed {
+            let Location::Button(kind) = self.location else { return None };
+            if prior != Some(kind) {
                 return None;
             }
-        };
-        self.pressed = pressed_button;
-
-        Some(action)
+            return match kind {
+                ButtonKind::Close => Some(FrameAction::Close),
+                ButtonKind::Minimize => TitlebarAction::Minimize.act(self.position, state, wm_capabilities),
+                ButtonKind::Maximize if resizable => {
+                    TitlebarAction::ToggleMaximize.act(self.position, state, wm_capabilities)
+                }
+                _ => None,
+            };
+        }
+        let last = self.last_normal_click.take();
+        match self.location {
+            Location::Edge(edge) if resizable => Some(FrameAction::Resize(edge)),
+            Location::Button(kind) => {
+                self.pressed = Some(kind);
+                None
+            }
+            Location::Head
+                if last.and_then(|t| timestamp.checked_sub(t)).is_some_and(|d| d < DOUBLE_CLICK_DURATION) =>
+            {
+                let action = self.titlebar.double_click;
+                if !resizable && action == TitlebarAction::ToggleMaximize {
+                    return None;
+                }
+                action.act(self.position, state, wm_capabilities)
+            }
+            Location::Head => {
+                self.last_normal_click = Some(timestamp);
+                Some(FrameAction::Move)
+            }
+            _ => None,
+        }
     }
 
     /// Alternative click on decorations frame was made.
@@ -173,16 +172,17 @@ impl MouseState {
     pub fn moved(&mut self, location: Location, x: f64, y: f64, resizable: bool) -> CursorIcon {
         self.location = location;
         self.position = (x, y);
-        match self.location {
+        let Location::Edge(edge) = location else { return CursorIcon::Default };
+        match edge {
             _ if !resizable => CursorIcon::Default,
-            Location::Top => CursorIcon::NResize,
-            Location::TopRight => CursorIcon::NeResize,
-            Location::Right => CursorIcon::EResize,
-            Location::BottomRight => CursorIcon::SeResize,
-            Location::Bottom => CursorIcon::SResize,
-            Location::BottomLeft => CursorIcon::SwResize,
-            Location::Left => CursorIcon::WResize,
-            Location::TopLeft => CursorIcon::NwResize,
+            ResizeEdge::Top => CursorIcon::NResize,
+            ResizeEdge::TopRight => CursorIcon::NeResize,
+            ResizeEdge::Right => CursorIcon::EResize,
+            ResizeEdge::BottomRight => CursorIcon::SeResize,
+            ResizeEdge::Bottom => CursorIcon::SResize,
+            ResizeEdge::BottomLeft => CursorIcon::SwResize,
+            ResizeEdge::Left => CursorIcon::WResize,
+            ResizeEdge::TopLeft => CursorIcon::NwResize,
             _ => CursorIcon::Default,
         }
     }
@@ -200,13 +200,6 @@ pub enum Location {
     #[default]
     None,
     Head,
-    Top,
-    TopRight,
-    Right,
-    BottomRight,
-    Bottom,
-    BottomLeft,
-    Left,
-    TopLeft,
+    Edge(ResizeEdge),
     Button(ButtonKind),
 }

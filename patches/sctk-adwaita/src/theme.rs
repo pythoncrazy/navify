@@ -60,44 +60,16 @@ impl ColorTheme {
     /// Predefined light variant, which aims to replecate Adwaita theme.
     pub fn light() -> Self {
         Self {
-            active: ColorMap {
-                headerbar: Color::from_rgba8(235, 235, 235, 255),
-                button_idle: Color::from_rgba8(216, 216, 216, 255),
-                button_hover: Color::from_rgba8(207, 207, 207, 255),
-                button_icon: Color::from_rgba8(42, 42, 42, 255),
-                border_color: Color::from_rgba8(220, 220, 220, 255),
-                font_color: Color::from_rgba8(47, 47, 47, 255),
-            },
-            inactive: ColorMap {
-                headerbar: Color::from_rgba8(250, 250, 250, 255),
-                button_idle: Color::from_rgba8(240, 240, 240, 255),
-                button_hover: Color::from_rgba8(216, 216, 216, 255),
-                button_icon: Color::from_rgba8(148, 148, 148, 255),
-                border_color: Color::from_rgba8(220, 220, 220, 255),
-                font_color: Color::from_rgba8(150, 150, 150, 255),
-            },
+            active: ColorMap::gray([235, 216, 207, 42, 220, 47]),
+            inactive: ColorMap::gray([250, 240, 216, 148, 220, 150]),
         }
     }
 
     /// Predefined dark variant, which aims to replecate Adwaita-dark theme.
     pub fn dark() -> Self {
         Self {
-            active: ColorMap {
-                headerbar: Color::from_rgba8(48, 48, 48, 255),
-                button_idle: Color::from_rgba8(69, 69, 69, 255),
-                button_hover: Color::from_rgba8(79, 79, 79, 255),
-                button_icon: Color::from_rgba8(255, 255, 255, 255),
-                border_color: Color::from_rgba8(58, 58, 58, 255),
-                font_color: Color::from_rgba8(255, 255, 255, 255),
-            },
-            inactive: ColorMap {
-                headerbar: Color::from_rgba8(36, 36, 36, 255),
-                button_idle: Color::from_rgba8(47, 47, 47, 255),
-                button_hover: Color::from_rgba8(57, 57, 57, 255),
-                button_icon: Color::from_rgba8(144, 144, 144, 255),
-                border_color: Color::from_rgba8(58, 58, 58, 255),
-                font_color: Color::from_rgba8(144, 144, 144, 255),
-            },
+            active: ColorMap::gray([48, 69, 79, 255, 58, 255]),
+            inactive: ColorMap::gray([36, 47, 57, 144, 58, 144]),
         }
     }
 
@@ -128,6 +100,18 @@ pub struct ColorMap {
 }
 
 impl ColorMap {
+    fn gray([bar, idle, hover, icon, border, font]: [u8; 6]) -> Self {
+        let gray = |x| Color::from_rgba8(x, x, x, 255);
+        Self {
+            headerbar: gray(bar),
+            button_idle: gray(idle),
+            button_hover: gray(hover),
+            button_icon: gray(icon),
+            border_color: gray(border),
+            font_color: gray(font),
+        }
+    }
+
     pub(crate) fn headerbar_paint(&self) -> Paint<'_> {
         Paint { shader: Shader::SolidColor(self.headerbar), anti_alias: true, ..Default::default() }
     }

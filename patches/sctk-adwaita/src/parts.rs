@@ -1,16 +1,14 @@
 use smithay_client_toolkit::reexports::client::{
-    backend::ObjectId,
     protocol::{wl_subsurface::WlSubsurface, wl_surface::WlSurface},
-    Dispatch, Proxy, QueueHandle,
+    Dispatch, QueueHandle,
 };
 
-use smithay_client_toolkit::{
-    compositor::SurfaceData,
-    subcompositor::{SubcompositorState, SubsurfaceData},
-};
+use smithay_client_toolkit::{compositor::SurfaceData, subcompositor::SubsurfaceData};
 
+use smithay_client_toolkit::subcompositor::SubcompositorState;
+
+use crate::surface::{Part, Rect};
 use crate::theme::{header_size, BORDER_SIZE, RESIZE_HANDLE_SIZE};
-use crate::{pointer::Location, wl_typed::WlTyped};
 
 /// The decoration's 'parts'.
 #[derive(Debug)]
@@ -29,7 +27,7 @@ impl DecorationParts {
     pub const HEADER: usize = 4;
 
     pub fn new<State>(
-        base_surface: &WlTyped<WlSurface, SurfaceData>,
+        base_surface: &WlSurface,
         subcompositor: &SubcompositorState,
         queue_handle: &QueueHandle<State>,
     ) -> Self
@@ -43,7 +41,12 @@ impl DecorationParts {
         let left = -(b as i32);
         let top = -(header_size() as i32);
         let rect = |x, y, width, height| Rect { x, y, width, height };
-        let part = |surface, input| Part::new(base_surface, subcompositor, queue_handle, surface, input);
+        let part = |surface_rect, input_rect| {
+            let (subsurface, surface) = subcompositor.create_subsurface(base_surface.clone(), queue_handle);
+            // Sync with the parent surface.
+            subsurface.set_sync();
+            Part { surface, subsurface, surface_rect, input_rect }
+        };
         let parts = [
             part(rect(left, top + left, 0, b), Some(rect(inset, inset, 0, grip))),
             part(rect(left, top, b, 0), Some(rect(inset, 0, grip, 0))),
@@ -58,16 +61,11 @@ impl DecorationParts {
         self.parts.iter().enumerate()
     }
 
-    pub fn hide(&self) {
-        for part in self.parts.iter() {
-            part.subsurface.set_sync();
-            part.surface.attach(None, 0, 0);
-            part.surface.commit();
-        }
-    }
-
-    pub fn hide_borders(&self) {
-        for (_, part) in self.parts().filter(|(idx, _)| *idx != Self::HEADER) {
+    pub fn hide(&self, all: bool) {
+        for part in &self.parts[..if all { self.parts.len() } else { Self::HEADER }] {
+            if all {
+                part.subsurface.set_sync();
+            }
             part.surface.attach(None, 0, 0);
             part.surface.commit();
         }
@@ -95,72 +93,5 @@ impl DecorationParts {
 
     pub fn side_height(&self) -> u32 {
         self.parts[Self::LEFT].surface_rect.height
-    }
-
-    pub fn find_surface(&self, surface: &ObjectId) -> Location {
-        let pos = match self.parts.iter().position(|part| &part.surface.id() == surface) {
-            Some(pos) => pos,
-            None => return Location::None,
-        };
-
-        match pos {
-            Self::HEADER => Location::Head,
-            Self::TOP => Location::Top,
-            Self::BOTTOM => Location::Bottom,
-            Self::LEFT => Location::Left,
-            Self::RIGHT => Location::Right,
-            _ => unreachable!(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Debug)]
-pub struct Part {
-    pub surface: WlTyped<WlSurface, SurfaceData>,
-    pub subsurface: WlTyped<WlSubsurface, SubsurfaceData>,
-
-    /// Positioned relative to the main surface.
-    pub surface_rect: Rect,
-    /// Positioned relative to the local surface, aka. `surface_rect`.
-    ///
-    /// `None` if it fully covers `surface_rect`.
-    pub input_rect: Option<Rect>,
-}
-
-impl Part {
-    fn new<State>(
-        parent: &WlTyped<WlSurface, SurfaceData>,
-        subcompositor: &SubcompositorState,
-        queue_handle: &QueueHandle<State>,
-        surface_rect: Rect,
-        input_rect: Option<Rect>,
-    ) -> Part
-    where
-        State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
-    {
-        let (subsurface, surface) = subcompositor.create_subsurface(parent.inner().clone(), queue_handle);
-
-        let subsurface = WlTyped::wrap::<State>(subsurface);
-        let surface = WlTyped::wrap::<State>(surface);
-
-        // Sync with the parent surface.
-        subsurface.set_sync();
-
-        Part { surface, subsurface, surface_rect, input_rect }
-    }
-}
-
-impl Drop for Part {
-    fn drop(&mut self) {
-        self.subsurface.destroy();
-        self.surface.destroy();
     }
 }

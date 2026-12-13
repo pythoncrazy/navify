@@ -12,7 +12,7 @@ use smithay_client_toolkit::reexports::client::protocol::wl_subsurface::WlSubsur
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Dispatch, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::csd_frame::{
-    CursorIcon, DecorationsFrame, FrameAction, FrameClick, WindowManagerCapabilities, WindowState,
+    CursorIcon, DecorationsFrame, FrameAction, FrameClick, ResizeEdge as Edge, WindowManagerCapabilities, WindowState,
 };
 
 use smithay_client_toolkit::compositor::{CompositorState, Region, SurfaceData};
@@ -29,8 +29,8 @@ mod pointer;
 mod shadow;
 pub mod theme;
 
+mod surface;
 mod title;
-mod wl_typed;
 
 use crate::theme::{
     header_size, ColorMap, ColorTheme, BORDER_SIZE, CORNER_RADIUS, RESIZE_HANDLE_CORNER_SIZE, VISIBLE_BORDER_SIZE,
@@ -39,10 +39,10 @@ use crate::theme::{
 use buttons::{ButtonKind, Buttons};
 use config::get_button_layout_config;
 use parts::DecorationParts;
+use parts::DecorationParts as P;
 use pointer::{Location, MouseState};
 use shadow::Shadow;
 use title::TitleText;
-use wl_typed::WlTyped;
 
 /// XXX this is not result, so `must_use` when needed.
 type SkiaResult = Option<()>;
@@ -51,7 +51,7 @@ type SkiaResult = Option<()>;
 #[derive(Debug)]
 pub struct AdwaitaFrame<State> {
     /// The base surface used to create the window.
-    base_surface: WlTyped<WlSurface, SurfaceData>,
+    base_surface: WlSurface,
 
     compositor: Arc<CompositorState>,
 
@@ -101,7 +101,7 @@ where
         queue_handle: QueueHandle<State>,
         frame_config: FrameConfig,
     ) -> Result<Self, Box<dyn Error>> {
-        let base_surface = WlTyped::wrap::<State>(base_surface.wl_surface().clone());
+        let base_surface = base_surface.wl_surface().clone();
         let gtk = gtk::settings();
 
         let pool = SlotPool::new(1, shm)?;
@@ -138,6 +138,10 @@ where
         self.dirty = true;
     }
 
+    fn header_height(&self) -> u32 {
+        if self.decorations.is_some() && !self.state.contains(WindowState::FULLSCREEN) { header_size() } else { 0 }
+    }
+
     /// What the GTK title bar shows now.
     fn header_draw(&self, width: u32, window_height: u32) -> gtk::HeaderDraw {
         let metrics = theme::metrics();
@@ -172,34 +176,6 @@ where
         }
     }
 
-    fn precise_location(&self, location: Location, decoration: &DecorationParts, x: f64, y: f64) -> Location {
-        let header_width = decoration.header().surface_rect.width;
-        let side_height = decoration.side_height();
-
-        let left_corner_x = BORDER_SIZE + RESIZE_HANDLE_CORNER_SIZE;
-        let right_corner_x = (header_width + BORDER_SIZE).saturating_sub(RESIZE_HANDLE_CORNER_SIZE);
-        let top_corner_y = RESIZE_HANDLE_CORNER_SIZE;
-        let bottom_corner_y = side_height.saturating_sub(RESIZE_HANDLE_CORNER_SIZE);
-        use Location::*;
-        let edge = |p: f64, lo: u32, hi: u32, first, middle, last| {
-            if p <= f64::from(lo) {
-                first
-            } else if p >= f64::from(hi) {
-                last
-            } else {
-                middle
-            }
-        };
-        match location {
-            Head | Button(_) => self.buttons.find_button(x, y),
-            Top | TopLeft | TopRight => edge(x, left_corner_x, right_corner_x, TopLeft, Top, TopRight),
-            Bottom | BottomLeft | BottomRight => edge(x, left_corner_x, right_corner_x, BottomLeft, Bottom, BottomRight),
-            Left => edge(y, top_corner_y, bottom_corner_y, TopLeft, Left, BottomLeft),
-            Right => edge(y, top_corner_y, bottom_corner_y, TopRight, Right, BottomRight),
-            other => other,
-        }
-    }
-
     fn redraw_inner(&mut self) -> Option<bool> {
         let decorations = self.decorations.as_ref()?;
 
@@ -209,20 +185,17 @@ where
 
         // Don't draw borders if the frame explicitly hidden or fullscreened.
         if self.state.contains(WindowState::FULLSCREEN) {
-            decorations.hide();
+            decorations.hide(true);
             return Some(true);
         }
 
-        let colors =
-            if self.state.contains(WindowState::ACTIVATED) { &self.theme.active } else { &self.theme.inactive };
+        let colors = self.theme.for_state(self.state.contains(WindowState::ACTIVATED));
 
-        let draw_borders = if self.state.contains(WindowState::MAXIMIZED) {
+        let draw_borders = !self.state.contains(WindowState::MAXIMIZED);
+        if !draw_borders {
             // Don't draw the borders.
-            decorations.hide_borders();
-            false
-        } else {
-            true
-        };
+            decorations.hide(false);
+        }
         let border_paint = colors.border_paint();
         let gtk = gtk::settings().is_some();
         let window_width = decorations.header().surface_rect.width;
@@ -299,31 +272,22 @@ where
                     }
                     border => {
                         // The visible border is one pt.
-                        let visible_border_size = VISIBLE_BORDER_SIZE * scale;
+                        let b = VISIBLE_BORDER_SIZE * scale;
 
                         // XXX we do all the match using integral types and then convert to f32 in the
                         // end to ensure that result is finite.
+                        let x = (rect.x.unsigned_abs() * scale).saturating_sub(b);
+                        let y = rect.y.unsigned_abs() * scale;
                         let border_rect = match border {
-                            DecorationParts::LEFT => {
-                                let x = (rect.x.unsigned_abs() * scale) - visible_border_size;
-                                let y = rect.y.unsigned_abs() * scale;
-                                Rect::from_xywh(
-                                    x as f32,
-                                    y as f32,
-                                    visible_border_size as f32,
-                                    (rect.height - y) as f32,
-                                )
-                            }
-                            DecorationParts::RIGHT => {
-                                let y = rect.y.unsigned_abs() * scale;
-                                Rect::from_xywh(0., y as f32, visible_border_size as f32, (rect.height - y) as f32)
-                            }
+                            P::LEFT | P::RIGHT => Rect::from_xywh(
+                                if border == P::LEFT { x as f32 } else { 0. },
+                                y as f32,
+                                b as f32,
+                                rect.height.saturating_sub(y) as f32,
+                            ),
                             // We draw small visible border only bellow the window surface, no need to
                             // handle `TOP`.
-                            DecorationParts::BOTTOM => {
-                                let x = (rect.x.unsigned_abs() * scale) - visible_border_size;
-                                Rect::from_xywh(x as f32, 0., (rect.width - 2 * x) as f32, visible_border_size as f32)
-                            }
+                            P::BOTTOM => Rect::from_xywh(x as f32, 0., rect.width.saturating_sub(2 * x) as f32, b as f32),
                             _ => None,
                         };
 
@@ -378,7 +342,10 @@ where
     }
 
     fn update_wm_capabilities(&mut self, wm_capabilities: WindowManagerCapabilities) {
-        self.dirty |= self.wm_capabilities != wm_capabilities;
+        if self.wm_capabilities == wm_capabilities {
+            return;
+        }
+        self.dirty = true;
         self.wm_capabilities = wm_capabilities;
         self.buttons.update_wm_capabilities(wm_capabilities);
         if let Some(decorations) = &self.decorations {
@@ -420,31 +387,22 @@ where
     }
 
     fn subtract_borders(&self, width: NonZeroU32, height: NonZeroU32) -> (Option<NonZeroU32>, Option<NonZeroU32>) {
-        if self.decorations.is_none() || self.state.contains(WindowState::FULLSCREEN) {
-            (Some(width), Some(height))
-        } else {
-            (Some(width), NonZeroU32::new(height.get().saturating_sub(header_size())))
-        }
+        (Some(width), NonZeroU32::new(height.get().saturating_sub(self.header_height())))
     }
 
     fn add_borders(&self, width: u32, height: u32) -> (u32, u32) {
-        if self.decorations.is_none() || self.state.contains(WindowState::FULLSCREEN) {
-            (width, height)
-        } else {
-            (width, height + header_size())
-        }
+        (width, height.saturating_add(self.header_height()))
     }
 
     fn location(&self) -> (i32, i32) {
-        if self.decorations.is_none() || self.state.contains(WindowState::FULLSCREEN) {
-            (0, 0)
-        } else {
-            (0, -(header_size() as i32))
-        }
+        (0, -(self.header_height() as i32))
     }
 
     fn set_title(&mut self, title: impl Into<String>) {
         let new_title = title.into();
+        if self.title.as_ref() == Some(&new_title) {
+            return;
+        }
         if let Some(title_text) = self.title_text.as_mut() {
             title_text.update_title(new_title.clone());
         }
@@ -459,7 +417,15 @@ where
             FrameClick::Normal => {
                 self.mouse.click(timestamp, pressed, self.resizable, &self.state, &self.wm_capabilities)
             }
-            FrameClick::Alternate => self.mouse.alternate_click(pressed, &self.state, &self.wm_capabilities),
+            FrameClick::Alternate => {
+                // A window that cannot be resized cannot be maximized either.
+                let caps = if self.resizable {
+                    self.wm_capabilities
+                } else {
+                    self.wm_capabilities - WindowManagerCapabilities::MAXIMIZE
+                };
+                self.mouse.alternate_click(pressed, &self.state, &caps)
+            }
             _ => None,
         };
         self.dirty |= was_pressed != self.mouse.pressed;
@@ -475,14 +441,31 @@ where
 
     fn click_point_moved(&mut self, _timestamp: Duration, surface: &ObjectId, x: f64, y: f64) -> Option<CursorIcon> {
         let decorations = self.decorations.as_ref()?;
-        let location = decorations.find_surface(surface);
-        if location == Location::None {
-            return None;
-        }
+        let idx = decorations.parts().find(|(_, part)| &part.surface.id() == surface)?.0;
 
         let old_location = self.mouse.location;
 
-        let location = self.precise_location(location, decorations, x, y);
+        let w = decorations.header().surface_rect.width;
+        let h = decorations.side_height();
+        let corner = RESIZE_HANDLE_CORNER_SIZE;
+        let edge = |p: f64, len: u32, first, middle, last| {
+            Location::Edge(if p <= corner as f64 {
+                first
+            } else if p >= len.saturating_sub(corner) as f64 {
+                last
+            } else {
+                middle
+            })
+        };
+        let x0 = x - BORDER_SIZE as f64;
+        let location = match idx {
+            P::HEADER => self.buttons.find_button(x, y, w),
+            P::TOP => edge(x0, w, Edge::TopLeft, Edge::Top, Edge::TopRight),
+            P::BOTTOM => edge(x0, w, Edge::BottomLeft, Edge::Bottom, Edge::BottomRight),
+            P::LEFT => edge(y, h, Edge::TopLeft, Edge::Left, Edge::BottomLeft),
+            P::RIGHT => edge(y, h, Edge::TopRight, Edge::Right, Edge::BottomRight),
+            _ => unreachable!(),
+        };
         let new_cursor = self.mouse.moved(location, x, y, self.resizable);
 
         // Set dirty if we moved the cursor between the buttons.
@@ -581,25 +564,31 @@ fn draw_headerbar(
         let end = right_buttons_start_x - offset_x;
         let start = if x > start && x + text_w < end { x } else { start };
         let x = start.max(margin_h + offset_x);
-        if let Some(clip) = Rect::from_xywh(start, 0., end - start, canvas_h) {
-            if let Some(mut mask) = Mask::new(canvas_w as u32, canvas_h as u32) {
-                mask.fill_path(&PathBuilder::from_rect(clip), FillRule::Winding, false, Transform::identity());
-                pixmap.draw_pixmap(
-                    x.round() as i32,
-                    y as i32,
-                    text_pixmap.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    Some(&mask),
-                );
+        if end > start {
+            let mask = if x.round() + text_w > end || x.round() < start {
+                Rect::from_xywh(start, 0., end - start, canvas_h).and_then(|clip| {
+                    let mut mask = Mask::new(pixmap.width(), pixmap.height())?;
+                    mask.fill_path(&PathBuilder::from_rect(clip), FillRule::Winding, false, Transform::identity());
+                    Some(mask)
+                })
             } else {
-                log::error!("Invalid mask width and height: w: {}, h: {}", canvas_w as u32, canvas_h as u32);
-            }
+                None
+            };
+            pixmap.draw_pixmap(
+                x.round() as i32,
+                y as i32,
+                text_pixmap.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                mask.as_ref(),
+            );
         }
     }
 
     // Draw the buttons.
-    buttons.draw(margin_h, header_w, scale, colors, mouse, pixmap, resizable, state);
+    for b in buttons.visible(margin_h, header_w) {
+        let _ = b.draw(scale, colors, mouse, pixmap, resizable, state);
+    }
 }
 
 #[must_use]
