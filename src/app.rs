@@ -4823,22 +4823,17 @@ fn replies_apply_once_and_only_to_the_original_session() {
 
 #[cfg(test)]
 #[test]
-fn the_view_declares_only_visible_covers() {
-    let mut app = App {
-        session: Some(Session::new(crate::api::Server::default())),
-        route: "songs".into(),
+fn compact_rows_and_recent_covers_follow_the_view() {
+    let mut app = test_app();
+    app.route = "songs".into();
+    let song = |cover: &str| Song {
+        id: cover.into(),
+        cover: cover.into(),
         ..Default::default()
     };
-    let mut songs: Vec<_> = (0..150)
-        .map(|n| Song {
-            id: n.to_string(),
-            cover: format!("c{n}").into(),
-            ..Default::default()
-        })
-        .collect();
-    songs[2].cover = "".into();
-    let data: AnyData = Arc::new((songs, 150usize));
-    app.cache.insert("songs".into(), (Instant::now(), data));
+    let songs = vec![song("c0"), song("")];
+    app.cache
+        .insert("songs".into(), (Instant::now(), Arc::new((songs, 2usize))));
     let has = |a: &App, k: &str| {
         a.covers
             .frame
@@ -4847,41 +4842,18 @@ fn the_view_declares_only_visible_covers() {
             .any(|(id, z)| id == k && *z == 128)
     };
     drop(app.view());
-    assert!(has(&app, "c0"));
-    assert!(!has(&app, "c149"));
-    assert!(!has(&app, ""));
+    assert!(has(&app, "c0") && !has(&app, ""));
     let _ = app.handle(Message::Covers);
     drop(app.view());
     assert_eq!(*app.covers.frame.borrow(), app.covers.shown);
-    app.scrolls.insert("songs".into(), (4000.0, 648.0));
-    drop(app.view());
-    assert!(has(&app, "c70"));
-    assert!(!has(&app, "c0") && !has(&app, "c149"));
     app.cfg.settings.compact = true;
     drop(app.view());
     assert!(app.covers.frame.borrow().is_empty());
     app.cfg.settings.compact = false;
-    app.panel = 2;
-    app.queue = app
-        .data::<Page<Song>>("songs")
-        .expect("songs")
-        .0
-        .clone()
-        .into();
     app.route = "settings".into();
-    drop(app.view());
-    assert!(has(&app, "c3") && !has(&app, "c99"));
-    app.queue_y = 6000.0;
-    drop(app.view());
-    assert!(has(&app, "c99") && !has(&app, "c3"));
+    app.panel = 2;
     app.recent_tab = true;
-    drop(app.history());
-    assert_eq!(app.queue_y, 6000.0);
-    app.queue_y = 0.0;
-    app.recent.push(Song {
-        cover: "recent".into(),
-        ..Default::default()
-    });
+    app.recent.push(song("recent"));
     drop(app.view());
     assert!(has(&app, "recent"));
     app.recent[0].cover = "recent#1".into();
@@ -4891,11 +4863,8 @@ fn the_view_declares_only_visible_covers() {
     drop(app.view());
     let _ = app.handle(Message::Covers);
     assert!(app.covers.want.contains(&("recent#2".into(), 128)));
-    app.recent.extend((1..50).map(|n| Song {
-        id: format!("p{n}"),
-        cover: format!("past{n}").into(),
-        ..Default::default()
-    }));
+    app.recent
+        .extend((1..50).map(|n| song(&format!("past{n}"))));
     drop(app.view());
     assert!(!has(&app, "past49"));
     app.queue_y = 2600.0;
@@ -4959,17 +4928,20 @@ async fn a_new_queue_stops_the_previous_download() {
     assert!(a.play_stop.is_some());
     let _ = a.q_clear();
     assert!(a.play_stop.is_none());
-    drain(&mut a, t).await;
+    drain(&mut a, t, |_| false).await;
     assert!(a.toast.is_none() && a.queue.is_empty());
 }
 
 #[cfg(test)]
-async fn drain(a: &mut App, t: Task<Message>) {
+async fn drain(a: &mut App, t: Task<Message>, done: impl Fn(&App) -> bool) {
     use iced::futures::StreamExt;
     let mut s = iced_test::runtime::task::into_stream(t).expect("a stream");
     while let Some(x) = s.next().await {
         if let iced_test::runtime::Action::Output(m) = x {
             let _ = a.handle(m);
+            if done(a) {
+                break;
+            }
         }
     }
 }
@@ -4977,21 +4949,11 @@ async fn drain(a: &mut App, t: Task<Message>) {
 #[cfg(test)]
 #[tokio::test]
 async fn a_canceled_edit_releases_the_playlist() {
-    use iced::futures::StreamExt;
     let mut a = test_app();
     let edit = |a: &mut App| a.pl_send("p".into(), "Added to", vec!["s".into()], Vec::new());
     drop(edit(&mut a));
-    let mut stream = iced_test::runtime::task::into_stream(edit(&mut a)).expect("playlist edit");
-    let finish = async {
-        while let Some(action) = stream.next().await {
-            if let iced_test::runtime::Action::Output(m) = action {
-                let _ = a.handle(m);
-                if a.dirty.is_empty() {
-                    break;
-                }
-            }
-        }
-    };
+    let t = edit(&mut a);
+    let finish = drain(&mut a, t, |a: &App| a.dirty.is_empty());
     tokio::time::timeout(Duration::from_secs(2), finish)
         .await
         .expect("playlist reply");
@@ -5034,15 +4996,15 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     assert_eq!(a.position, 35.0);
     let old = a.save_queue();
     assert!(a.save_stop.is_none());
-    tokio::time::timeout(Duration::from_secs(1), drain(&mut a, wait))
+    tokio::time::timeout(Duration::from_secs(1), drain(&mut a, wait, |_| false))
         .await
         .expect("the old timer stops");
     let _ = a.q_clear();
     let clear = a.save_queue();
     *a.save_lock.lock().await = a.save_seq;
-    drain(&mut a, old).await;
+    drain(&mut a, old, |_| false).await;
     assert!(a.toast.is_none() && a.save_dirty);
-    drain(&mut a, clear).await;
+    drain(&mut a, clear, |_| false).await;
     assert!(a.toast.is_none() && !a.save_dirty);
     assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_none());
 }
@@ -5070,18 +5032,18 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         &a.queue[1],
         &a.data::<Lib>("lib").expect("library").songs[1]
     ));
-    drop(a.view());
-    assert_eq!(
-        a.data::<Lib>("lib").expect("library").duration.get(),
-        Some(&30.0)
-    );
+    let duration = |a: &App| {
+        drop(a.view());
+        a.data::<Lib>("lib")
+            .expect("library")
+            .duration
+            .get()
+            .copied()
+    };
+    assert_eq!(duration(&a), Some(30.0));
     let _ = a.update(Message::Star(vec!["a".into()], false));
     assert_eq!(a.songs_of("liked").expect("liked").0.len(), 1);
-    drop(a.view());
-    assert_eq!(
-        a.data::<Lib>("lib").expect("library").duration.get(),
-        Some(&15.0)
-    );
+    assert_eq!(duration(&a), Some(15.0));
     assert_eq!(a.current_song().expect("playing").id, "a");
     let key = "playlist:p";
     let p = Playlist {
@@ -5089,13 +5051,8 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         name: "Mix".into(),
         ..Default::default()
     };
-    a.cache.insert(
-        key.into(),
-        (
-            Instant::now(),
-            Arc::new((p, vec![song("b"), song("a"), song("b")])),
-        ),
-    );
+    let page = (p, vec![song("b"), song("a"), song("b")]);
+    a.cache.insert(key.into(), (Instant::now(), Arc::new(page)));
     let _ = a.update(Message::Nav(key.into()));
     a.pl_sort = 1;
     let _ = a.update(Message::Noop);
@@ -5137,12 +5094,8 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     };
     a.cache
         .insert("lib".into(), (Instant::now(), Arc::new(lib)));
-    let lists: Lists = [(
-        "p".into(),
-        ("v1".into(), vec!["b".into(), "a".into(), "b".into()]),
-    )]
-    .into_iter()
-    .collect();
+    let entries = ["b", "a", "b"].map(String::from).into();
+    let lists = Lists::from([("p".into(), ("v1".into(), entries))]);
     a.cache
         .insert("lists".into(), (Instant::now(), Arc::new(lists)));
     let songs = vec![song("a", "Z"), song("b", "A"), song("c", "A")];
@@ -5154,10 +5107,8 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let empty = Arc::new((Vec::<Song>::new(), 0usize));
     let _ = a.update(Message::Loaded("songs".into(), 0, Ok(empty)));
     let _ = a.update(Message::PlayAt("songs".into(), 1));
-    assert_eq!(
-        a.queue.iter().map(|s| s.id.as_str()).collect::<String>(),
-        "bca"
-    );
+    let ids = |q: &Queue| q.iter().map(|s| s.id.as_str()).collect::<String>();
+    assert_eq!(ids(&a.queue), "bca");
     assert_eq!(a.current_song().expect("playing").id, "c");
     assert!(std::ptr::eq(
         &a.queue[1],
@@ -5166,14 +5117,8 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let saved = a.queue.clone();
     let _ = a.update(Message::Queue(vec![song("d", "D"), song("e", "E")], true));
     let _ = a.update(Message::QDel(2));
-    assert_eq!(
-        a.queue.iter().map(|s| s.id.as_str()).collect::<String>(),
-        "bcea"
-    );
-    assert_eq!(
-        saved.iter().map(|s| s.id.as_str()).collect::<String>(),
-        "bca"
-    );
+    assert_eq!(ids(&a.queue), "bcea");
+    assert_eq!(ids(&saved), "bca");
     a.qmove = Some((3, 2));
     let _ = a.q_drop();
     assert_eq!(a.queue[2].id, "a");
@@ -5187,14 +5132,8 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let _ = a.update(Message::PlayCtx("songs".into(), 0));
     assert_eq!(a.queue.len(), 3);
     let _ = a.update(Message::Nav("playlist:p".into()));
-    let rows = a
-        .songs_of("playlist:p")
-        .expect("playlist")
-        .0
-        .iter()
-        .map(|s| s.id.as_str())
-        .collect::<String>();
-    assert_eq!(rows, "bab");
+    let rows = a.songs_of("playlist:p").expect("playlist").0;
+    assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
     let _ = a.type_search("Z".into(), true, false);
     assert_eq!(
         crate::pages::add_songs(&a).next().expect("local match").id,

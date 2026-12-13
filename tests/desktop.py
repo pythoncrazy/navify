@@ -25,6 +25,7 @@ favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="202
              for i in range(3)]
 mix = favorites.copy()
 removals = []
+covers = []
 
 
 class Library(BaseHTTPRequestHandler):
@@ -98,6 +99,8 @@ class Library(BaseHTTPRequestHandler):
                 return
             favorites[:] = [s for s in favorites if s["id"] != key]
         image = method == "getCoverArt"
+        if image:
+            covers.append((key, q.get("size")))
         body = art if image else json.dumps({"subsonic-response": data}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "image/png" if image else "application/json")
@@ -122,7 +125,9 @@ def desktop(app, warm):
         time.sleep(0.25)
 
     def scroll(steps):
-        x("mousemove", 1218, 540, "click", "--repeat", steps, "--delay", 55, 5, "mousemove", 5, 5)
+        down = steps > 0
+        x("mousemove", 1218, 540, "click", "--repeat", abs(steps), "--delay",
+          55 if down else 20, 5 if down else 4, "mousemove", 5, 5)
 
     def pixels(area):
         return sp.check_output(["import", "-window", win, "-crop", area, "-depth", "8", "rgb:-"], timeout=5)
@@ -163,6 +168,9 @@ def desktop(app, warm):
         time.sleep(0.4)
         click(140, 308)
         wait("s1")
+        wait("s0")
+        assert ("s0", "128") in covers and ("s1", "128") in covers
+        assert all(k for k, _ in covers), covers
         assert ("getCoverArt", "s99") not in requests
         x("mousemove", 488, 605, "click", "--repeat", 2, "--delay", 90, 1, "mousemove", 5, 5)
         assert loading.wait(5)
@@ -183,6 +191,38 @@ def desktop(app, warm):
         x("key", "space", "sleep", 0.3, "key", "space")
         wait("s0", "savePlayQueue", 3)
         assert saves[-1] == ("s1", ["s0", "s1", "s0", "s1"] + [f"s{i}" for i in range(2, 250)]), saves[-1]
+        x("key", "Escape")
+        time.sleep(0.2)
+        for _ in range(22):
+            if ("getCoverArt", "s70") in requests:
+                break
+            scroll(2)
+            time.sleep(0.12)
+        wait("s70")
+        assert ("s70", "128") in covers
+        assert ("getCoverArt", "s99") not in requests
+        assert covers.count(("s0", "128")) == 1
+        scroll(-40)
+        time.sleep(0.4)
+        assert ("getCoverArt", "s99") not in requests
+        x("key", "alt+shift+q")
+        time.sleep(0.4)
+        assert ("getCoverArt", "s99") not in requests
+        panel = "270x440+970+194"
+        top = pixels(panel)
+        scroll(60)
+        wait("s99")
+        assert ("s99", "128") in covers
+        time.sleep(0.4)
+        bottom = pixels(panel)
+        assert bottom != top
+        click(1100, 99)
+        time.sleep(0.3)
+        assert pixels(panel) != bottom
+        click(1000, 99)
+        wait_pixels(panel, bottom)
+        x("key", "alt+shift+q")
+        time.sleep(0.3)
         x("key", "alt+shift+j")
         wait("s1", "getLyricsBySongId")
         x("key", "alt+shift+j")
@@ -276,7 +316,7 @@ def desktop(app, warm):
             assert [k for m, k in requests if m == "unstar"] == ["fav1", "fav0", "fav1"]
     x("key", "alt+shift+h")
     time.sleep(0.6)
-    x("mousemove", 1218, 540, "click", "--repeat", 40, "--delay", 20, 4, "mousemove", 5, 5)
+    scroll(-40)
     time.sleep(0.4)
     click(664, 112)
     wait("mix", "getPlaylist")
@@ -343,6 +383,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             saves.clear()
             edits.clear()
             removals.clear()
+            covers.clear()
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
                     desktop(app, warm)
