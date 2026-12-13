@@ -5,8 +5,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::common::SideData;
-
 use super::{MapResult, Mapper, PacketParser};
 
 use symphonia_common::xiph::audio::opus;
@@ -16,10 +14,7 @@ use symphonia_core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia_core::errors::Result;
 use symphonia_core::formats::Track;
 use symphonia_core::io::{BufReader, ReadBytes};
-use symphonia_core::meta::MetadataBuilder;
-
 use symphonia_core::units::Duration;
-use symphonia_metadata::embedded::vorbis::{self, VORBIS_COMMENT_METADATA_INFO};
 
 use log::warn;
 
@@ -67,67 +62,43 @@ pub fn detect(serial: u32, buf: &[u8]) -> Result<Option<Box<dyn Mapper>>> {
     Ok(Some(mapper))
 }
 
-pub struct OpusPacketParser {}
+struct OpusPacketParser;
 
 impl PacketParser for OpusPacketParser {
     fn parse_next_packet_dur(&mut self, packet: &[u8]) -> (Duration, Duration) {
-        // See https://www.rfc-editor.org/rfc/rfc6716
-        // Read TOC (Table Of Contents) byte which is the first byte in the opus data.
-        let toc_byte = match packet.first() {
-            Some(b) => b,
-            None => {
-                warn!("opus packet empty");
-                return (Duration::ZERO, Duration::ZERO);
-            }
+        // See https://www.rfc-editor.org/rfc/rfc6716 page 14. Durations are in samples.
+        let Some(&toc) = packet.first() else {
+            warn!("opus packet empty");
+            return (Duration::ZERO, Duration::ZERO);
         };
-        // The configuration number is the 5 most significant bits. Shift out 3 least significant
-        // bits.
-        let configuration_number = toc_byte >> 3; // max 2^5-1 = 31
-
-        // The configuration number maps to packet length according to this lookup table.
-        // See https://www.rfc-editor.org/rfc/rfc6716 top half of page 14.
-        // Numbers are in milliseconds in the rfc. Down below they are in TimeBase units, so
-        // 10ms = 10*48.
-        #[rustfmt::skip]
-        const CONFIGURATION_NUMBER_TO_FRAME_DURATION: [u32; 32] = [
-            10*48, 20*48, 40*48, 60*48,
-            10*48, 20*48, 40*48, 60*48,
-            10*48, 20*48, 40*48, 60*48,
-            10*48, 20*48,
-            10*48, 20*48,
-            (2.5*48.0) as u32, 5*48, 10*48, 20*48,
-            (2.5*48.0) as u32, 5*48, 10*48, 20*48,
-            (2.5*48.0) as u32, 5*48, 10*48, 20*48,
-            (2.5*48.0) as u32, 5*48, 10*48, 20*48,
-        ];
-        // Look up the frame length.
-        let frame_duration =
-            CONFIGURATION_NUMBER_TO_FRAME_DURATION[configuration_number as usize] as u64;
-
-        // Look up the number of frames in the packet.
-        // See https://www.rfc-editor.org/rfc/rfc6716 bottom half of page 14.
-        let c = toc_byte & 0b11; // Note: it's actually called "c" in the rfc.
-        let num_frames = match c {
+        let config = toc >> 3;
+        let samples = match config {
+            0..=11 => [480u64, 960, 1920, 2880][usize::from(config & 3)],
+            12..=15 => 480 << (config & 1),
+            _ => 120 << (config & 3),
+        };
+        let frames = match toc & 3 {
             0 => 1,
             1 | 2 => 2,
-            3 => match packet.get(1) {
-                Some(byte) => {
-                    // TOC byte is followed by number of frames. See page 18 section 3.2.5 code 3
-                    let m = byte & 0b111111; // Note: it's actually called "M" in the rfc.
-                    m as u64
-                }
-                None => {
-                    // What to do here? I'd like to return an error but this is an infalliable
-                    // trait.
-                    warn!("opus code 3 packet with no following byte containing number of frames");
-                    return (Duration::ZERO, Duration::ZERO);
-                }
-            },
-            _ => unreachable!("masked 2 bits"),
+            _ => packet.get(1).map_or(0, |b| u64::from(b & 0x3f)),
         };
-        // Look up the packet length and return it.
-        (Duration::new(frame_duration * num_frames), Duration::ZERO)
+        let n = samples * frames;
+        if n == 0 || n > 5760 {
+            warn!("invalid opus packet duration");
+            return (Duration::ZERO, Duration::ZERO);
+        }
+        (Duration::new(n), Duration::ZERO)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn opus_packet_lengths() {
+    let samples = |packet: &[u8]| OpusPacketParser.parse_next_packet_dur(packet).0;
+    assert_eq!(samples(&[0x83, 0xf0]), Duration::new(5760));
+    assert_eq!(samples(&[0x83, 49]), Duration::ZERO);
+    assert_eq!(samples(&[0x83]), Duration::ZERO);
+    assert_eq!(samples(&[0x19]), Duration::new(5760));
 }
 
 struct OpusMapper {
@@ -140,10 +111,6 @@ impl Mapper for OpusMapper {
         "opus"
     }
 
-    fn reset(&mut self) {
-        // Nothing to do.
-    }
-
     fn track(&self) -> &Track {
         &self.track
     }
@@ -153,12 +120,12 @@ impl Mapper for OpusMapper {
     }
 
     fn make_parser(&self) -> Option<Box<dyn super::PacketParser>> {
-        Some(Box::new(OpusPacketParser {}))
+        Some(Box::new(OpusPacketParser))
     }
 
     fn map_packet(&mut self, packet: &[u8]) -> Result<MapResult> {
         if !self.need_comment {
-            let (dur, discard) = OpusPacketParser {}.parse_next_packet_dur(packet);
+            let (dur, discard) = OpusPacketParser.parse_next_packet_dur(packet);
             Ok(MapResult::StreamData { dur, discard })
         }
         else {
@@ -170,16 +137,9 @@ impl Mapper for OpusMapper {
 
             if sig == *OGG_OPUS_COMMENT_SIGNATURE {
                 // This packet should be a metadata packet containing a Vorbis Comment.
-                let mut builder = MetadataBuilder::new(VORBIS_COMMENT_METADATA_INFO);
-                let mut side_data = Default::default();
-
-                vorbis::read_vorbis_comment(&mut reader, &mut builder, &mut side_data)?;
-
-                let rev = builder.build();
-
+                let data = super::comment(&mut reader)?;
                 self.need_comment = false;
-
-                Ok(MapResult::SideData { data: SideData::Metadata { rev, side_data } })
+                Ok(data)
             }
             else {
                 warn!("ogg (opus): invalid packet type");

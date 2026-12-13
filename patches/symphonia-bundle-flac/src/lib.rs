@@ -17,6 +17,7 @@
 mod decoder;
 mod demuxer;
 mod frame;
+pub use frame::packet_samples;
 mod parser;
 mod validate;
 

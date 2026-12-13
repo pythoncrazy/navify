@@ -3909,6 +3909,7 @@ name = "symphonia-format-ogg"
 version = "0.6.1"
 dependencies = [
  "log",
+ "symphonia-bundle-flac",
  "symphonia-common",
  "symphonia-core",
  "symphonia-metadata",

@@ -9,7 +9,10 @@ use super::common::SideData;
 
 use symphonia_core::errors::Result;
 use symphonia_core::formats::Track;
+use symphonia_core::io::BufReader;
+use symphonia_core::meta::MetadataBuilder;
 use symphonia_core::units::{Duration, Timestamp};
+use symphonia_metadata::embedded::vorbis::{VORBIS_COMMENT_METADATA_INFO, read_vorbis_comment};
 
 mod flac;
 mod opus;
@@ -17,12 +20,13 @@ mod vorbis;
 
 /// Detect a `Mapper` for a logical stream given the identification packet of the stream.
 pub fn detect(serial: u32, buf: &[u8]) -> Result<Option<Box<dyn Mapper>>> {
-    let mapper = flac::detect(serial, buf)?
-        .or(vorbis::detect(serial, buf)?)
-        .or(opus::detect(serial, buf)?)
-        .or_else(make_null_mapper);
+    for detect in [flac::detect, vorbis::detect, opus::detect] {
+        if let Some(mapper) = detect(serial, buf)? {
+            return Ok(Some(mapper));
+        }
+    }
 
-    Ok(mapper)
+    Ok(Some(Box::new(NullMapper(Track::new(0)))))
 }
 
 /// Result of a packet map operation.
@@ -49,7 +53,7 @@ pub trait Mapper: Send + Sync {
     fn name(&self) -> &'static str;
 
     /// Soft-reset the mapper after a discontinuity in packets.
-    fn reset(&mut self);
+    fn reset(&mut self) {}
 
     /// Gets an immutable reference to the `Track` for the stream belonging to this `Mapper`. If
     /// the stream is not ready then the track may be incomplete.
@@ -82,19 +86,7 @@ pub trait Mapper: Send + Sync {
     }
 }
 
-fn make_null_mapper() -> Option<Box<dyn Mapper>> {
-    Some(Box::new(NullMapper::new()))
-}
-
-struct NullMapper {
-    track: Track,
-}
-
-impl NullMapper {
-    fn new() -> Self {
-        NullMapper { track: Track::new(0) }
-    }
-}
+struct NullMapper(Track);
 
 impl Mapper for NullMapper {
     fn name(&self) -> &'static str {
@@ -102,19 +94,15 @@ impl Mapper for NullMapper {
     }
 
     fn track(&self) -> &Track {
-        &self.track
+        &self.0
     }
 
     fn track_mut(&mut self) -> &mut Track {
-        &mut self.track
-    }
-
-    fn reset(&mut self) {
-        // Nothing to do!
+        &mut self.0
     }
 
     fn make_parser(&self) -> Option<Box<dyn PacketParser>> {
-        Some(Box::new(NullPacketParser {}))
+        Some(Box::new(NullPacketParser))
     }
 
     fn map_packet(&mut self, _: &[u8]) -> Result<MapResult> {
@@ -122,10 +110,19 @@ impl Mapper for NullMapper {
     }
 }
 
-struct NullPacketParser {}
+struct NullPacketParser;
 
 impl PacketParser for NullPacketParser {
     fn parse_next_packet_dur(&mut self, _: &[u8]) -> (Duration, Duration) {
         (Duration::ZERO, Duration::ZERO)
     }
+}
+
+/// Read a Vorbis comment packet into a metadata revision side data result.
+fn comment(reader: &mut BufReader<'_>) -> Result<MapResult> {
+    let mut builder = MetadataBuilder::new(VORBIS_COMMENT_METADATA_INFO);
+    let mut side_data = Default::default();
+    read_vorbis_comment(reader, &mut builder, &mut side_data)?;
+    let rev = builder.build();
+    Ok(MapResult::SideData { data: SideData::Metadata { rev, side_data } })
 }

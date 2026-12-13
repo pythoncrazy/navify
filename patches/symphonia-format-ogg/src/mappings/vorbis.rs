@@ -6,7 +6,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::{MapResult, Mapper, PacketParser};
-use crate::common::SideData;
 
 use symphonia_common::xiph::audio::vorbis::*;
 use symphonia_core::codecs::CodecParameters;
@@ -15,9 +14,7 @@ use symphonia_core::codecs::audio::well_known::CODEC_ID_VORBIS;
 use symphonia_core::errors::{Result, decode_error, unsupported_error};
 use symphonia_core::formats::Track;
 use symphonia_core::io::{BitReaderRtl, BufReader, ReadBitsRtl, ReadBytes};
-use symphonia_core::meta::MetadataBuilder;
 use symphonia_core::units::Duration;
-use symphonia_metadata::embedded::vorbis::*;
 
 use log::warn;
 
@@ -42,6 +39,7 @@ const VORBIS_BLOCKSIZE_MIN: u8 = 6;
 /// The maximum block size (8192) expressed as a power-of-2 exponent.
 const VORBIS_BLOCKSIZE_MAX: u8 = 13;
 
+#[derive(Clone, Copy)]
 struct VorbisPacketParser {
     modes_block_flags: u64,
     num_modes: u8,
@@ -50,60 +48,30 @@ struct VorbisPacketParser {
     prev_bs_exp: Option<u8>,
 }
 
-impl VorbisPacketParser {
-    fn new(bs0_exp: u8, bs1_exp: u8, num_modes: u8, modes_block_flags: u64) -> Self {
-        Self { bs0_exp, bs1_exp, num_modes, modes_block_flags, prev_bs_exp: None }
-    }
-
-    fn reset(&mut self) {
-        self.prev_bs_exp = None;
-    }
-}
-
 impl PacketParser for VorbisPacketParser {
     fn parse_next_packet_dur(&mut self, packet: &[u8]) -> (Duration, Duration) {
-        let mut bs = BitReaderRtl::new(packet);
-
-        // First bit must be 0 to indicate audio packet.
-        match bs.read_bool() {
-            Ok(bit) if !bit => (),
-            _ => return (Duration::ZERO, Duration::ZERO),
-        }
-
-        // Number of bits for the mode number.
-        let mode_num_bits = ilog(u32::from(self.num_modes) - 1);
-
-        // Read the mode number.
-        let mode_num = match bs.read_bits_leq32(mode_num_bits) {
-            Ok(mode_num) => mode_num as u8,
-            _ => return (Duration::ZERO, Duration::ZERO),
-        };
-
-        // Determine the current block size.
-        let cur_bs_exp = if mode_num < self.num_modes {
-            let block_flag = (self.modes_block_flags >> mode_num) & 1;
-            if block_flag == 1 { self.bs1_exp } else { self.bs0_exp }
-        }
-        else {
+        // First bit must be 0 to indicate an audio packet.
+        let Some(&first) = packet.first().filter(|b| **b & 1 == 0) else {
             return (Duration::ZERO, Duration::ZERO);
         };
 
-        // Calculate the duration and number of frames to discard.
-        let cur_block_n = 1u64 << cur_bs_exp;
-
-        let (dur, discard) = if let Some(prev_bs_exp) = self.prev_bs_exp {
-            let prev_block_n = 1 << prev_bs_exp;
-            // Have previous block, do not discard any frames.
-            ((prev_block_n >> 2) + (cur_block_n >> 2), 0)
+        // Read the mode number and determine the current block size.
+        let bits = ilog(u32::from(self.num_modes) - 1);
+        let mode = (first >> 1) & ((1u8 << bits) - 1);
+        if mode >= self.num_modes {
+            return (Duration::ZERO, Duration::ZERO);
         }
-        else {
-            // Do not have previous block, all lapped frames will be disarded.
-            (cur_block_n >> 1, cur_block_n >> 1)
-        };
 
-        self.prev_bs_exp = Some(cur_bs_exp);
+        let long = self.modes_block_flags & (1u64 << mode) != 0;
+        let exp = if long { self.bs1_exp } else { self.bs0_exp };
+        let cur = 1u64 << exp;
 
-        (Duration::new(dur), Duration::new(discard))
+        // Calculate the duration and number of frames to discard. Without a previous block, all
+        // lapped frames are discarded.
+        match self.prev_bs_exp.replace(exp) {
+            Some(prev) => (Duration::new(((1u64 << prev) + cur) >> 2), Duration::ZERO),
+            None => (Duration::new(cur >> 1), Duration::new(cur >> 1)),
+        }
     }
 }
 
@@ -173,24 +141,14 @@ impl Mapper for VorbisMapper {
     }
 
     fn reset(&mut self) {
-        if let Some(parser) = &mut self.parser {
-            parser.reset()
+        if let Some(p) = &mut self.parser {
+            p.prev_bs_exp = None;
         }
     }
 
     fn make_parser(&self) -> Option<Box<dyn PacketParser>> {
-        match &self.parser {
-            Some(base_parser) => {
-                let parser = Box::new(VorbisPacketParser::new(
-                    base_parser.bs0_exp,
-                    base_parser.bs1_exp,
-                    base_parser.num_modes,
-                    base_parser.modes_block_flags,
-                ));
-                Some(parser)
-            }
-            _ => None,
-        }
+        let parser = VorbisPacketParser { prev_bs_exp: None, ..self.parser? };
+        Some(Box::new(parser))
     }
 
     fn map_packet(&mut self, packet: &[u8]) -> Result<MapResult> {
@@ -220,16 +178,7 @@ impl Mapper for VorbisMapper {
 
             // Handle each header packet type specifically.
             match packet_type {
-                VORBIS_PACKET_TYPE_COMMENT => {
-                    let mut builder = MetadataBuilder::new(VORBIS_COMMENT_METADATA_INFO);
-                    let mut side_data = Default::default();
-
-                    read_vorbis_comment(&mut reader, &mut builder, &mut side_data)?;
-
-                    let rev = builder.build();
-
-                    Ok(MapResult::SideData { data: SideData::Metadata { rev, side_data } })
-                }
+                VORBIS_PACKET_TYPE_COMMENT => super::comment(&mut reader),
                 VORBIS_PACKET_TYPE_SETUP => {
                     // Safety: Audio codec parameters are always available if mapper is
                     // instantiated.
@@ -255,26 +204,8 @@ impl Mapper for VorbisMapper {
                     audio_codec_params.with_extra_data(extra_data.into_boxed_slice());
 
                     // Try to read the setup header.
-                    if let Ok(modes) = read_setup(&mut BufReader::new(packet), &self.ident) {
-                        let num_modes = modes.len();
-                        let mut modes_block_flags = 0;
-
-                        assert!(num_modes <= 64);
-
-                        for (i, mode) in modes.iter().enumerate() {
-                            if mode.block_flag {
-                                modes_block_flags |= 1 << i;
-                            }
-                        }
-
-                        let parser = VorbisPacketParser::new(
-                            self.ident.bs0_exp,
-                            self.ident.bs1_exp,
-                            num_modes as u8,
-                            modes_block_flags,
-                        );
-
-                        self.parser.replace(parser);
+                    if let Ok(parser) = read_setup(&mut reader, &self.ident) {
+                        self.parser = Some(parser);
                     }
 
                     self.has_setup_header = true;
@@ -370,57 +301,70 @@ fn read_ident_header<B: ReadBytes>(reader: &mut B) -> Result<IdentHeader> {
     Ok(IdentHeader { n_channels, sample_rate, bs0_exp, bs1_exp })
 }
 
-fn read_setup(reader: &mut BufReader<'_>, ident: &IdentHeader) -> Result<Vec<Mode>> {
-    // The packet type must be an setup header.
-    let packet_type = reader.read_u8()?;
-
-    if packet_type != VORBIS_PACKET_TYPE_SETUP {
-        return decode_error("ogg (vorbis): invalid packet type for setup header");
-    }
-
-    // Next, the setup packet signature must be correct.
-    let mut packet_sig_buf = [0; 6];
-    reader.read_buf_exact(&mut packet_sig_buf)?;
-
-    if packet_sig_buf != VORBIS_HEADER_PACKET_SIGNATURE {
-        return decode_error("ogg (vorbis): invalid setup header signature");
-    }
-
+fn read_setup(reader: &mut BufReader<'_>, ident: &IdentHeader) -> Result<VorbisPacketParser> {
     // The remaining portion of the setup header packet is read bitwise.
     let mut bs = BitReaderRtl::new(reader.read_buf_bytes_available_ref());
 
     // Skip the codebooks.
-    skip_codebooks(&mut bs)?;
+    for _ in 0..=bs.read_bits_leq32(8)? {
+        skip_codebook(&mut bs)?;
+    }
 
     // Skip the time-domain transforms (placeholders in Vorbis 1).
-    skip_time_domain_transforms(&mut bs)?;
+    for _ in 0..=bs.read_bits_leq32(6)? {
+        if bs.read_bits_leq32(16)? != 0 {
+            return decode_error("ogg (vorbis): invalid time domain transform");
+        }
+    }
 
     // Skip the floors.
-    skip_floors(&mut bs)?;
+    for _ in 0..=bs.read_bits_leq32(6)? {
+        match bs.read_bits_leq32(16)? {
+            0 => skip_floor0_setup(&mut bs)?,
+            1 => skip_floor1_setup(&mut bs)?,
+            _ => return decode_error("ogg (vorbis): invalid floor type"),
+        }
+    }
 
     // Skip the residues.
-    skip_residues(&mut bs)?;
+    for _ in 0..=bs.read_bits_leq32(6)? {
+        bs.ignore_bits(16)?;
+        skip_residue_setup(&mut bs)?;
+    }
 
     // Skip the channel mappings.
-    skip_mappings(&mut bs, ident.n_channels)?;
+    for _ in 0..=bs.read_bits_leq32(6)? {
+        if bs.read_bits_leq32(16)? != 0 {
+            return decode_error("ogg (vorbis): invalid mapping type");
+        }
+        skip_mapping_type0_setup(&mut bs, ident.n_channels)?;
+    }
 
-    // Read modes.
-    let modes = read_modes(&mut bs)?;
+    // Read the modes.
+    let num_modes = bs.read_bits_leq32(6)? as u8 + 1;
+    let mut modes_block_flags = 0;
+
+    for i in 0..num_modes {
+        modes_block_flags |= u64::from(bs.read_bool()?) << i;
+        // Only window and transform type 0 are allowed in Vorbis 1 (section 4.2.4).
+        if bs.read_bits_leq32(32)? != 0 {
+            return decode_error("ogg (vorbis): invalid mode window or transform");
+        }
+        bs.ignore_bits(8)?;
+    }
 
     // Framing flag must be set.
     if !bs.read_bool()? {
         return decode_error("ogg (vorbis): setup header framing flag unset");
     }
 
-    Ok(modes)
-}
-
-fn skip_codebooks(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    let count = bs.read_bits_leq32(8)? + 1;
-    for _ in 0..count {
-        skip_codebook(bs)?;
-    }
-    Ok(())
+    Ok(VorbisPacketParser {
+        bs0_exp: ident.bs0_exp,
+        bs1_exp: ident.bs1_exp,
+        num_modes,
+        modes_block_flags,
+        prev_bs_exp: None,
+    })
 }
 
 pub fn skip_codebook(bs: &mut BitReaderRtl<'_>) -> Result<()> {
@@ -435,6 +379,10 @@ pub fn skip_codebook(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     let codebook_dimensions = bs.read_bits_leq32(16)? as u16;
     let codebook_entries = bs.read_bits_leq32(24)?;
     let is_length_ordered = bs.read_bool()?;
+
+    if codebook_entries == 0 || codebook_dimensions == 0 {
+        return decode_error("ogg (vorbis): empty codebook");
+    }
 
     if !is_length_ordered {
         // Codeword list is not length ordered.
@@ -487,50 +435,24 @@ pub fn skip_codebook(bs: &mut BitReaderRtl<'_>) -> Result<()> {
             let _sequence_p = bs.read_bool()?;
 
             // Lookup type is either 1 or 2 as per outer match.
-            let lookup_values = match lookup_type {
-                1 => lookup1_values(codebook_entries, codebook_dimensions),
-                2 => codebook_entries * u32::from(codebook_dimensions),
-                _ => unreachable!(),
+            let dimensions = u32::from(codebook_dimensions);
+            let values = if lookup_type == 1 {
+                Some(lookup1_values(codebook_entries, dimensions))
+            }
+            else {
+                codebook_entries.checked_mul(dimensions)
+            };
+            let Some(bits) = values.and_then(|v| v.checked_mul(value_bits)) else {
+                return decode_error("ogg (vorbis): codebook too large");
             };
 
             // Multiplicands
-            bs.ignore_bits(lookup_values * value_bits)?;
+            bs.ignore_bits(bits)?;
         }
         _ => return decode_error("ogg (vorbis): invalid codeword lookup type"),
     }
 
     Ok(())
-}
-
-fn skip_time_domain_transforms(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    let count = bs.read_bits_leq32(6)? + 1;
-
-    for _ in 0..count {
-        // All these values are placeholders and must be 0.
-        if bs.read_bits_leq32(16)? != 0 {
-            return decode_error("ogg (vorbis): invalid time domain tranform");
-        }
-    }
-
-    Ok(())
-}
-
-fn skip_floors(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    let count = bs.read_bits_leq32(6)? + 1;
-    for _ in 0..count {
-        skip_floor(bs)?;
-    }
-    Ok(())
-}
-
-fn skip_floor(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    let floor_type = bs.read_bits_leq32(16)?;
-
-    match floor_type {
-        0 => skip_floor0_setup(bs),
-        1 => skip_floor1_setup(bs),
-        _ => decode_error("ogg (vorbis): invalid floor type"),
-    }
 }
 
 fn skip_floor0_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
@@ -593,15 +515,6 @@ fn skip_floor1_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     Ok(())
 }
 
-fn skip_residues(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    let count = bs.read_bits_leq32(6)? + 1;
-    for _ in 0..count {
-        let _residue_type = bs.read_bits_leq32(16)?;
-        skip_residue_setup(bs)?
-    }
-    Ok(())
-}
-
 fn skip_residue_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     // residue_begin
     // residue_end
@@ -626,42 +539,13 @@ fn skip_residue_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     Ok(())
 }
 
-fn skip_mappings(bs: &mut BitReaderRtl<'_>, audio_channels: u8) -> Result<()> {
-    let count = bs.read_bits_leq32(6)? + 1;
-    for _ in 0..count {
-        skip_mapping(bs, audio_channels)?
-    }
-    Ok(())
-}
-
-fn skip_mapping(bs: &mut BitReaderRtl<'_>, audio_channels: u8) -> Result<()> {
-    let mapping_type = bs.read_bits_leq32(16)?;
-
-    match mapping_type {
-        0 => skip_mapping_type0_setup(bs, audio_channels),
-        _ => decode_error("ogg (vorbis): invalid mapping type"),
-    }
-}
-
 fn skip_mapping_type0_setup(bs: &mut BitReaderRtl<'_>, audio_channels: u8) -> Result<()> {
     let num_submaps = if bs.read_bool()? { bs.read_bits_leq32(4)? + 1 } else { 1 };
 
     if bs.read_bool()? {
-        // Number of channel couplings (up-to 256).
-        let coupling_steps = bs.read_bits_leq32(8)? as u16 + 1;
-
-        // The maximum channel number.
-        let max_ch = audio_channels - 1;
-
-        // The number of bits to read for the magnitude and angle channel numbers. Never exceeds 8.
-        let coupling_bits = ilog(u32::from(max_ch));
-        debug_assert!(coupling_bits <= 8);
-
-        // Read each channel coupling.
-        for _ in 0..coupling_steps {
-            let _magnitude_ch = bs.read_bits_leq32(coupling_bits)?;
-            let _angle_ch = bs.read_bits_leq32(coupling_bits)?;
-        }
+        // Skip the magnitude and angle channel numbers of each channel coupling.
+        let steps = bs.read_bits_leq32(8)? + 1;
+        bs.ignore_bits(steps * 2 * ilog(u32::from(audio_channels - 1)))?;
     }
 
     if bs.read_bits_leq32(2)? != 0 {
@@ -681,51 +565,29 @@ fn skip_mapping_type0_setup(bs: &mut BitReaderRtl<'_>, audio_channels: u8) -> Re
     Ok(())
 }
 
-fn read_modes(bs: &mut BitReaderRtl<'_>) -> Result<Vec<Mode>> {
-    let count = bs.read_bits_leq32(6)? + 1;
-    (0..count).map(|_| read_mode(bs)).collect()
-}
-
-#[derive(Debug)]
-struct Mode {
-    block_flag: bool,
-}
-
-fn read_mode(bs: &mut BitReaderRtl<'_>) -> Result<Mode> {
-    let block_flag = bs.read_bool()?;
-    let window_type = bs.read_bits_leq32(16)? as u16;
-    let transform_type = bs.read_bits_leq32(16)? as u16;
-    let _mapping = bs.read_bits_leq32(8)? as u8;
-
-    // Only window type 0 is allowed in Vorbis 1 (section 4.2.4).
-    if window_type != 0 {
-        return decode_error("ogg (vorbis): invalid window type for mode");
-    }
-
-    // Only transform type 0 is allowed in Vorbis 1 (section 4.2.4).
-    if transform_type != 0 {
-        return decode_error("ogg (vorbis): invalid transform type for mode");
-    }
-
-    let mode = Mode { block_flag };
-
-    Ok(mode)
-}
-
 #[inline(always)]
 pub fn ilog(x: u32) -> u32 {
     32 - x.leading_zeros()
 }
 
-#[inline(always)]
-fn lookup1_values(entries: u32, dimensions: u16) -> u32 {
-    // (value ^ dimensions) <= entries
-    // [(value ^ dimensions) ^ (1 / dimensions)] = lower[entries ^ (1 / dimensions)]
-    // value = lower[entries ^ (1 / dimensions)]
-    let value = (entries as f32).powf(1.0f32 / f32::from(dimensions)).floor() as u32;
+fn lookup1_values(entries: u32, dimensions: u32) -> u32 {
+    let (mut lo, mut hi) = (1, entries + 1);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if mid.checked_pow(dimensions).is_some_and(|n| n <= entries) {
+            lo = mid;
+        }
+        else {
+            hi = mid;
+        }
+    }
+    lo
+}
 
-    assert!(value.pow(u32::from(dimensions)) <= entries);
-    assert!((value + 1).pow(u32::from(dimensions)) > entries);
-
-    value
+#[cfg(test)]
+#[test]
+fn codebook_roots() {
+    assert_eq!(lookup1_values(625, 4), 5);
+    assert_eq!(lookup1_values(624, 4), 4);
+    assert_eq!(lookup1_values(0xffffff, 65535), 1);
 }
