@@ -27,13 +27,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config xvfb xauth xdotool dbus-x11 imagemagick
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config xvfb xauth xdotool dbus-x11 imagemagick ffmpeg
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      - name: Test the desktop on a virtual display
+      - name: Test audio and the desktop on Linux
         if: runner.os == 'Linux'
         run: |
+          cargo test --locked -p navify-audio --test engine seeking_in_a_long_vorbis_stream -- --ignored
           cargo build --locked --bin navify
           python3 tests/desktop.py target/debug/navify
 

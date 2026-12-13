@@ -127,7 +127,7 @@ pub fn probe_stream_end(
         let mut end = byte_range_end;
 
         loop {
-            let mid = (end + start) / 2;
+            let mid = start + (end - start) / 2;
             reader.seek(SeekFrom::Start(mid))?;
 
             match pages.next_page(reader) {
@@ -173,7 +173,7 @@ fn scan_stream_end(
     streams: &mut BTreeMap<u32, LogicalStream>,
     byte_range_end: u64,
 ) -> Option<u64> {
-    let scoped_len = byte_range_end - reader.pos();
+    let scoped_len = byte_range_end.checked_sub(reader.pos())?;
 
     let mut scoped_reader = ScopedStream::new(reader, scoped_len);
 

@@ -11,18 +11,13 @@ use symphonia_common::xiph::audio::vorbis::*;
 use symphonia_core::codecs::CodecParameters;
 use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_VORBIS;
-use symphonia_core::errors::{Result, decode_error, unsupported_error};
+use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::formats::Track;
 use symphonia_core::io::{BitReaderRtl, BufReader, ReadBitsRtl, ReadBytes};
 use symphonia_core::units::Duration;
 
 use log::warn;
 
-/// The identification header packet size.
-const VORBIS_IDENTIFICATION_HEADER_SIZE: usize = 30;
-
-/// The packet type for an identification header.
-const VORBIS_PACKET_TYPE_IDENTIFICATION: u8 = 1;
 /// The packet type for a comment header.
 const VORBIS_PACKET_TYPE_COMMENT: u8 = 3;
 /// The packet type for a setup header.
@@ -30,14 +25,6 @@ const VORBIS_PACKET_TYPE_SETUP: u8 = 5;
 
 /// The common header packet signature.
 const VORBIS_HEADER_PACKET_SIGNATURE: &[u8] = b"vorbis";
-
-/// The Vorbis version supported by this mapper.
-const VORBIS_VERSION: u32 = 0;
-
-/// The minimum block size (64) expressed as a power-of-2 exponent.
-const VORBIS_BLOCKSIZE_MIN: u8 = 6;
-/// The maximum block size (8192) expressed as a power-of-2 exponent.
-const VORBIS_BLOCKSIZE_MAX: u8 = 13;
 
 #[derive(Clone, Copy)]
 struct VorbisPacketParser {
@@ -76,16 +63,22 @@ impl PacketParser for VorbisPacketParser {
 }
 
 pub fn detect(serial: u32, buf: &[u8]) -> Result<Option<Box<dyn Mapper>>> {
-    // The identification header packet must be the correct size.
-    if buf.len() != VORBIS_IDENTIFICATION_HEADER_SIZE {
+    // The identification header packet must have the correct size, packet type, signature,
+    // version, and framing bit.
+    if buf.len() != 30 || !buf.starts_with(b"\x01vorbis\0\0\0\0") || buf[29] != 1 {
         return Ok(None);
     }
 
-    // Read the identification header. Any errors cause detection to fail.
-    let ident = match read_ident_header(&mut BufReader::new(buf)) {
-        Ok(ident) => ident,
-        _ => return Ok(None),
-    };
+    // The number of channels, sample rate, and block sizes must be valid.
+    let n_channels = buf[11];
+    let sample_rate = u32::from_le_bytes(buf[12..16].try_into().expect("four sample rate bytes"));
+    let (bs0_exp, bs1_exp) = (buf[28] & 15, buf[28] >> 4);
+
+    if n_channels == 0 || sample_rate == 0 || bs0_exp < 6 || bs1_exp > 13 || bs0_exp > bs1_exp {
+        return Ok(None);
+    }
+
+    let ident = IdentHeader { n_channels, sample_rate, bs0_exp, bs1_exp };
 
     // Populate the codec parameters with the information above.
     let mut codec_params = AudioCodecParameters::new();
@@ -180,34 +173,26 @@ impl Mapper for VorbisMapper {
             match packet_type {
                 VORBIS_PACKET_TYPE_COMMENT => super::comment(&mut reader),
                 VORBIS_PACKET_TYPE_SETUP => {
+                    if self.has_setup_header {
+                        return decode_error("ogg (vorbis): duplicate setup header");
+                    }
+
                     // Safety: Audio codec parameters are always available if mapper is
                     // instantiated.
-                    let audio_codec_params = self
+                    let params = self
                         .track
                         .codec_params
                         .as_mut()
-                        .expect("codec params always available if mapper is instantiated")
-                        .audio_mut()
-                        .expect("codec params are always audio if mapper is instantiated");
-
-                    // Take the extra to extend it with the additional setup header.
-                    let mut extra_data = audio_codec_params
-                        .extra_data
-                        .take()
-                        .expect("extra data always available if mapper is instantiated")
-                        .into_vec();
+                        .and_then(|p| p.audio_mut())
+                        .expect("Vorbis audio parameters");
 
                     // Append the setup header to the extra data.
-                    extra_data.extend_from_slice(packet);
-
-                    // Put back the extra data on the audio codec parameters.
-                    audio_codec_params.with_extra_data(extra_data.into_boxed_slice());
+                    let mut extra = params.extra_data.take().expect("Vorbis header").into_vec();
+                    extra.extend_from_slice(packet);
+                    params.with_extra_data(extra.into_boxed_slice());
 
                     // Try to read the setup header.
-                    if let Ok(parser) = read_setup(&mut reader, &self.ident) {
-                        self.parser = Some(parser);
-                    }
-
+                    self.parser = read_setup(&mut reader, &self.ident).ok();
                     self.has_setup_header = true;
 
                     Ok(MapResult::Setup)
@@ -230,75 +215,6 @@ struct IdentHeader {
     sample_rate: u32,
     bs0_exp: u8,
     bs1_exp: u8,
-}
-
-fn read_ident_header<B: ReadBytes>(reader: &mut B) -> Result<IdentHeader> {
-    // The packet type must be an identification header.
-    let packet_type = reader.read_u8()?;
-
-    if packet_type != VORBIS_PACKET_TYPE_IDENTIFICATION {
-        return decode_error("ogg (vorbis): invalid packet type for identification header");
-    }
-
-    // Next, the header packet signature must be correct.
-    let mut packet_sig_buf = [0; 6];
-    reader.read_buf_exact(&mut packet_sig_buf)?;
-
-    if packet_sig_buf != VORBIS_HEADER_PACKET_SIGNATURE {
-        return decode_error("ogg (vorbis): invalid header signature");
-    }
-
-    // Next, the Vorbis version must be 0.
-    let version = reader.read_u32()?;
-
-    if version != VORBIS_VERSION {
-        return unsupported_error("ogg (vorbis): only vorbis 1 is supported");
-    }
-
-    // Next, the number of channels and sample rate must be non-zero.
-    let n_channels = reader.read_u8()?;
-
-    if n_channels == 0 {
-        return decode_error("ogg (vorbis): number of channels cannot be 0");
-    }
-
-    let sample_rate = reader.read_u32()?;
-
-    if sample_rate == 0 {
-        return decode_error("ogg (vorbis): sample rate cannot be 0");
-    }
-
-    // Read the bitrate range.
-    let _bitrate_max = reader.read_u32()?;
-    let _bitrate_nom = reader.read_u32()?;
-    let _bitrate_min = reader.read_u32()?;
-
-    // Next, blocksize_0 and blocksize_1 are packed into a single byte.
-    let block_sizes = reader.read_u8()?;
-
-    let bs0_exp = (block_sizes & 0x0f) >> 0;
-    let bs1_exp = (block_sizes & 0xf0) >> 4;
-
-    // The block sizes must not exceed the bounds.
-    if bs0_exp < VORBIS_BLOCKSIZE_MIN || bs0_exp > VORBIS_BLOCKSIZE_MAX {
-        return decode_error("ogg (vorbis): blocksize_0 out-of-bounds");
-    }
-
-    if bs1_exp < VORBIS_BLOCKSIZE_MIN || bs1_exp > VORBIS_BLOCKSIZE_MAX {
-        return decode_error("ogg (vorbis): blocksize_1 out-of-bounds");
-    }
-
-    // Blocksize_0 must be >= blocksize_1
-    if bs0_exp > bs1_exp {
-        return decode_error("ogg (vorbis): blocksize_0 exceeds blocksize_1");
-    }
-
-    // Framing flag must be set.
-    if reader.read_u8()? != 0x1 {
-        return decode_error("ogg (vorbis): ident header framing flag unset");
-    }
-
-    Ok(IdentHeader { n_channels, sample_rate, bs0_exp, bs1_exp })
 }
 
 fn read_setup(reader: &mut BufReader<'_>, ident: &IdentHeader) -> Result<VorbisPacketParser> {

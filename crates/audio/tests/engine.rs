@@ -1,4 +1,6 @@
 use navify_audio::{Track, render};
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use tokio::runtime::{Handle, Runtime};
 
@@ -178,15 +180,20 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
     };
     #[expect(deprecated, reason = "Use ring without a second TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let run = std::process::Command::new("ffmpeg")
+    let mut ffmpeg = Command::new("ffmpeg")
         .args([
-            "-nostdin",
             "-loglevel",
             "error",
             "-f",
             "lavfi",
             "-i",
             "anoisesrc=d=360:r=48000:a=0.05:seed=123",
+            "-f",
+            "ffmetadata",
+            "-i",
+            "pipe:0",
+            "-map_metadata",
+            "1",
             "-c:a",
             "libvorbis",
             "-q:a",
@@ -195,10 +202,17 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
             "ogg",
             "pipe:1",
         ])
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .expect("FFmpeg");
+    let mut meta = ffmpeg.stdin.take().expect("metadata input");
+    writeln!(meta, ";FFMETADATA1\ncomment={}", "a".repeat(96 * 1024)).expect("Vorbis comment");
+    drop(meta);
+    let run = ffmpeg.wait_with_output().expect("FFmpeg output");
     assert!(run.status.success());
     let data = run.stdout;
+    assert!(data[..100_000].iter().filter(|&&b| b == b'a').count() >= 96 * 1024);
     let total = data.len();
     let jumped = Arc::new(AtomicBool::new(false));
     let jump = jumped.clone();
@@ -242,5 +256,8 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
     let tail = play(341.125);
     assert!(jumped.load(Ordering::Relaxed));
     assert_eq!(tail.len(), 906_000 * 2);
-    assert!(play(0.).ends_with(&tail));
+    let full = play(0.);
+    assert_eq!(full.len(), 360 * RATE as usize * 2);
+    assert!(full.ends_with(&tail));
+    assert!(play(359.96875) == full[full.len() - 3000..]);
 }

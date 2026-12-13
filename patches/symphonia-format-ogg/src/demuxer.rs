@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Seek, SeekFrom};
 
 use symphonia_core::errors::{Error, Result, SeekErrorKind};
@@ -75,89 +75,43 @@ impl<'s> OggReader<'s> {
         Ok(ogg)
     }
 
-    fn read_page(&mut self) -> Result<()> {
-        // Try reading pages until a page is successfully read, or an IO error.
-        loop {
-            match self.pages.try_next_page(&mut self.reader) {
-                Ok(_) => break,
-                Err(Error::IoError(e)) => return Err(Error::from(e)),
-                Err(e) => {
-                    warn!("{e}");
-                }
+    fn buffered(&mut self) -> Result<Option<&mut VecDeque<Packet>>> {
+        let serial = loop {
+            let serial = self.pages.header().serial;
+
+            // Packets are only ever buffered in the logical stream of the current page.
+            if self.streams.get(&serial).is_some_and(|s| !s.packets.is_empty()) {
+                break serial;
             }
-        }
 
-        let page = self.pages.page();
+            match self.pages.next_page(&mut self.reader) {
+                Err(Error::IoError(e))
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof
+                        && self
+                            .streams
+                            .values()
+                            .all(|s| s.has_read_last_page().unwrap_or(true)) =>
+                {
+                    // All streams read their last page. End of stream has been reached.
+                    return Ok(None);
+                }
+                r => r?,
+            }
 
-        // If the page is marked as a first page, then try to start a new physical stream.
-        if page.header.is_first_page {
-            self.start_new_physical_stream()?;
-            return reset_error();
-        }
-
-        if let Some(stream) = self.streams.get_mut(&page.header.serial) {
-            // TODO: Process side data.
-            let _side_data = stream.read_page(&page)?;
-        }
-        else {
-            // If there is no associated logical stream with this page, then this is a
-            // completely random page within the physical stream. Discard it.
-        }
-
-        Ok(())
-    }
-
-    fn have_all_streams_read_last_page(&self) -> bool {
-        self.streams.iter().all(|(_, stream)| stream.has_read_last_page().unwrap_or(true))
-    }
-
-    fn peek_logical_packet(&self) -> Option<&Packet> {
-        let page = self.pages.page();
-
-        if let Some(stream) = self.streams.get(&page.header.serial) {
-            stream.peek_packet()
-        }
-        else {
-            None
-        }
-    }
-
-    fn discard_logical_packet(&mut self) {
-        let page = self.pages.page();
-
-        // Consume a packet from the logical stream belonging to the current page.
-        if let Some(stream) = self.streams.get_mut(&page.header.serial) {
-            stream.consume_packet();
-        }
-    }
-
-    fn next_logical_packet(&mut self) -> Result<Option<Packet>> {
-        loop {
             let page = self.pages.page();
 
-            // Read the next packet. Packets are only ever buffered in the logical stream of the
-            // current page.
+            // If the page is marked as a first page, then try to start a new physical stream.
+            if page.header.is_first_page {
+                self.start_new_physical_stream()?;
+                return reset_error();
+            }
+
             if let Some(stream) = self.streams.get_mut(&page.header.serial) {
-                if let Some(packet) = stream.next_packet() {
-                    return Ok(Some(packet));
-                }
+                stream.read_page(&page, false)?;
             }
+        };
 
-            match self.read_page() {
-                Ok(_) => (),
-                Err(Error::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    // Check that all logical streams have read their last page.
-                    if self.have_all_streams_read_last_page() {
-                        // All streams read their last page. End of stream has been reached.
-                        return Ok(None);
-                    }
-
-                    // A stream did not reach its last page. Consider this an unexpected EOF.
-                    return Err(Error::IoError(err));
-                }
-                Err(err) => return Err(err),
-            }
-        }
+        Ok(Some(&mut self.streams.get_mut(&serial).expect("buffered stream").packets))
     }
 
     fn do_seek(&mut self, serial: u32, required_ts: Timestamp) -> Result<SeekedTo> {
@@ -196,15 +150,15 @@ impl<'s> OggReader<'s> {
             };
             let target = target_ts.get();
             let mut steps = 0;
-            while end_byte_pos - start_byte_pos > near {
+            while end_byte_pos.saturating_sub(start_byte_pos) > near {
                 let range = (end_byte_pos - start_byte_pos) as f64;
-                let per_ts = range / (hi_ts - lo_ts).max(1) as f64;
+                let per_ts = range / hi_ts.saturating_sub(lo_ts).max(1) as f64;
                 let mid_byte_pos = if steps < 3 && hi_ts > lo_ts {
-                    let at = (target - lo_ts) as f64 * per_ts - (near / 4) as f64;
+                    let at = target.saturating_sub(lo_ts) as f64 * per_ts - (near / 4) as f64;
                     start_byte_pos + (at.max(0.0) as u64).min(end_byte_pos - start_byte_pos - near / 2)
                 }
                 else {
-                    (start_byte_pos + end_byte_pos) / 2
+                    start_byte_pos + (end_byte_pos - start_byte_pos) / 2
                 };
                 steps += 1;
 
@@ -245,7 +199,7 @@ impl<'s> OggReader<'s> {
                     // the in the page. Update the lower bound and bisect again.
                     start_byte_pos = mid_byte_pos;
                     lo_ts = end_ts.get();
-                    if steps <= 3 && ((target - lo_ts) as f64 * per_ts) < (near / 2) as f64 {
+                    if steps <= 3 && (target.saturating_sub(lo_ts) as f64 * per_ts) < (near / 2) as f64 {
                         break;
                     }
                 }
@@ -276,53 +230,32 @@ impl<'s> OggReader<'s> {
 
                 // Read in the current page since it contains our timestamp.
                 if s == serial {
-                    stream.read_page(&self.pages.page())?;
+                    stream.read_page(&self.pages.page(), false)?;
                 }
             }
         }
 
         // Consume packets until reaching the desired timestamp.
-        let actual_ts = loop {
-            match self.peek_logical_packet() {
-                Some(packet) => {
-                    // Skip packets not belonging to the stream being seeked.
-                    if packet.track_id != serial {
-                        self.discard_logical_packet();
-                        continue;
-                    }
+        while let Some(packets) = self.buffered()? {
+            while let Some(packet) = packets.front() {
+                let end = packet.pts.checked_add(packet.dur);
 
-                    match packet.pts.checked_add(packet.dur) {
-                        Some(next_packet_ts) if next_packet_ts < target_ts => (),
-                        // Packet exceeds the requested timestamp, or the representable range.
-                        _ => break packet.pts,
-                    };
+                if packet.track_id == serial && end.is_none_or(|end| end >= target_ts) {
+                    debug!(
+                        "seeked track={:#x} to packet_ts={} (delta={})",
+                        serial,
+                        packet.pts,
+                        packet.pts.saturating_delta(required_ts),
+                    );
 
-                    self.discard_logical_packet();
+                    return Ok(SeekedTo { track_id: serial, actual_ts: packet.pts, required_ts });
                 }
-                _ => match self.read_page() {
-                    Ok(_) => (),
-                    Err(Error::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                        // If all streams have read their last page, then the seek was out-of-range.
-                        if self.have_all_streams_read_last_page() {
-                            return seek_error(SeekErrorKind::OutOfRange);
-                        }
 
-                        // If a stream did not read its last page then this is an unexpected EOF.
-                        return Err(Error::IoError(err));
-                    }
-                    Err(err) => return Err(err),
-                },
+                packets.pop_front();
             }
-        };
+        }
 
-        debug!(
-            "seeked track={:#x} to packet_ts={} (delta={})",
-            serial,
-            actual_ts,
-            actual_ts.saturating_delta(required_ts),
-        );
-
-        Ok(SeekedTo { track_id: serial, actual_ts, required_ts })
+        seek_error(SeekErrorKind::OutOfRange)
     }
 
     fn start_new_physical_stream(&mut self) -> Result<()> {
@@ -379,25 +312,20 @@ impl<'s> OggReader<'s> {
             let page = self.pages.page();
 
             if let Some(stream) = streams.get_mut(&page.header.serial) {
-                let side_data = stream.read_page_init(&page, true)?;
+                let side_data = stream.read_page(&page, true)?;
 
                 // Consume each piece of side data.
-                for data in side_data {
-                    match data {
-                        SideData::Metadata { rev, side_data } => {
-                            self.metadata.push(rev);
+                for SideData::Metadata { rev, side_data } in side_data {
+                    self.metadata.push(rev);
 
-                            // Process side data.
-                            for data in side_data {
-                                if let MetadataSideData::Chapters(chapters) = data {
-                                    self.chapters = Some(chapters);
-                                }
-                            }
+                    for data in side_data {
+                        if let MetadataSideData::Chapters(chapters) = data {
+                            self.chapters = Some(chapters);
                         }
                     }
                 }
 
-                if stream.has_packets() {
+                if !stream.packets.is_empty() {
                     break;
                 }
             }
@@ -497,7 +425,7 @@ impl FormatReader for OggReader<'_> {
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet>> {
-        self.next_logical_packet()
+        Ok(self.buffered()?.and_then(VecDeque::pop_front))
     }
 
     fn metadata(&mut self) -> Metadata<'_> {
@@ -514,94 +442,49 @@ impl FormatReader for OggReader<'_> {
 
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
         // Get the timestamp of the desired audio frame.
-        let (required_ts, serial) = match to {
-            // Frame timestamp given.
-            SeekTo::Timestamp { ts, track_id } => {
-                // Check if the user provided an invalid track ID.
-                if let Some(stream) = self.streams.get(&track_id) {
-                    let track = stream.track();
-
-                    // Timestamp lower-bound out-of-range.
-                    if ts < track.start_ts {
-                        return seek_error(SeekErrorKind::OutOfRange);
-                    }
-
-                    // Timestamp upper-bound out-of-range.
-                    if let Some(num_frames) = track.num_frames {
-                        let max_ts = track
-                            .start_ts
-                            .checked_add(Duration::from(num_frames))
-                            .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
-
-                        if ts > max_ts {
-                            return seek_error(SeekErrorKind::OutOfRange);
-                        }
-                    }
-                }
-                else {
-                    return seek_error(SeekErrorKind::InvalidTrack);
-                }
-
-                (ts, track_id)
-            }
-            // Time value given, calculate frame timestamp from sample rate.
-            SeekTo::Time { time, track_id } => {
-                // Get the track serial.
-                let serial = if let Some(serial) = track_id {
-                    serial
-                }
-                else if let Some(first_track) = self.tracks.first() {
-                    first_track.id
-                }
-                else {
-                    // No tracks.
-                    return seek_error(SeekErrorKind::Unseekable);
-                };
-
-                // Convert the time to a timestamp.
-                let ts = if let Some(stream) = self.streams.get(&serial) {
-                    let track = stream.track();
-
-                    // The timebase is required to calculate the timestamp.
-                    let tb = track.time_base.ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
-
-                    // If the timestamp overflows, the seek if out-of-range.
-                    let ts = tb
-                        .calc_timestamp(time)
-                        .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
-
-                    // Timestamp lower-bound out-of-range.
-                    if ts < track.start_ts {
-                        return seek_error(SeekErrorKind::OutOfRange);
-                    }
-
-                    // Timestamp upper-bound out-of-range.
-                    if let Some(num_frames) = track.num_frames {
-                        let max_ts = track
-                            .start_ts
-                            .checked_add(Duration::from(num_frames))
-                            .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
-
-                        if ts > max_ts {
-                            return seek_error(SeekErrorKind::OutOfRange);
-                        }
-                    }
-
-                    ts
-                }
-                else {
-                    // No mapper for track. The user provided a bad track ID.
-                    return seek_error(SeekErrorKind::InvalidTrack);
-                };
-
-                (ts, serial)
-            }
+        let serial = match &to {
+            SeekTo::Timestamp { track_id, .. } => *track_id,
+            SeekTo::Time { track_id, .. } => track_id
+                .or_else(|| self.tracks.first().map(|t| t.id))
+                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?,
         };
 
-        debug!("seeking track={serial:#x} to frame_ts={required_ts}");
+        let track = self
+            .streams
+            .get(&serial)
+            .ok_or(Error::SeekError(SeekErrorKind::InvalidTrack))?
+            .track();
+
+        let ts = match to {
+            SeekTo::Timestamp { ts, .. } => ts,
+            SeekTo::Time { time, .. } => track
+                .time_base
+                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?
+                .calc_timestamp(time)
+                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?,
+        };
+
+        // Timestamp lower-bound out-of-range.
+        if ts < track.start_ts {
+            return seek_error(SeekErrorKind::OutOfRange);
+        }
+
+        // Timestamp upper-bound out-of-range.
+        if let Some(n) = track.num_frames {
+            let end = track
+                .start_ts
+                .checked_add(Duration::from(n))
+                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
+
+            if ts > end {
+                return seek_error(SeekErrorKind::OutOfRange);
+            }
+        }
+
+        debug!("seeking track={serial:#x} to frame_ts={ts}");
 
         // Do the actual seek.
-        self.do_seek(serial, required_ts)
+        self.do_seek(serial, ts)
     }
 
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
