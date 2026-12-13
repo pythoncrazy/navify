@@ -370,7 +370,7 @@ pub fn date(s: &str, full: bool) -> String {
     }
 }
 
-fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols) -> El<'a> {
+fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bool) -> El<'a> {
     let pop = key.starts_with("artist:");
     let hk = format!("{key}#{n}");
     let hot = app.hover.as_deref() == Some(hk.as_str());
@@ -398,8 +398,6 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols) -> El<'a> 
     let at = Message::PlayAt(key.into(), n);
     let play = if cur { Message::Toggle } else { at.clone() };
     let g = play_icon(app, cur);
-    let tagged = |v: &[Song]| v.iter().all(|s| s.track > 0);
-    let tagged = in_album && app.songs_of(key).is_some_and(|v| tagged(v.0.0));
     let no = [n + 1, s.track as usize][usize::from(tagged)];
     let num = txt(no, 16.0).color(if cur { ACCENT } else { SUB });
     let idx: El = match (hot, cur && app.playing) {
@@ -494,23 +492,32 @@ fn gaps<'a>(lo: usize, hi: usize, n: usize, h: f32, items: impl Iterator<Item = 
 }
 
 fn vlist<'a>(app: &'a App, songs: &Rows<'a, Song>, key: &'a str, c: Cols, y0: f32) -> El<'a> {
-    let discs = key.starts_with("album:") && songs.iter().any(|s| s.disc != songs.at(0).disc);
-    let rows = discs.then(|| {
-        (0..songs.len())
-            .flat_map(|n| {
-                let head = n == 0 || songs.at(n - 1).disc != songs.at(n).disc;
-                head.then_some(Err((songs.at(n).disc, n)))
-                    .into_iter()
-                    .chain([Ok(n)])
-            })
-            .collect::<Vec<_>>()
-    });
-    let total = rows.as_ref().map_or(songs.len(), Vec::len);
+    let mut tagged = key.starts_with("album:");
+    let mut discs = Vec::new();
+    if tagged {
+        let mut prev = None;
+        for (i, s) in songs.iter().enumerate() {
+            tagged &= s.track > 0;
+            if i > 0 && prev != Some(s.disc) {
+                discs.push(i + 1 + discs.len());
+            }
+            prev = Some(s.disc);
+        }
+        if !discs.is_empty() {
+            discs.insert(0, 0);
+        }
+    }
+    let total = songs.len() + discs.len();
     let (off, view) = app.scroll();
     let (lo, hi) = span(off - y0, off - y0 + view, app.row_h(), total, 6);
-    let items = (lo..hi).map(|k| match rows.as_ref().map_or(Ok(k), |r| r[k]) {
-        Ok(n) => track(app, songs.at(n), n, key, c),
-        Err((d, first)) => {
+    let items = (lo..hi).map(|k| match discs.binary_search(&k) {
+        Err(before) => {
+            let n = k - before;
+            track(app, songs.at(n), n, key, c, tagged)
+        }
+        Ok(before) => {
+            let first = k - before;
+            let d = songs.at(first).disc;
             let tag = format!("{key}#d{d}");
             let hot = app.hover.as_ref() == Some(&tag);
             let glyph = theme::filled(theme::fill::PLAY, 16.0).center();
@@ -708,13 +715,14 @@ fn release<'a>(app: &'a App, al: &'a Album, y: f32) -> El<'a> {
     let info = info.push(acts.align_y(Center)).spacing(8).height(136);
     let info = info.padding(padding::bottom(8));
     let head = row![art, info].spacing(PAD);
+    let tagged = songs.is_some_and(|v| v.iter().all(|s| s.track > 0));
     let rows = (lo..hi).map(|k| -> El<'a> {
         let Some(s) = songs else {
             let r = row![blk(16.0, 14.0, 4.0), blk(240.0, 14.0, 4.0)].spacing(16);
             let r = container(r.align_y(Center)).padding([0.0, PAD + 16.0]);
             return r.center_y(app.row_h()).into();
         };
-        let t = track(app, &s[k], k, &key, c);
+        let t = track(app, &s[k], k, &key, c, tagged);
         container(t).padding([0.0, PAD]).into()
     });
     let head = head.padding(Padding::from([0.0, PAD]).left(PAD + 32.0));
@@ -1339,7 +1347,8 @@ fn profile(app: &App) -> Option<El<'_>> {
     let top = (!artists.is_empty()).then(|| column![head("Top artists", None), cards].spacing(8));
     let c = cols(app, true, false, songs.len());
     let rows = songs.iter().enumerate();
-    let rows = rows.map(|(n, s)| container(track(app, s, n, "profile", c)).padding([0.0, PAD]));
+    let rows =
+        rows.map(|(n, s)| container(track(app, s, n, "profile", c, false)).padding([0.0, PAD]));
     let rows = Column::with_children(rows.map(Into::into));
     let tracks = (!songs.is_empty())
         .then(|| column![head("Top tracks", Some("songs:frequent".into())), rows].spacing(17));
@@ -1392,7 +1401,7 @@ fn artist(app: &App) -> Option<El<'_>> {
         container(b).padding(Padding::from([0.0, PAD]).bottom(19))
     });
     let rows = top.iter().take(n).enumerate();
-    let rows = rows.map(|(k, s)| track(app, s, k, key, c3));
+    let rows = rows.map(|(k, s)| track(app, s, k, key, c3, false));
     let rows = rows.map(|t| container(t).padding([0.0, PAD]).into());
     let rows = Column::with_children(rows).push(more);
     let popular = column![heading("Popular", None), rows];
@@ -1587,7 +1596,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
         1 => {
             let c = cols(app, true, false, songs_res.len());
             let rows = songs_res.iter().enumerate();
-            let rows = rows.map(|(n, s)| track(app, s, n, &app.route, c));
+            let rows = rows.map(|(n, s)| track(app, s, n, &app.route, c, false));
             let rows = container(Column::with_children(rows)).padding([0.0, PAD]);
             column![table_head(app, c, 16.0), rows].into()
         }
@@ -1844,7 +1853,7 @@ fn folders<'a>(app: &'a App) -> El<'a> {
             let play = Message::Play(vec![s.clone()], 0, s.title.clone());
             dir(i::RADIO, &s.title, &s.url, play)
         }
-        Some(j) => track(app, &songs[j], j, &app.route, c),
+        Some(j) => track(app, &songs[j], j, &app.route, c, false),
     });
     let list = gaps(lo, hi, n, rh, items);
     let title = ell(name, app.main_w() - 2.0 * PAD, 32.0, Bold);
