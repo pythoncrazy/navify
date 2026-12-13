@@ -554,3 +554,31 @@ async fn playback_does_not_count_a_track_before_it_starts() {
     let _ = a.q_clear();
     assert!(a.plays.is_empty());
 }
+
+#[test]
+fn batch_likes_keep_order_counts_and_shared_snapshots() {
+    let mut a = app();
+    let songs: Vec<Song> = items(["a", "b", "c"].map(String::from));
+    load(&mut a, "songs", 0, (songs, 3usize));
+    load(&mut a, "lib", 0, Lib::default());
+    assert!(a.cache.contains_key("songs"));
+    load(&mut a, "liked", 0, (Vec::<Song>::new(), 0usize));
+    let old = a.cache["lib"].1.clone();
+    let _ = a.update(Message::Star(
+        ["a", "b", "a", "c"].map(String::from).into(),
+        true,
+    ));
+    let _ = a.update(Message::Star(vec!["b".into()], false));
+    assert!(
+        old.downcast_ref::<Lib>()
+            .expect("snapshot")
+            .songs
+            .is_empty()
+    );
+    let l = a.data::<Lib>("lib").expect("library");
+    let page = a.data::<(Vec<Song>, usize)>("liked").expect("liked");
+    assert_eq!((l.liked, page.1), (2, 2));
+    for songs in [&l.songs, &page.0] {
+        assert!(songs.iter().map(|s| s.id.as_str()).eq(["c", "a"]));
+    }
+}

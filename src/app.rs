@@ -337,10 +337,9 @@ pub enum Message {
 
 #[derive(Debug, Default)]
 pub struct Covers {
-    map: HashMap<String, (String, [Slot; 4])>,
+    map: HashMap<String, (String, [Slot; 4], Color)>,
     pub bytes: usize,
     tick: u64,
-    color: HashMap<String, Color>,
     want: HashSet<(String, u32)>,
     failed: HashSet<String>,
     pub wait: bool,
@@ -363,19 +362,25 @@ impl Covers {
     }
 
     pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
-        let ((_, e), mut near) = (self.map.get(bare(id))?, [0, 1, 2, 3]);
-        near.sort_unstable_by_key(|&j| SIZES[j].abs_diff(size));
-        near.iter().find_map(|&j| Some(e[j].as_ref()?.1.clone()))
+        let (_, e, _) = self.map.get(bare(id))?;
+        e.iter()
+            .zip(SIZES)
+            .filter_map(|(slot, z)| Some((z.abs_diff(size), &slot.as_ref()?.1)))
+            .min_by_key(|x| x.0)
+            .map(|x| x.1.clone())
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
-        self.color.get(bare(id)).copied()
+        self.map.get(bare(id)).map(|x| x.2)
     }
     pub fn insert(&mut self, id: String, size: u32, (c, h, n): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         self.tick += 1;
-        self.color.insert(id.to_string(), c);
-        let (old_hash, e) = self.map.entry(id.to_string()).or_default();
+        let (old_hash, e, color) = self
+            .map
+            .entry(id.to_string())
+            .or_insert_with(|| (String::new(), Default::default(), c));
+        *color = c;
         if !hash.is_empty() && old_hash != hash {
             let freed = e.iter_mut().filter_map(Option::take);
             self.bytes -= freed.map(|s| s.2).sum::<usize>();
@@ -387,15 +392,14 @@ impl Covers {
             let all = self
                 .map
                 .iter()
-                .flat_map(|(id, (_, e))| e.iter().enumerate().map(move |(j, s)| (s, id, j)));
+                .flat_map(|(id, (_, e, _))| e.iter().enumerate().map(move |(j, s)| (s, id, j)));
             let all = all.filter_map(|(s, id, j)| Some((s.as_ref()?.0, id, j)));
             let (_, id, j) = all.min().expect("the counted bytes belong to covers");
             let id = id.clone();
-            let (_, e) = self.map.get_mut(&id).expect("the cover is cached");
+            let (_, e, _) = self.map.get_mut(&id).expect("the cover is cached");
             self.bytes -= e[j].take().expect("the slot is full").2;
             if e.iter().all(Option::is_none) {
                 self.map.remove(&id);
-                self.color.remove(&id);
             }
         }
     }
@@ -458,6 +462,7 @@ pub struct App {
     pub lib_filter: u8,
     pub lib_find: Option<String>,
     pub lib_scroll: (f32, f32),
+    pub(crate) sidebar: RefCell<Option<crate::view::Sidebar>>,
     pub drag: Option<u8>,
     pub volume: f32,
     pub muted: bool,
@@ -843,9 +848,10 @@ impl App {
         }
         let songs = &self.data::<(Playlist, Vec<Song>)>(&self.route)?.1;
         let hit = |s: &Song| {
-            [&*s.title, &s.artist, &s.album]
-                .iter()
-                .any(|f| f.to_lowercase().contains(&q))
+            q.is_empty()
+                || [&*s.title, &s.artist, &s.album]
+                    .iter()
+                    .any(|f| f.to_lowercase().contains(&q))
         };
         let mut idx: Vec<usize> = (0..songs.len()).filter(|&n| hit(&songs[n])).collect();
         let low = |s: &str| s.to_lowercase();
@@ -865,12 +871,21 @@ impl App {
     }
 
     fn edit<T: Clone + Send + Sync + 'static>(&mut self, key: &str, f: impl FnOnce(&mut T)) {
+        if key == "lib" {
+            self.sidebar.take();
+        }
+        if self.pl_view.0 == key {
+            self.pl_view.3 = 0;
+        }
         if let Some((_, v)) = self.cache.get_mut(key)
-            && let Some(x) = v.downcast_ref::<T>()
+            && v.is::<T>()
         {
-            let mut x = x.clone();
-            f(&mut x);
-            *v = Arc::new(x);
+            if Arc::get_mut(v).is_none() {
+                *v = Arc::new(v.downcast_ref::<T>().expect("page type").clone());
+            }
+            f(Arc::get_mut(v)
+                .and_then(|x| x.downcast_mut::<T>())
+                .expect("unique page"));
         }
     }
 
@@ -976,11 +991,33 @@ impl App {
         self.call(load, "Could not load the playlists.", ok)
     }
 
-    fn find_song(&self, id: &str) -> Option<Song> {
-        let mut lists = self.cache.values().filter_map(|(_, v)| song_list(v));
-        let s = lists.find_map(|(l, _)| l.iter().find(|s| s.id == id));
-        s.or_else(|| self.queue.iter().chain(&self.recent).find(|s| s.id == id))
-            .cloned()
+    fn find_songs<'a>(&'a self, ids: &'a [String]) -> impl Iterator<Item = Option<&'a Song>> + 'a {
+        let mut by: HashMap<&str, Option<&Song>> =
+            ids.iter().map(|id| (id.as_str(), None)).collect();
+        let lists = self
+            .cache
+            .values()
+            .filter_map(|(_, v)| song_list(v))
+            .flat_map(|(s, _)| s);
+        let liked = self.data::<Lib>("lib").into_iter().flat_map(|l| &l.songs);
+        let single = ids.first().filter(|_| by.len() == 1);
+        let mut left = by.len();
+        let all = lists.chain(&self.queue).chain(&self.recent).chain(liked);
+        for s in all {
+            if left == 0 {
+                break;
+            }
+            if single.is_some_and(|id| *id != s.id) {
+                continue;
+            }
+            if let Some(slot) = by.get_mut(s.id.as_str())
+                && slot.is_none()
+            {
+                *slot = Some(s);
+                left -= 1;
+            }
+        }
+        ids.iter().map(move |id| by[id.as_str()])
     }
 
     fn find_album(&self, id: &str) -> Option<Album> {
@@ -1023,47 +1060,54 @@ impl App {
             .or_else(|| all.find(|a| *a.id == *id))
     }
 
-    fn found(&self, id: &str) -> Found {
-        let song = self.find_song(id);
-        let album = song.is_none().then(|| self.find_album(id)).flatten();
-        let artist = song.is_none() && album.is_none();
-        let artist = artist.then(|| self.find_artist(id).cloned()).flatten();
-        (id.into(), song, album, artist)
-    }
-
     fn star(&mut self, items: &[Found], on: bool) {
-        self.edit::<Lib>("lib", |l| l.seen.clear());
-        for (id, song, album, artist) in items.iter().cloned() {
-            let was = self.starred.insert(id, on);
-            if let Some(mut s) = song {
-                let had = usize::from(was.unwrap_or(s.starred));
-                s.starred = on;
-                self.edit::<Lib>("lib", |l| {
-                    l.liked = (l.liked + on as usize).saturating_sub(had);
-                    l.songs.retain(|x| x.id != s.id);
-                    if on {
-                        l.songs.insert(0, s.clone());
-                    }
-                });
-                self.edit::<Page<Song>>("liked", |(items, total)| {
-                    let had = items.iter().any(|x| x.id == s.id);
-                    items.retain(|x| x.id != s.id);
-                    *total = (*total + on as usize).saturating_sub(had as usize);
-                    items.splice(0..0, on.then_some(s));
-                });
-            } else if let Some(mut a) = album {
-                a.starred = on;
-                self.edit::<Lib>("lib", |l| {
-                    l.albums.retain(|x| x.id != a.id);
-                    l.albums.extend(on.then_some(a));
-                });
-            } else if let Some(mut a) = artist {
-                a.starred = on;
-                self.edit::<Lib>("lib", |l| {
-                    l.artists.retain(|x| x.id != a.id);
-                    l.artists.extend(on.then_some(a));
-                });
+        if items.is_empty() {
+            return;
+        }
+        let mut count = 0;
+        for (id, song, _, _) in items {
+            let was = self.starred.insert(id.clone(), on);
+            count += usize::from(song.as_ref().is_some_and(|s| was.unwrap_or(s.starred)));
+        }
+        let songs = items.iter().filter_map(|i| i.1.as_ref());
+        let ids: HashSet<_> = songs.clone().map(|s| &s.id).collect();
+        let added = if on { ids.len() } else { 0 };
+        let update = |v: &mut Vec<Song>| {
+            let len = v.len();
+            v.retain(|s| !ids.contains(&s.id));
+            let had = len - v.len();
+            if on {
+                v.splice(
+                    ..0,
+                    songs.clone().rev().cloned().map(|mut s| {
+                        s.starred = true;
+                        s
+                    }),
+                );
             }
+            had
+        };
+        self.edit::<Lib>("lib", |l| {
+            l.seen.clear();
+            if !ids.is_empty() {
+                l.liked = (l.liked + added).saturating_sub(count);
+                update(&mut l.songs);
+            }
+            for mut a in items.iter().filter_map(|i| i.2.clone()) {
+                l.albums.retain(|x| x.id != a.id);
+                a.starred = on;
+                l.albums.extend(on.then_some(a));
+            }
+            for mut a in items.iter().filter_map(|i| i.3.clone()) {
+                l.artists.retain(|x| x.id != a.id);
+                a.starred = on;
+                l.artists.extend(on.then_some(a));
+            }
+        });
+        if !ids.is_empty() {
+            self.edit::<Page<Song>>("liked", |(v, total)| {
+                *total = (*total + added).saturating_sub(update(v));
+            });
         }
     }
 
@@ -1351,8 +1395,11 @@ impl App {
             sync!(l.albums, t.1);
             sync!(l.songs, t.2);
         }
+        let indexed_here = |k: &str| {
+            k == "liked" || k.starts_with("playlist:") || self.catalog.is_some() && indexed(k)
+        };
         self.cache
-            .retain(|k, _| !indexed(k) || self.dirty.contains_key(k));
+            .retain(|k, _| !indexed_here(k) || self.dirty.contains_key(k));
         let key = self.key_of(&self.route);
         let id = key.strip_prefix("artist:").map(String::from);
         let parts = id.map(|id| ["top", "appears"].map(|k| format!("{k}:{id}")));
@@ -1751,8 +1798,8 @@ impl App {
             self.covers.tick += 1;
             let (b, hash) = id.split_once('#').unwrap_or((id.as_str(), ""));
             let (t, e) = (self.covers.tick, self.covers.map.get_mut(b));
-            let e = e.filter(|(h, _)| hash.is_empty() || h == hash);
-            let have = e.and_then(|(_, e)| e[slot(size)].as_mut());
+            let e = e.filter(|(h, ..)| hash.is_empty() || h == hash);
+            let have = e.and_then(|(_, e, _)| e[slot(size)].as_mut());
             let have = have.map(|s| s.0 = t).is_some();
             let bad = self.covers.failed.contains(id);
             let raw = b.rsplit(':').next().unwrap_or_default();
@@ -1777,9 +1824,7 @@ impl App {
         static NET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
         type Known = Option<(std::path::PathBuf, HashMap<String, Color>)>;
         static KNOWN: Mutex<Known> = Mutex::new(None);
-        let dec = |items: Vec<(String, u32, Result<bytes::Bytes, String>)>,
-                   mut colors: HashMap<String, Color>,
-                   s: &Session| {
+        let dec = |items: Vec<(String, u32, Result<bytes::Bytes, String>)>, s: &Session| {
             let (file, s) = (s.cover_file("", 0).with_file_name("colors"), s.clone());
             async move {
                 if items.is_empty() {
@@ -1803,17 +1848,13 @@ impl App {
                     let known = &mut known.as_mut().expect("loaded colors").1;
                     let mut add = String::new();
                     let out = items.into_iter().map(|(k, sz, b)| {
-                        let c = known
-                            .get(&k)
-                            .copied()
-                            .or_else(|| colors.get(bare(&k)).filter(|_| !k.contains('#')).copied());
+                        let c = known.get(&k).copied();
                         let r = b.and_then(|b| decode(b, &k, sz, c, &s.cover_file(&k, sz)));
-                        if let Ok((c, _, _)) = &r {
-                            colors.insert(bare(&k).into(), *c);
-                            if known.insert(k.clone(), *c).is_none() {
-                                let [r, g, b, _] = c.into_rgba8();
-                                add += &format!("{k} {r:02x}{g:02x}{b:02x}\n");
-                            }
+                        if let Ok((c, _, _)) = &r
+                            && known.insert(k.clone(), *c).is_none()
+                        {
+                            let [r, g, b, _] = c.into_rgba8();
+                            add += &format!("{k} {r:02x}{g:02x}{b:02x}\n");
                         }
                         (k, sz, r)
                     });
@@ -1855,32 +1896,27 @@ impl App {
             err.map(|e| a.warn(e.clone(), &format!("Could not load a cover. {e}")))
         };
         self.covers.disk += 1;
-        let (colors, s2) = (self.covers.color.clone(), s.clone());
+        let s2 = s.clone();
         let load = async move {
             let (mut hit, mut miss) = (Vec::new(), Vec::new());
             for (k, sz, seen) in need {
-                let (mut big, mut small) = (None, None);
-                for z in SIZES {
-                    let b = tokio::fs::read(s.cover_file(&k, z)).await.ok();
-                    match b.filter(|b| !b.is_empty()) {
-                        Some(b) if z >= sz => {
-                            big = Some(b);
-                            break;
-                        }
-                        Some(b) => small = Some((z, b)),
-                        None => {}
+                let i = slot(sz);
+                let sizes = SIZES[i..].iter().chain(SIZES[..i].iter().rev());
+                let mut found = false;
+                for &z in sizes {
+                    if let Ok(b) = tokio::fs::read(s.cover_file(&k, z)).await
+                        && !b.is_empty()
+                    {
+                        hit.push((k.clone(), z.min(sz), Ok(b.into())));
+                        found = z >= sz;
+                        break;
                     }
                 }
-                match (big, small) {
-                    (Some(b), _) => hit.push((k, sz, Ok(b.into()))),
-                    (None, Some((z, b))) => {
-                        hit.push((k.clone(), z, Ok(b.into())));
-                        miss.push((k, sz, seen));
-                    }
-                    (None, None) => miss.push((k, sz, seen)),
+                if !found {
+                    miss.push((k, sz, seen));
                 }
             }
-            (dec(hit, colors, &s).await, miss)
+            (dec(hit, &s).await, miss)
         };
         Task::perform(load, move |(out, miss)| {
             reply(s2, move |a| {
@@ -1890,7 +1926,6 @@ impl App {
                 for (k, sz, seen) in miss {
                     let s = a.session.as_ref().expect("a session").clone();
                     let own = s.clone();
-                    let colors = a.covers.color.clone();
                     let visible = visible.clone();
                     let net = async move {
                         let _net = NET.acquire().await.expect("the cover semaphore is open");
@@ -1901,7 +1936,7 @@ impl App {
                             false => s.cover(&k, sz).await.map_err(|e| e.to_string()),
                         };
                         drop(_net);
-                        dec(vec![(k, sz, r)], colors, &s).await
+                        dec(vec![(k, sz, r)], &s).await
                     };
                     tasks.push(Task::perform(net, move |res| {
                         reply(own, move |a| Task::batch(apply(a, res)))
@@ -2215,6 +2250,7 @@ impl App {
         (self.sel, self.picked, self.pl_find, self.pl_more) = Default::default();
         (self.lib_find, self.full, self.stale, self.dirty) = Default::default();
         (self.made, self.asked, self.catalog_at, self.home_wait) = Default::default();
+        self.sidebar.take();
         (self.aim, self.warmed, self.warm_stop) = Default::default();
         (self.route, self.expired) = Default::default();
         self.full_size = None;
@@ -2396,7 +2432,10 @@ impl App {
             Message::PlayCtx(k, 1) => q.filter(|_| *k != self.ctx),
             Message::PlAdd(pid, ids) => {
                 let have = self.data::<(Playlist, Vec<Song>)>(&format!("playlist:{pid}"));
-                let dup = have.is_some_and(|p| p.1.iter().any(|s| ids.contains(&s.id)));
+                let dup = have.is_some_and(|p| {
+                    let ids: HashSet<_> = ids.iter().collect();
+                    p.1.iter().any(|s| ids.contains(&s.id))
+                });
                 dup.then(|| (pid.clone(), 7))
             }
             _ => None,
@@ -2461,13 +2500,15 @@ impl App {
                 if let Some((p, songs)) = v.downcast_ref::<(Playlist, Vec<Song>)>()
                     && let Some(changed) = self.asked.remove(&key).flatten()
                 {
-                    let mut l = self.data::<Lists>("lists").cloned().unwrap_or_default();
-                    l.insert(
-                        p.id.clone(),
-                        (changed, songs.iter().map(|s| s.id.clone()).collect()),
-                    );
                     self.cache
-                        .insert("lists".into(), (Instant::now(), Arc::new(l)));
+                        .entry("lists".into())
+                        .or_insert_with(|| (Instant::now(), Arc::new(Lists::new())));
+                    self.edit::<Lists>("lists", |l| {
+                        l.insert(
+                            p.id.clone(),
+                            (changed, songs.iter().map(|s| s.id.clone()).collect()),
+                        );
+                    });
                 }
                 let mb = key
                     .strip_prefix("artist:")
@@ -2638,7 +2679,22 @@ impl App {
                 if self.route == "liked" && !on {
                     (self.sel, self.picked) = (None, BTreeSet::new());
                 }
-                let items: Vec<Found> = ids.iter().map(|id| self.found(id)).collect();
+                let mut seen = HashSet::new();
+                let items: Vec<Found> = ids
+                    .iter()
+                    .zip(self.find_songs(&ids))
+                    .filter(|(id, _)| seen.insert(id.as_str()))
+                    .map(|(id, song)| {
+                        let album = song.is_none().then(|| self.find_album(id)).flatten();
+                        let artist = song.is_none() && album.is_none();
+                        (
+                            id.clone(),
+                            song.cloned(),
+                            album,
+                            artist.then(|| self.find_artist(id).cloned()).flatten(),
+                        )
+                    })
+                    .collect();
                 let was = |(id, s, al, ar): &&Found| {
                     let s = self
                         .starred
@@ -2799,7 +2855,7 @@ impl App {
                 if self.modal.as_ref().is_some_and(|m| m.1 == 7) {
                     (self.modal, self.held) = (None, None);
                 }
-                let songs: Vec<Song> = ids.iter().filter_map(|id| self.find_song(id)).collect();
+                let songs: Vec<Song> = self.find_songs(&ids).flatten().cloned().collect();
                 let more = (songs.len() as u32, songs.iter().map(|s| s.duration).sum());
                 let missing = (songs.len() < ids.len()).then(|| format!("playlist:{pid}"));
                 self.recount(&pid, more, |s| s.extend(songs));
@@ -3805,7 +3861,10 @@ fn decode(
     let key = hash.hash_one((&raw[..], size, round, aspect.to_bits()));
     let save = |img: &::image::RgbaImage, big: bool| {
         use ::image::{RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
-        let (mut out, tmp) = (std::io::Cursor::new(Vec::new()), file.with_extension("tmp"));
+        static SAVE: AtomicU64 = AtomicU64::new(0);
+        let n = SAVE.fetch_add(1, Relaxed);
+        let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), n));
+        let mut out = std::io::Cursor::new(Vec::new());
         match img.pixels().all(|p| p[3] == 255) {
             true => ConvertBuffer::<RgbImage>::convert(img)
                 .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 90))
@@ -3820,7 +3879,13 @@ fn decode(
         std::fs::rename(&tmp, file).ok()?;
         Some(bytes::Bytes::from(out.into_inner()))
     };
-    if let Some((_, d)) = BIG.lock().expect("cover lock").iter().find(|e| e.0 == key) {
+    let cached = BIG
+        .lock()
+        .expect("cover lock")
+        .iter()
+        .find(|e| e.0 == key)
+        .map(|e| e.1.clone());
+    if let Some(d) = cached {
         if !round
             && let image::Handle::Rgba {
                 width,
@@ -3832,7 +3897,7 @@ fn decode(
             let img = ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec());
             save(&img.expect("the pixels fit the size"), true);
         }
-        return Ok(d.clone());
+        return Ok(d);
     }
     let mut img = ::image::load_from_memory(&raw).map_err(|e| e.to_string())?;
     if aspect > 0.0 {

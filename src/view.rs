@@ -805,40 +805,89 @@ fn top_bar(app: &App) -> El<'_> {
 
 type LibRow<'a> = (&'a str, &'a str, &'static str, &'a str, &'a str);
 
-fn lib_rows(
-    app: &App,
-    hit: impl Fn(&str) -> bool,
+pub(crate) struct Sidebar {
+    data: std::sync::Weak<dyn std::any::Any + Send + Sync>,
+    sort: u8,
+    filter: u8,
+    query: String,
+    pins: Vec<String>,
+    order: Vec<usize>,
+}
+
+fn lib_rows<'a>(
+    app: &'a App,
+    q: &str,
     k: usize,
-) -> (Vec<LibRow<'_>>, std::ops::Range<usize>) {
-    let f = app.lib_filter;
-    let wait = app.pending.contains("home#0") && !app.cache.contains_key("home");
-    let rows = app
-        .data::<Lib>("lib")
-        .filter(|_| !wait)
-        .into_iter()
-        .flat_map(|l| {
-            let pls = l.playlists.iter().filter(|_| f < 2);
-            let pls = pls.map(|p| (&*p.cover, &*p.name, "playlist", &*p.id, &*p.owner));
-            let als = l.albums.iter().filter(|_| matches!(f, 0 | 2));
-            let als = als.map(|a| (&*a.cover, &*a.name, "album", &*a.id, &*a.artist));
-            let ars = l.artists.iter().filter(|_| matches!(f, 0 | 3));
-            let ars = ars.map(|a| (&*a.cover, &*a.name, "artist", &*a.id, &*a.name));
-            pls.chain(als).chain(ars)
-        });
-    let mut rows: Vec<_> = rows.filter(|r| hit(r.1)).collect();
-    match app.cfg.settings.lib_sort {
-        1 => rows.sort_by_cached_key(|r| r.1.to_lowercase()),
-        2 => rows.sort_by_cached_key(|r| (r.4.to_lowercase(), r.1.to_lowercase())),
-        _ => {}
+) -> (Vec<LibRow<'a>>, usize, std::ops::Range<usize>) {
+    let Some((_, data)) = app.cache.get("lib") else {
+        return (vec![], 0, 0..0);
+    };
+    let Some(lib) = data.downcast_ref::<Lib>() else {
+        return (vec![], 0, 0..0);
+    };
+    if app.pending.contains("home#0") && !app.cache.contains_key("home") {
+        return (vec![], 0, 0..0);
     }
-    let pins = &app.cfg.settings.pins;
-    if !pins.is_empty() {
-        let pos = |r: &LibRow| {
-            pins.iter()
-                .position(|p| p.split_once(':') == Some((r.2, r.3)))
+    let (filter, sort, pins) = (
+        app.lib_filter,
+        app.cfg.settings.lib_sort,
+        &app.cfg.settings.pins,
+    );
+    let (p, b) = (lib.playlists.len(), lib.playlists.len() + lib.albums.len());
+    let row = |i: usize| -> LibRow<'a> {
+        if i < p {
+            let t = &lib.playlists[i];
+            (&t.cover, &t.name, "playlist", &t.id, &t.owner)
+        } else if i < b {
+            let t = &lib.albums[i - p];
+            (&t.cover, &t.name, "album", &t.id, &t.artist)
+        } else {
+            let t = &lib.artists[i - b];
+            (&t.cover, &t.name, "artist", &t.id, &t.name)
+        }
+    };
+    let data = std::sync::Arc::downgrade(data);
+    let mut cached = app.sidebar.borrow_mut();
+    if cached.as_ref().is_none_or(|s| {
+        !s.data.ptr_eq(&data)
+            || (s.filter, s.sort, s.query.as_str(), &s.pins) != (filter, sort, q, pins)
+    }) {
+        let end = b + lib.artists.len();
+        let range = match filter {
+            1 => 0..p,
+            2 => p..b,
+            3 => b..end,
+            _ => 0..end,
         };
-        rows.sort_by_key(|r| pos(r).unwrap_or(usize::MAX));
+        let mut order: Vec<_> = range
+            .filter(|&i| q.is_empty() || row(i).1.to_lowercase().contains(q))
+            .collect();
+        match sort {
+            1 => order.sort_by_cached_key(|&i| row(i).1.to_lowercase()),
+            2 => order.sort_by_cached_key(|&i| {
+                let r = row(i);
+                (r.4.to_lowercase(), r.1.to_lowercase())
+            }),
+            _ => {}
+        }
+        if !pins.is_empty() {
+            order.sort_by_cached_key(|&i| {
+                let r = row(i);
+                pins.iter()
+                    .position(|p| p.split_once(':') == Some((r.2, r.3)))
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        *cached = Some(Sidebar {
+            data,
+            filter,
+            sort,
+            query: q.into(),
+            pins: pins.clone(),
+            order,
+        });
     }
+    let rows = &cached.as_ref().expect("sidebar order").order;
     let ((off, view), (_, cols, _, h)) = (app.lib_scroll, app.lib_layout());
     let n = rows.len();
     let vis = (view.max(600.0) / h) as usize;
@@ -846,7 +895,11 @@ fn lib_rows(
     let lo = r0.saturating_sub(4) * cols;
     let hi = (r0 + vis + 8) * cols;
     let span = lo.saturating_sub(k).min(n)..hi.saturating_sub(k).min(n);
-    (rows, span)
+    (
+        rows[span.clone()].iter().copied().map(row).collect(),
+        n,
+        span,
+    )
 }
 
 const PINS: [(u8, char, bool, &str, &str); 6] = [
@@ -983,14 +1036,14 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
             item(pic, t, kind, route)
         });
     let pins: Vec<El> = pins.collect();
-    let (rows, span) = lib_rows(app, hit, pins.len());
-    let (k, n) = (pins.len(), rows.len());
+    let k = pins.len();
+    let (rows, n, span) = lib_rows(app, &q, k);
     let lo = [span.start + k, 0][usize::from(span.start == 0)];
     let hi = span.end + k;
     let gap = |r: usize| Space::new().height(r as f32 * rh);
     let top = gap(lo / cols);
     let bottom = gap((n + k).div_ceil(cols) - hi.div_ceil(cols));
-    let rows = rows.into_iter().take(span.end).skip(span.start);
+    let rows = rows.into_iter();
     let rows = rows.map(|(c, name, k, id, by)| {
         let s: Cow<str> = match k {
             "artist" => "Artist".into(),
@@ -1619,4 +1672,42 @@ pub fn view(app: &App) -> El<'_> {
     let pad = |h| Space::new().height(h);
     let caps = column![pad(64), caps.height(Fill), pad(88)];
     stack![base, caps].extend(over).into()
+}
+
+#[cfg(test)]
+#[test]
+fn sidebar_caches_sorted_filtered_rows() {
+    let mut a = App::default();
+    let lib = Lib {
+        albums: ["z", "a"]
+            .map(|name| crate::api::Album {
+                id: name.into(),
+                name: name.into(),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    };
+    a.cache.insert(
+        "lib".into(),
+        (std::time::Instant::now(), std::sync::Arc::new(lib)),
+    );
+    let first = |a: &App, q: &str| lib_rows(a, q, 0).0[0].1.to_string();
+    assert_eq!(first(&a, ""), "z");
+    a.cfg.settings.lib_sort = 1;
+    assert_eq!(first(&a, ""), "a");
+    a.cfg.settings.pins.push("album:z".into());
+    assert_eq!(first(&a, ""), "z");
+    assert_eq!(first(&a, "a"), "a");
+    a.lib_filter = 3;
+    assert!(lib_rows(&a, "", 0).0.is_empty());
+    a.lib_filter = 0;
+    a.cache.insert(
+        "lib".into(),
+        (
+            std::time::Instant::now(),
+            std::sync::Arc::new(Lib::default()),
+        ),
+    );
+    assert!(lib_rows(&a, "", 0).0.is_empty());
 }

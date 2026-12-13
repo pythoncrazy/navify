@@ -442,9 +442,11 @@ impl<'de, T: Data> serde::de::Visitor<'de> for Rows<T> {
     }
 }
 
-pub type Hay = [Vec<Box<str>>; 3];
+type Index = (String, Vec<usize>);
 
-pub fn fold(s: &str) -> String {
+pub type Hay = [Index; 3];
+
+fn append_folded(out: &mut String, s: &str) {
     const FOLD: [(&str, char); 14] = [
         ("àáâãäåāăą", 'a'),
         ("çćč", 'c'),
@@ -461,63 +463,109 @@ pub fn fold(s: &str) -> String {
         ("ýÿ", 'y'),
         ("žźż", 'z'),
     ];
-    let mut out = String::with_capacity(s.len());
+    let start = out.len();
     for c in s.chars().flat_map(char::to_lowercase) {
-        match FOLD.iter().find(|f| f.0.contains(c)).map_or(c, |f| f.1) {
-            c if c.is_alphanumeric() => out.push(c),
-            c if c.is_whitespace() && !out.is_empty() && !out.ends_with(' ') => out.push(' '),
+        match c {
+            'a'..='z' | '0'..='9' => out.push(c),
+            c if c.is_whitespace() && out.len() > start && !out.ends_with(' ') => out.push(' '),
+            c if !c.is_ascii() && c.is_alphanumeric() => {
+                out.push(FOLD.iter().find(|f| f.0.contains(c)).map_or(c, |f| f.1));
+            }
             _ => {}
         }
     }
-    out.truncate(out.trim_end().len());
+    if out.len() > start && out.ends_with(' ') {
+        out.pop();
+    }
+}
+
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    append_folded(&mut out, s);
     out
 }
 
 pub fn hay((artists, albums, songs): &Trio) -> Hay {
-    let pair = |name: &str, more: [&str; 2]| {
-        let more = fold(&format!("{} {}", more[0], more[1]));
-        format!("{}\n{more}", fold(name)).into_boxed_str()
-    };
+    fn index<'a>(rows: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> Index {
+        let mut ends = Vec::with_capacity(rows.size_hint().0);
+        let mut text = String::new();
+        for (name, artist, album) in rows {
+            append_folded(&mut text, name);
+            text.push('\n');
+            append_folded(&mut text, artist);
+            text.push(' ');
+            append_folded(&mut text, album);
+            ends.push(text.len());
+        }
+        text.shrink_to_fit();
+        (text, ends)
+    }
     [
-        artists.iter().map(|a| pair(&a.name, ["", ""])).collect(),
-        albums
-            .iter()
-            .map(|a| pair(&a.name, [&a.artist, ""]))
-            .collect(),
-        songs
-            .iter()
-            .map(|s| pair(&s.title, [&s.artist, &s.album]))
-            .collect(),
+        index(artists.iter().map(|a| (&*a.name, "", ""))),
+        index(albums.iter().map(|a| (&*a.name, &*a.artist, ""))),
+        index(songs.iter().map(|s| (&*s.title, &*s.artist, &*s.album))),
     ]
 }
 
-pub fn find((artists, albums, songs): &Trio, hay: &Hay, q: &str, n: usize) -> Trio {
-    let q = fold(q);
-    let words: Vec<&str> = q.split(' ').filter(|w| !w.is_empty()).collect();
+pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -> Trio {
+    let q = fold(query);
+    if q.is_empty() || n == 0 {
+        return Trio::default();
+    }
+    let words: Vec<_> = q.rsplit(' ').collect();
     let rank = |all: &str| {
-        let name = all.split_once('\n').map_or(all, |p| p.0);
-        let hit = !words.is_empty() && words.iter().all(|w| all.contains(w));
-        hit.then(|| [name == q, name.starts_with(&q), name.contains(&q), true])
-            .and_then(|r| r.iter().position(|&b| b))
+        if let Some(rest) = all.strip_prefix(&q) {
+            return Some(u8::from(!rest.starts_with('\n')));
+        }
+        if !words.iter().all(|w| all.contains(w)) {
+            return None;
+        }
+        let name = all.split_once('\n').expect("indexed name").0;
+        Some(2 + u8::from(!name.contains(&q)))
     };
     fn top<T: Clone>(
         v: &[T],
-        h: &[Box<str>],
+        (text, ends): &Index,
         n: usize,
-        f: impl Fn(&str, &T) -> Option<(usize, u32)>,
+        last: &str,
+        score: impl Fn(&str, &T) -> Option<(u8, u32)>,
     ) -> Vec<T> {
-        let mut hits: Vec<_> = v
-            .iter()
-            .zip(h)
-            .filter_map(|(x, h)| Some((f(h, x)?, x)))
-            .collect();
-        hits.sort_by_key(|((r, plays), _)| (*r, std::cmp::Reverse(*plays)));
-        hits.into_iter().take(n).map(|h| h.1.clone()).collect()
+        if !text.contains(last) {
+            return Vec::new();
+        }
+        let mut hits = std::collections::BinaryHeap::new();
+        let mut start = 0;
+        for (i, (&end, x)) in ends.iter().zip(v).enumerate() {
+            let row = &text[start..end];
+            start = end;
+            let Some((rank, plays)) = score(row, x) else {
+                continue;
+            };
+            let key = (rank, std::cmp::Reverse(plays), i);
+            if hits.len() < n {
+                hits.push(key);
+            } else if let Some(mut worst) = hits.peek_mut()
+                && key < *worst
+            {
+                *worst = key;
+            }
+        }
+        hits.into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, i)| v[i].clone())
+            .collect()
     }
+    let last = words[0];
     (
-        top(artists, &hay[0], n, |h, a| Some((rank(h)?, a.album_count))),
-        top(albums, &hay[1], n, |h, a| Some((rank(h)?, a.play_count))),
-        top(songs, &hay[2], n, |h, s| Some((rank(h)?, s.play_count))),
+        top(artists, &hay[0], n, last, |h, a| {
+            Some((rank(h)?, a.album_count))
+        }),
+        top(albums, &hay[1], n, last, |h, a| {
+            Some((rank(h)?, a.play_count))
+        }),
+        top(songs, &hay[2], n, last, |h, s| {
+            Some((rank(h)?, s.play_count))
+        }),
     )
 }
 

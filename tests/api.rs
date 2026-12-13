@@ -319,3 +319,38 @@ async fn index_shares_names_and_artists_across_pages() -> Result<()> {
     assert!(Arc::ptr_eq(&ar[0].cover, &sg[0].artists[0].cover));
     Ok(())
 }
+
+#[test]
+fn local_search_preserves_rank_and_stable_ties() {
+    let song = |id: &str, title: &str, plays| api::Song {
+        id: id.into(),
+        title: title.into(),
+        artist: "Cafe".into(),
+        play_count: plays,
+        ..Default::default()
+    };
+    let t = (
+        vec![],
+        vec![],
+        vec![
+            song("a", "x", 100),
+            song("b", "hot cafe", 9),
+            song("c", "cafe two", 1),
+            song("d", "Caf\u{e9}", 1),
+            song("e", "Cafe", 1),
+            song("f", "cafe", 2),
+        ],
+    );
+    let h = api::hay(&t);
+    let ids = |q, n| {
+        api::find(&t, &h, q, n)
+            .2
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<String>()
+    };
+    assert_eq!(ids("CAFE", 8), "fdecba");
+    assert_eq!(ids("cafe", 2), "fd");
+    assert_eq!(ids("cafe x", 20), "a");
+    assert!(ids("?!", 3).is_empty() && ids("cafe", 0).is_empty());
+}
