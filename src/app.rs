@@ -1525,7 +1525,7 @@ impl App {
         let lock = self.save_lock.clone();
         let queue = self.queue.clone();
         let index = self.real_at(self.index);
-        let pos = (self.pos() * 1000.0) as u64;
+        let pos = (self.pos() * 1000.0).round() as u64;
         let save = move |s: Session| async move {
             let mut last = lock.lock().await;
             if n <= *last {

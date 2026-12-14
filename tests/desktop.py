@@ -26,25 +26,40 @@ favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="202
 mix = favorites.copy()
 removals = []
 covers = []
+extensions = ["songLyrics"]
+restored = ["a+b", "c &d", "a+b"]
+writes = []
+total = 5003
 
 
 class Library(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        self.do_GET()
+
     def do_GET(self):
         url = urlsplit(self.path)
         method = url.path.split("/")[-1]
-        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        encoded = self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
+        if self.command == "POST":
+            query = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        else:
+            query = url.query
+        args = parse_qs(query)
+        q = {k: v[0] for k, v in args.items()}
         key = q.get("id", q.get("query", q.get("artist")))
         requests.append((method, key))
         data = {"status": "ok"}
         if method == "getOpenSubsonicExtensions":
-            data["openSubsonicExtensions"] = [{"name": "songLyrics", "versions": [1]}]
+            data["openSubsonicExtensions"] = [dict(name=k, versions=[1]) for k in extensions]
         elif method == "getPlayQueue":
-            data["playQueue"] = {"entry": []}
+            data["playQueue"] = self.server.queue
         elif method == "savePlayQueue":
-            saves.append((q["current"], parse_qs(url.query).get("id", [])))
+            saves.append((q["current"], args.get("id", [])))
+            writes.append((self.command, url.path, bool(url.query), encoded,
+                           args.get("u"), args.get("current"), args.get("position"), args.get("id", [])))
         elif method == "getInternetRadioStations":
             stream = f"http://127.0.0.1:{self.server.server_port}/local-radio"
             stations = [dict(id="fm", name="Local FM", streamUrl=stream)]
@@ -54,9 +69,10 @@ class Library(BaseHTTPRequestHandler):
             if size > 100:
                 loading.set()
                 complete.wait(15)
-            songs = [dict(id=f"s{i}", title=f"Track {i}", duration=120) for i in range(start, min(start + size, 250))]
+            end = min(start + min(size, 1700), total)
+            songs = [dict(id=f"s{i}", title=f"Track {i}", duration=120) for i in range(start, end)]
             data["searchResult3"] = {"song": songs}
-        elif method == "local-radio" or method == "stream" and (key or "").startswith("s"):
+        elif method == "local-radio" or method == "stream" and ((key or "").startswith("s") or key in restored):
             if method == "local-radio":
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
@@ -70,7 +86,6 @@ class Library(BaseHTTPRequestHandler):
         elif method == "getPlaylist":
             data["playlist"] = dict(id="mix", name="Mix", songCount=3, duration=180, entry=mix.copy())
         elif method == "updatePlaylist":
-            args = parse_qs(url.query)
             if "songIdToAdd" in args:
                 edits.append((q["playlistId"], args["songIdToAdd"]))
             removals.extend(args.get("songIndexToRemove", []))
@@ -109,7 +124,7 @@ class Library(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def desktop(app, warm):
+def desktop(app, case):
     def x(*args):
         return sp.check_output(["xdotool", *map(str, args)], timeout=15, text=True).strip()
 
@@ -140,11 +155,22 @@ def desktop(app, warm):
 
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
+    if case in ("get", "post"):
+        wait(None, "getOpenSubsonicExtensions")
+        wait("c &d", "stream")
+        assert not writes
+        x("key", "shift+Left", "key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        post = case == "post"
+        expected = "1233" if post else "1234"
+        assert writes == [("POST" if post else "GET", "/rest/savePlayQueue", not post, post,
+                           ["test user"], ["c &d"], [expected], restored)], writes
+        return
     wait(None, "getStarred2")
     x("key", "alt+shift+s")
     time.sleep(0.5)
     assert requests.count(("getStarred2", None)) == 1, requests
-    if warm:
+    if case == "warm":
         reject.set()
         x("mousemove", 1092, 549, "sleep", 0.2, "click", 1, "mousemove", 5, 5)
         wait("fav2", "unstar")
@@ -180,7 +206,7 @@ def desktop(app, warm):
         assert saves[-1] == ("s1", [f"s{i}" for i in range(100)]), saves[-1]
         complete.set()
         wait("s0", "savePlayQueue", 2)
-        assert saves[-1] == ("s1", [f"s{i}" for i in range(250)]), saves[-1][:1]
+        assert saves[-1] == ("s1", [f"s{i}" for i in range(total)]), saves[-1][:1]
         click(488, 549)
         x("mousemove", 488, 605, "keydown", "shift", "click", 1, "keyup", "shift", "mousemove", 5, 5)
         time.sleep(0.25)
@@ -190,7 +216,7 @@ def desktop(app, warm):
         time.sleep(0.25)
         x("key", "space", "sleep", 0.3, "key", "space")
         wait("s0", "savePlayQueue", 3)
-        assert saves[-1] == ("s1", ["s0", "s1", "s0", "s1"] + [f"s{i}" for i in range(2, 250)]), saves[-1]
+        assert saves[-1] == ("s1", ["s0", "s1", "s0", "s1"] + [f"s{i}" for i in range(2, total)]), saves[-1]
         x("key", "Escape")
         time.sleep(0.2)
         for _ in range(22):
@@ -250,6 +276,7 @@ def desktop(app, warm):
         wait("s0", "stream", streams + 1)
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
+        assert writes[-1][:4] == ("POST", "/rest/savePlayQueue", False, True), writes[-1]
         return
     refresh.set()
     wait("fav2")
@@ -351,6 +378,7 @@ def desktop(app, warm):
     assert [q for m, q in requests if m == "search3"] == ["track"]
     x("key", "ctrl+w")
     assert app.wait(timeout=10) == 0
+    assert not writes
 
 
 if len(sys.argv) == 2:
@@ -374,7 +402,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env = {k: v for k, v in os.environ.items() if not k.startswith(("NAVIFY", "NAVIDROME"))}
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
-        for warm in (False, True):
+        server.queue = dict(entry=[])
+        for case in ("cold", "warm", "get", "post"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -384,9 +413,17 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             edits.clear()
             removals.clear()
             covers.clear()
+            writes.clear()
+            extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
+            if case in ("get", "post"):
+                refresh.set()
+                server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
+                                    current=restored[1], position=6234 if case == "get" else 6233)
+                server_cfg.update(user="test user", ext=extensions)
+                config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
-                    desktop(app, warm)
+                    desktop(app, case)
                 except BaseException:
                     log.seek(0)
                     print(log.read().decode(errors="replace")[-3000:], file=sys.stderr)
