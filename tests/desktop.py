@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -91,7 +92,8 @@ class Library(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         elif method == "getPlaylists":
-            data["playlists"] = {"playlist": [dict(id="mix", name="Mix", songCount=0)]}
+            rules = {"limit": 0, "random": False} if self.server.case == "keys" else None
+            data["playlists"] = {"playlist": [dict(id="mix", name="Mix", songCount=0, rules=rules)]}
         elif method == "getPlaylist":
             data["playlist"] = dict(id="mix", name="Mix", songCount=3, duration=180, entry=mix.copy())
         elif method == "updatePlaylist":
@@ -293,6 +295,9 @@ def desktop(app, case):
         wait("needle", "search3")
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
+        cache = Path(env["XDG_CACHE_HOME"]) / "navify/data"
+        saved = json.loads(zlib.decompress(cache.read_bytes(), -15))["data"]
+        assert saved["lib"]["playlists"][0]["rules"] == {"limit": 0, "random": False}
         assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
         return
     if case in ("get", "post"):

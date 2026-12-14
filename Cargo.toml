@@ -59,7 +59,7 @@ md5 = { version = "0.8.1", default-features = false }
 reqwest = { workspace = true, features = ["json", "gzip", "http2"] }
 rustls = { workspace = true, features = ["logging", "tls12"] }
 serde = { version = "1.0.228", features = ["derive", "rc"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 tokio = { workspace = true, features = ["fs"] }
 iced = { version = "0.14.0", default-features = false, features = [

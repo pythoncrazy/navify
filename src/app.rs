@@ -57,7 +57,7 @@ impl Catalog {
         let hay = crate::api::hay(&data);
         let (artists, albums, songs) = (&data.0, &data.1, &data.2);
         let has_dirs = songs.iter().any(|s| s.is_dir);
-        let mut orders = HashMap::new();
+        let mut orders: HashMap<&'static str, Arc<Vec<u32>>> = HashMap::new();
         let range = |n: usize| (0..u32::try_from(n).expect("catalog size")).collect::<Vec<_>>();
         let mut ids = range(songs.len());
         ids.sort_unstable_by_key(|&i| (&songs[i as usize].id, i));
@@ -73,9 +73,12 @@ impl Catalog {
         });
         let low = |s: &str| s.to_lowercase();
         macro_rules! order {
-            ($key:literal, $rows:ident, $x:ident => $field:expr) => {{
-                let mut v = range($rows.len());
-                v.sort_by_cached_key(|&i| {
+            ($key:literal, $rows:ident, $x:ident => $field:expr) => {
+                order!($key, $rows, range($rows.len()), sort_by_cached_key, $x => $field)
+            };
+            ($key:literal, $rows:ident, $start:expr, $method:ident, $x:ident => $field:expr) => {{
+                let mut v = $start;
+                v.$method(|&i| {
                     let $x = &$rows[i as usize];
                     $field
                 });
@@ -83,15 +86,16 @@ impl Catalog {
             }};
         }
         order!("songs:name", songs, s => low(&s.title));
-        order!("songs:artist", songs, s => (low(&s.artist), low(&s.album), s.disc, s.track));
         order!("songs:album", songs, s => (low(&s.album), s.disc, s.track));
-        order!("songs:year", songs, s => (s.year, low(&s.album), s.disc, s.track));
+        let base = orders["songs:album"].clone();
+        order!("songs:artist", songs, base.as_ref().clone(), sort_by_cached_key, s => low(&s.artist));
+        order!("songs:year", songs, base.as_ref().clone(), sort_by_key, s => s.year);
         order!("songs:newest", songs, s => Reverse(&s.created));
         order!("songs:random", songs, s => SEED.hash_one(&s.id));
         order!("albums:newest", albums, a => Reverse(&a.created));
         order!("albums:name", albums, a => low(&a.name));
         order!("albums:artist", albums, a => (low(&a.artist), a.year));
-        order!("albums:year", albums, a => (a.year, low(&a.name)));
+        order!("albums:year", albums, orders["albums:name"].as_ref().clone(), sort_by_key, a => a.year);
         order!("albums:random", albums, a => SEED.hash_one(&a.id));
         order!("artists", artists, a => low(&a.name));
         Self {
@@ -157,6 +161,7 @@ fn indexed(key: &str) -> bool {
 
 type Page<T> = (Vec<T>, usize);
 pub type AnyData = Arc<dyn Any + Send + Sync>;
+type Cache = HashMap<String, (Instant, AnyData)>;
 
 fn unique<T: Clone + Send + Sync + 'static>(v: &mut AnyData) -> &mut T {
     if Arc::get_mut(v).is_none() {
@@ -372,46 +377,105 @@ macro_rules! stored {
     };
 }
 
-fn data_file() -> std::path::PathBuf {
-    crate::api::cache_dir("").join("data")
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Snapshot<T> {
+    server: String,
+    #[serde(default)]
+    v: u32,
+    #[serde(default)]
+    scan: String,
+    data: T,
 }
 
-fn prune(v: &mut serde_json::Value) {
-    use serde_json::Value::{Array, Bool, Null, Number, Object, String};
-    match v {
-        Object(m) => m.retain(|k, x| {
-            prune(x);
-            match x {
-                Null | Bool(false) => false,
-                Number(n) => n.as_f64() != Some(0.0) || k.ends_with("Gain") || k.ends_with("Peak"),
-                String(s) => !s.is_empty(),
-                Array(a) => !a.is_empty(),
-                Object(o) => !o.is_empty(),
-                _ => true,
+fn cached<T: serde::de::DeserializeOwned>(name: &str, server: &str) -> Option<Snapshot<T>> {
+    use std::io::Read;
+    let file = std::fs::File::open(crate::api::cache_dir(name)).ok()?;
+    let mut raw = Vec::new();
+    flate2::read::DeflateDecoder::new(file)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let s: Snapshot<T> = serde_json::from_slice(&raw).ok()?;
+    (s.server == server).then_some(s)
+}
+
+fn save_cache<T: serde::Serialize + Send + 'static>(
+    name: &'static str,
+    last: &'static Mutex<u64>,
+    snapshot: Snapshot<T>,
+) -> Task<Message> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Relaxed);
+    blocking(
+        "Could not save the cache. ",
+        move || -> anyhow::Result<()> {
+            use flate2::{Compression, write::DeflateEncoder};
+            let mut z = DeflateEncoder::new(Vec::new(), Compression::default());
+            let mut w = std::io::BufWriter::with_capacity(64 * 1024, &mut z);
+            serde_json::to_writer(&mut w, &snapshot)?;
+            drop(snapshot);
+            std::io::Write::flush(&mut w)?;
+            drop(w);
+            let bytes = z.finish()?;
+            if name == "index" {
+                crate::api::trim();
             }
-        }),
-        Array(a) => a.iter_mut().for_each(prune),
-        _ => {}
+            let mut last = last.lock().expect("cache save lock");
+            if n <= *last {
+                return Ok(());
+            }
+            let path = crate::api::cache_dir(name);
+            std::fs::create_dir_all(path.parent().expect("cache directory"))?;
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(tmp, path)?;
+            *last = n;
+            Ok(())
+        },
+    )
+}
+
+struct Pages(Cache);
+
+impl serde::Serialize for Pages {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut all: Vec<_> = self.0.iter().collect();
+        all.sort_unstable_by_key(|(k, (t, _))| {
+            (
+                !matches!(k.as_str(), "home" | "lib" | "lists"),
+                std::cmp::Reverse(*t),
+            )
+        });
+        let mut map = s.serialize_map(None)?;
+        let mut saved = 0;
+        for (k, (_, d)) in all {
+            macro_rules! ser {
+                ($t:ty) => {
+                    d.downcast_ref::<$t>().map(|v| map.serialize_entry(k, v))
+                };
+            }
+            if let Some(result) = stored!(k, ser) {
+                result?;
+                saved += 1;
+                if saved == 40 {
+                    break;
+                }
+            }
+        }
+        map.end()
     }
 }
 
-fn load_data(server: &str) -> HashMap<String, (Instant, AnyData)> {
-    let mut raw = Vec::new();
-    let file = std::fs::read(data_file()).ok();
-    let file = file.filter(|z| {
-        std::io::Read::read_to_end(&mut flate2::read::DeflateDecoder::new(&z[..]), &mut raw).is_ok()
-    });
-    let mut v: serde_json::Value = file
-        .and_then(|_| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default();
-    let (now, ours) = (Instant::now(), v["server"] == server);
-    let Some(map) = v["data"].as_object_mut().filter(|_| ours) else {
+fn load_data(server: &str) -> Cache {
+    type RawPages = HashMap<String, Box<serde_json::value::RawValue>>;
+    let Some(pages) = cached::<RawPages>("data", server) else {
         return HashMap::new();
     };
-    let all = std::mem::take(map).into_iter().filter_map(|(k, v)| {
+    let now = Instant::now();
+    let all = pages.data.into_iter().filter_map(|(k, v)| {
         macro_rules! de {
             ($t:ty) => {
-                serde_json::from_value::<$t>(v)
+                serde_json::from_str::<$t>(v.get())
                     .ok()
                     .map(|x| Arc::new(x) as AnyData)
             };
@@ -424,7 +488,7 @@ fn load_data(server: &str) -> HashMap<String, (Instant, AnyData)> {
         }
         Some((k, (now, d)))
     });
-    all.collect()
+    crate::api::POOL.sync_scope(Default::default(), || all.collect())
 }
 
 #[derive(Clone, Debug)]
@@ -694,7 +758,7 @@ pub struct App {
     pub route: String,
     pub history: Vec<String>,
     pub hi: usize,
-    pub cache: HashMap<String, (Instant, AnyData)>,
+    pub cache: Cache,
     pub seeds: HashMap<String, AnyData>,
     stale: HashSet<String>,
     dirty: HashMap<String, (EditResult, bool)>,
@@ -1283,7 +1347,7 @@ impl App {
                 a.edit_pl(&id, |x| x.clone_from(p));
             }
             let same = new.is_some_and(|p| hash(&p.cover) == hash(&old));
-            let again = a.session.clone().filter(|_| n > 0 && same);
+            let again = a.session.as_ref().filter(|_| n > 0 && same).cloned();
             Task::batch(again.map(|s| later(2.0, reply(s, move |a| a.pl_fresh(id, old, n - 1)))))
         };
         let load = |s: Session| async move { s.playlists().await };
@@ -1471,39 +1535,39 @@ impl App {
             self.home_wait = Some(true);
             return Task::none();
         }
-        match self.session.clone() {
-            Some(s) if self.pending.insert(format!("{key}#{offset}")) => {
-                if offset == 0
-                    && let Some(p) = key
-                        .strip_prefix("playlist:")
-                        .and_then(|id| self.playlist(id))
-                {
-                    self.asked.insert(key.into(), Some(p.changed.clone()));
-                }
-                let old: Option<AnyData> = match key {
-                    "lib" => self.cache.get(key).map(|(_, v)| v.clone()),
-                    "home" => self.catalog.as_ref().map(|c| {
-                        let top = |key: &str| -> Vec<Album> {
-                            c.orders[key]
-                                .iter()
-                                .take(12)
-                                .map(|&i| c.data.1[i as usize].clone())
-                                .collect()
-                        };
-                        Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")])
-                            as AnyData
-                    }),
-                    _ => None,
-                };
-                let name = key
-                    .strip_prefix("top:")
-                    .filter(|_| !s.server.native)
-                    .and_then(|id| self.find_artist(id))
-                    .map(|a| a.name.clone());
-                fetch(s, key.to_string(), offset, old, name)
-            }
-            _ => Task::none(),
+        let Some(s) = self.session.as_ref() else {
+            return Task::none();
+        };
+        if !self.pending.insert(format!("{key}#{offset}")) {
+            return Task::none();
         }
+        if offset == 0
+            && let Some(p) = key
+                .strip_prefix("playlist:")
+                .and_then(|id| self.playlist(id))
+        {
+            self.asked.insert(key.into(), Some(p.changed.clone()));
+        }
+        let old: Option<AnyData> = match key {
+            "lib" => self.cache.get(key).map(|(_, v)| v.clone()),
+            "home" => self.catalog.as_ref().map(|c| {
+                let top = |key: &str| -> Vec<Album> {
+                    c.orders[key]
+                        .iter()
+                        .take(12)
+                        .map(|&i| c.data.1[i as usize].clone())
+                        .collect()
+                };
+                Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
+            }),
+            _ => None,
+        };
+        let name = key
+            .strip_prefix("top:")
+            .filter(|_| !s.server.native)
+            .and_then(|id| self.find_artist(id))
+            .map(|a| a.name.clone());
+        fetch(s.clone(), key.to_string(), offset, old, name)
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
@@ -1593,40 +1657,21 @@ impl App {
 
     fn sync_index(&mut self) -> Task<Message> {
         self.home_wait = None;
-        let Some(s) = self.session.clone().filter(|s| s.server.native) else {
+        let Some(s) = self.session.as_ref().filter(|s| s.server.native).cloned() else {
             return Task::none();
         };
         self.home_wait = Some(false);
         let id = s.server.id.clone();
-        let file = crate::api::cache_dir("").join("index");
-        let disk = move || -> Option<Catalog> {
-            #[derive(serde::Deserialize)]
-            struct Index {
-                server: String,
-                v: u32,
-                scan: String,
-                data: Trio,
+        let disk = move || {
+            let mut i =
+                crate::api::POOL.sync_scope(Default::default(), || cached::<Trio>("index", &id))?;
+            if i.v != INDEX_VERSION {
+                return None;
             }
-            let (z, mut raw) = (std::fs::read(&file).ok()?, Vec::new());
-            let mut d = flate2::read::DeflateDecoder::new(&z[..]);
-            std::io::Read::read_to_end(&mut d, &mut raw).ok()?;
-            let i = crate::api::POOL.sync_scope(Default::default(), || {
-                serde_json::from_slice::<Index>(&raw).ok()
-            });
-            let i = i
-                .filter(|i| i.server == id && i.v == INDEX_VERSION)
-                .map(|mut i| {
-                    i.data.0.shrink_to_fit();
-                    i.data.1.shrink_to_fit();
-                    i.data.2.shrink_to_fit();
-                    i
-                });
-            drop((raw, z));
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            unsafe {
-                libc::malloc_trim(0);
-            }
-            let i = i?;
+            i.data.0.shrink_to_fit();
+            i.data.1.shrink_to_fit();
+            i.data.2.shrink_to_fit();
+            crate::api::trim();
             Some(Catalog::new(i.scan, i.data))
         };
         Task::perform(tokio::task::spawn_blocking(disk), move |r| {
@@ -1679,46 +1724,14 @@ impl App {
         let (Some(s), Some(catalog)) = (&self.session, &self.catalog) else {
             return Task::none();
         };
-        let data = catalog.data.clone();
-        let head =
-            serde_json::json!({"server": s.server.id, "v": INDEX_VERSION, "scan": catalog.scan});
-        let head = head.to_string();
-        blocking(
-            "Could not save the library index. ",
-            move || -> anyhow::Result<()> {
-                use flate2::{Compression, write::DeflateEncoder};
-                use std::io::Write;
-                fn list<T: serde::Serialize>(z: &mut impl Write, l: &[T]) -> anyhow::Result<()> {
-                    z.write_all(b"[")?;
-                    for (n, x) in l.iter().enumerate() {
-                        let mut v = serde_json::to_value(x)?;
-                        prune(&mut v);
-                        z.write_all(&b","[..usize::from(n > 0)])?;
-                        z.write_all(&serde_json::to_vec(&v)?)?;
-                    }
-                    Ok(z.write_all(b"]")?)
-                }
-                let mut z = DeflateEncoder::new(Vec::new(), Compression::default());
-                write!(z, "{},\"data\":[", &head[..head.len() - 1])?;
-                list(&mut z, &data.0)?;
-                z.write_all(b",")?;
-                list(&mut z, &data.1)?;
-                z.write_all(b",")?;
-                list(&mut z, &data.2)?;
-                z.write_all(b"]}")?;
-                drop(data);
-                let file = crate::api::cache_dir("").join("index");
-                std::fs::create_dir_all(file.parent().expect("the cache has a directory"))?;
-                let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-                std::fs::write(&tmp, z.finish()?)?;
-                std::fs::rename(tmp, file)?;
-                #[cfg(all(target_os = "linux", target_env = "gnu"))]
-                unsafe {
-                    libc::malloc_trim(0);
-                }
-                Ok(())
-            },
-        )
+        static LAST: Mutex<u64> = Mutex::new(0);
+        let index = Snapshot {
+            server: s.server.id.clone(),
+            v: INDEX_VERSION,
+            scan: catalog.scan.clone(),
+            data: catalog.data.clone(),
+        };
+        save_cache("index", &LAST, index)
     }
 
     fn drop_local(&mut self) -> Task<Message> {
@@ -1818,10 +1831,7 @@ impl App {
                 each,
             )
             .await;
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            unsafe {
-                libc::malloc_trim(0);
-            }
+            crate::api::trim();
         };
         Task::perform(run, |()| Message::Noop)
     }
@@ -1830,49 +1840,14 @@ impl App {
         let Some(s) = &self.session else {
             return Task::none();
         };
-        let cache = self.cache.clone();
-        let server = s.server.id.clone();
-        static N: AtomicU32 = AtomicU32::new(1);
-        static LAST: Mutex<u32> = Mutex::new(0);
-        let n = N.fetch_add(1, Relaxed);
-        blocking("Could not save the page cache. ", move || {
-            use flate2::{Compression, write::DeflateEncoder};
-            let mut all: Vec<_> = cache.into_iter().collect();
-            all.sort_unstable_by_key(|(k, (t, _))| {
-                (
-                    !matches!(k.as_str(), "home" | "lib" | "lists"),
-                    std::cmp::Reverse(*t),
-                )
-            });
-            let data: serde_json::Map<_, _> = all
-                .into_iter()
-                .filter_map(|(k, (_, d))| {
-                    macro_rules! ser {
-                        ($t:ty) => {
-                            d.downcast_ref::<$t>()
-                                .and_then(|x| serde_json::to_value(x).ok())
-                        };
-                    }
-                    let v = stored!(k, ser)?;
-                    Some((k, v))
-                })
-                .take(40)
-                .collect();
-            let mut body = serde_json::json!({"server": server});
-            body["data"] = serde_json::Value::Object(data);
-            prune(&mut body);
-            let (path, tmp) = (data_file(), data_file().with_extension(format!("tmp{n}")));
-            std::fs::create_dir_all(path.parent().expect("the cache has a directory"))?;
-            let mut z = DeflateEncoder::new(Vec::new(), Compression::default());
-            std::io::Write::write_all(&mut z, &serde_json::to_vec(&body)?)?;
-            std::fs::write(&tmp, z.finish()?)?;
-            let mut last = LAST.lock().expect("save lock");
-            if n < *last {
-                return Ok(std::fs::remove_file(tmp)?);
-            }
-            *last = n;
-            Ok::<_, anyhow::Error>(std::fs::rename(tmp, path)?)
-        })
+        static LAST: Mutex<u64> = Mutex::new(0);
+        let data = Snapshot {
+            server: s.server.id.clone(),
+            v: 0,
+            scan: String::new(),
+            data: Pages(self.cache.clone()),
+        };
+        save_cache("data", &LAST, data)
     }
 
     pub fn gain(&self, song: &Song) -> f32 {
@@ -2432,10 +2407,10 @@ impl App {
                 a.handle(Message::Search(text))
             }
         };
-        let Some(session) = self.session.clone().filter(|_| !immediate) else {
+        let Some(session) = self.session.as_ref().filter(|_| !immediate) else {
             return run(self);
         };
-        let (delay, stop) = later(0.12, reply(session, run)).abortable();
+        let (delay, stop) = later(0.12, reply(session.clone(), run)).abortable();
         self.search_stop[i] = Some(stop.abort_on_drop());
         delay
     }
@@ -2569,9 +2544,9 @@ impl App {
         Some(match (kind, arg) {
             ("genres", _) => {
                 let all = albums.iter().flat_map(Album::genre_names);
-                let mut all: Vec<&String> = all.filter(|g| !g.is_empty()).collect();
+                let distinct: HashSet<_> = all.filter(|g| !g.is_empty()).collect();
+                let mut all: Vec<_> = distinct.into_iter().collect();
                 all.sort_by_cached_key(|g| (low(g), *g));
-                all.dedup();
                 let all = all
                     .into_iter()
                     .map(|g| crate::api::Genre { name: g.clone() });
@@ -2598,18 +2573,8 @@ impl App {
                         Arc::new((a, v))
                     }
                     "top" => {
-                        let rank = |&i: &usize| (std::cmp::Reverse(songs[i].play_count), i);
-                        let mut ids: Vec<_> = (0..songs.len()).filter(|&i| on(&songs[i])).collect();
-                        if ids.len() > 10 {
-                            ids.select_nth_unstable_by_key(10, rank);
-                            ids.truncate(10);
-                        }
-                        ids.sort_unstable_by_key(rank);
-                        Arc::new(
-                            ids.into_iter()
-                                .map(|i| songs[i].clone())
-                                .collect::<Vec<_>>(),
-                        )
+                        let ranks = songs.iter().map(|s| on(s).then_some(0));
+                        Arc::new(crate::api::top(songs, 10, ranks, |s| s.play_count))
                     }
                     _ => {
                         let ids: HashSet<&str> = songs

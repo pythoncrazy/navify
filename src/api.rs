@@ -35,16 +35,20 @@ pub struct Session {
     http: reqwest::Client,
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Rg {
-    #[serde(alias = "rgTrackGain")]
+    #[serde(alias = "rgTrackGain", skip_serializing_if = "Option::is_none")]
     pub track_gain: Option<f32>,
-    #[serde(alias = "rgAlbumGain")]
+    #[serde(alias = "rgAlbumGain", skip_serializing_if = "Option::is_none")]
     pub album_gain: Option<f32>,
-    #[serde(alias = "rgTrackPeak")]
+    #[serde(alias = "rgTrackPeak", skip_serializing_if = "Option::is_none")]
     pub track_peak: Option<f32>,
-    #[serde(alias = "rgAlbumPeak")]
+    #[serde(alias = "rgAlbumPeak", skip_serializing_if = "Option::is_none")]
     pub album_peak: Option<f32>,
 }
 
@@ -62,13 +66,17 @@ pub struct Artist {
     pub id: Arc<str>,
     #[serde(deserialize_with = "pooled")]
     pub name: Arc<str>,
-    #[serde(deserialize_with = "round")]
+    #[serde(deserialize_with = "round", skip_serializing_if = "str::is_empty")]
     pub cover: Arc<str>,
+    #[serde(skip_serializing_if = "is_default")]
     pub album_count: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub song_count: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub play_count: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub starred: bool,
-    #[serde(alias = "mbzArtistId")]
+    #[serde(alias = "mbzArtistId", skip_serializing_if = "is_default")]
     pub music_brainz_id: String,
 }
 
@@ -87,6 +95,10 @@ fn intern(s: &str) -> Arc<str> {
     .unwrap_or_else(|_| s.into())
 }
 
+fn no_artists(artists: &[Artist]) -> bool {
+    artists.is_empty()
+}
+
 fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
     let v = Vec::<Artist>::deserialize(d)?;
     let old = POOL.try_with(|p| p.borrow().1.get(&v[..]).cloned());
@@ -98,22 +110,15 @@ fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Err
     }))
 }
 
+#[derive(Deserialize)]
+struct Text<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
 fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    struct V;
-    impl serde::de::Visitor<'_> for V {
-        type Value = Arc<str>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a string")
-        }
-        fn visit_str<E>(self, s: &str) -> Result<Arc<str>, E> {
-            Ok(intern(s))
-        }
-    }
-    d.deserialize_str(V)
+    Ok(intern(&Text::deserialize(d)?.0))
 }
 
 fn round<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    let s = String::deserialize(d)?;
+    let Text(s) = Text::deserialize(d)?;
     Ok(if s.is_empty() || s.starts_with("o:") {
         intern(&s)
     } else {
@@ -135,30 +140,39 @@ impl Artist {
 pub struct Album {
     pub id: String,
     pub name: String,
-    #[serde(alias = "albumArtist")]
+    #[serde(alias = "albumArtist", skip_serializing_if = "is_default")]
     pub artist: String,
-    #[serde(alias = "albumArtistId")]
+    #[serde(alias = "albumArtistId", skip_serializing_if = "is_default")]
     pub artist_id: String,
-    #[serde(alias = "maxYear")]
+    #[serde(alias = "maxYear", skip_serializing_if = "is_default")]
     pub year: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub song_count: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub duration: f32,
+    #[serde(skip_serializing_if = "is_default")]
     pub play_count: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub starred: bool,
-    #[serde(deserialize_with = "pooled")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub cover: Arc<str>,
-    #[serde(alias = "isCompilation")]
+    #[serde(alias = "isCompilation", skip_serializing_if = "is_default")]
     pub compilation: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub release_types: Vec<String>,
+    #[serde(skip_serializing_if = "is_default")]
     pub release_date: String,
-    #[serde(alias = "createdAt")]
+    #[serde(alias = "createdAt", skip_serializing_if = "is_default")]
     pub created: String,
+    #[serde(skip_serializing_if = "is_default")]
     pub genre: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<Genre>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    #[serde(deserialize_with = "tight")]
+    #[serde(deserialize_with = "tight", skip_serializing_if = "no_artists")]
     pub artists: Arc<[Artist]>,
-    #[serde(deserialize_with = "tight")]
+    #[serde(deserialize_with = "tight", skip_serializing_if = "no_artists")]
     pub album_artists: Arc<[Artist]>,
 }
 
@@ -177,40 +191,47 @@ impl Album {
 pub struct Song {
     pub id: String,
     pub title: String,
-    #[serde(deserialize_with = "pooled")]
-    pub album: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub album_id: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub artist: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub artist_id: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub genre: Arc<str>,
-    pub year: u32,
-    #[serde(alias = "trackNumber")]
+    #[serde(alias = "trackNumber", skip_serializing_if = "is_default")]
     pub track: u32,
-    #[serde(rename = "discNumber")]
+    #[serde(rename = "discNumber", skip_serializing_if = "is_default")]
     pub disc: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub duration: f32,
-    #[serde(alias = "sampleRate")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
+    pub album: Arc<str>,
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
+    pub album_id: Arc<str>,
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
+    pub artist: Arc<str>,
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
+    pub artist_id: Arc<str>,
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
+    pub genre: Arc<str>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub year: u32,
+    #[serde(alias = "sampleRate", skip_serializing_if = "is_default")]
     pub sampling_rate: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub bit_rate: u32,
-    #[serde(deserialize_with = "pooled")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub suffix: Arc<str>,
+    #[serde(skip_serializing_if = "is_default")]
     pub play_count: u32,
-    #[serde(alias = "rating")]
+    #[serde(alias = "rating", skip_serializing_if = "is_default")]
     pub user_rating: u8,
+    #[serde(skip_serializing_if = "is_default")]
     pub starred: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
     pub starred_at: Box<str>,
-    #[serde(alias = "createdAt")]
+    #[serde(alias = "createdAt", skip_serializing_if = "str::is_empty")]
     pub created: Box<str>,
-    #[serde(deserialize_with = "pooled")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub cover: Arc<str>,
+    #[serde(skip_serializing_if = "is_default")]
     pub is_dir: bool,
-    #[serde(deserialize_with = "tight")]
+    #[serde(deserialize_with = "tight", skip_serializing_if = "no_artists")]
     pub artists: Arc<[Artist]>,
-    #[serde(alias = "streamUrl")]
+    #[serde(alias = "streamUrl", skip_serializing_if = "str::is_empty")]
     pub url: Box<str>,
     #[serde(flatten)]
     pub rg: Rg,
@@ -221,23 +242,30 @@ pub struct Song {
 pub struct Playlist {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "is_default")]
     pub comment: String,
-    #[serde(alias = "ownerName")]
+    #[serde(alias = "ownerName", skip_serializing_if = "is_default")]
     pub owner: String,
+    #[serde(skip_serializing_if = "is_default")]
     pub public: bool,
+    #[serde(skip_serializing_if = "is_default")]
     pub song_count: u32,
+    #[serde(skip_serializing_if = "is_default")]
     pub duration: f32,
+    #[serde(skip_serializing_if = "str::is_empty")]
     pub cover: Arc<str>,
-    #[serde(alias = "updatedAt")]
+    #[serde(alias = "updatedAt", skip_serializing_if = "is_default")]
     pub changed: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
     pub rules: Value,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Info {
+    #[serde(skip_serializing_if = "is_default")]
     pub biography: String,
-    #[serde(rename = "similarArtist")]
+    #[serde(rename = "similarArtist", skip_serializing_if = "Vec::is_empty")]
     pub similar: Vec<Artist>,
 }
 
@@ -483,14 +511,17 @@ fn append_folded(out: &mut String, s: &str) {
         ("žźż", 'z'),
     ];
     let start = out.len();
-    for c in s.chars().flat_map(char::to_lowercase) {
-        match c {
-            'a'..='z' | '0'..='9' => out.push(c),
-            c if c.is_whitespace() && out.len() > start && !out.ends_with(' ') => out.push(' '),
-            c if !c.is_ascii() && c.is_alphanumeric() => {
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_whitespace() {
+            if out.len() > start && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if !c.is_ascii() {
+            for c in c.to_lowercase().filter(|c| c.is_alphanumeric()) {
                 out.push(FOLD.iter().find(|f| f.0.contains(c)).map_or(c, |f| f.1));
             }
-            _ => {}
         }
     }
     if out.len() > start && out.ends_with(' ') {
@@ -526,6 +557,30 @@ pub fn hay((artists, albums, songs): &Trio) -> Hay {
     ]
 }
 
+pub(crate) fn top<T: Clone>(
+    rows: &[T],
+    n: usize,
+    ranks: impl Iterator<Item = Option<u8>>,
+    plays: impl Fn(&T) -> u32,
+) -> Vec<T> {
+    let mut hits = std::collections::BinaryHeap::new();
+    for (i, (row, rank)) in rows.iter().zip(ranks).enumerate() {
+        let Some(rank) = rank else { continue };
+        let key = (rank, std::cmp::Reverse(plays(row)), i);
+        if hits.len() < n {
+            hits.push(key);
+        } else if let Some(mut worst) = hits.peek_mut()
+            && key < *worst
+        {
+            *worst = key;
+        }
+    }
+    hits.into_sorted_vec()
+        .into_iter()
+        .map(|(_, _, i)| rows[i].clone())
+        .collect()
+}
+
 pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -> Trio {
     let q = fold(query);
     if q.is_empty() || n == 0 {
@@ -539,52 +594,29 @@ pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -
         if !words.iter().all(|w| all.contains(w)) {
             return None;
         }
-        let name = all.split_once('\n').expect("indexed name").0;
-        Some(2 + u8::from(!name.contains(&q)))
+        let in_name = all
+            .find(&q)
+            .is_some_and(|i| !all.as_bytes()[..i].contains(&b'\n'));
+        Some(2 + u8::from(!in_name))
     };
-    fn top<T: Clone>(
-        v: &[T],
-        (text, ends): &Index,
-        n: usize,
-        last: &str,
-        score: impl Fn(&str, &T) -> Option<(u8, u32)>,
-    ) -> Vec<T> {
-        if !text.contains(last) {
-            return Vec::new();
-        }
-        let mut hits = std::collections::BinaryHeap::new();
+    let ranks = |i: usize| {
+        let (text, ends) = &hay[i];
         let mut start = 0;
-        for (i, (&end, x)) in ends.iter().zip(v).enumerate() {
+        let ends = if text.contains(words[0]) {
+            &ends[..]
+        } else {
+            &[]
+        };
+        ends.iter().map(move |&end| {
             let row = &text[start..end];
             start = end;
-            let Some((rank, plays)) = score(row, x) else {
-                continue;
-            };
-            let key = (rank, std::cmp::Reverse(plays), i);
-            if hits.len() < n {
-                hits.push(key);
-            } else if let Some(mut worst) = hits.peek_mut()
-                && key < *worst
-            {
-                *worst = key;
-            }
-        }
-        hits.into_sorted_vec()
-            .into_iter()
-            .map(|(_, _, i)| v[i].clone())
-            .collect()
-    }
-    let last = words[0];
+            rank(row)
+        })
+    };
     (
-        top(artists, &hay[0], n, last, |h, a| {
-            Some((rank(h)?, a.album_count))
-        }),
-        top(albums, &hay[1], n, last, |h, a| {
-            Some((rank(h)?, a.play_count))
-        }),
-        top(songs, &hay[2], n, last, |h, s| {
-            Some((rank(h)?, s.play_count))
-        }),
+        top(artists, n, ranks(0), |a| a.album_count),
+        top(albums, n, ranks(1), |a| a.play_count),
+        top(songs, n, ranks(2), |s| s.play_count),
     )
 }
 
@@ -919,7 +951,7 @@ impl Session {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         if body.len() > 1 << 20 {
             drop(body);
-            unsafe { libc::malloc_trim(0) };
+            trim();
         }
         Ok((result?.1, total.unwrap_or_default()))
     }
@@ -1425,6 +1457,13 @@ impl Session {
 
 fn take(v: &mut Value, k: &str) -> Value {
     v.get_mut(k).map(Value::take).unwrap_or_default()
+}
+
+pub(crate) fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 pub fn cache_dir(kind: &str) -> PathBuf {
