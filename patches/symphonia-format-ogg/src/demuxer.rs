@@ -37,7 +37,7 @@ pub struct OggReader<'s> {
     chapters: Option<ChapterGroup>,
     metadata: MetadataLog,
     /// The page reader.
-    pages: PageReader,
+    pages: Page,
     /// `LogicalStream` for each serial.
     streams: BTreeMap<u32, LogicalStream>,
     /// The position of the first byte of the current physical stream.
@@ -51,9 +51,10 @@ impl<'s> OggReader<'s> {
         // A seekback buffer equal to the maximum OGG page size is required for this reader.
         mss.ensure_seekback_buffer(OGG_PAGE_MAX_SIZE);
 
-        let pages = PageReader::try_new(&mut mss)?;
+        let mut pages = Page::default();
+        pages.try_next_page(&mut mss)?;
 
-        if !pages.header().is_first_page {
+        if !pages.header.is_first_page {
             return unsupported_error("ogg: page is not marked as first");
         }
 
@@ -76,7 +77,7 @@ impl<'s> OggReader<'s> {
 
     fn buffered(&mut self) -> Result<Option<&mut VecDeque<Packet>>> {
         let serial = loop {
-            let serial = self.pages.header().serial;
+            let serial = self.pages.header.serial;
 
             // Packets are only ever buffered in the logical stream of the current page.
             if self.streams.get(&serial).is_some_and(|s| !s.packets.is_empty()) {
@@ -97,7 +98,7 @@ impl<'s> OggReader<'s> {
                 r => r?,
             }
 
-            let page = self.pages.page();
+            let page = &self.pages;
 
             // If the page is marked as a first page, then try to start a new physical stream.
             if page.header.is_first_page {
@@ -106,7 +107,7 @@ impl<'s> OggReader<'s> {
             }
 
             if let Some(stream) = self.streams.get_mut(&page.header.serial) {
-                stream.read_page(&page, false)?;
+                stream.read_page(page, false)?;
             }
         };
 
@@ -180,7 +181,7 @@ impl<'s> OggReader<'s> {
                 }
 
                 // Probe the page to get the start and end timestamp.
-                let (start_ts, end_ts) = stream.inspect_page(&self.pages.page());
+                let (start_ts, end_ts) = stream.inspect_page(&self.pages);
 
                 debug!(
                     "seek: bisect step: page={{ start_ts={start_ts}, end_ts={end_ts} }} \
@@ -229,7 +230,7 @@ impl<'s> OggReader<'s> {
 
                 // Read in the current page since it contains our timestamp.
                 if s == serial {
-                    stream.read_page(&self.pages.page(), false)?;
+                    stream.read_page(&self.pages, false)?;
                 }
             }
         }
@@ -266,7 +267,7 @@ impl<'s> OggReader<'s> {
 
         // Pre-condition: This function is only called when the current page is marked as a
         // first page.
-        assert!(self.pages.header().is_first_page);
+        assert!(self.pages.header.is_first_page);
 
         info!("starting new physical stream");
 
@@ -276,7 +277,7 @@ impl<'s> OggReader<'s> {
         // That is to say, if there are N logical streams, then the first N pages must contain the
         // identification packets for each respective logical stream.
         loop {
-            let header = self.pages.header();
+            let header = self.pages.header;
 
             if !header.is_first_page {
                 break;
@@ -285,7 +286,7 @@ impl<'s> OggReader<'s> {
             byte_range_start = self.reader.pos();
 
             // There should only be a single packet, the identification packet, in the first page.
-            if let Some(pkt) = self.pages.first_packet() {
+            if let Some(pkt) = self.pages.packets().next() {
                 let mapper = mappings::detect(header.serial, pkt)?;
                 streams.insert(header.serial, LogicalStream::new(mapper));
             }
@@ -300,10 +301,10 @@ impl<'s> OggReader<'s> {
         // Reading pages consumes these headers and returns any relevant data as side data. Read
         // pages until all headers are consumed and the first bitstream packets are buffered.
         loop {
-            let page = self.pages.page();
+            let page = &self.pages;
 
             if let Some(stream) = streams.get_mut(&page.header.serial) {
-                let side_data = stream.read_page(&page, true)?;
+                let side_data = stream.read_page(page, true)?;
 
                 // Consume each piece of side data.
                 for (rev, side_data) in side_data {
@@ -329,12 +330,7 @@ impl<'s> OggReader<'s> {
         }
 
         // Probe the logical streams for their start and end pages.
-        physical::probe_stream_start(
-            &mut self.reader,
-            &mut self.pages,
-            &mut streams,
-            byte_range_start,
-        )?;
+        physical::probe_stream_start(&mut self.reader, &self.pages, &mut streams, byte_range_start);
 
         let mut byte_range_end = Default::default();
 

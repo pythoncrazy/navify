@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use symphonia_core::errors::{Result, decode_error};
@@ -41,7 +42,7 @@ struct PageInfo {
 
 #[derive(Default)]
 pub struct InspectState {
-    bound: Option<Bound>,
+    previous: Option<Timestamp>,
     parser: Option<Parser>,
 }
 
@@ -51,7 +52,7 @@ pub struct LogicalStream {
     part_buf: Vec<u8>,
     prev_page_info: Option<PageInfo>,
     start_bound: Option<Bound>,
-    end_bound: Option<Bound>,
+    last_seq: Option<u32>,
 }
 
 impl LogicalStream {
@@ -64,7 +65,7 @@ impl LogicalStream {
             part_buf: Default::default(),
             prev_page_info: None,
             start_bound: None,
-            end_bound: None,
+            last_seq: None,
         }
     }
 
@@ -82,7 +83,7 @@ impl LogicalStream {
     }
 
     /// Read a page. Specifying whether this is the initial bitstream page.
-    pub fn read_page(&mut self, page: &Page<'_>, is_init_page: bool) -> Result<Vec<SideData>> {
+    pub fn read_page(&mut self, page: &Page, is_init_page: bool) -> Result<Vec<SideData>> {
         // Side data vector. This will not allocate unless data is pushed to it (normal case).
         let mut side_data = Vec::new();
 
@@ -126,14 +127,14 @@ impl LogicalStream {
 
         let num_prev_packets = self.packets.len();
 
-        for buf in &mut iter {
+        for buf in iter {
             // Get a packet with data from the partial packet buffer, the page, or both.
             let data = if self.part_buf.is_empty() {
-                Box::from(buf)
+                Cow::Borrowed(buf)
             }
             else {
                 self.extend_packet(buf)?;
-                std::mem::take(&mut self.part_buf).into_boxed_slice()
+                Cow::Owned(std::mem::take(&mut self.part_buf))
             };
 
             // Perform packet mapping. If the packet contains stream data, queue it onto the packet
@@ -148,7 +149,7 @@ impl LogicalStream {
                         .track_id(page.header.serial)
                         .pts(Timestamp::ZERO)
                         .dur(dur)
-                        .data(data)
+                        .data(data.into_owned().into_boxed_slice())
                         .trim_start(discard)
                         .build();
 
@@ -164,7 +165,7 @@ impl LogicalStream {
 
         // If the page contains partial packet data, then save the partial packet data for later
         // as the packet will be completed on a later page.
-        self.extend_packet(iter.partial_packet())?;
+        self.extend_packet(page.partial())?;
 
         // If no bitstream packets ended in this page, there is nothing further to do.
         if num_prev_packets == self.packets.len() {
@@ -232,7 +233,7 @@ impl LogicalStream {
 
     /// Examine the first page of the non-setup codec bitstream to obtain the start time and start
     /// delay parameters.
-    pub fn inspect_start_page(&mut self, page: &Page<'_>) {
+    pub fn inspect_start_page(&mut self, page: &Page) {
         if self.start_bound.is_some() {
             debug!("start page already found");
             return;
@@ -284,86 +285,39 @@ impl LogicalStream {
     /// end delay parameters. To obtain the end delay, at a minimum, the last two pages are
     /// required. The state returned by each iteration of this function should be passed into the
     /// subsequent iteration.
-    pub fn inspect_end_page(&mut self, state: &mut InspectState, page: &Page<'_>) {
-        // Do nothing if the end bound was found.
-        if self.end_bound.is_some() {
-            debug!("end page already found");
+    pub fn inspect_end_page(&mut self, state: &mut InspectState, page: &Page) {
+        if self.last_seq.is_some() {
             return;
         }
-
-        // Get and/or create the packet parser.
         if state.parser.is_none() {
             state.parser = self.mapper.parser();
         }
         let Some(parser) = state.parser.as_mut() else { return };
-
-        // Calculate the page duration. Note that even though only the last page uses this duration,
-        // it is important to feed the packet parser so that the first packet of the final page
-        // doesn't have a duration of 0 due to lapping on some codecs. On overflow it will be
-        // impossible to determine the end bound.
-        let Some((total_pkt_dur, _)) = Self::timing(page, parser) else { return };
-
-        // Map the absolute granule position to a timestamp.
-        let page_end_ts = Timestamp::new(page.header.absgp as i64);
-
-        // The end delay can only be determined if this is the last page, and the timstamp of the
-        // second last page is known, or this is the only page of the stream.
-        let end_delay = if !page.header.is_last_page {
-            None
+        let Some((duration, _)) = Self::timing(page, parser) else { return };
+        let end = Timestamp::new(page.header.absgp as i64);
+        if !page.header.is_last_page {
+            state.previous = Some(end);
+            return;
         }
-        else if let Some(prev) = state.bound {
-            // The actual ending timestamp of the decoded data is the timestamp of the previous
-            // page plus the decoded duration of this page. Subtract the stated page end
-            // timestamp to determine the padding. On overflow, it'll be impossible to determine
-            // the end delay, so force it to be 0.
-            prev.ts.checked_add(total_pkt_dur).map(|end| end.abs_delta(page_end_ts))
-        }
-        else {
-            // The start and end page is the same page. The end delay is the amount of excess
-            // page duration after subtracting the page's end timestamp. The page end timestamp
-            // does not include delay or padding. Therefore, it is also the duration of valid
-            // content assuming it is non-negative.
-            self.start_bound
-                .filter(|b| b.seq == page.header.sequence)
-                .and_then(|b| {
-                    total_pkt_dur
-                        .checked_sub(b.discard)?
-                        .checked_sub(page_end_ts.duration_from(Timestamp::ZERO)?)
-                })
+        let padding = match state.previous {
+            Some(prev) => prev.checked_add(duration).map(|ts| ts.abs_delta(end)),
+            None => self.start_bound.filter(|b| b.seq == page.header.sequence).and_then(|b| {
+                duration.checked_sub(b.discard)?.checked_sub(end.duration_from(Timestamp::ZERO)?)
+            }),
         };
-
-        let bound = Bound {
-            seq: page.header.sequence,
-            is_last_page: page.header.is_last_page,
-            ts: page_end_ts,
-            discard: end_delay.unwrap_or(Duration::ZERO),
-        };
-
-        // If this is the last page, update the codec parameters.
-        if page.header.is_last_page {
-            // TODO: Bounds are in timestamp units, not number of frames. Fix this up because it
-            // only works for audio codecs.
-            let Ok(num_frames) = u64::try_from(bound.ts.get()) else { return };
-            let Ok(num_padding_frames) = u32::try_from(bound.discard.get()) else { return };
-
-            let track = &mut self.mapper.track;
-
-            track.with_num_frames(num_frames);
-            track.with_duration(Duration::from(num_frames));
-
-            if num_padding_frames > 0 {
-                track.with_padding(num_padding_frames);
-            }
-
-            self.end_bound = Some(bound);
+        let Ok(frames) = u64::try_from(end.get()) else { return };
+        let Ok(padding) = u32::try_from(padding.unwrap_or(Duration::ZERO).get()) else { return };
+        let track = &mut self.mapper.track;
+        track.with_num_frames(frames);
+        track.with_duration(Duration::from(frames));
+        if padding > 0 {
+            track.with_padding(padding);
         }
-
-        // Update the state's bound.
-        state.bound = Some(bound);
+        self.last_seq = Some(page.header.sequence);
     }
 
     /// Examine a page in isolation and return the start and end timestamps as a tuple.
-    pub fn inspect_page(&mut self, page: &Page<'_>) -> (Timestamp, Timestamp) {
+    pub fn inspect_page(&mut self, page: &Page) -> (Timestamp, Timestamp) {
         // Get the cumulative duration of all packets within this page.
         let (total_pkt_dur, total_pkt_discard) = self
             .mapper
@@ -396,11 +350,11 @@ impl LogicalStream {
     /// Returns true if the stream is only a single page.
     fn is_single_page_stream(&self) -> bool {
         self.start_bound.is_some_and(|start| {
-            start.is_last_page || self.end_bound.is_none_or(|end| start.seq == end.seq)
+            start.is_last_page || self.last_seq.is_none_or(|seq| start.seq == seq)
         })
     }
 
-    fn timing(page: &Page<'_>, parser: &mut Parser) -> Option<(Duration, Duration)> {
+    fn timing(page: &Page, parser: &mut Parser) -> Option<(Duration, Duration)> {
         page.packets().try_fold((Duration::ZERO, Duration::ZERO), |(sum, trim), buf| {
             let (d, t) = parser.duration(buf);
             Some((sum.checked_add(d)?, trim.checked_add(t)?))

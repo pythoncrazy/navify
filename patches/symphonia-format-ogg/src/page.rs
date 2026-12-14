@@ -7,7 +7,7 @@
 
 use symphonia_core::checksum::Crc32;
 use symphonia_core::errors::{Error, Result, decode_error};
-use symphonia_core::io::{BufReader, Monitor, MonitorStream, ReadBytes, SeekBuffered};
+use symphonia_core::io::{BufReader, Monitor, ReadBytes, SeekBuffered};
 
 use log::warn;
 
@@ -21,75 +21,32 @@ pub struct PageHeader {
     pub absgp: u64,
     pub serial: u32,
     pub sequence: u32,
-    pub crc: u32,
-    pub n_segments: u8,
     pub is_continuation: bool,
     pub is_first_page: bool,
     pub is_last_page: bool,
 }
 
-/// An iterator over packets within a `Page`.
-pub struct PagePackets<'a> {
-    lens: core::slice::Iter<'a, u16>,
-    data: &'a [u8],
-}
-
-impl<'a> PagePackets<'a> {
-    /// If this page ends with an incomplete (partial) packet, get a slice to the data associated
-    /// with the partial packet.
-    pub fn partial_packet(self) -> &'a [u8] {
-        debug_assert_eq!(self.lens.len(), 0);
-        self.data
-    }
-}
-
-impl<'a> Iterator for PagePackets<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (packet, rest) = self.data.split_at(usize::from(*self.lens.next()?));
-        self.data = rest;
-        Some(packet)
-    }
-}
-
-/// An OGG page.
-pub struct Page<'a> {
-    /// The page header.
-    pub header: PageHeader,
-    packet_lens: &'a [u16],
-    page_buf: &'a [u8],
-}
-
-impl Page<'_> {
-    /// Returns an iterator over all complete packets within the page.
-    ///
-    /// If this page contains a partial packet, then the partial packet data may be retrieved using
-    /// the `partial_packet` function of the iterator.
-    pub fn packets(&self) -> PagePackets<'_> {
-        PagePackets { lens: self.packet_lens.iter(), data: self.page_buf }
-    }
-}
-
-/// A reader of OGG pages.
 #[derive(Default)]
-pub struct PageReader {
-    header: PageHeader,
-    packet_lens: Vec<u16>,
-    page_buf: Vec<u8>,
-    page_buf_len: usize,
+pub struct Page {
+    pub header: PageHeader,
+    ends: Vec<u16>,
+    buf: Vec<u8>,
+    len: usize,
 }
 
-impl PageReader {
-    pub fn try_new<B>(reader: &mut B) -> Result<Self>
-    where
-        B: ReadBytes + SeekBuffered,
-    {
-        let mut page_reader = Self::default();
+impl Page {
+    pub fn packets(&self) -> impl Iterator<Item = &[u8]> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let begin = start;
+            start = usize::from(end);
+            &self.buf[begin..start]
+        })
+    }
 
-        page_reader.try_next_page(reader)?;
-
-        Ok(page_reader)
+    pub fn partial(&self) -> &[u8] {
+        let start = self.ends.last().copied().unwrap_or(0);
+        &self.buf[usize::from(start)..self.len]
     }
 
     /// Attempts to read the next page. If the page is corrupted or invalid, returns an error.
@@ -97,6 +54,9 @@ impl PageReader {
     where
         B: ReadBytes + SeekBuffered,
     {
+        self.ends.clear();
+        self.len = 0;
+
         // Synchronize to an OGG page capture pattern.
         let mut marker = u32::from_be_bytes(reader.read_quad_bytes()?);
         while marker.to_be_bytes() != OGG_PAGE_MARKER {
@@ -131,67 +91,52 @@ impl PageReader {
             absgp: fields.read_u64()?,
             serial: fields.read_u32()?,
             sequence: fields.read_u32()?,
-            crc: fields.read_u32()?,
-            n_segments: fields.read_byte()?,
             is_continuation: flags & 1 != 0,
             is_first_page: flags & 2 != 0,
             is_last_page: flags & 4 != 0,
         };
 
+        let expected = fields.read_u32()?;
+        let n = usize::from(fields.read_byte()?);
+
         // The CRC of the OGG page requires the page checksum bytes to be zeroed.
-        header_buf[22..26].copy_from_slice(&[0u8; 4]);
+        header_buf[22..26].fill(0);
 
-        // Instantiate a Crc32, initialize it with 0, and feed it the page header buffer.
-        let mut crc32 = Crc32::new(0);
+        let mut laces = [0u8; 255];
+        let laces = &mut laces[..n];
+        reader.read_buf_exact(laces)?;
 
-        crc32.process_buf_bytes(&header_buf);
+        let len = laces.iter().map(|&n| usize::from(n)).sum::<usize>();
 
-        // The remainder of the page will be checksummed as it is read.
-        let mut crc32_reader = MonitorStream::new(reader, crc32);
-
-        // Read segment table.
-        let mut page_body_len = 0;
-        let mut packet_len = 0;
-
-        // TODO: Can this be transactional? A corrupt page causes the PageReader's state not
-        // to change.
-        self.packet_lens.clear();
-
-        for _ in 0..header.n_segments {
-            let seg_len = crc32_reader.read_byte()?;
-
-            page_body_len += usize::from(seg_len);
-            packet_len += u16::from(seg_len);
-
-            // A segment with a length < 255 indicates that the segment is the end of a packet.
-            // Push the packet length into the packet queue for the stream.
-            if seg_len < 255 {
-                self.packet_lens.push(packet_len);
-                packet_len = 0;
-            }
+        if len > self.buf.len() {
+            self.buf.resize(len.next_multiple_of(8192), 0);
         }
+        reader.read_buf_exact(&mut self.buf[..len])?;
 
-        if page_body_len > self.page_buf.len() {
-            self.page_buf.resize(page_body_len.next_multiple_of(8192), 0);
-        }
-        self.page_buf_len = page_body_len;
-        crc32_reader.read_buf_exact(&mut self.page_buf[..page_body_len])?;
-
-        let calculated_crc = crc32_reader.monitor().crc();
+        let mut crc = Crc32::new(0);
+        crc.process_buf_bytes(&header_buf);
+        crc.process_buf_bytes(laces);
+        crc.process_buf_bytes(&self.buf[..len]);
 
         // If the CRC for the page is incorrect, then the page is corrupt.
-        if header.crc != calculated_crc {
-            warn!("crc mismatch: expected {:#x}, got {:#x}", header.crc, calculated_crc);
-
-            // Clear packet buffer.
-            self.packet_lens.clear();
-            self.page_buf_len = 0;
+        if crc.crc() != expected {
+            warn!("crc mismatch: expected {expected:#x}, got {:#x}", crc.crc());
 
             // Seek back to the immediately after the previous sync position.
-            crc32_reader.into_inner().seek_buffered(sync_pos);
+            reader.seek_buffered(sync_pos);
 
             return decode_error("ogg: crc mismatch");
         }
+
+        // A segment with a length < 255 indicates that the segment is the end of a packet.
+        let mut end = 0u16;
+        for &lace in laces.iter() {
+            end += u16::from(lace);
+            if lace < 255 {
+                self.ends.push(end);
+            }
+        }
+        self.len = len;
 
         self.header = header;
 
@@ -226,26 +171,17 @@ impl PageReader {
             }
         }
     }
+}
 
-    /// Gets a buffer to the first packet, if it exists.
-    pub fn first_packet(&self) -> Option<&[u8]> {
-        self.packet_lens.first().map(|&len| &self.page_buf[..usize::from(len)])
-    }
-
-    /// Gets the current page header.
-    pub fn header(&self) -> PageHeader {
-        self.header
-    }
-
-    /// Gets a reference to the current page.
-    pub fn page(&self) -> Page<'_> {
-        assert!(self.page_buf_len <= 255 * 255, "ogg pages are <= 65025 bytes");
-
-        Page {
-            header: self.header,
-            packet_lens: &self.packet_lens,
-            page_buf: &self.page_buf[..self.page_buf_len],
-        }
-    }
-
+#[cfg(test)]
+#[test]
+fn a_short_page_cannot_expose_old_packet_bytes() {
+    use symphonia_core::io::MediaSourceStream;
+    let mut data = [0u8; 30];
+    data[..4].copy_from_slice(&OGG_PAGE_MARKER);
+    data[26..].copy_from_slice(&[1, 4, 8, 9]);
+    let mut reader = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
+    let mut page = Page { ends: vec![4], buf: vec![1; 4], len: 4, ..Page::default() };
+    assert!(page.try_next_page(&mut reader).is_err());
+    assert!(page.packets().next().is_none() && page.partial().is_empty());
 }

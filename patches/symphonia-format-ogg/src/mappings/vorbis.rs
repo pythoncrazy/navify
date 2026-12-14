@@ -214,91 +214,50 @@ fn read_setup(reader: &mut BufReader<'_>, n_channels: u8) -> Result<(u8, u64)> {
     Ok((num_modes, modes_block_flags))
 }
 
-pub fn skip_codebook(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    // Verify codebook synchronization word.
-    let sync = bs.read_bits_leq32(24)?;
-
-    if sync != 0x564342 {
+fn skip_codebook(bs: &mut BitReaderRtl<'_>) -> Result<()> {
+    if bs.read_bits_leq32(24)? != 0x564342 {
         return decode_error("ogg (vorbis): invalid codebook sync");
     }
-
-    // Read codebook number of dimensions and entries.
-    let codebook_dimensions = bs.read_bits_leq32(16)? as u16;
-    let codebook_entries = bs.read_bits_leq32(24)?;
-    let is_length_ordered = bs.read_bool()?;
-
-    if codebook_entries == 0 || codebook_dimensions == 0 {
+    let dimensions = bs.read_bits_leq32(16)?;
+    let entries = bs.read_bits_leq32(24)?;
+    if entries == 0 || dimensions == 0 {
         return decode_error("ogg (vorbis): empty codebook");
     }
-
-    if !is_length_ordered {
-        // Codeword list is not length ordered.
-        let is_sparse = bs.read_bool()?;
-
-        if is_sparse {
-            // Sparsely packed codeword entry list.
-            for _ in 0..codebook_entries {
-                if bs.read_bool()? {
-                    let _ = bs.read_bits_leq32(5)?;
-                }
-            }
+    if bs.read_bool()? {
+        bs.ignore_bits(5)?;
+        let mut left = entries;
+        while left > 0 {
+            let count = bs.read_bits_leq32(ilog(left))?;
+            let Some(rest) = left.checked_sub(count) else {
+                return decode_error("ogg (vorbis): invalid codebook");
+            };
+            left = rest;
         }
-        else {
-            bs.ignore_bits(codebook_entries * 5)?;
+    }
+    else if bs.read_bool()? {
+        for _ in 0..entries {
+            if bs.read_bool()? {
+                bs.ignore_bits(5)?;
+            }
         }
     }
     else {
-        // Codeword list is length ordered.
-        let mut cur_entry = 0;
-        let mut _cur_len = bs.read_bits_leq32(5)? + 1;
-
-        loop {
-            let num_bits =
-                if codebook_entries > cur_entry { ilog(codebook_entries - cur_entry) } else { 0 };
-
-            let num = bs.read_bits_leq32(num_bits)?;
-
-            cur_entry += num;
-
-            if cur_entry > codebook_entries {
-                return decode_error("ogg (vorbis): invalid codebook");
-            }
-
-            if cur_entry == codebook_entries {
-                break;
-            }
-        }
+        bs.ignore_bits(entries * 5)?;
     }
-
-    // Read and unpack vector quantization (VQ) lookup table.
-    let lookup_type = bs.read_bits_leq32(4)?;
-
-    match lookup_type & 0xf {
-        0 => (),
-        1 | 2 => {
-            let _min_value = bs.read_bits_leq32(32)?;
-            let _delta_value = bs.read_bits_leq32(32)?;
-            let value_bits = bs.read_bits_leq32(4)? + 1;
-            let _sequence_p = bs.read_bool()?;
-
-            // Lookup type is either 1 or 2 as per outer match.
-            let dimensions = u32::from(codebook_dimensions);
-            let values = if lookup_type == 1 {
-                Some(lookup1_values(codebook_entries, dimensions))
-            }
-            else {
-                codebook_entries.checked_mul(dimensions)
-            };
-            let Some(bits) = values.and_then(|v| v.checked_mul(value_bits)) else {
-                return decode_error("ogg (vorbis): codebook too large");
-            };
-
-            // Multiplicands
-            bs.ignore_bits(bits)?;
-        }
+    let values = match bs.read_bits_leq32(4)? {
+        0 => return Ok(()),
+        1 => Some(lookup1_values(entries, dimensions)),
+        2 => entries.checked_mul(dimensions),
         _ => return decode_error("ogg (vorbis): invalid codeword lookup type"),
-    }
-
+    };
+    bs.ignore_bits(32)?;
+    bs.ignore_bits(32)?;
+    let width = bs.read_bits_leq32(4)? + 1;
+    bs.ignore_bit()?;
+    let Some(bits) = values.and_then(|n| n.checked_mul(width)) else {
+        return decode_error("ogg (vorbis): codebook too large");
+    };
+    bs.ignore_bits(bits)?;
     Ok(())
 }
 
@@ -315,50 +274,25 @@ fn skip_floor0_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
 }
 
 fn skip_floor1_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    // The number of partitions. 5-bit value, 0..31 range.
-    let floor1_partitions = bs.read_bits_leq32(5)? as usize;
-
-    // Parition list of up-to 32 partitions (floor1_partitions), with each partition indicating
-    // a 4-bit class (0..16) identifier.
-    let mut floor1_partition_class_list = [0; 32];
-    let mut floor1_classes_dimensions = [0; 16];
-
-    if floor1_partitions > 0 {
-        let mut max_class = 0; // 4-bits, 0..15
-
-        for class_idx in &mut floor1_partition_class_list[..floor1_partitions] {
-            *class_idx = bs.read_bits_leq32(4)? as u8;
-            max_class = max_class.max(*class_idx);
-        }
-
-        let num_classes = usize::from(1 + max_class);
-
-        for dimensions in floor1_classes_dimensions[..num_classes].iter_mut() {
-            *dimensions = bs.read_bits_leq32(3)? as u8 + 1;
-
-            let subclass_bits = bs.read_bits_leq32(2)?;
-
-            if subclass_bits != 0 {
-                let _main_book = bs.read_bits_leq32(8)?;
-            }
-
-            let num_subclasses = 1 << subclass_bits;
-
-            // Sub-class books
-            bs.ignore_bits(num_subclasses * 8)?;
-        }
+    let count = bs.read_bits_leq32(5)? as usize;
+    let mut partitions = [0u8; 31];
+    let partitions = &mut partitions[..count];
+    let mut classes = 0;
+    for class in partitions.iter_mut() {
+        *class = bs.read_bits_leq32(4)? as u8;
+        classes = classes.max(usize::from(*class) + 1);
     }
-
-    let _floor1_multiplier = bs.read_bits_leq32(2)?;
-
-    let rangebits = bs.read_bits_leq32(4)?;
-
-    for &class_idx in &floor1_partition_class_list[..floor1_partitions] {
-        let class_dimensions = u32::from(floor1_classes_dimensions[class_idx as usize]);
-        // TODO? No more than 65 elements are allowed.
-        bs.ignore_bits(class_dimensions * rangebits)?;
+    let mut dimensions = [0; 16];
+    for d in &mut dimensions[..classes] {
+        *d = bs.read_bits_leq32(3)? + 1;
+        let bits = bs.read_bits_leq32(2)?;
+        let books = (1 << bits) + u32::from(bits != 0);
+        bs.ignore_bits(books * 8)?;
     }
-
+    bs.ignore_bits(2)?;
+    let width = bs.read_bits_leq32(4)?;
+    let values: u32 = partitions.iter().map(|&i| dimensions[usize::from(i)]).sum();
+    bs.ignore_bits(values * width)?;
     Ok(())
 }
 

@@ -17,71 +17,34 @@ use log::debug;
 
 pub fn probe_stream_start(
     reader: &mut MediaSourceStream<'_>,
-    pages: &mut PageReader,
+    first: &Page,
     streams: &mut BTreeMap<u32, LogicalStream>,
     byte_range_start: u64,
-) -> Result<()> {
-    // Save the original reader position. This position is immediately after the end of the current
-    // page. If the current page is not consumed and no additional pages are read, then the reader
-    // needs to be repositioned here.
-    let original_pos = reader.pos();
-
-    // However, if the current page is consumed while probing and a new page is read, then we need
-    // to be able to return to the start of the current page so that it may be re-read. This
-    // position is indicated by `byte_range_start`. To be able to do this using the seekback buffer,
-    // no more than OGG_PAGE_MAX_SIZE bytes should be read from `byte_range_start`. Do not probe if
-    // that's not possible.
-    let Some(span) =
-        original_pos.checked_sub(byte_range_start).filter(|&n| n <= OGG_PAGE_MAX_SIZE as u64)
-    else {
-        return Ok(());
-    };
-
-    // Scope the reader the prevent overruning the seekback region.
-    let mut scoped_reader = ScopedStream::new(reader, OGG_PAGE_MAX_SIZE as u64 - span);
-
-    let mut probed = BTreeSet::<u32>::new();
-    let mut page_changed = false;
-
-    // Examine the first bitstream page of each logical stream within the physical stream to
-    // determine the number of leading samples, and start time. This function is called assuming
-    // the page reader is on the first bitstream page within the physical stream.
-    loop {
-        let page = pages.page();
-
-        // If the page does not belong to the current physical stream, break out.
+) {
+    let original = reader.pos();
+    let Some(left) = original.checked_sub(byte_range_start)
+        .and_then(|n| (OGG_PAGE_MAX_SIZE as u64).checked_sub(n)) else { return };
+    let serial = first.header.serial;
+    let Some(stream) = streams.get_mut(&serial) else { return };
+    stream.inspect_start_page(first);
+    if streams.len() == 1 {
+        return;
+    }
+    let mut seen = BTreeSet::from([serial]);
+    let mut probe = ScopedStream::new(reader, left);
+    let mut page = Page::default();
+    while seen.len() < streams.len() && page.try_next_page(&mut probe).is_ok() {
         let Some(stream) = streams.get_mut(&page.header.serial) else { break };
-
-        // Probe the first page of the logical stream once.
-        if probed.insert(page.header.serial) {
+        if seen.insert(page.header.serial) {
             stream.inspect_start_page(&page);
         }
-
-        // If all logical streams were probed, break out immediately.
-        if probed.len() >= streams.len() || pages.try_next_page(&mut scoped_reader).is_err() {
-            break;
-        }
-
-        page_changed = true;
     }
-
-    let reader = scoped_reader.into_inner();
-
-    if page_changed {
-        // Restore the original page that was read when entering this probe function.
-        reader.seek_buffered(byte_range_start);
-        pages.next_page(reader)
-    }
-    else {
-        // Just restore the original reader position, the page has not changed.
-        reader.seek_buffered(original_pos);
-        Ok(())
-    }
+    probe.into_inner().seek_buffered(original);
 }
 
 pub fn probe_stream_end(
     reader: &mut MediaSourceStream<'_>,
-    pages: &mut PageReader,
+    pages: &mut Page,
     streams: &mut BTreeMap<u32, LogicalStream>,
     byte_range_start: u64,
     byte_range_end: u64,
@@ -116,7 +79,7 @@ pub fn probe_stream_end(
                 break;
             }
 
-            let header = pages.header();
+            let header = pages.header;
 
             if streams.contains_key(&header.serial) {
                 start = mid;
@@ -147,7 +110,7 @@ pub fn probe_stream_end(
 
 fn scan_stream_end(
     reader: &mut MediaSourceStream<'_>,
-    pages: &mut PageReader,
+    pages: &mut Page,
     streams: &mut BTreeMap<u32, LogicalStream>,
     byte_range_end: u64,
 ) -> Option<u64> {
@@ -162,17 +125,15 @@ fn scan_stream_end(
 
     // Read pages until the provided end position or a new physical stream starts.
     loop {
-        let page = pages.page();
-
         // If the page does not belong to the current physical stream, then exit. The extent of the
         // physical stream has been found.
-        let Some(stream) = streams.get_mut(&page.header.serial)
+        let Some(stream) = streams.get_mut(&pages.header.serial)
         else {
             break;
         };
 
         // Inspect the end page.
-        stream.inspect_end_page(states.entry(page.header.serial).or_default(), &page);
+        stream.inspect_end_page(states.entry(pages.header.serial).or_default(), pages);
 
         // The new end of the physical stream is the position after this page.
         upper_pos = Some(scoped_reader.pos());
