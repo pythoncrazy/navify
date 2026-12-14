@@ -235,9 +235,9 @@ fn play_over<'a>(app: &App, base: El<'a>, top: El<'a>, ctx: &str) -> El<'a> {
     }
 }
 
-fn heart_btn<'a>(id: &str, on: bool, px: f32) -> El<'a> {
+fn heart_btn<'a>(kind: usize, id: &str, on: bool, px: f32) -> El<'a> {
     let b = theme::sq(theme::saved(on, px).center(), 32.0).style(theme::link(SUB));
-    b.on_press(Message::Star(vec![id.into()], !on)).into()
+    b.on_press(Message::Favorite(kind, id.into(), !on)).into()
 }
 
 fn bar_btn<'a>(c: char, m: Message) -> El<'a> {
@@ -434,7 +434,7 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bo
         focusable(b, Some(m), 4.0, None)
     });
     let liked = key == "liked";
-    let heart = (hot || starred && !liked).then(|| heart_btn(&s.id, starred, 16.0));
+    let heart = (hot || starred && !liked).then(|| heart_btn(2, &s.id, starred, 16.0));
     let dur = sub(fmt_dur(s.duration), 14.0).width(46).align_x(Right);
     let dur = (!app.cfg.settings.hide_duration).then_some(dur);
     let thumb = art.then(|| cover(app, &s.cover, 40.0, false));
@@ -730,7 +730,7 @@ fn release<'a>(app: &'a App, al: &'a Album, y: f32) -> El<'a> {
         false => Message::PlayCtx(key.clone(), 0),
     });
     let menu = dots(MenuKind::Album(Box::new(al.clone())));
-    let heart = container(heart_btn(&al.id, on, 24.0)).width(24);
+    let heart = container(heart_btn(1, &al.id, on, 24.0)).width(24);
     let acts = row![play, heart, container(menu).width(24)].spacing(16);
     let name = theme::ulink(&al.name, nw, 32.0, Bold, TEXT, open);
     let info = column![name, sub(meta, 14.0), Space::new().height(Fill)];
@@ -1059,7 +1059,8 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
         let year = (a.year > 0).then(|| format!("{DOT}{}", a.year));
         let (year, len) = (year.unwrap_or_default(), fmt_long(a.duration));
         let rest = format!("{year}{DOT}{}, {len}", plural(a.song_count, "song"));
-        let heart = heart_btn(&a.id, app.star_state(1, &a.id).unwrap_or(a.starred), 32.0);
+        let liked = app.star_state(1, &a.id).unwrap_or(a.starred);
+        let heart = heart_btn(1, &a.id, liked, 32.0);
         let p = Page {
             art: cover(app, &a.cover, px, false),
             kind: kind(a).0,
@@ -1526,7 +1527,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let follow = if on { "Following" } else { "Follow" };
     let follow = theme::pill_btn(
         bold(follow, 14.0),
-        Message::Star(vec![a.id.to_string()], !on),
+        Message::Favorite(0, a.id.to_string(), !on),
     );
     let p = Page {
         art: if banner.is_some() {
@@ -1699,8 +1700,8 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
                 let on = app.star_state(k, id).unwrap_or(on);
                 let follow = bold(["Follow", "Following"][usize::from(on)], 14.0);
                 match k {
-                    0 => theme::pill_btn(follow, Message::Star(vec![id.into()], !on)).into(),
-                    _ => heart_btn(id, on, 16.0),
+                    0 => theme::pill_btn(follow, Message::Favorite(0, id.into(), !on)).into(),
+                    _ => heart_btn(k, id, on, 16.0),
                 }
             };
             let top = top.map(|h| {
@@ -2304,7 +2305,7 @@ pub fn now_playing<'a>(app: &'a App) -> El<'a> {
         container(c).style(fill(ELEVATED, 8.0))
     });
     let lines = column![title, artists_line(&s.artists, 16.0, w - 40.0)].spacing(4);
-    let heart = (!radio).then(|| heart_btn(&s.id, starred, 20.0));
+    let heart = (!radio).then(|| heart_btn(2, &s.id, starred, 20.0));
     let info = row![lines.width(Fill), heart].align_y(Center);
     let about = app.lead_artist().map(|id| {
         let head = || container(bold("About the artist", 16.0)).padding(16);
@@ -2876,7 +2877,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         MenuKind::Album(a) => {
             let k = usize::from(app.star_state(1, &a.id).unwrap_or(a.starred));
             let save = ["Add to Your Library", "Remove from Your Library"][k];
-            let star = Message::Star(vec![a.id.clone()], k == 0);
+            let star = Message::Favorite(1, a.id.clone(), k == 0);
             let r = format!("album:{}", a.id);
             let mut v = vec![it([i::SAVE, i::SAVED][k], save, star), queue(&r)];
             let art = Some(&a.artist_id).filter(|id| !id.is_empty());
@@ -2895,7 +2896,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         MenuKind::Artist(a) => {
             let radio = Message::Radio(a.id.to_string());
             let on = app.star_state(0, &a.id).unwrap_or(a.starred);
-            let star = Message::Star(vec![a.id.to_string()], !on);
+            let star = Message::Favorite(0, a.id.to_string(), !on);
             let k = usize::from(on);
             let follow = it([i::USERPLUS, i::X][k], ["Follow", "Unfollow"][k], star);
             let radio = it(i::RADIO, "Go to artist radio", radio);

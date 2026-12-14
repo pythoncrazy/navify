@@ -355,7 +355,6 @@ impl std::ops::Index<usize> for Queue {
 type PlView = (String, Option<String>, u8, usize, Option<Arc<Vec<u32>>>);
 type Lists = HashMap<String, (String, Vec<String>)>;
 type EditResult = oneshot::Receiver<Result<(), String>>;
-type Found = (String, Option<Song>, Option<Album>, Option<Artist>);
 type Run = dyn Fn(&mut App) -> Task<Message> + Send + Sync;
 
 macro_rules! pager {
@@ -639,6 +638,7 @@ pub enum Message {
     Vol(f32),
     Step(bool, f32),
     Star(Vec<String>, bool),
+    Favorite(usize, String, bool),
     Rate(String, u8),
     Queue(Vec<Song>, bool),
     QDel(usize),
@@ -803,6 +803,7 @@ pub struct App {
     listen_seq: u64,
     pub loaded: bool,
     pub starred: HashMap<String, bool>,
+    other_stars: [HashMap<String, bool>; 2],
     star_writes: usize,
     pub ratings: HashMap<String, u8>,
     pub plays: HashMap<String, u32>,
@@ -1097,7 +1098,9 @@ impl App {
     }
 
     pub(crate) fn star_state(&self, kind: usize, id: &str) -> Option<bool> {
-        self.starred
+        self.other_stars
+            .get(kind)
+            .unwrap_or(&self.starred)
             .get(id)
             .copied()
             .or_else(|| Some(self.catalog.as_ref()?.likes.as_ref()?[kind].contains(id)))
@@ -1542,54 +1545,79 @@ impl App {
             .or_else(|| self.catalog.as_ref()?.data.0.iter().find(|a| *a.id == *id))
     }
 
-    fn star(&mut self, items: &[Found], on: bool, removed: &mut Vec<(usize, Song)>) {
-        if items.is_empty() {
+    fn star(
+        &mut self,
+        ids: &[Vec<String>; 3],
+        on: bool,
+        data: &mut Trio,
+        removed: &mut Vec<(usize, Song)>,
+    ) {
+        if ids.iter().all(Vec::is_empty) {
             return;
         }
-        for (id, ..) in items {
-            self.starred.insert(id.clone(), on);
+        let [artists, albums, songs] = ids;
+        for (k, group) in ids.iter().enumerate() {
+            let map = self.other_stars.get_mut(k).unwrap_or(&mut self.starred);
+            map.extend(group.iter().cloned().map(|id| (id, on)));
+        }
+        if on {
+            for a in &mut data.0 {
+                a.starred = true;
+            }
+            for a in &mut data.1 {
+                a.starred = true;
+            }
+            for s in &mut data.2 {
+                s.starred = true;
+            }
         }
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
-            let songs = items.iter().filter_map(|i| i.1.as_ref());
-            let ids: HashSet<_> = songs.clone().map(|s| &s.id).collect();
-            if !ids.is_empty() {
-                let v = Arc::make_mut(&mut l.songs);
-                l.duration.take();
-                if !on {
-                    let i = Cell::new(0);
-                    for song in v.extract_if(.., |s| {
-                        i.set(i.get() + 1);
-                        ids.contains(&s.id)
-                    }) {
-                        removed.push((i.get() - 1, song));
-                    }
-                } else {
-                    v.retain(|s| !ids.contains(&s.id));
-                    if removed.is_empty() {
-                        v.splice(
-                            ..0,
-                            songs.rev().cloned().map(|mut s| {
-                                s.starred = true;
-                                s
-                            }),
-                        );
-                    } else {
-                        for (i, s) in removed.drain(..).filter(|(_, s)| ids.contains(&s.id)) {
-                            v.insert(i.min(v.len()), s);
-                        }
-                    }
+            if !artists.is_empty() {
+                l.artists
+                    .retain(|a| !artists.iter().any(|id| id.as_str() == &*a.id));
+                if on {
+                    l.artists.extend(
+                        data.0
+                            .drain(..)
+                            .filter(|a| artists.iter().any(|id| id.as_str() == &*a.id)),
+                    );
                 }
             }
-            for mut a in items.iter().filter_map(|i| i.2.clone()) {
-                l.albums.retain(|x| x.id != a.id);
-                a.starred = on;
-                l.albums.extend(on.then_some(a));
+            if !albums.is_empty() {
+                l.albums.retain(|a| !albums.contains(&a.id));
+                if on {
+                    l.albums
+                        .extend(data.1.drain(..).filter(|a| albums.contains(&a.id)));
+                }
             }
-            for mut a in items.iter().filter_map(|i| i.3.clone()) {
-                l.artists.retain(|x| x.id != a.id);
-                a.starred = on;
-                l.artists.extend(on.then_some(a));
+            if songs.is_empty() {
+                return;
+            }
+            let v = Arc::make_mut(&mut l.songs);
+            l.duration.take();
+            if on && v.is_empty() && removed.is_empty() {
+                data.2.reverse();
+                data.2.shrink_to_fit();
+                *v = std::mem::take(&mut data.2);
+                return;
+            }
+            let ids: HashSet<_> = songs.iter().map(String::as_str).collect();
+            let hit = |s: &Song| ids.contains(s.id.as_str());
+            if !on {
+                let i = Cell::new(0);
+                for song in v.extract_if(.., |s| {
+                    i.set(i.get() + 1);
+                    hit(s)
+                }) {
+                    removed.push((i.get() - 1, song));
+                }
+            } else {
+                v.retain(|s| !hit(s));
+                v.splice(..0, std::mem::take(&mut data.2).into_iter().rev());
+                for (i, s) in removed.drain(..).filter(|(_, s)| hit(s)) {
+                    v.insert(i.min(v.len()), s);
+                }
             }
         });
     }
@@ -2801,6 +2829,7 @@ impl App {
         (self.queue, self.shuffle, self.index, self.position) = (Default::default(), None, 0, 0.0);
         (self.ctx, self.source, self.qmove, self.catalog) = Default::default();
         (self.starred, self.ratings, self.plays, self.recent) = Default::default();
+        self.other_stars = Default::default();
         (self.cache, self.seeds, self.pending, self.scrolls) = Default::default();
         (self.covers, self.history, self.hi, self.panel) = Default::default();
         (self.menu, self.modal, self.recording, self.hover) = Default::default();
@@ -3171,6 +3200,7 @@ impl App {
                     true => {
                         if self.catalog.is_some() && self.star_writes == 0 {
                             self.starred.clear();
+                            self.other_stars.iter_mut().for_each(|m| m.clear());
                         }
                         let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
                         let check = Task::batch(old.then(|| self.index_check()));
@@ -3304,42 +3334,59 @@ impl App {
                 let to = self.pos() + d * self.cfg.settings.seek_secs;
                 return self.update(Message::Seek(to.max(0.0)));
             }
-            Message::Star(ids, on) => {
+            Message::Star(..) | Message::Favorite(..) => {
+                let (kind, ids, on) = match m {
+                    Message::Star(ids, on) => (None, ids, on),
+                    Message::Favorite(k @ 0..=2, id, on) => (Some(k), vec![id], on),
+                    Message::Favorite(..) => return self.toast("Invalid library item."),
+                    _ => unreachable!(),
+                };
                 self.menu = None;
-                if self.route == "liked" && !on {
+                if self.route == "liked" && !on && kind.is_none_or(|k| k == 2) {
                     (self.sel, self.picked) = (None, BTreeSet::new());
                     self.hover = self.hover.take().filter(|h| !h.starts_with("liked#"));
                 }
+                let mut kinds: [Vec<String>; 3] = Default::default();
+                let mut undo: [Vec<bool>; 3] = Default::default();
+                let mut data = Trio::default();
                 let mut seen = HashSet::new();
-                let items: Vec<Found> = ids
-                    .iter()
-                    .zip(self.find_songs(&ids))
-                    .filter(|(id, _)| seen.insert(id.as_str()))
-                    .map(|(id, song)| {
-                        let album = song.is_none().then(|| self.find_album(id)).flatten();
-                        let artist = song.is_none() && album.is_none();
-                        (
-                            id.clone(),
-                            song.cloned(),
-                            album,
-                            artist.then(|| self.find_artist(id).cloned()).flatten(),
-                        )
-                    })
-                    .collect();
-                let kind = |f: &Found| usize::from(f.2.is_some()) + 2 * usize::from(f.3.is_some());
-                let was = |f: &Found| {
-                    self.star_state(2 - kind(f), &f.0)
-                        .or_else(|| f.1.as_ref().map(|s| s.starred))
-                        .or_else(|| f.2.as_ref().map(|a| a.starred))
-                        .or_else(|| f.3.as_ref().map(|a| a.starred))
-                };
-                let undo: Vec<bool> = items.iter().map(|f| was(f) != Some(on)).collect();
-                let kinds: [Vec<String>; 3] = [0, 1, 2].map(|k| {
-                    let v = items.iter().filter(|f| kind(f) == k);
-                    v.map(|f| f.0.clone()).collect()
-                });
+                let lookup = kind.is_none_or(|k| k == 2);
+                let mut found = self.find_songs(if lookup { &ids } else { &[] });
+                for id in &ids {
+                    let song = found.next().flatten();
+                    if !seen.insert(id.as_str()) {
+                        continue;
+                    }
+                    let (k, was) = if let Some(s) = song {
+                        if on {
+                            data.2.push(s.clone());
+                        }
+                        (2, Some(s.starred))
+                    } else if kind.is_none_or(|k| k == 1)
+                        && let Some(a) = self.find_album(id)
+                    {
+                        let was = a.starred;
+                        data.1.push(a);
+                        (1, Some(was))
+                    } else if kind.is_none_or(|k| k == 0)
+                        && let Some(a) = self.find_artist(id).cloned()
+                    {
+                        let was = a.starred;
+                        data.0.push(a);
+                        (0, Some(was))
+                    } else {
+                        (kind.unwrap_or(2), None)
+                    };
+                    undo[k].push(self.star_state(k, id).or(was) != Some(on));
+                    kinds[k].push(id.clone());
+                }
+                drop(found);
+                drop(seen);
                 let mut removed = Vec::new();
-                self.star(&items, on, &mut removed);
+                self.star(&kinds, on, &mut data, &mut removed);
+                if !on && removed.is_empty() && !kinds[2].is_empty() {
+                    data.2 = self.find_songs(&kinds[2]).flatten().cloned().collect();
+                }
                 let Some(session) = self.session.clone() else {
                     return Task::none();
                 };
@@ -3348,17 +3395,28 @@ impl App {
                     self.asked.insert("lib".into(), None);
                 }
                 let s = session.clone();
-                return Task::perform(async move { s.star(&kinds, on).await }, move |result| {
+                let send = async move {
+                    kinds.reverse();
+                    let result = s.star(&kinds, on).await;
+                    kinds.reverse();
+                    (kinds, result)
+                };
+                return Task::perform(send, move |(mut kinds, result)| {
                     reply(session, move |a| {
                         a.star_writes -= 1;
                         let error = Task::batch(result.err().map(|e| {
-                            let back: Vec<_> = items
-                                .into_iter()
-                                .zip(undo)
-                                .filter(|(f, undo)| *undo && a.starred.get(&f.0) == Some(&on))
-                                .map(|(f, _)| f)
-                                .collect();
-                            a.star(&back, !on, &mut removed);
+                            for (k, changes) in undo.into_iter().enumerate() {
+                                let mut changes = changes.into_iter();
+                                kinds[k].retain(|id| {
+                                    changes.next().expect("one state per item")
+                                        && a.star_state(k, id) == Some(on)
+                                });
+                            }
+                            if !data.2.is_empty() {
+                                let ids: HashSet<_> = kinds[2].iter().collect();
+                                data.2.retain(|s| ids.contains(&s.id));
+                            }
+                            a.star(&kinds, !on, &mut data, &mut removed);
                             a.toast(&format!("Could not update Your Library. {e}"))
                         }));
                         if a.star_writes == 0
@@ -5177,6 +5235,10 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     let _ = a.update(Message::Star(vec!["a".into()], false));
     assert_eq!(a.songs_of("liked").expect("liked").0.len(), 1);
     assert_eq!(duration(&a), Some(15.0));
+    let _ = a.update(Message::Favorite(1, "a".into(), true));
+    assert_eq!(a.star_state(1, "a"), Some(true));
+    assert_eq!(a.star_state(2, "a"), Some(false));
+    assert_eq!(a.star_state(0, "a"), None);
     assert_eq!(a.current_song().expect("playing").id, "a");
     let key = "playlist:p";
     let p = Playlist {

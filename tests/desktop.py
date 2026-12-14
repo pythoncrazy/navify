@@ -59,6 +59,8 @@ class Library(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in args.items()}
         key = q.get("id", q.get("query", q.get("artist")))
         requests.append((method, key))
+        if method in ("star", "unstar") and self.server.case == "hover":
+            edits.append({k: v for k, v in args.items() if k in ("id", "albumId", "artistId")})
         data = {"status": "ok"}
         if method == "getOpenSubsonicExtensions":
             data["openSubsonicExtensions"] = [dict(name=k, versions=[1]) for k in extensions]
@@ -117,8 +119,10 @@ class Library(BaseHTTPRequestHandler):
             data["album"] = {"id": key, "name": "Record", "coverArt": "detail"}
         elif method == "getStarred2":
             data["starred2"] = {"song": favorites.copy()}
+            if self.server.case == "hover":
+                data["starred2"] = {"song": [dict(id="recent0", title="Same song ID", starred="2025-01-01")]}
             refresh.wait(10)
-        elif method == "unstar":
+        elif method == "unstar" and self.server.case != "hover":
             if not reject.is_set():
                 reject.wait(10)
                 self.send_error(500)
@@ -281,6 +285,14 @@ def desktop(app, case):
         click(645, 107)
         assert requests.count(("getPlaylist", "mix")) == 1, requests
         assert requests.count(("getAlbum", "recent0")) == 1, requests
+        x("key", "alt+Left", "sleep", 0.35)
+        click(870, 109)
+        wait("detail")
+        click(490, 421)
+        wait(None, "star")
+        click(490, 421)
+        wait(None, "unstar")
+        assert edits == [{"albumId": ["recent0"]}] * 2, edits
         assert not writes
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
