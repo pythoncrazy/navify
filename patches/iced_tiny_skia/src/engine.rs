@@ -2,25 +2,45 @@ use crate::core::renderer::Quad;
 use crate::core::{
     Background, Color, Gradient, Rectangle, Size, Transformation,
 };
-use crate::graphics::Image;
-use crate::text;
 
 #[derive(Debug, Default)]
-pub struct Engine {
-    pub(crate) text_pipeline: text::Pipeline,
+pub(crate) struct Clip(Option<(tiny_skia::Mask, Rectangle)>);
 
-    #[cfg(feature = "image")]
-    pub(crate) raster_pipeline: crate::raster::Pipeline,
+impl Clip {
+    pub fn get(
+        &mut self,
+        pixels: &tiny_skia::PixmapMut<'_>,
+        bounds: Rectangle,
+    ) -> &tiny_skia::Mask {
+        let (mask, old) = self.0.get_or_insert_with(|| {
+            (
+                tiny_skia::Mask::new(pixels.width(), pixels.height())
+                    .expect("valid frame dimensions"),
+                Rectangle::default(),
+            )
+        });
+        if *old != bounds {
+            let (w, h) = (mask.width() as usize, mask.height() as usize);
+            for (r, value) in [(*old, 0), (bounds, 255)] {
+                let [x0, y0, x1, y1] = area(r).map(|n| n.max(0) as usize);
+                for y in y0..y1.min(h) {
+                    mask.data_mut()[y * w + x0.min(w)..y * w + x1.min(w)]
+                        .fill(value);
+                }
+            }
+            *old = bounds;
+        }
+        mask
+    }
 }
 
-impl Engine {
-    pub fn draw_quad(
-        &mut self,
+impl super::Renderer {
+    pub(crate) fn draw_quad(
         quad: &Quad,
         background: &Background,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut Clip,
         clip_bounds: Rectangle,
     ) {
         let physical_bounds = quad.bounds * transformation;
@@ -45,7 +65,7 @@ impl Engine {
         let flat = fill_border_radius == [0.0; 4];
         let solid = matches!(background, Background::Color(_)) && flat;
         let clip_mask = (crosses && (!solid || border_width > 0.0))
-            .then(|| clip(clip_mask, clip_bounds));
+            .then(|| clip_mask.get(pixels, clip_bounds));
 
         debug_assert_eq!(
             quad.shadow.color.a, 0.0,
@@ -147,17 +167,17 @@ impl Engine {
             } else {
                 // Draw corners that have too small border radii as having no border radius,
                 // but mask them with the rounded rectangle with the correct border radius.
-                let mut temp_pixmap = tiny_skia::Pixmap::new(
-                    quad.bounds.width as u32,
-                    quad.bounds.height as u32,
-                )
-                .unwrap();
+                let (w, h) = (
+                    (quad.bounds.width as u32).max(1),
+                    (quad.bounds.height as u32).max(1),
+                );
+                let Some(mut temp_pixmap) = tiny_skia::Pixmap::new(w, h)
+                else {
+                    return;
+                };
 
-                let mut quad_mask = tiny_skia::Mask::new(
-                    quad.bounds.width as u32,
-                    quad.bounds.height as u32,
-                )
-                .unwrap();
+                let mut quad_mask = tiny_skia::Mask::new(w, h)
+                    .expect("valid pixmap dimensions");
 
                 let zero_bounds = Rectangle::with_size(quad.bounds.size());
                 let path = rounded_rectangle(zero_bounds, fill_border_radius);
@@ -192,64 +212,6 @@ impl Engine {
             }
         }
     }
-
-    pub fn draw_image(
-        &mut self,
-        image: &Image,
-        _transformation: Transformation,
-        _pixels: &mut tiny_skia::PixmapMut<'_>,
-        _clip_mask: &mut tiny_skia::Mask,
-        _clip_bounds: Rectangle,
-    ) {
-        match image {
-            #[cfg(feature = "image")]
-            Image::Raster { image, bounds, .. } => {
-                let physical_bounds = *bounds * _transformation;
-
-                if !_clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some((_clip_mask, _clip_bounds));
-
-                let center = physical_bounds.center();
-                let radians = f32::from(image.rotation);
-
-                let transform = into_transform(_transformation).post_rotate_at(
-                    radians.to_degrees(),
-                    center.x,
-                    center.y,
-                );
-
-                self.raster_pipeline.draw(
-                    &image.handle,
-                    image.filter_method,
-                    *bounds,
-                    image.opacity,
-                    _pixels,
-                    transform,
-                    clip_mask,
-                );
-            }
-            #[cfg(not(feature = "image"))]
-            Image::Raster { .. } => {
-                log::warn!(
-                    "Unsupported primitive in `iced_tiny_skia`: {image:?}",
-                );
-            }
-            Image::Vector { .. } => {
-                unreachable!("only raster images enter the layer")
-            }
-        }
-    }
-
-    pub fn trim(&mut self) {
-        self.text_pipeline.trim_cache();
-
-        #[cfg(feature = "image")]
-        self.raster_pipeline.trim_cache();
-    }
 }
 
 pub fn into_color(color: Color) -> tiny_skia::Color {
@@ -257,7 +219,7 @@ pub fn into_color(color: Color) -> tiny_skia::Color {
         .expect("Convert color from iced to tiny_skia")
 }
 
-fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
+pub(crate) fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
     let translation = transformation.translation();
 
     tiny_skia::Transform {
@@ -326,10 +288,6 @@ fn rounded_rectangle(bounds: Rectangle, radii: [f32; 4]) -> tiny_skia::Path {
     path.finish().expect("Build rounded rectangle path")
 }
 
-thread_local! {
-    pub static MASK: std::cell::Cell<Option<Rectangle>> = const { std::cell::Cell::new(None) };
-}
-
 // The pixels whose centers are inside the bounds, as the clip mask has them.
 pub(crate) fn snap(bounds: Rectangle) -> Rectangle {
     let [x0, y0, x1, y1] = area(bounds).map(|v| v as f32);
@@ -339,26 +297,4 @@ pub(crate) fn snap(bounds: Rectangle) -> Rectangle {
 pub(crate) fn area(bounds: Rectangle) -> [i32; 4] {
     let (x1, y1) = (bounds.x + bounds.width, bounds.y + bounds.height);
     [bounds.x, bounds.y, x1, y1].map(|v| v.round() as i32)
-}
-
-pub(crate) fn clip(
-    mask: &mut tiny_skia::Mask,
-    bounds: Rectangle,
-) -> &tiny_skia::Mask {
-    let old = MASK.replace(Some(bounds));
-    if old != Some(bounds) {
-        let (w, h) = (mask.width() as usize, mask.height() as usize);
-        let mut fill = |r, value| {
-            let [x0, y0, x1, y1] = area(r).map(|n| n.max(0) as usize);
-            let data = mask.data_mut();
-            for y in y0..y1.min(h) {
-                data[y * w + x0.min(w)..y * w + x1.min(w)].fill(value);
-            }
-        };
-        if let Some(old) = old {
-            fill(old, 0);
-        }
-        fill(bounds, 255);
-    }
-    mask
 }

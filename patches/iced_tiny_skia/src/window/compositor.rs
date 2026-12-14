@@ -149,24 +149,14 @@ impl crate::graphics::Compositor for Compositor {
         if !damage.is_empty() {
             let damage = damage::group(damage, bounds);
 
-            let mut pixels = tiny_skia::PixmapMut::from_bytes(
+            let mut frame = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
                 physical_size.width,
                 physical_size.height,
             )
-            .expect("Create pixel map");
+            .expect("valid frame dimensions");
 
-            renderer.draw(
-                &mut pixels,
-                &mut tiny_skia::Mask::new(
-                    physical_size.width,
-                    physical_size.height,
-                )
-                .expect("Create clip mask"),
-                viewport,
-                &damage,
-                background_color,
-            );
+            renderer.draw(&mut frame, viewport, &damage, background_color);
         }
 
         on_pre_present();
@@ -191,11 +181,8 @@ pub fn screenshot(
     let size = viewport.physical_size();
     let mut pixels = tiny_skia::Pixmap::new(size.width, size.height)
         .expect("Create offscreen pixel map");
-    let mut clip_mask = tiny_skia::Mask::new(size.width, size.height)
-        .expect("Create clip mask");
     renderer.draw(
         &mut pixels.as_mut(),
-        &mut clip_mask,
         viewport,
         &[Rectangle::with_size(viewport.logical_size())],
         background_color,

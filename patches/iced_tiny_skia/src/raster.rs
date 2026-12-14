@@ -12,37 +12,56 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    pub fn dimensions(
+        &self,
+        handle: &raster::Handle,
+    ) -> Result<Size<u32>, raster::Error> {
+        let mut cache = self.cache.borrow_mut();
+        let image = cache.allocate(handle)?;
+
+        Ok(Size::new(image.width, image.height))
+    }
+
     pub fn load(
         &self,
         handle: &raster::Handle,
     ) -> Result<raster::Allocation, raster::Error> {
-        let mut cache = self.cache.borrow_mut();
-        let image = cache.allocate(handle)?;
+        let size = self.dimensions(handle)?;
 
         #[allow(unsafe_code)]
-        Ok(unsafe {
-            raster::allocate(handle, Size::new(image.width, image.height))
-        })
-    }
-
-    pub fn dimensions(&self, handle: &raster::Handle) -> Option<Size<u32>> {
-        let mut cache = self.cache.borrow_mut();
-        let image = cache.allocate(handle).ok()?;
-
-        Some(Size::new(image.width, image.height))
+        Ok(unsafe { raster::allocate(handle, size) })
     }
 
     pub fn draw(
         &mut self,
-        handle: &raster::Handle,
-        filter_method: raster::FilterMethod,
-        bounds: Rectangle,
-        opacity: f32,
+        item: &graphics::Image,
+        scale: crate::core::Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        transform: tiny_skia::Transform,
-        clip: Option<(&mut tiny_skia::Mask, Rectangle)>,
+        mask: &mut crate::engine::Clip,
+        bounds_clip: Rectangle,
     ) {
+        let graphics::Image::Raster { image, bounds, .. } = item else {
+            unreachable!("only raster images enter the layer")
+        };
+        let bounds = *bounds;
+        let physical = bounds * scale;
+
+        if !bounds_clip.intersects(&physical) {
+            return;
+        }
+
+        let clip = (!physical.is_within(&bounds_clip)).then_some(bounds_clip);
+        let center = physical.center();
+        let transform = crate::engine::into_transform(scale).post_rotate_at(
+            f32::from(image.rotation).to_degrees(),
+            center.x,
+            center.y,
+        );
+        let (handle, filter_method, opacity) =
+            (&image.handle, image.filter_method, image.opacity);
+
         let cache = self.cache.get_mut();
+        let frame = cache.frame;
 
         let Ok(entry) = cache.allocate(handle) else {
             return;
@@ -65,15 +84,16 @@ impl Pipeline {
             && height >= 1.0
             && width as u32 <= entry.width
             && height as u32 <= entry.height
-            && let Some(scaled) = entry.fit(handle, width as u32, height as u32)
+            && let Some(scaled) = entry.fit(handle, width as u32, height as u32, frame)
         {
             let (x, y) = (x as i32, y as i32);
 
             if opacity >= 1.0 {
-                let area = clip.map(|c| crate::engine::area(c.1));
+                let area = clip.map(crate::engine::area);
                 return crate::text::blit(pixels, x, y, scaled, 1.0, area);
             }
-            let clip_mask = clip.map(|(m, b)| &*crate::engine::clip(m, b));
+
+            let clip_mask = clip.map(|b| mask.get(pixels, b));
 
             return pixels.draw_pixmap(
                 x,
@@ -89,7 +109,7 @@ impl Pipeline {
         }
 
         entry.keep = true;
-        let clip_mask = clip.map(|(m, b)| &*crate::engine::clip(m, b));
+        let clip_mask = clip.map(|b| mask.get(pixels, b));
 
         let Some(image) = entry.image(handle) else {
             return;
@@ -154,7 +174,6 @@ impl Cache {
                         pixels,
                         scaled: Vec::new(),
                         keep: false,
-                        frame,
                     }),
                 )),
                 Err(raster::Error::Empty) => return Err(raster::Error::Empty),
@@ -168,24 +187,27 @@ impl Cache {
 
         *seen = frame;
 
-        let entry = entry.as_mut().ok_or(raster::Error::Empty)?;
-        entry.frame = frame;
-
-        Ok(entry)
+        entry.as_mut().ok_or(raster::Error::Empty)
     }
 
     fn trim(&mut self) {
         let frame = self.frame;
 
-        self.entries.retain(|_, (seen, _)| *seen + AGE > frame);
-
-        for entry in self.entries.values_mut().filter_map(|e| e.1.as_mut()) {
-            entry.scaled.retain(|s| s.1 + AGE > frame);
-
-            if !std::mem::take(&mut entry.keep) {
-                entry.pixels = Vec::new();
+        self.entries.retain(|_, (seen, entry)| {
+            if *seen + AGE <= frame {
+                return false;
             }
-        }
+
+            if let Some(e) = entry {
+                e.scaled.retain(|s| s.1 + AGE > frame);
+
+                if !std::mem::take(&mut e.keep) {
+                    e.pixels = Vec::new();
+                }
+            }
+
+            true
+        });
 
         self.frame += 1;
     }
@@ -221,7 +243,6 @@ struct Entry {
     pixels: Vec<u32>,
     scaled: Vec<(tiny_skia::Pixmap, u64)>,
     keep: bool,
-    frame: u64,
 }
 
 impl Entry {
@@ -251,8 +272,8 @@ impl Entry {
         handle: &raster::Handle,
         width: u32,
         height: u32,
+        frame: u64,
     ) -> Option<tiny_skia::PixmapRef<'_>> {
-        let frame = self.frame;
         let size = |s: &tiny_skia::Pixmap| (s.width(), s.height());
 
         if let Some(at) = self
@@ -291,19 +312,22 @@ impl Entry {
         let image = self.image(handle)?;
         let mut half: Option<tiny_skia::Pixmap> = None;
 
-        loop {
-            let from = half.as_ref().map_or(image, |h| h.as_ref());
+        let scaled = loop {
+            let from = half.as_ref().map_or(image, |p| p.as_ref());
             let (w, h) = (from.width() / 2, from.height() / 2);
 
             if w < width || h < height {
-                break;
+                break resize(from, width, height)?;
             }
 
-            half = Some(resize(from, w, h)?);
-        }
+            let next = resize(from, w, h)?;
 
-        let from = half.as_ref().map_or(image, |h| h.as_ref());
-        let scaled = resize(from, width, height)?;
+            if (w, h) == (width, height) {
+                break next;
+            }
+
+            half = Some(next);
+        };
 
         self.scaled.truncate(2);
         self.scaled.insert(0, (scaled, frame));

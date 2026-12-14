@@ -21,7 +21,6 @@ use crate::core::renderer;
 use crate::core::{
     Background, Color, Font, Pixels, Point, Rectangle, Size, Transformation,
 };
-use crate::engine::Engine;
 use crate::graphics::Text;
 use crate::graphics::Viewport;
 use crate::graphics::compositor;
@@ -36,7 +35,10 @@ pub struct Renderer {
     default_font: Font,
     default_text_size: Pixels,
     layers: layer::Stack,
-    engine: Engine,
+    text_pipeline: crate::text::Pipeline,
+
+    #[cfg(feature = "image")]
+    raster_pipeline: crate::raster::Pipeline,
 }
 
 impl Renderer {
@@ -45,7 +47,10 @@ impl Renderer {
             default_font,
             default_text_size,
             layers: layer::Stack::new(),
-            engine: Engine::default(),
+            text_pipeline: crate::text::Pipeline::default(),
+
+            #[cfg(feature = "image")]
+            raster_pipeline: crate::raster::Pipeline::default(),
         }
     }
 
@@ -54,10 +59,9 @@ impl Renderer {
         self.layers.as_slice()
     }
 
-    pub fn draw(
+    fn draw(
         &mut self,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
         viewport: &Viewport,
         damage: &[Rectangle],
         background_color: Color,
@@ -65,7 +69,7 @@ impl Renderer {
         let scale_factor = viewport.scale_factor();
 
         self.layers.flush();
-        engine::MASK.set(None);
+        let mut mask = engine::Clip::default();
 
         let full = [Rectangle::with_size(viewport.logical_size())];
         let damage = match damage.iter().map(Rectangle::area).sum::<f32>()
@@ -80,15 +84,15 @@ impl Renderer {
         for &damage_bounds in damage {
             let damage_bounds = damage_bounds * scale_factor;
 
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    damage_bounds.x,
-                    damage_bounds.y,
-                    damage_bounds.width,
-                    damage_bounds.height,
-                )
-                .expect("Create damage rectangle"),
-            );
+            let rect = tiny_skia::Rect::from_xywh(
+                damage_bounds.x,
+                damage_bounds.y,
+                damage_bounds.width,
+                damage_bounds.height,
+            )
+            .expect("Create damage rectangle");
+
+            let path = tiny_skia::PathBuilder::from_rect(rect);
 
             pixels.fill_path(
                 &path,
@@ -106,61 +110,52 @@ impl Renderer {
             );
 
             for layer in self.layers.iter() {
-                let Some(layer_bounds) =
+                let Some(bounds) =
                     damage_bounds.intersection(&(layer.bounds * scale_factor))
                 else {
                     continue;
                 };
 
                 if !layer.quads.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Quad);
+                    let span = debug::render(debug::Primitive::Quad);
                     for (quad, background) in &layer.quads {
-                        self.engine.draw_quad(
+                        Self::draw_quad(
                             quad,
                             background,
                             scale,
                             pixels,
-                            clip_mask,
-                            layer_bounds,
+                            &mut mask,
+                            bounds,
                         );
                     }
-                    render_span.finish();
+                    span.finish();
                 }
 
+                #[cfg(feature = "image")]
                 if !layer.images.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Image);
-
+                    let span = debug::render(debug::Primitive::Image);
                     for image in &layer.images {
-                        self.engine.draw_image(
-                            image,
-                            scale,
-                            pixels,
-                            clip_mask,
-                            layer_bounds,
+                        self.raster_pipeline.draw(
+                            image, scale, pixels, &mut mask, bounds,
                         );
                     }
-
-                    render_span.finish();
+                    span.finish();
                 }
 
                 if !layer.text.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Text);
-
+                    let span = debug::render(debug::Primitive::Text);
                     for text in &layer.text {
-                        self.engine.text_pipeline.draw(
-                            text,
-                            scale,
-                            pixels,
-                            layer_bounds,
-                        );
+                        self.text_pipeline.draw(text, scale, pixels, bounds);
                     }
-
-                    render_span.finish();
+                    span.finish();
                 }
             }
         }
 
-        self.engine.trim();
+        self.text_pipeline.trim_cache();
+
+        #[cfg(feature = "image")]
+        self.raster_pipeline.trim_cache();
     }
 }
 
@@ -205,7 +200,7 @@ impl core::Renderer for Renderer {
         #[cfg(feature = "image")]
         #[allow(unsafe_code)]
         // TODO: Concurrency
-        callback(self.engine.raster_pipeline.load(_handle));
+        callback(self.raster_pipeline.load(_handle));
 
         #[cfg(not(feature = "image"))]
         callback(Err(core::image::Error::Unsupported));
@@ -320,14 +315,14 @@ impl core::image::Renderer for Renderer {
         &self,
         handle: &Self::Handle,
     ) -> Result<core::image::Allocation, core::image::Error> {
-        self.engine.raster_pipeline.load(handle)
+        self.raster_pipeline.load(handle)
     }
 
     fn measure_image(
         &self,
         handle: &Self::Handle,
     ) -> Option<crate::core::Size<u32>> {
-        self.engine.raster_pipeline.dimensions(handle)
+        self.raster_pipeline.dimensions(handle).ok()
     }
 
     fn draw_image(
