@@ -19,7 +19,6 @@ use symphonia_core::support_format;
 
 use log::{debug, info, warn};
 
-use super::common::SideData;
 use super::logical::LogicalStream;
 use super::mappings;
 use super::page::*;
@@ -124,7 +123,7 @@ impl<'s> OggReader<'s> {
         // Subtract the maximum duration between random access points from the required timestamp.
         // This ensures any frames that need to be consumed or discarded by the decoder on reset
         // are dealt with before the required timestamp.
-        let target_ts = required_ts.saturating_sub(stream.max_rap_period());
+        let target_ts = required_ts.saturating_sub(stream.mapper.parser.max_rap_period());
 
         debug!("seek: target_ts={target_ts} (rap={})", required_ts.saturating_delta(target_ts));
 
@@ -143,7 +142,7 @@ impl<'s> OggReader<'s> {
             // a quarter of the linear scan range before the target. Over a network, each step
             // is one request. A page near the target starts the linear scan at once.
             let near = 2 * OGG_PAGE_MAX_SIZE as u64;
-            let track = stream.track();
+            let track = &stream.mapper.track;
             let (mut lo_ts, mut hi_ts) = match track.num_frames {
                 Some(n) => (track.start_ts.get(), track.start_ts.get().saturating_add(n as i64)),
                 None => (0, 0),
@@ -287,16 +286,8 @@ impl<'s> OggReader<'s> {
 
             // There should only be a single packet, the identification packet, in the first page.
             if let Some(pkt) = self.pages.first_packet() {
-                // If a stream mapper has been detected, create a logical stream with it.
-                if let Some(mapper) = mappings::detect(header.serial, pkt)? {
-                    info!(
-                        "selected {} mapper for stream with serial={:#x}",
-                        mapper.name(),
-                        header.serial
-                    );
-
-                    streams.insert(header.serial, LogicalStream::new(mapper));
-                }
+                let mapper = mappings::detect(header.serial, pkt)?;
+                streams.insert(header.serial, LogicalStream::new(mapper));
             }
 
             // Read the next page.
@@ -315,7 +306,7 @@ impl<'s> OggReader<'s> {
                 let side_data = stream.read_page(&page, true)?;
 
                 // Consume each piece of side data.
-                for SideData::Metadata { rev, side_data } in side_data {
+                for (rev, side_data) in side_data {
                     self.metadata.push(rev);
 
                     for data in side_data {
@@ -370,11 +361,11 @@ impl<'s> OggReader<'s> {
         for (&serial, stream) in streams.iter() {
             // Warn if the track is not ready. This should not happen if the physical stream was
             // muxed properly.
-            if !stream.is_ready() {
+            if matches!(stream.mapper.parser, mappings::Parser::Vorbis(v) if !v.has_setup_header) {
                 warn!("track for serial={serial:#x} may not be ready");
             }
 
-            self.tracks.push(stream.track().clone());
+            self.tracks.push(stream.mapper.track.clone());
         }
 
         // Update media information.
@@ -449,11 +440,12 @@ impl FormatReader for OggReader<'_> {
                 .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?,
         };
 
-        let track = self
+        let track = &self
             .streams
             .get(&serial)
             .ok_or(Error::SeekError(SeekErrorKind::InvalidTrack))?
-            .track();
+            .mapper
+            .track;
 
         let ts = match to {
             SeekTo::Timestamp { ts, .. } => ts,

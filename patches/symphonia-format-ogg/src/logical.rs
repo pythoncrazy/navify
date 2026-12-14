@@ -8,13 +8,11 @@
 use std::collections::VecDeque;
 
 use symphonia_core::errors::{Result, decode_error};
-use symphonia_core::formats::Track;
 use symphonia_core::packet::{Packet, PacketBuilder};
 use symphonia_core::units::{Duration, Timestamp};
 
 use super::common::SideData;
-use super::mappings::Mapper;
-use super::mappings::{MapResult, PacketParser};
+use super::mappings::{MapResult, Mapper, Parser};
 use super::page::Page;
 
 use log::{debug, warn};
@@ -44,11 +42,11 @@ struct PageInfo {
 #[derive(Default)]
 pub struct InspectState {
     bound: Option<Bound>,
-    parser: Option<Box<dyn PacketParser>>,
+    parser: Option<Parser>,
 }
 
 pub struct LogicalStream {
-    mapper: Box<dyn Mapper>,
+    pub(super) mapper: Mapper,
     pub(super) packets: VecDeque<Packet>,
     part_buf: Vec<u8>,
     prev_page_info: Option<PageInfo>,
@@ -59,7 +57,7 @@ pub struct LogicalStream {
 impl LogicalStream {
     const MAX_PACKET_LEN: usize = 16 * 1024 * 1024;
 
-    pub fn new(mapper: Box<dyn Mapper>) -> Self {
+    pub fn new(mapper: Mapper) -> Self {
         LogicalStream {
             mapper,
             packets: Default::default(),
@@ -75,22 +73,7 @@ impl LogicalStream {
         self.part_buf.clear();
         self.prev_page_info = None;
         self.packets.clear();
-        self.mapper.reset();
-    }
-
-    /// Returns true if the stream is ready.
-    pub fn is_ready(&self) -> bool {
-        self.mapper.is_ready()
-    }
-
-    /// Get the maximum duration between two random access points.
-    pub fn max_rap_period(&self) -> Duration {
-        self.mapper.max_rap_period()
-    }
-
-    /// Get the `Track` for the logical stream.
-    pub fn track(&self) -> &Track {
-        self.mapper.track()
+        self.mapper.parser.reset();
     }
 
     /// If known, returns whether the logical stream read the last page.
@@ -107,6 +90,11 @@ impl LogicalStream {
         // these cases, clear any partial packet data.
         let prev = self.prev_page_info;
         let gap = prev.is_some_and(|p| page.header.sequence != p.seq.wrapping_add(1));
+
+        if gap {
+            // Invalidate stale lapping state. Continuations with no gap keep the state.
+            self.mapper.parser.reset();
+        }
 
         if gap || !page.header.is_continuation {
             self.part_buf.clear();
@@ -166,7 +154,7 @@ impl LogicalStream {
 
                     self.packets.push_back(packet);
                 }
-                Ok(MapResult::SideData { data }) => side_data.push(data),
+                Ok(MapResult::SideData(data)) => side_data.push(data),
                 Err(e) => {
                     warn!("mapping packet failed ({e}), skipping")
                 }
@@ -185,7 +173,7 @@ impl LogicalStream {
 
         // The page's timestamp is one past the last valid frame in the last completed packet
         // in this page.
-        let end = self.mapper.absgp_to_ts(page.header.absgp);
+        let end = Timestamp::new(page.header.absgp as i64);
 
         // Update previous page information with the timestamp.
         self.prev_page_info.as_mut().expect("current page").end_ts = Some(end);
@@ -252,11 +240,11 @@ impl LogicalStream {
 
         // Sum the total duration of all packets, and the amount to discard. On overflow, it
         // will not be possible to determine the start bound.
-        let Some(mut parser) = self.mapper.make_parser() else { return };
-        let Some((total_pkt_dur, total_pkt_discard)) = Self::timing(page, &mut *parser) else { return };
+        let Some(mut parser) = self.mapper.parser() else { return };
+        let Some((total_pkt_dur, total_pkt_discard)) = Self::timing(page, &mut parser) else { return };
 
         // Map the absolute granule position to a timestamp.
-        let page_end_ts = self.mapper.absgp_to_ts(page.header.absgp);
+        let page_end_ts = Timestamp::new(page.header.absgp as i64);
 
         // For single page streams, the first page is also the last page. If the page is
         // explicitly marked as the last page, then we assume the stream starts and ends on the
@@ -280,7 +268,7 @@ impl LogicalStream {
         };
 
         // Update codec parameters.
-        let track = self.mapper.track_mut();
+        let track = &mut self.mapper.track;
 
         track.with_start_ts(bound.ts);
 
@@ -305,9 +293,9 @@ impl LogicalStream {
 
         // Get and/or create the packet parser.
         if state.parser.is_none() {
-            state.parser = self.mapper.make_parser();
+            state.parser = self.mapper.parser();
         }
-        let Some(parser) = state.parser.as_deref_mut() else { return };
+        let Some(parser) = state.parser.as_mut() else { return };
 
         // Calculate the page duration. Note that even though only the last page uses this duration,
         // it is important to feed the packet parser so that the first packet of the final page
@@ -316,7 +304,7 @@ impl LogicalStream {
         let Some((total_pkt_dur, _)) = Self::timing(page, parser) else { return };
 
         // Map the absolute granule position to a timestamp.
-        let page_end_ts = self.mapper.absgp_to_ts(page.header.absgp);
+        let page_end_ts = Timestamp::new(page.header.absgp as i64);
 
         // The end delay can only be determined if this is the last page, and the timstamp of the
         // second last page is known, or this is the only page of the stream.
@@ -358,7 +346,7 @@ impl LogicalStream {
             let Ok(num_frames) = u64::try_from(bound.ts.get()) else { return };
             let Ok(num_padding_frames) = u32::try_from(bound.discard.get()) else { return };
 
-            let track = self.mapper.track_mut();
+            let track = &mut self.mapper.track;
 
             track.with_num_frames(num_frames);
             track.with_duration(Duration::from(num_frames));
@@ -379,11 +367,11 @@ impl LogicalStream {
         // Get the cumulative duration of all packets within this page.
         let (total_pkt_dur, total_pkt_discard) = self
             .mapper
-            .make_parser()
-            .and_then(|mut p| Self::timing(page, &mut *p))
+            .parser()
+            .and_then(|mut p| Self::timing(page, &mut p))
             .unwrap_or((Duration::ZERO, Duration::ZERO));
 
-        let page_end_ts = self.mapper.absgp_to_ts(page.header.absgp);
+        let page_end_ts = Timestamp::new(page.header.absgp as i64);
 
         // Map the absolute granule position to a timestamp.
         let page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);
@@ -412,12 +400,9 @@ impl LogicalStream {
         })
     }
 
-    fn timing(
-        page: &Page<'_>,
-        parser: &mut dyn PacketParser,
-    ) -> Option<(Duration, Duration)> {
+    fn timing(page: &Page<'_>, parser: &mut Parser) -> Option<(Duration, Duration)> {
         page.packets().try_fold((Duration::ZERO, Duration::ZERO), |(sum, trim), buf| {
-            let (d, t) = parser.parse_next_packet_dur(buf);
+            let (d, t) = parser.duration(buf);
             Some((sum.checked_add(d)?, trim.checked_add(t)?))
         })
     }

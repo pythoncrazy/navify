@@ -31,14 +31,14 @@ pub fn probe_stream_start(
     // position is indicated by `byte_range_start`. To be able to do this using the seekback buffer,
     // no more than OGG_PAGE_MAX_SIZE bytes should be read from `byte_range_start`. Do not probe if
     // that's not possible.
-    if original_pos < byte_range_start || original_pos - byte_range_start > OGG_PAGE_MAX_SIZE as u64
-    {
+    let Some(span) =
+        original_pos.checked_sub(byte_range_start).filter(|&n| n <= OGG_PAGE_MAX_SIZE as u64)
+    else {
         return Ok(());
-    }
+    };
 
     // Scope the reader the prevent overruning the seekback region.
-    let mut scoped_reader =
-        ScopedStream::new(reader, OGG_PAGE_MAX_SIZE as u64 - (original_pos - byte_range_start));
+    let mut scoped_reader = ScopedStream::new(reader, OGG_PAGE_MAX_SIZE as u64 - span);
 
     let mut probed = BTreeSet::<u32>::new();
     let mut page_changed = false;
@@ -50,33 +50,19 @@ pub fn probe_stream_start(
         let page = pages.page();
 
         // If the page does not belong to the current physical stream, break out.
-        let stream = if let Some(stream) = streams.get_mut(&page.header.serial) {
-            stream
-        }
-        else {
-            break;
-        };
+        let Some(stream) = streams.get_mut(&page.header.serial) else { break };
 
-        // If the stream hasn't been marked as probed.
-        if !probed.contains(&page.header.serial) {
-            // Probe the first page of the logical stream.
+        // Probe the first page of the logical stream once.
+        if probed.insert(page.header.serial) {
             stream.inspect_start_page(&page);
-            // Mark the logical stream as probed.
-            probed.insert(page.header.serial);
         }
 
         // If all logical streams were probed, break out immediately.
-        if probed.len() >= streams.len() {
+        if probed.len() >= streams.len() || pages.try_next_page(&mut scoped_reader).is_err() {
             break;
         }
 
-        // Read the next page.
-        match pages.try_next_page(&mut scoped_reader) {
-            Ok(_) => {
-                page_changed = true;
-            }
-            _ => break,
-        };
+        page_changed = true;
     }
 
     let reader = scoped_reader.into_inner();
@@ -106,21 +92,17 @@ pub fn probe_stream_end(
 
     // Optimization: Try a linear scan of the last few pages first. This will cover all
     // non-chained physical streams, which is the majority of cases.
-    if byte_range_end >= linear_scan_len && byte_range_start <= byte_range_end - linear_scan_len {
-        reader.seek(SeekFrom::Start(byte_range_end - linear_scan_len))?;
-    }
-    else {
-        reader.seek(SeekFrom::Start(byte_range_start))?;
-    }
+    let at = byte_range_end.saturating_sub(linear_scan_len).max(byte_range_start);
+    reader.seek(SeekFrom::Start(at))?;
 
     pages.next_page(reader)?;
 
-    let result = scan_stream_end(reader, pages, streams, byte_range_end);
+    let mut result = scan_stream_end(reader, pages, streams, byte_range_end);
 
     // If there are no pages belonging to the current physical stream at the end of the media
     // source stream, then one or more physical streams are chained. Use a bisection method to find
     // the end of the current physical stream.
-    let result = if result.is_none() {
+    if result.is_none() {
         debug!("media source stream is chained, bisecting end of physical stream");
 
         let mut start = byte_range_start;
@@ -130,9 +112,8 @@ pub fn probe_stream_end(
             let mid = start + (end - start) / 2;
             reader.seek(SeekFrom::Start(mid))?;
 
-            match pages.next_page(reader) {
-                Ok(_) => (),
-                _ => break,
+            if pages.next_page(reader).is_err() {
+                break;
             }
 
             let header = pages.header();
@@ -154,11 +135,8 @@ pub fn probe_stream_end(
 
         pages.next_page(reader)?;
 
-        scan_stream_end(reader, pages, streams, end)
+        result = scan_stream_end(reader, pages, streams, end);
     }
-    else {
-        result
-    };
 
     // Restore the original page
     reader.seek(SeekFrom::Start(byte_range_start))?;

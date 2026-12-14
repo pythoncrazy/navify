@@ -7,114 +7,118 @@
 
 use super::common::SideData;
 
-use symphonia_core::errors::Result;
+use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::formats::Track;
 use symphonia_core::io::BufReader;
 use symphonia_core::meta::MetadataBuilder;
-use symphonia_core::units::{Duration, Timestamp};
+use symphonia_core::units::Duration;
 use symphonia_metadata::embedded::vorbis::{VORBIS_COMMENT_METADATA_INFO, read_vorbis_comment};
 
 mod flac;
 mod opus;
 mod vorbis;
 
-/// Detect a `Mapper` for a logical stream given the identification packet of the stream.
-pub fn detect(serial: u32, buf: &[u8]) -> Result<Option<Box<dyn Mapper>>> {
-    for detect in [flac::detect, vorbis::detect, opus::detect] {
-        if let Some(mapper) = detect(serial, buf)? {
-            return Ok(Some(mapper));
+/// A `Mapper` implements packet-handling for the codec of one logical stream.
+pub struct Mapper {
+    pub track: Track,
+    pub parser: Parser,
+}
+
+/// A `Parser` decodes the timestamp and duration for a packet, and keeps the codec state needed
+/// for it.
+#[derive(Clone, Copy)]
+pub enum Parser {
+    Flac,
+    Opus { need_comment: bool },
+    Vorbis(vorbis::Vorbis),
+    Unknown,
+}
+
+impl Parser {
+    /// Soft-reset the parser after a discontinuity in packets.
+    pub fn reset(&mut self) {
+        if let Self::Vorbis(v) = self {
+            v.prev_bs_exp = None;
         }
     }
 
-    Ok(Some(Box::new(NullMapper(Track::new(0)))))
+    /// Parse the duration and the number of frames to discard for the next packet.
+    pub fn duration(&mut self, packet: &[u8]) -> (Duration, Duration) {
+        let n = match self {
+            Self::Opus { .. } => opus::samples(packet),
+            Self::Flac => u64::from(symphonia_bundle_flac::packet_samples(packet).unwrap_or(0)),
+            Self::Vorbis(v) => return v.duration(packet),
+            Self::Unknown => 0,
+        };
+        (Duration::new(n), Duration::ZERO)
+    }
+
+    /// Get the maximum duration between two random access points.
+    pub fn max_rap_period(&self) -> Duration {
+        match self {
+            Self::Vorbis(v) => v.max_rap_period(),
+            _ => Duration::ZERO,
+        }
+    }
 }
 
 /// Result of a packet map operation.
 pub enum MapResult {
     /// The packet contained side data.
-    SideData { data: SideData },
-    /// The packet contained setup data.
-    Setup,
+    SideData(SideData),
     /// The packet contained stream data.
     StreamData { dur: Duration, discard: Duration },
-    /// The packet contained unknown data.
+    /// The packet contained setup or unknown data.
     Unknown,
 }
 
-/// A `PacketParser` implements a packet parser that decodes the timestamp and duration for a
-/// packet.
-pub trait PacketParser: Send + Sync {
-    fn parse_next_packet_dur(&mut self, packet: &[u8]) -> (Duration, Duration);
+/// Detect a `Mapper` for a logical stream given the identification packet of the stream.
+pub fn detect(serial: u32, buf: &[u8]) -> Result<Mapper> {
+    let mut track = Track::new(serial);
+    let parser = if let Some(p) = flac::detect(&mut track, buf)? {
+        p
+    }
+    else if let Some(p) = vorbis::detect(&mut track, buf) {
+        p
+    }
+    else {
+        opus::detect(&mut track, buf).unwrap_or(Parser::Unknown)
+    };
+    Ok(Mapper { track, parser })
 }
 
-/// A `Mapper` implements packet-handling for a specific `Codec`.
-pub trait Mapper: Send + Sync {
-    /// Gets the name of the mapper.
-    fn name(&self) -> &'static str;
-
-    /// Soft-reset the mapper after a discontinuity in packets.
-    fn reset(&mut self) {}
-
-    /// Gets an immutable reference to the `Track` for the stream belonging to this `Mapper`. If
-    /// the stream is not ready then the track may be incomplete.
-    fn track(&self) -> &Track;
-
-    /// Gets a mutable reference to the `Track` for the stream belonging to this `Mapper`.
-    /// If the stream is not ready then the track may be incomplete.
-    fn track_mut(&mut self) -> &mut Track;
-
-    /// Convert an absolute granular position to a timestamp.
-    fn absgp_to_ts(&self, absgp: u64) -> Timestamp {
-        Timestamp::from(absgp as i64)
-    }
-
-    /// Get the maximum duration between two random access points.
-    fn max_rap_period(&self) -> Duration {
-        Duration::new(0)
-    }
-
-    /// Make a packet parser for parsing packet timing.
-    fn make_parser(&self) -> Option<Box<dyn PacketParser>>;
-
+impl Mapper {
     /// Map a packet.
-    fn map_packet(&mut self, packet: &[u8]) -> Result<MapResult>;
-
-    /// Returns `true` if the stream can is ready for usage. If the stream is not ready then the
-    /// mapper needs to consume more setup packets.
-    fn is_ready(&self) -> bool {
-        true
-    }
-}
-
-struct NullMapper(Track);
-
-impl Mapper for NullMapper {
-    fn name(&self) -> &'static str {
-        "null"
-    }
-
-    fn track(&self) -> &Track {
-        &self.0
-    }
-
-    fn track_mut(&mut self) -> &mut Track {
-        &mut self.0
+    pub fn map_packet(&mut self, packet: &[u8]) -> Result<MapResult> {
+        match &mut self.parser {
+            Parser::Unknown => return Ok(MapResult::Unknown),
+            Parser::Flac if packet.first() != Some(&0xff) => return flac::metadata(packet),
+            Parser::Vorbis(v) if packet.first().is_none_or(|b| b & 1 != 0) => {
+                return v.header(&mut self.track, packet);
+            }
+            Parser::Opus { need_comment } if *need_comment => {
+                let Some(tags) = packet.strip_prefix(b"OpusTags") else {
+                    return decode_error("ogg (opus): invalid comment header");
+                };
+                let data = comment(&mut BufReader::new(tags))?;
+                *need_comment = false;
+                return Ok(data);
+            }
+            _ => {}
+        }
+        let (dur, discard) = self.parser.duration(packet);
+        Ok(MapResult::StreamData { dur, discard })
     }
 
-    fn make_parser(&self) -> Option<Box<dyn PacketParser>> {
-        Some(Box::new(NullPacketParser))
-    }
-
-    fn map_packet(&mut self, _: &[u8]) -> Result<MapResult> {
-        Ok(MapResult::Unknown)
-    }
-}
-
-struct NullPacketParser;
-
-impl PacketParser for NullPacketParser {
-    fn parse_next_packet_dur(&mut self, _: &[u8]) -> (Duration, Duration) {
-        (Duration::ZERO, Duration::ZERO)
+    /// Get a fresh parser for inspecting packet timing, or `None` if the stream has not read the
+    /// setup needed for it.
+    pub fn parser(&self) -> Option<Parser> {
+        let mut p = self.parser;
+        if matches!(p, Parser::Vorbis(v) if v.num_modes == 0) {
+            return None;
+        }
+        p.reset();
+        Some(p)
     }
 }
 
@@ -124,5 +128,5 @@ fn comment(reader: &mut BufReader<'_>) -> Result<MapResult> {
     let mut side_data = Default::default();
     read_vorbis_comment(reader, &mut builder, &mut side_data)?;
     let rev = builder.build();
-    Ok(MapResult::SideData { data: SideData::Metadata { rev, side_data } })
+    Ok(MapResult::SideData((rev, side_data)))
 }

@@ -7,8 +7,5 @@
 
 use symphonia_core::meta::{MetadataRevision, MetadataSideData};
 
-/// Map packet side data variants.
-pub enum SideData {
-    /// Metadata.
-    Metadata { rev: MetadataRevision, side_data: Vec<MetadataSideData> },
-}
+/// Packet side data: a metadata revision and the metadata side data read with it.
+pub type SideData = (MetadataRevision, Vec<MetadataSideData>);
