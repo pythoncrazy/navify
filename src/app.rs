@@ -48,6 +48,7 @@ pub(crate) struct Catalog {
     orders: HashMap<&'static str, Arc<Vec<u32>>>,
     ids: Vec<u32>,
     has_dirs: bool,
+    likes: Option<[HashSet<Box<str>>; 3]>,
 }
 
 impl Catalog {
@@ -107,6 +108,7 @@ impl Catalog {
             orders,
             ids,
             has_dirs,
+            likes: None,
         }
     }
 
@@ -1094,8 +1096,15 @@ impl App {
             .is_some_and(|p| self.owns(p))
     }
 
+    pub(crate) fn star_state(&self, kind: usize, id: &str) -> Option<bool> {
+        self.starred
+            .get(id)
+            .copied()
+            .or_else(|| Some(self.catalog.as_ref()?.likes.as_ref()?[kind].contains(id)))
+    }
+
     pub fn is_starred(&self, id: &str, server: bool) -> bool {
-        self.starred.get(id).copied().unwrap_or(server)
+        self.star_state(2, id).unwrap_or(server)
     }
 
     pub fn scroll(&self) -> (f32, f32) {
@@ -1836,21 +1845,11 @@ impl App {
             .get("lib")
             .and_then(|(_, v)| v.downcast_ref::<Lib>());
         if let (Some(l), Some(c)) = (lib, &mut self.catalog) {
-            macro_rules! sync {
-                ($src:expr, $i:tt) => {{
-                    let ids: HashSet<&str> = $src.iter().map(|x| &*x.id).collect();
-                    if Arc::strong_count(&c.data) == 1
-                        || c.data.$i.iter().any(|x| x.starred != ids.contains(&*x.id))
-                    {
-                        for x in &mut Arc::make_mut(&mut c.data).$i {
-                            x.starred = ids.contains(&*x.id);
-                        }
-                    }
-                }};
-            }
-            sync!(l.artists, 0);
-            sync!(l.albums, 1);
-            sync!(l.songs, 2);
+            c.likes = Some([
+                l.artists.iter().map(|x| Box::from(&*x.id)).collect(),
+                l.albums.iter().map(|x| Box::from(x.id.as_str())).collect(),
+                l.songs.iter().map(|x| Box::from(x.id.as_str())).collect(),
+            ]);
         }
         let indexed_here =
             |k: &str| k.starts_with("playlist:") || self.catalog.is_some() && indexed(k);
@@ -3170,6 +3169,9 @@ impl App {
                 self.cache.insert(key.clone(), (Instant::now(), v));
                 let fresh = match key == "lib" {
                     true => {
+                        if self.catalog.is_some() && self.star_writes == 0 {
+                            self.starred.clear();
+                        }
                         let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
                         let check = Task::batch(old.then(|| self.index_check()));
                         Task::batch([self.drop_local(), check])
@@ -3324,17 +3326,14 @@ impl App {
                         )
                     })
                     .collect();
-                let was = |(id, s, al, ar): &Found| {
-                    let s = self
-                        .starred
-                        .get(id)
-                        .copied()
-                        .or(s.as_ref().map(|s| s.starred));
-                    s.or(al.as_ref().map(|a| a.starred))
-                        .or(ar.as_ref().map(|a| a.starred))
+                let kind = |f: &Found| usize::from(f.2.is_some()) + 2 * usize::from(f.3.is_some());
+                let was = |f: &Found| {
+                    self.star_state(2 - kind(f), &f.0)
+                        .or_else(|| f.1.as_ref().map(|s| s.starred))
+                        .or_else(|| f.2.as_ref().map(|a| a.starred))
+                        .or_else(|| f.3.as_ref().map(|a| a.starred))
                 };
                 let undo: Vec<bool> = items.iter().map(|f| was(f) != Some(on)).collect();
-                let kind = |f: &Found| usize::from(f.2.is_some()) + 2 * usize::from(f.3.is_some());
                 let kinds: [Vec<String>; 3] = [0, 1, 2].map(|k| {
                     let v = items.iter().filter(|f| kind(f) == k);
                     v.map(|f| f.0.clone()).collect()
@@ -5305,4 +5304,29 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let _ = a.update(Message::Loaded("search:Z".into(), 0, Ok(empty)));
     let kept = a.data::<Trio>("search:Z").expect("local match kept");
     assert_eq!(kept.2.first().expect("a song").id, "a");
+    let current = a.current_song().expect("playing").clone();
+    let id = current.id.clone();
+    a.starred.insert(id.clone(), false);
+    let lib = Lib {
+        songs: Arc::new(vec![current]),
+        ..Default::default()
+    };
+    let _ = a.update(Message::Loaded("lib".into(), 0, Ok(Arc::new(lib))));
+    let track = a.current_song().expect("playing");
+    assert!(a.is_starred(&id, track.starred));
+    assert_eq!(a.star_state(1, &id), Some(false));
+    assert!(std::ptr::eq(
+        track,
+        a.catalog
+            .as_ref()
+            .expect("catalog")
+            .song(&id)
+            .expect("song")
+    ));
+    let _ = a.update(Message::Loaded(
+        "lib".into(),
+        0,
+        Ok(Arc::new(Lib::default())),
+    ));
+    assert!(!a.is_starred(&id, true));
 }

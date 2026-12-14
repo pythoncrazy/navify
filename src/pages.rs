@@ -718,7 +718,7 @@ fn release<'a>(app: &'a App, al: &'a Album, y: f32) -> El<'a> {
     let meta = [Some(kind(al).0.to_string()), year, count];
     let meta = meta.into_iter().flatten().collect::<Vec<_>>().join(DOT);
     let nw = app.main_w() - 3.0 * PAD - 168.0;
-    let on = app.is_starred(&al.id, al.starred);
+    let on = app.star_state(1, &al.id).unwrap_or(al.starred);
     let open = Message::Nav(key.clone());
     let art = link_btn(cover(app, &al.cover, 136.0, false), TEXT, open.clone());
     let on_ctx = app.ctx == key && app.current_song().is_some();
@@ -1059,7 +1059,7 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
         let year = (a.year > 0).then(|| format!("{DOT}{}", a.year));
         let (year, len) = (year.unwrap_or_default(), fmt_long(a.duration));
         let rest = format!("{year}{DOT}{}, {len}", plural(a.song_count, "song"));
-        let heart = heart_btn(&a.id, app.is_starred(&a.id, a.starred), 32.0);
+        let heart = heart_btn(&a.id, app.star_state(1, &a.id).unwrap_or(a.starred), 32.0);
         let p = Page {
             art: cover(app, &a.cover, px, false),
             kind: kind(a).0,
@@ -1432,7 +1432,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let counts = counts.into_iter().filter(|x| x.0 > 0);
     let counts = counts.map(|(n, w)| plural(n, w));
     let counts = counts.collect::<Vec<_>>().join(DOT);
-    let on = app.is_starred(&a.id, a.starred);
+    let on = app.star_state(0, &a.id).unwrap_or(a.starred);
     let all = app.popular_all;
     let n = if all { 10 } else { 5 }.min(top.len());
     let newest = albums
@@ -1696,7 +1696,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
                 (cid, name, by, id, on, live, nav, play, menu)
             };
             let save = |k: usize, id: &str, on: bool| -> El<'a> {
-                let on = app.is_starred(id, on);
+                let on = app.star_state(k, id).unwrap_or(on);
                 let follow = bold(["Follow", "Following"][usize::from(on)], 14.0);
                 match k {
                     0 => theme::pill_btn(follow, Message::Star(vec![id.into()], !on)).into(),
@@ -2874,7 +2874,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         }
         MenuKind::Album(a) if level == 1 => to_pl(format!("album:{}", a.id), ""),
         MenuKind::Album(a) => {
-            let k = usize::from(app.is_starred(&a.id, a.starred));
+            let k = usize::from(app.star_state(1, &a.id).unwrap_or(a.starred));
             let save = ["Add to Your Library", "Remove from Your Library"][k];
             let star = Message::Star(vec![a.id.clone()], k == 0);
             let r = format!("album:{}", a.id);
@@ -2894,7 +2894,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         }
         MenuKind::Artist(a) => {
             let radio = Message::Radio(a.id.to_string());
-            let on = app.is_starred(&a.id, a.starred);
+            let on = app.star_state(0, &a.id).unwrap_or(a.starred);
             let star = Message::Star(vec![a.id.to_string()], !on);
             let k = usize::from(on);
             let follow = it([i::USERPLUS, i::X][k], ["Follow", "Unfollow"][k], star);
