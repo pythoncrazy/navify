@@ -2864,35 +2864,76 @@ impl App {
         }
         let (song, s) = (self.current_song(), self.session.as_ref());
         let id = song.map_or("", |s| s.id.as_str());
-        let same = (id, self.playing) == (self.os.0.as_str(), self.os.1) && !seek;
-        if self.media.is_none() || same && self.os.2 {
+        let track = id != self.os.0;
+        let playback = track || self.playing != self.os.1 || seek;
+        if self.media.is_none() || !playback && self.os.2 {
             return t;
         }
         let file = song.zip(s);
         let file = file.map(|(s, x)| x.cover_file(self.cover_key(&s.cover), self.bucket(56.0)));
         let art = file.filter(|f| f.exists());
-        if same && art.is_none() {
+        if !playback && art.is_none() {
             return t;
         }
+        let metadata = !cfg!(target_os = "linux") || track || self.os.2 != art.is_some();
+        let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f32(
+            self.pos().max(0.0),
+        )));
+        let state = match (song, self.playing) {
+            (None, _) => P::Stopped,
+            (_, true) => P::Playing { progress },
+            _ => P::Paused { progress },
+        };
+        let song = song.filter(|_| metadata).cloned();
         self.os = (id.to_string(), self.playing, art.is_some());
-        let (song, pos) = (self.current_song().cloned(), self.pos());
-        let song = song.as_ref();
-        let art = art.map(|f| format!("file://{}", f.display()));
-        if let Some(m) = &mut self.media {
-            let _ = m.set_metadata(souvlaki::MediaMetadata {
+        let media = self.media.as_mut().expect("active media controls");
+        if metadata {
+            let song = song.as_ref();
+            let art = art.map(|f| format!("file://{}", f.display()));
+            let result = media.set_metadata(souvlaki::MediaMetadata {
                 title: song.map(|s| s.title.as_str()),
                 album: song.map(|s| &*s.album),
                 artist: song.map(|s| &*s.artist),
                 cover_url: art.as_deref(),
                 duration: song.map(|s| Duration::from_secs_f32(s.duration.max(0.0))),
             });
-            let progress = Duration::from_secs_f32(pos.max(0.0));
-            let progress = Some(souvlaki::MediaPosition(progress));
-            let _ = m.set_playback(match (song, self.playing) {
-                (None, _) => P::Stopped,
-                (_, true) => P::Playing { progress },
-                _ => P::Paused { progress },
+            if let Err(e) = result {
+                return Task::batch([
+                    t,
+                    self.toast(&format!("Could not update the track information. {e:?}")),
+                ]);
+            }
+        }
+        let status = playback || !cfg!(target_os = "linux");
+        if status && let Err(e) = media.set_playback(state) {
+            return Task::batch([
+                t,
+                self.toast(&format!("Could not update the playback status. {e:?}")),
+            ]);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let wake = blocking("Could not update the media controls. ", move || {
+                use dbus::channel::{BusType, Channel};
+                static BUS: LazyLock<Result<Channel, String>> = LazyLock::new(|| {
+                    Channel::get_private(BusType::Session).map_err(|e| e.to_string())
+                });
+                let bus = BUS.as_ref().map_err(String::clone)?;
+                for _ in 0..usize::from(metadata) + usize::from(status) {
+                    let mut signal = dbus::Message::new_signal(
+                        "/org/mpris/MediaPlayer2",
+                        "io.github.pythoncrazy.Navify",
+                        "Wake",
+                    )
+                    .expect("valid media signal");
+                    signal.set_destination(Some("org.mpris.MediaPlayer2.navify".into()));
+                    bus.send(signal)
+                        .map_err(|()| "D-Bus did not accept the signal.".to_string())?;
+                }
+                bus.flush();
+                Ok::<_, String>(())
             });
+            t = Task::batch([t, wake]);
         }
         t
     }

@@ -1,4 +1,4 @@
-"""Run with python3 tests/desktop.py target/debug/navify on Linux."""
+"""Run with /usr/bin/python3 tests/desktop.py target/debug/navify on Linux."""
 
 import json
 import os
@@ -10,6 +10,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+import dbus
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
 
 root = Path(__file__).resolve().parents[1]
 art = (root / "assets/icons/hicolor/32x32/apps/navify.png").read_bytes()
@@ -175,6 +179,50 @@ def desktop(app, case):
 
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
+    if case == "tray":
+        wait("s1", "stream")
+        name = f"org.kde.StatusNotifierItem-{app.pid}-1"
+        menu = bus.get_object(name, "/Menu", introspect=False)
+        icon = bus.get_object(name, "/StatusNotifierItem", introspect=False)
+        loop = GLib.MainLoop()
+        states = []
+
+        def changed(iface, props, invalid):
+            if "PlaybackStatus" in props:
+                states.append(str(props["PlaybackStatus"]))
+                loop.quit()
+
+        sub = bus.add_signal_receiver(changed, signal_name="PropertiesChanged",
+                                      dbus_interface="org.freedesktop.DBus.Properties",
+                                      path="/org/mpris/MediaPlayer2")
+
+        def toggle(action, state):
+            states.clear()
+            action()
+            timeout = GLib.timeout_add(750, loop.quit)
+            loop.run()
+            assert states == [state], states
+            GLib.source_remove(timeout)
+
+        def select(i):
+            menu.Event(dbus.Int32(i), "clicked", dbus.Int32(0, variant_level=1), dbus.UInt32(0),
+                       dbus_interface="com.canonical.dbusmenu")
+
+        toggle(lambda: select(2), "Playing")
+        x("key", "ctrl+w")
+        wait("s1", "savePlayQueue")
+        assert sp.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)],
+                      stdout=sp.DEVNULL).returncode == 1
+        assert app.poll() is None
+        toggle(lambda: select(2), "Paused")
+        wait("s1", "savePlayQueue", 2)
+        toggle(lambda: icon.SecondaryActivate(1, 1, dbus_interface="org.kde.StatusNotifierItem"),
+               "Playing")
+        toggle(lambda: select(2), "Paused")
+        sub.remove()
+        select(5)
+        assert app.wait(timeout=10) == 0
+        return
     if case in ("clear", "move"):
         wait(None, "getStarred2")
         wait("newest0")
@@ -476,6 +524,7 @@ if len(sys.argv) == 2:
 if len(sys.argv) != 3 or sys.argv[2] != "xvfb":
     sys.exit(__doc__)
 
+DBusGMainLoop(set_as_default=True)
 with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Library) as server:
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
@@ -490,7 +539,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move"):
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "tray"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -512,6 +561,12 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 if case in ("get", "post"):
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
                                         current=restored[1], position=6234 if case == "get" else 6233)
+                elif case == "tray":
+                    bus = dbus.SessionBus()
+                    assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
+                    server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)],
+                                        current="s1", position=0)
+                    settings["tray"] = True
                 server_cfg.update(user="test user", ext=extensions)
                 config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:

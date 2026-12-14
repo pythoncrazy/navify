@@ -162,6 +162,7 @@ struct Shared {
     crossfade: AtomicU32,
     pos: AtomicU32,
     paused: AtomicBool,
+    suspending: AtomicBool,
     broken: AtomicBool,
     read: AtomicU64,
     lag: AtomicU64,
@@ -1281,7 +1282,8 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
     sh.rate.store(rate, Relaxed);
     let buffer_size = match *sup.buffer_size() {
         cpal::SupportedBufferSize::Range { min, max } => {
-            cpal::BufferSize::Fixed((rate / 20).clamp(min, max))
+            let periods = if cfg!(target_os = "linux") { 100 } else { 20 };
+            cpal::BufferSize::Fixed((rate / periods).clamp(min, max))
         }
         cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
     };
@@ -1316,7 +1318,7 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
                 c.commit_all();
             }
             let out = &mut out[head..];
-            let paused = sh.paused.load(Relaxed);
+            let paused = sh.paused.load(Relaxed) || sh.suspending.load(Relaxed);
             if paused && vol < 1e-4 {
                 return out.fill(0.0);
             }
@@ -1577,10 +1579,14 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
             && want != running
         {
             running = want;
-            match want {
-                true => s.play().map_err(|e| e.to_string()).unwrap_or_else(fail),
-                false if s.pause().is_err() => out = None,
-                false => {}
+            if want {
+                s.play().map_err(|e| e.to_string()).unwrap_or_else(fail);
+            } else {
+                sh.suspending.store(true, Relaxed);
+                if s.pause().is_err() {
+                    out = None;
+                }
+                sh.suspending.store(false, Relaxed);
             }
         }
         let left = idle.get_or_insert_with(Instant::now).elapsed();
