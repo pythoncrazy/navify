@@ -274,7 +274,7 @@ fn rewind_returns_the_original_flac_frames() {
         .as_nanos();
     let path =
         std::env::temp_dir().join(format!("navify-rewind-{}-{nanos}.flac", std::process::id()));
-    let open = |extra: &[&str], unknown: bool| {
+    let open = |extra: &[&str], unknown: bool, damaged: bool| {
         let audio = Command::new("ffmpeg")
             .args([
                 "-v",
@@ -298,13 +298,16 @@ fn rewind_returns_the_original_flac_frames() {
         if unknown {
             data[12..18].fill(0);
         }
+        if damaged {
+            *data.last_mut().expect("FLAC footer") ^= 1;
+        }
         std::fs::remove_file(&path).expect("remove test audio");
         let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
         symphonia::default::get_probe()
             .probe(&Hint::new(), src, Default::default(), Default::default())
             .expect("FLAC")
     };
-    let mut f = open(&[], false);
+    let mut f = open(&[], false, false);
     let read = |f: &mut dyn symphonia::core::formats::FormatReader| {
         f.next_packet().expect("read").expect("packet").data
     };
@@ -321,18 +324,19 @@ fn rewind_returns_the_original_flac_frames() {
         read(&mut *f) == first,
         "Rewind must return the first FLAC frame."
     );
+    let large = ["-sample_fmt", "s32", "-frame_size", "32768"];
+    let end = || SeekTo::Timestamp {
+        ts: Timestamp::new(95_999),
+        track_id: 0,
+    };
     for unknown in [false, true] {
-        let mut f = open(&["-sample_fmt", "s32", "-frame_size", "32768"], unknown);
+        let mut f = open(&large, unknown, false);
         let tail = std::iter::from_fn(|| f.next_packet().expect("read FLAC"))
             .last()
             .expect("last packet");
         assert!(tail.data.len() > 65536);
-        let end = SeekTo::Timestamp {
-            ts: Timestamp::new(95_999),
-            track_id: 0,
-        };
         let at = f
-            .seek(SeekMode::Accurate, end)
+            .seek(SeekMode::Accurate, end())
             .expect("seek to the last sample");
         assert_eq!(at.actual_ts, tail.pts);
         assert!(
@@ -340,4 +344,11 @@ fn rewind_returns_the_original_flac_frames() {
             "Seek must return the last FLAC frame."
         );
     }
+    let mut f = open(&large, false, true);
+    f.seek(SeekMode::Accurate, end())
+        .expect("seek to the damaged frame");
+    assert!(matches!(
+        f.next_packet(),
+        Err(symphonia::core::errors::Error::DecodeError(_))
+    ));
 }

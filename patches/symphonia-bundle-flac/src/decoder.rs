@@ -5,8 +5,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::cmp;
-
 use symphonia_common::xiph::audio::flac::StreamInfo;
 use symphonia_core::audio::{
     AsGenericAudioBufferRef, Audio, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef,
@@ -296,27 +294,52 @@ fn read_subframe<S: Sample>(
     match kind {
         0 => buf.fill(S::read(bs, bps)?),
         1 => decode_verbatim(bs, bps, buf)?,
-        8..=12 => {
-            let order = (kind - 8) as usize;
+        8..=12 | 32..=63 => {
+            let order = (if kind < 32 { kind - 8 } else { kind - 31 }) as usize;
             let Some(warm) = buf.get_mut(..order) else {
                 return decode_error("flac: predictor order exceeds block size");
             };
             decode_verbatim(bs, bps, warm)?;
-            decode_residual(bs, order as u32, buf)?;
-            match order {
-                0 => (),
-                1 => {
-                    for i in 1..buf.len() {
-                        buf[i] = S::narrow(buf[i].into() + buf[i - 1].into());
-                    }
+            if kind >= 32 {
+                let precision = bs.read_bits_leq32(4)? + 1;
+                if precision > 15 {
+                    return decode_error("flac: qlp precision set to reserved value");
                 }
-                2 => lpc_predict(2, &[-1, 2], 0, buf),
-                3 => lpc_predict(3, &[1, -3, 3], 0, buf),
-                4 => lpc_predict(4, &[-1, 4, -6, 4], 0, buf),
-                _ => unreachable!(),
+                let shift = bs.read_bits_leq32_signed(5)?;
+                if shift < 0 {
+                    return unsupported_error("flac: lpc shifts less than 0 are not supported");
+                }
+                let mut coeffs = [0i32; 32];
+                for c in coeffs.iter_mut().rev().take(order) {
+                    *c = bs.read_bits_leq32_signed(precision)?;
+                }
+                decode_residual(bs, order, buf)?;
+                let shift = shift as u32;
+                match order {
+                    1..=4 => lpc_predict::<4, _>(order, &coeffs, shift, buf),
+                    5..=6 => lpc_predict::<6, _>(order, &coeffs, shift, buf),
+                    7..=8 => lpc_predict::<8, _>(order, &coeffs, shift, buf),
+                    9..=10 => lpc_predict::<10, _>(order, &coeffs, shift, buf),
+                    11..=12 => lpc_predict::<12, _>(order, &coeffs, shift, buf),
+                    _ => lpc_predict::<32, _>(order, &coeffs, shift, buf),
+                }
+            }
+            else {
+                decode_residual(bs, order, buf)?;
+                match order {
+                    0 => (),
+                    1 => {
+                        for i in 1..buf.len() {
+                            buf[i] = S::narrow(buf[i].into() + buf[i - 1].into());
+                        }
+                    }
+                    2 => lpc_predict::<2, _>(2, &[-1, 2], 0, buf),
+                    3 => lpc_predict::<3, _>(3, &[1, -3, 3], 0, buf),
+                    4 => lpc_predict::<4, _>(4, &[-1, 4, -6, 4], 0, buf),
+                    _ => unreachable!(),
+                }
             }
         }
-        32..=63 => decode_linear(bs, bps, kind - 31, buf)?,
         _ => return decode_error("flac: reserved subframe type"),
     }
 
@@ -334,77 +357,9 @@ fn decode_verbatim<S: Sample>(bs: &mut impl ReadBitsLtr, bps: u32, buf: &mut [S]
     Ok(())
 }
 
-fn decode_linear<S: Sample>(
-    bs: &mut impl ReadBitsLtr,
-    bps: u32,
-    order: u32,
-    buf: &mut [S],
-) -> Result<()> {
-    if order as usize > buf.len() {
-        return decode_error("flac: predictor order is greater than the block size");
-    }
-
-    // The order of the Linear Predictor should be between 1 and 32.
-    debug_assert!(order > 0 && order <= 32);
-
-    // The first `order` samples are encoded verbatim to warm-up the LPC decoder.
-    decode_verbatim(bs, bps, &mut buf[0..order as usize])?;
-
-    // Quantized linear predictor (QLP) coefficients precision in bits (1-16).
-    let qlp_precision = bs.read_bits_leq32(4)? + 1;
-
-    if qlp_precision > 15 {
-        return decode_error("flac: qlp precision set to reserved value");
-    }
-
-    // QLP coefficients bit shift [-16, 15].
-    let qlp_coeff_shift = bs.read_bits_leq32_signed(5)?;
-
-    if qlp_coeff_shift >= 0 {
-        let mut qlp_coeffs = [0i32; 32];
-
-        for c in qlp_coeffs.iter_mut().rev().take(order as usize) {
-            *c = bs.read_bits_leq32_signed(qlp_precision)?;
-        }
-
-        decode_residual(bs, order, buf)?;
-
-        // Helper function to dispatch to a predictor with a maximum order of N.
-        #[inline(always)]
-        fn lpc<const N: usize, S: Sample>(
-            order: u32,
-            coeffs: &[i32; 32],
-            coeff_shift: i32,
-            buf: &mut [S],
-        ) {
-            let coeffs_n = (&coeffs[32 - N..32]).try_into().expect("slice has exactly N elements");
-            lpc_predict::<N, _>(order as usize, coeffs_n, coeff_shift as u32, buf);
-        }
-
-        // Pick the best length linear predictor to use based on the order. Most FLAC streams use
-        // the subset format and have an order <= 12. Therefore, for orders <= 12, dispatch to
-        // predictors that roughly match the order. If a predictor is too long for a given order,
-        // then there will be wasted computations. On the other hand, it is not worth the code bloat
-        // to specialize for every order <= 12.
-        match order {
-            0..=4 => lpc::<4, _>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            5..=6 => lpc::<6, _>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            7..=8 => lpc::<8, _>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            9..=10 => lpc::<10, _>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            11..=12 => lpc::<12, _>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            _ => lpc::<32, _>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-        };
-    }
-    else {
-        return unsupported_error("flac: lpc shifts less than 0 are not supported");
-    }
-
-    Ok(())
-}
-
 fn decode_residual<S: Sample>(
     bs: &mut impl ReadBitsLtr,
-    n_prelude_samples: u32,
+    n_prelude_samples: usize,
     buf: &mut [S],
 ) -> Result<()> {
     // The FLAC specification defines two residual coding methods: Rice and Rice2. The
@@ -419,11 +374,11 @@ fn decode_residual<S: Sample>(
     // number of samples. The first partition has n_prelude_samples warm-up samples less.
     let count = 1usize << bs.read_bits_leq32(4)?;
     let size = buf.len() / count;
-    if size == 0 || size * count != buf.len() || n_prelude_samples as usize > size {
+    if size == 0 || size * count != buf.len() || n_prelude_samples > size {
         return decode_error("flac: invalid residual partition size");
     }
 
-    let mut skip = n_prelude_samples as usize;
+    let mut skip = n_prelude_samples;
     for part in buf.chunks_exact_mut(size) {
         decode_rice_partition(bs, width, &mut part[skip..])?;
         skip = 0;
@@ -509,10 +464,12 @@ fn stereo_keeps_the_extra_bit() {
 /// It is expected that the first `order` samples in `buf` are warm-up samples.
 fn lpc_predict<const N: usize, S: Sample>(
     order: usize,
-    coeffs: &[i32; N],
+    coeffs: &[i32],
     coeff_shift: u32,
     buf: &mut [S],
 ) {
+    let coeffs = coeffs.last_chunk::<N>().expect("predictor coefficients");
+
     // Order must be less than or equal to the number of coefficients.
     debug_assert!(order <= coeffs.len());
 
@@ -521,9 +478,7 @@ fn lpc_predict<const N: usize, S: Sample>(
 
     // The main, efficient, predictor loop needs N previous samples to run. Since order <= N,
     // calculate enough samples to reach N.
-    let n_prefill = cmp::min(N, buf.len()) - order;
-
-    for i in order..order + n_prefill {
+    for i in order..N.min(buf.len()) {
         let predicted = coeffs[N - order..N]
             .iter()
             .zip(&buf[i - order..i])
@@ -531,11 +486,6 @@ fn lpc_predict<const N: usize, S: Sample>(
             .sum::<i64>();
 
         buf[i] = S::narrow(buf[i].into() + (predicted >> coeff_shift));
-    }
-
-    // If the pre-fill operation filled the entire sample buffer, return immediately.
-    if buf.len() <= N {
-        return;
     }
 
     // Main predictor loop. Calculate each sample by applying what is essentially an IIR filter.

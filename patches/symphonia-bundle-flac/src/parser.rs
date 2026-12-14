@@ -5,9 +5,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::io::ErrorKind;
+
 use symphonia_common::xiph::audio::flac::StreamInfo;
 use symphonia_core::checksum::Crc16Ansi;
-use symphonia_core::errors::{Error, Result};
+use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::io::{BufReader, Monitor, ReadBytes, SeekBuffered};
 use symphonia_core::packet::Packet;
 use symphonia_core::units::{Duration, Timestamp};
@@ -25,8 +27,6 @@ struct Fragment {
     crc16: Crc16Ansi,
     /// The running total size of a packet if it started at the first byte of this fragment.
     total_len: usize,
-    /// True if the CRC16 of this fragment, excluding the footer, matches the CRC16 in the footer.
-    crc_match: bool,
 }
 
 impl Fragment {
@@ -37,24 +37,14 @@ impl Fragment {
             return None;
         }
         let mut crc16 = Crc16Ansi::new(0);
-        let crc_match = Self::check(&mut crc16, &data);
-        Some(Self { data, crc16, total_len, crc_match })
+        crc16.process_buf_bytes(&data);
+        Some(Self { data, crc16, total_len })
     }
 
-    /// Update the CRC16 with the given fragment data. Returns true if the CRC16 of the data,
-    /// excluding the two footer bytes, matches the CRC16 in the footer.
-    fn check(crc: &mut Crc16Ansi, data: &[u8]) -> bool {
-        let (top, footer) = data.split_at(data.len() - 2);
-        crc.process_buf_bytes(top);
-        let valid = crc.crc() == u16::from_be_bytes([footer[0], footer[1]]);
-        crc.process_buf_bytes(footer);
-        valid
-    }
-
-    /// Append the fragment to the running CRC.
     fn update(&mut self, frag: &Fragment) -> bool {
         self.total_len += frag.data.len();
-        Self::check(&mut self.crc16, &frag.data)
+        self.crc16.process_buf_bytes(&frag.data);
+        self.crc16.crc() == 0
     }
 
     /// Parse the frame header from the fragment.
@@ -118,7 +108,7 @@ impl PacketParser {
     /// stream information block. If an average frame size is established, do not exceed it by a
     /// factor of 4. Do not exceed a depth of 4 fragments, either.
     fn packet(&mut self, frag: Fragment, avg: usize) -> Option<Packet> {
-        let (header, data) = if frag.crc_match {
+        let (header, data) = if frag.crc16.crc() == 0 {
             // The fragment has a CRC that matches the expected CRC.
             (frag.parse_header()?, frag.data)
         }
@@ -161,10 +151,9 @@ impl PacketParser {
 
     /// Parse the next packet from the stream.
     pub fn parse(&mut self, reader: &mut (impl ReadBytes + SeekBuffered)) -> Result<Option<Packet>> {
+        let n = self.count.min(4);
+        let mut avg = self.sizes[..n].iter().sum::<usize>().checked_div(n).unwrap_or(0);
         loop {
-            let n = self.count.min(4);
-            let avg = self.sizes[..n].iter().sum::<usize>().checked_div(n).unwrap_or(0);
-
             let result = match self.try_read_fragment(reader, avg) {
                 Ok(Some(frag)) => {
                     if let Some(p) = self.packet(frag, avg) {
@@ -174,22 +163,21 @@ impl PacketParser {
                 }
                 Ok(None) => {
                     warn!("synchronization lost");
+                    avg = 0;
                     self.resync(reader).map(|_| ())
                 }
                 Err(e) => Err(e),
             };
 
             match result {
-                Ok(()) => continue,
-                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    // If the required information is available, verify that atleast the expected
-                    // number of audio frames were demuxed.
-                    let truncated = match (self.info.n_samples, self.last.as_ref()) {
-                        (Some(total), Some(h)) => (self.sync(h).next_ts().get() as u64) < total,
-                        _ => false,
-                    };
-                    if truncated {
-                        return Err(Error::IoError(e));
+                Ok(()) => (),
+                Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => {
+                    if let Some(total) = self.info.n_samples {
+                        let end =
+                            self.last.as_ref().map_or(0, |h| self.sync(h).next_ts().get() as u64);
+                        if end < total {
+                            return decode_error("flac: the stream ends before the last sample");
+                        }
                     }
                     return Ok(None);
                 }
@@ -226,103 +214,58 @@ impl PacketParser {
         }
     }
 
-    /// Tries to read a fragment upto the maximum size of a FLAC frame using the reader and returns
-    /// it. If a fragment cannot be read, then the reader has lost synchronization and must be
-    /// resynchronized.
     fn try_read_fragment(
         &self,
         reader: &mut (impl ReadBytes + SeekBuffered),
         avg: usize,
     ) -> Result<Option<Fragment>> {
-        // The initial number of bytes to read.
-        //
-        // For this we use the average frame size clamped to a reasonable size with an added bias of
-        // the maximum frame header size so that if the frame size is constant we don't do a second
-        // read to synchronize to the next frame header.
-        let init_read_size = avg.clamp(1024, 32768) + FLAC_MAX_FRAME_HEADER_SIZE;
-
-        // Buffer in which the fragment will be read.
-        let mut buf: Vec<u8> = vec![0; init_read_size];
-
-        // Do the initial read.
-        //
-        // Note: This will always read atleast a single byte, or return an error (i.e., EOF).
-        let mut end = reader.read_buf(&mut buf)?;
-
-        if end == 0 {
-            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
-        }
-
-        // Invariant: The packet parser was synchronized before starting to read_fragment.
-        //
-        // If the previous call left the reader on a fragment boundary then we need to skip past one
-        // byte so we don't get stuck synchronizing to the same frame header it synchronized to.
-        //
-        // If the last call could not fully read to the next frame header (due to IO errors, etc.),
-        // then by definition there is more data to read belonging the previous call's fragment.
-        // Therefore, the next byte should not be a new frame header so it is safe to also skip the
-        // first byte.
-        let mut pos = 1;
-
-        // Read until the next frame header is found, or an IO error such as EOF.
-        let size = 'found: loop {
-            // Find the next frame header. Start by searching for the sync preamble.
-            while let Some((offset, sync)) = scan_for_sync_preamble(&buf[pos..end]) {
-                let size = pos + offset;
-
-                let frame = &buf[size..end];
-
-                // If the frame buffer passes a quick sanity check, then attempt to parse the
-                // frame header in its entirety, and perform a strict header check with the last
-                // header for monotonicity.
-                if is_likely_frame_header(frame) {
-                    let valid = read_frame_header(&mut BufReader::new(&frame[2..]), sync)
-                        .ok()
-                        .filter(|h| strict_frame_header_check(&self.info, h, self.last.as_ref()));
-
-                    if valid.is_some() {
-                        // Rewind the reader such that the next read will start on the sync
-                        // word of the frame header.
-                        reader.seek_buffered_rev(end - size);
-
-                        break 'found size;
-                    }
-                }
-
-                // Continue scanning one byte after the false-positive preamble.
-                pos += offset + 1;
+        let mut buf = vec![0; avg.clamp(1024, 32768) + FLAC_MAX_FRAME_HEADER_SIZE];
+        let mut end: usize = 0;
+        loop {
+            let pos = end.saturating_sub(FLAC_MAX_FRAME_HEADER_SIZE).max(1);
+            match reader.read_buf(&mut buf[end..]) {
+                Ok(0) => break,
+                Ok(n) => end += n,
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof && end > 0 => break,
+                Err(e) => return Err(e.into()),
             }
-
-            // If enough data has been read such even a FLAC frame of the maximum size should've
-            // been fully read, and the header for the next frame found, then synchronization has
-            // been lost.
+            if let Some(size) = self.next_header(&buf[pos..end]) {
+                reader.seek_buffered_rev(end - pos - size);
+                end = pos + size;
+                break;
+            }
             if end >= FLAC_MAX_FRAME_SIZE + FLAC_MAX_FRAME_HEADER_SIZE {
                 return Ok(None);
             }
-
-            // Calculate the required buffer size after reading a new 1kB chunk of data, and grow
-            // the buffer if necessary.
-            let next_read_end = end + 1024;
-            buf.resize(next_read_end, 0);
-
-            // After reading a new chunk of data, reconsider up-to 16 bytes (the maximum FLAC frame
-            // header size) of old data such that if a frame header was partially read in the last
-            // iteration it will be considered again in the next iteration.
-            pos = end.saturating_sub(FLAC_MAX_FRAME_HEADER_SIZE).max(1);
-
-            // Read the new chunk.
-            end += match reader.read_buf(&mut buf[end..next_read_end]) {
-                Ok(0) => break 'found end,
-                Ok(read) => read,
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break 'found end,
-                Err(e) => return Err(e.into()),
-            }
-        };
-
-        // Truncate the buffer at the start of the new frame header.
-        buf.truncate(size);
-
+            buf.resize(end + 1024, 0);
+        }
+        if end == 0 {
+            return Err(std::io::Error::from(ErrorKind::UnexpectedEof).into());
+        }
+        buf.truncate(end);
         Ok(Fragment::new(buf.into_boxed_slice()))
+    }
+
+    fn next_header(&self, buf: &[u8]) -> Option<usize> {
+        let words = buf.chunks_exact(8);
+        let tail = buf.len() - words.remainder().len();
+        let candidates = words
+            .enumerate()
+            .filter(|(_, word)| {
+                bits::contains_ones_byte_u64(u64::from_ne_bytes(
+                    (*word).try_into().expect("eight bytes"),
+                ))
+            })
+            .flat_map(|(i, _)| i * 8..i * 8 + 8);
+        candidates.chain(tail..buf.len()).find(|&pos| {
+            let frame = &buf[pos..];
+            if !is_likely_frame_header(frame) {
+                return false;
+            }
+            let sync = u16::from_be_bytes([frame[0], frame[1]]);
+            read_frame_header(&mut BufReader::new(&frame[2..]), sync)
+                .is_ok_and(|h| strict_frame_header_check(&self.info, &h, self.last.as_ref()))
+        })
     }
 }
 
@@ -352,38 +295,6 @@ fn strict_frame_header_check(
         && matches!(header.block_sequence, BlockSequence::ByFrame(_)) == fixed
         && (n == 0 || n > last_header.map_or(0, sequence))
         && channels as usize == stream_info.channels.count()
-}
-
-/// Scan for frame synchronization premable, and if one is found, return the position of it in
-/// buf.
-fn scan_for_sync_preamble(buf: &[u8]) -> Option<(usize, u16)> {
-    for (p, chunk) in buf.chunks_exact(8).enumerate() {
-        // If there is no possibility of a preamble in this chunk (no 0xff byte), then skip to the
-        // next chunk.
-        let word = u64::from_ne_bytes(chunk.try_into().expect("eight bytes"));
-        if !bits::contains_ones_byte_u64(word) {
-            continue;
-        }
-
-        // Otherwise, there *may* be a frame synchronization preamble in this chunk, or partially in
-        // this chunk.
-        let mut sync = 0u16;
-
-        // Starting from the beginning of this chunk, read up-to 9 bytes to find the synchronization
-        // preamble. 9 bytes must be read to ensure that if the premable started on the last byte
-        // of a chunk, then it will be found.
-        for (i, byte) in buf[8 * p..].iter().take(8 + 1).enumerate() {
-            sync = (sync << 8) | u16::from(*byte);
-
-            if (sync & 0xfffc) == 0xfff8 {
-                let offset = (8 * p) + i - 1;
-                return Some((offset, sync));
-            }
-        }
-    }
-
-    // No preamble found.
-    None
 }
 
 #[test]
