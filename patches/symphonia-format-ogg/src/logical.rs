@@ -14,31 +14,9 @@ use symphonia_core::units::{Duration, Timestamp};
 
 use super::common::SideData;
 use super::mappings::{MapResult, Mapper, Parser};
-use super::page::Page;
+use super::page::{Page, PageHeader};
 
 use log::{debug, warn};
-
-#[derive(Copy, Clone, Debug)]
-struct Bound {
-    /// The page sequence number.
-    seq: u32,
-    /// Indicates if this is the last page.
-    is_last_page: bool,
-    /// The start or end timestamp (depends on the type of bound).
-    ts: Timestamp,
-    /// The samples to discard from the start or end (depends on type of bound).
-    discard: Duration,
-}
-
-#[derive(Copy, Clone, Debug)]
-struct PageInfo {
-    /// The page sequence number.
-    seq: u32,
-    /// Indicates if this is the last page.
-    is_last_page: bool,
-    /// The page's end timestamp derived from the absolute granule position.
-    end_ts: Option<Timestamp>,
-}
 
 #[derive(Default)]
 pub struct InspectState {
@@ -50,8 +28,8 @@ pub struct LogicalStream {
     pub(super) mapper: Mapper,
     pub(super) packets: VecDeque<Packet>,
     part_buf: Vec<u8>,
-    prev_page_info: Option<PageInfo>,
-    start_bound: Option<Bound>,
+    prev_page_info: Option<(PageHeader, Option<Timestamp>)>,
+    start_bound: Option<(PageHeader, Duration)>,
     last_seq: Option<u32>,
 }
 
@@ -79,7 +57,7 @@ impl LogicalStream {
 
     /// If known, returns whether the logical stream read the last page.
     pub fn has_read_last_page(&self) -> Option<bool> {
-        self.prev_page_info.map(|info| info.is_last_page)
+        self.prev_page_info.map(|(h, _)| h.is_last_page)
     }
 
     /// Read a page. Specifying whether this is the initial bitstream page.
@@ -87,30 +65,16 @@ impl LogicalStream {
         // Side data vector. This will not allocate unless data is pushed to it (normal case).
         let mut side_data = Vec::new();
 
-        // If the last sequence number is available, detect discontinuities in the stream. In
-        // these cases, clear any partial packet data.
         let prev = self.prev_page_info;
-        let gap = prev.is_some_and(|p| page.header.sequence != p.seq.wrapping_add(1));
-
+        let gap = prev.is_some_and(|(h, _)| page.header.sequence != h.sequence.wrapping_add(1));
         if gap {
-            // Invalidate stale lapping state. Continuations with no gap keep the state.
             self.mapper.parser.reset();
         }
-
         if gap || !page.header.is_continuation {
             self.part_buf.clear();
         }
-
-        // Propagate the last known valid bitstream timestamp. This will be updated later if a
-        // bitstream packet ends in this page.
-        let previous = prev.filter(|_| !gap).and_then(|p| p.end_ts);
-
-        // Update with new page information.
-        self.prev_page_info = Some(PageInfo {
-            seq: page.header.sequence,
-            is_last_page: page.header.is_last_page,
-            end_ts: previous,
-        });
+        let previous = prev.filter(|_| !gap).and_then(|(_, ts)| ts);
+        self.prev_page_info = Some((page.header, previous));
 
         let mut iter = page.packets();
 
@@ -176,34 +140,17 @@ impl LogicalStream {
         // in this page.
         let end = Timestamp::new(page.header.absgp as i64);
 
-        // Update previous page information with the timestamp.
-        self.prev_page_info.as_mut().expect("current page").end_ts = Some(end);
-
-        // Compute the page's start timestamp.
-        let mut pts = if let Some(ts) = previous {
-            // The previous page is known and it has a valid end timestamp. Use it as this
-            // page's start timestamp.
-            ts
-        }
-        else {
-            // The lower-bound for the page's start timestamp.
-            let raw = end.saturating_sub(total_pkt_dur);
-
-            if page.header.is_last_page && (is_init_page || self.is_single_page_stream()) {
-                // In a single-page stream that begins at t = 0, the page end timestamp is the
-                // exact length of valid (no delay or padding) frames. Therefore, the page start
-                // timestamp is known to be equal to -delay frames. All additional frames are
-                // padding.
-                let valid = end
-                    .duration_from(Timestamp::ZERO)
-                    .and_then(|duration| total_pkt_discard.checked_add(duration))
+        self.prev_page_info = Some((page.header, Some(end)));
+        let raw = end.saturating_sub(total_pkt_dur);
+        let mut pts = match previous {
+            Some(ts) => ts,
+            None if page.header.is_last_page && (is_init_page || self.is_single_page_stream()) => {
+                let valid = end.duration_from(Timestamp::ZERO)
+                    .and_then(|n| total_pkt_discard.checked_add(n))
                     .ok_or(symphonia_core::errors::Error::DecodeError("ogg: invalid page duration"))?;
-
                 if total_pkt_dur >= valid { Timestamp::new(-(total_pkt_discard.get() as i64)) } else { raw }
             }
-            else {
-                raw
-            }
+            None => raw,
         };
 
         for p in self.packets.iter_mut().skip(num_prev_packets) {
@@ -261,24 +208,11 @@ impl LogicalStream {
             Timestamp::new(-(total_pkt_discard.get() as i64))
         };
 
-        let bound = Bound {
-            seq: page.header.sequence,
-            is_last_page: page.header.is_last_page,
-            ts: page_start_ts,
-            discard: total_pkt_discard,
-        };
-
-        // Update codec parameters.
-        let track = &mut self.mapper.track;
-
-        track.with_start_ts(bound.ts);
-
-        if bound.discard > Duration::ZERO {
-            track.with_delay(bound.discard.get() as u32);
+        self.mapper.track.with_start_ts(page_start_ts);
+        if total_pkt_discard > Duration::ZERO {
+            self.mapper.track.with_delay(total_pkt_discard.get() as u32);
         }
-
-        // Update start bound.
-        self.start_bound = Some(bound);
+        self.start_bound = Some((page.header, total_pkt_discard));
     }
 
     /// Examines one or more of the last pages of the codec bitstream to obtain the end time and
@@ -301,8 +235,8 @@ impl LogicalStream {
         }
         let padding = match state.previous {
             Some(prev) => prev.checked_add(duration).map(|ts| ts.abs_delta(end)),
-            None => self.start_bound.filter(|b| b.seq == page.header.sequence).and_then(|b| {
-                duration.checked_sub(b.discard)?.checked_sub(end.duration_from(Timestamp::ZERO)?)
+            None => self.start_bound.filter(|(h, _)| h.sequence == page.header.sequence).and_then(|(_, discard)| {
+                duration.checked_sub(discard)?.checked_sub(end.duration_from(Timestamp::ZERO)?)
             }),
         };
         let Ok(frames) = u64::try_from(end.get()) else { return };
@@ -317,7 +251,7 @@ impl LogicalStream {
     }
 
     /// Examine a page in isolation and return the start and end timestamps as a tuple.
-    pub fn inspect_page(&mut self, page: &Page) -> (Timestamp, Timestamp) {
+    pub fn inspect_page(&self, page: &Page) -> (Timestamp, Timestamp) {
         // Get the cumulative duration of all packets within this page.
         let (total_pkt_dur, total_pkt_discard) = self
             .mapper
@@ -331,17 +265,9 @@ impl LogicalStream {
         let page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);
 
         let page_start_ts = match self.start_bound {
-            // Start bound is known, and this is the first bitstream page.
-            Some(b) if b.seq == page.header.sequence => b.ts,
-            // Start bound is known, but this is not the first bitstream page.
-            Some(_) => page_start_ts_raw,
-            // Start bound is not known. Assume this is the first bitstream page.
-            None if page_start_ts_raw.is_negative() => {
-                Timestamp::new(-(total_pkt_discard.get() as i64))
-            }
-            // Start bound is not known, but the page start timestamp is positive. The
-            // stream likely started with a positive timestamp.
-            None => page_start_ts_raw,
+            Some((h, _)) if h.sequence == page.header.sequence => self.mapper.track.start_ts,
+            None if page_start_ts_raw.is_negative() => Timestamp::new(-(total_pkt_discard.get() as i64)),
+            _ => page_start_ts_raw,
         };
 
         (page_start_ts, page_end_ts)
@@ -349,9 +275,7 @@ impl LogicalStream {
 
     /// Returns true if the stream is only a single page.
     fn is_single_page_stream(&self) -> bool {
-        self.start_bound.is_some_and(|start| {
-            start.is_last_page || self.last_seq.is_none_or(|seq| start.seq == seq)
-        })
+        self.start_bound.is_some_and(|(h, _)| h.is_last_page || self.last_seq.is_none_or(|seq| h.sequence == seq))
     }
 
     fn timing(page: &Page, parser: &mut Parser) -> Option<(Duration, Duration)> {

@@ -115,124 +115,63 @@ impl<'s> OggReader<'s> {
     }
 
     fn do_seek(&mut self, serial: u32, required_ts: Timestamp) -> Result<SeekedTo> {
-        // The stream being seeked.
-        let stream = match self.streams.get_mut(&serial) {
-            Some(s) => s,
-            None => return decode_error("ogg: serial not found in streams"),
-        };
-
-        // Subtract the maximum duration between random access points from the required timestamp.
-        // This ensures any frames that need to be consumed or discarded by the decoder on reset
-        // are dealt with before the required timestamp.
+        let stream = &self.streams[&serial];
         let target_ts = required_ts.saturating_sub(stream.mapper.parser.max_rap_period());
-
         debug!("seek: target_ts={target_ts} (rap={})", required_ts.saturating_delta(target_ts));
-
-        // If the reader is seekable, then use the bisection method to coarsely seek to the nearest
-        // page that ends before the required timestamp.
         if self.reader.is_seekable() {
-            // Bisection method byte ranges. When these two values are equal, the bisection has
-            // converged on the position of the correct page.
-            let mut start_byte_pos = self.phys_byte_range_start;
-            let mut end_byte_pos = match self.phys_byte_range_end {
-                Some(v) => v,
-                None => return decode_error("ogg: physical byte range end is unknown"),
+            let mut lo = self.phys_byte_range_start;
+            let Some(mut hi) = self.phys_byte_range_end else {
+                return decode_error("ogg: physical byte range end is unknown");
             };
-
-            // Navify: interpolate the first steps from the timestamps of the range ends, and aim
-            // a quarter of the linear scan range before the target. Over a network, each step
-            // is one request. A page near the target starts the linear scan at once.
-            let near = 2 * OGG_PAGE_MAX_SIZE as u64;
             let track = &stream.mapper.track;
-            let (mut lo_ts, mut hi_ts) = match track.num_frames {
-                Some(n) => (track.start_ts.get(), track.start_ts.get().saturating_add(n as i64)),
-                None => (0, 0),
-            };
+            let mut from = track.num_frames.map_or(0, |_| track.start_ts.get());
+            let mut to = from.saturating_add(track.num_frames.unwrap_or(0) as i64);
+            let near = 2 * OGG_PAGE_MAX_SIZE as u64;
             let target = target_ts.get();
-            let mut steps = 0;
-            while end_byte_pos.saturating_sub(start_byte_pos) > near {
-                let range = (end_byte_pos - start_byte_pos) as f64;
-                let per_ts = range / hi_ts.saturating_sub(lo_ts).max(1) as f64;
-                let mid_byte_pos = if steps < 3 && hi_ts > lo_ts {
-                    let at = target.saturating_sub(lo_ts) as f64 * per_ts - (near / 4) as f64;
-                    start_byte_pos + (at.max(0.0) as u64).min(end_byte_pos - start_byte_pos - near / 2)
-                }
-                else {
-                    start_byte_pos + (end_byte_pos - start_byte_pos) / 2
+            // Interpolate the first three probes to avoid extra network requests.
+            for step in 0.. {
+                let span = hi.saturating_sub(lo);
+                let linear = span <= near;
+                let scale = span as f64 / to.saturating_sub(from).max(1) as f64;
+                let at = if linear {
+                    lo
+                } else if step < 3 && to > from {
+                    let estimate = target.saturating_sub(from) as f64 * scale - (near / 4) as f64;
+                    lo + (estimate as u64).min(span - near / 2)
+                } else {
+                    lo + span / 2
                 };
-                steps += 1;
-
-                // Seek to the middle of the byte range.
-                self.reader.seek(SeekFrom::Start(mid_byte_pos))?;
-
-                // Read the next page.
-                match self.pages.next_page_for_serial(&mut self.reader, serial) {
-                    Ok(_) => (),
-                    _ => {
-                        // No more pages for the stream from the mid-point onwards.
-                        debug!(
-                            "seek: bisect step: byte_range=\
-                            [{start_byte_pos}, {mid_byte_pos}, {end_byte_pos}]",
-                        );
-
-                        end_byte_pos = mid_byte_pos;
-                        continue;
+                self.reader.seek(SeekFrom::Start(at))?;
+                if self.pages.next_page_for_serial(&mut self.reader, serial).is_err() {
+                    if linear {
+                        return seek_error(SeekErrorKind::OutOfRange);
                     }
+                    debug!("seek: no page in byte range [{at}, {hi}]");
+                    hi = at;
+                    continue;
                 }
-
-                // Probe the page to get the start and end timestamp.
-                let (start_ts, end_ts) = stream.inspect_page(&self.pages);
-
-                debug!(
-                    "seek: bisect step: page={{ start_ts={start_ts}, end_ts={end_ts} }} \
-                    byte_range=[{start_byte_pos}, {mid_byte_pos}, {end_byte_pos}]",
-                );
-
-                if target_ts < start_ts {
-                    // The required timestamp is less-than the timestamp of the first sample in the
-                    // page. Update the upper bound and bisect again.
-                    end_byte_pos = mid_byte_pos;
-                    hi_ts = start_ts.get();
+                if linear {
+                    break;
                 }
-                else if target_ts > end_ts {
-                    // The required timestamp is greater-than the timestamp of the final sample in
-                    // the in the page. Update the lower bound and bisect again.
-                    start_byte_pos = mid_byte_pos;
-                    lo_ts = end_ts.get();
-                    if steps <= 3 && (target.saturating_sub(lo_ts) as f64 * per_ts) < (near / 2) as f64 {
+                let (start, end) = stream.inspect_page(&self.pages);
+                debug!("seek: page [{start}, {end}], bytes [{lo}, {at}, {hi}]");
+                if target_ts < start {
+                    hi = at;
+                    to = start.get();
+                } else if target_ts > end {
+                    lo = at;
+                    from = end.get();
+                    if step < 3 && target.saturating_sub(from) as f64 * scale < (near / 2) as f64 {
                         break;
                     }
-                }
-                else {
-                    // The sample with the required timestamp is contained in the page. The
-                    // bisection has converged on the correct page so stop the bisection.
-                    start_byte_pos = mid_byte_pos;
-                    end_byte_pos = mid_byte_pos;
+                } else {
                     break;
                 }
             }
-
-            // If the bisection did not converge, then the linear search must continue from the
-            // lower-bound (start) position of what would've been the next iteration of bisection.
-            if start_byte_pos != end_byte_pos {
-                self.reader.seek(SeekFrom::Start(start_byte_pos))?;
-
-                match self.pages.next_page_for_serial(&mut self.reader, serial) {
-                    Ok(_) => (),
-                    _ => return seek_error(SeekErrorKind::OutOfRange),
-                }
-            }
-
-            // Reset all logical bitstreams since the physical stream will be reading from a new
-            // location now.
-            for (&s, stream) in self.streams.iter_mut() {
+            for stream in self.streams.values_mut() {
                 stream.reset();
-
-                // Read in the current page since it contains our timestamp.
-                if s == serial {
-                    stream.read_page(&self.pages, false)?;
-                }
             }
+            self.streams.get_mut(&serial).expect("validated track").read_page(&self.pages, false)?;
         }
 
         // Consume packets until reaching the desired timestamp.
@@ -259,121 +198,54 @@ impl<'s> OggReader<'s> {
     }
 
     fn start_new_physical_stream(&mut self) -> Result<()> {
-        // The new mapper set.
-        let mut streams = BTreeMap::<u32, LogicalStream>::new();
-
-        // The start of page position.
-        let mut byte_range_start = self.reader.pos();
-
-        // Pre-condition: This function is only called when the current page is marked as a
-        // first page.
         assert!(self.pages.header.is_first_page);
-
         info!("starting new physical stream");
-
-        // The first page of each logical stream, marked with the first page flag, must contain the
-        // identification packet for the encapsulated codec bitstream. The first page for each
-        // logical stream from the current logical stream group must appear before any other pages.
-        // That is to say, if there are N logical streams, then the first N pages must contain the
-        // identification packets for each respective logical stream.
+        let mut streams = BTreeMap::new();
+        let mut start;
         loop {
-            let header = self.pages.header;
-
-            if !header.is_first_page {
+            let serial = self.pages.header.serial;
+            if let Some(packet) = self.pages.packets().next() {
+                let mapper = mappings::detect(serial, packet)?;
+                streams.insert(serial, LogicalStream::new(mapper));
+            }
+            start = self.reader.pos();
+            self.pages.try_next_page(&mut self.reader)?;
+            if !self.pages.header.is_first_page {
                 break;
             }
-
-            byte_range_start = self.reader.pos();
-
-            // There should only be a single packet, the identification packet, in the first page.
-            if let Some(pkt) = self.pages.packets().next() {
-                let mapper = mappings::detect(header.serial, pkt)?;
-                streams.insert(header.serial, LogicalStream::new(mapper));
-            }
-
-            // Read the next page.
-            self.pages.try_next_page(&mut self.reader)?;
         }
-
-        // Each logical stream may contain additional header packets after the identification packet
-        // that contains format-relevant information such as setup and metadata. These packets,
-        // for all logical streams, should be grouped together after the identification packets.
-        // Reading pages consumes these headers and returns any relevant data as side data. Read
-        // pages until all headers are consumed and the first bitstream packets are buffered.
         loop {
-            let page = &self.pages;
-
-            if let Some(stream) = streams.get_mut(&page.header.serial) {
-                let side_data = stream.read_page(page, true)?;
-
-                // Consume each piece of side data.
-                for (rev, side_data) in side_data {
+            if let Some(stream) = streams.get_mut(&self.pages.header.serial) {
+                for (rev, extra) in stream.read_page(&self.pages, true)? {
                     self.metadata.push(rev);
-
-                    for data in side_data {
+                    for data in extra {
                         if let MetadataSideData::Chapters(chapters) = data {
                             self.chapters = Some(chapters);
                         }
                     }
                 }
-
                 if !stream.packets.is_empty() {
                     break;
                 }
             }
-
-            // The current page has been consumed and we're committed to reading a new one. Record
-            // the end of the current page.
-            byte_range_start = self.reader.pos();
-
+            start = self.reader.pos();
             self.pages.try_next_page(&mut self.reader)?;
         }
-
-        // Probe the logical streams for their start and end pages.
-        physical::probe_stream_start(&mut self.reader, &self.pages, &mut streams, byte_range_start);
-
-        let mut byte_range_end = Default::default();
-
-        // If the media source stream is seekable, then try to determine the duration of each
-        // logical stream, and the length in bytes of the physical stream.
-        if self.reader.is_seekable() {
-            if let Some(total_len) = self.reader.byte_len() {
-                byte_range_end = physical::probe_stream_end(
-                    &mut self.reader,
-                    &mut self.pages,
-                    &mut streams,
-                    byte_range_start,
-                    total_len,
-                )?;
-            }
-        }
-
-        // At this point it can safely be assumed that a new physical stream is starting.
-
-        // Clear the existing track listing.
+        physical::probe_stream_start(&mut self.reader, &self.pages, &mut streams, start);
+        self.phys_byte_range_end = match self.reader.is_seekable().then(|| self.reader.byte_len()).flatten() {
+            Some(len) => physical::probe_stream_end(&mut self.reader, &mut self.pages, &mut streams, start, len)?,
+            None => None,
+        };
+        self.phys_byte_range_start = start;
         self.tracks.clear();
-
-        // Add a track for each logical stream.
-        for (&serial, stream) in streams.iter() {
-            // Warn if the track is not ready. This should not happen if the physical stream was
-            // muxed properly.
+        for (&serial, stream) in &streams {
             if matches!(stream.mapper.parser, mappings::Parser::Vorbis(v) if !v.has_setup_header) {
                 warn!("track for serial={serial:#x} may not be ready");
             }
-
             self.tracks.push(stream.mapper.track.clone());
         }
-
-        // Update media information.
         self.media_info = MediaInfo::from_tracks(&self.tracks);
-
-        // Replace all logical streams with the new set.
         self.streams = streams;
-
-        // Store the lower and upper byte boundaries of the physical stream for seeking.
-        self.phys_byte_range_start = byte_range_start;
-        self.phys_byte_range_end = byte_range_end;
-
         Ok(())
     }
 }
