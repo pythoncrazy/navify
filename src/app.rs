@@ -1854,7 +1854,7 @@ impl App {
             reply(s, move |a| {
                 let set = data.map(|catalog| {
                     a.catalog = Some(catalog);
-                    a.drop_local()
+                    a.refresh_pages(true)
                 });
                 let home = (a.home_wait.take() == Some(true)).then(|| a.request("home", 0));
                 Task::batch(set.into_iter().chain(home).chain([a.index_check()]))
@@ -1888,7 +1888,7 @@ impl App {
         let set = |a: &mut App, data: Option<Catalog>| {
             let set = data.map(|catalog| {
                 a.catalog = Some(catalog);
-                [a.drop_local(), a.save_index()]
+                [a.refresh_pages(true), a.save_index()]
             });
             Task::batch(set.into_iter().flatten().chain([a.prefetch()]))
         };
@@ -1909,11 +1909,9 @@ impl App {
         save_cache("index", &LAST, index)
     }
 
-    fn drop_local(&mut self) -> Task<Message> {
-        let lib = self
-            .cache
-            .get("lib")
-            .and_then(|(_, v)| v.downcast_ref::<Lib>());
+    fn refresh_pages(&mut self, replaced: bool) -> Task<Message> {
+        let page = self.cache.get("lib").map(|(_, v)| v.clone());
+        let lib = page.as_ref().and_then(|v| v.downcast_ref::<Lib>());
         if let (Some(l), Some(c)) = (lib, &mut self.catalog) {
             c.likes = Some([
                 l.artists.iter().map(|x| Box::from(&*x.id)).collect(),
@@ -1921,10 +1919,25 @@ impl App {
                 l.songs.iter().map(|x| Box::from(x.id.as_str())).collect(),
             ]);
         }
-        let indexed_here =
-            |k: &str| k.starts_with("playlist:") || self.catalog.is_some() && indexed(k);
-        self.cache
-            .retain(|k, _| !indexed_here(k) || self.dirty.contains_key(k));
+        self.cache.retain(|key, (_, data)| {
+            if self.dirty.contains_key(key) {
+                return true;
+            }
+            if replaced {
+                return !indexed(key);
+            }
+            if !key.starts_with("playlist:") {
+                return true;
+            }
+            self.catalog.is_some()
+                && data
+                    .downcast_ref::<(Playlist, Vec<Song>)>()
+                    .is_some_and(|(p, _)| {
+                        !p.changed.is_empty()
+                            && p.rules.is_null()
+                            && lib.is_some_and(|l| l.playlists.contains(p))
+                    })
+        });
         let key = self.key_of(&self.route);
         let id = key.strip_prefix("artist:").map(String::from);
         let parts = id.map(|id| ["top", "appears"].map(|k| format!("{k}:{id}")));
@@ -3251,7 +3264,7 @@ impl App {
                         }
                         let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
                         let check = Task::batch(old.then(|| self.index_check()));
-                        Task::batch([self.drop_local(), check])
+                        Task::batch([self.refresh_pages(false), check])
                     }
                     false => Task::none(),
                 };
@@ -5397,6 +5410,25 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let _ = a.update(Message::Nav("playlist:p".into()));
     let rows = a.songs_of("playlist:p").expect("playlist").0;
     assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
+    let key = "playlist:p";
+    let old = a.cache[key].1.clone();
+    let lib = a.data::<Lib>("lib").expect("library").clone();
+    a.sel = Some((key.into(), 2));
+    a.picked.insert(2);
+    let refresh = |a: &mut App, l: Lib| {
+        drop(a.update(Message::Loaded("lib".into(), 0, Ok(Arc::new(l)))));
+    };
+    refresh(&mut a, lib.clone());
+    assert!(Arc::ptr_eq(&old, &a.cache[key].1));
+    assert!(a.picked.contains(&2));
+    let mut changed = lib.clone();
+    changed.playlists[0].changed = "v2".into();
+    refresh(&mut a, changed);
+    assert!(!a.cache.contains_key(key) && a.pending.contains("playlist:p#0"));
+    assert!(a.picked.is_empty());
+    a.pending.remove("playlist:p#0");
+    a.asked.remove(key);
+    refresh(&mut a, lib);
     let dest = Playlist {
         id: "dest".into(),
         ..Default::default()
@@ -5415,6 +5447,9 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let _ = a.update(copy());
     let rows = a.songs_of(key).expect("destination").0;
     assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
+    let old = a.cache["playlist:p"].1.clone();
+    drop(a.refresh_pages(true));
+    assert!(!Arc::ptr_eq(&old, &a.cache["playlist:p"].1));
     let _ = a.type_search("Z".into(), true, false);
     assert_eq!(
         crate::pages::add_songs(&a).next().expect("local match").id,
