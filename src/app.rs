@@ -1325,35 +1325,63 @@ impl App {
         self.edit::<Lib>("lib", |l| l.playlists.iter_mut().filter(mine).for_each(f));
     }
 
-    fn recount(&mut self, pid: &str, more: (u32, f32), f: impl FnOnce(&mut Vec<Song>)) {
-        let key = format!("playlist:{pid}");
-        self.edit::<(Playlist, Vec<Song>)>(&key, |(p, s)| {
-            f(s);
-            (p.song_count, p.duration) = (s.len() as u32, s.iter().map(|x| x.duration).sum());
-        });
-        let now = self.data::<(Playlist, Vec<Song>)>(&key);
-        let now = now.map(|x| (x.0.song_count, x.0.duration));
-        self.edit_pl(pid, |p| {
-            let add = (p.song_count + more.0, p.duration + more.1);
-            (p.song_count, p.duration) = now.unwrap_or(add);
-        });
-    }
-
-    fn pl_send(
-        &mut self,
-        pid: String,
-        verb: &str,
-        add: Vec<String>,
-        rm: Vec<usize>,
-    ) -> Task<Message> {
+    fn pl_send(&mut self, pid: String, add: Vec<String>, rm: Vec<usize>) -> Task<Message> {
         self.menu = None;
+        let key = format!("playlist:{pid}");
+        let cached = self
+            .cache
+            .get(&key)
+            .is_some_and(|(_, p)| p.is::<(Playlist, Vec<Song>)>());
+        let mut songs = Vec::new();
+        let (mut count, mut duration) = (0usize, 0.0);
+        if !add.is_empty() {
+            if cached {
+                songs.reserve_exact(add.len());
+            }
+            for s in self.find_songs(&add).flatten() {
+                count += 1;
+                duration += s.duration;
+                if cached {
+                    songs.push(s.clone());
+                }
+            }
+        }
+        let mut total = None;
+        self.edit::<(Playlist, Vec<Song>)>(&key, |(p, v)| {
+            if rm.is_empty() {
+                if v.is_empty() {
+                    *v = songs;
+                } else {
+                    v.extend(songs);
+                }
+            } else {
+                let mut remove = rm.iter().copied().peekable();
+                let mut n = 0;
+                v.retain(|_| {
+                    let keep = remove.next_if_eq(&n).is_none();
+                    n += 1;
+                    keep
+                });
+            }
+            p.song_count = v.len() as u32;
+            p.duration = v.iter().map(|s| s.duration).sum();
+            total = Some((p.song_count, p.duration));
+        });
+        self.edit_pl(&pid, |p| {
+            (p.song_count, p.duration) =
+                total.unwrap_or_else(|| (p.song_count + count as u32, p.duration + duration));
+        });
         let Some(session) = self.session.clone() else {
             return Task::none();
         };
         let p = self.playlist(&pid);
+        let verb = if rm.is_empty() {
+            "Added to"
+        } else {
+            "Removed from"
+        };
         let done = format!("{verb} {}.", p.map_or("", |p| &p.name));
         let old = p.map_or(String::new(), |p| p.cover.to_string());
-        let key = format!("playlist:{pid}");
         self.edit::<Lists>("lists", |l| {
             l.remove(&pid);
         });
@@ -1363,7 +1391,7 @@ impl App {
         if pending {
             self.asked.insert(key.clone(), None);
         }
-        let reload_page = pending || prev.as_ref().is_some_and(|p| p.1);
+        let reload_page = count < add.len() || pending || prev.as_ref().is_some_and(|p| p.1);
         self.dirty.insert(key.clone(), (rx, reload_page));
         let s = session.clone();
         let id = pid.clone();
@@ -3483,15 +3511,7 @@ impl App {
                 if self.modal.as_ref().is_some_and(|m| m.1 == 7) {
                     (self.modal, self.held) = (None, None);
                 }
-                let songs: Vec<Song> = self.find_songs(&ids).flatten().cloned().collect();
-                let more = (songs.len() as u32, songs.iter().map(|s| s.duration).sum());
-                let missing = (songs.len() < ids.len()).then(|| format!("playlist:{pid}"));
-                self.recount(&pid, more, |s| s.extend(songs));
-                let t = self.pl_send(pid, "Added to", ids, Vec::new());
-                if let Some(edit) = missing.and_then(|key| self.dirty.get_mut(&key)) {
-                    edit.1 = true;
-                }
-                return t;
+                return self.pl_send(pid, ids, Vec::new());
             }
             Message::PlNew(name, ids) => {
                 self.menu = None;
@@ -3547,16 +3567,7 @@ impl App {
                     return Task::none();
                 }
                 (self.sel, self.picked) = (None, BTreeSet::new());
-                self.recount(&pid, (0, 0.0), |s| {
-                    let mut remove = idx.iter().copied().peekable();
-                    let mut n = 0;
-                    s.retain(|_| {
-                        let keep = remove.next_if_eq(&n).is_none();
-                        n += 1;
-                        keep
-                    });
-                });
-                return self.pl_send(pid, "Removed from", Vec::new(), idx);
+                return self.pl_send(pid, Vec::new(), idx);
             }
             Message::Radio(id) => {
                 self.menu = None;
@@ -3746,19 +3757,34 @@ impl App {
             }
             Message::AddCtx(route, pid) => {
                 self.menu = None;
-                let add = move |a: &mut App, v: Vec<Song>, src| {
-                    let ids = v.into_iter().map(|s| s.id).collect();
-                    a.update(match pid.is_empty() {
-                        true => Message::PlNew(src, ids),
-                        false => Message::PlAdd(pid, ids),
+                let add = move |a: &mut App, ids: Vec<String>, src| {
+                    if ids.is_empty() {
+                        return a.toast("Nothing to add.");
+                    }
+                    a.update(if pid.is_empty() {
+                        Message::PlNew(src, ids)
+                    } else {
+                        Message::PlAdd(pid, ids)
                     })
                 };
-                return self.ctx_songs(
+                if let Some((v, src)) = self.songs_of(&route)
+                    && !v.0.is_empty()
+                    && !self.partial(&route)
+                {
+                    let ids = v
+                        .iter()
+                        .filter(|s| !s.is_dir)
+                        .map(|s| s.id.clone())
+                        .collect();
+                    let name = src.to_owned();
+                    return add(self, ids, name);
+                }
+                return self.load_songs(
                     route,
                     false,
                     "Nothing to add.",
                     "Could not add the songs.",
-                    add,
+                    move |a, v, src| add(a, v.into_iter().map(|s| s.id).collect(), src),
                 );
             }
             Message::RowMenu(key, n) => {
@@ -4119,7 +4145,7 @@ impl App {
         }
     }
 
-    fn ctx_songs(
+    fn load_songs(
         &mut self,
         route: String,
         replace: bool,
@@ -4127,18 +4153,6 @@ impl App {
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Task<Message> + Send + 'static,
     ) -> Task<Message> {
-        let part = self.partial(&route);
-        if let Some((v, src)) = self
-            .songs_of(&route)
-            .filter(|(v, _)| !v.0.is_empty() && !part)
-        {
-            let src = src.to_owned();
-            let v: Vec<Song> = v.iter().filter(|s| !s.is_dir).cloned().collect();
-            return match v.is_empty() {
-                true => self.toast(empty),
-                false => then(self, v, src),
-            };
-        }
         let artist = route
             .strip_prefix("artist:")
             .and_then(|id| self.find_artist(id))
@@ -4212,7 +4226,7 @@ impl App {
                 a.ctx = ctx;
                 a.start(songs.into(), src, n, sh)
             };
-            return self.ctx_songs(key, true, "Nothing to play.", "Could not play.", start);
+            return self.load_songs(key, true, "Nothing to play.", "Could not play.", start);
         }
         self.ctx.clone_from(&key);
         let now = self.start(part, src, n, sh);
@@ -4265,7 +4279,7 @@ impl App {
             a.save_later()
         };
         let fail = "Could not load all the songs of the list.";
-        let rest = self.ctx_songs(key, true, "Nothing to play.", fail, rest);
+        let rest = self.load_songs(key, true, "Nothing to play.", fail, rest);
         Task::batch([now, rest])
     }
 
@@ -4288,6 +4302,17 @@ impl App {
         if row.is_none() {
             self.menu = None;
         }
+        let play = move |a: &mut App, v: Vec<Song>, src, ctx: String| {
+            if v.is_empty() {
+                return a.toast("Nothing to play.");
+            }
+            if mode >= 2 {
+                return a.update(Message::Queue(v, mode == 3));
+            }
+            a.ctx = ctx;
+            let sh = mode == 1 || a.shuffle.is_some();
+            a.start(v.into(), src, if sh { usize::MAX } else { 0 }, sh)
+        };
         if let Some((list, src)) = self.songs_of(&key) {
             if let Some(i) = row {
                 let Some(song) = list.get(i).filter(|s| !s.is_dir) else {
@@ -4312,19 +4337,22 @@ impl App {
                 self.ctx = key;
                 return self.start(queue, src, n, sh);
             }
+            if !partial && !list.0.is_empty() {
+                let v = list.iter().filter(|s| !s.is_dir).cloned().collect();
+                let src = src.to_owned();
+                return play(self, v, src, key);
+            }
         } else if row.is_some() {
             return self.update(Message::PlayCtx(key, 0));
         }
         let ctx = key.clone();
-        let play = move |a: &mut App, v: Vec<Song>, src| {
-            if mode >= 2 {
-                return a.update(Message::Queue(v, mode == 3));
-            }
-            a.ctx = ctx;
-            let sh = mode == 1 || a.shuffle.is_some();
-            a.start(v.into(), src, if sh { usize::MAX } else { 0 }, sh)
-        };
-        self.ctx_songs(key, mode < 2, "Nothing to play.", "Could not play.", play)
+        self.load_songs(
+            key,
+            mode < 2,
+            "Nothing to play.",
+            "Could not play.",
+            move |a, v, src| play(a, v, src, ctx),
+        )
     }
 
     pub fn view(&self) -> iced::Element<'_, Message> {
@@ -5056,7 +5084,7 @@ async fn drain(a: &mut App, t: Task<Message>, done: impl Fn(&App) -> bool) {
 #[tokio::test]
 async fn a_canceled_edit_releases_the_playlist() {
     let mut a = test_app();
-    let edit = |a: &mut App| a.pl_send("p".into(), "Added to", vec!["s".into()], Vec::new());
+    let edit = |a: &mut App| a.pl_send("p".into(), vec!["s".into()], Vec::new());
     drop(edit(&mut a));
     let t = edit(&mut a);
     let finish = drain(&mut a, t, |a: &App| a.dirty.is_empty());
@@ -5076,7 +5104,7 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     let mut a = test_app();
     let key = "playlist:p";
     let _ = a.request(key, 0);
-    let _ = a.pl_send("p".into(), "Added to", vec!["s".into()], Vec::new());
+    let _ = a.pl_send("p".into(), vec!["s".into()], Vec::new());
     a.dirty.clear();
     let _ = a.handle(Message::Loaded(
         key.into(),
@@ -5192,6 +5220,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let song = |id: &str, title: &str| Song {
         id: id.into(),
         title: title.into(),
+        duration: 60.0,
         ..Default::default()
     };
     let mut a = test_app();
@@ -5245,6 +5274,24 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     assert_eq!(a.queue.len(), 3);
     let _ = a.update(Message::Nav("playlist:p".into()));
     let rows = a.songs_of("playlist:p").expect("playlist").0;
+    assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
+    let dest = Playlist {
+        id: "dest".into(),
+        ..Default::default()
+    };
+    a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
+    let copy = || Message::AddCtx("playlist:p".into(), "dest".into());
+    let _ = a.update(copy());
+    let p = a.playlist("dest").expect("destination");
+    assert_eq!((p.song_count, p.duration), (3, 180.0));
+    let key = "playlist:dest";
+    assert!(!a.cache.contains_key(key) && !a.dirty[key].1);
+    a.cache.insert(
+        key.into(),
+        (Instant::now(), Arc::new((dest, Vec::<Song>::new()))),
+    );
+    let _ = a.update(copy());
+    let rows = a.songs_of(key).expect("destination").0;
     assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
     let _ = a.type_search("Z".into(), true, false);
     assert_eq!(
