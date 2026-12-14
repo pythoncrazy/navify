@@ -492,7 +492,7 @@ fn rows<T: Data>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
     Ok((meta, list))
 }
 
-type Index = (String, Vec<usize>);
+type Index = (String, Vec<u32>);
 
 pub type Hay = [Index; 3];
 
@@ -548,7 +548,7 @@ pub fn hay((artists, albums, songs): &Trio) -> Hay {
             append_folded(&mut text, artist);
             text.push(' ');
             append_folded(&mut text, album);
-            ends.push(text.len());
+            ends.push(text.len() as u32);
         }
         text.shrink_to_fit();
         (text, ends)
@@ -601,16 +601,15 @@ pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -
     };
     let ranks = |i: usize| {
         let (text, ends) = &hay[i];
-        let mut start = 0;
         let ends = if text.contains(words[0]) {
             &ends[..]
         } else {
             &[]
         };
-        ends.iter().map(move |&end| {
-            let row = &text[start..end];
-            start = end;
-            rank(row)
+        ends.iter().scan(0u32, move |start, &end| {
+            let row = &text[*start as usize..end as usize];
+            *start = end;
+            Some(rank(row))
         })
     };
     (
