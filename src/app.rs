@@ -427,11 +427,7 @@ fn save_cache<T: serde::Serialize + Send + 'static>(
             if n <= *last {
                 return Ok(());
             }
-            let path = crate::api::cache_dir(name);
-            std::fs::create_dir_all(path.parent().expect("cache directory"))?;
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(tmp, path)?;
+            config::write(&crate::api::cache_dir(name), &bytes, false)?;
             *last = n;
             Ok(())
         },
@@ -2492,22 +2488,25 @@ impl App {
         self.covers.disk += 1;
         let s2 = s.clone();
         let load = async move {
-            let (mut hit, mut miss) = (Vec::new(), Vec::new());
-            for (k, sz, seen) in need {
-                let mut found = false;
-                for z in cover_sizes(sz) {
-                    if let Ok(b) = tokio::fs::read(s.cover_file(&k, z)).await
-                        && !b.is_empty()
-                    {
-                        hit.push((k.clone(), z.min(sz), Ok(b.into())));
-                        found = z >= sz;
-                        break;
+            let (hit, miss, s) = tokio::task::spawn_blocking(move || {
+                let (mut hit, mut miss) = (Vec::new(), Vec::new());
+                for (k, sz, seen) in need {
+                    let cached = cover_sizes(sz).find_map(|z| {
+                        let bytes = std::fs::read(s.cover_file(&k, z)).ok()?;
+                        (!bytes.is_empty()).then_some((z, bytes))
+                    });
+                    if let Some((z, bytes)) = cached {
+                        hit.push((k.clone(), z.min(sz), Ok(bytes.into())));
+                        if z >= sz {
+                            continue;
+                        }
                     }
-                }
-                if !found {
                     miss.push((k, sz, seen));
                 }
-            }
+                (hit, miss, s)
+            })
+            .await
+            .expect("cover files");
             (dec(hit, &s).await, miss)
         };
         Task::perform(load, move |(out, miss)| {
@@ -4672,7 +4671,7 @@ fn decode(
     color: Option<Color>,
     file: &std::path::Path,
 ) -> Result<Decoded, String> {
-    use {::image::ImageReader, ::image::imageops::FilterType, std::hash::BuildHasher};
+    use {::image::GenericImageView, ::image::ImageReader, std::hash::BuildHasher};
     let wide = k.strip_prefix('b').and_then(|r| r.split_once(':'));
     let wide = wide.and_then(|(n, _)| n.parse::<f32>().ok());
     let (size, round) = (wide.map_or(size, |_| 1280), k.starts_with("o:"));
@@ -4695,9 +4694,6 @@ fn decode(
     let key = hash.hash_one((&raw[..], size, round, aspect.to_bits()));
     let save = |img: &::image::RgbaImage, big: bool| {
         use ::image::{RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
-        static SAVE: AtomicU64 = AtomicU64::new(0);
-        let n = SAVE.fetch_add(1, Relaxed);
-        let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), n));
         let mut out = std::io::Cursor::new(Vec::new());
         match img.pixels().all(|p| p[3] == 255) {
             true => ConvertBuffer::<RgbImage>::convert(img)
@@ -4709,8 +4705,7 @@ fn decode(
         if !big && out.get_ref().len() >= raw.len() {
             return None;
         }
-        std::fs::write(&tmp, out.get_ref()).ok()?;
-        std::fs::rename(&tmp, file).ok()?;
+        config::write(file, out.get_ref(), false).ok()?;
         Some(bytes::Bytes::from(out.into_inner()))
     };
     let cached = BIG
@@ -4760,40 +4755,55 @@ fn decode(
             l > 0.05 && l < 0.95 && !((10.0..=37.0).contains(&h) && s <= 0.82)
         };
         let rgb = |q: [u8; 3]| q.map(|c| f32::from(c << 3) / 255.0);
-        let mut hist = std::collections::BTreeMap::<[u8; 3], u32>::new();
-        for p in img
-            .resize_exact(64, 64, FilterType::Nearest)
-            .to_rgb8()
-            .pixels()
-        {
-            *hist.entry(p.0.map(|c| c >> 3)).or_default() += 1;
+        let mut samples = Vec::with_capacity(64 * 64);
+        let sample = |i: u32, n: u32| ((2 * i + 1) * n) / 128;
+        if img.width() > 0 && img.height() > 0 {
+            for y in 0..64 {
+                let y = sample(y, img.height());
+                for x in 0..64 {
+                    let [r, g, b, _] = img.get_pixel(sample(x, img.width()), y).0;
+                    samples.push([r >> 3, g >> 3, b >> 3]);
+                }
+            }
         }
-        let span = |b: &[([u8; 3], u32)], i: usize| {
-            let v = b.iter().map(|x| x.0[i]);
-            v.clone().max().unwrap_or(0) - v.min().unwrap_or(0)
-        };
-        let mut boxes: Vec<Vec<_>> = vec![hist.into_iter().filter(|x| ok(rgb(x.0))).collect()];
+        samples.sort_unstable();
+        let mut colors: Vec<_> = samples
+            .chunk_by(|a, b| a == b)
+            .map(|s| (s[0], s.len() as u32))
+            .filter(|x| ok(rgb(x.0)))
+            .collect();
+        fn group(b: &mut [([u8; 3], u32)]) -> (u32, usize, &mut [([u8; 3], u32)]) {
+            let span = [0, 1, 2].map(|i| {
+                let values = b.iter().map(|x| x.0[i]);
+                values.clone().max().unwrap_or(0) - values.min().unwrap_or(0)
+            });
+            let volume = span.map(|s| u32::from(s) + 1).into_iter().product::<u32>();
+            let axis = (0..3).max_by_key(|&i| span[i]).expect("three channels");
+            (volume, axis, b)
+        }
+        let mut boxes = vec![group(colors.as_mut_slice())];
         while boxes.len() < 16 {
-            let vol = |b: &Vec<_>| (0..3).map(|i| u32::from(span(b, i)) + 1).product::<u32>();
-            let k = (0..boxes.len()).max_by_key(|&k| vol(&boxes[k]));
-            let k = k.expect("a box");
-            let mut b = boxes.swap_remove(k);
+            let k = (0..boxes.len()).max_by_key(|&i| boxes[i].0).expect("a box");
+            let (vol, axis, b) = boxes.swap_remove(k);
             if b.len() < 2 {
-                boxes.push(b);
+                boxes.push((vol, axis, b));
                 break;
             }
-            let d = (0..3).max_by_key(|&i| span(&b, i)).expect("three channels");
-            b.sort_by_key(|x| x.0[d]);
-            let (all, mut acc) = (b.iter().map(|x| x.1).sum::<u32>(), 0);
-            let at = b.iter().position(|x| {
-                acc += x.1;
-                2 * acc >= all
-            });
-            let rest = b.split_off(at.expect("a median").min(b.len() - 2) + 1);
-            boxes.extend([b, rest]);
+            b.sort_by_key(|x| x.0[axis]);
+            let mut left = b.iter().map(|x| x.1).sum::<u32>().div_ceil(2);
+            let at = b
+                .iter()
+                .position(|x| {
+                    left = left.saturating_sub(x.1);
+                    left == 0
+                })
+                .expect("a median");
+            let (a, b) = b.split_at_mut((at + 1).min(b.len() - 1));
+            boxes.extend([group(a), group(b)]);
         }
         let sw: Vec<([f32; 3], f32)> = boxes
-            .iter()
+            .into_iter()
+            .map(|(_, _, b)| b)
             .filter(|b| !b.is_empty())
             .map(|b| {
                 let n = b.iter().map(|x| x.1).sum::<u32>();
@@ -4840,9 +4850,11 @@ fn decode(
     }
     let (w, h) = img.dimensions();
     let r = w.min(h) as f32 / 2.0;
-    for (x, y, p) in img.enumerate_pixels_mut().filter(|_| round) {
-        let d = (x as f32 + 0.5 - w as f32 / 2.0).hypot(y as f32 + 0.5 - h as f32 / 2.0);
-        p.0[3] = (p.0[3] as f32 * (r - d + 0.5).clamp(0.0, 1.0)) as u8;
+    if round {
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let d = (x as f32 + 0.5 - w as f32 / 2.0).hypot(y as f32 + 0.5 - h as f32 / 2.0);
+            p.0[3] = (p.0[3] as f32 * (r - d + 0.5).clamp(0.0, 1.0)) as u8;
+        }
     }
     let n = (w * h * 4) as usize;
     let d = (color, image::Handle::from_rgba(w, h, img.into_raw()), n);

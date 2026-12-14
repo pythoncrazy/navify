@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -1030,13 +1029,10 @@ impl Session {
         ensure!(!text, "The server did not return a cover image.");
         let b = res.bytes().await.map_err(net_err)?;
         ensure!(!b.is_empty(), "The server returned an empty cover image.");
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let tmp = file.with_extension(format!("{}.{n}.tmp", std::process::id()));
-        let dir = file.parent().expect("the cover file has a directory");
-        if fs::create_dir_all(dir).await.is_ok() && fs::write(&tmp, &b).await.is_ok() {
-            let _ = fs::rename(&tmp, &file).await;
-        }
+        let save = b.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::config::write(&file, &save, false))
+            .await
+            .expect("cover write");
         Ok(b)
     }
 
