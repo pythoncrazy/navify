@@ -1,3 +1,4 @@
+use self::wrap::{Mode, Wrap};
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::mouse::{Interaction, ScrollDelta};
 use iced::widget::tooltip::Position::{Bottom, Left, Right, Top};
@@ -63,15 +64,21 @@ pub fn queue_icon<'a>(s: f32, c: Color) -> El<'a> {
     column![rect, line(), line()].spacing(s * 0.19).into()
 }
 
+fn wrap<'a>(el: impl Into<El<'a>>, mode: Mode<'a>) -> El<'a> {
+    Element::new(Wrap {
+        el: el.into(),
+        mode,
+    })
+}
+
 pub fn focusable<'a>(
     c: impl Into<El<'a>>,
     msg: Option<Message>,
     radius: f32,
     id: Option<&'static str>,
 ) -> El<'a> {
-    let mut w = wrap::Wrap::new(c.into(), 0);
-    w.focus = Some((msg, radius, id.map(iced::advanced::widget::Id::from)));
-    Element::new(w)
+    let id = id.map(iced::advanced::widget::Id::from);
+    wrap(c, Mode::Focus(msg, radius, id))
 }
 
 pub fn live<'a>(
@@ -80,19 +87,15 @@ pub fn live<'a>(
     build: impl Fn(f32) -> El<'a> + 'a,
 ) -> El<'a> {
     let p = clock();
-    let mut w = wrap::Wrap::new(build(p), 0);
-    w.live = Some((clock, Box::new(build), run, p));
-    Element::new(w)
+    wrap(build(p), Mode::Live(clock, Box::new(build), run, p))
 }
 
 pub fn smooth(c: El<'_>, on: bool, lyr: usize, load: bool) -> El<'_> {
-    let mut w = wrap::Wrap::new(c, usize::from(on));
-    (w.lyr, w.load) = (lyr, load);
-    Element::new(w)
+    wrap(c, Mode::Root(on, lyr, load))
 }
 
 pub fn pane<'a>(c: impl Into<El<'a>>) -> El<'a> {
-    Element::new(wrap::Wrap::new(c.into(), 2))
+    wrap(c, Mode::Pane)
 }
 
 pub fn hov<'a>(
@@ -121,13 +124,11 @@ pub fn shade<'a>(g: char, r: f32, m: Message) -> El<'a> {
 }
 
 pub fn vgap<'a>(c: impl Into<El<'a>>, lo: usize) -> El<'a> {
-    Element::new(wrap::Wrap::new(c.into(), 3 + lo))
+    wrap(c, Mode::Gap(lo))
 }
 
 pub fn back<'a>(stops: &[(f32, Color)], h: f32, c: impl Into<El<'a>>) -> El<'a> {
-    let mut w = wrap::Wrap::new(c.into(), 0);
-    w.bands = (stops.to_vec(), h);
-    Element::new(w)
+    wrap(c, Mode::Bands(stops.to_vec(), h))
 }
 
 pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {
@@ -136,6 +137,7 @@ pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {
 
 mod wrap {
     use super::{El, Message, TEXT};
+    use crate::app::bits;
     use iced::advanced::renderer::{Quad, Style};
     use iced::advanced::widget::{Id, Operation, Tree, Widget, operation::Focusable, tree};
     use iced::advanced::{Clipboard, Layout, Renderer, Shell, layout};
@@ -144,37 +146,25 @@ mod wrap {
     use iced::mouse::{Button::Left, Cursor, Interaction, ScrollDelta};
     use iced::window::Event::{RedrawRequested, Resized};
     use iced::{Color, Event, Length, Point, Rectangle as Rect, Size};
+    use std::sync::atomic::Ordering::Relaxed;
     type R = iced::Renderer;
     type T = iced::Theme;
-    type Live<'a> = (
-        Box<dyn Fn() -> f32>,
-        Box<dyn Fn(f32) -> El<'a> + 'a>,
-        bool,
-        f32,
-    );
-    type Focus = (Option<Message>, f32, Option<Id>);
+    pub enum Mode<'a> {
+        Focus(Option<Message>, f32, Option<Id>),
+        Live(
+            Box<dyn Fn() -> f32>,
+            Box<dyn Fn(f32) -> El<'a> + 'a>,
+            bool,
+            f32,
+        ),
+        Root(bool, usize, bool),
+        Pane,
+        Gap(usize),
+        Bands(Vec<(f32, Color)>, f32),
+    }
     pub struct Wrap<'a> {
         pub el: El<'a>,
-        pub focus: Option<Focus>,
-        pub live: Option<Live<'a>>,
-        pub mode: usize,
-        pub lyr: usize,
-        pub bands: (Vec<(f32, Color)>, f32),
-        pub load: bool,
-    }
-    impl<'a> Wrap<'a> {
-        pub fn new(el: El<'a>, mode: usize) -> Self {
-            let (focus, live, lyr, bands) = (None, None, usize::MAX, (Vec::new(), 0.0));
-            Wrap {
-                el,
-                focus,
-                live,
-                mode,
-                lyr,
-                bands,
-                load: false,
-            }
-        }
+        pub mode: Mode<'a>,
     }
     #[derive(Default)]
     struct Ring {
@@ -236,8 +226,9 @@ mod wrap {
             self.el.as_widget_mut().layout(&mut t.children[0], r, l)
         }
         fn draw(&self, t: &Tree, r: &mut R, th: &T, s: &Style, l: Layout, c: Cursor, v: &Rect) {
-            let (stops, bh) = &self.bands;
-            if !stops.is_empty() {
+            if let Mode::Bands(stops, bh) = &self.mode
+                && !stops.is_empty()
+            {
                 let mut b = l.bounds();
                 if *bh > 0.0 {
                     b.height = b.height.min(*bh);
@@ -267,9 +258,13 @@ mod wrap {
                 }
             }
             let w = self.el.as_widget();
-            let busy = self.mode == 2 && t.state.downcast_ref::<Ring>().hold;
+            let busy = matches!(self.mode, Mode::Pane) && t.state.downcast_ref::<Ring>().hold;
             let c = [c, Cursor::Unavailable][usize::from(busy)];
-            match l.bounds().intersection(v).filter(|_| self.mode == 2) {
+            match l
+                .bounds()
+                .intersection(v)
+                .filter(|_| matches!(self.mode, Mode::Pane))
+            {
                 Some(mut b) => {
                     b.height -= (v.y * 0.618).fract() * 0.01;
                     let e = b.expand(1.0);
@@ -277,7 +272,7 @@ mod wrap {
                 }
                 None => w.draw(&t.children[0], r, th, s, l, c, v),
             }
-            if let Some((_, rad, _)) = self.focus
+            if let Mode::Focus(_, rad, _) = self.mode
                 && t.state.downcast_ref::<Ring>().focused
             {
                 let (e, mut q) = (rad.min(4.0), Quad::default());
@@ -291,8 +286,15 @@ mod wrap {
         }
         fn state(&self) -> tree::State {
             tree::State::new(Ring {
-                y: if self.mode == 2 { f32::NAN } else { 0.0 },
-                lo: self.mode.checked_sub(3).unwrap_or(usize::MAX),
+                y: if matches!(self.mode, Mode::Pane) {
+                    f32::NAN
+                } else {
+                    0.0
+                },
+                lo: match self.mode {
+                    Mode::Gap(lo) => lo,
+                    _ => usize::MAX,
+                },
                 ..Ring::default()
             })
         }
@@ -300,7 +302,7 @@ mod wrap {
             vec![Tree::new(&self.el)]
         }
         fn diff(&self, t: &mut Tree) {
-            if let Some(lo) = self.mode.checked_sub(3) {
+            if let Mode::Gap(lo) = self.mode {
                 let old = std::mem::replace(&mut t.state.downcast_mut::<Ring>().lo, lo);
                 let c = &mut t.children[0].children;
                 let (m, d) = (c.len().saturating_sub(2), lo.abs_diff(old));
@@ -314,7 +316,7 @@ mod wrap {
             t.diff_children(std::slice::from_ref(&self.el));
         }
         fn operate(&mut self, t: &mut Tree, l: Layout, r: &R, op: &mut dyn Operation) {
-            if let Some((_, _, id)) = &self.focus {
+            if let Mode::Focus(_, _, id) = &self.mode {
                 op.focusable(id.as_ref(), l.bounds(), t.state.downcast_mut::<Ring>());
             }
             let el = &mut self.el;
@@ -331,11 +333,8 @@ mod wrap {
             sh: &mut Shell<Message>,
             v: &Rect,
         ) {
-            if matches!(e, Event::Window(RedrawRequested(_))) && std::mem::take(&mut self.load) {
-                sh.publish(Message::Covers);
-            }
-            if let (Event::Window(RedrawRequested(now)), Some((clock, build, true, last))) =
-                (e, &mut self.live)
+            if let (Event::Window(RedrawRequested(now)), Mode::Live(clock, build, true, last)) =
+                (e, &mut self.mode)
             {
                 let p = clock();
                 if p.floor() != last.floor() {
@@ -349,23 +348,6 @@ mod wrap {
                 let wait = p.floor() + 1.15 - p;
                 sh.request_redraw_at(*now + std::time::Duration::from_secs_f32(wait));
             }
-            use crate::app::bits;
-            use std::sync::atomic::Ordering::Relaxed;
-            if self.mode < 2 && self.focus.is_none() && self.live.is_none() {
-                match e {
-                    Event::Mouse(CursorMoved { position: p }) => {
-                        crate::app::CURSOR.store(bits(p.x, p.y), Relaxed);
-                    }
-                    Event::Mouse(ButtonPressed(Left) | ButtonReleased(Left)) => {
-                        let down = matches!(e, Event::Mouse(ButtonPressed(_)));
-                        crate::app::DOWN.store(down, Relaxed);
-                    }
-                    Event::Keyboard(ModifiersChanged(m)) => {
-                        crate::app::MODS.store(m.bits(), Relaxed);
-                    }
-                    _ => {}
-                }
-            }
             let w = self.el.as_widget_mut();
             let c0 = &mut t.children[0];
             let scan = |w: &mut dyn Widget<Message, T, R>, c0: &mut Tree, a, b| {
@@ -375,35 +357,91 @@ mod wrap {
             };
             let frame = std::time::Duration::from_millis(16);
             let ring = t.state.downcast_mut::<Ring>();
-            if self.mode == 2 {
-                match e {
-                    Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {
-                        (ring.due, ring.hold) = (None, false);
-                    }
-                    Event::Window(RedrawRequested(now)) => {
-                        let old = std::mem::replace(&mut ring.y, v.y);
-                        if (v.y - old).abs() > 1e-3 {
-                            let due = *now + std::time::Duration::from_millis(80);
-                            ring.due = Some(due);
-                            sh.request_redraw_at(due);
-                            if std::mem::replace(&mut ring.hold, true) {
-                                return;
-                            }
-                        } else if let Some(due) = ring.due.filter(|d| *d > *now) {
-                            sh.request_redraw_at(due);
-                            return;
-                        } else {
+            let Mode::Root(smooth, line, load) = &mut self.mode else {
+                let pane = matches!(self.mode, Mode::Pane);
+                if pane {
+                    match e {
+                        Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {
                             (ring.due, ring.hold) = (None, false);
                         }
+                        Event::Window(RedrawRequested(now)) => {
+                            let old = std::mem::replace(&mut ring.y, v.y);
+                            if (v.y - old).abs() > 1e-3 {
+                                let due = *now + std::time::Duration::from_millis(80);
+                                ring.due = Some(due);
+                                sh.request_redraw_at(due);
+                                if std::mem::replace(&mut ring.hold, true) {
+                                    return;
+                                }
+                            } else if let Some(due) = ring.due.filter(|d| *d > *now) {
+                                sh.request_redraw_at(due);
+                                return;
+                            } else {
+                                (ring.due, ring.hold) = (None, false);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
+                let c = [c, Cursor::Unavailable][usize::from(pane && ring.hold)];
+                let shift = bits(l.bounds().x - v.x, l.bounds().y - v.y);
+                let old = pane.then(|| crate::app::SHIFT.swap(shift, Relaxed));
+                w.update(c0, e, l, c, r, cb, sh, v);
+                if let Some(o) = old {
+                    crate::app::SHIFT.store(o, Relaxed);
+                }
+                let Mode::Focus(msg, ..) = &self.mode else {
+                    return;
+                };
+                let key = |k| matches!(e, Event::Keyboard(KeyPressed { key, .. }) if *key == k);
+                let go = key(Key::Named(Named::Enter)) || key(Key::Named(Named::Space));
+                let press = matches!(e, Event::Mouse(ButtonPressed(_)));
+                let hit = press && c.is_over(l.bounds()) || go && ring.focused;
+                if hit {
+                    let (sx, sy) = crate::app::point(crate::app::SHIFT.load(Relaxed));
+                    let d = c.position().map_or(iced::Vector::new(sx, sy), |p| {
+                        let (x, y) = crate::app::cursor();
+                        iced::Vector::new(x - p.x, y - p.y)
+                    });
+                    *crate::app::ANCHOR.lock().expect("the anchor lock") = l.bounds() + d;
+                }
+                match e {
+                    _ if !ring.focused => return,
+                    Event::Mouse(ButtonPressed(_)) => ring.focused = false,
+                    _ if key(Key::Named(Named::Escape)) => ring.focused = false,
+                    _ if go && !sh.is_event_captured() => {
+                        msg.iter().for_each(|m| sh.publish(m.clone()));
+                    }
+                    _ => return,
+                }
+                if matches!(e, Event::Keyboard(_)) {
+                    sh.capture_event();
+                }
+                sh.request_redraw();
+                return;
+            };
+            let (smooth, line) = (*smooth, *line);
+            if matches!(e, Event::Window(RedrawRequested(_))) && std::mem::take(load) {
+                sh.publish(Message::Covers);
             }
-            let c = [c, Cursor::Unavailable][usize::from(self.mode == 2 && ring.hold)];
-            let root = self.mode <= 1
-                && self.focus.is_none()
-                && self.live.is_none()
-                && self.bands.0.is_empty();
+            match e {
+                Event::Mouse(CursorMoved { position: p }) => {
+                    crate::app::CURSOR.store(bits(p.x, p.y), Relaxed);
+                }
+                Event::Mouse(ButtonPressed(button)) => {
+                    (ring.y, ring.due) = (0.0, None);
+                    if *button == Left {
+                        crate::app::DOWN.store(true, Relaxed);
+                    }
+                }
+                Event::Mouse(ButtonReleased(Left)) => crate::app::DOWN.store(false, Relaxed),
+                Event::Keyboard(ModifiersChanged(m)) => {
+                    crate::app::MODS.store(m.bits(), Relaxed);
+                    ring.hold = !m.is_empty();
+                }
+                Event::Window(Resized(_)) => ring.lo = usize::MAX,
+                _ => {}
+            }
             let mut pass = |w: &mut dyn Widget<Message, T, R>,
                             c0: &mut Tree,
                             e: &Event,
@@ -411,10 +449,6 @@ mod wrap {
                             sh: &mut Shell<Message>,
                             glide: bool|
              -> bool {
-                if !root {
-                    w.update(c0, e, l, c, r, cb, sh, v);
-                    return sh.is_event_captured();
-                }
                 let mut msgs = Vec::new();
                 let mut sub = Shell::new(&mut msgs);
                 w.update(c0, e, l, c, r, cb, &mut sub, v);
@@ -439,21 +473,18 @@ mod wrap {
                 }
                 hit
             };
-            if matches!(e, Event::Window(Resized(_))) && self.mode <= 1 {
-                ring.lo = usize::MAX;
-            }
-            let lyr = self.lyr < usize::MAX - 1;
-            if !lyr && root {
-                (ring.lo, ring.goal) = (self.lyr, None);
-            } else if lyr && let Event::Window(RedrawRequested(now)) = e {
-                if ring.lo != self.lyr
+            let lyr = line < usize::MAX - 1;
+            if !lyr {
+                (ring.lo, ring.goal) = (line, None);
+            } else if let Event::Window(RedrawRequested(now)) = e {
+                if ring.lo != line
                     && let (Some((b, ch, off)), Some((ly, lh))) = scan(w, c0, None, None)
                 {
-                    let old = std::mem::replace(&mut ring.lo, self.lyr);
+                    let old = std::mem::replace(&mut ring.lo, line);
                     let max = (ch.height - b.height).max(0.0);
                     let y = (ly - ch.y + lh * 0.5 - b.height * 0.45).clamp(0.0, max);
                     let near = old == usize::MAX - 1 || (y - off).abs() < b.height;
-                    match self.mode == 1 && old != usize::MAX && near && (y - off).abs() >= 1.0 {
+                    match smooth && old != usize::MAX && near && (y - off).abs() >= 1.0 {
                         true => ring.goal = Some((y, ring.goal.and_then(|g| g.1), f32::NAN)),
                         false => {
                             ring.goal = None;
@@ -495,45 +526,42 @@ mod wrap {
                 (ring.lo, ring.goal) = (usize::MAX - 1, None);
                 sh.publish(super::act(|a| a.lyric = false));
             }
-            match e {
-                Event::Keyboard(ModifiersChanged(m)) if root => ring.hold = !m.is_empty(),
-                Event::Mouse(ButtonPressed(_)) if root => (ring.y, ring.due) = (0.0, None),
-                Event::Mouse(WheelScrolled {
-                    delta: ScrollDelta::Lines { x, y },
-                }) if root
-                    && *x == 0.0
-                    && !ring.hold
-                    && c.position().is_some_and(|p| p.y < l.bounds().height - 88.0) =>
-                {
-                    if self.mode == 0 {
-                        let delta = ScrollDelta::Pixels {
-                            x: 0.0,
-                            y: y * 112.0,
-                        };
-                        pass(w, c0, &Event::Mouse(WheelScrolled { delta }), c, sh, false);
-                        return;
-                    }
-                    ring.at = c.position().expect("the cursor is on the window");
-                    if ring.y * y < 0.0 {
-                        (ring.y, ring.due) = (0.0, None);
-                    }
-                    ring.y += y * 112.0;
-                    if ring.due.is_none() {
-                        let step = ring.y * 0.35;
-                        (ring.y, ring.due) = (ring.y - step, Some(std::time::Instant::now()));
-                        let delta = ScrollDelta::Pixels { x: 0.0, y: step };
-                        let wheel = Event::Mouse(WheelScrolled { delta });
-                        if !pass(w, c0, &wheel, Cursor::Available(ring.at), sh, false) {
-                            (ring.y, ring.due) = (0.0, None);
-                        }
-                    } else {
-                        sh.capture_event();
-                    }
+            if let Event::Mouse(WheelScrolled {
+                delta: ScrollDelta::Lines { x, y },
+            }) = e
+                && *x == 0.0
+                && !ring.hold
+                && c.position().is_some_and(|p| p.y < l.bounds().height - 88.0)
+            {
+                if !smooth {
+                    let delta = ScrollDelta::Pixels {
+                        x: 0.0,
+                        y: y * 112.0,
+                    };
+                    pass(w, c0, &Event::Mouse(WheelScrolled { delta }), c, sh, false);
                     return;
                 }
-                _ => {}
+                ring.at = c.position().expect("the cursor is on the window");
+                if ring.y * y < 0.0 {
+                    (ring.y, ring.due) = (0.0, None);
+                }
+                ring.y += y * 112.0;
+                if ring.due.is_none() {
+                    let step = ring.y * 0.35;
+                    (ring.y, ring.due) = (ring.y - step, Some(std::time::Instant::now()));
+                    let delta = ScrollDelta::Pixels { x: 0.0, y: step };
+                    let wheel = Event::Mouse(WheelScrolled { delta });
+                    if !pass(w, c0, &wheel, Cursor::Available(ring.at), sh, false) {
+                        (ring.y, ring.due) = (0.0, None);
+                    }
+                } else {
+                    sh.capture_event();
+                }
+                return;
             }
-            if let (Event::Window(RedrawRequested(now)), true) = (e, root && ring.y != 0.0) {
+            if let Event::Window(RedrawRequested(now)) = e
+                && ring.y != 0.0
+            {
                 match ring.due.map(|t| t + frame).filter(|d| d > now) {
                     Some(due) => sh.request_redraw_at(due),
                     None => {
@@ -554,12 +582,7 @@ mod wrap {
             let drag = lyr && matches!(e, Event::Mouse(CursorMoved { .. } | ButtonPressed(_)));
             let pre = drag.then(|| scan(w, c0, Some((0.0, 0.0)), None).0.map(|x| x.2));
             let pre = pre.flatten();
-            let shift = bits(l.bounds().x - v.x, l.bounds().y - v.y);
-            let old = (self.mode == 2).then(|| crate::app::SHIFT.swap(shift, Relaxed));
             pass(w, c0, e, c, sh, false);
-            if let Some(o) = old {
-                crate::app::SHIFT.store(o, Relaxed);
-            }
             if pre.is_some_and(|o| {
                 scan(w, c0, Some((0.0, 0.0)), None)
                     .0
@@ -568,32 +591,6 @@ mod wrap {
                 (ring.lo, ring.goal) = (usize::MAX - 1, None);
                 sh.publish(super::act(|a| a.lyric = false));
             }
-            let Some((msg, ..)) = &self.focus else { return };
-            let key = |k| matches!(e, Event::Keyboard(KeyPressed { key, .. }) if *key == k);
-            let go = key(Key::Named(Named::Enter)) || key(Key::Named(Named::Space));
-            let press = matches!(e, Event::Mouse(ButtonPressed(_)));
-            let hit = press && c.is_over(l.bounds()) || go && ring.focused;
-            if hit {
-                let (sx, sy) = crate::app::point(crate::app::SHIFT.load(Relaxed));
-                let d = c.position().map_or(iced::Vector::new(sx, sy), |p| {
-                    let (x, y) = crate::app::cursor();
-                    iced::Vector::new(x - p.x, y - p.y)
-                });
-                *crate::app::ANCHOR.lock().expect("the anchor lock") = l.bounds() + d;
-            }
-            match e {
-                _ if !ring.focused => return,
-                Event::Mouse(ButtonPressed(_)) => ring.focused = false,
-                _ if key(Key::Named(Named::Escape)) => ring.focused = false,
-                _ if go && !sh.is_event_captured() => {
-                    msg.iter().for_each(|m| sh.publish(m.clone()));
-                }
-                _ => return,
-            }
-            if matches!(e, Event::Keyboard(_)) {
-                sh.capture_event();
-            }
-            sh.request_redraw();
         }
         fn overlay<'b>(
             &'b mut self,
@@ -615,7 +612,7 @@ mod wrap {
             v: &Rect,
             r: &R,
         ) -> Interaction {
-            if self.mode == 2 && t.state.downcast_ref::<Ring>().hold {
+            if matches!(self.mode, Mode::Pane) && t.state.downcast_ref::<Ring>().hold {
                 return Interaction::None;
             }
             let w = self.el.as_widget();
