@@ -1,7 +1,6 @@
-use std::any::Any;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::{
@@ -488,31 +487,22 @@ fn gaps<'a>(lo: usize, hi: usize, n: usize, h: f32, items: impl Iterator<Item = 
 }
 
 fn vlist<'a>(app: &'a App, songs: &Rows<'a, Song>, key: &'a str, c: Cols, y0: f32) -> El<'a> {
-    let mut tagged = key.starts_with("album:");
-    let mut discs = Vec::new();
-    if tagged {
-        let mut prev = None;
-        for (i, s) in songs.iter().enumerate() {
-            tagged &= s.track > 0;
-            if i > 0 && prev != Some(s.disc) {
-                discs.push(i + 1 + discs.len());
-            }
-            prev = Some(s.disc);
-        }
-        if !discs.is_empty() {
-            discs.insert(0, 0);
-        }
-    }
+    let headers = app.disc_headers(key);
+    let (tagged, discs) = headers
+        .as_deref()
+        .map_or((false, &[][..]), |(tagged, discs)| {
+            (*tagged, discs.as_slice())
+        });
     let total = songs.len() + discs.len();
     let (off, view) = app.scroll();
     let (lo, hi) = span(off - y0, off - y0 + view, app.row_h(), total, 6);
-    let items = (lo..hi).map(|k| match discs.binary_search(&k) {
+    let items = (lo..hi).map(|k| match discs.binary_search_by_key(&k, |d| d.0) {
         Err(before) => {
             let n = k - before;
             track(app, songs.at(n), n, key, c, tagged)
         }
         Ok(before) => {
-            let first = k - before;
+            let first = discs[before].1;
             let d = songs.at(first).disc;
             let tag = format!("{key}#d{d}");
             let hot = app.hover.as_ref() == Some(&tag);
@@ -595,49 +585,23 @@ fn disc_args(app: &App) -> Option<(&str, &str, &Artist, &[Album])> {
     Some((id, f, a, albums))
 }
 
-pub(crate) struct DiscOrder {
-    data: Weak<dyn Any + Send + Sync>,
-    group: String,
-    name: bool,
-    old: bool,
-    index: Arc<Vec<usize>>,
-}
-
 fn disc_order(app: &App, albums: &[Album], f: &str) -> Arc<Vec<usize>> {
     let key = app.key_of(&app.route);
-    let data = app
-        .cache
-        .get(&key)
-        .map(|x| &x.1)
-        .or_else(|| app.seeds.get(&key))
-        .expect("artist page");
-    let data = Arc::downgrade(data);
     let (name, old) = (app.disc_name, app.disc_old);
-    let mut saved = app.disc_order.borrow_mut();
-    if let Some(s) = saved.as_ref()
-        && s.data.ptr_eq(&data)
-        && (s.group.as_str(), s.name, s.old) == (f, name, old)
-    {
-        return s.index.clone();
-    }
-    let mut idx: Vec<_> = (0..albums.len())
-        .filter(|&i| f == "all" || kind(&albums[i]).1 == f)
-        .collect();
-    if name {
-        idx.sort_by_cached_key(|&i| albums[i].name.to_lowercase());
-    }
-    if old {
-        idx.reverse();
-    }
-    let index = Arc::new(idx);
-    *saved = Some(DiscOrder {
-        data,
-        group: f.into(),
-        name,
-        old,
-        index: index.clone(),
-    });
-    index
+    let page = app.page(&key).expect("artist page");
+    let same = |(g, n, o): &(String, bool, bool)| (g.as_str(), *n, *o) == (f, name, old);
+    App::page_index(page, &app.disc_order, same, || {
+        let mut idx: Vec<_> = (0..albums.len())
+            .filter(|&i| f == "all" || kind(&albums[i]).1 == f)
+            .collect();
+        if name {
+            idx.sort_by_cached_key(|&i| albums[i].name.to_lowercase());
+        }
+        if old {
+            idx.reverse();
+        }
+        ((f.into(), name, old), idx)
+    })
 }
 
 fn disc_rows<'a>(
@@ -2425,16 +2389,29 @@ fn queue_row<'a>(app: &'a App, s: &'a Song, n: Option<usize>, w: f32) -> El<'a> 
         true => stack![art, shade(play_icon(app, cur), 4.0, dbl.clone())].into(),
         false => art,
     };
-    let del = n.filter(|_| !cur).map(Message::QDel);
-    let x = del.clone().filter(|_| hot).map(|m| icon_btn(i::X, 14.0, m));
+    let x = n
+        .filter(|_| hot && !cur)
+        .map(|i0| icon_btn(i::X, 14.0, Message::QDel(i0)));
     let fg = if cur { ACCENT } else { TEXT };
     let r = media(art, &s.title, &*s.artist, w - 100.0, fg).push(x);
-    let menu = match s.url.is_empty() {
-        true => Message::Menu(Box::new(match del {
-            Some(d) => MenuKind::SongIn(vec![s.clone()], "Remove from queue", d),
-            None => MenuKind::Song(vec![s.clone()]),
-        })),
-        false => Message::Noop,
+    let menu = match n {
+        _ if !s.url.is_empty() => Message::Noop,
+        None => Message::Menu(Box::new(MenuKind::Song(vec![s.clone()]))),
+        Some(i) => {
+            let id = s.id.clone();
+            task(move |a| {
+                let Some(song) = a.queue.get(a.real_at(i)).filter(|s| s.id == id) else {
+                    return iced::Task::none();
+                };
+                let songs = vec![song.clone()];
+                let kind = if i == a.index {
+                    MenuKind::Song(songs)
+                } else {
+                    MenuKind::SongIn(songs, "Remove from queue", Message::QDel(i))
+                };
+                a.update(Message::Menu(Box::new(kind)))
+            })
+        }
     };
     let movable = n.filter(|&n| n > app.index && app.panel == 2);
     let to = app.qmove.filter(|&(f, t)| f != t && Some(t) == movable);

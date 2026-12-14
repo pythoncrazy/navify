@@ -3,7 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -161,6 +161,9 @@ fn indexed(key: &str) -> bool {
 
 type Page<T> = (Vec<T>, usize);
 pub type AnyData = Arc<dyn Any + Send + Sync>;
+pub(crate) type DiscHeaders = (bool, Vec<(usize, usize)>);
+pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
+type Sidebar = (u8, u8, String, Vec<String>);
 type Cache = HashMap<String, (Instant, AnyData)>;
 
 fn unique<T: Clone + Send + Sync + 'static>(v: &mut AnyData) -> &mut T {
@@ -811,8 +814,9 @@ pub struct App {
     pub lib_filter: u8,
     pub lib_find: Option<String>,
     pub lib_scroll: (f32, f32),
-    pub(crate) sidebar: RefCell<Option<crate::view::Sidebar>>,
-    pub(crate) disc_order: RefCell<Option<crate::pages::DiscOrder>>,
+    pub(crate) sidebar: PageIndex<Sidebar, Vec<usize>>,
+    pub(crate) disc_order: PageIndex<(String, bool, bool), Vec<usize>>,
+    headers: PageIndex<(), DiscHeaders>,
     pub drag: Option<u8>,
     pub volume: f32,
     pub muted: bool,
@@ -1006,10 +1010,62 @@ impl App {
         task
     }
 
+    pub(crate) fn page(&self, key: &str) -> Option<&AnyData> {
+        self.cache
+            .get(key)
+            .map(|x| &x.1)
+            .or_else(|| self.seeds.get(key))
+    }
+
     pub fn data<T: 'static>(&self, key: &str) -> Option<&T> {
-        let v = self.cache.get(key).map(|(_, v)| v);
-        v.or_else(|| self.seeds.get(key))
-            .and_then(|v| v.downcast_ref())
+        self.page(key)?.downcast_ref()
+    }
+
+    pub(crate) fn page_index<K, T>(
+        page: &AnyData,
+        slot: &PageIndex<K, T>,
+        matches: impl FnOnce(&K) -> bool,
+        build: impl FnOnce() -> (K, T),
+    ) -> Arc<T> {
+        let page = Arc::downgrade(page);
+        let mut saved = slot.borrow_mut();
+        if let Some((old, options, index)) = saved.as_ref()
+            && old.ptr_eq(&page)
+            && matches(options)
+        {
+            return index.clone();
+        }
+        let (args, value) = build();
+        let index = Arc::new(value);
+        *saved = Some((page, args, index.clone()));
+        index
+    }
+
+    pub(crate) fn disc_headers(&self, key: &str) -> Option<Arc<DiscHeaders>> {
+        if !key.starts_with("album:") {
+            return None;
+        }
+        let page = self.page(key)?;
+        let songs = &page.downcast_ref::<(Album, Vec<Song>)>()?.1;
+        Some(Self::page_index(
+            page,
+            &self.headers,
+            |_| true,
+            || {
+                let mut headers = Vec::new();
+                let mut tagged = true;
+                for (i, song) in songs.iter().enumerate() {
+                    tagged &= song.track > 0;
+                    if i > 0 && songs[i - 1].disc != song.disc {
+                        if headers.is_empty() {
+                            headers.push((0, 0));
+                        }
+                        headers.push((i + headers.len(), i));
+                    }
+                }
+                ((), (tagged, headers))
+            },
+        ))
     }
 
     pub fn playlist(&self, id: &str) -> Option<&Playlist> {
@@ -2488,6 +2544,7 @@ impl App {
         if !route.starts_with("discography:") {
             self.disc_order.take();
         }
+        self.headers.take();
         if !route.starts_with("search") {
             self.search_tab = 0;
         }
@@ -2682,6 +2739,7 @@ impl App {
         (self.asked, self.catalog_at, self.home_wait) = Default::default();
         self.sidebar.take();
         self.disc_order.take();
+        self.headers.take();
         (self.aim, self.warmed, self.warm_stop) = Default::default();
         self.star_writes = 0;
         (self.search_q, self.search_stop) = Default::default();
@@ -3714,16 +3772,6 @@ impl App {
                     false => (n + 1..list.len()).find(step),
                 }
                 .unwrap_or(n);
-                let discs = if key.starts_with("album:")
-                    && list.0.iter().any(|s| s.disc != list.0[0].disc)
-                {
-                    1 + list.0[..=n]
-                        .windows(2)
-                        .filter(|w| w[0].disc != w[1].disc)
-                        .count()
-                } else {
-                    0
-                };
                 self.pick(key.clone(), n);
                 let (kind, _) = key.split_once(':').unwrap_or((&key, ""));
                 if key != self.route
@@ -3731,6 +3779,9 @@ impl App {
                 {
                     return Task::none();
                 }
+                let discs = self
+                    .disc_headers(&key)
+                    .map_or(0, |h| h.1.partition_point(|&(_, first)| first <= n));
                 let more = self
                     .cache
                     .get(&key)

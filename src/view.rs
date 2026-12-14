@@ -804,15 +804,6 @@ fn top_bar(app: &App) -> El<'_> {
 
 type LibRow<'a> = (&'a str, &'a str, &'static str, &'a str, &'a str);
 
-pub(crate) struct Sidebar {
-    data: std::sync::Weak<dyn std::any::Any + Send + Sync>,
-    sort: u8,
-    filter: u8,
-    query: String,
-    pins: Vec<String>,
-    order: Vec<usize>,
-}
-
 fn lib_rows<'a>(
     app: &'a App,
     q: &str,
@@ -845,12 +836,10 @@ fn lib_rows<'a>(
             (&t.cover, &t.name, "artist", &t.id, &t.name)
         }
     };
-    let data = std::sync::Arc::downgrade(data);
-    let mut cached = app.sidebar.borrow_mut();
-    if cached.as_ref().is_none_or(|s| {
-        !s.data.ptr_eq(&data)
-            || (s.filter, s.sort, s.query.as_str(), &s.pins) != (filter, sort, q, pins)
-    }) {
+    let same = |(f, s, query, saved): &(u8, u8, String, Vec<String>)| {
+        (*f, *s, query.as_str(), saved) == (filter, sort, q, pins)
+    };
+    let rows = App::page_index(data, &app.sidebar, same, || {
         let end = b + lib.artists.len();
         let range = match filter {
             1 => 0..p,
@@ -875,16 +864,8 @@ fn lib_rows<'a>(
                     .unwrap_or(usize::MAX)
             });
         }
-        *cached = Some(Sidebar {
-            data,
-            filter,
-            sort,
-            query: q.into(),
-            pins: pins.clone(),
-            order,
-        });
-    }
-    let rows = &cached.as_ref().expect("sidebar order").order;
+        ((filter, sort, q.into(), pins.clone()), order)
+    });
     let ((off, view), (_, cols, _, h)) = (app.lib_scroll, app.lib_layout());
     let n = rows.len();
     let vis = (view.max(600.0) / h) as usize;
