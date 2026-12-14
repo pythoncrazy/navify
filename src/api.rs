@@ -805,11 +805,17 @@ impl Session {
 
     fn api_url(&self, method: &str, q: &Value) -> reqwest::Url {
         let (s, url) = (&self.server, format!("{}/rest/{method}", self.server.url));
-        let auth = json!({"u": s.user, "t": s.token, "s": s.salt,
-            "v": "1.16.1", "c": "navify", "f": "json"});
-        let all = pairs(&auth).chain(pairs(q));
-        let url = reqwest::Url::parse_with_params(&url, all);
-        url.expect("the server URL is valid")
+        let auth = [
+            ("c", "navify"),
+            ("f", "json"),
+            ("s", s.salt.as_str()),
+            ("t", s.token.as_str()),
+            ("u", s.user.as_str()),
+            ("v", "1.16.1"),
+        ];
+        let mut url = reqwest::Url::parse_with_params(&url, auth).expect("the server URL is valid");
+        url.query_pairs_mut().extend_pairs(pairs(q));
+        url
     }
 
     pub fn url(&self, method: &str, q: &Value) -> String {
@@ -835,21 +841,21 @@ impl Session {
         Ok(v)
     }
 
-    fn request(&self, method: &str, mut url: String) -> reqwest::RequestBuilder {
-        if bulk(method) && self.server.ext.iter().any(|e| e == "formPost") {
+    async fn send(&self, method: &str, url: reqwest::Url) -> Result<Value> {
+        let req = if bulk(method) && self.server.ext.iter().any(|e| e == "formPost") {
+            let url = String::from(url);
             let at = url.find('?').expect("the URL has API parameters");
-            let body = url.split_off(at + 1);
-            url.truncate(at);
             self.http
-                .post(url)
+                .post(&url[..at])
                 .header(
                     reqwest::header::CONTENT_TYPE,
                     "application/x-www-form-urlencoded",
                 )
-                .body(body)
+                .body(Bytes::from(url).slice(at + 1..))
         } else {
             self.http.get(url)
-        }
+        };
+        Self::response(req.send().await.map_err(net_err)?).await
     }
 
     async fn get<T: Data>(&self, method: &str, q: impl Into<Value>, ptr: &str) -> Result<T> {
@@ -857,9 +863,7 @@ impl Session {
     }
 
     async fn raw(&self, method: &str, q: Value, ptr: &str) -> Result<Value> {
-        let url = self.url(method, &q);
-        let res = self.request(method, url).send().await.map_err(net_err)?;
-        let mut v = Self::response(res).await?;
+        let mut v = self.send(method, self.api_url(method, &q)).await?;
         Ok(v.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
 
@@ -871,7 +875,7 @@ impl Session {
     ) -> Result<(Value, Vec<T>)> {
         let res = self
             .http
-            .get(self.url(method, &q))
+            .get(self.api_url(method, &q))
             .send()
             .await
             .map_err(net_err)?;
@@ -1386,8 +1390,13 @@ impl Session {
     }
 
     pub async fn star(&self, [songs, albums, artists]: &[Vec<String>; 3], on: bool) -> Result<()> {
-        let q = json!({"id": songs, "albumId": albums, "artistId": artists});
-        self.act(if on { "star" } else { "unstar" }, q).await
+        let method = if on { "star" } else { "unstar" };
+        let mut url = self.api_url(method, &Value::Null);
+        for (key, ids) in [("albumId", albums), ("artistId", artists), ("id", songs)] {
+            url.query_pairs_mut()
+                .extend_pairs(ids.iter().map(|id| (key, id)));
+        }
+        self.send(method, url).await.map(drop)
     }
 
     pub async fn rate(&self, id: &str, n: u8) -> Result<()> {
@@ -1395,8 +1404,11 @@ impl Session {
     }
 
     pub async fn playlist_create(&self, name: &str, ids: &[String]) -> Result<Playlist> {
-        let q = json!({"name": name, "songId": ids});
-        self.get("createPlaylist", q, "/playlist").await
+        let method = "createPlaylist";
+        let mut url = self.api_url(method, &json!({"name": name}));
+        url.query_pairs_mut()
+            .extend_pairs(ids.iter().map(|id| ("songId", id)));
+        parse(take(&mut self.send(method, url).await?, "playlist"))
     }
 
     pub async fn playlist_update(
@@ -1408,9 +1420,13 @@ impl Session {
         add: &[String],
         remove: &[usize],
     ) -> Result<()> {
-        let q = json!({"playlistId": id, "name": name, "comment": comment, "public": public,
-            "songIdToAdd": add, "songIndexToRemove": remove});
-        self.act("updatePlaylist", q).await
+        let method = "updatePlaylist";
+        let q = json!({"playlistId": id, "name": name, "comment": comment, "public": public});
+        let mut url = self.api_url(method, &q);
+        url.query_pairs_mut()
+            .extend_pairs(add.iter().map(|id| ("songIdToAdd", id)))
+            .extend_pairs(remove.iter().map(|i| ("songIndexToRemove", i.to_string())));
+        self.send(method, url).await.map(drop)
     }
 
     pub async fn playlist_delete(&self, id: &str) -> Result<()> {
@@ -1442,12 +1458,7 @@ impl Session {
             .extend_pairs(ids.map(|id| ("id", id)))
             .append_pair("current", current)
             .append_pair("position", &pos.to_string());
-        let res = self
-            .request(method, url.into())
-            .send()
-            .await
-            .map_err(net_err)?;
-        Self::response(res).await.map(drop)
+        self.send(method, url).await.map(drop)
     }
 }
 
