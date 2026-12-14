@@ -253,6 +253,24 @@ def desktop(app, case):
         assert pages == [0], (case, pages)
         assert len(writes) == 2 and writes[-1][5:] == expected, writes
         return
+    if case == "hover":
+        wait("recent0")
+        x("mousemove", 5, 5, "sleep", 0.25)
+        x("mousemove", 872, 109, "sleep", 0.04, "mousemove", 5, 5)
+        time.sleep(0.35)
+        assert ("getAlbum", "recent0") not in requests, requests
+        x("mousemove", 872, 109)
+        wait("recent0", "getAlbum")
+        x("mousemove", 140, 500)
+        wait("mix", "getPlaylist")
+        x("mousemove", 645, 107, "sleep", 0.4)
+        click(645, 107)
+        assert requests.count(("getPlaylist", "mix")) == 1, requests
+        assert requests.count(("getAlbum", "recent0")) == 1, requests
+        assert not writes
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case == "keys":
         wait(None, "getStarred2")
         x("mousemove", 5, 5, "key", "ctrl+comma")
@@ -544,7 +562,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "tray"):
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "hover", "tray"):
             requests.clear()
             refresh.clear()
             complete.clear()

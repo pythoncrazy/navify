@@ -985,8 +985,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         let t = theme::tint;
         let b = b.style(theme::btn([t(a), t(h), t(0.3)], [TEXT; 3], 4.0));
         let menu = Message::LibMenu(route.clone());
-        let m = mouse_area(b.on_press(Message::Nav(route.clone()))).on_right_press(menu);
-        let m = m.on_enter(Message::Warm(route));
+        let m = mouse_area(b.on_press(Message::Nav(route))).on_right_press(menu);
         hov(m, tag, Some("lib")).into()
     };
     let head: El = if mini {
@@ -1021,9 +1020,11 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
     });
     let chips = Row::with_children(chips).spacing(8);
     let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
-    let pins = PINS
-        .iter()
-        .filter(|p| p.0 >> f & 1 == 1 && hit(p.3))
+    let pins = PINS.iter().filter(|p| p.0 >> f & 1 == 1 && hit(p.3));
+    let k = pins.clone().count();
+    let (rows, n, span) = lib_rows(app, &q, k);
+    let pins = pins
+        .filter(|_| span.start == 0)
         .map(|&(_, c, green, t, r)| {
             let (bg, fg) = [(ELEVATED, SUB), (SONGS_BG, ACCENT)][usize::from(green)];
             let (liked, route) = (r == "liked", r.into());
@@ -1035,9 +1036,6 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
             };
             item(pic, t, kind, route)
         });
-    let pins: Vec<El> = pins.collect();
-    let k = pins.len();
-    let (rows, n, span) = lib_rows(app, &q, k);
     let lo = [span.start + k, 0][usize::from(span.start == 0)];
     let hi = span.end + k;
     let gap = |r: usize| Space::new().height(r as f32 * rh);
@@ -1057,7 +1055,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         };
         item(pic, name, s, format!("{k}:{id}"))
     });
-    let mut tiles = pins.into_iter().filter(|_| lo == 0).chain(rows).peekable();
+    let mut tiles = pins.chain(rows).peekable();
     let mut list = column![top];
     while tiles.peek().is_some() {
         let r = tiles.by_ref().take(cols);
@@ -1672,7 +1670,18 @@ pub fn view(app: &App) -> El<'_> {
     let caps = row![gap(), caps(app.lib_w()), gap(), caps(app.main_w())].push(right);
     let pad = |h| Space::new().height(h);
     let caps = column![pad(64), caps.height(Fill), pad(88)];
-    stack![base, caps].extend(over).into()
+    let tag = app.hover.as_deref().unwrap_or_default();
+    let page = iced::widget::sensor(stack![base, caps].extend(over)).key_ref(tag);
+    match tag.split_once(':') {
+        Some(("tile" | "lib", route))
+            if route.contains(':') && route != app.route && !app.hidden =>
+        {
+            page.delay(std::time::Duration::from_millis(150))
+                .on_show(move |_| Message::Warm(route.into()))
+                .into()
+        }
+        _ => page.into(),
+    }
 }
 
 #[cfg(test)]

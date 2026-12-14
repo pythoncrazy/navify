@@ -894,7 +894,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let pls = app.data::<Lib>("lib").map_or(&[][..], |l| &l.playlists[..]);
     let (n, tw, th, gap) = home_tiles(app);
     let big = th > 48.0;
-    let tile = |art: El<'a>, name: &'a str, cid: &str, k: Option<MenuKind>| -> El<'a> {
+    let mut c = h[0].first().map_or(GREY, |a| head_color(app, &a.cover));
+    let mut tile = |art: El<'a>, name: &'a str, cid: &str, k: Option<MenuKind>| -> El<'a> {
         let route = match &k {
             Some(MenuKind::Playlist(p)) => format!("playlist:{}", p.id),
             Some(MenuKind::Album(a)) => format!("album:{}", a.id),
@@ -912,16 +913,23 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let play = play.padding([0, 8]);
         let menu = k.map_or(Message::Noop, |k| Message::Menu(Box::new(k)));
         let m = mouse_area(play_over(app, b.into(), play.into(), &route)).on_right_press(menu);
-        let m = m.on_enter(Message::Warm(route));
-        hov(m, format!("tile:{cid}"), None).into()
+        let tag = format!("tile:{route}");
+        if app.hover.as_ref() == Some(&tag) {
+            c = if cid.is_empty() {
+                LIKED
+            } else {
+                head_color(app, cid)
+            };
+        }
+        hov(m, tag, None).into()
     };
     let pins = pls.iter().take(3);
     let pins = pins.map(|p| (&p.cover, &p.name, MenuKind::Playlist(p.clone())));
     let recent = h[0].iter();
     let recent = recent.map(|a| (&a.cover, &a.name, MenuKind::Album(Box::new(a.clone()))));
     let rest = pins.chain(recent);
-    let rest = rest.map(|(c, n, k)| tile(cover(app, c, th, false), n, c, Some(k)));
     let liked = tile(liked_art(th), "Liked Songs", "", None);
+    let rest = rest.map(|(c, n, k)| tile(cover(app, c, th, false), n, c, Some(k)));
     let mut tiles = std::iter::once(liked).chain(rest).take(8);
     let rows = std::iter::from_fn(|| {
         let r: Vec<El> = tiles.by_ref().take(n).collect();
@@ -957,11 +965,6 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
             .map(|a| album_card(app, a, a.artist.clone()));
         show(t, Some(format!("albums:{s}")), &mut cards)
     });
-    let c = match app.hover.as_deref().and_then(|h| h.strip_prefix("tile:")) {
-        Some("") => LIKED,
-        Some(id) => head_color(app, id),
-        None => h[0].first().map_or(GREY, |a| head_color(app, &a.cover)),
-    };
     let tiles = Column::from_vec(rows).spacing(gap);
     let tiles = container(tiles).padding(Padding::from([0.0, PAD]).bottom(16));
     let col = column![tiles].extend(shelves);
