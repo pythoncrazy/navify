@@ -77,7 +77,7 @@ async fn shuffle_keeps_the_current_song() {
     assert_eq!(cur(&app), "c");
     let _ = app.update(Message::Queue(songs("z"), false));
     let order = app.shuffle.clone().expect("shuffle is on");
-    assert_eq!(app.queue[*order.last().expect("order")].id, "z");
+    assert_eq!(app.queue[*order.last().expect("order") as usize].id, "z");
     let _ = app.update(Message::PlayQueue(2));
     let playing = cur(&app);
     let _ = app.update(Message::QDel(0));

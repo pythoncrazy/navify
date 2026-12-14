@@ -815,7 +815,7 @@ pub struct App {
     os: (String, bool, Option<String>, Option<f64>),
     pub queue: Queue,
     pub index: usize,
-    pub shuffle: Option<Vec<usize>>,
+    pub shuffle: Option<Vec<u32>>,
     pub repeat: u8,
     pub source: String,
     pub ctx: String,
@@ -1699,7 +1699,7 @@ impl App {
     pub fn real_at(&self, i: usize) -> usize {
         self.shuffle.as_ref().map_or(i, |o| {
             assert_eq!(o.len(), self.queue.len(), "shuffle covers the queue");
-            o.get(i).copied().unwrap_or(i)
+            o.get(i).map_or(i, |&x| x as usize)
         })
     }
 
@@ -3539,9 +3539,10 @@ impl App {
                 let q = cur.filter(|_| next).map_or(self.queue.len(), |r| r + 1);
                 self.queue.insert(q, songs);
                 if let Some(o) = &mut self.shuffle {
-                    o.iter_mut().filter(|x| **x >= q).for_each(|x| *x += n);
+                    let (q32, n32) = (row32(q), row32(n));
+                    o.iter_mut().filter(|x| **x >= q32).for_each(|x| *x += n32);
                     let (at, new) = match next {
-                        true => ((self.index + 1).min(o.len()), (q..q + n).collect()),
+                        true => ((self.index + 1).min(o.len()), (q32..q32 + n32).collect()),
                         false => (o.len(), shuffle(q..q + n, usize::MAX)),
                     };
                     o.splice(at..at, new);
@@ -3556,6 +3557,7 @@ impl App {
                 let ri = self.real_at(i);
                 self.queue.remove(ri);
                 if let Some(o) = &mut self.shuffle {
+                    let ri = row32(ri);
                     o.retain(|&x| x != ri);
                     o.iter_mut().filter(|x| **x > ri).for_each(|x| *x -= 1);
                 }
@@ -4385,14 +4387,16 @@ impl App {
             if let Some(order) = &a.shuffle {
                 let mut done = Vec::with_capacity(v.len());
                 let mut seen = HashSet::new();
+                let at32 = row32(at);
                 for &i in &order[..a.index] {
-                    let p = if same(i) {
+                    let row = i as usize;
+                    let p = if same(row) {
                         Some(i)
                     } else {
-                        v.iter().position(|s| s.id == a.queue[i].id)
+                        v.iter().position(|s| s.id == a.queue[row].id).map(row32)
                     };
                     if let Some(p) = p
-                        && p != at
+                        && p != at32
                         && seen.insert(p)
                     {
                         done.push(p);
@@ -5055,10 +5059,14 @@ fn song_list(v: &AnyData) -> Option<(&[Song], &str)> {
     .next()
 }
 
-fn shuffle(r: std::ops::Range<usize>, first: usize) -> Vec<usize> {
-    let mut o: Vec<usize> = r.collect();
+fn row32(i: usize) -> u32 {
+    u32::try_from(i).expect("queue size")
+}
+
+fn shuffle(r: std::ops::Range<usize>, first: usize) -> Vec<u32> {
+    let mut o: Vec<u32> = r.map(row32).collect();
     fastrand::shuffle(&mut o);
-    if let Some(p) = o.iter().position(|&x| x == first) {
+    if let Some(p) = o.iter().position(|&x| x as usize == first) {
         o.swap(0, p);
     }
     o
