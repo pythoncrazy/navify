@@ -701,6 +701,11 @@ fn slot(size: u32) -> usize {
     i.unwrap_or_else(|| panic!("cover size {size} is not a bucket"))
 }
 
+fn cover_sizes(size: u32) -> impl Iterator<Item = u32> {
+    let i = slot(size);
+    SIZES[i..].iter().chain(SIZES[..i].iter().rev()).copied()
+}
+
 impl Covers {
     pub(crate) fn loading(&self) -> bool {
         let missing = |(id, size): &(String, u32)| self.get(id, *size).is_none();
@@ -781,7 +786,7 @@ pub struct App {
     pub tray: Option<Box<dyn Any>>,
     win: Option<window::Id>,
     full_size: Option<(f32, f32)>,
-    os: (String, bool, bool),
+    os: (String, bool, Option<String>),
     pub queue: Queue,
     pub index: usize,
     pub shuffle: Option<Vec<usize>>,
@@ -2236,6 +2241,38 @@ impl App {
         Task::batch(mode)
     }
 
+    fn media_art(&self) -> Task<Message> {
+        let Some((song, session)) = self.current_song().zip(self.session.as_ref()) else {
+            return Task::none();
+        };
+        let key = self.cover_key(&song.cover).to_owned();
+        if key.is_empty() {
+            return Task::none();
+        }
+        let (s, size) = (session.clone(), self.bucket(56.0));
+        let lookup = tokio::task::spawn_blocking(move || {
+            let file = cover_sizes(size)
+                .map(|z| s.cover_file(&key, z))
+                .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0));
+            #[cfg(target_os = "linux")]
+            let url = file
+                .and_then(|p| reqwest::Url::from_file_path(p).ok())
+                .map(String::from);
+            #[cfg(not(target_os = "linux"))]
+            let url = file.map(|p| format!("file://{}", p.display()));
+            reply(s, move |a| {
+                if a.os.2.is_none()
+                    && a.current_song()
+                        .is_some_and(|s| a.cover_key(&s.cover) == key)
+                {
+                    a.os.2 = url;
+                }
+                Task::none()
+            })
+        });
+        Task::perform(lookup, |r| r.expect("cover lookup"))
+    }
+
     fn want_covers(&mut self, ids: &[(String, u32)]) -> Task<Message> {
         let Some(s) = self.session.clone() else {
             return Task::none();
@@ -2324,6 +2361,12 @@ impl App {
         };
         let apply = |a: &mut App, out: Batch| {
             let mut err = None;
+            let art = a.media.is_some()
+                && a.os.2.is_none()
+                && a.current_song().is_some_and(|song| {
+                    let key = a.cover_key(&song.cover);
+                    out.iter().any(|(k, _, result)| k == key && result.is_ok())
+                });
             let visible = a.covers.visible.clone();
             let visible = visible.lock().expect("cover set");
             for (id, size, r) in out {
@@ -2342,17 +2385,17 @@ impl App {
                     }
                 }
             }
-            err.map(|e| a.warn(e.clone(), &format!("Could not load a cover. {e}")))
+            drop(visible);
+            let warning = err.map(|e| a.warn(e.clone(), &format!("Could not load a cover. {e}")));
+            Task::batch(warning.into_iter().chain(art.then(|| a.media_art())))
         };
         self.covers.disk += 1;
         let s2 = s.clone();
         let load = async move {
             let (mut hit, mut miss) = (Vec::new(), Vec::new());
             for (k, sz, seen) in need {
-                let i = slot(sz);
-                let sizes = SIZES[i..].iter().chain(SIZES[..i].iter().rev());
                 let mut found = false;
-                for &z in sizes {
+                for z in cover_sizes(sz) {
                     if let Ok(b) = tokio::fs::read(s.cover_file(&k, z)).await
                         && !b.is_empty()
                     {
@@ -2371,7 +2414,7 @@ impl App {
             reply(s2, move |a| {
                 a.covers.disk = a.covers.disk.saturating_sub(1);
                 a.covers.wait &= a.covers.disk > 0;
-                let mut tasks: Vec<_> = apply(a, out).into_iter().collect();
+                let mut tasks = vec![apply(a, out)];
                 for (k, sz, seen) in miss {
                     let s = a.session.as_ref().expect("a session").clone();
                     let own = s.clone();
@@ -2388,7 +2431,7 @@ impl App {
                         dec(vec![(k, sz, r)], &s).await
                     };
                     tasks.push(Task::perform(net, move |res| {
-                        reply(own, move |a| Task::batch(apply(a, res)))
+                        reply(own, move |a| apply(a, res))
                     }));
                 }
                 Task::batch(tasks)
@@ -2836,6 +2879,7 @@ impl App {
     pub fn update(&mut self, m: Message) -> Task<Message> {
         use souvlaki::MediaPlayback as P;
         let seek = matches!(m, Message::Seek(_));
+        let had_art = self.os.2.is_some();
         let mut t = self.handle(m);
         if self.cache.len() > KEEP {
             let mut keep = self.page_keys();
@@ -2892,20 +2936,18 @@ impl App {
             p.set_volume(if self.muted { 0.0 } else { self.volume });
             p.set_crossfade(self.cfg.settings.crossfade_secs);
         }
-        let (song, s) = (self.current_song(), self.session.as_ref());
+        let song = self.current_song();
         let id = song.map_or("", |s| s.id.as_str());
         let track = id != self.os.0;
         let playback = track || self.playing != self.os.1 || seek;
-        if self.media.is_none() || !playback && self.os.2 {
+        let changed = had_art != self.os.2.is_some();
+        if self.media.is_none() || !playback && !changed {
             return t;
         }
-        let file = song.zip(s);
-        let file = file.map(|(s, x)| x.cover_file(self.cover_key(&s.cover), self.bucket(56.0)));
-        let art = file.filter(|f| f.exists());
-        if !playback && art.is_none() {
-            return t;
+        if track {
+            t = Task::batch([t, self.media_art()]);
         }
-        let metadata = !cfg!(target_os = "linux") || track || self.os.2 != art.is_some();
+        let metadata = !cfg!(target_os = "linux") || track || changed;
         let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f32(
             self.pos().max(0.0),
         )));
@@ -2915,16 +2957,19 @@ impl App {
             _ => P::Paused { progress },
         };
         let song = song.filter(|_| metadata).cloned();
-        self.os = (id.to_string(), self.playing, art.is_some());
+        if track {
+            self.os.0 = id.to_string();
+            self.os.2 = None;
+        }
+        self.os.1 = self.playing;
         let media = self.media.as_mut().expect("active media controls");
         if metadata {
             let song = song.as_ref();
-            let art = art.map(|f| format!("file://{}", f.display()));
             let result = media.set_metadata(souvlaki::MediaMetadata {
                 title: song.map(|s| s.title.as_str()),
                 album: song.map(|s| &*s.album),
                 artist: song.map(|s| &*s.artist),
-                cover_url: art.as_deref(),
+                cover_url: self.os.2.as_deref(),
                 duration: song.map(|s| Duration::from_secs_f32(s.duration.max(0.0))),
             });
             if let Err(e) = result {

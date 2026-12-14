@@ -183,6 +183,20 @@ def desktop(app, case):
     x("windowfocus", "--sync", win)
     if case == "tray":
         wait("s1", "stream")
+        until = time.monotonic() + 5
+        while not bus.name_has_owner("org.mpris.MediaPlayer2.navify"):
+            assert time.monotonic() < until, "no MPRIS owner"
+            time.sleep(0.05)
+        player = bus.get_object("org.mpris.MediaPlayer2.navify", "/org/mpris/MediaPlayer2",
+                                introspect=False)
+        while True:
+            meta = player.Get("org.mpris.MediaPlayer2.Player", "Metadata",
+                              dbus_interface="org.freedesktop.DBus.Properties")
+            if meta.get("mpris:artUrl") == cover.as_uri():
+                break
+            assert time.monotonic() < until, meta
+            time.sleep(0.05)
+        assert ("getCoverArt", "s1") not in requests
         name = f"org.kde.StatusNotifierItem-{app.pid}-1"
         menu = bus.get_object(name, "/Menu", introspect=False)
         icon = bus.get_object(name, "/StatusNotifierItem", introspect=False)
@@ -589,6 +603,11 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
                     server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)],
                                         current="s1", position=0)
+                    env["XDG_CACHE_HOME"] = str(Path(tmp) / "tray cache")
+                    cover = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local/s1-640"
+                    cover.parent.mkdir(parents=True, exist_ok=True)
+                    cover.write_bytes(art)
+                    (cover.parent / "colors").write_text("s1 ff0000\n")
                     settings["tray"] = True
                 server_cfg.update(user="test user", ext=extensions)
                 config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
