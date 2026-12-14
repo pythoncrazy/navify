@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 
 use crate::api::{Album, Artist, Info, Playlist, Session, Song, Trio};
 use crate::config::{self, Config};
+use crate::media;
 
 pub const PAGE: usize = 100;
 const STALE: Duration = Duration::from_secs(300);
@@ -780,11 +781,11 @@ pub struct App {
     pub lyric: bool,
     pub covers: Covers,
     pub player: Option<navify_audio::Player>,
-    media: Option<souvlaki::MediaControls>,
+    media: Option<media::MediaControls>,
     pub tray: Option<Box<dyn Any>>,
     win: Option<window::Id>,
     full_size: Option<(f32, f32)>,
-    os: (String, bool, Option<String>),
+    os: (String, bool, Option<String>, Option<f64>),
     pub queue: Queue,
     pub index: usize,
     pub shuffle: Option<Vec<usize>>,
@@ -2993,7 +2994,7 @@ impl App {
     }
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
-        use souvlaki::MediaPlayback as P;
+        use media::MediaPlayback as P;
         let seek = matches!(m, Message::Seek(_));
         let had_art = self.os.2.is_some();
         let mut t = self.handle(m);
@@ -3057,14 +3058,16 @@ impl App {
         let track = id != self.os.0;
         let playback = track || self.playing != self.os.1 || seek;
         let changed = had_art != self.os.2.is_some();
-        if self.media.is_none() || !playback && !changed {
+        let volume = f64::from(if self.muted { 0.0 } else { self.volume });
+        let volume = (cfg!(target_os = "linux") && self.os.3 != Some(volume)).then_some(volume);
+        if self.media.is_none() || !playback && !changed && volume.is_none() {
             return t;
         }
         if track {
             t = Task::batch([t, self.media_art()]);
         }
         let metadata = !cfg!(target_os = "linux") || track || changed;
-        let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f32(
+        let progress = Some(media::MediaPosition(Duration::from_secs_f32(
             self.pos().max(0.0),
         )));
         let state = match (song, self.playing) {
@@ -3079,9 +3082,19 @@ impl App {
         }
         self.os.1 = self.playing;
         let media = self.media.as_mut().expect("active media controls");
+        #[cfg(target_os = "linux")]
+        if let Some(value) = volume {
+            if let Err(e) = media.set_volume(value) {
+                return Task::batch([
+                    t,
+                    self.toast(&format!("Could not update the media volume. {e:?}")),
+                ]);
+            }
+            self.os.3 = Some(value);
+        }
         if metadata {
             let song = song.as_ref();
-            let result = media.set_metadata(souvlaki::MediaMetadata {
+            let result = media.set_metadata(media::MediaMetadata {
                 title: song.map(|s| s.title.as_str()),
                 album: song.map(|s| &*s.album),
                 artist: song.map(|s| &*s.artist),
@@ -3101,30 +3114,6 @@ impl App {
                 t,
                 self.toast(&format!("Could not update the playback status. {e:?}")),
             ]);
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let wake = blocking("Could not update the media controls. ", move || {
-                use dbus::channel::{BusType, Channel};
-                static BUS: LazyLock<Result<Channel, String>> = LazyLock::new(|| {
-                    Channel::get_private(BusType::Session).map_err(|e| e.to_string())
-                });
-                let bus = BUS.as_ref().map_err(String::clone)?;
-                for _ in 0..usize::from(metadata) + usize::from(status) {
-                    let mut signal = dbus::Message::new_signal(
-                        "/org/mpris/MediaPlayer2",
-                        "io.github.pythoncrazy.Navify",
-                        "Wake",
-                    )
-                    .expect("valid media signal");
-                    signal.set_destination(Some("org.mpris.MediaPlayer2.navify".into()));
-                    bus.send(signal)
-                        .map_err(|()| "D-Bus did not accept the signal.".to_string())?;
-                }
-                bus.flush();
-                Ok::<_, String>(())
-            });
-            t = Task::batch([t, wake]);
         }
         t
     }
@@ -3810,7 +3799,7 @@ impl App {
                     .take()
                     .map(|p| Task::perform(p.shutdown(), |()| Message::Noop));
                 let save = Task::batch(audio.into_iter().chain([save]));
-                std::mem::forget(self.media.take());
+                drop(self.media.take());
                 let late = later(3.0, Message::Noop).then(|_| iced::exit());
                 return Task::batch([save.collect().then(|_| iced::exit()), late]);
             }
@@ -4201,13 +4190,13 @@ impl App {
 
     fn media_init(&mut self, hwnd: isize) -> Task<Message> {
         let (tx, h) = (CH.0.clone(), hwnd as *mut std::ffi::c_void);
-        let c = souvlaki::PlatformConfig {
+        let c = media::PlatformConfig {
             display_name: "navify",
             dbus_name: "navify",
             hwnd: (hwnd != 0).then_some(h),
         };
-        let m = souvlaki::MediaControls::new(c);
-        let send = move |e: souvlaki::MediaControlEvent| {
+        let m = media::MediaControls::new(c);
+        let send = move |e: media::MediaControlEvent| {
             drop(tx.send(task(move |a| a.media(e.clone()))));
         };
         match m.and_then(|mut m| m.attach(send).map(|()| m)) {
@@ -4219,8 +4208,8 @@ impl App {
         }
     }
 
-    fn media(&mut self, e: souvlaki::MediaControlEvent) -> Task<Message> {
-        use souvlaki::{MediaControlEvent as E, SeekDirection as D};
+    fn media(&mut self, e: media::MediaControlEvent) -> Task<Message> {
+        use media::{MediaControlEvent as E, SeekDirection as D};
         let dir = |d: D| [-1.0, 1.0][usize::from(matches!(d, D::Forward))];
         let m = match e {
             E::Toggle => Message::Toggle,

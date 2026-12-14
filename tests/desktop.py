@@ -244,6 +244,29 @@ def desktop(app, case):
         toggle(lambda: icon.SecondaryActivate(1, 1, dbus_interface="org.kde.StatusNotifierItem"),
                "Playing")
         toggle(lambda: select(2), "Paused")
+        iface = "org.mpris.MediaPlayer2.Player"
+        player.SetPosition(dbus.ObjectPath("/"), dbus.Int64(30_000_000), dbus_interface=iface)
+        until = time.monotonic() + 5
+        while int(player.Get(iface, "Position", dbus_interface="org.freedesktop.DBus.Properties")) < 29_000_000:
+            assert time.monotonic() < until, "SetPosition did not change the position"
+            time.sleep(0.05)
+        player.Seek(dbus.Int64(5_000_000), dbus_interface=iface)
+        while int(player.Get(iface, "Position", dbus_interface="org.freedesktop.DBus.Properties")) < 34_000_000:
+            assert time.monotonic() < until, "Seek did not change the position"
+            time.sleep(0.05)
+        player.Set(iface, "Volume", dbus.Double(0.25, variant_level=1),
+                   dbus_interface="org.freedesktop.DBus.Properties")
+        while abs(float(player.Get(iface, "Volume", dbus_interface="org.freedesktop.DBus.Properties")) - 0.25) > 0.001:
+            assert time.monotonic() < until, "the media volume did not change"
+            time.sleep(0.05)
+        context = GLib.MainContext.default()
+        quiet = time.monotonic() + 0.3
+        while time.monotonic() < quiet:
+            context.iteration(False)
+            time.sleep(0.01)
+        states.clear()
+        toggle(lambda: player.Play(dbus_interface=iface), "Playing")
+        toggle(lambda: player.Pause(dbus_interface=iface), "Paused")
         sub.remove()
         select(5)
         assert app.wait(timeout=10) == 0
