@@ -9,7 +9,7 @@ use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, color,
 use std::borrow::Cow;
 
 use crate::api::{Artist, Playlist, Song};
-use crate::app::{App, Lib, MenuKind, Message, act, set, task};
+use crate::app::{App, Lib, MenuKind, Message, act, contains, set, task};
 use crate::pages;
 use crate::theme::{
     self, ACCENT, BG, Btn, CHIP, ELEVATED, SUB, TEXT, Txt, bold, fill, icon as i, sub, txt,
@@ -861,9 +861,7 @@ fn lib_rows<'a>(
             3 => b..end,
             _ => 0..end,
         };
-        let mut order: Vec<_> = range
-            .filter(|&i| q.is_empty() || row(i).1.to_lowercase().contains(q))
-            .collect();
+        let mut order: Vec<_> = range.filter(|&i| contains(row(i).1, q)).collect();
         match sort {
             1 => order.sort_by_cached_key(|&i| row(i).1.to_lowercase()),
             2 => order.sort_by_cached_key(|&i| {
@@ -916,7 +914,7 @@ const PINS: [(u8, char, bool, &str, &str); 6] = [
 fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let (w, f, mini) = (app.lib_w(), app.lib_filter, app.lib_mini());
     let q = app.lib_find.as_deref().unwrap_or("").to_lowercase();
-    let hit = |name: &str| q.is_empty() || name.to_lowercase().contains(&q);
+    let hit = |name: &str| contains(name, &q);
     let (sort, (view, cols, lw, rh)) = (app.cfg.settings.lib_sort, app.lib_layout());
     let px = [48.0, 48.0, lw - 8.0, lw - 24.0][view as usize];
     let item = |art: El<'a>, title: &'a str, sub: Cow<'a, str>, route: String| -> El<'a> {

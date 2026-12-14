@@ -11,7 +11,7 @@ use iced::widget::{
 use iced::{Center, Color, Fill, FillPortion, Padding, Right, Shrink, color, padding};
 
 use crate::api::{Album, Artist, Genre, Info, Lyrics, Playlist, Server, Song, Trio};
-use crate::app::{App, Home, Lib, Menu, MenuKind, Message, Rows, act, set, task};
+use crate::app::{App, Home, Lib, Menu, MenuKind, Message, Rows, act, contains, set, task};
 use crate::config::Settings;
 use crate::theme::{
     self, ACCENT, BG, CLEAR, ELEVATED, SUB, TEXT, bold, ell, fill, icon as i, link_btn, sub, txt,
@@ -93,7 +93,7 @@ pub(crate) fn matching_playlists<'a>(app: &'a App, q: &str) -> impl Iterator<Ite
     app.data::<Lib>("lib")
         .into_iter()
         .flat_map(|l| &l.playlists)
-        .filter(move |p| q.is_empty() || p.name.to_lowercase().contains(&q))
+        .filter(move |p| contains(&p.name, &q))
 }
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
@@ -2077,7 +2077,7 @@ fn settings<'a>(app: &'a App) -> El<'a> {
         El::from(r.spacing(12).align_y(Center))
     };
     let q = app.pl_find.as_deref().unwrap_or_default().to_lowercase();
-    let matches = |label: &str| q.is_empty() || label.to_lowercase().contains(&q);
+    let matches = |label: &str| contains(label, &q);
     let mut visible: Vec<El<'a>> = Vec::new();
     let mut section = Some("Playback");
     let mut push = |section: &mut Option<&'static str>, row: El<'a>| {

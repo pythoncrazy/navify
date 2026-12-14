@@ -133,6 +133,18 @@ fn releases(albums: &mut [Album]) {
     });
 }
 
+pub(crate) fn contains(text: &str, lower: &str) -> bool {
+    if lower.is_empty() {
+        return true;
+    }
+    if !text.is_ascii() || lower.len() > 32 {
+        return text.to_lowercase().contains(lower);
+    }
+    text.as_bytes()
+        .windows(lower.len())
+        .any(|v| v.eq_ignore_ascii_case(lower.as_bytes()))
+}
+
 fn indexed(key: &str) -> bool {
     let (kind, sort) = key.split_once(':').unwrap_or((key, ""));
     match kind {
@@ -203,22 +215,25 @@ impl<'a, T> Rows<'a, T> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 enum Tracks {
+    #[default]
+    Empty,
     Catalog(Arc<Trio>),
     Album(Arc<(Album, Vec<Song>)>),
     Playlist(Arc<(Playlist, Vec<Song>)>),
-    Liked(Arc<Vec<Song>>),
+    Songs(Arc<Vec<Song>>),
     Page(Arc<Page<Song>>),
 }
 
 impl AsRef<[Song]> for Tracks {
     fn as_ref(&self) -> &[Song] {
         match self {
+            Self::Empty => &[],
             Self::Catalog(c) => &c.2,
             Self::Album(a) => &a.1,
             Self::Playlist(p) => &p.1,
-            Self::Liked(s) => s,
+            Self::Songs(s) => s,
             Self::Page(p) => &p.0,
         }
     }
@@ -226,7 +241,7 @@ impl AsRef<[Song]> for Tracks {
 
 #[derive(Clone, Default)]
 pub struct Queue {
-    base: Option<Tracks>,
+    base: Tracks,
     added: Arc<Vec<Song>>,
     order: Option<Arc<Vec<u32>>>,
 }
@@ -234,7 +249,7 @@ pub struct Queue {
 impl From<Vec<Song>> for Queue {
     fn from(songs: Vec<Song>) -> Self {
         Self {
-            added: Arc::new(songs),
+            base: Tracks::Songs(Arc::new(songs)),
             ..Default::default()
         }
     }
@@ -244,7 +259,7 @@ impl Queue {
     pub fn len(&self) -> usize {
         self.order
             .as_ref()
-            .map_or_else(|| self.base().len() + self.added.len(), |v| v.len())
+            .map_or_else(|| self.base.as_ref().len() + self.added.len(), |v| v.len())
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -260,12 +275,9 @@ impl Queue {
             None => Some(i),
         }
     }
-    fn base(&self) -> &[Song] {
-        self.base.as_ref().map_or(&[], AsRef::as_ref)
-    }
     pub fn get(&self, i: usize) -> Option<&Song> {
         let row = self.row(i)?;
-        let base = self.base();
+        let base = self.base.as_ref();
         if row < base.len() {
             base.get(row)
         } else {
@@ -276,15 +288,23 @@ impl Queue {
         (0..self.len()).map(|i| &self[i])
     }
     fn insert(&mut self, at: usize, songs: Vec<Song>) {
-        let start = self.base().len() + self.added.len();
+        if self.is_empty() {
+            *self = songs.into();
+            return;
+        }
+        let start = self.base.as_ref().len() + self.added.len();
         let end = u32::try_from(start + songs.len()).expect("queue size");
         if at != self.len() || self.order.is_some() {
             Arc::make_mut(self.order()).splice(at..at, start as u32..end);
         }
-        Arc::make_mut(&mut self.added).extend(songs);
+        if self.added.is_empty() {
+            self.added = Arc::new(songs);
+        } else {
+            Arc::make_mut(&mut self.added).extend(songs);
+        }
     }
     fn remove(&mut self, at: usize) {
-        let base = self.base().len();
+        let base = self.base.as_ref().len();
         let order = Arc::make_mut(self.order());
         let row = order.remove(at) as usize;
         if row < base {
@@ -305,7 +325,9 @@ impl Queue {
         let Some(song) = rows.get(n) else {
             return false;
         };
-        if std::ptr::eq(rows.0, self.base()) && self.row(at).is_some_and(|i| i < rows.0.len()) {
+        if std::ptr::eq(rows.0, self.base.as_ref())
+            && self.row(at).is_some_and(|i| i < rows.0.len())
+        {
             return std::ptr::eq(song, &self[at]);
         }
         let same = |s: &&Song| s.id == song.id;
@@ -1130,7 +1152,7 @@ impl App {
             q.is_empty()
                 || [&*s.title, &s.artist, &s.album]
                     .iter()
-                    .any(|f| f.to_lowercase().contains(&q))
+                    .any(|f| contains(f, &q))
         };
         let song = |i: u32| &songs[i as usize];
         let all = 0..u32::try_from(songs.len()).expect("playlist size");
@@ -1937,7 +1959,7 @@ impl App {
         let page = || Some(self.cache.get(key)?.1.clone());
         let mut order = None;
         let base = match key.split(':').next()? {
-            "liked" => Tracks::Liked(self.data::<Lib>("lib")?.songs.clone()),
+            "liked" => Tracks::Songs(self.data::<Lib>("lib")?.songs.clone()),
             "album" => Tracks::Album(page()?.downcast().ok()?),
             "playlist" => {
                 order = self.pl_rows(key).cloned();
@@ -1953,7 +1975,7 @@ impl App {
             _ => return None,
         };
         Some(Queue {
-            base: Some(base),
+            base,
             order,
             ..Default::default()
         })
@@ -1964,27 +1986,23 @@ impl App {
         let had = !queue.is_empty();
         let mut at = i;
         let dirs = match &queue.base {
-            Some(Tracks::Catalog(_)) => self.catalog.as_ref().is_some_and(|c| c.has_dirs),
-            Some(s) => s.as_ref().iter().any(|s| s.is_dir),
-            None => false,
+            Tracks::Catalog(_) => self.catalog.as_ref().is_some_and(|c| c.has_dirs),
+            base => base.as_ref().iter().any(|s| s.is_dir),
         };
         if dirs || !self.cfg.settings.queue_skip.is_empty() {
             let mut keep = self.kept();
             let mut row = 0;
-            let mut retain = |song: &Song| {
-                let ok = (!dirs || !song.is_dir) && keep(song);
+            let base = queue.base.clone();
+            let songs = base.as_ref();
+            Arc::make_mut(queue.order()).retain(|&n| {
+                let s = &songs[n as usize];
+                let ok = !s.is_dir && keep(s);
                 if !ok && row < i && i != usize::MAX {
                     at -= 1;
                 }
                 row += 1;
                 ok
-            };
-            if let Some(base) = queue.base.clone() {
-                let songs = base.as_ref();
-                Arc::make_mut(queue.order()).retain(|&n| retain(&songs[n as usize]));
-            } else {
-                Arc::make_mut(&mut queue.added).retain(&mut retain);
-            }
+            });
         }
         (self.queue, self.source, self.scrobbled) = (queue, src, true);
         self.replace_play();
@@ -3225,12 +3243,14 @@ impl App {
                     Task::none()
                 });
             }
-            Message::Queue(songs, next) => {
+            Message::Queue(mut songs, next) => {
                 (self.qmove, self.menu) = (None, None);
                 if songs.is_empty() {
                     return Task::none();
                 }
-                let songs: Vec<Song> = songs.into_iter().filter(self.kept()).collect();
+                if !self.cfg.settings.queue_skip.is_empty() {
+                    songs.retain(self.kept());
+                }
                 if songs.is_empty() {
                     return self.toast("The queue filter removed all the songs.");
                 }
@@ -3715,8 +3735,7 @@ impl App {
                     self.ctx = key;
                     return self.start(queue, src, n, sh);
                 }
-                let n = n - list.iter().take(n).filter(|s| s.is_dir).count();
-                let list: Vec<Song> = list.iter().filter(|s| !s.is_dir).cloned().collect();
+                let list: Vec<Song> = list.iter().cloned().collect();
                 if self.partial(&key) {
                     return self.play_part(key, list, src, n, sh);
                 }
@@ -4156,7 +4175,10 @@ impl App {
             {
                 return Task::none();
             }
-            let v: Vec<Song> = v.into_iter().filter(a.kept()).collect();
+            let mut v = v;
+            if !a.cfg.settings.queue_skip.is_empty() {
+                v.retain(a.kept());
+            }
             let cur = a.real_at(a.index);
             let same = |i: usize| v.get(i).is_some_and(|s| s.id == a.queue[i].id);
             let at = if same(cur) {
@@ -5072,6 +5094,12 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     let _ = a.update(Message::QDel(0));
     let rows = a.songs_of(key).expect("playlist").0;
     assert!(a.queue.is_row(0, &rows, 1) && !a.queue.is_row(0, &rows, 0));
+    let mut q = Queue::from(vec![song("a"), song("b"), song("b")]);
+    let saved = q.clone();
+    q.insert(1, vec![song("x")]);
+    q.remove(2);
+    assert!(std::ptr::eq(&saved[2], &q[2]));
+    assert!(q.iter().map(|s| s.id.as_str()).eq(["a", "x", "b"]));
 }
 
 #[cfg(test)]
