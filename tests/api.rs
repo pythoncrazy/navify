@@ -37,6 +37,14 @@ fn ok(b: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {n}\r\n\r\n{b}")
 }
 
+fn fixture(native: bool, reply: impl FnMut(&str) -> String + Send + 'static) -> Session {
+    Session::new(Server {
+        url: serve(reply),
+        native,
+        ..Default::default()
+    })
+}
+
 async fn read_suite(s: &Session) -> Result<()> {
     let (page, total) = s.albums("name", &[], 0, 2).await?;
     assert!(total >= 2 && page.len() == 2);
@@ -164,13 +172,25 @@ async fn bad_json_from_the_server_gives_errors() {
         r#"{"subsonic-response": {"status": "ok", "starred2": "x"}}"#,
     ];
     let mut bodies = bodies.into_iter().cycle();
-    let url = serve(move |_| ok(bodies.next().expect("a body")));
-    let s = Session::new(serde_json::from_value(json!({"url": url})).expect("server"));
+    let s = fixture(false, move |_| ok(bodies.next().expect("a body")));
     for _ in 0..3 {
-        assert!(s.genres().await.is_err());
+        let e = s.genres().await.expect_err("invalid response");
+        assert!(e.to_string().contains("invalid response"), "{e}");
     }
     assert!(s.album("a").await.is_err());
     assert!(s.starred().await.is_err());
+    let s = fixture(false, |path| match path.contains("getArtists") {
+        true => ok(r#"{"subsonic-response":{"status":"ok"}}"#),
+        false => ok("{}"),
+    });
+    assert!(s.everything().await.is_err());
+    let s = fixture(false, |_| {
+        ok(
+            r#"{"subsonic-response":{"status":"failed","playlist":{"entry":[],"status":"ok"},"error":{"code":50}}}"#,
+        )
+    });
+    let e = s.playlist("p").await.expect_err("denied");
+    assert!(e.to_string().contains("permission"), "{e}");
 }
 
 #[tokio::test]
@@ -293,36 +313,8 @@ async fn redirects_stop_after_the_limit() {
 }
 
 #[tokio::test]
-async fn index_shares_names_and_artists_across_pages() -> Result<()> {
-    let url = serve(|path| {
-        let artist = json!({"id": "a", "name": "Artist"});
-        let mut body = json!({"status": "ok"});
-        let item = json!({"id": "record", "artistId": "a", "artist": "Artist"});
-        if path.contains("getArtists") {
-            body["artists"] = json!({"index": [{"artist": [artist]}]});
-        } else if path.contains("getAlbumList2") && path.split(['?', '&']).any(|s| s == "offset=0")
-        {
-            body["albumList2"] = json!({"album": [item]});
-        } else if path.contains("search3") && path.contains("songOffset=0") {
-            body["searchResult3"] = json!({"song": [item]});
-        }
-        ok(&json!({"subsonic-response": body}).to_string())
-    });
-    let s = Session::new(Server {
-        url,
-        ..Default::default()
-    });
-    let (ar, al, sg) = s.everything().await?;
-    assert_eq!((ar.len(), al.len(), sg.len()), (1, 1, 1));
-    assert!(Arc::ptr_eq(&ar[0].name, &sg[0].artist));
-    assert!(Arc::ptr_eq(&al[0].artists, &sg[0].artists));
-    assert!(Arc::ptr_eq(&ar[0].cover, &sg[0].artists[0].cover));
-    Ok(())
-}
-
-#[tokio::test]
 async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
-    let url = serve(|path| {
+    let serve_reply = |path: &str| {
         let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
         let get = |k: &str| {
             url.query_pairs()
@@ -336,10 +328,12 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
         let rows = |off: usize, n: usize, cap: usize, end: usize| {
             (off..end)
                 .take(cap.min(n))
-                .map(|i| json!({"id": i.to_string()}))
+                .map(|i| json!({"id": i.to_string(), "artist": "Artist", "artistId": "a"}))
                 .collect::<Vec<_>>()
         };
-        if path.contains("getAlbumList2") {
+        if path.contains("getArtists") {
+            body["artists"] = json!({"index": [{"artist": [{"id": "a", "name": "Artist"}]}]});
+        } else if path.contains("getAlbumList2") {
             let off = get("offset");
             let cap = if off < 1000 { 500 } else { 137 };
             body["albumList2"] = json!({"album": rows(off, get("size"), cap, 1801)});
@@ -348,12 +342,14 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
                 json!({"song": rows(get("songOffset"), get("songCount"), 67, 1403)});
         }
         ok(&json!({"subsonic-response": body}).to_string())
-    });
-    let s = Session::new(Server {
-        url,
-        ..Default::default()
-    });
-    let (_, albums, songs) = s.everything().await?;
+    };
+    let s = fixture(false, serve_reply);
+    let (ar, albums, songs) = s.everything().await?;
+    assert_eq!(ar.len(), 1);
+    assert!(Arc::ptr_eq(&ar[0].name, &songs[0].artist));
+    assert!(Arc::ptr_eq(&albums[0].artists, &songs[0].artists));
+    assert!(Arc::ptr_eq(&ar[0].cover, &songs[0].artists[0].cover));
+    assert!(Arc::ptr_eq(&albums[0].artists, &songs[1402].artists));
     assert_eq!((albums.len(), songs.len()), (1801, 1403));
     assert!(
         albums
@@ -376,56 +372,35 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
 
 #[tokio::test]
 async fn play_all_follows_server_page_limits() -> Result<()> {
-    for native in [false, true] {
-        let url = serve(move |path| {
-            let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
-            let key = if native { "_start" } else { "songOffset" };
-            let off = url
-                .query_pairs()
-                .find(|p| p.0 == key)
-                .expect("offset")
-                .1
-                .parse::<usize>()
-                .expect("number");
-            let songs: Vec<_> = (off..5003)
-                .take(1700)
-                .map(|i| json!({"id": i.to_string()}))
-                .collect();
-            match native {
-                true => ok(&json!(songs).to_string()).replacen(
-                    "Connection:",
-                    "X-Total-Count: 5003\r\nConnection:",
-                    1,
-                ),
-                false => ok(
-                    &json!({"subsonic-response":{"status":"ok","searchResult3":{"song":songs}}})
-                        .to_string(),
-                ),
-            }
-        });
-        let s = Session::new(Server {
-            url,
-            native,
-            ..Default::default()
-        });
-        let songs = s.all_songs("name").await?;
-        assert_eq!(songs.len(), 5003);
-        assert!(songs.iter().enumerate().all(|(i, s)| s.id == i.to_string()));
-    }
-    let url = serve(|_| {
-        ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a"}]}}}"#)
+    let s = fixture(true, |path| {
+        let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
+        let off = url
+            .query_pairs()
+            .find(|p| p.0 == "_start")
+            .expect("offset")
+            .1
+            .parse::<usize>()
+            .expect("number");
+        let songs: Vec<_> = (off..5003)
+            .take(1700)
+            .map(|i| json!({"id": i.to_string()}))
+            .collect();
+        ok(&json!(songs).to_string()).replacen(
+            "Connection:",
+            "X-Total-Count: 5003\r\nConnection:",
+            1,
+        )
     });
-    let s = Session::new(Server {
-        url,
-        ..Default::default()
+    let songs = s.all_songs("name").await?;
+    assert_eq!(songs.len(), 5003);
+    assert!(songs.iter().enumerate().all(|(i, s)| s.id == i.to_string()));
+    let s = fixture(false, |_| {
+        ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a"}]}}}"#)
     });
     assert!(s.all_songs("name").await.is_err());
     assert!(s.everything().await.is_err());
-    let url = serve(|_| ok("[]").replacen("Connection:", "X-Total-Count: 12\r\nConnection:", 1));
-    let s = Session::new(Server {
-        url,
-        native: true,
-        ..Default::default()
+    let s = fixture(true, |_| {
+        ok("[]").replacen("Connection:", "X-Total-Count: 12\r\nConnection:", 1)
     });
     assert!(s.all_songs("name").await.is_err());
     Ok(())

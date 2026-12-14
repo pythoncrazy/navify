@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -10,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::fs;
@@ -381,65 +381,84 @@ fn failed(v: &mut Value) -> Result<()> {
     Ok(())
 }
 
-struct Walk<'a, T>(
-    &'a [&'a str],
-    &'a mut serde_json::Map<String, Value>,
-    PhantomData<T>,
-);
+struct Rows<'a, T>(&'a [&'a str], &'a mut Value, &'a mut Vec<T>);
 
-impl<'de, T: Data> serde::de::DeserializeSeed<'de> for Walk<'_, T> {
-    type Value = Vec<T>;
+impl<'de, T: Data> serde::de::DeserializeSeed<'de> for Rows<'_, T> {
+    type Value = ();
 
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<T>, D::Error> {
-        match self.0.is_empty() {
-            true => d.deserialize_any(Rows(PhantomData)),
-            false => d.deserialize_any(self),
-        }
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
     }
 }
 
-impl<'de, T: Data> serde::de::Visitor<'de> for Walk<'_, T> {
-    type Value = Vec<T>;
+impl<'de, T: Data> serde::de::Visitor<'de> for Rows<'_, T> {
+    type Value = ();
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("an object")
+        f.write_str(if self.0.is_empty() {
+            "a list"
+        } else {
+            "an object"
+        })
     }
 
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Vec<T>, A::Error> {
-        let mut rows = Vec::new();
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let [field, rest @ ..] = self.0 else {
+            return Err(A::Error::custom("Expected a list."));
+        };
+        let mut response = Value::Null;
+        let mut found = false;
         while let Some(k) = map.next_key::<String>()? {
-            match k == self.0[0] {
-                true => {
-                    rows = map.next_value_seed(Walk(&self.0[1..], &mut *self.1, PhantomData))?
+            if k == *field {
+                if found {
+                    return Err(A::Error::custom("The server repeated a field."));
                 }
-                false => drop(self.1.insert(k, map.next_value()?)),
+                found = true;
+                map.next_value_seed(Rows(rest, &mut *self.1, &mut *self.2))?;
+            } else if rest.is_empty() {
+                self.1[k] = map.next_value()?;
+            } else if rest.len() == 1 && matches!(k.as_str(), "status" | "error") {
+                response[k] = map.next_value()?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
             }
         }
-        Ok(rows)
+        if rest.len() == 2 && !found {
+            return Err(A::Error::custom("The server response is missing."));
+        }
+        if rest.len() == 1 {
+            failed(&mut response).map_err(A::Error::custom)?;
+        }
+        Ok(())
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+        if self.0.len() > 1 {
+            return Err(E::custom("Expected a server response."));
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        if !self.0.is_empty() {
+            return Err(A::Error::custom("Expected an object."));
+        }
+        while let Some(mut v) = seq.next_element::<Value>()? {
+            normalize(&mut v);
+            self.2
+                .push(serde_json::from_value(v).map_err(A::Error::custom)?);
+        }
+        Ok(())
     }
 }
 
-struct Rows<T>(PhantomData<T>);
-
-impl<'de, T: Data> serde::de::Visitor<'de> for Rows<T> {
-    type Value = Vec<T>;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("a list")
-    }
-
-    fn visit_unit<E>(self) -> Result<Vec<T>, E> {
-        Ok(Vec::new())
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-        let mut rows = Vec::new();
-        while let Some(mut v) = seq.next_element::<Value>()? {
-            normalize(&mut v);
-            rows.push(serde_json::from_value(v).map_err(serde::de::Error::custom)?);
-        }
-        Ok(rows)
-    }
+fn rows<T: Data>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let (mut meta, mut list) = (Value::Null, Vec::new());
+    let read = serde::de::DeserializeSeed::deserialize(Rows(path, &mut meta, &mut list), &mut de);
+    read.and_then(|()| de.end())
+        .map_err(|e| anyhow!("The server returned an unexpected response: {e}"))?;
+    Ok((meta, list))
 }
 
 type Index = (String, Vec<usize>);
@@ -773,15 +792,15 @@ impl Session {
 
     async fn response(res: reqwest::Response) -> Result<Value> {
         let status = res.status().as_u16();
-        let http = move || anyhow!("The server returned HTTP {status}.");
-        let mut v: Value = res.json().await.map_err(|_| match status < 300 {
+        let invalid = || match status < 300 {
             true => anyhow!("The server returned an invalid response."),
-            false => http(),
-        })?;
+            false => anyhow!("The server returned HTTP {status}."),
+        };
+        let mut v: Value = res.json().await.map_err(|_| invalid())?;
         let mut v = take(&mut v, "subsonic-response");
-        ensure!(v.is_object(), http());
+        ensure!(v.is_object(), invalid());
         failed(&mut v)?;
-        ensure!(status < 300, http());
+        ensure!(status < 300, invalid());
         Ok(v)
     }
 
@@ -813,47 +832,38 @@ impl Session {
         Ok(v.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
 
-    async fn object(&self, method: &str, q: Value, ptr: &str) -> Result<Value> {
-        let v = self.raw(method, q, ptr).await?;
-        ensure!(
-            v.is_object() || v.is_null(),
-            "The server returned an unexpected response."
-        );
-        Ok(v)
+    async fn list<T: Data>(
+        &self,
+        method: &str,
+        q: Value,
+        [kind, key]: [&str; 2],
+    ) -> Result<(Value, Vec<T>)> {
+        let res = self
+            .http
+            .get(self.url(method, &q))
+            .send()
+            .await
+            .map_err(net_err)?;
+        if !res.status().is_success() {
+            return Self::response(res).await.map(|v| (v, Vec::new()));
+        }
+        let body = res.bytes().await.map_err(net_err)?;
+        let (meta, mut items) = rows(&body, &["subsonic-response", kind, key])?;
+        items.shrink_to_fit();
+        Ok((meta, items))
     }
 
     async fn pages<T: Data>(
         &self,
         method: &str,
-        ptr: &str,
+        fields: [&str; 2],
         mut n: usize,
         mut max: usize,
         q: impl Fn(usize, usize) -> Value,
         id: fn(&T) -> &str,
     ) -> Result<Vec<T>> {
-        let path: Vec<&str> = ["subsonic-response"]
-            .into_iter()
-            .chain(ptr.split('/').skip(1))
-            .collect();
-        let page = async |off: usize, n: usize| -> Result<Vec<T>> {
-            let res = self
-                .http
-                .get(self.url(method, &q(off, n)))
-                .send()
-                .await
-                .map_err(net_err)?;
-            let status = res.status().as_u16();
-            ensure!(status < 300, "The server returned HTTP {status}.");
-            let body = res.bytes().await.map_err(net_err)?;
-            let mut meta = serde_json::Map::new();
-            let mut de = serde_json::Deserializer::from_slice(&body);
-            let page = serde::de::DeserializeSeed::deserialize(
-                Walk(&path, &mut meta, PhantomData),
-                &mut de,
-            );
-            let page = page.and_then(|p| de.end().map(|()| p));
-            failed(&mut Value::Object(meta))?;
-            page.map_err(|e| anyhow!("The server returned an unexpected response: {e}"))
+        let page = async |off: usize, n: usize| {
+            self.list::<T>(method, q(off, n), fields).await.map(|r| r.1)
         };
         let mut all = Vec::new();
         let mut starts = HashSet::new();
@@ -905,16 +915,13 @@ impl Session {
         let http = format!("The server returned HTTP {status}.");
         ensure!(res.status().is_success(), http);
         let body = res.bytes().await.map_err(net_err)?;
-        let mut de = serde_json::Deserializer::from_slice(&body);
-        let rows = serde::Deserializer::deserialize_any(&mut de, Rows(PhantomData));
-        let rows = rows.and_then(|r| de.end().map(|()| r));
+        let result = rows(&body, &[]);
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         if body.len() > 1 << 20 {
             drop(body);
             unsafe { libc::malloc_trim(0) };
         }
-        let e = |e| anyhow!("The server returned an unexpected response: {e}");
-        Ok((rows.map_err(e)?, total.unwrap_or_default()))
+        Ok((result?.1, total.unwrap_or_default()))
     }
 
     async fn act(&self, method: &str, q: impl Into<Value>) -> Result<()> {
@@ -923,10 +930,8 @@ impl Session {
 
     async fn detail<T: Data, U: Data>(&self, kind: &str, id: &str, k: &str) -> Result<(T, Vec<U>)> {
         let method = format!("get{}{}", kind[..1].to_uppercase(), &kind[1..]);
-        let ptr = format!("/{kind}");
-        let mut v = self.object(&method, json!({"id": id}), &ptr).await?;
-        let list = parse(take(&mut v, k))?;
-        Ok((parse(v)?, list))
+        let (meta, list) = self.list(&method, json!({"id": id}), [kind, k]).await?;
+        Ok((parse(meta)?, list))
     }
 
     async fn index(&self, method: &str, ptr: &str) -> Result<Vec<Artist>> {
@@ -943,10 +948,13 @@ impl Session {
         Ok(artists)
     }
 
-    async fn trio(&self, method: &str, q: Value, ptr: &str) -> Result<Trio> {
-        let mut v = self.object(method, q, ptr).await?;
-        let [ar, al, so] = ["artist", "album", "song"].map(|k| take(&mut v, k));
-        Ok((parse(ar)?, parse(al)?, parse(so)?))
+    async fn trio(&self, method: &str, q: Value, kind: &str) -> Result<Trio> {
+        let (mut v, songs) = self.list(method, q, [kind, "song"]).await?;
+        Ok((
+            parse(take(&mut v, "artist"))?,
+            parse(take(&mut v, "album"))?,
+            songs,
+        ))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, br: u32) -> (String, bool) {
@@ -1021,8 +1029,9 @@ impl Session {
                 "fromYear": y.then_some(0), "toYear": y.then_some(9999)});
             filter.iter().for_each(|&(k, v)| q[k] = v.into());
             Ok((
-                self.get::<Vec<Album>>("getAlbumList2", q, "/albumList2/album")
-                    .await?,
+                self.list::<Album>("getAlbumList2", q, ["albumList2", "album"])
+                    .await?
+                    .1,
                 0,
             ))
         };
@@ -1195,7 +1204,10 @@ impl Session {
             if !self.server.native {
                 let q = json!({"query": "", "songCount": n, "songOffset": at,
                     "artistCount": 0, "albumCount": 0});
-                return Ok((self.get("search3", q, "/searchResult3/song").await?, 0));
+                return Ok((
+                    self.list("search3", q, ["searchResult3", "song"]).await?.1,
+                    0,
+                ));
             }
             let (mut page, mut total) = self.nd::<Song>("song", sorted(sort, 3, at, n)).await?;
             if matches!(sort, "recent" | "frequent")
@@ -1214,7 +1226,9 @@ impl Session {
             return Ok(self.starred().await?.2);
         }
         POOL.scope(Default::default(), async {
-            Ok(self.collect_songs(sort, 0, None).await?.0)
+            let mut songs = self.collect_songs(sort, 0, None).await?.0;
+            songs.shrink_to_fit();
+            Ok(songs)
         })
         .await
     }
@@ -1231,7 +1245,7 @@ impl Session {
 
     pub async fn search(&self, query: &str, n: usize) -> Result<Trio> {
         let q = json!({"query": query, "artistCount": n, "albumCount": n, "songCount": n});
-        self.trio("search3", q, "/searchResult3").await
+        self.trio("search3", q, "searchResult3").await
     }
 
     pub async fn scanned(&self) -> Result<Option<String>> {
@@ -1242,7 +1256,7 @@ impl Session {
     pub async fn everything(&self) -> Result<Trio> {
         let albums = self.pages(
             "getAlbumList2",
-            "/albumList2/album",
+            ["albumList2", "album"],
             500,
             500,
             |o, n| json!({"type": "alphabeticalByName", "size": n, "offset": o}),
@@ -1250,7 +1264,7 @@ impl Session {
         );
         let songs = self.pages(
             "search3",
-            "/searchResult3/song",
+            ["searchResult3", "song"],
             1250,
             5000,
             |o, n| json!({"query": "", "songCount": n, "songOffset": o, "artistCount": 0, "albumCount": 0}),
@@ -1266,7 +1280,7 @@ impl Session {
     pub async fn starred(&self) -> Result<Trio> {
         POOL.scope(
             Default::default(),
-            self.trio("getStarred2", ().into(), "/starred2"),
+            self.trio("getStarred2", ().into(), "starred2"),
         )
         .await
     }
@@ -1323,10 +1337,14 @@ impl Session {
     }
 
     pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
-        let q = json!({"id": id});
-        let mut d = self.object("getMusicDirectory", q, "/directory").await?;
-        let name = d["name"].as_str().unwrap_or_default().to_string();
-        Ok((name, parse(take(&mut d, "child"))?))
+        let (d, children) = self
+            .list(
+                "getMusicDirectory",
+                json!({"id": id}),
+                ["directory", "child"],
+            )
+            .await?;
+        Ok((d["name"].as_str().unwrap_or_default().to_owned(), children))
     }
 
     pub async fn similar_songs(&self, id: &str, n: usize) -> Result<Vec<Song>> {
@@ -1372,10 +1390,10 @@ impl Session {
     }
 
     pub async fn play_queue(&self) -> Result<(Vec<Song>, String, u64)> {
-        let mut v = self.object("getPlayQueue", ().into(), "/playQueue").await?;
+        let get = self.list("getPlayQueue", Value::Null, ["playQueue", "entry"]);
+        let (v, entry) = POOL.scope(Default::default(), get).await?;
         let current = v["current"].as_str().unwrap_or_default().to_string();
         let pos = v["position"].as_u64().unwrap_or_default();
-        let entry = POOL.sync_scope(Default::default(), || parse(take(&mut v, "entry")))?;
         Ok((entry, current, pos))
     }
 
