@@ -46,7 +46,7 @@ pub(crate) struct Catalog {
     hay: crate::api::Hay,
     album_ids: Vec<u32>,
     by_album: Vec<u32>,
-    orders: HashMap<&'static str, Arc<Vec<u32>>>,
+    orders: RefCell<HashMap<String, Arc<Vec<u32>>>>,
     ids: Vec<u32>,
     has_dirs: bool,
     likes: Option<[HashSet<Box<str>>; 3]>,
@@ -54,13 +54,9 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     fn new(scan: String, data: Trio) -> Self {
-        use std::cmp::Reverse;
-        use std::hash::BuildHasher;
         let hay = crate::api::hay(&data);
-        let (artists, albums, songs) = (&data.0, &data.1, &data.2);
+        let (albums, songs) = (&data.1, &data.2);
         let has_dirs = songs.iter().any(|s| s.is_dir);
-        let mut orders: HashMap<&'static str, Arc<Vec<u32>>> = HashMap::new();
-        let range = |n: usize| (0..u32::try_from(n).expect("catalog size")).collect::<Vec<_>>();
         let mut ids = range(songs.len());
         ids.sort_unstable_by_key(|&i| (&songs[i as usize].id, i));
         let mut album_ids = range(albums.len());
@@ -70,71 +66,59 @@ impl Catalog {
             let s = &songs[i as usize];
             (&s.album_id, s.disc, s.track, i)
         });
-        fn apply<T, K>(f: impl Fn(&T) -> K, x: &T) -> K {
-            f(x)
-        }
-        macro_rules! low_order {
-            ($key:literal, $rows:ident, $start:expr, $x:ident => $field:expr, $extra:expr) => {{
-                let mut text = Vec::new();
-                let mut ends = Vec::with_capacity($rows.len() + 1);
-                ends.push(0u32);
-                for $x in $rows.iter() {
-                    let s = &$field;
-                    if s.is_ascii() {
-                        let at = text.len();
-                        text.extend_from_slice(s.as_bytes());
-                        text[at..].make_ascii_lowercase();
-                    } else {
-                        text.extend_from_slice(s.to_lowercase().as_bytes());
-                    }
-                    ends.push(u32::try_from(text.len()).expect("catalog key size"));
-                }
-                let part = |i: u32| &text[ends[i as usize] as usize..ends[i as usize + 1] as usize];
-                let mut v = $start;
-                v.sort_by(|&a, &b| {
-                    let (x, y) = (&$rows[a as usize], &$rows[b as usize]);
-                    (part(a), apply($extra, x)).cmp(&(part(b), apply($extra, y)))
-                });
-                orders.insert($key, Arc::new(v));
-            }};
-        }
-        macro_rules! order {
-            ($key:literal, $rows:ident, $x:ident => $field:expr) => {
-                order!($key, $rows, range($rows.len()), sort_by_cached_key, $x => $field)
-            };
-            ($key:literal, $rows:ident, $start:expr, $method:ident, $x:ident => $field:expr) => {{
-                let mut v = $start;
-                v.$method(|&i| {
-                    let $x = &$rows[i as usize];
-                    $field
-                });
-                orders.insert($key, Arc::new(v));
-            }};
-        }
-        low_order!("songs:name", songs, range(songs.len()), s => s.title, |_| ());
-        low_order!("songs:album", songs, range(songs.len()), s => s.album, |s| (s.disc, s.track));
-        let base = orders["songs:album"].clone();
-        low_order!("songs:artist", songs, base.as_ref().clone(), s => s.artist, |_| ());
-        order!("songs:year", songs, base.as_ref().clone(), sort_by_key, s => s.year);
-        order!("songs:newest", songs, range(songs.len()), sort_by_key, s => Reverse(&s.created));
-        order!("songs:random", songs, s => SEED.hash_one(&s.id));
-        order!("albums:newest", albums, range(albums.len()), sort_by_key, a => Reverse(&a.created));
-        low_order!("albums:name", albums, range(albums.len()), a => a.name, |_| ());
-        low_order!("albums:artist", albums, range(albums.len()), a => a.artist, |a| a.year);
-        order!("albums:year", albums, orders["albums:name"].as_ref().clone(), sort_by_key, a => a.year);
-        order!("albums:random", albums, a => SEED.hash_one(&a.id));
-        low_order!("artists", artists, range(artists.len()), a => a.name, |_| ());
         Self {
             data: Arc::new(data),
             scan,
             hay,
             album_ids,
             by_album,
-            orders,
+            orders: Default::default(),
             ids,
             has_dirs,
             likes: None,
         }
+    }
+
+    fn order(&self, key: &str) -> Option<Arc<Vec<u32>>> {
+        let cached = self.orders.borrow().get(key).cloned();
+        if cached.is_some() {
+            return cached;
+        }
+        let v = Arc::new(self.make_order(key)?);
+        self.orders.borrow_mut().insert(key.into(), v.clone());
+        Some(v)
+    }
+
+    fn copy_order(&self, key: &str) -> Vec<u32> {
+        self.order(key).expect("catalog order").as_ref().clone()
+    }
+
+    fn make_order(&self, key: &str) -> Option<Vec<u32>> {
+        use std::cmp::Reverse;
+        use std::hash::BuildHasher;
+        let (artists, albums, songs) = (&self.data.0, &self.data.1, &self.data.2);
+        Some(match key {
+            "songs:name" => low_order(songs, range(songs.len()), |s| &s.title, |_| ()),
+            "songs:album" => low_order(
+                songs,
+                range(songs.len()),
+                |s| &s.album,
+                |s| (s.disc, s.track),
+            ),
+            "songs:artist" => {
+                low_order(songs, self.copy_order("songs:album"), |s| &s.artist, |_| ())
+            }
+            "songs:year" => ordered(songs, self.copy_order("songs:album"), |s| s.year),
+            "songs:newest" => ordered(songs, range(songs.len()), |s| Reverse(&s.created)),
+            "songs:random" => cached_order(songs, |s| SEED.hash_one(&s.id)),
+            "albums:newest" => ordered(albums, range(albums.len()), |a| Reverse(&a.created)),
+            "albums:name" => low_order(albums, range(albums.len()), |a| &a.name, |_| ()),
+            "albums:artist" => low_order(albums, range(albums.len()), |a| &a.artist, |a| a.year),
+            "albums:year" => ordered(albums, self.copy_order("albums:name"), |a| a.year),
+            "albums:random" => cached_order(albums, |a| SEED.hash_one(&a.id)),
+            "artists" => low_order(artists, range(artists.len()), |a| &a.name, |_| ()),
+            _ => return None,
+        })
     }
 
     fn song(&self, id: &str) -> Option<&Song> {
@@ -151,6 +135,51 @@ impl Catalog {
         releases(&mut v);
         v
     }
+}
+
+fn range(n: usize) -> Vec<u32> {
+    (0..u32::try_from(n).expect("catalog size")).collect()
+}
+
+fn ordered<'a, T, K: Ord>(rows: &'a [T], start: Vec<u32>, key: impl Fn(&'a T) -> K) -> Vec<u32> {
+    let mut v = start;
+    v.sort_by_key(|&i| key(&rows[i as usize]));
+    v
+}
+
+fn cached_order<T, K: Ord>(rows: &[T], key: impl Fn(&T) -> K) -> Vec<u32> {
+    let mut v = range(rows.len());
+    v.sort_by_cached_key(|&i| key(&rows[i as usize]));
+    v
+}
+
+fn low_order<T, E: Ord>(
+    rows: &[T],
+    start: Vec<u32>,
+    field: impl Fn(&T) -> &str,
+    extra: impl Fn(&T) -> E,
+) -> Vec<u32> {
+    let mut text = Vec::new();
+    let mut ends = Vec::with_capacity(rows.len() + 1);
+    ends.push(0u32);
+    for x in rows {
+        let s = field(x);
+        if s.is_ascii() {
+            let at = text.len();
+            text.extend_from_slice(s.as_bytes());
+            text[at..].make_ascii_lowercase();
+        } else {
+            text.extend_from_slice(s.to_lowercase().as_bytes());
+        }
+        ends.push(u32::try_from(text.len()).expect("catalog key size"));
+    }
+    let part = |i: u32| &text[ends[i as usize] as usize..ends[i as usize + 1] as usize];
+    let mut v = start;
+    v.sort_by(|&a, &b| {
+        let (x, y) = (&rows[a as usize], &rows[b as usize]);
+        (part(a), extra(x)).cmp(&(part(b), extra(y)))
+    });
+    v
 }
 
 fn by_id<'a, T>(rows: &'a [T], ids: &[u32], id: &str, key: impl Fn(&T) -> &str) -> Option<&'a T> {
@@ -1753,7 +1782,8 @@ impl App {
             "lib" => self.cache.get(key).map(|(_, v)| v.clone()),
             "home" => self.catalog.as_ref().map(|c| {
                 let top = |key: &str| -> Vec<Album> {
-                    c.orders[key]
+                    c.order(key)
+                        .expect("album order")
                         .iter()
                         .take(12)
                         .map(|&i| c.data.1[i as usize].clone())
@@ -2781,8 +2811,8 @@ impl App {
             "albums" | "albums:" => "albums:newest",
             _ => key,
         };
-        if let Some(order) = catalog.orders.get(key) {
-            return Some(order.clone());
+        if let Some(order) = catalog.order(key) {
+            return Some(order);
         }
         let (artists, albums, songs) = &*catalog.data;
         let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
@@ -2799,14 +2829,12 @@ impl App {
                 Arc::new(all.collect::<Vec<_>>())
             }
             ("genre", g) => {
-                let ids = catalog.orders["albums:newest"]
-                    .iter()
-                    .copied()
-                    .filter(|&i| {
-                        albums[i as usize]
-                            .genre_names()
-                            .any(|n| n.eq_ignore_ascii_case(g))
-                    });
+                let order = catalog.order("albums:newest").expect("album order");
+                let ids = order.iter().copied().filter(|&i| {
+                    albums[i as usize]
+                        .genre_names()
+                        .any(|n| n.eq_ignore_ascii_case(g))
+                });
                 Arc::new(ids.collect::<Vec<_>>())
             }
             ("artist" | "top" | "appears", id) => {
@@ -3845,11 +3873,9 @@ impl App {
                 let id = r.strip_prefix("artist:").into_iter();
                 let more = id.flat_map(|id| ["top", "info"].map(|k| format!("{k}:{id}")));
                 let key = self.key_of(&r);
-                let held = r.strip_prefix("album:").is_some_and(|id| {
-                    self.catalog
-                        .as_ref()
-                        .is_some_and(|c| c.album(id).is_some())
-                });
+                let held = r
+                    .strip_prefix("album:")
+                    .is_some_and(|id| self.catalog.as_ref().is_some_and(|c| c.album(id).is_some()));
                 let keys = std::iter::once(key.clone()).filter(|_| !held).chain(more);
                 let mut tasks: Vec<_> = keys.map(|k| self.request(&k, 0)).collect();
                 let cover = match r.split_once(':') {
