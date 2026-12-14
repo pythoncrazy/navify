@@ -1550,74 +1550,119 @@ impl App {
         ids: &[Vec<String>; 3],
         on: bool,
         data: &mut Trio,
-        removed: &mut Vec<(usize, Song)>,
+        positions: &mut [Vec<usize>; 3],
+        undo: Option<&mut [Vec<bool>; 3]>,
     ) {
         if ids.iter().all(Vec::is_empty) {
             return;
         }
-        let [artists, albums, songs] = ids;
         for (k, group) in ids.iter().enumerate() {
             let map = self.other_stars.get_mut(k).unwrap_or(&mut self.starred);
             map.extend(group.iter().cloned().map(|id| (id, on)));
         }
-        if on {
-            for a in &mut data.0 {
-                a.starred = true;
-            }
-            for a in &mut data.1 {
-                a.starred = true;
-            }
-            for s in &mut data.2 {
-                s.starred = true;
+        struct Edit<'a> {
+            ids: &'a [Vec<String>; 3],
+            on: bool,
+            positions: &'a mut [Vec<usize>; 3],
+            undo: Option<&'a mut [Vec<bool>; 3]>,
+        }
+        impl Edit<'_> {
+            fn apply<T>(
+                &mut self,
+                k: usize,
+                rows: &mut Vec<T>,
+                items: &mut Vec<T>,
+                id: fn(&T) -> &str,
+            ) {
+                let (ids, positions) = (&self.ids[k], &mut self.positions[k]);
+                let (on, front) = (self.on, k == 2);
+                if ids.is_empty() {
+                    return;
+                }
+                let undo = self.undo.as_mut().map(|u| &mut u[k]);
+                let selected = || {
+                    ids.iter()
+                        .enumerate()
+                        .map(|(i, s)| (s.as_str(), i))
+                        .collect::<HashMap<_, _>>()
+                };
+                let Some(changed) = undo else {
+                    let selected = selected();
+                    if !on {
+                        rows.retain(|r| !selected.contains_key(id(r)));
+                    } else if rows.is_empty()
+                        && items.len() == ids.len()
+                        && positions.len() == ids.len()
+                    {
+                        *rows = std::mem::take(items);
+                    } else if positions.len() == 1 && selected.contains_key(id(&items[0])) {
+                        rows.insert(
+                            positions[0].min(rows.len()),
+                            items.pop().expect("a removed item"),
+                        );
+                    } else if !positions.is_empty() {
+                        let mut kept = std::mem::take(rows).into_iter();
+                        rows.reserve_exact(kept.len() + ids.len());
+                        for (at, item) in positions.drain(..).zip(items.drain(..)) {
+                            if selected.contains_key(id(&item)) {
+                                rows.extend(kept.by_ref().take(at.saturating_sub(rows.len())));
+                                rows.push(item);
+                            }
+                        }
+                        rows.extend(kept);
+                    }
+                    return;
+                };
+                changed.fill(on);
+                if on {
+                    if !rows.is_empty() {
+                        let mut selected = selected();
+                        for r in rows.iter() {
+                            if let Some(i) = selected.remove(id(r)) {
+                                changed[i] = false;
+                            }
+                        }
+                        items.retain(|r| selected.contains_key(id(r)));
+                    }
+                    if front {
+                        items.reverse();
+                    }
+                    if rows.is_empty() {
+                        items.shrink_to_fit();
+                        *rows = std::mem::take(items);
+                    } else if front {
+                        rows.splice(..0, std::mem::take(items));
+                    } else {
+                        rows.append(items);
+                    }
+                } else {
+                    let selected = selected();
+                    let mut index = 0;
+                    items.extend(rows.extract_if(.., |r| {
+                        let hit = selected.get(id(r));
+                        if let Some(&i) = hit {
+                            changed[i] = true;
+                            positions.push(index);
+                        }
+                        index += 1;
+                        hit.is_some()
+                    }));
+                }
             }
         }
+        let mut edit = Edit {
+            ids,
+            on,
+            positions,
+            undo,
+        };
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
-            if !artists.is_empty() {
-                l.artists
-                    .retain(|a| !artists.iter().any(|id| id.as_str() == &*a.id));
-                if on {
-                    l.artists.extend(
-                        data.0
-                            .drain(..)
-                            .filter(|a| artists.iter().any(|id| id.as_str() == &*a.id)),
-                    );
-                }
-            }
-            if !albums.is_empty() {
-                l.albums.retain(|a| !albums.contains(&a.id));
-                if on {
-                    l.albums
-                        .extend(data.1.drain(..).filter(|a| albums.contains(&a.id)));
-                }
-            }
-            if songs.is_empty() {
-                return;
-            }
-            let v = Arc::make_mut(&mut l.songs);
-            l.duration.take();
-            if on && v.is_empty() && removed.is_empty() {
-                data.2.reverse();
-                data.2.shrink_to_fit();
-                *v = std::mem::take(&mut data.2);
-                return;
-            }
-            let ids: HashSet<_> = songs.iter().map(String::as_str).collect();
-            let hit = |s: &Song| ids.contains(s.id.as_str());
-            if !on {
-                let i = Cell::new(0);
-                for song in v.extract_if(.., |s| {
-                    i.set(i.get() + 1);
-                    hit(s)
-                }) {
-                    removed.push((i.get() - 1, song));
-                }
-            } else {
-                v.retain(|s| !hit(s));
-                v.splice(..0, std::mem::take(&mut data.2).into_iter().rev());
-                for (i, s) in removed.drain(..).filter(|(_, s)| hit(s)) {
-                    v.insert(i.min(v.len()), s);
-                }
+            edit.apply(0, &mut l.artists, &mut data.0, |a| &a.id);
+            edit.apply(1, &mut l.albums, &mut data.1, |a| &a.id);
+            if !edit.ids[2].is_empty() {
+                l.duration.take();
+                edit.apply(2, Arc::make_mut(&mut l.songs), &mut data.2, |s| &s.id);
             }
         });
     }
@@ -3359,20 +3404,28 @@ impl App {
                     }
                     let (k, was) = if let Some(s) = song {
                         if on {
-                            data.2.push(s.clone());
+                            let mut liked = s.clone();
+                            liked.starred = true;
+                            data.2.push(liked);
                         }
                         (2, Some(s.starred))
                     } else if kind.is_none_or(|k| k == 1)
-                        && let Some(a) = self.find_album(id)
+                        && let Some(mut a) = self.find_album(id)
                     {
                         let was = a.starred;
-                        data.1.push(a);
+                        if on {
+                            a.starred = true;
+                            data.1.push(a);
+                        }
                         (1, Some(was))
                     } else if kind.is_none_or(|k| k == 0)
-                        && let Some(a) = self.find_artist(id).cloned()
+                        && let Some(mut a) = self.find_artist(id).cloned()
                     {
                         let was = a.starred;
-                        data.0.push(a);
+                        if on {
+                            a.starred = true;
+                            data.0.push(a);
+                        }
                         (0, Some(was))
                     } else {
                         (kind.unwrap_or(2), None)
@@ -3382,11 +3435,8 @@ impl App {
                 }
                 drop(found);
                 drop(seen);
-                let mut removed = Vec::new();
-                self.star(&kinds, on, &mut data, &mut removed);
-                if !on && removed.is_empty() && !kinds[2].is_empty() {
-                    data.2 = self.find_songs(&kinds[2]).flatten().cloned().collect();
-                }
+                let mut positions = Default::default();
+                self.star(&kinds, on, &mut data, &mut positions, Some(&mut undo));
                 let Some(session) = self.session.clone() else {
                     return Task::none();
                 };
@@ -3412,11 +3462,7 @@ impl App {
                                         && a.star_state(k, id) == Some(on)
                                 });
                             }
-                            if !data.2.is_empty() {
-                                let ids: HashSet<_> = kinds[2].iter().collect();
-                                data.2.retain(|s| ids.contains(&s.id));
-                            }
-                            a.star(&kinds, !on, &mut data, &mut removed);
+                            a.star(&kinds, !on, &mut data, &mut positions, None);
                             a.toast(&format!("Could not update Your Library. {e}"))
                         }));
                         if a.star_writes == 0
@@ -5391,4 +5437,42 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
         Ok(Arc::new(Lib::default())),
     ));
     assert!(!a.is_starred(&id, true));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
+    let mut a = test_app();
+    let ids = ["a", "b", "c"];
+    let liked = ids.map(|id| serde_json::json!({"id": id, "starred": true}));
+    let lib: Lib = serde_json::from_value(
+        serde_json::json!({"songs": liked, "artists": liked, "albums": liked}),
+    )
+    .expect("liked items");
+    a.cache
+        .insert("lib".into(), (Instant::now(), Arc::new(lib)));
+    let page: (Vec<Song>, usize) = (
+        crate::api::parse(serde_json::json!([{"id": "b"}, {"id": "d"}])).expect("songs"),
+        2,
+    );
+    a.cache
+        .insert("songs".into(), (Instant::now(), Arc::new(page)));
+    for m in [
+        Message::Star(["b", "d", "b"].map(String::from).into(), true),
+        Message::Favorite(2, "b".into(), false),
+        Message::Favorite(1, "b".into(), false),
+        Message::Favorite(0, "b".into(), false),
+        Message::Star(["a", "c"].map(String::from).into(), false),
+        Message::Star(ids.map(String::from).into(), false),
+    ] {
+        a.toast = None;
+        let t = a.update(m);
+        drain(&mut a, t, |_| false).await;
+        assert!(a.toast.is_some());
+        let l = a.data::<Lib>("lib").expect("library");
+        assert!(l.songs.iter().map(|x| x.id.as_str()).eq(ids));
+        assert!(l.albums.iter().map(|x| x.id.as_str()).eq(ids));
+        assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
+        assert!(a.is_starred("b", true) && !a.is_starred("d", false));
+    }
 }
