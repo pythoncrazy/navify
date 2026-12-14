@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::io::{Seek, SeekFrom};
+use std::io::{ErrorKind, Seek, SeekFrom};
 
 use symphonia_core::support_format;
 
@@ -19,7 +19,8 @@ use symphonia_core::errors::{
 };
 use symphonia_core::formats::prelude::*;
 use symphonia_core::formats::probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable};
-use symphonia_core::formats::util::{SeekIndex, SeekPoint, SeekSearchResult};
+use symphonia_core::formats::util::SeekSearchResult::{Lower, Range, Stream, Upper};
+use symphonia_core::formats::util::{SeekIndex, SeekPoint};
 use symphonia_core::formats::well_known::FORMAT_ID_FLAC;
 use symphonia_core::io::*;
 use symphonia_core::meta::{Metadata, MetadataBuilder, MetadataLog};
@@ -31,6 +32,8 @@ use super::parser::PacketParser;
 
 /// The FLAC start of stream marker: "fLaC" in ASCII.
 const FLAC_STREAM_MARKER: [u8; 4] = *b"fLaC";
+
+const NEAR: f64 = 262_144.0;
 
 const FLAC_FORMAT_INFO: FormatInfo = FormatInfo {
     format: FORMAT_ID_FLAC,
@@ -233,179 +236,131 @@ impl FormatReader for FlacReader<'_> {
 
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
         let track = &self.tracks[0];
-
-        // Get the timestamp of the desired audio frame.
         let ts = match to {
-            // Frame timestamp given.
             SeekTo::Timestamp { ts, .. } => ts,
-            // Time value given, calculate frame timestamp using the track's timebase.
-            SeekTo::Time { time, .. } => {
-                // The timebase is required to calculate the timestamp.
-                let tb = track.time_base.ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
-
-                // If the timestamp overflows, the seek if out-of-range.
-                tb.calc_timestamp(time).ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?
-            }
+            SeekTo::Time { time, .. } => track
+                .time_base
+                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?
+                .calc_timestamp(time)
+                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?,
         };
 
         debug!("seeking to frame_ts={ts}");
 
-        // Negative timestamp are invalid for FLAC.
-        if ts.is_negative() {
+        let target = ts.get();
+        if ts.is_negative() || track.num_frames.is_some_and(|n| target as u64 > n) {
             return seek_error(SeekErrorKind::OutOfRange);
         }
 
-        // If the total number of frames in the stream is known, verify the desired frame timestamp
-        // does not exceed it.
-        if let Some(num_frames) = track.num_frames {
-            // The timestamp is always positive.
-            if ts.get() as u64 > num_frames {
-                return seek_error(SeekErrorKind::OutOfRange);
-            }
-        }
+        let found = |actual_ts| {
+            debug!("seeked to ts={actual_ts} for {ts}");
+            Ok(SeekedTo { track_id: 0, actual_ts, required_ts: ts })
+        };
+
+        let reader = &mut self.reader;
+        let seekable = reader.is_seekable();
 
         // If the reader supports seeking, coarsely seek to the nearest packet with a timestamp
         // lower than the desired timestamp using a binary search.
-        if self.reader.is_seekable() {
-            // The range formed by start_byte_offset..end_byte_offset defines an area where the
-            // binary search for the packet containing the desired timestamp will be performed. The
-            // lower bound is set to the byte offset of the first frame, while the upper bound is
-            // set to the length of the stream.
-            let mut start_byte_offset = self.first_frame_offset;
-            let mut end_byte_offset = self.reader.seek(SeekFrom::End(0))?;
+        if seekable {
+            let end = match reader.byte_len() {
+                Some(n) => n,
+                None => reader.seek(SeekFrom::End(0))?,
+            };
+            let first = self.first_frame_offset;
 
             // Validate seek table offsets before arithmetic. They must form a stream position
             // with the first frame offset, within the end of the stream.
-            let file_end = end_byte_offset;
-            let offset = |p: SeekPoint| {
-                self.first_frame_offset
+            let point = |p: SeekPoint| {
+                first
                     .checked_add(p.byte_offset)
-                    .filter(|&v| v <= file_end)
+                    .filter(|&pos| pos <= end)
+                    .map(|pos| (pos, p.frame_ts.get()))
                     .ok_or(Error::DecodeError("flac: invalid seek offset"))
             };
 
-            // If there is an index, use it to refine the binary search range.
-            let (mut lo_ts, mut hi_ts) = (0, track.num_frames.map_or(0, |n| n as i64));
-            if let Some(ref index) = self.index {
-                // Search the index for the timestamp. Adjust the search based on the result.
-                match index.search(ts) {
-                    // Search from the start of stream up-to an ending point.
-                    SeekSearchResult::Upper(upper) => {
-                        end_byte_offset = offset(upper)?;
-                        hi_ts = upper.frame_ts.get();
-                    }
-                    // Search from a starting point up-to the end of the stream.
-                    SeekSearchResult::Lower(lower) => {
-                        start_byte_offset = offset(lower)?;
-                        lo_ts = lower.frame_ts.get();
-                    }
-                    // Search between two points of the stream.
-                    SeekSearchResult::Range(lower, upper) => {
-                        start_byte_offset = offset(lower)?;
-                        end_byte_offset = offset(upper)?;
-                        (lo_ts, hi_ts) = (lower.frame_ts.get(), upper.frame_ts.get());
-                    }
-                    // Search the entire stream (default behaviour, so do nothing).
-                    SeekSearchResult::Stream => (),
-                }
-            }
+            let start = (first, 0);
+            let last = (end, track.num_frames.unwrap_or(0) as i64);
+            let ((mut lo, mut from), (mut hi, mut until)) = match self.index.as_ref().map(|idx| idx.search(ts)) {
+                Some(Upper(b)) => (start, point(b)?),
+                Some(Lower(a)) => (point(a)?, last),
+                Some(Range(a, b)) => (point(a)?, point(b)?),
+                Some(Stream) | None => (start, last),
+            };
 
-            if start_byte_offset > end_byte_offset {
+            if lo > hi {
                 return decode_error("flac: invalid seek range");
             }
 
-            // Navify: interpolate the first steps from the timestamps of the range ends, and aim
-            // a quarter of the linear scan range before the target. Over a network, each step
-            // is one request. A frame near the target starts the linear scan at once.
-            let (near, target) = (256 << 10, ts.get());
+            // Bias the first network probes before the target to limit requests.
             let mut steps = 0;
-            while end_byte_offset - start_byte_offset > 2 * 8096 {
-                let range = (end_byte_offset - start_byte_offset) as f64;
-                let per_ts = range / (hi_ts - lo_ts).max(1) as f64;
-                let mid_byte_offset = if steps < 3 && hi_ts > lo_ts {
-                    let at = target.saturating_sub(lo_ts) as f64 * per_ts - (near / 4) as f64;
-                    start_byte_offset
-                        + (at.max(0.0) as u64).min(end_byte_offset - start_byte_offset - 8096)
+            while hi - lo > 2 * 8096 {
+                let span = hi - lo;
+                let rate = span as f64 / until.saturating_sub(from).max(1) as f64;
+                let delta = if steps < 3 && until > from {
+                    let estimate = target.saturating_sub(from) as f64 * rate;
+                    ((estimate - NEAR / 4.0).max(0.0) as u64).min(span - 8096)
                 }
                 else {
-                    start_byte_offset + (end_byte_offset - start_byte_offset) / 2
+                    span / 2
                 };
+                let mut probe = lo + delta;
+                if steps == 0 {
+                    let max_frame = u64::from(self.parser.info.frame_byte_len_max);
+                    probe = probe.min(end.saturating_sub(max_frame).max(lo));
+                }
                 steps += 1;
-                self.reader.seek(SeekFrom::Start(mid_byte_offset))?;
+                reader.seek(SeekFrom::Start(probe))?;
 
-                let sync = self.parser.resync(&mut self.reader)?;
-
-                if ts < sync.ts {
-                    end_byte_offset = mid_byte_offset;
-                    hi_ts = sync.ts.get();
-                }
-                else if ts < sync.next_ts() {
-                    debug!("seeked to ts={} (delta={})", sync.ts, sync.ts.saturating_delta(ts));
-
-                    return Ok(SeekedTo { track_id: 0, actual_ts: sync.ts, required_ts: ts });
-                }
-                else {
-                    start_byte_offset = mid_byte_offset;
-                    lo_ts = sync.next_ts().get();
-                    if steps <= 3 && (target.saturating_sub(lo_ts) as f64 * per_ts) < (near / 2) as f64 {
-                        break;
+                match self.parser.resync(reader) {
+                    Err(Error::IoError(e))
+                        if e.kind() == ErrorKind::UnexpectedEof && probe > lo =>
+                    {
+                        hi = probe;
+                        until = 0;
+                    }
+                    Err(e) => return Err(e),
+                    Ok(frame) if ts < frame.ts => (hi, until) = (probe, frame.ts.get()),
+                    Ok(frame) if ts < frame.next_ts() => return found(frame.ts),
+                    Ok(frame) => {
+                        (lo, from) = (probe, frame.next_ts().get());
+                        if steps <= 3 && target.saturating_sub(from) as f64 * rate < NEAR / 2.0 {
+                            break;
+                        }
                     }
                 }
             }
 
             // The binary search did not find an exact frame, but the range has been narrowed. Seek
             // to the start of the range, and continue with a linear search.
-            self.reader.seek(SeekFrom::Start(start_byte_offset))?;
+            reader.seek(SeekFrom::Start(lo))?;
         }
 
-        // Linearly search the stream packet-by-packet for the packet that contains the desired
-        // timestamp. This search is used to find the exact packet containing the desired timestamp
-        // after the search range was narrowed by the binary search. It is also the ONLY way for a
-        // unseekable stream to be "seeked" forward.
-        let packet = loop {
-            // Resync the FLAC frame parser.
-            //
-            // If the duration of the track is not known, then it is not possible to know if the
-            // source has been truncated or not when an UnexpectedEof error occurs. Therefore, in
-            // this case, return an out-of-range error. However, if the duration is known, then the
-            // only reason why an UnexpectedEof would occur is if the source has been truncated
-            // since the required timestamp was checked to be shorter than the duration earlier. In
-            // this case the UnexpectedEof error should be passed-on to the caller.
-            let sync = match self.parser.resync(&mut self.reader) {
-                Ok(sync) => sync,
-                Err(Error::IoError(err))
-                    if err.kind() == std::io::ErrorKind::UnexpectedEof
-                        && track.num_frames.is_none() =>
+        // With a known duration, early EOF indicates a truncated stream.
+        loop {
+            let frame = match self.parser.resync(reader) {
+                Err(Error::IoError(e))
+                    if e.kind() == ErrorKind::UnexpectedEof && track.num_frames.is_none() =>
                 {
                     return seek_error(SeekErrorKind::OutOfRange);
                 }
-                Err(err) => return Err(err),
+                result => result?,
             };
 
             // The desired timestamp precedes the current packet's timestamp.
-            if ts < sync.ts {
+            if !seekable && ts < frame.ts {
                 // Attempted to seek backwards on an unseekable stream.
-                if !self.reader.is_seekable() {
-                    return seek_error(SeekErrorKind::ForwardOnly);
-                }
-                // Overshot a regular seek, or the stream is corrupted, not necessarily an error
-                // per-say.
-                else {
-                    break sync;
-                }
+                return seek_error(SeekErrorKind::ForwardOnly);
             }
-            // The desired timestamp is contained within the current packet.
-            else if ts < sync.next_ts() {
-                break sync;
+            // The desired timestamp is contained within the current packet, or the scan
+            // overshot a regular seek on a corrupted stream.
+            if ts < frame.next_ts() {
+                return found(frame.ts);
             }
 
             // Advance the reader such that the next iteration will sync to a different frame.
-            self.reader.read_byte()?;
-        };
-
-        debug!("seeked to packet_ts={} (delta={})", packet.ts, packet.ts.saturating_delta(ts));
-
-        Ok(SeekedTo { track_id: 0, actual_ts: packet.ts, required_ts: ts })
+            reader.read_byte()?;
+        }
     }
 
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>

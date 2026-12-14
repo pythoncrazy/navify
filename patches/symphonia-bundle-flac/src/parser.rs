@@ -84,7 +84,7 @@ impl ResyncInfo {
 #[derive(Default)]
 pub struct PacketParser {
     /// Stream information.
-    info: StreamInfo,
+    pub(super) info: StreamInfo,
     /// Queue of fragments to merge to form a packet.
     frags: Vec<Fragment>,
     /// The last valid header.

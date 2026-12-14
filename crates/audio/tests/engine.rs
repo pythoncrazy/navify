@@ -274,30 +274,37 @@ fn rewind_returns_the_original_flac_frames() {
         .as_nanos();
     let path =
         std::env::temp_dir().join(format!("navify-rewind-{}-{nanos}.flac", std::process::id()));
-    let audio = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-n",
-            "-f",
-            "lavfi",
-            "-i",
-            "anoisesrc=d=2:r=48000:a=0.05:seed=123",
-            "-c:a",
-            "flac",
-            "-f",
-            "flac",
-        ])
-        .arg(&path)
-        .output()
-        .expect("FFmpeg");
-    assert!(audio.status.success());
-    let data = std::fs::read(&path).expect("read FLAC");
-    std::fs::remove_file(&path).expect("remove test audio");
-    let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
-    let mut f = symphonia::default::get_probe()
-        .probe(&Hint::new(), src, Default::default(), Default::default())
-        .expect("FLAC");
+    let open = |extra: &[&str], unknown: bool| {
+        let audio = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=d=2:r=48000:a=0.05:seed=123",
+                "-c:a",
+                "flac",
+                "-f",
+                "flac",
+            ])
+            .args(extra)
+            .arg(&path)
+            .output()
+            .expect("FFmpeg");
+        assert!(audio.status.success());
+        let mut data = std::fs::read(&path).expect("read FLAC");
+        if unknown {
+            data[12..18].fill(0);
+        }
+        std::fs::remove_file(&path).expect("remove test audio");
+        let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
+        symphonia::default::get_probe()
+            .probe(&Hint::new(), src, Default::default(), Default::default())
+            .expect("FLAC")
+    };
+    let mut f = open(&[], false);
     let read = |f: &mut dyn symphonia::core::formats::FormatReader| {
         f.next_packet().expect("read").expect("packet").data
     };
@@ -314,4 +321,23 @@ fn rewind_returns_the_original_flac_frames() {
         read(&mut *f) == first,
         "Rewind must return the first FLAC frame."
     );
+    for unknown in [false, true] {
+        let mut f = open(&["-sample_fmt", "s32", "-frame_size", "32768"], unknown);
+        let tail = std::iter::from_fn(|| f.next_packet().expect("read FLAC"))
+            .last()
+            .expect("last packet");
+        assert!(tail.data.len() > 65536);
+        let end = SeekTo::Timestamp {
+            ts: Timestamp::new(95_999),
+            track_id: 0,
+        };
+        let at = f
+            .seek(SeekMode::Accurate, end)
+            .expect("seek to the last sample");
+        assert_eq!(at.actual_ts, tail.pts);
+        assert!(
+            read(&mut *f) == tail.data,
+            "Seek must return the last FLAC frame."
+        );
+    }
 }
