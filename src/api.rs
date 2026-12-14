@@ -386,7 +386,11 @@ fn normalize(v: &mut Value) {
                 };
                 m.insert("cover".into(), c);
             }
-            m.values_mut().for_each(normalize);
+            for (key, child) in m {
+                if key != "rules" && matches!(child, Value::Array(_) | Value::Object(_)) {
+                    normalize(child);
+                }
+            }
         }
         _ => {}
     }

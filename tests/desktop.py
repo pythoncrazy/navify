@@ -37,6 +37,11 @@ writes = []
 pages = []
 replied = threading.Event()
 total = 5003
+smart_rules = {
+    "limit": 0,
+    "random": False,
+    "all": [{"is": {"id": "a"}}, {"isNot": {"albumId": "b"}}, {"is": {"genre": None}}],
+}
 
 
 class Library(BaseHTTPRequestHandler):
@@ -94,7 +99,7 @@ class Library(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         elif method == "getPlaylists":
-            rules = {"limit": 0, "random": False} if self.server.case == "keys" else None
+            rules = smart_rules if self.server.case == "keys" else None
             data["playlists"] = {"playlist": [dict(id="mix", name="Mix", songCount=0, rules=rules)]}
         elif method == "getPlaylist":
             data["playlist"] = dict(id="mix", name="Mix", songCount=3, duration=180, entry=mix.copy())
@@ -341,7 +346,8 @@ def desktop(app, case):
         assert app.wait(timeout=10) == 0
         cache = Path(env["XDG_CACHE_HOME"]) / "navify/data"
         saved = json.loads(zlib.decompress(cache.read_bytes(), -15))["data"]
-        assert saved["lib"]["playlists"][0]["rules"] == {"limit": 0, "random": False}
+        rules = saved["lib"]["playlists"][0]["rules"]
+        assert rules == smart_rules, rules
         assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
         return
     if case in ("get", "post"):
