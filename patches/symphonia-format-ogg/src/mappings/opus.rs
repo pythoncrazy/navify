@@ -5,16 +5,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::Parser;
+use std::io::{self, Seek, SeekFrom};
 
 use symphonia_common::xiph::audio::opus;
 use symphonia_core::codecs::CodecParameters;
 use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia_core::formats::Track;
-use symphonia_core::io::BufReader;
+use symphonia_core::io::{
+    BufReader, MediaSource, MediaSourceStream, ReadBytes, ScopedStream, SeekBuffered,
+};
 
 use log::warn;
+
+use super::Parser;
+use crate::page::{OGG_PAGE_MAX_SIZE, Page};
 
 /// The minimum expected size of an Opus identification packet.
 const OGG_OPUS_MIN_IDENTIFICATION_PACKET_SIZE: usize = 19;
@@ -44,6 +49,74 @@ pub(super) fn detect(track: &mut Track, buf: &[u8]) -> Option<Parser> {
         .with_delay(u32::from(opus_head.pre_skip));
 
     Some(Parser::Opus { need_comment: true })
+}
+
+pub(crate) fn skip_art(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<bool> {
+    let start = reader.pos();
+    let Some(len) = reader
+        .byte_len()
+        .filter(|&n| reader.is_seekable() && n.saturating_sub(start) >= 128 << 10)
+    else {
+        return Ok(false);
+    };
+    let mut probe = || -> io::Result<Option<u64>> {
+        let mut header = [0u8; 27];
+        reader.read_buf_exact(&mut header)?;
+        let matches = |h: &[u8; 27]| h.starts_with(b"OggS\0") && h[14..18] == serial.to_le_bytes();
+        if !matches(&header) || header[5] != 0 || header[26] == 0 {
+            return Ok(None);
+        }
+        let seq = u32::from_le_bytes(header[18..22].try_into().expect("page number"));
+        let n = usize::from(header[26]);
+        let mut laces = [0u8; 255];
+        reader.read_buf_exact(&mut laces[..n])?;
+        if laces[..n].iter().any(|&v| v != 255)
+            || reader.read_u64()? != u64::from_le_bytes(*b"OpusTags")
+        {
+            return Ok(None);
+        }
+        let size = n as u64 * 255;
+        let mut end = 12 + u64::from(reader.read_u32()?);
+        if end + 4 > size {
+            return Ok(None);
+        }
+        reader.ignore_bytes(end - 12)?;
+        let count = reader.read_u32()?;
+        end += 4;
+        let mut skip = 0;
+        for _ in 0..count {
+            if end + 4 > size {
+                break;
+            }
+            reader.ignore_bytes(skip)?;
+            skip = u64::from(reader.read_u32()?);
+            end += 4 + skip;
+        }
+        if end < size {
+            return Ok(None);
+        }
+        let min_pages = 2 + (end - size) / (255 * 255);
+        let offset = end + end / 255 + 1 + 27 * min_pages;
+        if offset < 128 << 10 || offset + 27 > len - start {
+            return Ok(None);
+        }
+        reader.seek(SeekFrom::Start(start + offset))?;
+        let mut scan = ScopedStream::new(&mut *reader, OGG_PAGE_MAX_SIZE as u64);
+        let audio = Page::read_header(&mut scan, &mut header)?;
+        let next = seq.wrapping_add((end / size) as u32).wrapping_add(1);
+        Ok((matches(&header) && header[5] & !4 == 0 && header[18..22] == next.to_le_bytes())
+            .then_some(audio))
+    };
+    let audio = match probe() {
+        Ok(audio) => audio,
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => None,
+        Err(e) => return Err(e),
+    };
+    let pos = audio.unwrap_or(start);
+    if reader.pos().abs_diff(pos) >= isize::MAX as u64 || reader.seek_buffered(pos) != pos {
+        reader.seek(SeekFrom::Start(pos))?;
+    }
+    Ok(audio.is_some())
 }
 
 /// The number of samples in an Opus packet, or 0 for an invalid packet. Durations are in samples,
@@ -79,4 +152,50 @@ fn opus_packet_lengths() {
     assert_eq!(samples(&[0x83, 49]), 0);
     assert_eq!(samples(&[0x83]), 0);
     assert_eq!(samples(&[0x19]), 5760);
+}
+
+#[cfg(test)]
+#[test]
+fn empty_tags_do_not_hide_audio() {
+    let mut data = b"OggS\0".to_vec();
+    data.resize(27, 0);
+    data.extend(b"OpusTags");
+    data.extend([0; 8]);
+    data.resize(150_000, 0);
+    let mut reader = MediaSourceStream::new(Box::new(io::Cursor::new(data)), Default::default());
+    assert!(!skip_art(&mut reader, 0).expect("read tags"));
+    assert_eq!(reader.pos(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn a_large_comment_can_have_more_tags_before_the_audio() {
+    let mut bytes = b"OggS\0".to_vec();
+    bytes.resize(26, 0);
+    bytes.extend([2, 255, 255]);
+    bytes.extend(b"OpusTags");
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(2u32.to_le_bytes());
+    bytes.extend((260u32 * 510 - 20).to_le_bytes());
+    bytes.resize(260 * 539 + 28, 0);
+    bytes.extend(6u32.to_le_bytes());
+    bytes.extend(b"NAME=x");
+    let at = bytes.len() as u64;
+    let mut header = [0u8; 27];
+    header[..4].copy_from_slice(b"OggS");
+    for seq in [262u32, 261] {
+        header[18..22].copy_from_slice(&seq.to_le_bytes());
+        let data = [bytes.as_slice(), &header].concat();
+        let mut reader = MediaSourceStream::new(Box::new(io::Cursor::new(data)), Default::default());
+        assert_eq!(skip_art(&mut reader, 0).expect("read tags"), seq == 261);
+        assert_eq!(reader.pos(), if seq == 261 { at } else { 0 });
+    }
+    bytes.truncate(260 * 539 + 28 - 27);
+    header[18..22].copy_from_slice(&260u32.to_le_bytes());
+    bytes.extend(header);
+    header[18..22].copy_from_slice(&261u32.to_le_bytes());
+    bytes.extend(header);
+    let mut reader = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
+    assert!(!skip_art(&mut reader, 0).expect("different page sizes"));
+    assert_eq!(reader.pos(), 0);
 }

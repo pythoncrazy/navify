@@ -21,11 +21,10 @@ use rubato::{
 };
 use rusty_opus::OpusDecoder;
 use symphonia::core::audio::Channels;
-use symphonia::core::checksum::Crc32;
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_OPUS, CODEC_ID_VORBIS};
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint};
-use symphonia::core::io::{MediaSource, MediaSourceStream, Monitor};
+use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
 use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase};
 use tokio::runtime::Handle;
@@ -502,13 +501,15 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
 struct Http {
     net: Arc<Net>,
     pos: u64,
-    head: Option<Option<(u64, u32)>>,
-    map: Option<(u64, Vec<u8>, u64)>,
     _task: JoinSet<()>,
 }
 
-impl Http {
-    fn raw(&self, pos: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+impl Read for Http {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let pos = self.pos;
         let mut st = self.net.st();
         if st.len.is_some_and(|l| pos >= l) {
             return Ok(0);
@@ -529,6 +530,7 @@ impl Http {
                 if !tail && end - pos < st.ahead / 2 && st.len.is_none_or(|l| end < l) {
                     self.net.2.notify_one();
                 }
+                self.pos += n as u64;
                 return Ok(n);
             }
             if let Some(e) = &st.err {
@@ -551,157 +553,6 @@ impl Http {
             st = self.net.st();
         }
     }
-
-    fn fill(&self, at: u64, n: u64) -> std::io::Result<Vec<u8>> {
-        let mut v = vec![0; n as usize];
-        let mut got = 0;
-        while got < v.len() {
-            match self.raw(at + got as u64, &mut v[got..])? {
-                0 => break,
-                k => got += k,
-            }
-        }
-        v.truncate(got);
-        Ok(v)
-    }
-
-    fn header(&self, at: u64) -> std::io::Result<Option<([u8; 27], u32, u32)>> {
-        let Ok(h) = <[u8; 27]>::try_from(self.fill(at, 27)?) else {
-            return Ok(None);
-        };
-        if &h[..5] != b"OggS\0" || h[5] & !7 != 0 {
-            return Ok(None);
-        }
-        let word = |i: usize| u32::from_le_bytes(h[i..i + 4].try_into().expect("four bytes"));
-        Ok(Some((h, word(14), word(18))))
-    }
-
-    fn opus_head(&self) -> std::io::Result<Option<(u64, u32)>> {
-        let Some((h, serial, _)) = self.header(0)? else {
-            return Ok(None);
-        };
-        let n = u64::from(h[26]);
-        if h[5] != 2 || n == 0 {
-            return Ok(None);
-        }
-        let segs = self.fill(27, n)?;
-        let size = segs.iter().map(|&b| u64::from(b)).sum::<u64>();
-        let at = 27 + n;
-        let opus = segs.len() as u64 == n && size >= 19 && self.fill(at, 8)? == b"OpusHead";
-        Ok(opus.then_some((at + size, serial)))
-    }
-
-    fn tags(&self, p0: u64, serial: u32) -> std::io::Result<Option<(u64, Vec<u8>, u64)>> {
-        let Some(len) = self.net.st().len else {
-            return Ok(None);
-        };
-        let Some((h, id, seq)) = self.header(p0)? else {
-            return Ok(None);
-        };
-        let n = u64::from(h[26]);
-        if id != serial || n == 0 || h[5] != 0 {
-            return Ok(None);
-        }
-        let (body, at) = (255 * n, p0 + 27 + n);
-        let segs = self.fill(p0 + 27, n)?;
-        if segs.len() as u64 != n
-            || segs.iter().any(|&b| b != 255)
-            || self.fill(at, 8)? != b"OpusTags"
-        {
-            return Ok(None);
-        }
-        let num = |i: u64| match i + 4 <= body {
-            true => self
-                .fill(at + i, 4)
-                .map(|b| b.try_into().ok().map(|b| u32::from_le_bytes(b) as u64)),
-            false => Ok(None),
-        };
-        let Some(vl) = num(8)? else { return Ok(None) };
-        let Some(count) = num(12 + vl)? else {
-            return Ok(None);
-        };
-        let mut end = 16 + vl;
-        for _ in 0..count {
-            let Some(l) = num(end)? else { return Ok(None) };
-            end += 4 + l;
-        }
-        let (k, rem) = (end / body, end % body);
-        let real = p0 + k * (27 + n + body) + 27 + rem / 255 + 1 + rem;
-        if real < p0 + (128 << 10) || real + 27 > len {
-            return Ok(None);
-        }
-        let vendor = self.fill(at + 8, 4 + vl)?;
-        let Some((next, id, number)) = self.header(real)? else {
-            return Ok(None);
-        };
-        if next[5] & 3 != 0 || id != serial || number != seq.wrapping_add(k as u32).wrapping_add(1)
-        {
-            return Ok(None);
-        }
-        let pkt = [b"OpusTags".as_slice(), &vendor, &[0; 4]].concat();
-        if pkt.len() / 255 + 1 > 255 {
-            return Ok(None);
-        }
-        let segs: Vec<u8> = (0..pkt.len() / 255)
-            .map(|_| 255)
-            .chain([(pkt.len() % 255) as u8])
-            .collect();
-        let mut page = [
-            b"OggS".as_slice(),
-            &[0, 0],
-            &0u64.to_le_bytes(),
-            &serial.to_le_bytes(),
-            &seq.to_le_bytes(),
-            &[0; 4],
-            &[segs.len() as u8],
-            &segs,
-            &pkt,
-        ]
-        .concat();
-        let mut crc = Crc32::new(0);
-        crc.process_buf_bytes(&page);
-        page[22..26].copy_from_slice(&crc.crc().to_le_bytes());
-        Ok(Some((p0, page, real)))
-    }
-}
-
-impl Read for Http {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        if self.head.is_none() {
-            self.head = Some(self.opus_head()?);
-        }
-        if let Some(Some((p0, ser))) = self.head
-            && self.pos == p0
-        {
-            self.map = self.tags(p0, ser)?;
-            self.head = Some(None);
-        }
-        let lim = match self.head {
-            Some(Some((p0, _))) if self.pos < p0 => (p0 - self.pos) as usize,
-            _ => usize::MAX,
-        };
-        let lim = buf.len().min(lim);
-        let buf = &mut buf[..lim];
-        let real = match &self.map {
-            Some((at, page, real)) if self.pos >= *at => {
-                let i = (self.pos - at) as usize;
-                if let Some(d) = page.get(i..).filter(|d| !d.is_empty()) {
-                    let n = buf.len().min(d.len());
-                    buf[..n].copy_from_slice(&d[..n]);
-                    self.pos += n as u64;
-                    return Ok(n);
-                }
-                real.saturating_add(self.pos - at - page.len() as u64)
-            }
-            _ => self.pos,
-        };
-        let n = self.raw(real, buf)?;
-        self.pos += n as u64;
-        Ok(n)
-    }
 }
 
 impl Seek for Http {
@@ -722,11 +573,7 @@ impl MediaSource for Http {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        let skipped = self
-            .map
-            .as_ref()
-            .map_or(0, |(at, page, real)| real - at - page.len() as u64);
-        self.net.st().len.map(|l| l - skipped)
+        self.net.st().len
     }
 }
 
@@ -920,18 +767,22 @@ impl Source {
                 return Ok(Source::open(track, io, rate, offset, net)?);
             }
             task.spawn_on(fetch(net.clone(), http.clone(), url, head), rt);
-            let (n, pos, _task) = (net.clone(), 0, task);
-            let (head, map) = (None, None);
-            let src = Box::new(Http {
-                net: n,
-                pos,
-                head,
-                map,
-                _task,
-            });
-            let mss = MediaSourceStream::new(src, Default::default());
-            let probe = symphonia::default::get_probe();
-            let demux = probe.probe(&Hint::new(), mss, Default::default(), Default::default())?;
+            let src = Http {
+                net: net.clone(),
+                pos: 0,
+                _task: task,
+            };
+            let mut mss = MediaSourceStream::new(Box::new(src), Default::default());
+            let ogg = mss.is_seekable()
+                && mss.byte_len().is_some_and(|n| n >= 4)
+                && mss.read_quad_bytes()? == *b"OggS";
+            mss.seek_buffered(0);
+            let demux: Box<dyn FormatReader> = if ogg {
+                Box::new(symphonia::default::formats::OggReader::for_playback(mss)?)
+            } else {
+                let probe = symphonia::default::get_probe();
+                probe.probe(&Hint::new(), mss, Default::default(), Default::default())?
+            };
             let (tid, tb, frames, sr, pre, dec) = codec(&*demux)?;
             let base = [0.0, offset as f64][usize::from(track.transcoded)];
             let dur = frames.map_or(track.duration as f64, |n| {

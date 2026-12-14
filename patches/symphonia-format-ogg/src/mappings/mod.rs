@@ -18,6 +18,8 @@ mod flac;
 mod opus;
 mod vorbis;
 
+pub(super) use opus::skip_art;
+
 /// A `Mapper` implements packet-handling for the codec of one logical stream.
 pub struct Mapper {
     pub track: Track,

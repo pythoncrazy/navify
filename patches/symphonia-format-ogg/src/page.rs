@@ -49,6 +49,20 @@ impl Page {
         &self.buf[usize::from(start)..self.len]
     }
 
+    pub(crate) fn read_header(
+        reader: &mut impl ReadBytes,
+        buf: &mut [u8; OGG_PAGE_HEADER_SIZE],
+    ) -> std::io::Result<u64> {
+        let mut marker = u32::from_be_bytes(reader.read_quad_bytes()?);
+        while marker.to_be_bytes() != OGG_PAGE_MARKER {
+            marker = marker << 8 | u32::from(reader.read_byte()?);
+        }
+        let start = reader.pos() - 4;
+        buf[..4].copy_from_slice(&OGG_PAGE_MARKER);
+        reader.read_buf_exact(&mut buf[4..])?;
+        Ok(start)
+    }
+
     /// Attempts to read the next page. If the page is corrupted or invalid, returns an error.
     pub fn try_next_page<B>(&mut self, reader: &mut B) -> Result<()>
     where
@@ -57,21 +71,10 @@ impl Page {
         self.ends.clear();
         self.len = 0;
 
-        // Synchronize to an OGG page capture pattern.
-        let mut marker = u32::from_be_bytes(reader.read_quad_bytes()?);
-        while marker.to_be_bytes() != OGG_PAGE_MARKER {
-            marker = marker << 8 | u32::from(reader.read_byte()?);
-        }
-
         // Record the position immediately after synchronization. If the page is found corrupt the
         // reader will need to seek back here to try to regain synchronization.
-        let sync_pos = reader.pos();
-
         let mut header_buf = [0u8; OGG_PAGE_HEADER_SIZE];
-        header_buf[..4].copy_from_slice(&OGG_PAGE_MARKER);
-
-        // Read the part of the page header after the capture pattern into a buffer.
-        reader.read_buf_exact(&mut header_buf[4..])?;
+        let sync_pos = Self::read_header(reader, &mut header_buf)? + 4;
 
         let mut fields = BufReader::new(&header_buf[4..]);
 

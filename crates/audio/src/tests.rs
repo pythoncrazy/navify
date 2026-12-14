@@ -10,8 +10,6 @@ fn source(data: Vec<u8>) -> Http {
     Http {
         net,
         pos: 0,
-        head: None,
-        map: None,
         _task: JoinSet::new(),
     }
 }
@@ -36,7 +34,11 @@ fn empty_tags_do_not_hide_audio() {
     data.resize(27, 0);
     data.extend(b"OpusTags");
     data.extend([0; 8]);
-    assert!(source(data).tags(0, 0).expect("read").is_none());
+    let mut http = source(data.clone());
+    assert_eq!(http.byte_len(), Some(data.len() as u64));
+    let mut got = Vec::new();
+    http.read_to_end(&mut got).expect("read");
+    assert_eq!(got, data);
 }
 
 #[tokio::test]

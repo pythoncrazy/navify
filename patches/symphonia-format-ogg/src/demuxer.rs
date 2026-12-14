@@ -47,7 +47,15 @@ pub struct OggReader<'s> {
 }
 
 impl<'s> OggReader<'s> {
-    pub fn try_new(mut mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
+    pub fn try_new(mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
+        Self::open(mss, opts, false)
+    }
+
+    pub fn for_playback(mss: MediaSourceStream<'s>) -> Result<Self> {
+        Self::open(mss, FormatOptions::default(), true)
+    }
+
+    fn open(mut mss: MediaSourceStream<'s>, opts: FormatOptions, playback: bool) -> Result<Self> {
         // A seekback buffer equal to the maximum OGG page size is required for this reader.
         mss.ensure_seekback_buffer(OGG_PAGE_MAX_SIZE);
 
@@ -70,7 +78,7 @@ impl<'s> OggReader<'s> {
             phys_byte_range_end: None,
         };
 
-        ogg.start_new_physical_stream()?;
+        ogg.start_new_physical_stream(playback)?;
 
         Ok(ogg)
     }
@@ -102,7 +110,7 @@ impl<'s> OggReader<'s> {
 
             // If the page is marked as a first page, then try to start a new physical stream.
             if page.header.is_first_page {
-                self.start_new_physical_stream()?;
+                self.start_new_physical_stream(false)?;
                 return reset_error();
             }
 
@@ -197,7 +205,7 @@ impl<'s> OggReader<'s> {
         seek_error(SeekErrorKind::OutOfRange)
     }
 
-    fn start_new_physical_stream(&mut self) -> Result<()> {
+    fn start_new_physical_stream(&mut self, mut playback: bool) -> Result<()> {
         assert!(self.pages.header.is_first_page);
         info!("starting new physical stream");
         let mut streams = BTreeMap::new();
@@ -205,9 +213,15 @@ impl<'s> OggReader<'s> {
         loop {
             let serial = self.pages.header.serial;
             if let Some(packet) = self.pages.packets().next() {
-                let mapper = mappings::detect(serial, packet)?;
+                let mut mapper = mappings::detect(serial, packet)?;
+                if playback
+                    && let mappings::Parser::Opus { need_comment } = &mut mapper.parser
+                {
+                    *need_comment = !mappings::skip_art(&mut self.reader, serial)?;
+                }
                 streams.insert(serial, LogicalStream::new(mapper));
             }
+            playback = false;
             start = self.reader.pos();
             self.pages.try_next_page(&mut self.reader)?;
             if !self.pages.header.is_first_page {
