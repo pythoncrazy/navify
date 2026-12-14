@@ -17,42 +17,6 @@ use log::warn;
 
 use crate::frame::*;
 
-#[derive(Default)]
-struct MovingAverage {
-    samples: [usize; 4],
-    count: usize,
-}
-
-impl MovingAverage {
-    /// Push a value onto the moving average filter.
-    fn push(&mut self, value: usize) {
-        self.samples[self.count % 4] = value;
-        self.count = self.count.wrapping_add(1);
-    }
-
-    /// Calculate the moving average.
-    fn average(&self) -> usize {
-        let n = self.count.min(4);
-        self.samples[..n].iter().sum::<usize>().checked_div(n).unwrap_or(0)
-    }
-}
-
-/// Parser-internal frame synchronization information.
-struct SyncInfo {
-    /// The timestamp of the first audio frame in the packet. Never exceeds 36-bits.
-    ts: u64,
-    /// The number of audio frames in the packet.
-    dur: u16,
-}
-
-/// A parsed packet.
-struct ParsedPacket {
-    /// The packet data.
-    buf: Box<[u8]>,
-    /// The packet's synchronization information.
-    sync: SyncInfo,
-}
-
 /// A FLAC packet fragment.
 struct Fragment {
     /// The fragment data.
@@ -101,91 +65,6 @@ impl Fragment {
     }
 }
 
-#[derive(Default)]
-struct PacketBuilder {
-    /// Queue of fragments to merged to form a packet.
-    frags: Vec<Fragment>,
-    /// The maximum allowed size for a packet. This is the maximum frame size stated in the stream
-    /// info header, if provided.
-    max_size: Option<usize>,
-    /// The average size of a packet.
-    avg_size: usize,
-    /// The last valid header,
-    last_header: Option<FrameHeader>,
-}
-
-impl PacketBuilder {
-    fn push_fragment(&mut self, frag: Fragment) {
-        // Prune the fragment queue to guard against unbounded growth. A frame may never exceed
-        // 16MB as per the FLAC specification, or the maximum frame size stated in the stream
-        // information block. If an average frame size is established, do not exceed it by a
-        // factor of 4. Do not exceed a depth of 4 fragments, either.
-        let max = self.max_size.unwrap_or(FLAC_MAX_FRAME_SIZE);
-        let limit = if self.avg_size == 0 { max } else { max.min(4 * self.avg_size) };
-        if self.frags.len() >= 4 || self.frags.first().is_some_and(|f| f.total_len > limit) {
-            warn!("dropping fragment: packet exceeds the fragment or size limit");
-            self.frags.remove(0);
-        }
-
-        self.frags.push(frag);
-    }
-
-    fn try_build(&mut self, stream_info: &StreamInfo, frag: Fragment) -> Option<ParsedPacket> {
-        let (header, data) = if frag.crc_match {
-            // The fragment has a CRC that matches the expected CRC.
-            (frag.parse_header()?, frag.data)
-        }
-        else {
-            // The fragment does not have a CRC that matches the expected CRC.
-            //
-            // For each existing fragment, update its running CRC with the payload of the new
-            // fragment. If an exisiting fragment, denoted as F, after having it's running CRC
-            // updated matches the expected CRC of the new fragment. Then all fragments preceeding F
-            // are discarded, and all fragments from F up-to and including the new fragment are
-            // merged to form a packet.
-            let start = self.frags.iter_mut().position(|f| f.update(&frag));
-
-            if let Some(i) = start {
-                // A range of fragments has been found that forms a packet.
-                let total_len = self.frags[i].total_len;
-
-                // debug!("merging {} fragments: total_len={}", self.frags.len() - i + 1, total_len);
-
-                // Merge fragment data buffers.
-                let mut data = Vec::with_capacity(total_len);
-
-                for f in self.frags[i..].iter() {
-                    data.extend_from_slice(&f.data);
-                }
-
-                data.extend_from_slice(&frag.data);
-
-                (self.frags[i].parse_header()?, data.into_boxed_slice())
-            }
-            else {
-                // A range of fragments has not been found that forms a packet.
-                self.push_fragment(frag);
-
-                return None;
-            }
-        };
-
-        // Drop all existing fragments.
-        self.frags.clear();
-
-        let sync = calc_sync_info(stream_info, &header);
-
-        self.last_header = Some(header);
-
-        Some(ParsedPacket { buf: data, sync })
-    }
-
-    fn reset(&mut self) {
-        self.frags.clear();
-        self.last_header = None;
-    }
-}
-
 /// Frame resynchronization information.
 pub struct ResyncInfo {
     /// The timestamp of the first audio frame in the packet.
@@ -206,36 +85,161 @@ impl ResyncInfo {
 pub struct PacketParser {
     /// Stream information.
     info: StreamInfo,
-    /// Frame size moving average.
-    fsma: MovingAverage,
-    /// Packet builder.
-    builder: PacketBuilder,
+    /// Queue of fragments to merge to form a packet.
+    frags: Vec<Fragment>,
+    /// The last valid header.
+    last: Option<FrameHeader>,
+    /// The sizes of the last packets for the moving average frame size.
+    sizes: [usize; 4],
+    /// The total number of packets parsed.
+    count: usize,
 }
 
 impl PacketParser {
-    /// Perform a soft reset of the parser. Call this after a discontinuity in the stream.
-    fn soft_reset(&mut self) {
-        self.builder.reset();
-        self.fsma = Default::default();
+    pub fn new(info: StreamInfo) -> Self {
+        Self { info, ..Default::default() }
+    }
+
+    /// Calculate the resynchronization information for a frame header.
+    fn sync(&self, h: &FrameHeader) -> ResyncInfo {
+        let ts = match h.block_sequence {
+            BlockSequence::BySample(n) => n,
+            BlockSequence::ByFrame(n) => {
+                let fixed = self.info.block_len_min == self.info.block_len_max;
+                let len = if fixed { self.info.block_len_min } else { h.block_num_samples };
+                u64::from(n) * u64::from(len)
+            }
+        };
+        ResyncInfo { ts: Timestamp::new(ts as i64), dur: Duration::from(h.block_num_samples) }
+    }
+
+    /// Push a fragment onto the packet and try to build a complete packet from it. A frame may
+    /// never exceed 16MB as per the FLAC specification, or the maximum frame size stated in the
+    /// stream information block. If an average frame size is established, do not exceed it by a
+    /// factor of 4. Do not exceed a depth of 4 fragments, either.
+    fn packet(&mut self, frag: Fragment, avg: usize) -> Option<Packet> {
+        let (header, data) = if frag.crc_match {
+            // The fragment has a CRC that matches the expected CRC.
+            (frag.parse_header()?, frag.data)
+        }
+        else if let Some(i) = self.frags.iter_mut().position(|f| f.update(&frag)) {
+            // A range of fragments has been found that forms a packet. Merge all fragments from
+            // the matching fragment up-to and including the new fragment.
+            let header = self.frags[i].parse_header()?;
+            let mut data = Vec::with_capacity(self.frags[i].total_len);
+            for f in &self.frags[i..] {
+                data.extend_from_slice(&f.data);
+            }
+            data.extend_from_slice(&frag.data);
+            (header, data.into_boxed_slice())
+        }
+        else {
+            // A range of fragments has not been found that forms a packet.
+            let max = match self.info.frame_byte_len_max {
+                0 => FLAC_MAX_FRAME_SIZE,
+                n => n as usize,
+            };
+            let limit = if avg == 0 { max } else { max.min(4 * avg) };
+            if self.frags.len() >= 4 || self.frags.first().is_some_and(|f| f.total_len > limit) {
+                warn!("dropping fragment: packet exceeds the fragment or size limit");
+                self.frags.remove(0);
+            }
+            self.frags.push(frag);
+            return None;
+        };
+
+        // Drop all existing fragments.
+        self.frags.clear();
+
+        let sync = self.sync(&header);
+        self.last = Some(header);
+        self.sizes[self.count % 4] = data.len();
+        self.count = self.count.wrapping_add(1);
+
+        Some(Packet::new(0, sync.ts, sync.dur, data))
+    }
+
+    /// Parse the next packet from the stream.
+    pub fn parse(&mut self, reader: &mut (impl ReadBytes + SeekBuffered)) -> Result<Option<Packet>> {
+        loop {
+            let n = self.count.min(4);
+            let avg = self.sizes[..n].iter().sum::<usize>().checked_div(n).unwrap_or(0);
+
+            let result = match self.try_read_fragment(reader, avg) {
+                Ok(Some(frag)) => {
+                    if let Some(p) = self.packet(frag, avg) {
+                        return Ok(Some(p));
+                    }
+                    continue;
+                }
+                Ok(None) => {
+                    warn!("synchronization lost");
+                    self.resync(reader).map(|_| ())
+                }
+                Err(e) => Err(e),
+            };
+
+            match result {
+                Ok(()) => continue,
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    // If the required information is available, verify that atleast the expected
+                    // number of audio frames were demuxed.
+                    let truncated = match (self.info.n_samples, self.last.as_ref()) {
+                        (Some(total), Some(h)) => (self.sync(h).next_ts().get() as u64) < total,
+                        _ => false,
+                    };
+                    if truncated {
+                        return Err(Error::IoError(e));
+                    }
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Resync the reader to the start of the next frame.
+    pub fn resync(&mut self, reader: &mut (impl ReadBytes + SeekBuffered)) -> Result<ResyncInfo> {
+        loop {
+            let sync = sync_frame(reader)?;
+            let pos = reader.pos() - 2;
+
+            // Do a strict frame header check with no previous header.
+            let header = read_frame_header(reader, sync)
+                .ok()
+                .filter(|h| strict_frame_header_check(&self.info, h, None));
+
+            if let Some(h) = header {
+                // Rewind the reader back to the start of the frame and reset the parser. The
+                // reader may already be at the start of the frame after a seek, so reset even
+                // when it did not move.
+                reader.seek_buffered(pos);
+                self.frags.clear();
+                self.last = None;
+                self.count = 0;
+                return Ok(self.sync(&h));
+            }
+
+            // If the header check failed, then seek to one byte past the start of the false frame
+            // and continue trying to resynchronize.
+            reader.seek_buffered(pos + 1);
+        }
     }
 
     /// Tries to read a fragment upto the maximum size of a FLAC frame using the reader and returns
     /// it. If a fragment cannot be read, then the reader has lost synchronization and must be
     /// resynchronized.
-    fn try_read_fragment<B>(
+    fn try_read_fragment(
         &self,
-        reader: &mut B,
-        avg_frame_size: usize,
-    ) -> Result<Option<Fragment>>
-    where
-        B: ReadBytes + SeekBuffered,
-    {
+        reader: &mut (impl ReadBytes + SeekBuffered),
+        avg: usize,
+    ) -> Result<Option<Fragment>> {
         // The initial number of bytes to read.
         //
         // For this we use the average frame size clamped to a reasonable size with an added bias of
         // the maximum frame header size so that if the frame size is constant we don't do a second
         // read to synchronize to the next frame header.
-        let init_read_size = avg_frame_size.clamp(1024, 32768) + FLAC_MAX_FRAME_HEADER_SIZE;
+        let init_read_size = avg.clamp(1024, 32768) + FLAC_MAX_FRAME_HEADER_SIZE;
 
         // Buffer in which the fragment will be read.
         let mut buf: Vec<u8> = vec![0; init_read_size];
@@ -269,21 +273,19 @@ impl PacketParser {
                 let frame = &buf[size..end];
 
                 // If the frame buffer passes a quick sanity check, then attempt to parse the
-                // frame header in its entirety.
+                // frame header in its entirety, and perform a strict header check with the last
+                // header for monotonicity.
                 if is_likely_frame_header(frame) {
-                    // Parse the frame header from the frame buffer.
-                    if let Ok(header) = read_frame_header(&mut BufReader::new(&frame[2..]), sync) {
-                        // Get the last header to check monotonicity in the strict header check.
-                        let last_header = self.builder.last_header.as_ref();
+                    let valid = read_frame_header(&mut BufReader::new(&frame[2..]), sync)
+                        .ok()
+                        .filter(|h| strict_frame_header_check(&self.info, h, self.last.as_ref()));
 
-                        // Perform a strict header check.
-                        if strict_frame_header_check(&self.info, &header, last_header) {
-                            // Rewind the reader such that the next read will start on the sync
-                            // word of the frame header.
-                            reader.seek_buffered_rev(end - size);
+                    if valid.is_some() {
+                        // Rewind the reader such that the next read will start on the sync
+                        // word of the frame header.
+                        reader.seek_buffered_rev(end - size);
 
-                            break 'found size;
-                        }
+                        break 'found size;
                     }
                 }
 
@@ -301,10 +303,7 @@ impl PacketParser {
             // Calculate the required buffer size after reading a new 1kB chunk of data, and grow
             // the buffer if necessary.
             let next_read_end = end + 1024;
-
-            if next_read_end > buf.len() {
-                buf.resize(next_read_end, 0);
-            }
+            buf.resize(next_read_end, 0);
 
             // After reading a new chunk of data, reconsider up-to 16 bytes (the maximum FLAC frame
             // header size) of old data such that if a frame header was partially read in the last
@@ -320,177 +319,11 @@ impl PacketParser {
             }
         };
 
-        // trace!(
-        //     "read fragment: len={: >5}, avg_frame_size={: >5}, init_read_size={: >5}, discard={: >5}",
-        //     size,
-        //     avg_frame_size,
-        //     init_read_size,
-        //     end - size
-        // );
-
         // Truncate the buffer at the start of the new frame header.
         buf.truncate(size);
 
         Ok(Fragment::new(buf.into_boxed_slice()))
     }
-
-    /// Reads a fragment using the reader and performs resynchronization when necessary.
-    fn read_fragment<B>(&mut self, reader: &mut B, avg_frame_size: usize) -> Result<Fragment>
-    where
-        B: ReadBytes + SeekBuffered,
-    {
-        loop {
-            if let Some(fragment) = self.try_read_fragment(reader, avg_frame_size)? {
-                return Ok(fragment);
-            }
-
-            // If a fragment could not be read, synchronization was lost. Try to resync.
-            warn!("synchronization lost");
-            let _ = self.resync(reader)?;
-        }
-    }
-
-    /// Reads a fragment or handles end-of-stream using the reader. Performs resynchronization when
-    /// necessary.
-    fn read_fragment_or_eos<B>(
-        &mut self,
-        reader: &mut B,
-        avg_frame_size: usize,
-    ) -> Result<Option<Fragment>>
-    where
-        B: ReadBytes + SeekBuffered,
-    {
-        match self.read_fragment(reader, avg_frame_size) {
-            Ok(fragment) => Ok(Some(fragment)),
-            Err(Error::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                // If the required information is available, verify that atleast the expected number
-                // of audio frames were demuxed.
-                if let Some(num_total_frames) = self.info.n_samples {
-                    if let Some(header) = self.builder.last_header.as_ref() {
-                        let sync = calc_sync_info(&self.info, header);
-
-                        let num_frames = sync.ts + u64::from(sync.dur);
-
-                        if num_frames < num_total_frames {
-                            // Demuxed less frames than expected.
-                            warn!(
-                                "expected {num_total_frames} frames but only read {num_frames} before end of stream"
-                            );
-                            return Err(Error::IoError(err));
-                        }
-                    }
-                }
-
-                Ok(None)
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    /// Parse the next packet from the stream.
-    pub fn parse<B>(&mut self, reader: &mut B) -> Result<Option<Packet>>
-    where
-        B: ReadBytes + SeekBuffered,
-    {
-        let avg_frame_size = self.fsma.average();
-
-        // Update the packet builder with the latest average frame size.
-        self.builder.avg_size = avg_frame_size;
-
-        // Build a packet.
-        let parsed = loop {
-            let fragment = match self.read_fragment_or_eos(reader, avg_frame_size)? {
-                Some(fragment) => fragment,
-                None => return Ok(None),
-            };
-
-            if let Some(packet) = self.builder.try_build(&self.info, fragment) {
-                break packet;
-            }
-        };
-
-        // Update the frame size moving average.
-        self.fsma.push(parsed.buf.len());
-
-        Ok(Some(Packet::new(
-            0,
-            parsed.sync.ts.try_into().expect("flac timestamp is 36-bits maximum"),
-            Duration::from(parsed.sync.dur),
-            parsed.buf,
-        )))
-    }
-
-    /// Resync the reader to the start of the next frame.
-    pub fn resync<B>(&mut self, reader: &mut B) -> Result<ResyncInfo>
-    where
-        B: ReadBytes + SeekBuffered,
-    {
-        let init_pos = reader.pos();
-
-        let mut frame_pos;
-
-        let header = loop {
-            let sync = sync_frame(reader)?;
-
-            frame_pos = reader.pos() - 2;
-
-            if let Ok(header) = read_frame_header(reader, sync) {
-                // Do a strict frame header check with no previous header.
-                if strict_frame_header_check(&self.info, &header, None) {
-                    break header;
-                }
-            }
-
-            // If the header check failed, then seek to one byte past the start of the false frame
-            // and continue trying to resynchronize.
-            reader.seek_buffered(frame_pos + 1);
-        };
-
-        let sync = calc_sync_info(&self.info, &header);
-
-        // Rewind reader back to the start of the frame.
-        reader.seek_buffered(frame_pos);
-
-        // If the reader was moved, soft reset the parser.
-        if init_pos != reader.pos() {
-            self.soft_reset();
-        }
-
-        Ok(ResyncInfo {
-            ts: sync.ts.try_into().expect("flac timestamp is 36-bits maximum"),
-            dur: sync.dur.into(),
-        })
-    }
-
-    /// Reset the packet parser for a new stream.
-    pub fn reset(&mut self, info: StreamInfo) {
-        let max_frame_size =
-            if info.frame_byte_len_max > 0 { Some(info.frame_byte_len_max as usize) } else { None };
-
-        self.info = info;
-        self.builder.max_size = max_frame_size;
-        self.soft_reset();
-    }
-}
-
-fn calc_sync_info(stream_info: &StreamInfo, header: &FrameHeader) -> SyncInfo {
-    let is_fixed = stream_info.block_len_max == stream_info.block_len_min;
-
-    let dur = header.block_num_samples;
-
-    let ts = match header.block_sequence {
-        BlockSequence::BySample(sample) => sample,
-        BlockSequence::ByFrame(frame) if is_fixed => {
-            u64::from(frame) * u64::from(stream_info.block_len_min)
-        }
-        BlockSequence::ByFrame(frame) => {
-            // This should not happen in practice.
-            warn!("got a fixed size frame for a variable stream, the timestamp may be off");
-            u64::from(frame) * u64::from(dur)
-        }
-    };
-
-    SyncInfo { ts, dur }
 }
 
 fn strict_frame_header_check(
@@ -521,23 +354,14 @@ fn strict_frame_header_check(
         && channels as usize == stream_info.channels.count()
 }
 
-#[inline(always)]
-fn may_contain_sync_preamble(buf: &[u8]) -> bool {
-    let mut win = [0u8; 8];
-    win.copy_from_slice(&buf[..8]);
-
-    // If, within the current 8 byte window, no single byte is 0xff then there cannot be a
-    // frame synchronization preamble present.
-    bits::contains_ones_byte_u64(u64::from_ne_bytes(win))
-}
-
 /// Scan for frame synchronization premable, and if one is found, return the position of it in
 /// buf.
 fn scan_for_sync_preamble(buf: &[u8]) -> Option<(usize, u16)> {
     for (p, chunk) in buf.chunks_exact(8).enumerate() {
         // If there is no possibility of a preamble in this chunk (no 0xff byte), then skip to the
         // next chunk.
-        if !may_contain_sync_preamble(chunk) {
+        let word = u64::from_ne_bytes(chunk.try_into().expect("eight bytes"));
+        if !bits::contains_ones_byte_u64(word) {
             continue;
         }
 

@@ -22,4 +22,4 @@ mod parser;
 mod validate;
 
 pub use decoder::FlacDecoder;
-pub use demuxer::FlacReader;
+pub use demuxer::{FlacReader, read_stream_info};

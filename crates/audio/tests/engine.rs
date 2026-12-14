@@ -2,6 +2,9 @@ use navify_audio::{Track, render};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::units::Timestamp;
 use tokio::runtime::{Handle, Runtime};
 
 const RATE: u32 = 48_000;
@@ -260,4 +263,49 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
     assert_eq!(full.len(), 360 * RATE as usize * 2);
     assert!(full.ends_with(&tail));
     assert!(play(359.96875) == full[full.len() - 3000..]);
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn rewind_returns_the_original_flac_frames() {
+    let path = std::env::temp_dir().join(format!("navify-rewind-{}.flac", std::process::id()));
+    let audio = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=d=2:r=48000:a=0.05:seed=123",
+            "-c:a",
+            "flac",
+            "-f",
+            "flac",
+        ])
+        .arg(&path)
+        .output()
+        .expect("FFmpeg");
+    assert!(audio.status.success());
+    let data = std::fs::read(&path).expect("read FLAC");
+    let _ = std::fs::remove_file(&path);
+    let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
+    let mut f = symphonia::default::get_probe()
+        .probe(&Hint::new(), src, Default::default(), Default::default())
+        .expect("FLAC");
+    let read = |f: &mut dyn symphonia::core::formats::FormatReader| {
+        f.next_packet().expect("read").expect("packet").data
+    };
+    let first = read(&mut *f);
+    for _ in 1..10 {
+        drop(read(&mut *f));
+    }
+    let start = SeekTo::Timestamp {
+        ts: Timestamp::ZERO,
+        track_id: 0,
+    };
+    f.seek(SeekMode::Accurate, start).expect("rewind");
+    assert!(
+        read(&mut *f) == first,
+        "Rewind must return the first FLAC frame."
+    );
 }

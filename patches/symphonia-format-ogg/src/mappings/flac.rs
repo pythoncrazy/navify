@@ -8,14 +8,10 @@
 use super::{MapResult, Parser};
 
 use symphonia_common::xiph::audio::flac::{MetadataBlockHeader, MetadataBlockType, StreamInfo};
-use symphonia_core::codecs::CodecParameters;
-use symphonia_core::codecs::audio::well_known::CODEC_ID_FLAC;
-use symphonia_core::codecs::audio::{AudioCodecParameters, VerificationCheck};
 use symphonia_core::errors::Result;
 use symphonia_core::formats::Track;
-use symphonia_core::io::{BufReader, ReadBytes};
+use symphonia_core::io::BufReader;
 use symphonia_core::meta::MetadataBuilder;
-use symphonia_core::units::Duration;
 use symphonia_metadata::embedded::flac::{
     FLAC_METADATA_INFO, read_flac_comment_block, read_flac_picture_block,
 };
@@ -38,30 +34,9 @@ pub(super) fn detect(track: &mut Track, buf: &[u8]) -> Result<Option<Parser>> {
         return Ok(None);
     }
 
-    let extra_data = reader.read_boxed_slice_exact(header.block_len as usize)?;
-    let stream_info = StreamInfo::read(&mut BufReader::new(&extra_data))?;
-
-    // Populate the codec parameters with the information read from the stream information block.
-    let mut codec_params = AudioCodecParameters::new();
-
-    codec_params
-        .for_codec(CODEC_ID_FLAC)
-        .with_extra_data(extra_data)
-        .with_sample_rate(stream_info.sample_rate)
-        .with_bits_per_sample(stream_info.bits_per_sample)
-        .with_channels(stream_info.channels);
-
-    if let Some(md5) = stream_info.md5 {
-        codec_params.with_verification_code(VerificationCheck::Md5(md5));
-    }
-
-    if let Some(num_frames) = stream_info.n_samples {
-        track.with_num_frames(num_frames);
-        // Duration equals the number of frames because the timebase is always 1 / sample rate.
-        track.with_duration(Duration::from(num_frames));
-    }
-
-    track.with_codec_params(CodecParameters::Audio(codec_params));
+    // Populate the codec parameters and track with the information read from the stream
+    // information block.
+    symphonia_bundle_flac::read_stream_info(&mut reader, header.block_len, track)?;
 
     Ok(Some(Parser::Flac))
 }

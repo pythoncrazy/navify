@@ -19,7 +19,7 @@ use symphonia_core::errors::{
 };
 use symphonia_core::formats::prelude::*;
 use symphonia_core::formats::probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable};
-use symphonia_core::formats::util::{SeekIndex, SeekSearchResult};
+use symphonia_core::formats::util::{SeekIndex, SeekPoint, SeekSearchResult};
 use symphonia_core::formats::well_known::FORMAT_ID_FLAC;
 use symphonia_core::io::*;
 use symphonia_core::meta::{Metadata, MetadataBuilder, MetadataLog};
@@ -42,7 +42,7 @@ const FLAC_FORMAT_INFO: FormatInfo = FormatInfo {
 pub struct FlacReader<'s> {
     reader: MediaSourceStream<'s>,
     media_info: MediaInfo,
-    tracks: Vec<Track>,
+    tracks: [Track; 1],
     attachments: Vec<Attachment>,
     chapters: Option<ChapterGroup>,
     metadata: MetadataLog,
@@ -64,26 +64,14 @@ impl<'s> FlacReader<'s> {
         // no technical need for this from the reader's point of view. Additionally, if the
         // reader is fed a stream mid-way there is no StreamInfo block. Therefore, just read
         // all metadata blocks and handle the StreamInfo block as it comes.
-        let flac = FlacReader::init_with_metadata(mss, opts)?;
-
-        // Make sure that there is atleast one StreamInfo block.
-        if flac.tracks.is_empty() {
-            return decode_error("flac: no stream info block");
-        }
-
-        Ok(flac)
-    }
-
-    /// Reads all the metadata blocks, returning a fully populated `FlacReader`.
-    fn init_with_metadata(mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
         let mut metadata_builder = MetadataBuilder::new(FLAC_METADATA_INFO);
 
         let mut reader = mss;
-        let mut track = None;
+        let mut track = Track::new(0);
+        let mut info = None;
         let mut attachments = Vec::new();
         let mut chapters = None;
         let mut index = None;
-        let mut parser = Default::default();
 
         loop {
             let header = MetadataBlockHeader::read(&mut reader)?;
@@ -96,12 +84,10 @@ impl<'s> FlacReader<'s> {
                 // The StreamInfo block is parsed into a track.
                 MetadataBlockType::StreamInfo => {
                     // Only a single stream information block is allowed.
-                    if track.is_none() {
-                        track = Some(read_stream_info_block(&mut block_stream, &mut parser)?);
-                    }
-                    else {
+                    if info.is_some() {
                         return decode_error("flac: found more than one stream info block");
                     }
+                    info = Some(read_stream_info(&mut block_stream, header.block_len, &mut track)?);
                 }
                 MetadataBlockType::Application => {
                     let vendor_data =
@@ -128,7 +114,7 @@ impl<'s> FlacReader<'s> {
                     // A cuesheet block must appear before the stream information block so that the
                     // timebase is known to calculate the cue times. This should always be the case
                     // since the stream information block must always be the first metadata block.
-                    if let Some(tb) = track.as_ref().and_then(|track| track.time_base) {
+                    if let Some(tb) = track.time_base {
                         chapters = Some(read_flac_cuesheet_block(&mut block_stream, tb)?);
                     }
                     else {
@@ -140,23 +126,22 @@ impl<'s> FlacReader<'s> {
                     metadata_builder.add_visual(read_flac_picture_block(&mut block_stream)?);
                 }
                 // Padding blocks are skipped.
-                MetadataBlockType::Padding => {
-                    block_stream.ignore_bytes(u64::from(header.block_len))?;
-                }
+                MetadataBlockType::Padding => (),
                 // Unknown block encountered. Skip these blocks as they may be part of a future
-                // version of FLAC, but  print a message.
+                // version of FLAC, but print a message.
                 MetadataBlockType::Unknown(id) => {
-                    block_stream.ignore_bytes(u64::from(header.block_len))?;
                     info!("ignoring {} bytes of block width id={}.", header.block_len, id);
                 }
             }
 
             // If the stated block length is longer than the number of bytes from the block read,
-            // ignore the remaining unread data.
+            // ignore the remaining unread data. Padding and unknown blocks are never read.
             let block_unread_len = block_stream.bytes_available();
 
             if block_unread_len > 0 {
-                info!("under read block by {block_unread_len} bytes.");
+                if !matches!(header.block_type, MetadataBlockType::Padding | MetadataBlockType::Unknown(_)) {
+                    info!("under read block by {block_unread_len} bytes.");
+                }
                 block_stream.ignore_bytes(block_unread_len)?;
             }
 
@@ -166,16 +151,16 @@ impl<'s> FlacReader<'s> {
             }
         }
 
-        // A single stream information block is mandatory. So it is an error for track to be `None`
-        // after iterating over all metadata blocks.
-        let Some(track) = track
-        else {
+        // A single stream information block is mandatory.
+        let Some(info) = info else {
             return decode_error("flac: missing stream info block");
         };
 
         // Commit any read metadata to the metadata log.
         let mut metadata = opts.external_data.metadata.unwrap_or_default();
         metadata.push(metadata_builder.build());
+
+        let mut parser = PacketParser::new(info);
 
         // Synchronize the packet parser to the first audio frame.
         let _ = parser.resync(&mut reader)?;
@@ -187,7 +172,7 @@ impl<'s> FlacReader<'s> {
         Ok(FlacReader {
             reader,
             media_info: MediaInfo::from_track(&track),
-            tracks: vec![track],
+            tracks: [track],
             attachments,
             chapters,
             metadata,
@@ -247,10 +232,7 @@ impl FormatReader for FlacReader<'_> {
     }
 
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
-        let Some(track) = self.tracks.first()
-        else {
-            return seek_error(SeekErrorKind::Unseekable);
-        };
+        let track = &self.tracks[0];
 
         // Get the timestamp of the desired audio frame.
         let ts = match to {
@@ -292,6 +274,16 @@ impl FormatReader for FlacReader<'_> {
             let mut start_byte_offset = self.first_frame_offset;
             let mut end_byte_offset = self.reader.seek(SeekFrom::End(0))?;
 
+            // Validate seek table offsets before arithmetic. They must form a stream position
+            // with the first frame offset, within the end of the stream.
+            let file_end = end_byte_offset;
+            let offset = |p: SeekPoint| {
+                self.first_frame_offset
+                    .checked_add(p.byte_offset)
+                    .filter(|&v| v <= file_end)
+                    .ok_or(Error::DecodeError("flac: invalid seek offset"))
+            };
+
             // If there is an index, use it to refine the binary search range.
             let (mut lo_ts, mut hi_ts) = (0, track.num_frames.map_or(0, |n| n as i64));
             if let Some(ref index) = self.index {
@@ -299,23 +291,27 @@ impl FormatReader for FlacReader<'_> {
                 match index.search(ts) {
                     // Search from the start of stream up-to an ending point.
                     SeekSearchResult::Upper(upper) => {
-                        end_byte_offset = self.first_frame_offset + upper.byte_offset;
+                        end_byte_offset = offset(upper)?;
                         hi_ts = upper.frame_ts.get();
                     }
                     // Search from a starting point up-to the end of the stream.
                     SeekSearchResult::Lower(lower) => {
-                        start_byte_offset = self.first_frame_offset + lower.byte_offset;
+                        start_byte_offset = offset(lower)?;
                         lo_ts = lower.frame_ts.get();
                     }
                     // Search between two points of the stream.
                     SeekSearchResult::Range(lower, upper) => {
-                        start_byte_offset = self.first_frame_offset + lower.byte_offset;
-                        end_byte_offset = self.first_frame_offset + upper.byte_offset;
+                        start_byte_offset = offset(lower)?;
+                        end_byte_offset = offset(upper)?;
                         (lo_ts, hi_ts) = (lower.frame_ts.get(), upper.frame_ts.get());
                     }
                     // Search the entire stream (default behaviour, so do nothing).
                     SeekSearchResult::Stream => (),
                 }
+            }
+
+            if start_byte_offset > end_byte_offset {
+                return decode_error("flac: invalid seek range");
             }
 
             // Navify: interpolate the first steps from the timestamps of the range ends, and aim
@@ -327,12 +323,12 @@ impl FormatReader for FlacReader<'_> {
                 let range = (end_byte_offset - start_byte_offset) as f64;
                 let per_ts = range / (hi_ts - lo_ts).max(1) as f64;
                 let mid_byte_offset = if steps < 3 && hi_ts > lo_ts {
-                    let at = (target - lo_ts) as f64 * per_ts - (near / 4) as f64;
+                    let at = target.saturating_sub(lo_ts) as f64 * per_ts - (near / 4) as f64;
                     start_byte_offset
                         + (at.max(0.0) as u64).min(end_byte_offset - start_byte_offset - 8096)
                 }
                 else {
-                    (start_byte_offset + end_byte_offset) / 2
+                    start_byte_offset + (end_byte_offset - start_byte_offset) / 2
                 };
                 steps += 1;
                 self.reader.seek(SeekFrom::Start(mid_byte_offset))?;
@@ -343,7 +339,7 @@ impl FormatReader for FlacReader<'_> {
                     end_byte_offset = mid_byte_offset;
                     hi_ts = sync.ts.get();
                 }
-                else if ts >= sync.ts && ts < sync.next_ts() {
+                else if ts < sync.next_ts() {
                     debug!("seeked to ts={} (delta={})", sync.ts, sync.ts.saturating_delta(ts));
 
                     return Ok(SeekedTo { track_id: 0, actual_ts: sync.ts, required_ts: ts });
@@ -351,7 +347,7 @@ impl FormatReader for FlacReader<'_> {
                 else {
                     start_byte_offset = mid_byte_offset;
                     lo_ts = sync.next_ts().get();
-                    if steps <= 3 && ((target - lo_ts) as f64 * per_ts) < (near / 2) as f64 {
+                    if steps <= 3 && (target.saturating_sub(lo_ts) as f64 * per_ts) < (near / 2) as f64 {
                         break;
                     }
                 }
@@ -399,7 +395,7 @@ impl FormatReader for FlacReader<'_> {
                 }
             }
             // The desired timestamp is contained within the current packet.
-            else if ts >= sync.ts && ts < sync.next_ts() {
+            else if ts < sync.next_ts() {
                 break sync;
             }
 
@@ -420,20 +416,17 @@ impl FormatReader for FlacReader<'_> {
     }
 }
 
-/// Reads a StreamInfo block and populates the reader with stream information.
-fn read_stream_info_block<B: ReadBytes + FiniteStream>(
-    reader: &mut B,
-    parser: &mut PacketParser,
-) -> Result<Track> {
+/// Reads a StreamInfo block and populates the track with the stream information.
+pub fn read_stream_info(reader: &mut impl ReadBytes, len: u32, track: &mut Track) -> Result<StreamInfo> {
     // Ensure the block length is correct for a stream information block before allocating a
     // buffer for it.
-    if !StreamInfo::is_valid_size(reader.byte_len()) {
+    if !StreamInfo::is_valid_size(u64::from(len)) {
         return decode_error("flac: invalid stream info block size");
     }
 
     // Read the stream information block as a boxed slice so that it may be attached as extra
     // data on the codec parameters.
-    let extra_data = reader.read_boxed_slice_exact(reader.byte_len() as usize)?;
+    let extra_data = reader.read_boxed_slice_exact(len as usize)?;
 
     // Parse the stream info block.
     let info = StreamInfo::read(&mut BufReader::new(&extra_data))?;
@@ -452,9 +445,6 @@ fn read_stream_info_block<B: ReadBytes + FiniteStream>(
         codec_params.with_verification_code(VerificationCheck::Md5(md5));
     }
 
-    // Populate the track.
-    let mut track = Track::new(0);
-
     track.with_codec_params(CodecParameters::Audio(codec_params));
 
     // Total samples per channel (also the total number of frames) is optional.
@@ -464,8 +454,5 @@ fn read_stream_info_block<B: ReadBytes + FiniteStream>(
         track.with_duration(Duration::from(num_frames));
     }
 
-    // Reset the packet parser.
-    parser.reset(info);
-
-    Ok(track)
+    Ok(info)
 }

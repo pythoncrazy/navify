@@ -35,6 +35,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo test --locked -p navify-audio --test engine seeking_in_a_long_vorbis_stream -- --ignored
+          cargo test --locked -p navify-audio --test engine rewind_returns_the_original_flac_frames -- --ignored
           cargo build --locked --bin navify
           python3 tests/desktop.py target/debug/navify
 
