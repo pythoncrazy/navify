@@ -1966,7 +1966,7 @@ impl App {
                 order = self.pl_rows(key).cloned();
                 Tracks::Playlist(page()?.downcast().ok()?)
             }
-            "songs" if !self.partial(key) => match page()?.downcast::<Vec<u32>>() {
+            "songs" => match page()?.downcast::<Vec<u32>>() {
                 Ok(rows) => {
                     order = Some(rows);
                     Tracks::Catalog(self.catalog.as_ref()?.data.clone())
@@ -3268,8 +3268,7 @@ impl App {
                     };
                     o.splice(at..at, new);
                 }
-                self.queue_next_refresh();
-                return Task::batch([self.save_later(), self.toast("Added to queue")]);
+                return Task::batch([self.queue_edited(), self.toast("Added to queue")]);
             }
             Message::QDel(i) => {
                 (self.qmove, self.menu) = (None, None);
@@ -3283,8 +3282,7 @@ impl App {
                     o.iter_mut().filter(|x| **x > ri).for_each(|x| *x -= 1);
                 }
                 self.index -= (i < self.index) as usize;
-                self.queue_next_refresh();
-                return self.save_later();
+                return self.queue_edited();
             }
             Message::Menu(kind) => {
                 let (x, y) = match *kind {
@@ -3618,44 +3616,7 @@ impl App {
                 tasks.push(later(0.15, task(rest)));
                 return Task::batch(tasks);
             }
-            Message::PlayCtx(route, mode) => {
-                self.menu = None;
-                let mode = [mode, self.cfg.settings.play_mode][usize::from(mode == 0)];
-                if mode < 2
-                    && let Some((rows, src)) = self.songs_of(&route)
-                    && !rows.is_empty()
-                {
-                    let sh = mode == 1 || self.shuffle.is_some();
-                    if let Some(queue) = self.shared_queue(&route) {
-                        let src = src.to_owned();
-                        self.ctx = route;
-                        return self.start(queue, src, if sh { usize::MAX } else { 0 }, sh);
-                    }
-                    if !sh && self.partial(&route) {
-                        return self.play_part(
-                            route,
-                            rows.iter().cloned().collect(),
-                            src.to_owned(),
-                            0,
-                            false,
-                        );
-                    }
-                }
-                let key = route.clone();
-                let play = move |a: &mut App, v, src| {
-                    if mode < 2 {
-                        a.ctx = key;
-                    }
-                    a.play_songs(v, src, mode)
-                };
-                return self.ctx_songs(
-                    route,
-                    mode < 2,
-                    "Nothing to play.",
-                    "Could not play.",
-                    play,
-                );
-            }
+            Message::PlayCtx(key, mode) => return self.play_from(key, mode, None),
             Message::LibMenu(route) => {
                 let kind = match route.split_once(':') {
                     Some(("playlist", id)) => self.playlist(id).cloned().map(MenuKind::Playlist),
@@ -3723,30 +3684,7 @@ impl App {
                     return self.update(Message::PlRemove(idx));
                 }
             }
-            Message::PlayAt(key, n) => {
-                let Some((list, src)) = self.songs_of(&key) else {
-                    return self.update(Message::PlayCtx(key, 0));
-                };
-                if list.get(n).is_none_or(|s| s.is_dir) {
-                    return Task::none();
-                }
-                let m = self.cfg.settings.play_mode;
-                if let 2 | 3 = m {
-                    return self.play_songs(vec![list.at(n).clone()], src.to_owned(), m);
-                }
-                let sh = m == 1 || self.shuffle.is_some();
-                let src = src.to_owned();
-                if let Some(queue) = self.shared_queue(&key) {
-                    self.ctx = key;
-                    return self.start(queue, src, n, sh);
-                }
-                let list: Vec<Song> = list.iter().cloned().collect();
-                if self.partial(&key) {
-                    return self.play_part(key, list, src, n, sh);
-                }
-                self.ctx = key;
-                return self.start(list.into(), src, n, sh);
-            }
+            Message::PlayAt(key, n) => return self.play_from(key, 0, Some(n)),
             Message::Arrow(up) if self.menu.is_some() => return self.focus_move(up),
             Message::Arrow(_) if self.modal.is_some() => {}
             Message::Arrow(up) => {
@@ -3866,16 +3804,18 @@ impl App {
         let Some((f, t)) = self.qmove.take().filter(ok) else {
             return Task::none();
         };
-        fn move_row<T>(v: &mut Vec<T>, f: usize, t: usize) {
-            let x = v.remove(f);
-            v.insert(t, x);
+        fn move_row<T>(v: &mut [T], f: usize, t: usize) {
+            if f < t {
+                v[f..=t].rotate_left(1);
+            } else {
+                v[t..=f].rotate_right(1);
+            }
         }
         match self.shuffle.as_mut() {
             Some(o) => move_row(o, f, t),
-            None => move_row(Arc::make_mut(self.queue.order()), f, t),
+            None => move_row(Arc::make_mut(self.queue.order()).as_mut_slice(), f, t),
         }
-        self.queue_next_refresh();
-        self.save_later()
+        self.queue_edited()
     }
 
     pub fn q_clear(&mut self) -> Task<Message> {
@@ -4152,7 +4092,7 @@ impl App {
     fn play_part(
         &mut self,
         key: String,
-        part: Vec<Song>,
+        part: Queue,
         src: String,
         n: usize,
         sh: bool,
@@ -4166,18 +4106,10 @@ impl App {
             return self.ctx_songs(key, true, "Nothing to play.", "Could not play.", start);
         }
         self.ctx.clone_from(&key);
-        let now = self.start(part.into(), src, n, sh);
+        let now = self.start(part, src, n, sh);
         let order = self.shuffle.clone();
-        let original = self.queue.order().clone();
         let rest = move |a: &mut App, v: Vec<Song>, _| {
-            if !a
-                .queue
-                .order
-                .as_ref()
-                .is_some_and(|v| Arc::ptr_eq(v, &original))
-                || a.shuffle != order
-                || a.queue.is_empty()
-            {
+            if a.shuffle != order || a.queue.is_empty() {
                 return Task::none();
             }
             let mut v = v;
@@ -4228,12 +4160,62 @@ impl App {
         Task::batch([now, rest])
     }
 
-    fn play_songs(&mut self, songs: Vec<Song>, src: String, mode: u8) -> Task<Message> {
-        if mode >= 2 {
-            return self.update(Message::Queue(songs, mode == 3));
+    fn queue_edited(&mut self) -> Task<Message> {
+        if self.play_stop.is_some() {
+            self.replace_play();
         }
+        self.queue_next_refresh();
+        self.save_later()
+    }
+
+    fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Task<Message> {
+        let mode = if mode == 0 {
+            self.cfg.settings.play_mode
+        } else {
+            mode
+        };
         let sh = mode == 1 || self.shuffle.is_some();
-        self.start(songs.into(), src, if sh { usize::MAX } else { 0 }, sh)
+        let n = row.unwrap_or(if sh { usize::MAX } else { 0 });
+        if row.is_none() {
+            self.menu = None;
+        }
+        if let Some((list, src)) = self.songs_of(&key) {
+            if let Some(i) = row {
+                let Some(song) = list.get(i).filter(|s| !s.is_dir) else {
+                    return Task::none();
+                };
+                if mode >= 2 {
+                    return self.update(Message::Queue(vec![song.clone()], mode == 3));
+                }
+            }
+            let partial = self.partial(&key);
+            if mode < 2
+                && !list.is_empty()
+                && !(partial && sh && row.is_none())
+                && let Some(queue) = self
+                    .shared_queue(&key)
+                    .or_else(|| row.map(|_| Queue::from(list.iter().cloned().collect::<Vec<_>>())))
+            {
+                let src = src.to_owned();
+                if partial {
+                    return self.play_part(key, queue, src, n, sh);
+                }
+                self.ctx = key;
+                return self.start(queue, src, n, sh);
+            }
+        } else if row.is_some() {
+            return self.update(Message::PlayCtx(key, 0));
+        }
+        let ctx = key.clone();
+        let play = move |a: &mut App, v: Vec<Song>, src| {
+            if mode >= 2 {
+                return a.update(Message::Queue(v, mode == 3));
+            }
+            a.ctx = ctx;
+            let sh = mode == 1 || a.shuffle.is_some();
+            a.start(v.into(), src, if sh { usize::MAX } else { 0 }, sh)
+        };
+        self.ctx_songs(key, mode < 2, "Nothing to play.", "Could not play.", play)
     }
 
     pub fn view(&self) -> iced::Element<'_, Message> {
@@ -4945,18 +4927,6 @@ fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
             .map(|s| s.id.as_str())
             .eq(["2", "5", "8", "11", "14", "17", "20", "23", "1", "4"])
     );
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn a_new_queue_stops_the_previous_download() {
-    let mut a = test_app();
-    let t = a.update(Message::PlayCtx("songs".into(), 0));
-    assert!(a.play_stop.is_some());
-    let _ = a.q_clear();
-    assert!(a.play_stop.is_none());
-    drain(&mut a, t, |_| false).await;
-    assert!(a.toast.is_none() && a.queue.is_empty());
 }
 
 #[cfg(test)]

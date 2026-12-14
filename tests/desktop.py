@@ -29,6 +29,8 @@ covers = []
 extensions = ["songLyrics"]
 restored = ["a+b", "c &d", "a+b"]
 writes = []
+pages = []
+replied = threading.Event()
 total = 5003
 
 
@@ -40,6 +42,7 @@ class Library(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        delayed = False
         url = urlsplit(self.path)
         method = url.path.split("/")[-1]
         encoded = self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
@@ -47,7 +50,7 @@ class Library(BaseHTTPRequestHandler):
             query = self.rfile.read(int(self.headers["Content-Length"])).decode()
         else:
             query = url.query
-        args = parse_qs(query)
+        args = parse_qs(query, keep_blank_values=method == "savePlayQueue")
         q = {k: v[0] for k, v in args.items()}
         key = q.get("id", q.get("query", q.get("artist")))
         requests.append((method, key))
@@ -67,6 +70,8 @@ class Library(BaseHTTPRequestHandler):
         elif method == "search3" and "songOffset" in q and not q.get("query"):
             start, size = int(q["songOffset"]), int(q["songCount"])
             if size > 100:
+                pages.append(start)
+                delayed = True
                 loading.set()
                 complete.wait(15)
             end = min(start + min(size, 1700), total)
@@ -120,8 +125,15 @@ class Library(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "image/png" if image else "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            if not delayed or self.server.case not in ("clear", "move"):
+                raise
+        finally:
+            if delayed:
+                replied.set()
 
 
 def desktop(app, case):
@@ -153,8 +165,44 @@ def desktop(app, case):
             assert time.monotonic() < until, f"The view did not return to its previous state: {area}"
             time.sleep(0.1)
 
+    def play_partial():
+        x("mousemove", 488, 605, "click", "--repeat", 2, "--delay", 90, 1, "mousemove", 5, 5)
+        assert loading.wait(5)
+        wait("s1", "stream")
+        x("key", "space")
+        wait("s0", "savePlayQueue")
+        assert saves == [("s1", [f"s{i}" for i in range(100)])], saves
+
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
+    if case in ("clear", "move"):
+        wait(None, "getStarred2")
+        wait("newest0")
+        click(140, 308)
+        wait("s1")
+        play_partial()
+        x("key", "alt+shift+q", "sleep", 0.45)
+        if case == "clear":
+            click(1211, 257)
+            expected = ([""], ["0"], [])
+        else:
+            third = pixels("95x30+1028+356")
+            assert third != pixels("95x30+1028+292")
+            x("mousemove", 1060, 308, "mousedown", 1, "sleep", 0.2, "mousemove", 1060, 340,
+              "sleep", 0.1, "mousemove", 1060, 372, "sleep", 0.1, "mousemove", 1060, 404,
+              "sleep", 0.1, "mousemove", 1060, 436, "sleep", 0.2, "mouseup", 1, "mousemove", 5, 5)
+            wait_pixels("95x30+1028+292", third)
+            ids = [f"s{i}" for i in range(100)]
+            ids.insert(4, ids.pop(2))
+            expected = (["s1"], writes[0][6], ids)
+        complete.set()
+        assert replied.wait(5)
+        time.sleep(0.55)
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        assert pages == [0], (case, pages)
+        assert len(writes) == 2 and writes[-1][5:] == expected, writes
+        return
     if case == "keys":
         wait(None, "getStarred2")
         x("mousemove", 5, 5, "key", "ctrl+comma")
@@ -242,12 +290,7 @@ def desktop(app, case):
         assert ("s0", "128") in covers and ("s1", "128") in covers
         assert all(k for k, _ in covers), covers
         assert ("getCoverArt", "s99") not in requests
-        x("mousemove", 488, 605, "click", "--repeat", 2, "--delay", 90, 1, "mousemove", 5, 5)
-        assert loading.wait(5)
-        wait("s1", "stream")
-        x("key", "space")
-        wait("s0", "savePlayQueue")
-        assert saves[-1] == ("s1", [f"s{i}" for i in range(100)]), saves[-1]
+        play_partial()
         complete.set()
         wait("s0", "savePlayQueue", 2)
         assert saves[-1] == ("s1", [f"s{i}" for i in range(total)]), saves[-1][:1]
@@ -447,7 +490,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
-        for case in ("cold", "warm", "get", "post", "keys"):
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -458,17 +501,18 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             removals.clear()
             covers.clear()
             writes.clear()
+            pages.clear()
+            replied.clear()
+            server.case = case
             extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
-            if case in ("get", "post"):
+            if case not in ("cold", "warm"):
                 refresh.set()
-                server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
-                                    current=restored[1], position=6234 if case == "get" else 6233)
-                server_cfg.update(user="test user", ext=extensions)
-                config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
-            if case == "keys":
-                refresh.set()
+                env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case))
                 server.queue = dict(entry=[])
-                server_cfg.update(ext=extensions)
+                if case in ("get", "post"):
+                    server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
+                                        current=restored[1], position=6234 if case == "get" else 6233)
+                server_cfg.update(user="test user", ext=extensions)
                 config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
