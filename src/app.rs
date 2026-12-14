@@ -44,7 +44,7 @@ pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
     scan: String,
     hay: crate::api::Hay,
-    albums: HashMap<String, u32>,
+    album_ids: Vec<u32>,
     by_album: Vec<u32>,
     orders: HashMap<&'static str, Arc<Vec<u32>>>,
     ids: Vec<u32>,
@@ -63,11 +63,8 @@ impl Catalog {
         let range = |n: usize| (0..u32::try_from(n).expect("catalog size")).collect::<Vec<_>>();
         let mut ids = range(songs.len());
         ids.sort_unstable_by_key(|&i| (&songs[i as usize].id, i));
-        let albums_by_id = albums
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (a.id.clone(), u32::try_from(i).expect("catalog size")))
-            .collect();
+        let mut album_ids = range(albums.len());
+        album_ids.sort_unstable_by_key(|&i| (&albums[i as usize].id, i));
         let mut by_album = range(songs.len());
         by_album.sort_unstable_by_key(|&i| {
             let s = &songs[i as usize];
@@ -119,9 +116,9 @@ impl Catalog {
         let base = orders["songs:album"].clone();
         low_order!("songs:artist", songs, base.as_ref().clone(), s => s.artist, |_| ());
         order!("songs:year", songs, base.as_ref().clone(), sort_by_key, s => s.year);
-        order!("songs:newest", songs, s => Reverse(&s.created));
+        order!("songs:newest", songs, range(songs.len()), sort_by_key, s => Reverse(&s.created));
         order!("songs:random", songs, s => SEED.hash_one(&s.id));
-        order!("albums:newest", albums, a => Reverse(&a.created));
+        order!("albums:newest", albums, range(albums.len()), sort_by_key, a => Reverse(&a.created));
         low_order!("albums:name", albums, range(albums.len()), a => a.name, |_| ());
         low_order!("albums:artist", albums, range(albums.len()), a => a.artist, |a| a.year);
         order!("albums:year", albums, orders["albums:name"].as_ref().clone(), sort_by_key, a => a.year);
@@ -131,7 +128,7 @@ impl Catalog {
             data: Arc::new(data),
             scan,
             hay,
-            albums: albums_by_id,
+            album_ids,
             by_album,
             orders,
             ids,
@@ -141,16 +138,11 @@ impl Catalog {
     }
 
     fn song(&self, id: &str) -> Option<&Song> {
-        let all = &self.data.2;
-        let i = self
-            .ids
-            .partition_point(|&n| all[n as usize].id.as_str() <= id);
-        let s = &all[*self.ids.get(i.checked_sub(1)?)? as usize];
-        (s.id == id).then_some(s)
+        by_id(&self.data.2, &self.ids, id, |s| &s.id)
     }
 
     fn album(&self, id: &str) -> Option<&Album> {
-        self.albums.get(id).map(|&i| &self.data.1[i as usize])
+        by_id(&self.data.1, &self.album_ids, id, |a| &a.id)
     }
 
     fn releases(&self, id: &str) -> Vec<Album> {
@@ -159,6 +151,12 @@ impl Catalog {
         releases(&mut v);
         v
     }
+}
+
+fn by_id<'a, T>(rows: &'a [T], ids: &[u32], id: &str, key: impl Fn(&T) -> &str) -> Option<&'a T> {
+    let i = ids.partition_point(|&n| key(&rows[n as usize]) <= id);
+    let row = &rows[*ids.get(i.checked_sub(1)?)? as usize];
+    (key(row) == id).then_some(row)
 }
 
 fn releases(albums: &mut [Album]) {
@@ -3850,7 +3848,7 @@ impl App {
                 let held = r.strip_prefix("album:").is_some_and(|id| {
                     self.catalog
                         .as_ref()
-                        .is_some_and(|c| c.albums.contains_key(id))
+                        .is_some_and(|c| c.album(id).is_some())
                 });
                 let keys = std::iter::once(key.clone()).filter(|_| !held).chain(more);
                 let mut tasks: Vec<_> = keys.map(|k| self.request(&k, 0)).collect();

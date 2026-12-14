@@ -566,13 +566,6 @@ fn shelf_rows(albums: &[Album], n: usize, chip: u8) -> Vec<usize> {
         .collect()
 }
 
-pub fn disc_shelf<'a>(app: &App, albums: &'a [Album]) -> Vec<&'a Album> {
-    shelf_rows(albums, app.grid().0, app.disc_chip)
-        .into_iter()
-        .map(|i| &albums[i])
-        .collect()
-}
-
 fn disc_args(app: &App) -> Option<(&str, &str, &Artist, &[Album])> {
     let arg = app.route.strip_prefix("discography:")?;
     let (id, f) = arg.split_once(':').unwrap_or((arg, "all"));

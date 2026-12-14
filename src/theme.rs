@@ -133,7 +133,6 @@ pub mod icon {
     pub const GRID: char = '\u{e0ff}';
     pub const GRID9: char = '\u{e3b1}';
     pub const DOWN: char = '\u{e06d}';
-    pub const UP: char = '\u{e070}';
     pub const INFO: char = '\u{e0f9}';
     pub const GLOBE: char = '\u{e0e8}';
     pub const LOCK: char = '\u{e10b}';
