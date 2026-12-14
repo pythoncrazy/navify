@@ -19,9 +19,10 @@ impl Pipeline {
         pixels: &mut tiny_skia::PixmapMut<'_>,
         clip: Rectangle,
     ) {
-        let mask = |bounds: Rectangle, clip: Rectangle| {
-            clip.intersects(&bounds)
-                .then(|| (!bounds.is_within(&clip)).then(|| area(clip)))
+        let mask = |bounds: Rectangle, visible: Rectangle| {
+            visible.intersects(&bounds).then(|| {
+                area(if bounds.is_within(&visible) { clip } else { visible })
+            })
         };
         let mut render = |buffer: &cosmic_text::Buffer,
                           position: Point,
@@ -172,7 +173,7 @@ fn draw(
     position: Point,
     color: Color,
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip_mask: Option<[i32; 4]>,
+    clip_mask: [i32; 4],
     transformation: Transformation,
 ) {
     let position = position * transformation;
@@ -207,7 +208,7 @@ fn draw(
                     + (run.line_y * transformation.scale_factor()).round()
                         as i32;
 
-                blit(pixels, x, y, pixmap, opacity, clip_mask);
+                blit(pixels, x, y, pixmap, opacity, Some(clip_mask));
             }
         }
     }
@@ -333,4 +334,38 @@ pub(crate) fn blit(
             }
         }
     }
+}
+
+#[test]
+fn partial_redraw_does_not_darken_the_first_letter() {
+    use crate::core::text::Paragraph as _;
+    use crate::core::{Font, Pixels, Text as CoreText};
+    use crate::graphics::text::Paragraph;
+
+    let bytes = include_bytes!("../../../assets/fonts/Figtree-Regular.ttf");
+    font_system().write().expect("font system").load_font(bytes.as_slice().into());
+    let text = Paragraph::with_text(CoreText {
+        content: "Jan 1, 2025",
+        bounds: Size::new(160., 32.),
+        size: Pixels(14.),
+        font: Font::with_name("Figtree"),
+        line_height: Default::default(),
+        align_x: Alignment::Left,
+        align_y: alignment::Vertical::Top,
+        shaping: Default::default(),
+        wrapping: Default::default(),
+    });
+    let mut frame = tiny_skia::Pixmap::new(200, 48).expect("frame");
+    let pos = Point::new(20.75, 8.);
+    let bounds = Rectangle::new(pos, Size::new(160., 32.));
+    let paragraph = crate::graphics::Text::Paragraph {
+        paragraph: text.downgrade(),
+        position: pos,
+        color: Color::WHITE,
+        clip_bounds: Rectangle::INFINITE,
+        transformation: Transformation::IDENTITY,
+    };
+    Pipeline::default().draw(&paragraph, Transformation::IDENTITY, &mut frame.as_mut(), bounds);
+    assert!(frame.pixels().iter().any(|p| p.alpha() > 0));
+    assert!(frame.pixels().chunks_exact(200).all(|row| row[..21].iter().all(|p| p.alpha() == 0)));
 }
