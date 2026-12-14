@@ -481,9 +481,16 @@ fn load_data(server: &str) -> Cache {
             };
         }
         let mut d = stored!(k, de)?;
-        if let Some((_, albums)) =
-            Arc::get_mut(&mut d).and_then(|d| d.downcast_mut::<(Artist, Vec<Album>)>())
-        {
+        drop(v);
+        let page = Arc::get_mut(&mut d).expect("new cache entry");
+        if let Some(lib) = page.downcast_mut::<Lib>() {
+            Arc::make_mut(&mut lib.songs).shrink_to_fit();
+        } else if let Some((_, songs)) = page.downcast_mut::<(Playlist, Vec<Song>)>() {
+            songs.shrink_to_fit();
+        } else if let Some((_, songs)) = page.downcast_mut::<(Album, Vec<Song>)>() {
+            songs.shrink_to_fit();
+        } else if let Some((_, albums)) = page.downcast_mut::<(Artist, Vec<Album>)>() {
+            albums.shrink_to_fit();
             releases(albums);
         }
         Some((k, (now, d)))
