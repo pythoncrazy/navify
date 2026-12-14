@@ -73,7 +73,34 @@ impl Catalog {
             let s = &songs[i as usize];
             (&s.album_id, s.disc, s.track, i)
         });
-        let low = |s: &str| s.to_lowercase();
+        fn apply<T, K>(f: impl Fn(&T) -> K, x: &T) -> K {
+            f(x)
+        }
+        macro_rules! low_order {
+            ($key:literal, $rows:ident, $start:expr, $x:ident => $field:expr, $extra:expr) => {{
+                let mut text = Vec::new();
+                let mut ends = Vec::with_capacity($rows.len() + 1);
+                ends.push(0u32);
+                for $x in $rows.iter() {
+                    let s = &$field;
+                    if s.is_ascii() {
+                        let at = text.len();
+                        text.extend_from_slice(s.as_bytes());
+                        text[at..].make_ascii_lowercase();
+                    } else {
+                        text.extend_from_slice(s.to_lowercase().as_bytes());
+                    }
+                    ends.push(u32::try_from(text.len()).expect("catalog key size"));
+                }
+                let part = |i: u32| &text[ends[i as usize] as usize..ends[i as usize + 1] as usize];
+                let mut v = $start;
+                v.sort_by(|&a, &b| {
+                    let (x, y) = (&$rows[a as usize], &$rows[b as usize]);
+                    (part(a), apply($extra, x)).cmp(&(part(b), apply($extra, y)))
+                });
+                orders.insert($key, Arc::new(v));
+            }};
+        }
         macro_rules! order {
             ($key:literal, $rows:ident, $x:ident => $field:expr) => {
                 order!($key, $rows, range($rows.len()), sort_by_cached_key, $x => $field)
@@ -87,19 +114,19 @@ impl Catalog {
                 orders.insert($key, Arc::new(v));
             }};
         }
-        order!("songs:name", songs, s => low(&s.title));
-        order!("songs:album", songs, s => (low(&s.album), s.disc, s.track));
+        low_order!("songs:name", songs, range(songs.len()), s => s.title, |_| ());
+        low_order!("songs:album", songs, range(songs.len()), s => s.album, |s| (s.disc, s.track));
         let base = orders["songs:album"].clone();
-        order!("songs:artist", songs, base.as_ref().clone(), sort_by_cached_key, s => low(&s.artist));
+        low_order!("songs:artist", songs, base.as_ref().clone(), s => s.artist, |_| ());
         order!("songs:year", songs, base.as_ref().clone(), sort_by_key, s => s.year);
         order!("songs:newest", songs, s => Reverse(&s.created));
         order!("songs:random", songs, s => SEED.hash_one(&s.id));
         order!("albums:newest", albums, a => Reverse(&a.created));
-        order!("albums:name", albums, a => low(&a.name));
-        order!("albums:artist", albums, a => (low(&a.artist), a.year));
+        low_order!("albums:name", albums, range(albums.len()), a => a.name, |_| ());
+        low_order!("albums:artist", albums, range(albums.len()), a => a.artist, |a| a.year);
         order!("albums:year", albums, orders["albums:name"].as_ref().clone(), sort_by_key, a => a.year);
         order!("albums:random", albums, a => SEED.hash_one(&a.id));
-        order!("artists", artists, a => low(&a.name));
+        low_order!("artists", artists, range(artists.len()), a => a.name, |_| ());
         Self {
             data: Arc::new(data),
             scan,
