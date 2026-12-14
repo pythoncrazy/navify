@@ -1322,6 +1322,9 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
             let mut len = out.len();
             if paused {
                 if vol < 1e-4 {
+                    if cfg!(target_os = "linux") && sh.suspending.load(Relaxed) {
+                        thread::sleep(Duration::from_micros(1));
+                    }
                     return out.fill(0.0);
                 }
                 let fade = ((1e-4 / vol).ln() / (1.0 - ramp).ln()).ceil() as usize * 2 + 2;
