@@ -1319,11 +1319,14 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
             }
             let out = &mut out[head..];
             let paused = sh.paused.load(Relaxed) || sh.suspending.load(Relaxed);
-            if paused && vol < 1e-4 {
-                return out.fill(0.0);
+            let mut len = out.len();
+            if paused {
+                if vol < 1e-4 {
+                    return out.fill(0.0);
+                }
+                let fade = ((1e-4 / vol).ln() / (1.0 - ramp).ln()).ceil() as usize * 2 + 2;
+                len = len.min(fade);
             }
-            let fade = ((1e-4 / vol).ln() / (1.0 - ramp).ln()).ceil() as usize * 2 + 2;
-            let len = [out.len(), fade.min(out.len())][usize::from(paused)];
             let n = cons.pop_partial_slice(&mut out[..len]).0.len();
             out[n..].fill(0.0);
             let target = [get(&sh.volume).powi(3), 0.0][usize::from(paused)];
@@ -1360,8 +1363,15 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
         (0u64, false, None::<Instant>, String::new(), 0u32);
     let (mut opened, mut calm, mut rebase) = (None::<Instant>, None, false);
     let (mut used, mut stale, mut dead) = (false, false, false);
+    let mut pause_failed = None::<(u32, Instant)>;
     let mut buf = vec![0f32; CHUNK * 2];
     let mut marks = VecDeque::<(u64, Option<f32>, Option<Event>)>::new();
+    let silence = |p: &mut Producer<f32>, samples: usize| {
+        p.write_chunk(samples)
+            .expect("ring buffer has room")
+            .commit_all();
+        samples as u64
+    };
     let emit = |e: Event| {
         let n = sh.seq.load(Relaxed);
         if n == sh.plays.load(Relaxed) {
@@ -1442,7 +1452,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                         c.track.gain = g;
                     }
                 }
-                Cmd::Device(d) => (dev, out, dead) = (d, None, false),
+                Cmd::Device(d) => (dev, out, dead, pause_failed) = (d, None, false, None),
                 Cmd::Seek(s) => {
                     sh.set_pos(s, u64::MAX);
                     match &mut play {
@@ -1530,9 +1540,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
         {
             if let Some(w) = opened.take() {
                 let lead = (WAKE - w.elapsed().as_secs_f64()).max(0.0) * f64::from(mix.rate);
-                let lead = vec![0.0; lead as usize * 2];
-                p.push_entire_slice(&lead).expect("ring buffer has room");
-                written += lead.len() as u64;
+                written += silence(p, lead as usize * 2);
             }
             if std::mem::take(&mut rebase) {
                 sh.set_pos(c.pos(), written);
@@ -1550,9 +1558,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                 written += n as u64 * 2;
                 if ev == Some(Event::Ended) {
                     let pad = (sh.lag.load(Relaxed) as usize).min(prod.slots()) & !1;
-                    prod.push_entire_slice(&vec![0.0; pad])
-                        .expect("ring buffer has room");
-                    written += pad as u64;
+                    written += silence(prod, pad);
                 }
                 let pos = mix.inc.as_ref().or(mix.cur.as_ref()).map(Source::pos);
                 marks.push_back((written, pos, ev));
@@ -1583,8 +1589,22 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                 s.play().map_err(|e| e.to_string()).unwrap_or_else(fail);
             } else {
                 sh.suspending.store(true, Relaxed);
-                if s.pause().is_err() {
+                let recent =
+                    pause_failed.is_some_and(|(rate, at)| rate == mix.rate && at.elapsed() < CLOSE);
+                if recent {
                     out = None;
+                } else if let Err(e) = s.pause() {
+                    if cfg!(target_os = "linux")
+                        && matches!(
+                            e.kind(),
+                            cpal::ErrorKind::UnsupportedOperation | cpal::ErrorKind::BackendError
+                        )
+                    {
+                        pause_failed = Some((mix.rate, Instant::now()));
+                    }
+                    out = None;
+                } else {
+                    pause_failed = None;
                 }
                 sh.suspending.store(false, Relaxed);
             }
