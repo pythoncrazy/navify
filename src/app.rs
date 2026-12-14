@@ -1024,6 +1024,7 @@ impl App {
             return Task::none();
         };
         (self.hidden, self.full, self.full_size) = (true, false, None);
+        self.recording = None;
         let hide = if cfg!(windows) {
             window::set_mode(id, window::Mode::Hidden)
         } else {
@@ -2484,6 +2485,7 @@ impl App {
 
     fn show(&mut self) -> Task<Message> {
         self.search_stop = Default::default();
+        self.recording = None;
         let route = self.history[self.hi].clone();
         self.aim = self.aim.take().filter(|r| *r == route);
         if self.warm_stop.is_some() && self.warmed.as_ref() != Some(&route) {
@@ -3330,11 +3332,13 @@ impl App {
                 if c.starts_with("Arrow") || named.contains(&c.as_str()) {
                     return Task::none();
                 }
-                let used = KEYS.iter().map(|k| k.0).filter(|k| self.binding(k) == c);
-                let used: Vec<&str> = used.collect();
                 let keys = &mut self.cfg.settings.keys;
-                keys.extend(used.into_iter().map(|k| (k.to_string(), String::new())));
-                keys.insert(id.to_string(), c);
+                for &(other, _, default, _) in &KEYS {
+                    if other != id && keys.get(other).map_or(default, String::as_str) == c {
+                        keys.insert(other.into(), String::new());
+                    }
+                }
+                keys.insert(id.into(), c);
                 return self.persist();
             }
             Message::Key(c) => {
@@ -3342,7 +3346,7 @@ impl App {
                 let help = self.session.is_some() && matches!(self.modal, Some((_, 3)));
                 let hit = KEYS.iter().find(|k| {
                     let ok = open || matches!(k.0, "close" | "quit") || help && k.0 == "shortcuts";
-                    self.binding(k.0) == c && ok
+                    st.keys.get(k.0).map_or(k.2, String::as_str) == c && ok
                 });
                 let base = c.rsplit('+').next().filter(|_| !c.starts_with("C+"));
                 let m = match (hit, base.unwrap_or_default()) {
@@ -3532,6 +3536,7 @@ impl App {
             Message::Window(id, _) | Message::Minimized(id) if self.win != Some(id) => {}
             Message::Window(_, W::Focused) => self.hidden = false,
             Message::Window(id, W::Unfocused) => {
+                self.recording = None;
                 (self.drag, self.qmove, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
                 MODS.store(0, Relaxed);

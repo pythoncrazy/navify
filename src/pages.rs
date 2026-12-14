@@ -129,17 +129,23 @@ fn find_box<'a>(
 ) -> El<'a> {
     let Some(q) = &app.pl_find else {
         return shut(task(move |a| {
+            a.recording = None;
             a.pl_find = Some(String::new());
             iced::widget::operation::focus(id)
         }));
     };
     let style = theme::input([ELEVATED; 2], [BG; 2], [0.0; 2], 4.0);
     let t = text_input(hint, q).id(id).width(w).size(14).style(style);
-    let t = t.on_input(|v| act(move |a| a.pl_find = Some(v.clone())));
+    let t = t.on_input(|v| {
+        act(move |a| {
+            a.recording = None;
+            a.pl_find = Some(v.clone());
+        })
+    });
     let t = t.on_submit(Message::Noop).icon(theme::glass(16.0, 8.0));
     let t = t.font(theme::fw(Normal));
     let t = t.padding(Padding::new(8.0).left(12).right(28));
-    let close = act(|a| a.pl_find = None);
+    let close = act(|a| (a.recording, a.pl_find) = (None, None));
     let x = icon_btn(i::X, 14.0, close);
     stack![t, container(x).align_right(Fill).center_y(Fill)]
         .width(w)

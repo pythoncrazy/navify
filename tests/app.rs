@@ -290,31 +290,9 @@ async fn queue_and_pages_stay_in_order() {
 }
 
 #[tokio::test]
-async fn recorded_shortcut_replaces_the_old_binding() {
+async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     let mut app = app();
-    let _ = app.update(Message::Key("C+S".into()));
-    assert!(app.shuffle.is_some());
-    let _ = app.update(act(|a| a.recording = Some("shuffle")));
-    let _ = app.update(Message::Key("C+R".into()));
-    assert!(app.binding("shuffle") == "C+R" && app.binding("repeat").is_empty());
-    let _ = app.update(Message::Key("C+R".into()));
-    assert!(app.shuffle.is_none() && app.repeat == 0);
-    app.pl_find = Some("q".into());
-    app.recording = Some("shuffle");
-    let _ = app.update(Message::MenuClose);
-    assert!(app.recording.is_none() && app.pl_find.as_deref() == Some("q"));
-    app.recording = Some("shuffle");
-    let _ = app.update(Message::Key("Tab".into()));
-    assert!(app.recording.is_none() && app.binding("shuffle") == "C+R");
-    let _ = app.update(Message::Key("C+/".into()));
-    assert_eq!(app.modal.as_ref().map(|m| m.1), Some(3));
-    let _ = app.update(Message::Key("C+N".into()));
-    assert_eq!(app.modal.as_ref().map(|m| m.1), Some(3));
     let _ = app.update(Message::Nav("settings".into()));
-    let _ = app.update(Message::Back);
-    assert_eq!(app.route, "settings");
-    let _ = app.update(Message::Key("C+/".into()));
-    assert!(app.modal.is_none());
     let _ = app.update(Message::LibMenu("liked".into()));
     assert!(app.menu.is_none());
     app.pl_more = Some("x".into());

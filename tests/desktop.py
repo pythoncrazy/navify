@@ -155,6 +155,50 @@ def desktop(app, case):
 
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
+    if case == "keys":
+        wait(None, "getStarred2")
+        x("mousemove", 5, 5, "key", "ctrl+comma")
+        wait(None, "getGenres")
+        x("key", "ctrl+f", "sleep", 0.3, "type", "--delay", 35, "shuffle")
+        time.sleep(0.4)
+        area = "840x130+350+162"
+        controls = "198x40+541+722"
+        normal = pixels(controls)
+        filtered = pixels(area)
+        x("mousemove", 1151, 223, "click", 1, "mousemove", 5, 5, "sleep", 0.25, "key", "Escape")
+        time.sleep(0.3)
+        wait_pixels(area, filtered)
+        click(1151, 223)
+        assert pixels(area) != filtered
+        x("key", "Tab")
+        wait_pixels(area, filtered)
+        x("key", "ctrl+s")
+        time.sleep(0.3)
+        assert pixels(controls) != normal
+        click(1151, 223)
+        x("key", "ctrl+r")
+        time.sleep(0.3)
+        assert pixels(area) != filtered
+        x("key", "ctrl+r")
+        wait_pixels(controls, normal)
+        x("key", "ctrl+s", "sleep", 0.25)
+        assert pixels(controls) == normal
+        x("key", "ctrl+slash", "sleep", 0.35)
+        dialog = "450x390+410+144"
+        shown = pixels(dialog)
+        x("key", "ctrl+n", "key", "alt+Left", "sleep", 0.25)
+        assert pixels(dialog) == shown
+        assert not any(m == "createPlaylist" for m, _ in requests)
+        x("key", "ctrl+slash", "sleep", 0.25)
+        assert pixels(dialog) != shown
+        click(1151, 223)
+        click(399, 31)
+        x("key", "ctrl+k", "sleep", 0.35, "type", "--delay", 20, "needle")
+        wait("needle", "search3")
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
+        return
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
         wait("c &d", "stream")
@@ -403,7 +447,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
-        for case in ("cold", "warm", "get", "post"):
+        for case in ("cold", "warm", "get", "post", "keys"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -420,6 +464,11 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
                                     current=restored[1], position=6234 if case == "get" else 6233)
                 server_cfg.update(user="test user", ext=extensions)
+                config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
+            if case == "keys":
+                refresh.set()
+                server.queue = dict(entry=[])
+                server_cfg.update(ext=extensions)
                 config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
