@@ -16,7 +16,7 @@ use super::common::SideData;
 use super::mappings::{MapResult, Mapper, Parser};
 use super::page::{Page, PageHeader};
 
-use log::{debug, warn};
+use log::warn;
 
 #[derive(Default)]
 pub struct InspectState {
@@ -155,24 +155,12 @@ impl LogicalStream {
 
         for p in self.packets.iter_mut().skip(num_prev_packets) {
             p.pts = pts;
-
-            // The packet's duration is populated with the packet's decoded duration (includes
-            // delay and padding). Calculate the next packet's PTS. This is also the end PTS of
-            // the current packet.
             pts = pts.saturating_add(p.dur);
-
-            // Remove the start trim from the packet's duration. The start trim was populated
-            // earlier.
             p.dur = p.dur.saturating_sub(p.trim_start);
-
-            // If the end of the current packet exceeds the page end, trim the end. Don't trim
-            // more frames than available.
             if pts > end {
                 p.trim_end = end.abs_delta(pts).min(p.dur);
+                p.dur = p.dur.saturating_sub(p.trim_end);
             }
-
-            // Remove the end trim from the packet's duration.
-            p.dur = p.dur.saturating_sub(p.trim_end);
         }
 
         Ok(side_data)
@@ -181,38 +169,21 @@ impl LogicalStream {
     /// Examine the first page of the non-setup codec bitstream to obtain the start time and start
     /// delay parameters.
     pub fn inspect_start_page(&mut self, page: &Page) {
-        if self.start_bound.is_some() {
-            debug!("start page already found");
-            return;
-        }
-
-        // Sum the total duration of all packets, and the amount to discard. On overflow, it
-        // will not be possible to determine the start bound.
         let Some(mut parser) = self.mapper.parser() else { return };
-        let Some((total_pkt_dur, total_pkt_discard)) = Self::timing(page, &mut parser) else { return };
-
-        // Map the absolute granule position to a timestamp.
-        let page_end_ts = Timestamp::new(page.header.absgp as i64);
-
-        // For single page streams, the first page is also the last page. If the page is
-        // explicitly marked as the last page, then we assume the stream starts and ends on the
-        // same page. Therefore, we can only assume it starts at pts=0, and any discarded frames
-        // are padding frames, not delay frames.
-        let page_start_ts = if !page.header.is_last_page {
-            match page_end_ts.checked_sub(total_pkt_dur) {
-                Some(ts) => ts,
-                _ => return,
-            }
-        }
-        else {
-            Timestamp::new(-(total_pkt_discard.get() as i64))
+        let Some((duration, discard)) = Self::timing(page, &mut parser) else { return };
+        // On a single page, discarded frames are padding, not a start delay.
+        let start = if page.header.is_last_page {
+            Timestamp::new(-(discard.get() as i64))
+        } else {
+            let end = Timestamp::new(page.header.absgp as i64);
+            let Some(ts) = end.checked_sub(duration) else { return };
+            ts
         };
-
-        self.mapper.track.with_start_ts(page_start_ts);
-        if total_pkt_discard > Duration::ZERO {
-            self.mapper.track.with_delay(total_pkt_discard.get() as u32);
+        self.mapper.track.with_start_ts(start);
+        if discard > Duration::ZERO {
+            self.mapper.track.with_delay(discard.get() as u32);
         }
-        self.start_bound = Some((page.header, total_pkt_discard));
+        self.start_bound = Some((page.header, discard));
     }
 
     /// Examines one or more of the last pages of the codec bitstream to obtain the end time and

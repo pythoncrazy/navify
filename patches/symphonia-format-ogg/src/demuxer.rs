@@ -231,11 +231,7 @@ impl<'s> OggReader<'s> {
             start = self.reader.pos();
             self.pages.try_next_page(&mut self.reader)?;
         }
-        physical::probe_stream_start(&mut self.reader, &self.pages, &mut streams, start);
-        self.phys_byte_range_end = match self.reader.is_seekable().then(|| self.reader.byte_len()).flatten() {
-            Some(len) => physical::probe_stream_end(&mut self.reader, &mut self.pages, &mut streams, start, len)?,
-            None => None,
-        };
+        self.phys_byte_range_end = physical::probe(&mut self.reader, &self.pages, &mut streams, start)?;
         self.phys_byte_range_start = start;
         self.tracks.clear();
         for (&serial, stream) in &streams {

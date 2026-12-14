@@ -173,7 +173,11 @@ fn read_setup(reader: &mut BufReader<'_>, n_channels: u8) -> Result<(u8, u64)> {
     // Skip the floors.
     for _ in 0..=bs.read_bits_leq32(6)? {
         match bs.read_bits_leq32(16)? {
-            0 => skip_floor0_setup(&mut bs)?,
+            0 => {
+                bs.ignore_bits(8 + 16 + 16 + 6 + 8)?;
+                let books = bs.read_bits_leq32(4)? + 1;
+                bs.ignore_bits(books * 8)?;
+            }
             1 => skip_floor1_setup(&mut bs)?,
             _ => return decode_error("ogg (vorbis): invalid floor type"),
         }
@@ -181,8 +185,17 @@ fn read_setup(reader: &mut BufReader<'_>, n_channels: u8) -> Result<(u8, u64)> {
 
     // Skip the residues.
     for _ in 0..=bs.read_bits_leq32(6)? {
-        bs.ignore_bits(16)?;
-        skip_residue_setup(&mut bs)?;
+        bs.ignore_bits(16 + 24 + 24 + 24)?;
+        let classes = bs.read_bits_leq32(6)? + 1;
+        bs.ignore_bits(8)?;
+        let mut books = 0;
+        for _ in 0..classes {
+            books += bs.read_bits_leq32(3)?.count_ones();
+            if bs.read_bool()? {
+                books += bs.read_bits_leq32(5)?.count_ones();
+            }
+        }
+        bs.ignore_bits(books * 8)?;
     }
 
     // Skip the channel mappings.
@@ -190,7 +203,16 @@ fn read_setup(reader: &mut BufReader<'_>, n_channels: u8) -> Result<(u8, u64)> {
         if bs.read_bits_leq32(16)? != 0 {
             return decode_error("ogg (vorbis): invalid mapping type");
         }
-        skip_mapping_type0_setup(&mut bs, n_channels)?;
+        let maps = if bs.read_bool()? { bs.read_bits_leq32(4)? + 1 } else { 1 };
+        if bs.read_bool()? {
+            let pairs = bs.read_bits_leq32(8)? + 1;
+            bs.ignore_bits(pairs * 2 * ilog(u32::from(n_channels - 1)))?;
+        }
+        if bs.read_bits_leq32(2)? != 0 {
+            return decode_error("ogg (vorbis): reserved mapping bits non-zero");
+        }
+        let mux = if maps > 1 { u32::from(n_channels) * 4 } else { 0 };
+        bs.ignore_bits(mux + maps * 24)?;
     }
 
     // Read the modes.
@@ -261,18 +283,6 @@ fn skip_codebook(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     Ok(())
 }
 
-fn skip_floor0_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    // floor0_order
-    // floor0_rate
-    // floor0_bark_map_size
-    // floor0_amplitude_bits
-    // floor0_amplitude_offset
-    bs.ignore_bits(8 + 16 + 16 + 6 + 8)?;
-    let floor0_number_of_books = bs.read_bits_leq32(4)? + 1;
-    bs.ignore_bits(floor0_number_of_books * 8)?;
-    Ok(())
-}
-
 fn skip_floor1_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     let count = bs.read_bits_leq32(5)? as usize;
     let mut partitions = [0u8; 31];
@@ -293,56 +303,6 @@ fn skip_floor1_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
     let width = bs.read_bits_leq32(4)?;
     let values: u32 = partitions.iter().map(|&i| dimensions[usize::from(i)]).sum();
     bs.ignore_bits(values * width)?;
-    Ok(())
-}
-
-fn skip_residue_setup(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    // residue_begin
-    // residue_end
-    // residue_partition_size
-    bs.ignore_bits(24 + 24 + 24)?;
-    let residue_classifications = bs.read_bits_leq32(6)? as u8 + 1;
-
-    // residue_classbook
-    bs.ignore_bits(8)?;
-
-    let mut num_codebooks = 0;
-
-    for _ in 0..residue_classifications {
-        let low_bits = bs.read_bits_leq32(3)? as u8;
-        let high_bits = if bs.read_bool()? { bs.read_bits_leq32(5)? as u8 } else { 0 };
-        let is_used = (high_bits << 3) | low_bits;
-        num_codebooks += is_used.count_ones();
-    }
-
-    bs.ignore_bits(num_codebooks * 8)?;
-
-    Ok(())
-}
-
-fn skip_mapping_type0_setup(bs: &mut BitReaderRtl<'_>, audio_channels: u8) -> Result<()> {
-    let num_submaps = if bs.read_bool()? { bs.read_bits_leq32(4)? + 1 } else { 1 };
-
-    if bs.read_bool()? {
-        // Skip the magnitude and angle channel numbers of each channel coupling.
-        let steps = bs.read_bits_leq32(8)? + 1;
-        bs.ignore_bits(steps * 2 * ilog(u32::from(audio_channels - 1)))?;
-    }
-
-    if bs.read_bits_leq32(2)? != 0 {
-        return decode_error("ogg (vorbis): reserved mapping bits non-zero");
-    }
-
-    // If the number of submaps is > 1 read the multiplex numbers from the bitstream, otherwise
-    // they're all 0.
-    if num_submaps > 1 {
-        // Mux to use per channel.
-        bs.ignore_bits(u32::from(audio_channels) * 4)?;
-    }
-
-    // Reserved, floor, and residue to use per submap.
-    bs.ignore_bits(num_submaps * (8 + 8 + 8))?;
-
     Ok(())
 }
 
