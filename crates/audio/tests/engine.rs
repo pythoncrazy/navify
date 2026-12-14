@@ -268,11 +268,17 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn rewind_returns_the_original_flac_frames() {
-    let path = std::env::temp_dir().join(format!("navify-rewind-{}.flac", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let path =
+        std::env::temp_dir().join(format!("navify-rewind-{}-{nanos}.flac", std::process::id()));
     let audio = Command::new("ffmpeg")
         .args([
             "-v",
             "error",
+            "-n",
             "-f",
             "lavfi",
             "-i",
@@ -287,7 +293,7 @@ fn rewind_returns_the_original_flac_frames() {
         .expect("FFmpeg");
     assert!(audio.status.success());
     let data = std::fs::read(&path).expect("read FLAC");
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).expect("remove test audio");
     let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
     let mut f = symphonia::default::get_probe()
         .probe(&Hint::new(), src, Default::default(), Default::default())
