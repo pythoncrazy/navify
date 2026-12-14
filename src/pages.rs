@@ -554,27 +554,22 @@ fn year_kind(a: &Album) -> String {
     }
 }
 
+fn shelf_rows(albums: &[Album], n: usize, chip: u8) -> Vec<usize> {
+    let rows = 0..albums.len();
+    if chip == 0 {
+        let ranks = rows.map(|i| Some(u8::from(i != 0)));
+        return crate::api::top(albums, n, ranks, |a| a.play_count).collect();
+    }
+    let group = GROUPS[chip as usize].0;
+    rows.filter(|&i| kind(&albums[i]).1 == group)
+        .take(n)
+        .collect()
+}
+
 pub fn disc_shelf<'a>(app: &App, albums: &'a [Album]) -> Vec<&'a Album> {
-    let n = app.grid().0;
-    if app.disc_chip != 0 {
-        let group = GROUPS[app.disc_chip as usize].0;
-        return albums
-            .iter()
-            .filter(|a| kind(a).1 == group)
-            .take(n)
-            .collect();
-    }
-    let mut v: Vec<_> = albums.iter().enumerate().skip(1).collect();
-    let rank = |(i, a): &(usize, &Album)| (std::cmp::Reverse(a.play_count), *i);
-    if v.len() >= n {
-        v.select_nth_unstable_by_key(n - 1, rank);
-        v.truncate(n - 1);
-    }
-    v.sort_unstable_by_key(rank);
-    albums
-        .first()
+    shelf_rows(albums, app.grid().0, app.disc_chip)
         .into_iter()
-        .chain(v.into_iter().map(|(_, a)| a))
+        .map(|i| &albums[i])
         .collect()
 }
 
@@ -1424,7 +1419,8 @@ fn profile(app: &App) -> Option<El<'_>> {
 
 fn artist(app: &App) -> Option<El<'_>> {
     let key = app.route.as_str();
-    let (a, albums) = app.data::<(Artist, Vec<Album>)>(key)?;
+    let data = app.page(key)?;
+    let (a, albums) = data.downcast_ref::<(Artist, Vec<Album>)>()?;
     let id = &key["artist:".len()..];
     let top = app.data::<Vec<Song>>(&format!("top:{id}"));
     let top = top.map_or(&[][..], |v| &v[..]);
@@ -1454,9 +1450,17 @@ fn artist(app: &App) -> Option<El<'_>> {
     let rows = Column::with_children(rows).push(more);
     let popular = column![heading("Popular", None), rows];
     let k = app.grid().0;
-    let has = |g: &str| albums.iter().any(|x| kind(x).1 == g);
-    let chips = GROUPS.iter().enumerate();
-    let chips = chips.filter(|(n, (g, _))| *n == 0 || has(g));
+    let options = (k, app.disc_chip);
+    let choices = App::page_index(
+        data,
+        &app.shelf,
+        |o| *o == options,
+        || {
+            let groups = GROUPS.map(|(g, _)| g == "all" || albums.iter().any(|x| kind(x).1 == g));
+            (options, (groups, shelf_rows(albums, k, app.disc_chip)))
+        },
+    );
+    let chips = GROUPS.iter().enumerate().filter(|(i, _)| choices.0[*i]);
     let chips = chips.map(|(n, (_, l))| {
         let m = act(move |a| a.disc_chip = n as u8);
         theme::chip_btn(l, app.disc_chip as usize == n, m)
@@ -1465,7 +1469,7 @@ fn artist(app: &App) -> Option<El<'_>> {
         (0, 0) => format!("Latest Release{DOT}{}", kind(x).0),
         _ => year_kind(x),
     };
-    let shelf_cards = disc_shelf(app, albums).into_iter().enumerate();
+    let shelf_cards = choices.1.iter().map(|&i| &albums[i]).enumerate();
     let shelf_cards = shelf_cards.map(|(n, x)| album_card(app, x, latest(n, x)));
     let all = format!("discography:{id}:{}", GROUPS[app.disc_chip as usize].0);
     let chips = container(Row::with_children(chips).spacing(8)).padding([0.0, PAD]);

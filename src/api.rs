@@ -560,12 +560,12 @@ pub fn hay((artists, albums, songs): &Trio) -> Hay {
     ]
 }
 
-pub(crate) fn top<T: Clone>(
+pub(crate) fn top<T>(
     rows: &[T],
     n: usize,
     ranks: impl Iterator<Item = Option<u8>>,
     plays: impl Fn(&T) -> u32,
-) -> Vec<T> {
+) -> impl Iterator<Item = usize> {
     let mut hits = std::collections::BinaryHeap::new();
     for (i, (row, rank)) in rows.iter().zip(ranks).enumerate() {
         let Some(rank) = rank else { continue };
@@ -578,10 +578,7 @@ pub(crate) fn top<T: Clone>(
             *worst = key;
         }
     }
-    hits.into_sorted_vec()
-        .into_iter()
-        .map(|(_, _, i)| rows[i].clone())
-        .collect()
+    hits.into_sorted_vec().into_iter().map(|(_, _, i)| i)
 }
 
 pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -> Trio {
@@ -617,9 +614,15 @@ pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -
         })
     };
     (
-        top(artists, n, ranks(0), |a| a.album_count),
-        top(albums, n, ranks(1), |a| a.play_count),
-        top(songs, n, ranks(2), |s| s.play_count),
+        top(artists, n, ranks(0), |a| a.album_count)
+            .map(|i| artists[i].clone())
+            .collect(),
+        top(albums, n, ranks(1), |a| a.play_count)
+            .map(|i| albums[i].clone())
+            .collect(),
+        top(songs, n, ranks(2), |s| s.play_count)
+            .map(|i| songs[i].clone())
+            .collect(),
     )
 }
 

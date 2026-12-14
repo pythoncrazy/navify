@@ -820,6 +820,7 @@ pub struct App {
     pub lib_scroll: (f32, f32),
     pub(crate) sidebar: PageIndex<Sidebar, Vec<usize>>,
     pub(crate) disc_order: PageIndex<(String, bool, bool), Vec<usize>>,
+    pub(crate) shelf: PageIndex<(usize, u8), ([bool; 4], Vec<usize>)>,
     headers: PageIndex<(), DiscHeaders>,
     pub drag: Option<u8>,
     pub volume: f32,
@@ -2780,7 +2781,8 @@ impl App {
                     }
                     "top" => {
                         let ranks = songs.iter().map(|s| on(s).then_some(0));
-                        Arc::new(crate::api::top(songs, 10, ranks, |s| s.play_count))
+                        let best = crate::api::top(songs, 10, ranks, |s| s.play_count);
+                        Arc::new(best.map(|i| songs[i].clone()).collect::<Vec<_>>())
                     }
                     _ => {
                         let ids: HashSet<&str> = songs
@@ -2882,6 +2884,7 @@ impl App {
         (self.asked, self.catalog_at, self.home_wait) = Default::default();
         self.sidebar.take();
         self.disc_order.take();
+        self.shelf.take();
         self.headers.take();
         (self.aim, self.warmed, self.warm_stop) = Default::default();
         self.star_writes = 0;
