@@ -160,16 +160,17 @@ impl Page {
         }
     }
 
-    /// Reads the next page with a specific serial. If the next page is corrupted or invalid, the
-    /// page is discarded and the reader tries again until a valid page is read or end-of-stream.
-    pub fn next_page_for_serial<B>(&mut self, reader: &mut B, serial: u32) -> Result<()>
+    /// Reads the next page with a specific serial. Unless `partial` is set, a packet must end on
+    /// the page. If the next page is corrupted or invalid, the page is discarded and the reader
+    /// tries again until a valid page is read or end-of-stream.
+    pub fn next_page_for_serial<B>(&mut self, reader: &mut B, serial: u32, partial: bool) -> Result<()>
     where
         B: ReadBytes + SeekBuffered,
     {
         loop {
             self.next_page(reader)?;
 
-            if self.header.serial == serial && !self.header.is_continuation {
+            if self.header.serial == serial && (partial || self.header.absgp != u64::MAX) {
                 return Ok(());
             }
         }

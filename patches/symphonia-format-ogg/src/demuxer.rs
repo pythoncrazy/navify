@@ -150,7 +150,7 @@ impl<'s> OggReader<'s> {
                     lo + span / 2
                 };
                 self.reader.seek(SeekFrom::Start(at))?;
-                if self.pages.next_page_for_serial(&mut self.reader, serial).is_err() {
+                if self.pages.next_page_for_serial(&mut self.reader, serial, linear).is_err() {
                     if linear {
                         return seek_error(SeekErrorKind::OutOfRange);
                     }
@@ -228,6 +228,7 @@ impl<'s> OggReader<'s> {
                 break;
             }
         }
+        self.phys_byte_range_start = start;
         loop {
             if let Some(stream) = streams.get_mut(&self.pages.header.serial) {
                 for (rev, extra) in stream.read_page(&self.pages, true)? {
@@ -243,10 +244,13 @@ impl<'s> OggReader<'s> {
                 }
             }
             start = self.reader.pos();
+            // The first audio packet can start on an earlier page than the page on which it ends.
+            if self.pages.header.absgp != u64::MAX {
+                self.phys_byte_range_start = start;
+            }
             self.pages.try_next_page(&mut self.reader)?;
         }
         self.phys_byte_range_end = physical::probe(&mut self.reader, &self.pages, &mut streams, start)?;
-        self.phys_byte_range_start = start;
         self.tracks.clear();
         for (&serial, stream) in &streams {
             if matches!(stream.mapper.parser, mappings::Parser::Vorbis(v) if !v.has_setup_header) {

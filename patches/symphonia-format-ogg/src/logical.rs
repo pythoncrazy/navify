@@ -237,7 +237,7 @@ impl LogicalStream {
         let page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);
 
         let page_start_ts = match self.start_bound {
-            Some((h, _)) if h.sequence == page.header.sequence => self.mapper.track.start_ts,
+            Some((h, _)) if h.sequence == page.header.sequence && !h.is_continuation => self.mapper.track.start_ts,
             None if page_start_ts_raw.is_negative() => Timestamp::new(-(total_pkt_discard.get() as i64)),
             _ => page_start_ts_raw,
         };
@@ -251,7 +251,9 @@ impl LogicalStream {
     }
 
     fn timing(page: &Page, parser: &mut Parser) -> Option<(Duration, Duration)> {
-        page.packets().try_fold((Duration::ZERO, Duration::ZERO), |(sum, trim), buf| {
+        // The first packet of a continuation page has no header.
+        let mut packets = page.packets().skip(usize::from(page.header.is_continuation));
+        packets.try_fold((Duration::ZERO, Duration::ZERO), |(sum, trim), buf| {
             let (d, t) = parser.duration(buf);
             Some((sum.checked_add(d)?, trim.checked_add(t)?))
         })

@@ -78,6 +78,20 @@ fn assert_seek(data: &[u8], full: &[f32], frame: usize) {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn ogg_seek_finds_packets_that_span_pages() {
+    let data = encode(
+        "anoisesrc=d=8:r=48000:a=0.2:seed=1",
+        "-ac 2 -sample_fmt s32 -frame_size 32768 -c:a flac -f ogg",
+    );
+    let full = play(&data, 0.0);
+    assert_eq!(full.len(), 8 * RATE * 2);
+    for frame in [RATE, 3 * RATE, 7 * RATE] {
+        assert_seek(&data, &full, frame);
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn ogg_time_starts_at_the_first_granule_position() {
     let data = encode(
         "anoisesrc=d=8:r=48000:a=0.2:seed=1",
