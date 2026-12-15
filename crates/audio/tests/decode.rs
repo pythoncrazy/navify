@@ -139,3 +139,13 @@ fn ogg_seek_works_in_a_chained_file() {
     assert_eq!(full.len(), 10 * RATE * 2);
     assert_seek(&data, &full, RATE);
 }
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_damaged_page_does_not_stop_an_ogg_open() {
+    let mut data = encode("anoisesrc=d=4:r=48000:a=0.2:seed=1", "-c:a flac -f ogg");
+    let pages = data.windows(4).enumerate().filter(|(_, w)| w == b"OggS");
+    let page = pages.map(|(i, _)| i).nth(2).expect("first audio page");
+    data[page + 200] ^= 1;
+    assert!(play(&data, 0.0).len() > 2 * RATE * 2);
+}

@@ -223,7 +223,7 @@ impl<'s> OggReader<'s> {
             }
             playback = false;
             start = self.reader.pos();
-            self.pages.try_next_page(&mut self.reader)?;
+            self.pages.next_page(&mut self.reader)?;
             if !self.pages.header.is_first_page {
                 break;
             }
@@ -248,7 +248,7 @@ impl<'s> OggReader<'s> {
             if self.pages.header.absgp != u64::MAX {
                 self.phys_byte_range_start = start;
             }
-            self.pages.try_next_page(&mut self.reader)?;
+            self.pages.next_page(&mut self.reader)?;
         }
         self.phys_byte_range_end = physical::probe(&mut self.reader, &self.pages, &mut streams, start)?;
         self.tracks.clear();
