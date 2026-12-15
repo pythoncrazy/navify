@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import struct
 import subprocess as sp
 import sys
@@ -35,6 +36,7 @@ favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="202
              for i in range(3)]
 mix = favorites.copy()
 removals = []
+lists = {}
 covers = []
 extensions = ["songLyrics"]
 restored = ["a+b", "c &d", "a+b"]
@@ -119,10 +121,17 @@ class Library(BaseHTTPRequestHandler):
             return
         elif method == "getPlaylists":
             rules = smart_rules if self.server.case == "keys" else None
-            data["playlists"] = {"playlist": [dict(id="mix", name="Mix", songCount=0, rules=rules)]}
+            data["playlists"] = {"playlist": [dict(id=k, songCount=0, rules=rules, **v) for k, v in lists.items()]}
+        elif method == "createPlaylist":
+            lists["new"] = dict(name=q["name"], public=False)
+            data["playlist"] = dict(id="new", name=q["name"])
+        elif method == "deletePlaylist":
+            del lists[key]
         elif method == "getPlaylist":
-            data["playlist"] = dict(id="mix", name="Mix", songCount=3, duration=180, entry=mix.copy())
+            data["playlist"] = dict(id=key, name=lists[key]["name"], songCount=3, duration=180, entry=mix.copy())
         elif method == "updatePlaylist":
+            if "name" in q:
+                lists[q["playlistId"]] = dict(name=q["name"], public=q["public"] == "true")
             if "songIdToAdd" in args:
                 edits.append((q["playlistId"], args["songIdToAdd"]))
             removals.extend(args.get("songIndexToRemove", []))
@@ -502,6 +511,25 @@ def desktop(app, case):
         assert rules == smart_rules, rules
         assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
         return
+    if case == "late":
+        wait(None, "getStarred2")
+        x("key", "ctrl+n")
+        wait(None, "createPlaylist")
+        x("mousemove", 140, 565, "click", 3, "sleep", 0.3)
+        click(220, 451)
+        wait(None, "updatePlaylist")
+        x("mousemove", 140, 500, "click", 3, "sleep", 0.3)
+        click(204, 305)
+        x("key", "Return")
+        wait("mix", "deletePlaylist")
+        refresh.set()
+        wait(None, "getPlaylists", 2)
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        cache = Path(env["XDG_CACHE_HOME"]) / "navify/data"
+        saved = json.loads(zlib.decompress(cache.read_bytes(), -15))["data"]["lib"]["playlists"]
+        assert [(p["id"], p.get("public")) for p in saved] == [("new", True)], saved
+        return
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
         wait(None, "getPlayQueue")
@@ -755,7 +783,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "shuffle", "hover", "tray", "sound"):
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "shuffle", "late", "hover", "tray", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -769,6 +797,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             pages.clear()
             replied.clear()
             accept.clear()
+            lists.clear()
+            lists["mix"] = dict(name="Mix", public=False)
             restore.set()
             server.case = case
             extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
@@ -776,6 +806,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 refresh.set()
                 env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case))
                 server.queue = dict(entry=[])
+                if case == "late":
+                    refresh.clear()
+                    (Path(tmp) / "late/navify").mkdir(parents=True)
+                    shutil.copy(Path(tmp) / "navify/data", Path(tmp) / "late/navify")
                 if case in ("get", "post"):
                     restore.clear()
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
