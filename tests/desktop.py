@@ -69,11 +69,17 @@ smart_rules = {
 
 class Notes(dbus.service.Object):
     titles = []
+    markup = "body-markup"
 
     @dbus.service.method("org.freedesktop.Notifications", in_signature="susssasa{sv}i", out_signature="u")
     def Notify(self, app, old, icon, title, body, actions, hints, timeout):
         self.titles.append(str(title))
+        self.body = str(body)
         return 1
+
+    @dbus.service.method("org.freedesktop.Notifications", out_signature="as")
+    def GetCapabilities(self):
+        return ["body", self.markup]
 
 
 class Library(BaseHTTPRequestHandler):
@@ -474,6 +480,14 @@ def desktop(app, case):
         for _ in range(3):
             settle()
         assert len(Notes.titles) < 3 and Notes.titles[-1] == "Song 4", Notes.titles
+        assert bus.notes.body == "&lt;A&gt; &amp; B", bus.notes.body
+        Notes.markup = "actions"
+        player.Previous(dbus_interface=iface)
+        wait("s3", "stream")
+        settle()
+        assert bus.notes.body == "<A> & B", bus.notes.body
+        player.Next(dbus_interface=iface)
+        settle()
         assert not player.Get(iface, "CanGoNext", dbus_interface="org.freedesktop.DBus.Properties")
         sub.remove()
         select(5)
@@ -1186,8 +1200,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                                         current="s1", position=30000)
                 elif case == "tray":
                     bus.request_name("org.freedesktop.Notifications")
-                    Notes(bus, "/org/freedesktop/Notifications")
-                    server.queue = dict(entry=[dict(id=f"s{i}", title=f"Song {i}", duration=120)
+                    bus.notes = Notes(bus, "/org/freedesktop/Notifications")
+                    server.queue = dict(entry=[dict(id=f"s{i}", title=f"Song {i}", duration=120, artist="<A> & B")
                                                for i in range(1, 5)],
                                         current="s1", position=0)
                     env["XDG_CACHE_HOME"] = str(Path(tmp) / "tray cache")

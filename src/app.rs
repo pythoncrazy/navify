@@ -2319,7 +2319,9 @@ impl App {
                 return Ok(());
             }
             let mut n = notify_rust::Notification::new();
-            let body = format!("{}{}{}", song.artist, crate::pages::DOT, song.album);
+            let mut body = vec![&*song.artist, &*song.album];
+            body.retain(|t| !t.is_empty());
+            let body = body.join(crate::pages::DOT);
             n.appname("Navify")
                 .summary(&song.title)
                 .body(&body)
@@ -2329,6 +2331,15 @@ impl App {
                 static ID: AtomicU32 = AtomicU32::new(0);
                 if let Some(p) = files.iter().flatten().find(|p| p.exists()) {
                     n.image_path(&p.to_string_lossy());
+                }
+                let caps = notify_rust::get_capabilities().map_err(|e| e.to_string())?;
+                if caps.iter().any(|c| c == "body-markup") {
+                    n.body(
+                        &body
+                            .replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;"),
+                    );
                 }
                 let h = n.id(ID.load(Relaxed)).show().map_err(|e| e.to_string())?;
                 ID.store(h.id(), Relaxed);
