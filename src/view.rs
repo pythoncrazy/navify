@@ -439,6 +439,19 @@ mod wrap {
                 return;
             };
             let (smooth, line) = (*smooth, *line);
+            let mut plain = e.clone();
+            if let Event::Keyboard(KeyPressed {
+                key: Key::Character(_),
+                modifiers: m,
+                text,
+                ..
+            }) = &mut plain
+                && m.command() != m.alt()
+                && !(cfg!(target_os = "macos") && m.alt())
+            {
+                *text = None;
+            }
+            let e = &plain;
             if crate::app::STILL.swap(false, Relaxed) {
                 (ring.y, ring.due) = (0.0, None);
             }

@@ -771,6 +771,12 @@ def desktop(app, case):
         found = pixels(rows)
         x("mousemove", 140, 500, "click", "--repeat", 40, "--delay", 20, 4, "mousemove", 5, 5)
         wait_pixels(rows, found)
+        page = pixels("300x60+320+60")
+        for keys in ("ctrl+comma", "alt+shift+h"):
+            x("key", keys, "sleep", 0.5)
+            assert pixels(rows) == found, f"{keys} changed the text of the search field."
+            assert pixels("300x60+320+60") != page, f"{keys} did nothing in a text field."
+            page = pixels("300x60+320+60")
         click(40, 190)
         x("key", "ctrl+a", "BackSpace", "Escape")
         time.sleep(0.4)
