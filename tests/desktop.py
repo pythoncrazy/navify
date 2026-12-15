@@ -552,8 +552,10 @@ def desktop(app, case):
             assert third != pixels("95x30+1028+292")
             x("mousemove", 1060, 308, "mousedown", 1, "sleep", 0.2, "mousemove", 1060, 340,
               "sleep", 0.1, "mousemove", 1060, 372, "sleep", 0.1, "mousemove", 1060, 404,
-              "sleep", 0.1, "mousemove", 1060, 436, "sleep", 0.2, "mouseup", 1, "mousemove", 5, 5)
+              "sleep", 0.1, "mousemove", 1060, 436, "sleep", 0.2, "mouseup", 1, "sleep", 0.3,
+              "mousemove", 5, 5, "sleep", 0.3)
             wait_pixels("95x30+1028+292", third)
+            assert len(set(pixels("1x400+966+240"))) == 1, "A row is lit without the pointer."
             ids = [f"s{i}" for i in range(100)]
             ids.insert(4, ids.pop(2))
             expected = (["s1"], writes[0][6], ids)

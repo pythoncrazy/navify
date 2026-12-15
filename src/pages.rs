@@ -2396,7 +2396,7 @@ fn panel_head<'a>(title: impl Into<El<'a>>, n: u8) -> El<'a> {
 fn queue_row<'a>(app: &'a App, s: &'a Song, n: Option<usize>, w: f32) -> El<'a> {
     let playing = || app.current_song().is_some_and(|x| x.id == s.id);
     let cur = n.map_or_else(playing, |i| i == app.index);
-    let tag = format!("q:{:p}", s);
+    let tag = n.map_or_else(|| format!("q:{s:p}"), |i| format!("q{}", i - app.index));
     let hot = app.hover.as_deref() == Some(tag.as_str());
     let dbl = match (cur, n) {
         (true, _) => Message::Toggle,
