@@ -1,11 +1,22 @@
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-use iced::{Font, Size, Theme, application};
+use iced::{Font, Size, Task, Theme, application};
 use iced_test::emulator::{Emulator, Event, Mode};
 use navify::app::{App, Message};
 
+static TASKS: AtomicUsize = AtomicUsize::new(0);
+
+// A task counts until it sends its last message.
+fn count(t: Task<Message>) -> Task<Message> {
+    TASKS.fetch_add(1, SeqCst);
+    t.chain(Task::future(async { TASKS.fetch_sub(1, SeqCst) }).discard())
+}
+
 fn main() {
-    unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+    // The emulator uses wgpu when it finds an adapter. wgpu decodes the covers
+    // on another thread, so the only frame of the emulator does not show them.
+    unsafe { std::env::set_var("WGPU_BACKEND", "") };
     let fonts = iced_test::renderer::graphics::text::font_system();
     let dir = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts"));
     for f in dir.expect("font directory").flatten().map(|e| e.path()) {
@@ -14,7 +25,11 @@ fn main() {
             fonts.write().expect("font system").load_font(bytes.into());
         }
     }
-    let app = application(App::boot, App::update, App::view)
+    let boot = || {
+        let (app, t) = App::boot();
+        (app, count(t))
+    };
+    let app = application(boot, |a: &mut App, m| count(a.update(m)), App::view)
         .subscription(App::subscription)
         .style(|_, _| iced::theme::Style {
             background_color: navify::theme::PANEL,
@@ -38,13 +53,20 @@ fn main() {
     emu.update(&app, Message::Resize(w / s, h / s));
     let steps = var("NAVIFY_STEPS");
     let mut steps = steps.split(';').map(str::trim).filter(|s| !s.is_empty());
-    let wait = var("NAVIFY_SHOT_WAIT").parse().unwrap_or(12);
-    let mut next = Instant::now() + Duration::from_secs(wait);
+    let wait = var("NAVIFY_SHOT_WAIT").parse().unwrap_or(60);
+    let mut end = Instant::now() + Duration::from_secs(wait);
     loop {
-        while let Ok(Event::Action(a)) = rx.try_recv() {
-            emu.perform(&app, a);
+        let (done, mut changed) = (TASKS.load(SeqCst) == 0, false);
+        while let Ok(e) = rx.try_recv() {
+            if let Event::Action(a) = e {
+                emu.perform(&app, a);
+                changed = true;
+            }
         }
-        if Instant::now() >= next {
+        if changed {
+            drop(emu.view(&app));
+            emu.update(&app, Message::Covers);
+        } else if done {
             let Some(step) = steps.next() else { break };
             match step {
                 "tab" => emu.update(&app, Message::Key("Tab".into(), false)),
@@ -63,8 +85,9 @@ fn main() {
                     emu.run(&app, iced_test::Instruction::parse(step).expect("step"));
                 }
             }
-            next = Instant::now() + Duration::from_millis(700);
+            end = Instant::now() + Duration::from_secs(wait);
         }
+        assert!(Instant::now() < end, "The page did not load in {wait} s.");
         std::thread::sleep(Duration::from_millis(1));
     }
     let shot = emu.screenshot(&app, &Theme::Dark, s);
