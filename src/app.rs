@@ -782,12 +782,14 @@ impl Covers {
         let old = e[slot(size)].replace((self.tick, h, n));
         self.bytes = self.bytes + n - old.map_or(0, |o| o.2);
         while self.bytes > COVER_CAP {
-            let all = self
-                .map
-                .iter()
-                .flat_map(|(id, (_, e, _))| e.iter().enumerate().map(move |(j, s)| (s, id, j)));
+            let hidden = |id: &str| self.shown.iter().all(|(k, _)| bare(k) != id);
+            let all = self.map.iter().filter(|(id, _)| hidden(id));
+            let all =
+                all.flat_map(|(id, (_, e, _))| e.iter().enumerate().map(move |(j, s)| (s, id, j)));
             let all = all.filter_map(|(s, id, j)| Some((s.as_ref()?.0, id, j)));
-            let (_, id, j) = all.min().expect("the counted bytes belong to covers");
+            let Some((_, id, j)) = all.min() else {
+                break;
+            };
             let id = id.clone();
             let (_, e, _) = self.map.get_mut(&id).expect("the cover is cached");
             self.bytes -= e[j].take().expect("the slot is full").2;
@@ -5344,6 +5346,21 @@ fn compact_rows_and_recent_covers_follow_the_view() {
     app.queue_y = 2600.0;
     drop(app.view());
     assert!(has(&app, "past49") && !has(&app, "recent#2"));
+}
+
+#[cfg(test)]
+#[test]
+fn visible_covers_stay_in_memory_over_the_limit() {
+    let mut c = Covers::default();
+    let image = || image::Handle::from_rgba(1, 1, vec![0; 4]);
+    c.shown = (0..5).map(|n| (format!("c{n}#x"), 300)).collect();
+    for n in 0..5 {
+        c.insert(format!("c{n}#x"), 300, (Color::BLACK, image(), 3 << 20));
+    }
+    assert!((0..5).all(|n| c.get(&format!("c{n}"), 300).is_some()));
+    c.shown.clear();
+    c.insert("next".into(), 300, (Color::BLACK, image(), 1));
+    assert!(c.bytes <= COVER_CAP && c.get("next", 300).is_some());
 }
 
 #[cfg(test)]
