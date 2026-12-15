@@ -992,24 +992,20 @@ impl App {
         } else if app.session.is_some() || app.route != "login" {
             let r = std::mem::take(&mut app.route);
             app.history.clear();
-            let ext = app.session.clone().filter(|_| app.shot.is_none()).map(|s| {
-                let me = s.clone();
-                Task::perform(async move { s.extensions().await }, move |r| {
-                    let Ok(ext) = r else { return Message::Noop };
-                    reply(me, move |a| {
-                        let cur = a.session.as_mut().expect("a session");
-                        if cur.server.ext == ext {
-                            return Task::none();
-                        }
-                        cur.server.ext = ext.clone();
-                        let id = cur.server.id.clone();
-                        let saved = a.cfg.servers.iter_mut().filter(|v| v.id == id);
-                        saved.for_each(|v| v.ext = ext.clone());
-                        a.cache.retain(|k, _| !k.starts_with("lyrics:"));
-                        Task::batch([a.persist(), a.about()])
-                    })
-                })
-            });
+            let set = |a: &mut App, r: anyhow::Result<Vec<String>>| {
+                let cur = a.session.as_mut().expect("a session");
+                let Some(ext) = r.ok().filter(|ext| cur.server.ext != *ext) else {
+                    return Task::none();
+                };
+                cur.server.ext = ext.clone();
+                let id = cur.server.id.clone();
+                let saved = a.cfg.servers.iter_mut().filter(|v| v.id == id);
+                saved.for_each(|v| v.ext = ext.clone());
+                a.cache.retain(|k, _| !k.starts_with("lyrics:"));
+                Task::batch([a.persist(), a.about()])
+            };
+            let load = |s: Session| async move { s.extensions().await };
+            let ext = app.shot.is_none().then(|| app.ask(load, set));
             let sync = app.sync_index();
             Task::batch([app.nav(r), app.restore(), sync].into_iter().chain(ext))
         } else {
@@ -1845,7 +1841,12 @@ impl App {
             .filter(|_| !s.server.native)
             .and_then(|id| self.find_artist(id))
             .map(|a| a.name.clone());
-        fetch(s.clone(), key.to_string(), offset, old, name)
+        let (k, key) = (key.to_string(), key.to_string());
+        let load = move |s| fetch(s, k, offset, old, name);
+        self.ask(load, move |a, r| match r.as_ref().is_err_and(is_expired) {
+            true => a.expired(key),
+            false => a.handle(Message::Loaded(key, offset, r.map_err(|e| e.to_string()))),
+        })
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
@@ -1940,7 +1941,7 @@ impl App {
 
     fn sync_index(&mut self) -> Task<Message> {
         self.home_wait = None;
-        let Some(s) = self.session.as_ref().filter(|s| s.server.native).cloned() else {
+        let Some(s) = self.session.as_ref().filter(|s| s.server.native) else {
             return Task::none();
         };
         self.home_wait = Some(false);
@@ -1957,16 +1958,17 @@ impl App {
             crate::api::trim();
             Some(Catalog::new(i.scan, i.data))
         };
-        Task::perform(off(disk), move |data| {
-            reply(s, move |a| {
+        self.ask(
+            |_| off(disk),
+            |a, data| {
                 let set = data.map(|catalog| {
                     a.catalog = Some(catalog);
                     a.refresh_pages(true)
                 });
                 let home = (a.home_wait.take() == Some(true)).then(|| a.request("home", 0));
                 Task::batch(set.into_iter().chain(home).chain([a.index_check()]))
-            })
-        })
+            },
+        )
     }
 
     fn index_check(&mut self) -> Task<Message> {
@@ -2326,7 +2328,7 @@ impl App {
         let now = |s: Session| async move { s.scrobble(&song_id, false).await };
         let msg = "Could not send the playing track to the server.";
         let on = self.cfg.settings.scrobble && song.url.is_empty();
-        let now = Task::batch(on.then(|| self.send(now, msg, |_| Task::none())));
+        let now = Task::batch(on.then(|| self.call(now, msg, |_, ()| Task::none())));
         let lyr = self.about();
         #[cfg(all(unix, not(target_os = "macos")))]
         let files = self
@@ -2413,12 +2415,15 @@ impl App {
             self.plays.insert(id.clone(), n + 1);
             let sent = id.clone();
             let done = |s: Session| async move { s.scrobble(&sent, true).await };
-            let undo = move |a: &mut App| {
+            return self.ask(done, move |a, r| {
+                let Err(e) = r else {
+                    return Task::none();
+                };
                 a.plays.entry(id).and_modify(|n| *n -= 1);
-                Task::none()
-            };
-            let fail = "Could not send the played track to the server.";
-            return self.send(done, fail, undo);
+                a.toast(&format!(
+                    "Could not send the played track to the server. {e}"
+                ))
+            });
         }
         let n = self.listen_seq;
         let heard =
@@ -2494,10 +2499,10 @@ impl App {
         if key.is_empty() {
             return Task::none();
         }
-        let (s, size) = (session.clone(), self.bucket(56.0));
+        let (s, size, id) = (session.clone(), self.bucket(56.0), key.clone());
         let lookup = off(move || {
             let file = cover_sizes(size)
-                .map(|z| s.cover_file(&key, z))
+                .map(|z| s.cover_file(&id, z))
                 .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0));
             #[cfg(target_os = "linux")]
             let url = file
@@ -2505,17 +2510,19 @@ impl App {
                 .map(String::from);
             #[cfg(not(target_os = "linux"))]
             let url = file.map(|p| format!("file://{}", p.display()));
-            reply(s, move |a| {
-                if a.os.2.is_none()
-                    && a.current_song()
-                        .is_some_and(|s| a.cover_key(&s.cover) == key)
-                {
+            url
+        });
+        self.ask(
+            |_| lookup,
+            move |a, url| {
+                let song = a.current_song();
+                let same = song.is_some_and(|s| a.cover_key(&s.cover) == key);
+                if same && a.os.2.is_none() {
                     a.os.2 = url;
                 }
                 Task::none()
-            })
-        });
-        Task::perform(lookup, |r| r)
+            },
+        )
     }
 
     fn want_covers(&mut self, ids: &[(String, u32)]) -> Task<Message> {
@@ -2640,7 +2647,6 @@ impl App {
             Task::batch(warning.into_iter().chain(art.then(|| a.media_art())))
         };
         self.covers.disk += 1;
-        let s2 = s.clone();
         let load = async move {
             let (hit, mut miss, s) = off(move || {
                 let (mut hit, mut miss) = (Vec::new(), Vec::new());
@@ -2665,16 +2671,15 @@ impl App {
             miss.extend(bad.map(|(k, sz, _)| (k, sz, false)));
             (out, miss)
         };
-        Task::perform(load, move |(out, miss)| {
-            reply(s2, move |a| {
+        self.ask(
+            |_| load,
+            move |a, (out, miss)| {
                 a.covers.disk = a.covers.disk.saturating_sub(1);
                 a.covers.wait &= a.covers.disk > 0;
                 let mut tasks = vec![apply(a, out)];
                 for (k, sz, seen) in miss {
-                    let s = a.session.as_ref().expect("a session").clone();
-                    let own = s.clone();
                     let visible = visible.clone();
-                    let net = async move {
+                    let net = move |s: Session| async move {
                         let _net = NET.acquire().await.expect("the cover semaphore is open");
                         let gone =
                             seen && !visible.lock().expect("cover set").contains_key(bare(&k));
@@ -2685,13 +2690,26 @@ impl App {
                         drop(_net);
                         dec(vec![(k, sz, r)], &s).await
                     };
-                    tasks.push(Task::perform(net, move |res| {
-                        reply(own, move |a| apply(a, res))
-                    }));
+                    tasks.push(a.ask(net, apply));
                 }
                 Task::batch(tasks)
-            })
-        })
+            },
+        )
+    }
+
+    fn ask<T, F>(
+        &self,
+        f: impl FnOnce(Session) -> F,
+        done: impl FnOnce(&mut App, T) -> Task<Message> + Send + 'static,
+    ) -> Task<Message>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let Some(s) = self.session.clone() else {
+            return Task::none();
+        };
+        Task::perform(f(s.clone()), move |r| reply(s, move |a| done(a, r)))
     }
 
     fn call<T, F>(
@@ -2704,36 +2722,15 @@ impl App {
         F: Future<Output = anyhow::Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let Some(s) = self.session.clone() else {
-            return Task::none();
-        };
-        Task::perform(f(s.clone()), move |r| {
-            reply(s, move |a| match r {
-                Ok(value) => ok(a, value),
-                Err(e) => {
-                    let t = a.toast(&format!("{fail} {e}"));
-                    match is_expired(&e) {
-                        true => Task::batch([t, a.expired(a.key_of(&a.route))]),
-                        false => t,
-                    }
+        self.ask(f, move |a, r| match r {
+            Ok(value) => ok(a, value),
+            Err(e) => {
+                let t = a.toast(&format!("{fail} {e}"));
+                match is_expired(&e) {
+                    true => Task::batch([t, a.expired(a.key_of(&a.route))]),
+                    false => t,
                 }
-            })
-        })
-    }
-
-    fn send<F, U>(&self, f: impl FnOnce(Session) -> F, fail: &'static str, undo: U) -> Task<Message>
-    where
-        F: Future<Output = anyhow::Result<()>> + Send + 'static,
-        U: FnOnce(&mut App) -> Task<Message> + Send + 'static,
-    {
-        let Some(s) = self.session.clone() else {
-            return Task::none();
-        };
-        Task::perform(f(s.clone()), move |r| match r {
-            Ok(()) => Message::Noop,
-            Err(e) => reply(s, move |a| {
-                Task::batch([undo(a), a.toast(&format!("{fail} {e}"))])
-            }),
+            }
         })
     }
 
@@ -2746,23 +2743,21 @@ impl App {
         F: Future<Output = anyhow::Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let Some(s) = self.session.clone() else {
+        if self.session.is_none() {
             return Task::none();
-        };
+        }
         self.writes += 1;
         if self.pending.contains("lib#0") {
             self.asked.insert("lib".into(), None);
         }
-        Task::perform(send(s.clone()), move |r| {
-            reply(s, move |a| {
-                a.writes -= 1;
-                let done = done(a, r);
-                if a.writes > 0 || a.pending.contains("lib#0") || a.asked.remove("lib").is_none() {
-                    return done;
-                }
-                a.stale.insert("lib".into());
-                Task::batch([done, a.request("lib", 0)])
-            })
+        self.ask(send, move |a, r| {
+            a.writes -= 1;
+            let done = done(a, r);
+            if a.writes > 0 || a.pending.contains("lib#0") || a.asked.remove("lib").is_none() {
+                return done;
+            }
+            a.stale.insert("lib".into());
+            Task::batch([done, a.request("lib", 0)])
         })
     }
 
@@ -4354,7 +4349,7 @@ impl App {
 
     fn expired(&mut self, key: String) -> Task<Message> {
         self.pending.retain(|p| !p.starts_with(&format!("{key}#")));
-        let Some(session) = self.session.clone() else {
+        let Some(session) = &self.session else {
             return Task::none();
         };
         self.expired.0.push(key);
@@ -4372,30 +4367,29 @@ impl App {
                 None => Ok(None),
             }
         };
-        Task::perform(again, move |r| {
-            reply(session, move |a| {
-                let keys = std::mem::take(&mut a.expired.0);
-                let cur = a.session.as_mut().expect("a session");
-                let note = match r {
-                    Ok(Some(s)) => {
-                        cur.renew(s.server);
-                        let saved = a.cfg.servers.iter_mut().find(|v| v.id == id);
-                        saved.into_iter().for_each(|v| *v = cur.server.clone());
-                        a.expired.1 = Some(Instant::now());
-                        None
-                    }
-                    Ok(None) => Some(
-                        "The server session expired. Log in again to use all functions.".into(),
-                    ),
-                    Err(e) => Some(format!("Could not log in again. {e}")),
-                };
-                cur.server.native &= note.is_none();
-                let toast = note.map(|n| a.toast(&n));
-                a.stale.extend(keys.iter().cloned());
-                let load = keys.iter().map(|k| a.request(k, 0)).collect::<Vec<_>>();
-                Task::batch(load.into_iter().chain(toast).chain([a.persist()]))
-            })
-        })
+        let done = move |a: &mut App, r: anyhow::Result<Option<Session>>| {
+            let keys = std::mem::take(&mut a.expired.0);
+            let cur = a.session.as_mut().expect("a session");
+            let note = match r {
+                Ok(Some(s)) => {
+                    cur.renew(s.server);
+                    let saved = a.cfg.servers.iter_mut().find(|v| v.id == id);
+                    saved.into_iter().for_each(|v| *v = cur.server.clone());
+                    a.expired.1 = Some(Instant::now());
+                    None
+                }
+                Ok(None) => {
+                    Some("The server session expired. Log in again to use all functions.".into())
+                }
+                Err(e) => Some(format!("Could not log in again. {e}")),
+            };
+            cur.server.native &= note.is_none();
+            let toast = note.map(|n| a.toast(&n));
+            a.stale.extend(keys.iter().cloned());
+            let load = keys.iter().map(|k| a.request(k, 0)).collect::<Vec<_>>();
+            Task::batch(load.into_iter().chain(toast).chain([a.persist()]))
+        };
+        self.ask(|_| again, done)
     }
 
     fn opened(
@@ -5137,102 +5131,91 @@ fn decode(
     Ok(d)
 }
 
-fn fetch(
+async fn fetch(
     s: Session,
-    key: String,
+    k: String,
     offset: usize,
     old: Option<AnyData>,
     name: Option<Arc<str>>,
-) -> Task<Message> {
-    let (k, me) = (key.clone(), s.clone());
-    let load = async move {
-        let (kind, arg) = k.split_once(':').unwrap_or((&k, ""));
-        let or = |d: &'static str| if arg.is_empty() { d } else { arg };
-        Ok::<AnyData, anyhow::Error>(match kind {
-            "home" => {
-                let l = |t| s.album_page(t, &[], 0, 12, false);
-                match old.as_ref().and_then(|o| o.downcast_ref::<Home>()) {
-                    Some([_, a, _, x]) => {
-                        let (r, f) = tokio::try_join!(l("recent"), l("frequent"))?;
-                        Arc::new([r.0, a.clone(), f.0, x.clone()]) as AnyData
-                    }
-                    None => {
-                        let (r, a, f, x) =
-                            tokio::try_join!(l("recent"), l("newest"), l("frequent"), l("random"))?;
-                        Arc::new([r.0, a.0, f.0, x.0]) as AnyData
-                    }
+) -> anyhow::Result<AnyData> {
+    let (kind, arg) = k.split_once(':').unwrap_or((&k, ""));
+    let or = |d: &'static str| if arg.is_empty() { d } else { arg };
+    Ok(match kind {
+        "home" => {
+            let l = |t| s.album_page(t, &[], 0, 12, false);
+            match old.as_ref().and_then(|o| o.downcast_ref::<Home>()) {
+                Some([_, a, _, x]) => {
+                    let (r, f) = tokio::try_join!(l("recent"), l("frequent"))?;
+                    Arc::new([r.0, a.clone(), f.0, x.clone()]) as AnyData
+                }
+                None => {
+                    let (r, a, f, x) =
+                        tokio::try_join!(l("recent"), l("newest"), l("frequent"), l("random"))?;
+                    Arc::new([r.0, a.0, f.0, x.0]) as AnyData
                 }
             }
-            "lib" => {
-                let seen = async {
-                    Ok(match s.server.native {
-                        true => s.stars().await?,
-                        false => vec![],
-                    })
-                };
-                let (playlists, seen) = tokio::try_join!(s.playlists(), seen)?;
-                let old = old.as_ref().and_then(|o| o.downcast_ref::<Lib>());
-                let (artists, albums, songs) = match old {
-                    Some(o) if !seen.is_empty() && o.seen == seen => {
-                        (o.artists.clone(), o.albums.clone(), o.songs.clone())
-                    }
-                    _ => {
-                        let (ar, al, mut songs) = s.starred().await?;
-                        songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
-                        (ar, al, Arc::new(songs))
-                    }
-                };
-                Arc::new(Lib {
-                    playlists,
-                    artists,
-                    albums,
-                    songs,
-                    duration: OnceLock::new(),
-                    seen,
+        }
+        "lib" => {
+            let seen = async {
+                Ok(match s.server.native {
+                    true => s.stars().await?,
+                    false => vec![],
                 })
-            }
-            "album" => Arc::new(s.album(arg).await?),
-            "artist" => {
-                let (a, mut albums) = s.artist(arg).await?;
-                releases(&mut albums);
-                Arc::new((a, albums))
-            }
-            "top" => Arc::new(s.artist_top(arg, name.as_deref()).await?),
-            "info" => Arc::new(s.artist_info(arg).await?),
-            "appears" => Arc::new(s.appears(arg).await?),
-            "banner" => {
-                let url = s.banner(arg).await.unwrap_or_default();
-                if !url.is_empty() {
-                    let _ = s.cover(&url, 640).await;
+            };
+            let (playlists, seen) = tokio::try_join!(s.playlists(), seen)?;
+            let old = old.as_ref().and_then(|o| o.downcast_ref::<Lib>());
+            let (artists, albums, songs) = match old {
+                Some(o) if !seen.is_empty() && o.seen == seen => {
+                    (o.artists.clone(), o.albums.clone(), o.songs.clone())
                 }
-                Arc::new(url)
+                _ => {
+                    let (ar, al, mut songs) = s.starred().await?;
+                    songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
+                    (ar, al, Arc::new(songs))
+                }
+            };
+            Arc::new(Lib {
+                playlists,
+                artists,
+                albums,
+                songs,
+                duration: OnceLock::new(),
+                seen,
+            })
+        }
+        "album" => Arc::new(s.album(arg).await?),
+        "artist" => {
+            let (a, mut albums) = s.artist(arg).await?;
+            releases(&mut albums);
+            Arc::new((a, albums))
+        }
+        "top" => Arc::new(s.artist_top(arg, name.as_deref()).await?),
+        "info" => Arc::new(s.artist_info(arg).await?),
+        "appears" => Arc::new(s.appears(arg).await?),
+        "banner" => {
+            let url = s.banner(arg).await.unwrap_or_default();
+            if !url.is_empty() {
+                let _ = s.cover(&url, 640).await;
             }
-            "playlist" => Arc::new(s.playlist(arg).await?),
-            "albums" => Arc::new(s.albums(or("newest"), &[], offset, PAGE).await?),
-            "artists" => {
-                let n = if s.server.native { PAGE } else { usize::MAX };
-                Arc::new(s.artists(offset, n).await?)
-            }
-            "songs" => Arc::new(s.songs(or("name"), offset, PAGE).await?),
-            "genre" => Arc::new(s.albums("newest", &[("genre", arg)], offset, PAGE).await?),
-            "genres" => Arc::new(s.genres().await?),
-            "folders" => Arc::new(s.indexes().await?),
-            "radio" => Arc::new(s.radios().await?),
-            "folder" => Arc::new(s.directory(arg).await?),
-            "lyrics" => Arc::new(s.lyrics(arg).await?),
-            "song" => Arc::new(s.song(arg).await?),
-            "search" => Arc::new(s.search(arg, 20).await?),
-            "profile" => Arc::new(s.top().await?),
-            _ => anyhow::bail!("unknown key {k}"),
-        })
-    };
-    Task::perform(load, move |r| {
-        let expired = r.as_ref().is_err_and(is_expired);
-        let result = r.map_err(|e| e.to_string());
-        reply(me, move |a| match expired {
-            true => a.expired(key),
-            false => a.handle(Message::Loaded(key, offset, result)),
-        })
+            Arc::new(url)
+        }
+        "playlist" => Arc::new(s.playlist(arg).await?),
+        "albums" => Arc::new(s.albums(or("newest"), &[], offset, PAGE).await?),
+        "artists" => {
+            let n = if s.server.native { PAGE } else { usize::MAX };
+            Arc::new(s.artists(offset, n).await?)
+        }
+        "songs" => Arc::new(s.songs(or("name"), offset, PAGE).await?),
+        "genre" => Arc::new(s.albums("newest", &[("genre", arg)], offset, PAGE).await?),
+        "genres" => Arc::new(s.genres().await?),
+        "folders" => Arc::new(s.indexes().await?),
+        "radio" => Arc::new(s.radios().await?),
+        "folder" => Arc::new(s.directory(arg).await?),
+        "lyrics" => Arc::new(s.lyrics(arg).await?),
+        "song" => Arc::new(s.song(arg).await?),
+        "search" => Arc::new(s.search(arg, 20).await?),
+        "profile" => Arc::new(s.top().await?),
+        _ => anyhow::bail!("unknown key {k}"),
     })
 }
 
