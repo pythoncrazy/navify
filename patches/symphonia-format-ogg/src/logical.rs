@@ -31,6 +31,8 @@ pub struct LogicalStream {
     prev_page_info: Option<(PageHeader, Option<Timestamp>)>,
     start_bound: Option<(PageHeader, Duration)>,
     last_seq: Option<u32>,
+    /// The granule position of the first sample. Timestamps are relative to it.
+    base: i64,
 }
 
 impl LogicalStream {
@@ -44,7 +46,12 @@ impl LogicalStream {
             prev_page_info: None,
             start_bound: None,
             last_seq: None,
+            base: 0,
         }
+    }
+
+    fn end_ts(&self, page: &Page) -> Timestamp {
+        Timestamp::new((page.header.absgp as i64).saturating_sub(self.base))
     }
 
     /// Reset the logical stream after a page discontinuity.
@@ -138,7 +145,12 @@ impl LogicalStream {
 
         // The page's timestamp is one past the last valid frame in the last completed packet
         // in this page.
-        let end = Timestamp::new(page.header.absgp as i64);
+        if is_init_page {
+            let start = self.end_ts(page).saturating_sub(total_pkt_dur).saturating_add(total_pkt_discard);
+            // A low granule position on the last page trims the end of the stream.
+            self.base = if page.header.is_last_page { start.get().max(0) } else { start.get() };
+        }
+        let end = self.end_ts(page);
 
         self.prev_page_info = Some((page.header, Some(end)));
         let raw = end.saturating_sub(total_pkt_dur);
@@ -163,27 +175,16 @@ impl LogicalStream {
             }
         }
 
-        Ok(side_data)
-    }
-
-    /// Examine the first page of the non-setup codec bitstream to obtain the start time and start
-    /// delay parameters.
-    pub fn inspect_start_page(&mut self, page: &Page) {
-        let Some(mut parser) = self.mapper.parser() else { return };
-        let Some((duration, discard)) = Self::timing(page, &mut parser) else { return };
-        // On a single page, discarded frames are padding, not a start delay.
-        let start = if page.header.is_last_page {
-            Timestamp::new(-(discard.get() as i64))
-        } else {
-            let end = Timestamp::new(page.header.absgp as i64);
-            let Some(ts) = end.checked_sub(duration) else { return };
-            ts
-        };
-        self.mapper.track.with_start_ts(start);
-        if discard > Duration::ZERO {
-            self.mapper.track.with_delay(discard.get() as u32);
+        if is_init_page {
+            let Packet { pts, trim_start, .. } = self.packets[0];
+            self.mapper.track.with_start_ts(pts);
+            if trim_start > Duration::ZERO {
+                self.mapper.track.with_delay(trim_start.get() as u32);
+            }
+            self.start_bound = Some((page.header, trim_start));
         }
-        self.start_bound = Some((page.header, discard));
+
+        Ok(side_data)
     }
 
     /// Examines one or more of the last pages of the codec bitstream to obtain the end time and
@@ -199,7 +200,7 @@ impl LogicalStream {
         }
         let Some(parser) = state.parser.as_mut() else { return };
         let Some((duration, _)) = Self::timing(page, parser) else { return };
-        let end = Timestamp::new(page.header.absgp as i64);
+        let end = self.end_ts(page);
         if !page.header.is_last_page {
             state.previous = Some(end);
             return;
@@ -230,7 +231,7 @@ impl LogicalStream {
             .and_then(|mut p| Self::timing(page, &mut p))
             .unwrap_or((Duration::ZERO, Duration::ZERO));
 
-        let page_end_ts = Timestamp::new(page.header.absgp as i64);
+        let page_end_ts = self.end_ts(page);
 
         // Map the absolute granule position to a timestamp.
         let page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);

@@ -4,7 +4,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom};
 
 use symphonia_core::errors::Result;
@@ -21,21 +21,6 @@ pub fn probe(
 ) -> Result<Option<u64>> {
     let original = reader.pos();
     let mut page = Page::default();
-    let serial = first.header.serial;
-    if let Some(left) = (OGG_PAGE_MAX_SIZE as u64).checked_sub(original - start) {
-        streams.get_mut(&serial).expect("first stream").inspect_start_page(first);
-        if streams.len() > 1 {
-            let mut seen = BTreeSet::from([serial]);
-            let mut probe = ScopedStream::new(&mut *reader, left);
-            while seen.len() < streams.len() && page.try_next_page(&mut probe).is_ok() {
-                let Some(stream) = streams.get_mut(&page.header.serial) else { break };
-                if seen.insert(page.header.serial) {
-                    stream.inspect_start_page(&page);
-                }
-            }
-            probe.into_inner().seek_buffered(original);
-        }
-    }
     let Some(len) = reader.is_seekable().then(|| reader.byte_len()).flatten() else {
         return Ok(None);
     };
