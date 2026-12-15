@@ -442,6 +442,12 @@ fn search_prefers_exact_names_and_shows_the_top_hit_once() {
     assert_eq!(hits("AN"), (Some((1, 0)), vec![(2, 0), (0, 0)]));
     assert_eq!(hits("a").0, Some((0, 0)));
     assert_eq!(hits("other").0, Some((2, 0)));
+    let artists = [Artist {
+        name: "Beyoncé".into(),
+        ..Artist::default()
+    }];
+    let hits = |q| navify::pages::search_hits((&artists, &[], &songs), q).0;
+    assert_eq!((hits("beyonce"), hits("Bey")), (Some((0, 0)), Some((0, 0))));
 }
 
 #[test]

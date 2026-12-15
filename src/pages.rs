@@ -1779,19 +1779,18 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
 
 pub fn search_hits(t: (&[Artist], &[Album], &[Song]), q: &str) -> (Option<Hit>, Vec<Hit>) {
     let lengths = [t.0.len(), t.1.len(), t.2.len()];
-    let q = q.to_lowercase();
+    let q = crate::api::fold(q);
     let mut prefix = None;
     let mut all = lengths
         .into_iter()
         .enumerate()
         .flat_map(|(k, n)| (0..n).map(move |i| (k, i)));
     let exact = all.find(|&(k, i)| {
-        let name: &str = match k {
+        let name = crate::api::fold(match k {
             0 => &t.0[i].name,
             1 => &t.1[i].name,
             _ => &t.2[i].title,
-        };
-        let name = name.to_lowercase();
+        });
         if prefix.is_none() && name.starts_with(&q) {
             prefix = Some((k, i));
         }
