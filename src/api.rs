@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
@@ -8,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
+pub(crate) use navify_audio::trim;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -98,10 +100,6 @@ fn intern(s: &str) -> Arc<str> {
     .unwrap_or_else(|_| s.into())
 }
 
-fn no_artists(artists: &[Artist]) -> bool {
-    artists.is_empty()
-}
-
 fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
     let v = Vec::<Artist>::deserialize(d)?;
     let old = POOL.try_with(|p| p.borrow().1.get(&v[..]).cloned());
@@ -114,17 +112,13 @@ fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Err
 }
 
 #[derive(Deserialize)]
-struct Text<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
 
 fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
     Ok(intern(&Text::deserialize(d)?.0))
 }
 
-fn boxed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<str>, D::Error> {
-    Ok(Text::deserialize(d)?.0.into())
-}
-
-fn shared<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+fn text<'de, D: serde::Deserializer<'de>, T: From<Cow<'de, str>>>(d: D) -> Result<T, D::Error> {
     Ok(Text::deserialize(d)?.0.into())
 }
 
@@ -194,9 +188,9 @@ pub struct Album {
     pub genres: Vec<Genre>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    #[serde(deserialize_with = "tight", skip_serializing_if = "no_artists")]
+    #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
     pub artists: Arc<[Artist]>,
-    #[serde(deserialize_with = "tight", skip_serializing_if = "no_artists")]
+    #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
     pub album_artists: Arc<[Artist]>,
 }
 
@@ -213,9 +207,9 @@ impl Album {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Song {
-    #[serde(deserialize_with = "shared")]
+    #[serde(deserialize_with = "text")]
     pub id: Id,
-    #[serde(deserialize_with = "boxed")]
+    #[serde(deserialize_with = "text")]
     pub title: Box<str>,
     #[serde(alias = "trackNumber", skip_serializing_if = "is_default")]
     pub track: u32,
@@ -255,7 +249,7 @@ pub struct Song {
     pub cover: Arc<str>,
     #[serde(skip_serializing_if = "is_default")]
     pub is_dir: bool,
-    #[serde(deserialize_with = "tight", skip_serializing_if = "no_artists")]
+    #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
     pub artists: Arc<[Artist]>,
     #[serde(alias = "streamUrl", skip_serializing_if = "str::is_empty")]
     pub url: Box<str>,
@@ -266,7 +260,7 @@ pub struct Song {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Playlist {
-    #[serde(deserialize_with = "shared")]
+    #[serde(deserialize_with = "text")]
     pub id: Id,
     pub name: String,
     #[serde(skip_serializing_if = "is_default")]
@@ -996,7 +990,6 @@ impl Session {
         ensure!(res.status().is_success(), http);
         let body = res.bytes().await.map_err(net_err)?;
         let result = rows(&body, &[]);
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         if body.len() > 1 << 20 {
             drop(body);
             trim();
@@ -1136,9 +1129,6 @@ impl Session {
         }
         let all = self.index("getArtists", "/artists/index").await?;
         let total = all.len();
-        if off == 0 && n >= total {
-            return Ok((all, total));
-        }
         Ok((all.into_iter().skip(off).take(n).collect(), total))
     }
 
@@ -1217,11 +1207,6 @@ impl Session {
     }
 
     pub async fn songs(&self, sort: &str, off: usize, n: usize) -> Paged<Song> {
-        if sort == "starred" && !self.server.native {
-            let all = self.starred().await?.2;
-            let total = all.len();
-            return Ok((all.into_iter().skip(off).take(n).collect(), total));
-        }
         self.collect_songs(sort, off, Some(n)).await
     }
 
@@ -1275,6 +1260,11 @@ impl Session {
     }
 
     async fn collect_songs(&self, sort: &str, off: usize, limit: Option<usize>) -> Paged<Song> {
+        if sort == "starred" && !self.server.native {
+            let all = self.starred().await?.2;
+            let (total, n) = (all.len(), limit.unwrap_or(usize::MAX));
+            return Ok((all.into_iter().skip(off).take(n).collect(), total));
+        }
         let load = |at: usize, n: usize| async move {
             if !self.server.native {
                 let q = json!({"query": "", "songCount": n, "songOffset": at,
@@ -1297,9 +1287,6 @@ impl Session {
     }
 
     pub async fn all_songs(&self, sort: &str) -> Result<Vec<Song>> {
-        if sort == "starred" && !self.server.native {
-            return Ok(self.starred().await?.2);
-        }
         POOL.scope(Default::default(), async {
             let mut songs = self.collect_songs(sort, 0, None).await?.0;
             songs.shrink_to_fit();
@@ -1518,13 +1505,6 @@ impl Session {
 
 fn take(v: &mut Value, k: &str) -> Value {
     v.get_mut(k).map(Value::take).unwrap_or_default()
-}
-
-pub(crate) fn trim() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    unsafe {
-        libc::malloc_trim(0);
-    }
 }
 
 pub fn cache_dir(kind: &str) -> PathBuf {

@@ -163,6 +163,13 @@ pub fn devices() -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     volume: AtomicU32,
@@ -1603,10 +1610,7 @@ fn engine(
                 out = None;
                 if std::mem::take(&mut used) {
                     mix.warm = None;
-                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-                    unsafe {
-                        libc::malloc_trim(0);
-                    }
+                    trim();
                 }
                 (idle, opened) = (None, None);
                 thread::park();
