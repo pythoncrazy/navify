@@ -3397,7 +3397,7 @@ impl App {
                     None => {
                         let done = self.halt();
                         (self.index, self.position) = (0, 0.0);
-                        done
+                        Task::batch([done, self.save_later()])
                     }
                 };
             }
@@ -5321,6 +5321,10 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     tokio::time::timeout(Duration::from_secs(1), drain(&mut a, wait, |_| false))
         .await
         .expect("the old timer stops");
+    let _ = a.update(Message::Toggle);
+    a.save_dirty = false;
+    let _ = a.update(Message::Next(false));
+    assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_some());
     let _ = a.q_clear();
     let clear = a.save_queue();
     *a.save_lock.lock().await = a.save_seq;
