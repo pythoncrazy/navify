@@ -2003,20 +2003,17 @@ impl App {
             if self.dirty.contains_key(key) {
                 return true;
             }
-            if replaced {
-                return !indexed(key);
+            let Some(id) = key.strip_prefix("playlist:") else {
+                return !replaced || !indexed(key);
+            };
+            let Some((old, _)) = data.downcast_ref::<(Playlist, Vec<Song>)>() else {
+                return false;
+            };
+            let new = lib.and_then(|l| l.playlists.iter().find(|p| *p.id == *id));
+            if replaced || new != Some(old) || old.changed.is_empty() || !old.rules.is_null() {
+                self.stale.insert(key.clone());
             }
-            if !key.starts_with("playlist:") {
-                return true;
-            }
-            self.catalog.is_some()
-                && data
-                    .downcast_ref::<(Playlist, Vec<Song>)>()
-                    .is_some_and(|(p, _)| {
-                        !p.changed.is_empty()
-                            && p.rules.is_null()
-                            && lib.is_some_and(|l| l.playlists.contains(p))
-                    })
+            replaced || new.is_some_and(|p| p.changed == old.changed)
         });
         let key = self.key_of(&self.route);
         let id = key.strip_prefix("artist:").map(String::from);
@@ -5834,4 +5831,36 @@ async fn stations_have_no_restart_and_no_place_in_playlists() {
     assert_eq!(a.current_song().expect("playing").id.as_ref(), "a");
     let add = crate::pages::add_songs(&a).map(|s| s.id.as_ref());
     assert_eq!(add.collect::<String>(), "a");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_library_load_keeps_unchanged_playlists_without_an_index() {
+    let mut a = test_app();
+    let key = "playlist:p";
+    let page = |changed: &str| {
+        let p = Playlist {
+            id: "p".into(),
+            changed: changed.into(),
+            ..Default::default()
+        };
+        (p, vec![Song::default()])
+    };
+    let load = |a: &mut App, changed: &str| {
+        let lib = Lib {
+            playlists: vec![page(changed).0],
+            ..Default::default()
+        };
+        let _ = a.update(Message::Loaded("lib".into(), 0, Ok(Arc::new(lib))));
+    };
+    for (changed, again) in [("v1", false), ("", true)] {
+        a.cache
+            .insert(key.into(), (Instant::now(), Arc::new(page(changed))));
+        let _ = a.update(Message::Nav(key.into()));
+        load(&mut a, changed);
+        assert!(a.cache.contains_key(key), "{changed}");
+        assert_eq!(a.pending.remove("playlist:p#0"), again);
+        load(&mut a, "v2");
+        assert!(!a.cache.contains_key(key) && a.pending.remove("playlist:p#0"));
+    }
 }

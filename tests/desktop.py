@@ -98,7 +98,14 @@ class Library(BaseHTTPRequestHandler):
             accept.wait(15)
             edits.append((method, {k: v for k, v in args.items() if k in ("id", "albumId", "artistId")}))
         data = {"status": "ok"}
-        if method == "getOpenSubsonicExtensions":
+        native = None
+        if url.path.startswith("/api/"):
+            native = []
+            if method == "playlist":
+                native = [dict(id="mix", name="Mix", songCount=3, rules=smart_rules)]
+            elif method == "album" and "starred" not in q:
+                native = [dict(id=f"recent{i}", name=f"Album {i}") for i in range(12)]
+        elif method == "getOpenSubsonicExtensions":
             data["openSubsonicExtensions"] = [dict(name=k, versions=[1]) for k in extensions]
         elif method in ("getPlayQueue", "getPlayQueueByIndex"):
             restore.wait(15)
@@ -148,10 +155,12 @@ class Library(BaseHTTPRequestHandler):
             data["playlist"] = dict(id="new", name=q["name"])
         elif method == "deletePlaylist":
             del lists[key]
+        elif method == "getScanStatus":
+            data["scanStatus"] = dict(scanning=False, lastScan="2026")
         elif method == "getPlaylist":
-            entry = mix[1:] if self.server.case == "stale" else mix
+            entry = mix[1:] if self.server.case == "stale" else mix.copy()
             data["playlist"] = dict(id=key, name=lists[key]["name"], songCount=3, duration=180, entry=entry)
-            if self.server.case == "stale":
+            if self.server.case in ("native", "stale"):
                 refresh.wait(15)
         elif method == "updatePlaylist":
             if "name" in q:
@@ -188,15 +197,18 @@ class Library(BaseHTTPRequestHandler):
         image = method == "getCoverArt"
         if image:
             covers.append((key, q.get("size")))
-        body = art if image else json.dumps({"subsonic-response": data}).encode()
+        body = art if image else json.dumps({"subsonic-response": data} if native is None else native).encode()
         self.send_response(200)
         self.send_header("Content-Type", "image/png" if image else "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if native is not None:
+            self.send_header("X-Total-Count", str(len(native)))
         try:
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            if not delayed or self.server.case not in ("clear", "move"):
+            quiet = self.server.case == "native"
+            if not quiet and (not delayed or self.server.case not in ("clear", "move")):
                 raise
         finally:
             if delayed:
@@ -569,6 +581,25 @@ def desktop(app, case):
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
+    if case == "native":
+        wait("recent0")
+        click(140, 500)
+        wait("mix", "getPlaylist")
+        rows = bytes(1)
+        until = time.monotonic() + 5
+        while max(now := pixels("700x163+355+521")) < 250 or now != rows:
+            assert time.monotonic() < until, "The app did not show the playlist."
+            rows = now
+            time.sleep(0.1)
+        refresh.clear()
+        complete.set()
+        wait(None, "search3", 5)
+        time.sleep(0.5)
+        assert pixels("700x163+355+521") == rows, "The library index cleared the playlist."
+        refresh.set()
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case == "keys":
         wait(None, "getStarred2")
         assert bus.name_has_owner(f"org.mpris.MediaPlayer2.navify.instance{app.pid}")
@@ -912,7 +943,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "tray", "show", "sound"):
+        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "native", "tray", "show", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -987,7 +1018,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     private = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
                                        stdout=sp.PIPE, text=True)
                     env["DBUS_SESSION_BUS_ADDRESS"] = private.stdout.readline().strip()
-                server_cfg.update(user="test user", ext=extensions)
+                server_cfg.update(user="test user", ext=extensions, native=case == "native", jwt="old")
                 config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
