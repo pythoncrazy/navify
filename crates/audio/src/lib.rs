@@ -1289,19 +1289,20 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
             let t = info.timestamp();
             let delay = t.playback.saturating_duration_since(t.callback);
             let lag = (delay.as_secs_f64() * f64::from(rate)) as u64 * 2 + out.len() as u64;
-            let stale = sh.flush.load(Relaxed).saturating_sub(read) as usize;
+            let flush = sh.flush.load(Relaxed);
+            let stale = flush.saturating_sub(read) as usize;
             gap += out.len() as u64;
             let before = read;
             let mut head = 0;
             if stale > 0
                 && let Ok(c) = cons.read_chunk(stale.min(cons.slots()))
             {
-                let old = c.as_slices().0;
+                let old = [&[], c.as_slices().0][usize::from(gap == out.len() as u64)];
                 head = old.len().min(out.len()).min(rate as usize / 100) & !1;
                 for (i, (o, s)) in out[..head].iter_mut().zip(old).enumerate() {
                     *o = s * vol * (1.0 - (i / 2 * 2) as f32 / head as f32);
                 }
-                vol = [vol, 0.0][usize::from(head > 0)];
+                vol = 0.0;
                 read += c.len() as u64;
                 c.commit_all();
             }
@@ -1317,6 +1318,13 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
                         thread::sleep(Duration::from_micros(1));
                     }
                 }
+            }
+            let ready = cons.slots();
+            if read == flush
+                && ready < (len * 2).min(half)
+                && sh.mark.load(Relaxed) > read + ready as u64
+            {
+                len = 0;
             }
             let n = cons.pop_partial_slice(&mut out[..len]).0.len();
             out[n..].fill(0.0);
@@ -1423,6 +1431,7 @@ fn engine(
                 }
             }
             if matches!(cmd, Cmd::Play(..) | Cmd::Seek(..) | Cmd::Stop) {
+                sh.mark.store(u64::MAX, Relaxed);
                 sh.flush.store(written, Relaxed);
                 marks.clear();
                 (rebase, stale) = (true, false);

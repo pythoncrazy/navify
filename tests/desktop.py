@@ -15,6 +15,7 @@ import zlib
 from array import array
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import groupby, pairwise
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -248,7 +249,10 @@ class Library(BaseHTTPRequestHandler):
             self.send_response(200)
             with suppress(BrokenPipeError, ConnectionResetError):
                 self.end_headers()
-                self.wfile.write(body[:44] + body[44 + opens[-1][1] * 8 * int.from_bytes(body[24:28], "little"):])
+                body = body[:44] + body[44 + opens[-1][1] * 8 * int.from_bytes(body[24:28], "little"):]
+                self.wfile.write(body[:18500])
+                time.sleep(0.3)
+                self.wfile.write(body[18500:])
             return
         start, _, end = self.headers.get("Range", "bytes=0-")[6:].partition("-")
         start, end = (int(start), int(end or len(body)) + 1) if start else (len(body) - int(end), len(body))
@@ -347,6 +351,11 @@ def sound(app, x):
     x("key", "space", "sleep", 0.5, "key", "space")
     position("x", 10)
     assert len(opens) == 1, f"A resume opens the stream again: {opens}"
+    for path in Path(tmp).glob("*.raw"):
+        body = path.read_bytes()
+        runs = [(k, len(list(v))) for k, v in groupby(array("f", body[:len(body) // 4 * 4])[1::96], bool)]
+        starts = [n for (_, gap), (k, n) in pairwise(runs[:-1]) if k and gap > 40]
+        assert all(n >= 45 for n in starts), f"The sound stops immediately after its start: {runs}"
     x("key", "ctrl+w")
     assert app.wait(timeout=10) == 0
 
