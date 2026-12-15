@@ -7,19 +7,12 @@
 
 #![warn(rust_2018_idioms)]
 #![forbid(unsafe_code)]
-// The following lints are allowed in all Symphonia crates. Please see clippy.toml for their
-// justification.
-#![allow(clippy::comparison_chain)]
-#![allow(clippy::excessive_precision)]
-#![allow(clippy::identity_op)]
-#![allow(clippy::manual_range_contains)]
 
 mod decoder;
 mod demuxer;
 mod frame;
 pub use frame::packet_samples;
 mod parser;
-mod validate;
 
 pub use decoder::FlacDecoder;
 pub use demuxer::{FlacReader, read_stream_info};

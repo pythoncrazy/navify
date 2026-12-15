@@ -9,8 +9,6 @@ use symphonia_core::checksum::Crc8Ccitt;
 use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::io::{BufReader, Monitor, MonitorStream, ReadBytes};
 
-/// The minimum FLAC frame header size including the sync bytes.
-pub const FLAC_MIN_FRAME_HEADER_SIZE: usize = 6;
 /// The maximum FLAC frame header size including the sync bytes.
 pub const FLAC_MAX_FRAME_HEADER_SIZE: usize = 16;
 
@@ -147,10 +145,8 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B, sync: u16) -> Result<Fram
         }
     };
 
-    if let Some(rate) = sample_rate {
-        if rate < 1 || rate > 655_350 {
-            return decode_error("flac: sample rate out of bounds");
-        }
+    if sample_rate.is_some_and(|rate| !(1..=655_350).contains(&rate)) {
+        return decode_error("flac: sample rate out of bounds");
     }
 
     let bits_per_sample = match bits_per_sample_enc {
@@ -182,7 +178,7 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B, sync: u16) -> Result<Fram
     // Get expected CRC8 checksum from the header.
     let crc8_expected = reader_crc8.into_inner().read_u8()?;
 
-    if crc8_expected != crc8_computed && cfg!(not(fuzzing)) {
+    if crc8_expected != crc8_computed {
         return decode_error("flac: computed frame header CRC does not match expected CRC");
     }
 
@@ -193,18 +189,6 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B, sync: u16) -> Result<Fram
         bits_per_sample,
         sample_rate,
     })
-}
-
-/// A very quick check if the provided buffer is likely be a FLAC frame header.
-pub fn is_likely_frame_header(buf: &[u8]) -> bool {
-    buf.len() >= FLAC_MIN_FRAME_HEADER_SIZE
-        && buf[0] == 0xff
-        && buf[1] & 0xfc == 0xf8
-        && buf[2] & 0xf0 != 0
-        && buf[2] & 0x0f != 0x0f
-        && buf[3] < 0xb0
-        && buf[3] & 0x0e != 0x06
-        && buf[3] & 1 == 0
 }
 
 /// Decodes a big-endian unsigned integer encoded via extended UTF8. In this context, extended UTF8
@@ -241,14 +225,10 @@ mod tests {
             0xac, 0xf0, 0x90, 0x8d, 0x88, 0xff, 0x80, 0xbf, //
         ]);
 
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), Some(36));
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), Some(162));
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), Some(2361));
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), Some(8364));
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), Some(66376));
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), None);
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), None);
-        assert_eq!(utf8_decode_be_u64(&mut stream).unwrap(), None);
+        let values = [Some(36), Some(162), Some(2361), Some(8364), Some(66376), None, None, None];
+        for value in values {
+            assert_eq!(utf8_decode_be_u64(&mut stream).expect("sequence"), value);
+        }
 
         let mut stream = BufReader::new(&[0xfe, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xc2, 0x22]);
         assert_eq!(utf8_decode_be_u64(&mut stream).expect("sequence"), Some((1u64 << 36) - 1));

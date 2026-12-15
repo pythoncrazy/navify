@@ -258,13 +258,11 @@ impl PacketParser {
             })
             .flat_map(|(i, _)| i * 8..i * 8 + 8);
         candidates.chain(tail..buf.len()).find(|&pos| {
-            let frame = &buf[pos..];
-            if !is_likely_frame_header(frame) {
-                return false;
-            }
-            let sync = u16::from_be_bytes([frame[0], frame[1]]);
-            read_frame_header(&mut BufReader::new(&frame[2..]), sync)
-                .is_ok_and(|h| strict_frame_header_check(&self.info, &h, self.last.as_ref()))
+            let Some((sync, frame)) = buf[pos..].split_first_chunk() else { return false };
+            let sync = u16::from_be_bytes(*sync);
+            sync & 0xfffc == 0xfff8
+                && read_frame_header(&mut BufReader::new(frame), sync)
+                    .is_ok_and(|h| strict_frame_header_check(&self.info, &h, self.last.as_ref()))
         })
     }
 }

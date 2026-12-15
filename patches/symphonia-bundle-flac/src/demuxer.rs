@@ -11,9 +11,7 @@ use symphonia_core::support_format;
 
 use symphonia_common::xiph::audio::flac::{MetadataBlockHeader, MetadataBlockType, StreamInfo};
 use symphonia_core::codecs::CodecParameters;
-use symphonia_core::codecs::audio::{
-    AudioCodecParameters, VerificationCheck, well_known::CODEC_ID_FLAC,
-};
+use symphonia_core::codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_FLAC};
 use symphonia_core::errors::{
     Error, Result, SeekErrorKind, decode_error, seek_error, unsupported_error,
 };
@@ -46,8 +44,6 @@ pub struct FlacReader<'s> {
     reader: MediaSourceStream<'s>,
     media_info: MediaInfo,
     tracks: [Track; 1],
-    attachments: Vec<Attachment>,
-    chapters: Option<ChapterGroup>,
     metadata: MetadataLog,
     index: Option<SeekIndex>,
     first_frame_offset: u64,
@@ -72,8 +68,6 @@ impl<'s> FlacReader<'s> {
         let mut reader = mss;
         let mut track = Track::new(0);
         let mut info = None;
-        let mut attachments = Vec::new();
-        let mut chapters = None;
         let mut index = None;
 
         loop {
@@ -92,10 +86,9 @@ impl<'s> FlacReader<'s> {
                     }
                     info = Some(read_stream_info(&mut block_stream, header.block_len, &mut track)?);
                 }
+                // Navify does not use the content of Application and Cuesheet blocks.
                 MetadataBlockType::Application => {
-                    let vendor_data =
-                        read_flac_application_block(&mut block_stream, header.block_len)?;
-                    attachments.push(Attachment::VendorData(vendor_data));
+                    read_flac_application_block(&mut block_stream, header.block_len)?;
                 }
                 // SeekTable blocks are parsed into a SeekIndex.
                 MetadataBlockType::SeekTable => {
@@ -112,13 +105,12 @@ impl<'s> FlacReader<'s> {
                 MetadataBlockType::VorbisComment => {
                     read_flac_comment_block(&mut block_stream, &mut metadata_builder)?;
                 }
-                // Cuesheet blocks are parsed into Cues.
                 MetadataBlockType::Cuesheet => {
                     // A cuesheet block must appear before the stream information block so that the
                     // timebase is known to calculate the cue times. This should always be the case
                     // since the stream information block must always be the first metadata block.
                     if let Some(tb) = track.time_base {
-                        chapters = Some(read_flac_cuesheet_block(&mut block_stream, tb)?);
+                        read_flac_cuesheet_block(&mut block_stream, tb)?;
                     }
                     else {
                         return decode_error("flac: cuesheet block before stream info");
@@ -176,8 +168,6 @@ impl<'s> FlacReader<'s> {
             reader,
             media_info: MediaInfo::from_track(&track),
             tracks: [track],
-            attachments,
-            chapters,
             metadata,
             index,
             first_frame_offset,
@@ -214,10 +204,6 @@ impl FormatReader for FlacReader<'_> {
         &self.media_info
     }
 
-    fn attachments(&self) -> &[Attachment] {
-        &self.attachments
-    }
-
     fn next_packet(&mut self) -> Result<Option<Packet>> {
         self.parser.parse(&mut self.reader)
     }
@@ -226,23 +212,15 @@ impl FormatReader for FlacReader<'_> {
         self.metadata.metadata()
     }
 
-    fn chapters(&self) -> Option<&ChapterGroup> {
-        self.chapters.as_ref()
-    }
-
     fn tracks(&self) -> &[Track] {
         &self.tracks
     }
 
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
         let track = &self.tracks[0];
-        let ts = match to {
-            SeekTo::Timestamp { ts, .. } => ts,
-            SeekTo::Time { time, .. } => track
-                .time_base
-                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?
-                .calc_timestamp(time)
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?,
+        // Navify seeks only to timestamps and only in seekable streams.
+        let (SeekTo::Timestamp { ts, .. }, Some(end)) = (to, self.reader.byte_len()) else {
+            return seek_error(SeekErrorKind::Unseekable);
         };
 
         debug!("seeking to frame_ts={ts}");
@@ -258,83 +236,73 @@ impl FormatReader for FlacReader<'_> {
         };
 
         let reader = &mut self.reader;
-        let seekable = reader.is_seekable();
+        let first = self.first_frame_offset;
 
-        // If the reader supports seeking, coarsely seek to the nearest packet with a timestamp
-        // lower than the desired timestamp using a binary search.
-        if seekable {
-            let end = match reader.byte_len() {
-                Some(n) => n,
-                None => reader.seek(SeekFrom::End(0))?,
-            };
-            let first = self.first_frame_offset;
+        // Validate seek table offsets before arithmetic. They must form a stream position
+        // with the first frame offset, within the end of the stream.
+        let point = |p: SeekPoint| {
+            first
+                .checked_add(p.byte_offset)
+                .filter(|&pos| pos <= end)
+                .map(|pos| (pos, p.frame_ts.get()))
+                .ok_or(Error::DecodeError("flac: invalid seek offset"))
+        };
 
-            // Validate seek table offsets before arithmetic. They must form a stream position
-            // with the first frame offset, within the end of the stream.
-            let point = |p: SeekPoint| {
-                first
-                    .checked_add(p.byte_offset)
-                    .filter(|&pos| pos <= end)
-                    .map(|pos| (pos, p.frame_ts.get()))
-                    .ok_or(Error::DecodeError("flac: invalid seek offset"))
-            };
+        let start = (first, 0);
+        let last = (end, track.num_frames.unwrap_or(0) as i64);
+        let ((mut lo, mut from), (mut hi, mut until)) = match self.index.as_ref().map(|idx| idx.search(ts)) {
+            Some(Upper(b)) => (start, point(b)?),
+            Some(Lower(a)) => (point(a)?, last),
+            Some(Range(a, b)) => (point(a)?, point(b)?),
+            Some(Stream) | None => (start, last),
+        };
 
-            let start = (first, 0);
-            let last = (end, track.num_frames.unwrap_or(0) as i64);
-            let ((mut lo, mut from), (mut hi, mut until)) = match self.index.as_ref().map(|idx| idx.search(ts)) {
-                Some(Upper(b)) => (start, point(b)?),
-                Some(Lower(a)) => (point(a)?, last),
-                Some(Range(a, b)) => (point(a)?, point(b)?),
-                Some(Stream) | None => (start, last),
-            };
-
-            if lo > hi {
-                return decode_error("flac: invalid seek range");
-            }
-
-            // Bias the first network probes before the target to limit requests.
-            let mut steps = 0;
-            while hi - lo > 2 * 8096 {
-                let span = hi - lo;
-                let rate = span as f64 / until.saturating_sub(from).max(1) as f64;
-                let delta = if steps < 3 && until > from {
-                    let estimate = target.saturating_sub(from) as f64 * rate;
-                    ((estimate - NEAR / 4.0).max(0.0) as u64).min(span - 8096)
-                }
-                else {
-                    span / 2
-                };
-                let mut probe = lo + delta;
-                if steps == 0 {
-                    let max_frame = u64::from(self.parser.info.frame_byte_len_max);
-                    probe = probe.min(end.saturating_sub(max_frame).max(lo));
-                }
-                steps += 1;
-                reader.seek(SeekFrom::Start(probe))?;
-
-                match self.parser.resync(reader) {
-                    Err(Error::IoError(e))
-                        if e.kind() == ErrorKind::UnexpectedEof && probe > lo =>
-                    {
-                        hi = probe;
-                        until = 0;
-                    }
-                    Err(e) => return Err(e),
-                    Ok(frame) if ts < frame.ts => (hi, until) = (probe, frame.ts.get()),
-                    Ok(frame) if ts < frame.next_ts() => return found(frame.ts),
-                    Ok(frame) => {
-                        (lo, from) = (probe, frame.next_ts().get());
-                        if steps <= 3 && target.saturating_sub(from) as f64 * rate < NEAR / 2.0 {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            // The binary search did not find an exact frame, but the range has been narrowed. Seek
-            // to the start of the range, and continue with a linear search.
-            reader.seek(SeekFrom::Start(lo))?;
+        if lo > hi {
+            return decode_error("flac: invalid seek range");
         }
+
+        // Bias the first network probes before the target to limit requests.
+        let mut steps = 0;
+        while hi - lo > 2 * 8096 {
+            let span = hi - lo;
+            let rate = span as f64 / until.saturating_sub(from).max(1) as f64;
+            let delta = if steps < 3 && until > from {
+                let estimate = target.saturating_sub(from) as f64 * rate;
+                ((estimate - NEAR / 4.0).max(0.0) as u64).min(span - 8096)
+            }
+            else {
+                span / 2
+            };
+            let mut probe = lo + delta;
+            if steps == 0 {
+                let max_frame = u64::from(self.parser.info.frame_byte_len_max);
+                probe = probe.min(end.saturating_sub(max_frame).max(lo));
+            }
+            steps += 1;
+            reader.seek(SeekFrom::Start(probe))?;
+
+            match self.parser.resync(reader) {
+                Err(Error::IoError(e))
+                    if e.kind() == ErrorKind::UnexpectedEof && probe > lo =>
+                {
+                    hi = probe;
+                    until = 0;
+                }
+                Err(e) => return Err(e),
+                Ok(frame) if ts < frame.ts => (hi, until) = (probe, frame.ts.get()),
+                Ok(frame) if ts < frame.next_ts() => return found(frame.ts),
+                Ok(frame) => {
+                    (lo, from) = (probe, frame.next_ts().get());
+                    if steps <= 3 && target.saturating_sub(from) as f64 * rate < NEAR / 2.0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // The binary search did not find an exact frame, but the range has been narrowed. Seek
+        // to the start of the range, and continue with a linear search.
+        reader.seek(SeekFrom::Start(lo))?;
 
         // With a known duration, early EOF indicates a truncated stream.
         loop {
@@ -347,13 +315,8 @@ impl FormatReader for FlacReader<'_> {
                 result => result?,
             };
 
-            // The desired timestamp precedes the current packet's timestamp.
-            if !seekable && ts < frame.ts {
-                // Attempted to seek backwards on an unseekable stream.
-                return seek_error(SeekErrorKind::ForwardOnly);
-            }
-            // The desired timestamp is contained within the current packet, or the scan
-            // overshot a regular seek on a corrupted stream.
+            // The desired timestamp is contained within the current packet, or the scan overshot it
+            // on a corrupted stream.
             if ts < frame.next_ts() {
                 return found(frame.ts);
             }
@@ -395,10 +358,6 @@ pub fn read_stream_info(reader: &mut impl ReadBytes, len: u32, track: &mut Track
         .with_sample_rate(info.sample_rate)
         .with_bits_per_sample(info.bits_per_sample)
         .with_channels(info.channels.clone());
-
-    if let Some(md5) = info.md5 {
-        codec_params.with_verification_code(VerificationCheck::Md5(md5));
-    }
 
     track.with_codec_params(CodecParameters::Audio(codec_params));
 

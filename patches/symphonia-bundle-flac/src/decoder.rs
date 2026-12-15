@@ -12,18 +12,15 @@ use symphonia_core::audio::{
 use symphonia_core::codecs::CodecInfo;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_FLAC;
 use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
-use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult, VerificationCheck};
+use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult};
 use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
 use symphonia_core::errors::{Error, Result, decode_error, unsupported_error};
 use symphonia_core::io::{BitReaderLtr, BufReader, ReadBitsLtr};
 use symphonia_core::packet::PacketRef;
 use symphonia_core::support_audio_codec;
 
-use log::{debug, warn};
-
 use super::frame::ChannelAssignment::*;
 use super::frame::*;
-use super::validate::Validator;
 
 trait Sample: Copy + From<i32> + Into<i64> {
     fn read(bs: &mut impl ReadBitsLtr, width: u32) -> std::io::Result<Self>;
@@ -56,23 +53,20 @@ fn mid_side(mid: i32, side: i64) -> (i32, i32) {
 /// Free Lossless Audio Codec (FLAC) decoder.
 pub struct FlacDecoder {
     params: AudioCodecParameters,
-    is_validating: bool,
-    validator: Validator,
     buf: AudioBuffer<i32>,
     side: Vec<i64>,
 }
 
 impl FlacDecoder {
-    pub fn try_new(params: &AudioCodecParameters, options: &AudioDecoderOptions) -> Result<Self> {
+    pub fn try_new(params: &AudioCodecParameters, _: &AudioDecoderOptions) -> Result<Self> {
         // This decoder only supports FLAC.
         if params.codec != CODEC_ID_FLAC {
             return unsupported_error("flac: invalid codec");
         }
 
         // Obtain the extra data.
-        let extra_data = match params.extra_data.as_ref() {
-            Some(buf) => buf,
-            _ => return unsupported_error("flac: missing extra data"),
+        let Some(extra_data) = &params.extra_data else {
+            return unsupported_error("flac: missing extra data");
         };
 
         // Read the stream information block.
@@ -88,20 +82,10 @@ impl FlacDecoder {
             .with_max_frames_per_packet(u64::from(info.block_len_max))
             .with_channels(info.channels.clone());
 
-        if let Some(md5) = info.md5 {
-            params.with_verification_code(VerificationCheck::Md5(md5));
-        }
-
         let spec = AudioSpec::new(info.sample_rate, info.channels.clone());
         let buf = AudioBuffer::new(spec, usize::from(info.block_len_max));
 
-        Ok(FlacDecoder {
-            params,
-            is_validating: options.verify,
-            validator: Default::default(),
-            buf,
-            side: Vec::new(),
-        })
+        Ok(FlacDecoder { params, buf, side: Vec::new() })
     }
 
     fn decode_inner(&mut self, packet: &PacketRef<'_>) -> Result<()> {
@@ -185,11 +169,6 @@ impl FlacDecoder {
             _ => return Err(bad),
         }
 
-        // Feed the validator if validation is enabled.
-        if self.is_validating {
-            self.validator.update(&self.buf, bits_per_sample);
-        }
-
         // The decoder uses a 32bit sample format as a common denominator, but that doesn't mean
         // the encoded audio samples are actually 32bit. Shift all samples in the output buffer
         // so that regardless the encoded bits/sample, the output is always 32bits/sample.
@@ -227,24 +206,8 @@ impl AudioDecoder for FlacDecoder {
     }
 
     fn finalize(&mut self) -> FinalizeResult {
-        let mut result: FinalizeResult = Default::default();
-
-        // If verifying...
-        if self.is_validating {
-            // Try to get the expected MD5 checksum and compare it against the decoded checksum.
-            if let Some(VerificationCheck::Md5(expected)) = self.params.verification_check {
-                let decoded = self.validator.md5();
-
-                debug!("verification: expected md5 = {expected:02x?}, decoded md5 = {decoded:02x?}");
-
-                result.verify_ok = Some(decoded == expected)
-            }
-            else {
-                warn!("verification requested but the expected md5 checksum was not provided");
-            }
-        }
-
-        result
+        // Navify does not request the MD5 check.
+        Default::default()
     }
 
     fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
