@@ -113,3 +113,29 @@ fn ogg_time_starts_at_the_first_granule_position() {
     assert_eq!(full.len(), 8 * RATE * 2);
     assert_seek(&data, &full, 2 * RATE);
 }
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_truncated_ogg_file_plays_to_its_end() {
+    let data = encode(
+        "anoisesrc=d=8:r=48000:a=0.2:seed=1",
+        "-ac 2 -sample_fmt s32 -frame_size 32768 -c:a flac -f ogg",
+    );
+    let data = &data[..data.len() / 2];
+    let full = play(data, 0.0);
+    assert!(full.len() > 3 * RATE * 2);
+    assert_seek(data, &full, 2 * RATE);
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn ogg_seek_works_in_a_chained_file() {
+    let link = |secs| {
+        let source = format!("anoisesrc=d={secs}:r=48000:a=0.2:seed=1");
+        encode(&source, "-c:a flac -f ogg")
+    };
+    let data = [link(8), link(2)].concat();
+    let full = play(&data, 0.0);
+    assert_eq!(full.len(), 10 * RATE * 2);
+    assert_seek(&data, &full, RATE);
+}

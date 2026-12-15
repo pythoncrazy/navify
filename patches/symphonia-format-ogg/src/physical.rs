@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom};
 
 use symphonia_core::errors::Result;
-use symphonia_core::io::{MediaSource, MediaSourceStream, ReadBytes, ScopedStream, SeekBuffered};
+use symphonia_core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
 
 use super::logical::{InspectState, LogicalStream};
 use super::page::*;
@@ -31,36 +31,30 @@ pub fn probe(
     let mut found = at == start;
     if !found {
         reader.seek(SeekFrom::Start(at))?;
-        page.next_page(reader)?;
-        found = streams.contains_key(&page.header.serial);
+        found = page.next_page(reader).is_ok() && streams.contains_key(&page.header.serial);
     }
     if !found {
         // Find the end of this stream in a chained file.
-        loop {
+        while hi - lo >= span {
             let mid = lo + (hi - lo) / 2;
             reader.seek(SeekFrom::Start(mid))?;
-            if page.next_page(reader).is_err() { break; }
-            if streams.contains_key(&page.header.serial) {
+            if page.next_page(reader).is_ok() && streams.contains_key(&page.header.serial) {
                 lo = mid;
             } else {
                 hi = mid;
             }
-            if hi - lo < span { break; }
         }
         reader.seek(SeekFrom::Start(lo))?;
         page.next_page(reader)?;
     }
     let mut upper = None;
-    if let Some(left) = hi.checked_sub(reader.pos()) {
-        let mut scan = ScopedStream::new(&mut *reader, left);
-        let mut states = BTreeMap::<u32, InspectState>::new();
-        let mut current = if at == start { first } else { &page };
-        while let Some(stream) = streams.get_mut(&current.header.serial) {
-            stream.inspect_end_page(states.entry(current.header.serial).or_default(), current);
-            upper = Some(scan.pos());
-            if page.next_page(&mut scan).is_err() { break; }
-            current = &page;
-        }
+    let mut states = BTreeMap::<u32, InspectState>::new();
+    let mut current = if at == start { first } else { &page };
+    while let Some(stream) = streams.get_mut(&current.header.serial) {
+        stream.inspect_end_page(states.entry(current.header.serial).or_default(), current);
+        upper = Some(reader.pos());
+        if page.next_page(reader).is_err() { break; }
+        current = &page;
     }
     if at != start
         || reader.pos().abs_diff(original) >= isize::MAX as u64
