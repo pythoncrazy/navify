@@ -3383,7 +3383,11 @@ impl App {
                 self.position = self.pos();
                 return Task::batch([l, self.save_queue()]);
             }
-            Message::Prev if self.pos() > 3.0 || self.index == 0 => {
+            Message::Prev
+                if self.index == 0
+                    || self.pos() > 3.0
+                        && self.current_song().is_some_and(|s| s.url.is_empty()) =>
+            {
                 return self.update(Message::Seek(0.0));
             }
             Message::Prev => return self.play_index(self.index - 1, 0.0),
@@ -5582,4 +5586,17 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
         assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
         assert!(a.is_starred("b", true) && !a.is_starred("d", false));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn previous_leaves_a_station_at_once() {
+    let mut a = test_app();
+    let mut v: Vec<Song> =
+        crate::api::parse(serde_json::json!([{"id": "a"}, {"id": "b"}])).expect("songs");
+    v[1].url = "http://127.0.0.1:9/radio".into();
+    let _ = a.update(Message::Play(v, 1, String::new()));
+    a.position = 9.0;
+    let _ = a.update(Message::Prev);
+    assert_eq!(a.current_song().expect("playing").id.as_ref(), "a");
 }
