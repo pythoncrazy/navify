@@ -203,6 +203,7 @@ class Library(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if native is not None:
             self.send_header("X-Total-Count", str(len(native)))
+            self.send_header("x-nd-authorization", "new")
         try:
             self.end_headers()
             self.wfile.write(body)
@@ -597,6 +598,14 @@ def desktop(app, case):
         time.sleep(0.5)
         assert pixels("700x163+355+521") == rows, "The library index cleared the playlist."
         refresh.set()
+        click(1245, 31)
+        click(1000, 248)
+        wait(None, "getStarred2", 2)
+        until = time.monotonic() + 5
+        while (saved := json.loads(config.read_text()))["active"] != "other":
+            assert time.monotonic() < until, saved
+            time.sleep(0.02)
+        assert saved["servers"][0]["jwt"] == "new", "The switch to a different server lost the new session token."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -1019,7 +1028,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                                        stdout=sp.PIPE, text=True)
                     env["DBUS_SESSION_BUS_ADDRESS"] = private.stdout.readline().strip()
                 server_cfg.update(user="test user", ext=extensions, native=case == "native", jwt="old")
-                config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
+                servers = [server_cfg, dict(id="other", name="Other", url=url, user="other")]
+                config.write_text(json.dumps(dict(servers=servers, active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
                     desktop(app, case)

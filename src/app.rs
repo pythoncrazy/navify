@@ -1889,13 +1889,13 @@ impl App {
         })
     }
 
-    fn persist(&self) -> Task<Message> {
-        let mut c = self.cfg.clone();
+    fn persist(&mut self) -> Task<Message> {
         if let Some(s) = &self.session
-            && let Some(v) = c.servers.iter_mut().find(|v| v.id == s.server.id)
+            && let Some(v) = self.cfg.servers.iter_mut().find(|v| v.id == s.server.id)
         {
             v.jwt = s.jwt();
         }
+        let c = self.cfg.clone();
         static LAST: Mutex<u64> = Mutex::new(0);
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let n = NEXT.fetch_add(1, Relaxed);
@@ -3896,11 +3896,10 @@ impl App {
                 let Some(srv) = self.cfg.servers.iter().find(|s| s.id == id).cloned() else {
                     return Task::none();
                 };
-                let h = self.reset();
-                self.login.busy = false;
-                (self.session, self.cfg.active) = (Some(Session::new(srv)), Some(id));
-                let sync = self.sync_index();
-                let (t, n) = (self.persist(), self.nav("home".into()));
+                self.cfg.active = Some(id);
+                let (t, h) = (self.persist(), self.reset());
+                (self.session, self.login.busy) = (Some(Session::new(srv)), false);
+                let (sync, n) = (self.sync_index(), self.nav("home".into()));
                 return Task::batch([h, t, n, self.restore(), sync]);
             }
             Message::DropServer(id) => {
