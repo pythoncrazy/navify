@@ -12,7 +12,7 @@ use iced::widget::operation::{self as op, AbsoluteOffset};
 use iced::{Color, Task, widget::image, widget::text_editor, window};
 use navify_audio::Track;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::api::{Album, Artist, Id, Info, Playlist, Session, Song, Trio};
 use crate::config::{self, Config};
@@ -409,6 +409,8 @@ impl std::ops::Index<usize> for Queue {
 
 type PlView = (String, Option<String>, u8, usize, Option<Arc<Vec<u32>>>);
 type Lists = HashMap<Id, (String, Vec<Id>)>;
+type Item = ((usize, Id), Option<u8>);
+type Busy = HashMap<(usize, Id), (usize, Option<u8>, watch::Receiver<()>)>;
 type EditResult = oneshot::Receiver<Result<(), String>>;
 type Run = dyn Fn(&mut App) -> Task<Message> + Send + Sync;
 
@@ -855,7 +857,8 @@ pub struct App {
     pub loaded: bool,
     pub starred: HashMap<Id, bool>,
     other_stars: [HashMap<Id, bool>; 2],
-    star_writes: usize,
+    writes: usize,
+    busy: Busy,
     pub ratings: HashMap<Id, u8>,
     pub plays: HashMap<Id, u32>,
     pub search_q: String,
@@ -1748,7 +1751,7 @@ impl App {
         if offset == 0 && !self.stale.contains(key) && self.cache.get(key).is_some_and(fresh) {
             return Task::none();
         }
-        if key == "lib" && self.star_writes > 0 {
+        if key == "lib" && self.writes > 0 {
             self.asked.insert(key.into(), None);
             return Task::none();
         }
@@ -2652,6 +2655,88 @@ impl App {
         })
     }
 
+    fn write<T, F>(
+        &mut self,
+        send: impl FnOnce(Session) -> F,
+        done: impl FnOnce(&mut App, anyhow::Result<T>) -> Task<Message> + Send + 'static,
+    ) -> Task<Message>
+    where
+        F: Future<Output = anyhow::Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let Some(s) = self.session.clone() else {
+            return Task::none();
+        };
+        self.writes += 1;
+        if self.pending.contains("lib#0") {
+            self.asked.insert("lib".into(), None);
+        }
+        Task::perform(send(s.clone()), move |r| {
+            reply(s, move |a| {
+                a.writes -= 1;
+                let done = done(a, r);
+                if a.writes > 0 || a.pending.contains("lib#0") || a.asked.remove("lib").is_none() {
+                    return done;
+                }
+                a.stale.insert("lib".into());
+                Task::batch([done, a.request("lib", 0)])
+            })
+        })
+    }
+
+    fn put<F>(
+        &mut self,
+        items: Vec<Item>,
+        to: u8,
+        send: impl FnOnce(Session) -> F,
+        fail: &'static str,
+        undo: impl FnOnce(&mut App, Vec<Item>) + Send + 'static,
+    ) -> Task<Message>
+    where
+        F: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let (tx, rx) = watch::channel(());
+        let mut earlier = Vec::new();
+        for (key, was) in &items {
+            let e = self.busy.entry(key.clone());
+            let e = e.or_insert_with(|| (0, *was, rx.clone()));
+            if e.0 > 0 {
+                earlier.push(std::mem::replace(&mut e.2, rx.clone()));
+            }
+            e.0 += 1;
+        }
+        let send = |s| {
+            let send = send(s);
+            async move {
+                for mut rx in earlier {
+                    let _ = rx.changed().await;
+                }
+                send.await
+            }
+        };
+        self.write(send, move |a, r| {
+            drop(tx);
+            let back = items.into_iter().filter_map(|(key, _)| {
+                let e = a.busy.get_mut(&key).expect("a pending item");
+                e.0 -= 1;
+                if r.is_ok() {
+                    e.1 = Some(to);
+                }
+                if e.0 > 0 {
+                    return None;
+                }
+                let (_, saved, _) = a.busy.remove(&key)?;
+                (saved != Some(to)).then_some((key, saved))
+            });
+            let back = back.collect();
+            let Err(e) = r else {
+                return Task::none();
+            };
+            undo(a, back);
+            a.toast(&format!("{fail} {e}"))
+        })
+    }
+
     pub(crate) fn type_search(
         &mut self,
         text: String,
@@ -2961,7 +3046,7 @@ impl App {
         self.shelf.take();
         self.headers.take();
         (self.aim, self.warmed, self.warm_stop) = Default::default();
-        self.star_writes = 0;
+        (self.writes, self.busy) = Default::default();
         (self.search_q, self.search_stop) = Default::default();
         (self.route, self.expired) = Default::default();
         self.queue_y = 0.0;
@@ -3307,7 +3392,7 @@ impl App {
                 self.cache.insert(key.clone(), (Instant::now(), v));
                 let fresh = match key == "lib" {
                     true => {
-                        if self.catalog.is_some() && self.star_writes == 0 {
+                        if self.catalog.is_some() && self.writes == 0 {
                             self.starred.clear();
                             self.other_stars.iter_mut().for_each(|m| m.clear());
                         }
@@ -3505,59 +3590,37 @@ impl App {
                 drop(seen);
                 let mut positions = Default::default();
                 self.star(&kinds, on, &mut data, &mut positions, Some(&mut undo));
-                let Some(session) = self.session.clone() else {
-                    return Task::none();
-                };
-                self.star_writes += 1;
-                if self.pending.contains("lib#0") {
-                    self.asked.insert("lib".into(), None);
-                }
-                let s = session.clone();
-                let send = async move {
-                    kinds.reverse();
-                    let result = s.star(&kinds, on).await;
-                    kinds.reverse();
-                    (kinds, result)
-                };
-                return Task::perform(send, move |(mut kinds, result)| {
-                    reply(session, move |a| {
-                        a.star_writes -= 1;
-                        let error = Task::batch(result.err().map(|e| {
-                            for (k, changes) in undo.into_iter().enumerate() {
-                                let mut changes = changes.into_iter();
-                                kinds[k].retain(|id| {
-                                    changes.next().expect("one state per item")
-                                        && a.star_state(k, id) == Some(on)
-                                });
-                            }
-                            a.star(&kinds, !on, &mut data, &mut positions, None);
-                            a.toast(&format!("Could not update Your Library. {e}"))
-                        }));
-                        if a.star_writes == 0
-                            && !a.pending.contains("lib#0")
-                            && a.asked.remove("lib").is_some()
-                        {
-                            a.stale.insert("lib".into());
-                            return Task::batch([error, a.request("lib", 0)]);
-                        }
-                        error
-                    })
+                let items = kinds
+                    .iter()
+                    .zip(undo)
+                    .enumerate()
+                    .flat_map(|(k, (ids, changes))| {
+                        let was = changes.into_iter().map(|c| Some(u8::from(c != on)));
+                        ids.iter().map(move |id| (k, id.clone())).zip(was)
+                    });
+                let items = items.collect();
+                kinds.reverse();
+                let send = |s: Session| async move { s.star(&kinds, on).await };
+                let fail = "Could not update Your Library.";
+                return self.put(items, on.into(), send, fail, move |a, back| {
+                    let mut kinds: [Vec<Id>; 3] = Default::default();
+                    back.into_iter().for_each(|((k, id), _)| kinds[k].push(id));
+                    a.star(&kinds, !on, &mut data, &mut positions, None);
                 });
             }
             Message::Rate(id, n) => {
                 let old = self.ratings.insert(id.clone(), n);
                 self.edit::<Lib>("lib", |l| l.seen.clear());
                 self.menu = None;
-                let back = id.clone();
+                let items = vec![((3, id.clone()), old)];
                 let rate = |s: Session| async move { s.rate(&id, n).await };
-                return self.send(rate, "Could not set the rating.", move |a| {
-                    if a.ratings.get(&back) == Some(&n) {
+                return self.put(items, n, rate, "Could not set the rating.", |a, back| {
+                    for ((_, id), old) in back {
                         match old {
-                            Some(v) => a.ratings.insert(back, v),
-                            None => a.ratings.remove(&back),
+                            Some(v) => a.ratings.insert(id, v),
+                            None => a.ratings.remove(&id),
                         };
                     }
-                    Task::none()
                 });
             }
             Message::Queue(mut songs, next) => {
@@ -5595,6 +5658,18 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
         assert!(l.albums.iter().map(|x| x.id.as_ref()).eq(ids));
         assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
         assert!(a.is_starred("b", true) && !a.is_starred("d", false));
+    }
+    for (id, on) in [("d", true), ("b", false)] {
+        let toggles = [on, !on].map(|on| a.update(Message::Star(vec![id.into()], on)));
+        let rates = [3, 5].map(|n| a.update(Message::Rate(id.into(), n)));
+        drain(
+            &mut a,
+            Task::batch(toggles.into_iter().chain(rates)),
+            |_| false,
+        )
+        .await;
+        assert_eq!(a.is_starred(id, !on), !on);
+        assert!(a.ratings.is_empty() && a.busy.is_empty());
     }
 }
 

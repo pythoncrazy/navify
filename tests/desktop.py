@@ -28,6 +28,7 @@ complete = threading.Event()
 loading = threading.Event()
 audio = threading.Event()
 restore = threading.Event()
+accept = threading.Event()
 saves = []
 edits = []
 favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
@@ -81,7 +82,8 @@ class Library(BaseHTTPRequestHandler):
         key = q.get("id", q.get("query", q.get("artist")))
         requests.append((method, key))
         if method in ("star", "unstar") and self.server.case == "hover":
-            edits.append({k: v for k, v in args.items() if k in ("id", "albumId", "artistId")})
+            accept.wait(15)
+            edits.append((method, {k: v for k, v in args.items() if k in ("id", "albumId", "artistId")}))
         data = {"status": "ok"}
         if method == "getOpenSubsonicExtensions":
             data["openSubsonicExtensions"] = [dict(name=k, versions=[1]) for k in extensions]
@@ -443,8 +445,11 @@ def desktop(app, case):
         click(490, 421)
         wait(None, "star")
         click(490, 421)
+        time.sleep(0.5)
+        assert ("unstar", None) not in requests, "The changes of one album overlap."
+        accept.set()
         wait(None, "unstar")
-        assert edits == [{"albumId": ["recent0"]}] * 2, edits
+        assert edits == [(m, {"albumId": ["recent0"]}) for m in ("star", "unstar")], edits
         assert not writes
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
@@ -763,6 +768,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             writes.clear()
             pages.clear()
             replied.clear()
+            accept.clear()
             restore.set()
             server.case = case
             extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
@@ -815,6 +821,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     complete.set()
                     audio.set()
                     restore.set()
+                    accept.set()
                     if app.poll() is None:
                         app.kill()
                 log.seek(0)
