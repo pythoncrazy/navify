@@ -1936,8 +1936,13 @@ fn lyrics(app: &App) -> El<'_> {
             _ => BG.scale_alpha(0.8),
         };
         let size = app.cfg.settings.lyrics_size;
-        let words = bold(if line.is_empty() { "\u{266a}" } else { line }, size);
-        let words = words.align_x(align);
+        let mut words = bold(if line.is_empty() { "\u{266a}" } else { line }, size);
+        // iced draws a right-to-left line outside its bounds when it has an alignment.
+        let first = line.chars().find(|c| c.is_alphabetic());
+        let rtl = |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}');
+        if !first.is_some_and(rtl) {
+            words = words.align_x(align);
+        }
         let el: El<'_> = match t {
             Some(t) if synced => {
                 let seek = Message::Seek(at(*t).max(0) as f32 / 1000.0);
@@ -1953,7 +1958,8 @@ fn lyrics(app: &App) -> El<'_> {
     let col = Column::with_children(lines).spacing(16);
     let col = col.max_width(900).align_x(align);
     let pad = Padding::new(PAD * 2.0).top(48).bottom(app.scroll().1 * 0.6);
-    container(col).padding(pad).width(Fill).style(bg).into()
+    let page = container(col).padding(pad).width(Fill);
+    page.align_x(align).style(bg).into()
 }
 
 pub fn lyric_line(app: &App) -> usize {

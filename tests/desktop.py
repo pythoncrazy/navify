@@ -182,6 +182,9 @@ class Library(BaseHTTPRequestHandler):
             data["albumList2"] = {"album": [
                 {"id": f"{tag}{i}", "name": f"Album {i}"} for i in range(start, end)
             ]}
+        elif method == "getLyricsBySongId" and self.server.case == "lyrics":
+            lines = [dict(value="\u05e9\u05dc\u05d5\u05dd"), dict(value="Hello")]
+            data["lyricsList"] = {"structuredLyrics": [dict(synced=False, lang="he", line=lines)]}
         elif method == "getArtists":
             rows = [{"id": f"a{i}", "name": f"Artist {i}"} for i in range(130)]
             data["artists"] = {"index": [{"artist": rows}]}
@@ -743,6 +746,16 @@ def desktop(app, case):
         assert app.wait(timeout=10) == 0
         assert writes == [("2", "1233", restored)], writes
         return
+    if case == "lyrics":
+        wait("s1")
+        click(1027, 756)
+        wait("s1", "getLyricsBySongId")
+        for y in (112, 170):
+            line = pixels(f"60x40+1108+{y}")
+            assert line.count(line[:3]) * 3 < len(line), f"The line at {y} is not at the right edge."
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case.startswith("redraw"):
         wait(None, "getStarred2")
         wait("recent0")
@@ -1022,7 +1035,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
         for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale",
-                     "late", "hover", "redraw 1.0", "redraw 1.1", "native", "expired", "tray", "show", "sound"):
+                     "late", "hover", "lyrics", "redraw 1.0", "redraw 1.1", "native", "expired", "tray",
+                     "show", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -1051,6 +1065,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     refresh.clear()
                     (Path(tmp) / case / "navify").mkdir(parents=True)
                     shutil.copy(Path(tmp) / "navify/data", Path(tmp) / case / "navify")
+                settings["lyrics_align"] = 2 if case == "lyrics" else 0
                 settings["zoom"] = float(case[7:]) if case.startswith("redraw") else 1.0
                 if case in ("get", "post"):
                     restore.clear()
@@ -1083,6 +1098,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     env["XDG_CACHE_HOME"] = tmp
                     for file in (Path(tmp) / "navify/covers/local").glob("recent0-*"):
                         file.write_bytes(b"damaged")
+                elif case == "lyrics":
+                    server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)], current="s1")
                 elif case == "tray":
                     bus.request_name("org.freedesktop.Notifications")
                     Notes(bus, "/org/freedesktop/Notifications")
