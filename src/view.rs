@@ -127,6 +127,10 @@ pub fn vgap<'a>(c: impl Into<El<'a>>, lo: usize) -> El<'a> {
     wrap(c, Mode::Gap(lo))
 }
 
+pub fn turned<'a>(c: impl Into<El<'a>>, h: image::Handle, px: f32) -> El<'a> {
+    wrap(c, Mode::Turned(h, px))
+}
+
 pub fn back<'a>(stops: &[(f32, Color)], h: f32, c: impl Into<El<'a>>) -> El<'a> {
     wrap(c, Mode::Bands(stops.to_vec(), h))
 }
@@ -138,6 +142,7 @@ pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {
 mod wrap {
     use super::{El, Message, TEXT};
     use crate::app::bits;
+    use iced::advanced::image::{Handle, Image, Renderer as _};
     use iced::advanced::renderer::{Quad, Style};
     use iced::advanced::widget::{Id, Operation, Tree, Widget, operation::Focusable, tree};
     use iced::advanced::{Clipboard, Layout, Renderer, Shell, layout};
@@ -145,7 +150,7 @@ mod wrap {
     use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved, WheelScrolled};
     use iced::mouse::{Button::Left, Cursor, Interaction, ScrollDelta};
     use iced::window::Event::{RedrawRequested, Resized};
-    use iced::{Color, Event, Length, Point, Rectangle as Rect, Size};
+    use iced::{Color, Event, Length, Point, Radians, Rectangle as Rect, Size};
     use std::sync::atomic::Ordering::Relaxed;
     type R = iced::Renderer;
     type T = iced::Theme;
@@ -161,6 +166,7 @@ mod wrap {
         Pane,
         Gap(usize),
         Bands(Vec<(f32, Color)>, f32),
+        Turned(Handle, f32),
     }
     pub struct Wrap<'a> {
         pub el: El<'a>,
@@ -271,6 +277,18 @@ mod wrap {
                     r.with_layer(b, |r| w.draw(&t.children[0], r, th, s, l, c, &e));
                 }
                 None => w.draw(&t.children[0], r, th, s, l, c, v),
+            }
+            let b = l.bounds();
+            if let Mode::Turned(h, px) = &self.mode
+                && let Some(v) = b.intersection(v)
+            {
+                let at = Point::new(
+                    b.x + b.width * 0.85 - px / 2.0,
+                    b.y + b.height * 0.64 - px / 2.0,
+                );
+                let img = Image::new(h.clone()).rotation(Radians(25f32.to_radians()));
+                let at = Rect::new(at, Size::new(*px, *px));
+                r.with_layer(v, |r| r.draw_image(img.snap(true), at, b));
             }
             if let Mode::Focus(_, rad, _) = self.mode
                 && t.state.downcast_ref::<Ring>().focused

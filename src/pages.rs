@@ -17,7 +17,7 @@ use crate::theme::{
 };
 use crate::view::{
     El, SONGS_BG, album_of, art, artists_line, back, bands, btn, cover, fmt_dur, fmt_long, fmt_n,
-    focusable, go, hov, icon_btn, liked_art, media, pane, shade, tip, tool_btn, vgap,
+    focusable, go, hov, icon_btn, liked_art, media, pane, shade, tip, tool_btn, turned, vgap,
 };
 
 type Cols = (f32, f32, f32, f32);
@@ -1580,22 +1580,18 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
             let b = button(label).padding(16).width(tw).height(th);
             let b = b.style(theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0));
             let b = b.on_press(go("genre", &g.name));
-            let s = (tw * 0.45).round();
-            let art = genre_cover(app, &g.name)
-                .and_then(|c| app.image(c, app.bucket(s)))
-                .map(|h| {
-                    let img = image(h).width(tw * 0.3).height(tw * 0.3);
-                    let img = img.scale(1.5_f32).border_radius(4);
-                    let img = img.rotation(iced::Radians(25f32.to_radians()));
-                    let p = Padding::new(0.0).left(tw * 0.7);
-                    container(img).padding(p.top(th * 0.64 - tw * 0.15))
-                });
+            let px = tw * 0.45;
+            let art = genre_cover(app, &g.name).and_then(|c| app.image(c, app.bucket(px.round())));
             let edge = art.is_some().then(|| {
                 let border = iced::border::rounded(12).color(theme::PANEL).width(4);
                 let f = container(Space::new()).width(tw + 8.0).height(th + 8.0);
                 container(f.style(move |_| container::Style::default().border(border))).padding(8)
             });
-            let tile = container(stack![b].push(art).clip(true)).padding(12);
+            let b = match art {
+                Some(h) => turned(b, h, px),
+                None => b.into(),
+            };
+            let tile = container(b).padding(12);
             stack![tile].push(edge).into()
         };
         let title = container(bold("Browse all", 24.0));
