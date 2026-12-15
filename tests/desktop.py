@@ -2,12 +2,15 @@
 
 import json
 import os
+import struct
 import subprocess as sp
 import sys
 import tempfile
 import threading
 import time
 import zlib
+from array import array
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -35,8 +38,18 @@ extensions = ["songLyrics"]
 restored = ["a+b", "c &d", "a+b"]
 writes = []
 pages = []
+songs = {}
+faults = {}
 replied = threading.Event()
 total = 5003
+PACE = '''import os, sys, time
+at = time.monotonic()
+with open(f"{sys.argv[0]}-{time.monotonic_ns():020}.raw", "wb", 0) as f:
+    while data := os.read(0, 3840):
+        f.write(data)
+        at = max(at + len(data) / 384000, time.monotonic())
+        time.sleep(max(0, at - time.monotonic()))
+'''
 smart_rules = {
     "limit": 0,
     "random": False,
@@ -53,6 +66,8 @@ class Library(BaseHTTPRequestHandler):
 
     def do_GET(self):
         delayed = False
+        if self.server.case == "sound" and "/stream" in self.path:
+            return self.sound()
         url = urlsplit(self.path)
         method = url.path.split("/")[-1]
         encoded = self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
@@ -150,6 +165,98 @@ class Library(BaseHTTPRequestHandler):
             if delayed:
                 replied.set()
 
+    def sound(self):
+        key = parse_qs(urlsplit(self.path).query)["id"][0]
+        body = songs[key]
+        start, _, end = self.headers.get("Range", "bytes=0-")[6:].partition("-")
+        start, end = (int(start), int(end or len(body)) + 1) if start else (len(body) - int(end), len(body))
+        end = min(end, len(body))
+        time.sleep(0.1)
+        if start >= faults.get(("stall", key), len(body)):
+            audio.wait(60)
+        self.send_response(206)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(body)}")
+        self.send_header("Content-Length", str(end - start))
+        cut = faults.get(("cut", key), end)
+        if start < cut < end:
+            end = faults.pop(("cut", key))
+            self.close_connection = True
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self.end_headers()
+            self.wfile.write(body[start:end])
+
+
+def sound(app, x):
+    def heard():
+        files = []
+        for path in sorted(Path(tmp).glob("*.raw")):
+            body = path.read_bytes()
+            pcm, lead, spans = array("f", body[:len(body) // 8 * 8]), None, []
+            for i in range(0, len(pcm) - 128, 960):
+                a, b, c, d = pcm[i], pcm[i + 1], pcm[i + 126], pcm[i + 127]
+                if not b or not d or a / b >= c / d:
+                    continue
+                lead = i / 96000 if lead is None else lead
+                gain = round(6300 / (c / d - a / b) / 2**23)
+                song = "xyz"[gain // 10 - 2] if gain in (20, 30, 40) else "?"
+                at = a / b * gain / 100 * 2**23 / (48000 if song == "x" else 44100)
+                if spans and spans[-1][0] == song and 0 < at - spans[-1][2] < 0.02:
+                    spans[-1][2] = at
+                else:
+                    spans.append([song, at, at])
+            files.append((lead, spans))
+        return files
+
+    def position(song, second):
+        until = time.monotonic() + 15
+        while not any(k == song and b >= second for _, f in heard()[-1:] for k, _, b in f[-1:]):
+            assert app.poll() is None and time.monotonic() < until, (song, second, heard())
+            time.sleep(0.02)
+        return heard()
+
+    def seek(second):
+        meta = player.Get(iface, "Metadata", dbus_interface="org.freedesktop.DBus.Properties")
+        player.SetPosition(dbus.ObjectPath(str(meta["mpris:trackid"])), dbus.Int64(second * 1e6),
+                           dbus_interface=iface)
+
+    until = time.monotonic() + 5
+    while not bus.name_has_owner("org.mpris.MediaPlayer2.navify"):
+        assert time.monotonic() < until, "no MPRIS owner"
+        time.sleep(0.05)
+    iface = "org.mpris.MediaPlayer2.Player"
+    player = bus.get_object("org.mpris.MediaPlayer2.navify", "/org/mpris/MediaPlayer2", introspect=False)
+    x("key", "space")
+    song, start, _ = position("x", 1)[0][1][0]
+    assert song == "x" and start < 0.02
+    x("key", "--delay", 30, "shift+Right", "shift+Right", "shift+Left", "shift+Right")
+    position("x", 11.5)
+    x("key", "ctrl+Right")
+    position("y", 1)
+    for _ in range(2):
+        x("key", "space", "sleep", 0.3, "key", "space", "sleep", 0.8)
+    seek(11.2)
+    x("sleep", 0.4, "key", "space", "sleep", 0.3, "key", "space")
+    spans = [s for _, f in position("z", 1) for s in f]
+    (*_, end), (song, start, _) = spans[-2:]
+    assert end > 11.98 and start < 0.02, f"The end of a song is lost: {spans}"
+    assert all(lead < 0.3 for lead, _ in heard()[1:]), f"The output starts late: {heard()}"
+    position("z", 5)
+    x("key", "ctrl+r")
+    seek(18.5)
+    position("z", 19.2)
+    x("key", "ctrl+r")
+    time.sleep(1.5)
+    (*_, end), (song, start, _) = heard()[-1][1][-2:]
+    assert song == "z" and start < 0.02 and end > 19.98, f"The old next song plays: {heard()}"
+    faults["stall", "z"] = 17 * 352800
+    seek(18)
+    time.sleep(0.5)
+    seek(2)
+    position("z", 3)
+    x("key", "ctrl+w")
+    assert app.wait(timeout=10) == 0
+
 
 def desktop(app, case):
     def x(*args):
@@ -190,6 +297,8 @@ def desktop(app, case):
 
     win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
     x("windowfocus", "--sync", win)
+    if case == "sound":
+        return sound(app, x)
     if case == "tray":
         wait("s1", "stream")
         until = time.monotonic() + 5
@@ -617,7 +726,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "hover", "tray"):
+        bus = dbus.SessionBus()
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "hover", "tray", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -639,8 +749,24 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 if case in ("get", "post"):
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
                                         current=restored[1], position=6234 if case == "get" else 6233)
+                elif case == "sound":
+                    for k, gain, rate, length in [("x", 20, 48000, 15), ("y", 30, 44100, 12), ("z", 40, 44100, 20)]:
+                        pcm = array("f", bytes(8 * rate * length))
+                        pcm[::2] = array("f", [(i + 1) / 2**23 for i in range(rate * length)])
+                        pcm[1::2] = array("f", [gain / 100]) * (rate * length)
+                        sizes = (len(pcm) * 4 + 36, b"WAVEfmt ", 16, 3, 2, rate, rate * 8, 8, 32, b"data", len(pcm) * 4)
+                        songs[k] = struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", *sizes) + pcm.tobytes()
+                        server.queue["entry"].append(dict(id=k, title=k, duration=length, suffix="wav", samplingRate=rate))
+                    server.queue.update(current="x", position=0)
+                    settings["tray"] = False
+                    faults["cut", "z"] = 1_500_000
+                    pace = Path(tmp) / "pace.py"
+                    pace.write_text(PACE)
+                    alsa = Path(tmp) / "alsa.conf"
+                    alsa.write_text(f'''pcm.null {{ type null }}
+pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" format "raw" }}''')
+                    env["ALSA_CONFIG_PATH"] = str(alsa)
                 elif case == "tray":
-                    bus = dbus.SessionBus()
                     assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
                     server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)],
                                         current="s1", position=0)

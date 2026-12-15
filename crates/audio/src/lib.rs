@@ -39,38 +39,44 @@ const AHEAD: u64 = 4 << 20;
 const BACK: u64 = 1 << 20;
 const LEAD: f64 = 30.0;
 const IDLE: u64 = 256 << 10;
+const RETRY: u64 = 64 << 10;
 const WAKE: f64 = 0.5;
 const HOLD: Duration = Duration::from_secs(3);
 
 type Io = (Handle, Client);
+type Stop = (watch::Receiver<[u64; 2]>, [u64; 2]);
 
 struct Opening {
     worker: Option<JoinHandle<()>>,
     result: oneshot::Receiver<Result<Source, String>>,
-    stop: watch::Sender<()>,
+    stop: watch::Sender<[u64; 2]>,
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
         let worker = self.worker.take().expect("open thread");
-        self.stop.send_replace(());
+        self.stop.send_replace([1, 0]);
         worker.thread().unpark();
         worker.join().expect("open thread");
     }
 }
 
 thread_local! {
-    static STOP: RefCell<Option<watch::Receiver<()>>> = const { RefCell::new(None) };
+    static STOP: RefCell<Option<Stop>> = const { RefCell::new(None) };
+}
+
+fn stopped() -> bool {
+    STOP.with_borrow(|s| s.as_ref().is_some_and(|(rx, at)| *rx.borrow() > *at))
 }
 
 fn wait<T>(rt: &Handle, work: impl Future<Output = T>) -> std::io::Result<T> {
-    let Some(mut stop) = STOP.with_borrow(Clone::clone) else {
+    let Some((mut stop, at)) = STOP.with_borrow(Clone::clone) else {
         return Ok(rt.block_on(work));
     };
     rt.block_on(async {
         tokio::select! {
             biased;
-            _ = stop.changed() => Err(ErrorKind::ConnectionAborted.into()),
+            _ = stop.wait_for(|v| *v > at) => Err(ErrorKind::ConnectionAborted.into()),
             value = work => Ok(value),
         }
     })
@@ -83,9 +89,9 @@ impl Opening {
 
     fn new(open: impl FnOnce() -> Result<Source, String> + Send + 'static) -> Self {
         let (tx, result) = oneshot::channel();
-        let (stop, rx) = watch::channel(());
+        let (stop, rx) = watch::channel([0; 2]);
         let worker = thread::spawn(move || {
-            STOP.set(Some(rx));
+            STOP.set(Some((rx, [0; 2])));
             let _ = tx.send(open());
         });
         Self {
@@ -127,10 +133,10 @@ pub enum Event {
 }
 
 enum Cmd {
-    Play(Track, f32, u64, watch::Receiver<()>),
+    Play(Track, f32, [u64; 2]),
     Next(Option<Track>),
     Warm(Track, f32),
-    Seek(f32),
+    Seek(f32, [u64; 2]),
     Gain(f32),
     Device(String),
     Stop,
@@ -163,7 +169,7 @@ struct Shared {
     paused: AtomicBool,
     suspending: AtomicBool,
     broken: AtomicBool,
-    read: AtomicU64,
+    heard: AtomicU64,
     lag: AtomicU64,
     flush: AtomicU64,
     base: AtomicU64,
@@ -179,8 +185,8 @@ fn get(a: &AtomicU32) -> f32 {
 
 impl Shared {
     fn now(&self) -> f32 {
-        let [read, lag, base] = [&self.read, &self.lag, &self.base].map(|a| a.load(Relaxed));
-        let ahead = read.saturating_sub(lag).saturating_sub(base);
+        let [heard, base] = [&self.heard, &self.base].map(|a| a.load(Relaxed));
+        let ahead = heard.saturating_sub(base);
         get(&self.pos) + ahead as f32 / 2.0 / self.rate.load(Relaxed).max(1) as f32
     }
 
@@ -194,14 +200,13 @@ pub struct Player {
     tx: Sender<Cmd>,
     sh: Arc<Shared>,
     th: Thread,
-    stop: watch::Sender<()>,
+    stop: watch::Sender<[u64; 2]>,
     done: Option<oneshot::Receiver<()>>,
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.sh.plays.fetch_add(1, Relaxed);
-        self.stop.send_replace(());
+        self.turn();
         let _ = self.tx.send(Cmd::Quit);
         self.th.unpark();
     }
@@ -216,12 +221,12 @@ impl Player {
         sh.mark.store(u64::MAX, Relaxed);
         let esh = sh.clone();
         let (finished, done) = oneshot::channel();
+        let (stop, turns) = watch::channel([0; 2]);
         let th = thread::spawn(move || {
-            engine(rx, etx, esh, (rt, http));
+            engine(rx, etx, esh, (rt, http), turns);
             let _ = finished.send(());
         });
         let th = th.thread().clone();
-        let stop = watch::channel(()).0;
         (
             Player {
                 tx,
@@ -234,6 +239,12 @@ impl Player {
         )
     }
 
+    fn turn(&self) -> [u64; 2] {
+        let to = [self.sh.plays.fetch_add(1, Relaxed) + 1, 0];
+        self.stop.send_replace(to);
+        to
+    }
+
     fn send(&self, cmd: Cmd) {
         self.tx.send(cmd).expect("audio engine is running");
         self.th.unpark();
@@ -241,10 +252,9 @@ impl Player {
 
     pub fn play(&self, track: Track, at: f32) {
         self.sh.set_pos(at.max(0.0), u64::MAX);
-        let n = self.sh.plays.fetch_add(1, Relaxed) + 1;
         self.sh.paused.store(false, Relaxed);
-        self.stop.send_replace(());
-        self.send(Cmd::Play(track, at.max(0.0), n, self.stop.subscribe()));
+        let to = self.turn();
+        self.send(Cmd::Play(track, at.max(0.0), to));
     }
 
     pub async fn shutdown(mut self) {
@@ -272,12 +282,13 @@ impl Player {
 
     pub fn seek(&self, secs: f32) {
         self.sh.set_pos(secs.max(0.0), u64::MAX);
-        self.send(Cmd::Seek(secs.max(0.0)));
+        self.stop.send_modify(|to| to[1] += 1);
+        let to = *self.stop.borrow();
+        self.send(Cmd::Seek(secs.max(0.0), to));
     }
 
     pub fn stop(&self) {
-        self.sh.plays.fetch_add(1, Relaxed);
-        self.stop.send_replace(());
+        self.turn();
         self.send(Cmd::Stop);
     }
 
@@ -391,8 +402,14 @@ async fn spare(http: Client, url: Url) {
 }
 
 async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
-    let mut first = Some(first);
-    let res = async {
+    let (mut first, mut low) = (Some(first), AHEAD);
+    let text = |e: reqwest::Error| e.without_url().to_string();
+    let jump = || async {
+        while !net.st().jump {
+            net.2.notified().await;
+        }
+    };
+    while let Err(e) = async {
         loop {
             let mut resp = match first.take() {
                 Some(r) => r,
@@ -404,7 +421,8 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
                             if std::mem::take(&mut st.jump) {
                                 (st.start, st.data) = (st.want, Vec::new());
                             }
-                            if st.end() < len && st.end() < st.want.saturating_add(st.ahead / 2) {
+                            let near = low.min(st.ahead / 2);
+                            if st.end() < len && st.end() < st.want.saturating_add(near) {
                                 let to = st.want.saturating_add(
                                     [st.ahead, AHEAD][usize::from(st.want >= st.end())],
                                 );
@@ -414,16 +432,17 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
                         net.2.notified().await;
                     };
                     let (t, r) = (Instant::now(), http.get(url.clone()));
-                    let r = r.header(RANGE, format!("bytes={from}-{to}")).send().await?;
+                    let r = tokio::select! {
+                        r = r.header(RANGE, format!("bytes={from}-{to}")).send() => r,
+                        () = jump() => continue,
+                    };
                     net.st().ttfb = t.elapsed().as_secs_f64();
-                    let r = r.error_for_status()?;
+                    let r = r.and_then(Response::error_for_status).map_err(text)?;
                     if !matches!(range(&r), Some((lo, end, total)) if lo == from
                         && end <= to + 1
                         && Some(total) == net.st().len)
                     {
-                        let e = "The server does not support range requests.";
-                        net.st().err = Some(e.into());
-                        return Ok(());
+                        return Err("The server does not support range requests.".into());
                     }
                     r
                 }
@@ -436,16 +455,12 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
             };
             loop {
                 let c = tokio::select! {
-                    c = resp.chunk() => c?,
-                    () = net.2.notified() => match net.st().jump {
-                        true => break,
-                        false => continue,
-                    },
+                    c = resp.chunk() => c.map_err(text)?,
+                    () = jump() => break,
                 };
                 let Some(c) = c else {
-                    if bytes.is_some_and(|size| n < size) && !net.st().jump {
-                        net.st().err = Some("The audio range is incomplete.".into());
-                        return Ok(());
+                    if bytes.is_some_and(|size| n < size) {
+                        return Err("The audio range is incomplete.".into());
                     }
                     break;
                 };
@@ -456,8 +471,7 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
                     }
                     n += c.len() as u64;
                     if bytes.is_some_and(|size| n > size) {
-                        st.err = Some("The server sent too many audio bytes.".into());
-                        return Ok(());
+                        return Err("The server sent too many audio bytes.".into());
                     }
                     st.data.extend_from_slice(&c);
                     st.rate = n as f64 / (t.elapsed().as_secs_f64() + st.ttfb);
@@ -467,6 +481,7 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
                         st.data.drain(..cut as usize);
                         st.start += cut;
                     }
+                    low = AHEAD;
                     net.1.notify_one();
                     st.len
                         .is_some_and(|_| st.end() > st.want.saturating_add(st.ahead))
@@ -487,13 +502,19 @@ async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
             st.rate = 0.0;
             st.eof |= st.len.is_none();
             if st.eof {
-                return Ok::<_, reqwest::Error>(());
+                return Ok::<_, String>(());
             }
         }
     }
-    .await;
-    if let Err(e) = res {
-        net.st().err = Some(e.without_url().to_string());
+    .await
+    {
+        let mut st = net.st();
+        let left = st.end().saturating_sub(st.want);
+        if !st.jump && (st.len.is_none() || left < RETRY) {
+            st.err = Some(e);
+            break;
+        }
+        (low, st.rate) = (left / 2, 0.0);
     }
     net.1.notify_one();
 }
@@ -859,7 +880,7 @@ impl Source {
             let r = self.seek(self.dur as f32);
             return r.map(|()| self).map_err(|e| e.to_string());
         }
-        if !seq && self.seek(secs).is_ok() {
+        if !seq && (self.seek(secs).is_ok() || stopped()) {
             return Ok(self);
         }
         let t = Track {
@@ -997,13 +1018,19 @@ impl Mixer {
     fn take_pre(pre: &mut Pre, io: &Io, rate: u32) -> Option<Result<Source, String>> {
         let (t, h, net, at) = pre.take()?;
         net.full();
-        let s = h.map(|mut h| {
-            h.worker().thread().unpark();
-            match wait(&io.0, &mut h.result) {
-                Ok(r) => r.unwrap_or_else(|_| Err("The audio worker stopped.".into())),
-                Err(e) => Err(e.to_string()),
+        let s = match h {
+            Some(mut h) => {
+                h.worker().thread().unpark();
+                match wait(&io.0, &mut h.result) {
+                    Ok(r) => Some(r.unwrap_or_else(|_| Err("The audio worker stopped.".into()))),
+                    Err(e) => {
+                        *pre = Some((t, Some(h), net, at));
+                        return Some(Err(e.to_string()));
+                    }
+                }
             }
-        });
+            None => None,
+        };
         let s = s.unwrap_or_else(|| Source::open(t.clone(), io, rate, at, Net::new(AHEAD)));
         Some(s.map(|s| Source { track: t, ..s }))
     }
@@ -1043,7 +1070,7 @@ impl Mixer {
                     self.fade = (0, (rem.max(0.05) * rate as f64) as usize);
                     self.inc = Some(s);
                 }
-                e => self.bad = e.and_then(Result::err),
+                e => self.bad = e.and_then(Result::err).filter(|_| !stopped()),
             }
         }
         let n = cur.fill(out, rate)?;
@@ -1071,10 +1098,17 @@ impl Mixer {
         let bad = self.bad.take().map(Err);
         match bad.or_else(|| Self::take_pre(&mut self.pre, io, rate)) {
             Some(Ok(mut s)) => {
-                let m = s.fill(&mut out[n * 2..], rate)?;
+                let m = match s.fill(&mut out[n * 2..], rate) {
+                    Err(_) if stopped() => 0,
+                    m => m?,
+                };
                 let id = s.track.id.clone();
                 self.cur = Some(s);
                 Ok((n + m, Some(Event::Started(id))))
+            }
+            Some(Err(_)) if stopped() => {
+                self.cur = self.old.take();
+                Ok((n, None))
             }
             Some(Err(e)) => Ok((n, Some(Event::Error(e)))),
             None => Ok((n, Some(Event::Ended))),
@@ -1133,15 +1167,14 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
     sh.rate.store(rate, Relaxed);
     let buffer_size = match *sup.buffer_size() {
         cpal::SupportedBufferSize::Range { min, max } => {
-            let periods = if cfg!(target_os = "linux") { 100 } else { 20 };
-            cpal::BufferSize::Fixed((rate / periods).clamp(min, max))
+            cpal::BufferSize::Fixed((rate / 20).clamp(min, max))
         }
         cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
     };
     let (prod, mut cons) = RingBuffer::<f32>::new(rate as usize * 2);
     let (sh, etx, me, half) = (sh.clone(), tx.clone(), thread::current(), rate as usize / 2);
     let (sh2, me2) = (sh.clone(), me.clone());
-    let (mut read, mut vol, ramp) = (0u64, 0f32, 1000.0 / rate as f32);
+    let (mut read, mut gap, mut vol, ramp) = (0u64, 0u64, 0f32, 1000.0 / rate as f32);
     let config = cpal::StreamConfig {
         channels: 2,
         sample_rate: rate,
@@ -1153,8 +1186,9 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
             let t = info.timestamp();
             let delay = t.playback.saturating_duration_since(t.callback);
             let lag = (delay.as_secs_f64() * f64::from(rate)) as u64 * 2 + out.len() as u64;
-            sh.lag.store(lag, Relaxed);
             let stale = sh.flush.load(Relaxed).saturating_sub(read) as usize;
+            gap += out.len() as u64;
+            let before = read;
             let mut head = 0;
             if stale > 0
                 && let Ok(c) = cons.read_chunk(stale.min(cons.slots()))
@@ -1172,14 +1206,14 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
             let paused = sh.paused.load(Relaxed) || sh.suspending.load(Relaxed);
             let mut len = out.len();
             if paused {
+                let fade = ((1e-4 / vol).ln() / (1.0 - ramp).ln()).ceil() as usize * 2 + 2;
+                len = len.min(fade);
                 if vol < 1e-4 {
+                    (vol, len) = (0.0, 0);
                     if cfg!(target_os = "linux") && sh.suspending.load(Relaxed) {
                         thread::sleep(Duration::from_micros(1));
                     }
-                    return out.fill(0.0);
                 }
-                let fade = ((1e-4 / vol).ln() / (1.0 - ramp).ln()).ceil() as usize * 2 + 2;
-                len = len.min(fade);
             }
             let n = cons.pop_partial_slice(&mut out[..len]).0.len();
             out[n..].fill(0.0);
@@ -1189,8 +1223,14 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
                 *f = [f[0] * vol, f[1] * vol];
             }
             read += n as u64;
-            sh.read.store(read, Relaxed);
-            if n > 0 && cons.slots() < half || read >= sh.mark.load(Relaxed) {
+            if head + n > 0 {
+                gap = (out.len() - n) as u64;
+            }
+            let lag = lag.saturating_sub(gap);
+            let heard = read.saturating_sub(lag);
+            sh.lag.store(lag, Relaxed);
+            sh.heard.store(heard, Relaxed);
+            if read > before && cons.slots() < half || heard >= sh.mark.load(Relaxed) {
                 me.unpark();
             }
         },
@@ -1209,23 +1249,25 @@ fn open(id: &str, want: u32, sh: &Arc<Shared>, tx: &Events) -> Res<(Stream, Prod
     Ok((stream, prod, rate))
 }
 
-fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
+fn engine(
+    rx: Receiver<Cmd>,
+    tx: Events,
+    sh: Arc<Shared>,
+    io: Io,
+    turns: watch::Receiver<[u64; 2]>,
+) {
     let _runtime = io.0.enter();
     let mut mix = Mixer::default();
     let mut out: Option<(Stream, Producer<f32>)> = None;
     let (mut written, mut running, mut idle, mut dev, mut asked) =
         (0u64, false, None::<Instant>, String::new(), 0u32);
-    let (mut opened, mut calm, mut rebase) = (None::<Instant>, None, false);
+    let (mut opened, mut calm, mut rebase) = (None::<Instant>, None::<Instant>, false);
     let (mut used, mut stale, mut dead) = (false, false, false);
-    let mut pause_failed = None::<(u32, Instant)>;
+    let (mut pause_failed, mut awake) = (None::<(u32, Instant)>, None::<Instant>);
     let mut buf = vec![0f32; CHUNK * 2];
     let mut marks = VecDeque::<(u64, Option<f32>, Option<Event>)>::new();
-    let silence = |p: &mut Producer<f32>, samples: usize| {
-        p.write_chunk(samples)
-            .expect("ring buffer has room")
-            .commit_all();
-        samples as u64
-    };
+    let mut turn = [0; 2];
+    let arm = |at| STOP.set(Some((turns.clone(), at)));
     let emit = |e: Event| {
         let n = sh.seq.load(Relaxed);
         if n == sh.plays.load(Relaxed) {
@@ -1235,17 +1277,33 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
     let fail = |e: String| emit(Event::Error(e));
     loop {
         let (mut play, mut seek, mut prep) = (None, None, 0u32);
+        let lost = out.is_none() && !sh.paused.load(Relaxed) && !marks.is_empty();
+        let mut held = lost.then(|| Cmd::Seek(sh.now(), turn));
         loop {
-            let mut cmd = match rx.try_recv() {
+            let mut cmd = match held.take().map_or_else(|| rx.try_recv(), Ok) {
                 Ok(c) => c,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             };
-            if let Cmd::Seek(s) = &mut cmd {
-                let ev: Vec<Event> = marks.drain(..).filter_map(|m| m.2).collect();
-                let back = matches!(ev[..], [Event::Started(_)] | [Event::Ended]);
-                if let Some(old) = mix.old.take_if(|_| back && mix.inc.is_none()) {
-                    if let Some(next) = mix.cur.replace(old) {
+            let ev: Vec<&Event> = marks.iter().filter_map(|m| m.2.as_ref()).collect();
+            let ready = mix.inc.is_some() || mix.old.is_some();
+            let back = ready && matches!(ev[..], [Event::Started(_)] | [Event::Ended]);
+            if back
+                && let Cmd::Next(t) = &cmd
+                && let Some(c) = mix.inc.as_mut().or(mix.cur.as_mut())
+            {
+                if let Some(t) = t.as_ref().filter(|t| t.url == c.track.url) {
+                    c.track.gain = t.gain;
+                    continue;
+                }
+                let lag = sh.lag.load(Relaxed) as f32 / 2.0 / mix.rate as f32;
+                held = Some(std::mem::replace(&mut cmd, Cmd::Seek(sh.now() + lag, turn)));
+            }
+            if let Cmd::Seek(s, _) = &mut cmd {
+                if back {
+                    let next = mix.inc.take();
+                    let next = next.or_else(|| std::mem::replace(&mut mix.cur, mix.old.take()));
+                    if let Some(next) = next {
                         let (t, net, io, rate) =
                             (next.track.clone(), next.net.clone(), io.clone(), mix.rate);
                         let h = Opening::new(move || {
@@ -1258,18 +1316,18 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     if ev.iter().any(|e| matches!(e, Event::Started(_))) {
                         *s = 0.0;
                     }
-                    ev.into_iter().for_each(&emit);
+                    marks.drain(..).filter_map(|m| m.2).for_each(&emit);
                 }
             }
-            if matches!(cmd, Cmd::Play(..) | Cmd::Seek(_) | Cmd::Stop) {
+            if matches!(cmd, Cmd::Play(..) | Cmd::Seek(..) | Cmd::Stop) {
                 sh.flush.store(written, Relaxed);
                 marks.clear();
                 (rebase, stale) = (true, false);
             }
             match cmd {
-                Cmd::Play(t, at, n, stop) => {
-                    STOP.set(Some(stop));
-                    sh.seq.store(n, Relaxed);
+                Cmd::Play(t, at, to) => {
+                    turn = to;
+                    sh.seq.store(to[0], Relaxed);
                     dead = false;
                     let pre = [&mut mix.pre, &mut mix.warm]
                         .into_iter()
@@ -1306,8 +1364,13 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                         c.track.gain = g;
                     }
                 }
-                Cmd::Device(d) => (dev, out, dead, pause_failed) = (d, None, false, None),
-                Cmd::Seek(s) => {
+                Cmd::Device(d) => {
+                    (dev, out, dead) = (d, None, false);
+                    (pause_failed, awake, opened) = (None, None, None);
+                    held = (!marks.is_empty()).then(|| Cmd::Seek(sh.now(), turn));
+                }
+                Cmd::Seek(s, to) => {
+                    turn = to;
                     sh.set_pos(s, u64::MAX);
                     match &mut play {
                         Some(p) => (p.1, p.2) = (s, None),
@@ -1315,7 +1378,6 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     }
                 }
                 Cmd::Stop => {
-                    STOP.set(None);
                     (mix.cur, mix.inc, mix.old, mix.pre, mix.warm) = Default::default();
                     (play, seek) = (None, None);
                     sh.set_pos(0.0, u64::MAX);
@@ -1323,24 +1385,18 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                 Cmd::Quit => return,
             }
         }
+        arm(turn);
         if let Some(s) = seek {
             mix.seek(&io, s).unwrap_or_else(fail);
         }
         let (paused, fresh) = (sh.paused.load(Relaxed), play.is_some());
         if sh.broken.load(Relaxed) {
-            out = None;
+            (out, awake, opened) = (None, None, None);
             sh.broken.store(false, Relaxed);
             if !paused {
                 (mix.cur, mix.inc) = (None, None);
                 marks.clear();
             }
-        }
-        if out.is_none() && !paused && !marks.is_empty() {
-            let at = sh.now();
-            let ev: Vec<Event> = marks.drain(..).filter_map(|m| m.2).collect();
-            let at = [at, 0.0][usize::from(ev.iter().any(|e| matches!(e, Event::Started(_))))];
-            ev.into_iter().for_each(&emit);
-            sh.set_pos(at, u64::MAX);
         }
         loop {
             let want = match (&play, &mix.cur) {
@@ -1356,8 +1412,10 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                         s.play().map_err(|e| e.to_string()).unwrap_or_else(fail);
                         (written, running, idle, out, mix.rate) =
                             (0, true, None, Some((s, p)), rate);
-                        (opened, rebase, used) = (Some(Instant::now()), true, true);
-                        sh.read.store(0, Relaxed);
+                        let slept = awake.is_none_or(|t| t.elapsed() > HOLD);
+                        opened = opened.or(slept.then(Instant::now));
+                        (rebase, used) = (true, true);
+                        sh.heard.store(0, Relaxed);
                         sh.flush.store(0, Relaxed);
                         stale = !fresh;
                     }
@@ -1374,6 +1432,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
             if sh.seq.load(Relaxed) != sh.plays.load(Relaxed) {
                 break;
             }
+            arm([turn[0], u64::MAX]);
             let s = match (hit, pre) {
                 (Some(s), _) => Source { track: t, ..s }.moved(&io, mix.rate, at),
                 (None, None) => Source::open(t, &io, mix.rate, at, Net::new(AHEAD)),
@@ -1382,8 +1441,9 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                     .map(|s| Source { track: t, ..s }),
             };
             mix.cur = s.map_err(fail).ok();
+            arm(turn);
             if mix.cur.as_ref().is_some_and(|c| c.rate as u32 != asked) {
-                out = None;
+                (out, awake) = (None, Some(Instant::now()));
             }
         }
         if !paused && std::mem::take(&mut stale) {
@@ -1394,15 +1454,21 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
         {
             if let Some(w) = opened.take() {
                 let lead = (WAKE - w.elapsed().as_secs_f64()).max(0.0) * f64::from(mix.rate);
-                written += silence(p, lead as usize * 2);
+                let lead = p.write_chunk(lead as usize * 2);
+                let lead = lead.expect("ring buffer has room");
+                written += lead.len() as u64;
+                lead.commit_all();
             }
             if std::mem::take(&mut rebase) {
                 sh.set_pos(c.pos(), written);
             }
         }
         if let Some((_, prod)) = &mut out {
-            while !paused && mix.cur.is_some() && prod.slots() >= buf.len() {
+            while !paused && mix.cur.is_some() && prod.slots() >= buf.len() && !stopped() {
                 let step = mix.step(&io, &mut buf, get(&sh.crossfade));
+                if step.is_err() && stopped() {
+                    break;
+                }
                 let (n, ev) = step.unwrap_or_else(|e| {
                     (mix.cur, mix.inc) = (None, None);
                     (0, Some(Event::Error(e.to_string())))
@@ -1410,16 +1476,12 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                 prod.push_entire_slice(&buf[..n * 2])
                     .expect("ring buffer has room");
                 written += n as u64 * 2;
-                if ev == Some(Event::Ended) {
-                    let pad = (sh.lag.load(Relaxed) as usize).min(prod.slots()) & !1;
-                    written += silence(prod, pad);
-                }
                 let pos = mix.inc.as_ref().or(mix.cur.as_ref()).map(Source::pos);
                 marks.push_back((written, pos, ev));
             }
         }
-        let read = sh.read.load(Relaxed);
-        while marks.front().is_some_and(|m| m.0 <= read) {
+        let heard = sh.heard.load(Relaxed);
+        while marks.front().is_some_and(|m| m.0 <= heard) {
             let (at, p, e) = marks.pop_front().expect("a mark");
             if let Some(p) = p {
                 sh.set_pos(p, at);
@@ -1429,11 +1491,11 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
         let next = marks.iter().find(|m| m.2.is_some());
         sh.mark.store(next.map_or(u64::MAX, |m| m.0), Relaxed);
         let live = !paused && (mix.cur.is_some() || !marks.is_empty());
-        calm = calm.or_else(|| Some(Instant::now())).filter(|_| !live);
         let lag = sh.lag.load(Relaxed) as f64 / 2.0 / f64::from(mix.rate.max(1)) + 0.06;
+        let quiet = || Some(Instant::now() + Duration::from_secs_f64(lag));
+        calm = calm.or_else(quiet).filter(|_| !live);
         let hold = opened.and_then(|w| HOLD.checked_sub(w.elapsed()));
-        let wait =
-            hold.max(calm.and_then(|c| Duration::from_secs_f64(lag).checked_sub(c.elapsed())));
+        let wait = hold.max(calm.and_then(|c| c.checked_duration_since(Instant::now())));
         let want = live || wait.is_some();
         if let Some((s, _)) = &out
             && want != running
@@ -1443,6 +1505,7 @@ fn engine(rx: Receiver<Cmd>, tx: Events, sh: Arc<Shared>, io: Io) {
                 s.play().map_err(|e| e.to_string()).unwrap_or_else(fail);
             } else {
                 sh.suspending.store(true, Relaxed);
+                awake = Some(Instant::now());
                 let recent =
                     pause_failed.is_some_and(|(rate, at)| rate == mix.rate && at.elapsed() < CLOSE);
                 if recent {
