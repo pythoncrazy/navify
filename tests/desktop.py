@@ -27,6 +27,7 @@ refresh = threading.Event()
 complete = threading.Event()
 loading = threading.Event()
 audio = threading.Event()
+restore = threading.Event()
 saves = []
 edits = []
 favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
@@ -85,6 +86,7 @@ class Library(BaseHTTPRequestHandler):
         if method == "getOpenSubsonicExtensions":
             data["openSubsonicExtensions"] = [dict(name=k, versions=[1]) for k in extensions]
         elif method == "getPlayQueue":
+            restore.wait(15)
             data["playQueue"] = self.server.queue
         elif method == "savePlayQueue":
             saves.append((q["current"], args.get("id", [])))
@@ -484,7 +486,15 @@ def desktop(app, case):
         return
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
+        wait(None, "getPlayQueue")
+        dot = "6x6+557+755"
+        off = pixels(dot)
+        x("key", "ctrl+s", "sleep", 0.3)
+        on = pixels(dot)
+        assert on != off
+        restore.set()
         wait("c &d", "stream")
+        assert pixels(dot) == on, "The restored queue stopped shuffle."
         assert not writes
         x("key", "shift+Left", "key", "ctrl+w")
         assert app.wait(timeout=10) == 0
@@ -740,6 +750,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             writes.clear()
             pages.clear()
             replied.clear()
+            restore.set()
             server.case = case
             extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
             if case not in ("cold", "warm"):
@@ -747,6 +758,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case))
                 server.queue = dict(entry=[])
                 if case in ("get", "post"):
+                    restore.clear()
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
                                         current=restored[1], position=6234 if case == "get" else 6233)
                 elif case == "sound":
@@ -789,6 +801,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     refresh.set()
                     complete.set()
                     audio.set()
+                    restore.set()
                     if app.poll() is None:
                         app.kill()
                 log.seek(0)

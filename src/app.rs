@@ -2375,7 +2375,10 @@ impl App {
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
                 a.position = pos as f32 / 1000.0;
                 a.index = songs.iter().position(|s| s.id == cur).unwrap_or(0);
-                (a.queue, a.shuffle) = (songs.into(), None);
+                if let Some(o) = &mut a.shuffle {
+                    *o = shuffle(0..songs.len(), std::mem::take(&mut a.index));
+                }
+                a.queue = songs.into();
                 a.ready(false);
             }
             a.about()
