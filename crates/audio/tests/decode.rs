@@ -92,6 +92,18 @@ fn ogg_seek_finds_packets_that_span_pages() {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn vorbis_seek_keeps_the_last_samples() {
+    let data = encode(
+        "anoisesrc=d=2:r=48000:a=0.2:seed=1",
+        "-c:a libvorbis -f ogg",
+    );
+    let full = play(&data, 0.0);
+    assert_eq!(full.len(), 2 * RATE * 2);
+    assert_seek(&data, &full, 2 * RATE - 50);
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn ogg_time_starts_at_the_first_granule_position() {
     let data = encode(
         "anoisesrc=d=8:r=48000:a=0.2:seed=1",

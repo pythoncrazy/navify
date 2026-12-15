@@ -133,7 +133,7 @@ impl<'s> OggReader<'s> {
             };
             let track = &stream.mapper.track;
             let mut from = track.num_frames.map_or(0, |_| track.start_ts.get());
-            let mut to = from.saturating_add(track.num_frames.unwrap_or(0) as i64);
+            let mut to = track.num_frames.unwrap_or(0) as i64;
             let near = 2 * OGG_PAGE_MAX_SIZE as u64;
             let target = target_ts.get();
             // Interpolate the first three probes to avoid extra network requests.
@@ -344,15 +344,8 @@ impl FormatReader for OggReader<'_> {
         }
 
         // Timestamp upper-bound out-of-range.
-        if let Some(n) = track.num_frames {
-            let end = track
-                .start_ts
-                .checked_add(Duration::from(n))
-                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
-
-            if ts > end {
-                return seek_error(SeekErrorKind::OutOfRange);
-            }
+        if track.num_frames.is_some_and(|n| ts.get() > n as i64) {
+            return seek_error(SeekErrorKind::OutOfRange);
         }
 
         debug!("seeking track={serial:#x} to frame_ts={ts}");
