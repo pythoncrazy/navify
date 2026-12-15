@@ -2428,6 +2428,11 @@ impl App {
         self.queue_next_refresh();
     }
 
+    pub fn lib_top(&mut self) -> Task<Message> {
+        self.lib_scroll.0 = 0.0;
+        op::scroll_to("library", AbsoluteOffset { x: 0.0, y: 0.0 })
+    }
+
     pub fn lib_collapse(&mut self) {
         self.cfg.settings.lib_collapsed = !self.cfg.settings.lib_collapsed;
     }

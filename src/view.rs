@@ -1008,9 +1008,9 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         r.align_y(Center).into()
     };
     let chips = [(1u8, "Playlists"), (2, "Albums"), (3, "Artists")].map(|(n, name)| {
-        let m = act(move |a| {
+        let m = task(move |a| {
             a.lib_filter = if a.lib_filter == n { 0 } else { n };
-            a.lib_scroll.0 = 0.0;
+            a.lib_top()
         });
         theme::chip_btn(name, f == n, m)
     });
@@ -1064,7 +1064,6 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let open = app.lib_find.is_none();
     let find = task(move |a| {
         a.lib_find = open.then(String::new);
-        a.lib_scroll.0 = 0.0;
         iced::Task::batch(open.then(|| iced::widget::operation::focus("libfind")))
     });
     let x = tool_btn(i::SEARCH, false, find.clone());
@@ -1075,9 +1074,9 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
             let t = text_input("Search in Your Library", v).id("libfind");
             let t = t.size(14);
             let t = t.on_input(|v| {
-                act(move |a| {
+                task(move |a| {
                     a.lib_find = Some(v.clone());
-                    a.lib_scroll.0 = 0.0;
+                    a.lib_top()
                 })
             });
             let t = t.on_submit(Message::Noop).style(style);

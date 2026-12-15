@@ -750,6 +750,25 @@ def desktop(app, case):
         assert app.wait(timeout=10) == 0
         assert writes == [("2", "1233", restored)], writes
         return
+    if case == "library":
+        wait(None, "getStarred2")
+        wait("mix")
+        rows = "180x400+84+230"
+        top = pixels(rows)
+        x("mousemove", 140, 500, "click", "--repeat", 40, "--delay", 20, 5, "mousemove", 5, 5)
+        wait("p39")
+        low = pixels(rows)
+        assert low != top
+        click(40, 190)
+        assert pixels(rows) == low, "The search field moved the library list."
+        x("type", "List")
+        time.sleep(0.4)
+        found = pixels(rows)
+        x("mousemove", 140, 500, "click", "--repeat", 40, "--delay", 20, 4, "mousemove", 5, 5)
+        wait_pixels(rows, found)
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case == "lyrics":
         wait("s1")
         click(1027, 756)
@@ -1043,8 +1062,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
         for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale",
-                     "late", "hover", "lyrics", "redraw 1.0", "redraw 1.1", "native", "expired", "tray",
-                     "show", "sound"):
+                     "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native", "expired",
+                     "tray", "show", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -1060,6 +1079,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             accept.clear()
             lists.clear()
             lists["mix"] = dict(name="Mix", public=False)
+            lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40) if case == "library"})
             restore.set()
             server.case = case
             extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
