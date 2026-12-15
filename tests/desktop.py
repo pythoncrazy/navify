@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import dbus
+import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
@@ -60,6 +61,15 @@ smart_rules = {
     "random": False,
     "all": [{"is": {"id": "a"}}, {"isNot": {"albumId": "b"}}, {"is": {"genre": None}}],
 }
+
+
+class Notes(dbus.service.Object):
+    titles = []
+
+    @dbus.service.method("org.freedesktop.Notifications", in_signature="susssasa{sv}i", out_signature="u")
+    def Notify(self, app, old, icon, title, body, actions, hints, timeout):
+        self.titles.append(str(title))
+        return 1
 
 
 class Library(BaseHTTPRequestHandler):
@@ -427,11 +437,14 @@ def desktop(app, case):
         toggle(lambda: player.Play(dbus_interface=iface), "Playing")
         toggle(lambda: player.Pause(dbus_interface=iface), "Paused")
         assert player.Get(iface, "CanGoNext", dbus_interface="org.freedesktop.DBus.Properties")
+        Notes.titles.clear()
         for _ in range(3):
             bus.call_async(player.bus_name, player.object_path, iface, "Next", "", (), None, None)
         bus.flush()
         wait("s4", "stream")
-        settle()
+        for _ in range(3):
+            settle()
+        assert len(Notes.titles) < 3 and Notes.titles[-1] == "Song 4", Notes.titles
         assert not player.Get(iface, "CanGoNext", dbus_interface="org.freedesktop.DBus.Properties")
         sub.remove()
         select(5)
@@ -955,6 +968,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                 elif case == "keys":
                     bus.request_name("org.mpris.MediaPlayer2.navify")
                 elif case == "tray":
+                    bus.request_name("org.freedesktop.Notifications")
+                    Notes(bus, "/org/freedesktop/Notifications")
                     server.queue = dict(entry=[dict(id=f"s{i}", title=f"Song {i}", duration=120)
                                                for i in range(1, 5)],
                                         current="s1", position=0)
@@ -963,10 +978,11 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     cover.parent.mkdir(parents=True, exist_ok=True)
                     cover.write_bytes(art)
                     (cover.parent / "colors").write_text("s1 ff0000\n")
-                    settings["tray"] = True
+                    settings.update(tray=True, notify=True)
                 elif case == "show":
                     server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120)
                                              for i in range(60)]
+                    settings["notify"] = False
                 elif case == "hover":
                     private = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
                                        stdout=sp.PIPE, text=True)

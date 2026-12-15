@@ -2311,7 +2311,14 @@ impl App {
             .session
             .as_ref()
             .map(|s| SIZES.map(|z| s.cover_file(self.cover_key(&song.cover), z)));
+        static NOTES: AtomicU32 = AtomicU32::new(0);
+        let seq = NOTES.fetch_add(1, Relaxed) + 1;
         let show = move || {
+            static TURN: Mutex<()> = Mutex::new(());
+            let _turn = TURN.lock().expect("the notification lock");
+            if NOTES.load(Relaxed) != seq {
+                return Ok(());
+            }
             let mut n = notify_rust::Notification::new();
             let body = format!("{}{}{}", song.artist, crate::pages::DOT, song.album);
             n.appname("Navify")
