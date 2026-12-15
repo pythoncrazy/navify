@@ -3375,7 +3375,11 @@ impl App {
                 if self.shot.is_some() {
                     eprintln!("LOAD-ERR {key} {e}");
                 }
-                self.seeds.remove(&key);
+                let seed = self.seeds.remove(&key).filter(|_| self.catalog.is_some());
+                if let Some(v) = seed.filter(|_| !key.starts_with("playlist:")) {
+                    self.cache.insert(key.clone(), (Instant::now(), v));
+                    self.stale.insert(key.clone());
+                }
                 self.asked.remove(&key);
                 if self.cache.contains_key(&key) || key != self.key_of(&self.route) {
                     return self.warn(e.clone(), &e);
@@ -4181,8 +4185,6 @@ impl App {
             }
             Message::Edit(id, name, comment, public) => {
                 (self.menu, self.modal) = (None, None);
-                let (name, comment) = (name.trim().to_string(), comment.trim().to_string());
-                assert!(!name.is_empty(), "the dialog blocks an empty name");
                 let key = format!("playlist:{id}");
                 let undo = self.undo_pl(&id);
                 if self.ctx == key {
@@ -5813,6 +5815,7 @@ async fn failed_playlist_changes_keep_the_library() {
     for m in [
         Message::PlDel("p".into()),
         Message::Edit("p".into(), "New".into(), String::new(), true),
+        Message::Edit("p".into(), " ".into(), String::new(), true),
         Message::PlRemove(vec![(0, "a".into())]),
         Message::PlAdd("p".into(), vec!["d".into()]),
     ] {
@@ -5894,4 +5897,23 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let n = a.player.as_ref().map_or(0, |p| p.plays());
     let _ = a.audio(n, navify_audio::Event::Started("b".into()));
     assert_eq!(a.current_song().expect("playing").id.as_ref(), "c");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_album_from_the_index_stays_after_a_failed_load() {
+    let mut a = test_app();
+    let album = serde_json::json!([{"id": "x", "name": "X"}]);
+    let songs = serde_json::json!([{"id": "s", "albumId": "x"}]);
+    let parse = crate::api::parse::<Vec<Song>>(songs);
+    let data = (
+        Vec::new(),
+        crate::api::parse(album).expect("albums"),
+        parse.expect("songs"),
+    );
+    a.catalog = Some(Catalog::new(String::new(), data));
+    let _ = a.nav("album:x".into());
+    let _ = a.update(Message::Loaded("album:x".into(), 0, Err("down".into())));
+    let page = a.data::<(Album, Vec<Song>)>("album:x");
+    assert!(page.is_some_and(|p| p.1.len() == 1) && a.toast.is_some());
 }

@@ -1471,9 +1471,9 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         let body = body.width(420).padding(32);
         return container(body).style(fill(TEXT, 8.0)).into();
     }
-    let named = !app.new_pl.trim().is_empty();
+    let name = app.new_pl.trim().to_string();
     let editor = app.new_pl_desc.as_ref().expect("an open editor");
-    let (name, desc) = (app.new_pl.clone(), editor.text());
+    let (named, desc) = (!name.is_empty(), editor.text().trim().to_string());
     let public = app.new_pl_public;
     let ok = named.then(|| Message::Edit(id.into(), name, desc, public));
     let input = |hint: &'static str, v: &str, n: u8| {
