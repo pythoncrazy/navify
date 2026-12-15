@@ -37,6 +37,22 @@ fn ok(b: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {n}\r\n\r\n{b}")
 }
 
+fn moved(to: &str) -> String {
+    format!(
+        "HTTP/1.1 307 Moved\r\nConnection: close\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n"
+    )
+}
+
+fn param(path: &str, k: &str) -> usize {
+    let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
+    let value = url.query_pairs().find(|p| p.0 == k).expect("parameter").1;
+    value.parse().expect("number")
+}
+
+fn in_order<'a>(ids: impl Iterator<Item = &'a Arc<str>>, off: usize) -> bool {
+    (off..).zip(ids).all(|(i, id)| **id == i.to_string())
+}
+
 fn fixture(native: bool, reply: impl FnMut(&str) -> String + Send + 'static) -> Session {
     Session::new(Server {
         url: serve(reply),
@@ -301,20 +317,12 @@ async fn login_keeps_the_address_after_a_redirect() {
         ok(r#"{"subsonic-response": {"status": "ok"}}"#)
     });
     let to = new.clone();
-    let old = serve(move |path| {
-        format!(
-            "HTTP/1.1 307 Moved\r\nConnection: close\r\nLocation: {to}{path}\r\nContent-Length: 0\r\n\r\n"
-        )
-    });
+    let old = serve(move |path| moved(&format!("{to}{path}")));
     let s = Session::login(&old, "u", "p").await.expect("login");
     assert_eq!(s.server.url, new);
     assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
     let to = new.clone();
-    let bare = serve(move |_| {
-        format!(
-            "HTTP/1.1 307 Moved\r\nConnection: close\r\nLocation: {to}/rest/ping\r\nContent-Length: 0\r\n\r\n"
-        )
-    });
+    let bare = serve(move |_| moved(&format!("{to}/rest/ping")));
     let s = Session::login(&bare, "u", "p").await.expect("login");
     assert_eq!(s.server.url, new);
     assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 3);
@@ -322,11 +330,7 @@ async fn login_keeps_the_address_after_a_redirect() {
 
 #[tokio::test]
 async fn redirects_stop_after_the_limit() {
-    let url = serve(|path| {
-        format!(
-            "HTTP/1.1 307 Moved\r\nConnection: close\r\nLocation: {path}\r\nContent-Length: 0\r\n\r\n"
-        )
-    });
+    let url = serve(moved);
     let login = Session::login(&url, "u", "p");
     let done = tokio::time::timeout(std::time::Duration::from_secs(3), login).await;
     assert!(done.expect("redirects stop").is_err());
@@ -335,15 +339,7 @@ async fn redirects_stop_after_the_limit() {
 #[tokio::test]
 async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
     let serve_reply = |path: &str| {
-        let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
-        let get = |k: &str| {
-            url.query_pairs()
-                .find(|p| p.0 == k)
-                .expect("parameter")
-                .1
-                .parse::<usize>()
-                .expect("number")
-        };
+        let get = |k| param(path, k);
         let mut body = json!({"status": "ok"});
         let rows = |off: usize, n: usize, cap: usize, end: usize| {
             (off..end)
@@ -371,26 +367,12 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
     assert!(Arc::ptr_eq(&ar[0].cover, &songs[0].artists[0].cover));
     assert!(Arc::ptr_eq(&albums[0].artists, &songs[1402].artists));
     assert_eq!((albums.len(), songs.len()), (1801, 1403));
-    assert!(
-        albums
-            .iter()
-            .enumerate()
-            .all(|(i, a)| a.id.as_ref() == i.to_string())
-    );
-    assert!(
-        songs
-            .iter()
-            .enumerate()
-            .all(|(i, s)| s.id.as_ref() == i.to_string())
-    );
+    assert!(in_order(albums.iter().map(|a| &a.id), 0));
+    assert!(in_order(songs.iter().map(|s| &s.id), 0));
     for (off, n, total) in [(0, 100, 101), (1300, 100, 1401), (1400, 3, 1403)] {
         let (v, t) = s.songs("name", off, 100).await?;
         assert_eq!((v.len(), t), (n, total));
-        assert!(
-            v.iter()
-                .enumerate()
-                .all(|(i, s)| s.id.as_ref() == (off + i).to_string())
-        );
+        assert!(in_order(v.iter().map(|s| &s.id), off));
     }
     Ok(())
 }
@@ -398,15 +380,7 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
 #[tokio::test]
 async fn play_all_follows_server_page_limits() -> Result<()> {
     let s = fixture(true, |path| {
-        let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
-        let off = url
-            .query_pairs()
-            .find(|p| p.0 == "_start")
-            .expect("offset")
-            .1
-            .parse::<usize>()
-            .expect("number");
-        let songs: Vec<_> = (off..5003)
+        let songs: Vec<_> = (param(path, "_start")..5003)
             .take(1700)
             .map(|i| json!({"id": i.to_string()}))
             .collect();
@@ -418,12 +392,7 @@ async fn play_all_follows_server_page_limits() -> Result<()> {
     });
     let songs = s.all_songs("name").await?;
     assert_eq!(songs.len(), 5003);
-    assert!(
-        songs
-            .iter()
-            .enumerate()
-            .all(|(i, s)| s.id.as_ref() == i.to_string())
-    );
+    assert!(in_order(songs.iter().map(|s| &s.id), 0));
     let s = fixture(false, |_| {
         ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a"}]}}}"#)
     });

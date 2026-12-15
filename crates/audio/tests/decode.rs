@@ -1,53 +1,15 @@
+mod common;
+
+use common::{encode, part, proxy};
 use navify_audio::{Track, render};
-use std::io::{BufRead, BufReader, Write};
-use std::process::Command;
 
 const RATE: usize = 48_000;
-
-fn encode(source: &str, args: &str) -> Vec<u8> {
-    let id = (std::process::id(), std::thread::current().id());
-    let path = std::env::temp_dir().join(format!("navify-decode-{id:?}"));
-    let run = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", source])
-        .args(args.split(' '))
-        .arg(&path)
-        .output()
-        .expect("FFmpeg");
-    let error = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{error}");
-    let data = std::fs::read(&path).expect("read audio");
-    std::fs::remove_file(&path).expect("remove test audio");
-    data
-}
 
 fn play(data: &[u8], at: f32) -> Vec<f32> {
     #[expect(deprecated, reason = "Use ring without a second TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let url = format!("http://{}/", l.local_addr().expect("address"));
     let data = data.to_vec();
-    std::thread::spawn(move || {
-        for mut c in l.incoming().map(|c| c.expect("accept")) {
-            let lines = BufReader::new(&c).lines().map_while(Result::ok);
-            let head: Vec<_> = lines.take_while(|s| !s.is_empty()).collect();
-            let range = head.iter().find_map(|s| s.strip_prefix("range: bytes="));
-            let Some((lo, hi)) = range.and_then(|r| r.split_once('-')) else {
-                continue;
-            };
-            let (end, hi) = (data.len() - 1, hi.parse().expect("end"));
-            let (lo, hi) = match lo.parse::<usize>() {
-                Ok(lo) => (lo, end.min(hi)),
-                Err(_) => ((end + 1).saturating_sub(hi), end),
-            };
-            let _ = write!(
-                c,
-                "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: {}\r\nContent-Range: bytes {lo}-{hi}/{}\r\n\r\n",
-                hi + 1 - lo,
-                end + 1
-            )
-            .and_then(|()| c.write_all(&data[lo..=hi]));
-        }
-    });
+    let url = format!("http://{}/", proxy(move |req| part(&data, req)));
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let http = reqwest::Client::builder()
         .no_proxy()

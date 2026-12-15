@@ -1,6 +1,7 @@
+mod common;
+
+use common::{encode, part, proxy};
 use navify_audio::{Track, render};
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
 use symphonia::core::io::MediaSourceStream;
@@ -44,28 +45,6 @@ fn setup(titles: &str, format: Option<&str>) -> ((Handle, reqwest::Client), Vec<
     let rt = RT.get_or_init(|| Runtime::new().expect("runtime"));
     let tracks = titles.split(' ').map(track).collect();
     ((rt.handle().clone(), reqwest::Client::new()), tracks)
-}
-
-fn proxy(body: impl Fn(&str) -> (String, Vec<u8>) + Send + 'static) -> std::net::SocketAddr {
-    use std::io::{BufRead, Write};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let at = l.local_addr().expect("address");
-    std::thread::spawn(move || {
-        for mut c in l.incoming().map(|c| c.expect("accept")) {
-            let mut req = String::new();
-            let mut reader = std::io::BufReader::new(&c);
-            while reader.read_line(&mut req).expect("request") > 0 && !req.ends_with("\r\n\r\n") {}
-            if req.is_empty() {
-                continue;
-            }
-            let (status, body) = body(&req);
-            let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n");
-            let _ = c
-                .write_all(head.as_bytes())
-                .and_then(|_| c.write_all(&body));
-        }
-    });
-    at
 }
 
 #[test]
@@ -183,62 +162,20 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
     };
     #[expect(deprecated, reason = "Use ring without a second TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut ffmpeg = Command::new("ffmpeg")
-        .args([
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "anoisesrc=d=360:r=48000:a=0.05:seed=123",
-            "-f",
-            "ffmetadata",
-            "-i",
-            "pipe:0",
-            "-map_metadata",
-            "1",
-            "-c:a",
-            "libvorbis",
-            "-q:a",
-            "6",
-            "-f",
-            "ogg",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("FFmpeg");
-    let mut meta = ffmpeg.stdin.take().expect("metadata input");
-    writeln!(meta, ";FFMETADATA1\ncomment={}", "a".repeat(96 * 1024)).expect("Vorbis comment");
-    drop(meta);
-    let run = ffmpeg.wait_with_output().expect("FFmpeg output");
-    assert!(run.status.success());
-    let data = run.stdout;
+    let comment = "a".repeat(96 * 1024);
+    let data = encode(
+        "anoisesrc=d=360:r=48000:a=0.05:seed=123",
+        &format!("-metadata comment={comment} -c:a libvorbis -q:a 6 -f ogg"),
+    );
     assert!(data[..100_000].iter().filter(|&&b| b == b'a').count() >= 96 * 1024);
-    let total = data.len();
     let jumped = Arc::new(AtomicBool::new(false));
     let jump = jumped.clone();
     let addr = proxy(move |req| {
-        let req = req.to_ascii_lowercase();
-        let range = req
-            .lines()
-            .find_map(|s| s.strip_prefix("range: bytes="))
-            .expect("range");
-        let (lo, hi) = range.split_once('-').expect("byte bounds");
-        let hi: usize = hi.parse().expect("end");
-        let (lo, hi) = match lo.is_empty() {
-            true => (total.saturating_sub(hi), total - 1),
-            false => {
-                let lo = lo.parse().expect("start");
-                if lo > 0 {
-                    jump.store(true, Ordering::Relaxed);
-                }
-                (lo, hi.min(total - 1))
-            }
-        };
-        let head = format!("206 Partial Content\r\nContent-Range: bytes {lo}-{hi}/{total}");
-        (head, data[lo..=hi].to_vec())
+        let (head, body) = part(&data, req);
+        if !req.contains("bytes=-") && !head.contains("bytes 0-") {
+            jump.store(true, Ordering::Relaxed);
+        }
+        (head, body)
     });
     let rt = Runtime::new().expect("runtime");
     let track = Track {
@@ -268,46 +205,21 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn rewind_returns_the_original_flac_frames() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_nanos();
-    let path =
-        std::env::temp_dir().join(format!("navify-rewind-{}-{nanos}.flac", std::process::id()));
-    let open = |extra: &[&str], unknown: bool, damaged: bool| {
-        let audio = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-n",
-                "-f",
-                "lavfi",
-                "-i",
-                "anoisesrc=d=2:r=48000:a=0.05:seed=123",
-                "-c:a",
-                "flac",
-                "-f",
-                "flac",
-            ])
-            .args(extra)
-            .arg(&path)
-            .output()
-            .expect("FFmpeg");
-        assert!(audio.status.success());
-        let mut data = std::fs::read(&path).expect("read FLAC");
+    let open = |extra: &str, unknown: bool, damaged: bool| {
+        let args = format!("{extra}-c:a flac -f flac");
+        let mut data = encode("anoisesrc=d=2:r=48000:a=0.05:seed=123", &args);
         if unknown {
             data[12..18].fill(0);
         }
         if damaged {
             *data.last_mut().expect("FLAC footer") ^= 1;
         }
-        std::fs::remove_file(&path).expect("remove test audio");
         let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
         symphonia::default::get_probe()
             .probe(&Hint::new(), src, Default::default(), Default::default())
             .expect("FLAC")
     };
-    let mut f = open(&[], false, false);
+    let mut f = open("", false, false);
     let read = |f: &mut dyn symphonia::core::formats::FormatReader| {
         f.next_packet().expect("read").expect("packet").data
     };
@@ -324,13 +236,13 @@ fn rewind_returns_the_original_flac_frames() {
         read(&mut *f) == first,
         "Rewind must return the first FLAC frame."
     );
-    let large = ["-sample_fmt", "s32", "-frame_size", "32768"];
+    let large = "-sample_fmt s32 -frame_size 32768 ";
     let end = || SeekTo::Timestamp {
         ts: Timestamp::new(95_999),
         track_id: 0,
     };
     for unknown in [false, true] {
-        let mut f = open(&large, unknown, false);
+        let mut f = open(large, unknown, false);
         let tail = std::iter::from_fn(|| f.next_packet().expect("read FLAC"))
             .last()
             .expect("last packet");
@@ -344,7 +256,7 @@ fn rewind_returns_the_original_flac_frames() {
             "Seek must return the last FLAC frame."
         );
     }
-    let mut f = open(&large, false, true);
+    let mut f = open(large, false, true);
     f.seek(SeekMode::Accurate, end())
         .expect("seek to the damaged frame");
     assert!(matches!(
