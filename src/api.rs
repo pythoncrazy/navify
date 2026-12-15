@@ -859,11 +859,6 @@ impl Session {
         self.api_url(method, q).into()
     }
 
-    pub async fn rest<T: Data>(&self, method: &str, q: &Q<'_>, ptr: &str) -> Result<T> {
-        let q = Value::from_iter(q.iter().copied());
-        self.get(method, q, ptr).await
-    }
-
     async fn response(res: reqwest::Response) -> Result<Value> {
         let status = res.status().as_u16();
         let invalid = || match status < 300 {
@@ -1488,12 +1483,7 @@ impl Session {
         Ok((entry, index.unwrap_or(0), pos))
     }
 
-    pub async fn save_play_queue(&self, ids: &[Id], index: usize, pos: u64) -> Result<()> {
-        self.save_queue_ids(ids.iter().map(|id| id.as_ref()), index, pos)
-            .await
-    }
-
-    pub(crate) async fn save_queue_ids<'a>(
+    pub async fn save_queue_ids<'a>(
         &self,
         ids: impl Iterator<Item = &'a str> + Clone + Send,
         index: usize,
