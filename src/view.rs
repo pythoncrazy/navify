@@ -1630,6 +1630,7 @@ pub fn view(app: &App) -> El<'_> {
         scroll = scroll.on_scroll(move |v| {
             let (y, b) = (v.absolute_offset().y, v.bounds().height);
             let c = v.content_bounds().height;
+            app.at.set(y);
             match key(y) != key(old_y) || (b - old_h).abs() > 0.5 {
                 true => Message::Scrolled(y, b, c),
                 false => Message::Noop,

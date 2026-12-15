@@ -786,6 +786,12 @@ def desktop(app, case):
             old = new
             time.sleep(1)
         assert old != top_page, "The list moved after the release of the scroll bar."
+        x("key", "alt+shift+h", "sleep", 0.5, "key", "alt+Left")
+        wait_pixels(page, old)
+        x("mousemove", 700, 590, "click", 1, "mousemove", 5, 5, "key", "Down", "Down", "Down")
+        time.sleep(0.4)
+        row = pixels("1x50+346+659")
+        assert min(row) == max(row) > 80, "The selected row is not fully in view."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return

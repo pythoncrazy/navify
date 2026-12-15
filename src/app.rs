@@ -825,6 +825,7 @@ pub struct App {
     dirty: HashMap<String, (EditResult, bool, Undo)>,
     pub pending: HashSet<String>,
     pub scrolls: HashMap<String, (f32, f32)>,
+    pub at: Cell<f32>,
     pub lyric: bool,
     pub covers: Covers,
     pub player: Option<navify_audio::Player>,
@@ -1200,7 +1201,7 @@ impl App {
         };
         let (id, open) = window::open(settings);
         self.win = Some(id);
-        let at = [self.scroll().0, self.lib_scroll.0, self.queue_y];
+        let at = [self.at.get(), self.lib_scroll.0, self.queue_y];
         let handle = |id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -2858,6 +2859,7 @@ impl App {
     }
 
     pub(crate) fn scroll_to(&self, y: f32) -> Task<Message> {
+        self.at.set(y);
         op::scroll_to(crate::view::SCROLL, AbsoluteOffset { x: 0.0, y })
     }
 
@@ -2869,6 +2871,11 @@ impl App {
         if self.warm_stop.is_some() && self.warmed.as_ref() != Some(&route) {
             self.warm_stop = None;
             self.warmed = None;
+        }
+        let (off, view) = self.scroll();
+        if off != self.at.get() {
+            self.scrolls
+                .insert(self.route.clone(), (self.at.get(), view));
         }
         (self.route, self.pl_find, self.pl_more) = (route.clone(), None, None);
         self.covers.wait = false;
@@ -4152,7 +4159,7 @@ impl App {
                     _ => crate::pages::list_y(self),
                 };
                 let top = top + (n + discs) as f32 * self.row_h();
-                let (off, view) = self.scroll();
+                let (off, view) = (self.at.get(), self.scroll().1);
                 let to = match () {
                     _ if top < off + 100.0 => top - 100.0,
                     _ if top + self.row_h() > off + view => top + self.row_h() - view,
