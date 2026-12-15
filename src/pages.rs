@@ -2179,7 +2179,7 @@ fn settings<'a>(app: &'a App) -> El<'a> {
         [(0u8, "Left"), (1, "Center"), (2, "Right")],
         lyrics_align
     );
-    let none = [" (no system tray found)", ""][usize::from(app.tray.is_some())];
+    let none = [" (no system tray found)", ""][usize::from(app.tray_host)];
     on!(
         format!("Keep Navify in the system tray when you close the window{none}"),
         tray

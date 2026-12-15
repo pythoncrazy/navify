@@ -20,7 +20,7 @@ fn icon() -> image::RgbaImage {
 }
 
 #[cfg(target_os = "linux")]
-pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
+pub fn spawn(tx: UnboundedSender<Message>) -> Result<(Box<dyn Any>, bool), String> {
     use dbus::arg::{PropMap, RefArg, Variant};
     use dbus::channel::{MatchingReceiver, Sender};
     use std::time::Duration;
@@ -36,11 +36,6 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
     let c = dbus::blocking::Connection::new_session().map_err(err)?;
     let d = "org.freedesktop.DBus";
     let bus = c.with_proxy(d, "/org/freedesktop/DBus", Duration::from_secs(2));
-    let watcher = ("org.kde.StatusNotifierWatcher",);
-    let (owned,): (bool,) = bus.method_call(d, "NameHasOwner", watcher).map_err(err)?;
-    if !owned {
-        return Err("The desktop has no system tray.".into());
-    }
     let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
     c.request_name(&name, false, true, false).map_err(err)?;
     let img = icon();
@@ -50,6 +45,7 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
         img.height() as i32,
         argb.collect::<Vec<u8>>(),
     )];
+    let host = tx.clone();
     let send = move |i: usize| tx.send(MENU[i].1.clone()).or(Ok(()));
     let mut cr = dbus_crossroads::Crossroads::new();
     let s = send.clone();
@@ -109,24 +105,33 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
         let m = dbus::Message::new_method_call(w, p, w, "RegisterStatusNotifierItem");
         c.send(m.expect("the D-Bus names are valid").append1(&name))
     };
-    reg(&c).map_err(|()| "Cannot register the tray icon.".to_string())?;
-    let owner = dbus::message::MatchRule::new_signal(d, "NameOwnerChanged").with_sender(d);
-    let again = move |(who, _, new): (String, String, String), c: &_, _: &_| {
-        let _ = (who == w && !new.is_empty()).then(|| reg(c));
-        true
+    let rule = format!("type='signal',sender='{d}',member='NameOwnerChanged',arg0='{w}'");
+    c.add_match_no_cb(&rule).map_err(err)?;
+    let (on,): (bool,) = bus.method_call(d, "NameHasOwner", (w,)).map_err(err)?;
+    if on {
+        reg(&c).map_err(|()| "Cannot register the tray icon.".to_string())?;
+    }
+    let change = move |m: dbus::Message, c: &_| {
+        let on = m
+            .read3()
+            .is_ok_and(|(_, _, new): (&str, &str, &str)| !new.is_empty());
+        let _ = on.then(|| reg(c));
+        host.send(crate::app::act(move |a| a.tray_host = on))
+            .is_ok()
     };
-    c.add_match(owner, again).map_err(err)?;
+    let owner = dbus::message::MatchRule::new_signal(d, "NameOwnerChanged");
+    c.start_receive(owner, Box::new(change));
     let rule = dbus::message::MatchRule::new_method_call();
     c.start_receive(rule, Box::new(move |m, c| cr.handle_message(m, c).is_ok()));
     std::thread::Builder::new()
         .name("tray".into())
         .spawn(move || while c.process(Duration::from_millis(i32::MAX as u64)).is_ok() {})
         .map_err(|e| e.to_string())?;
-    Ok(Box::new(()))
+    Ok((Box::new(()), on))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
+pub fn spawn(tx: UnboundedSender<Message>) -> Result<(Box<dyn Any>, bool), String> {
     use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState::Up, TrayIconBuilder, TrayIconEvent};
     let (menu, sep) = (Menu::new(), PredefinedMenuItem::separator());
@@ -161,11 +166,11 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
         .with_icon(icon)
         .with_menu_on_left_click(cfg!(target_os = "macos"))
         .build()
-        .map(|t| Box::new(t) as Box<dyn Any>)
+        .map(|t| (Box::new(t) as Box<dyn Any>, true))
         .map_err(|e| e.to_string())
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-pub fn spawn(_: UnboundedSender<Message>) -> Result<Box<dyn Any>, String> {
+pub fn spawn(_: UnboundedSender<Message>) -> Result<(Box<dyn Any>, bool), String> {
     Err("This system has no tray support.".into())
 }

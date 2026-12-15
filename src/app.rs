@@ -830,7 +830,8 @@ pub struct App {
     pub covers: Covers,
     pub player: Option<navify_audio::Player>,
     media: Option<media::MediaControls>,
-    pub tray: Option<Box<dyn Any>>,
+    tray: Option<Box<dyn Any>>,
+    pub tray_host: bool,
     win: Option<window::Id>,
     maximized: bool,
     full_size: Option<(f32, f32)>,
@@ -3938,11 +3939,11 @@ impl App {
             Message::Window(..) => {}
             Message::Minimized(_) => {
                 self.hidden = true;
-                if st.min_tray && self.tray.is_some() {
+                if st.min_tray && self.tray_host {
                     return self.hide();
                 }
             }
-            Message::CloseWindow if st.tray && self.tray.is_some() => return self.hide(),
+            Message::CloseWindow if st.tray && self.tray_host => return self.hide(),
             Message::CloseWindow | Message::Close => {
                 let save = self.save();
                 let audio = self
@@ -4328,9 +4329,10 @@ impl App {
             return Task::none();
         }
         if self.tray.is_none() {
-            let tray = crate::tray::spawn(CH.0.clone());
-            let tray = tray.inspect_err(|e| eprintln!("The tray icon is not available. {e}"));
-            self.tray = tray.ok();
+            match crate::tray::spawn(CH.0.clone()) {
+                Ok((tray, host)) => (self.tray, self.tray_host) = (Some(tray), host),
+                Err(e) => eprintln!("The tray icon is not available. {e}"),
+            }
         }
         let scroll = [crate::view::SCROLL, "library", "queue"]
             .into_iter()
@@ -4341,7 +4343,7 @@ impl App {
         let st = &self.cfg.settings;
         let min = if !minimize {
             Task::none()
-        } else if self.tray.is_some() && (st.tray || st.min_tray) {
+        } else if self.tray_host && (st.tray || st.min_tray) {
             self.hide()
         } else {
             self.hidden = true;

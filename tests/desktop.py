@@ -328,6 +328,7 @@ def desktop(app, case):
         return sound(app, x)
     if case == "tray":
         wait("s1", "stream")
+        assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
         until = time.monotonic() + 5
         while not bus.name_has_owner("org.mpris.MediaPlayer2.navify"):
             assert time.monotonic() < until, "no MPRIS owner"
@@ -471,7 +472,8 @@ def desktop(app, case):
         assert changes.count((33, state, 1, *maximized)) == 1, "The window is not maximized again."
         x("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
           "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
-        x("key", "ctrl+q")
+        bus.release_name("org.kde.StatusNotifierWatcher")
+        x("sleep", 0.3, "key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         panels = json.loads(config.read_text())["settings"]["panels"]
         assert panels[0] > 300 and panels[1] == 320, panels
@@ -953,7 +955,6 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                 elif case == "keys":
                     bus.request_name("org.mpris.MediaPlayer2.navify")
                 elif case == "tray":
-                    assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
                     server.queue = dict(entry=[dict(id=f"s{i}", title=f"Song {i}", duration=120)
                                                for i in range(1, 5)],
                                         current="s1", position=0)
