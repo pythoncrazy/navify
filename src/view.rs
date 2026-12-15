@@ -1144,14 +1144,17 @@ fn player_bar(app: &App) -> El<'_> {
         let heart = (!radio).then(|| side(theme::saved(on, 16.0), false, label, like));
         row![art, lines, heart].spacing(12).align_y(Center)
     });
-    let dur = song.map_or(0.0, |s| s.duration).max(1.0);
+    let len = song.map_or(0.0, |s| s.duration);
+    let dur = len.max(1.0);
     let rest = app.cfg.settings.remaining;
     let bar = move |pos: f32| -> El<'_> {
-        let pos = pos.min(dur);
-        let total = if rest {
-            format!("-{}", fmt_dur(dur - pos))
-        } else {
-            fmt_dur(dur)
+        let (now, pos) = match len > 0.0 {
+            true => (pos.min(dur), pos.min(dur)),
+            false => (pos, 0.0),
+        };
+        let total = match rest && len > 0.0 {
+            true => format!("-{}", fmt_dur(dur - pos)),
+            false => fmt_dur(len),
         };
         let total = button(txt(total, 12.0)).width(48).padding(0);
         let total = total.style(theme::link(SUB));
@@ -1175,7 +1178,7 @@ fn player_bar(app: &App) -> El<'_> {
                 iced::Task::batch(a.seek_preview.take().map(|v| a.update(Message::Seek(v))))
             }))
             .style(theme::seek);
-        let at = sub(fmt_dur(pos), 12.0).width(48).align_x(iced::Right);
+        let at = sub(fmt_dur(now), 12.0).width(48).align_x(iced::Right);
         row![at, seek, total].spacing(8).align_y(Center).into()
     };
     let run = app.playing && !app.hidden && app.seek_preview.is_none();

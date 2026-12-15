@@ -773,6 +773,7 @@ def desktop(app, case):
         wait("s1")
         click(1027, 756)
         wait("s1", "getLyricsBySongId")
+        assert max(pixels("8x2+640+775")) < 200, "The progress bar of a song with no length is full."
         for y in (112, 170):
             line = pixels(f"60x40+1108+{y}")
             assert line.count(line[:3]) * 3 < len(line), f"The line at {y} is not at the right edge."
@@ -1127,7 +1128,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     for file in (Path(tmp) / "navify/covers/local").glob("recent0-*"):
                         file.write_bytes(b"damaged")
                 elif case == "lyrics":
-                    server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)], current="s1")
+                    server.queue = dict(entry=[dict(id="s1", title="Song", duration=0)],
+                                        current="s1", position=30000)
                 elif case == "tray":
                     bus.request_name("org.freedesktop.Notifications")
                     Notes(bus, "/org/freedesktop/Notifications")
