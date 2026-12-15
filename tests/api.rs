@@ -159,6 +159,25 @@ fn song_and_album_parse_from_native_and_subsonic_json() -> Result<()> {
         api::fold("  Sigur Rós — AC/DC  Beyoncé "),
         "sigur ros acdc beyonce"
     );
+    for (name, text) in [
+        ("Straße", "strasse"),
+        ("Işık İz", "isik iz"),
+        ("Ștefan Đặng", "stefan dang"),
+        ("Cœur Mægi", "coeur maegi"),
+        ("ＡＢＣ　１", "abc 1"),
+        ("Cafe\u{301}", "cafe"),
+        ("Пётр", "петр"),
+        ("ΣΟΦΌΣ", "σοφοσ"),
+        ("σοφός", "σοφοσ"),
+        ("東京事変", "東京事変"),
+        ("!!!", "!!!"),
+        (" ( ) ", "( )"),
+        ("÷", "÷"),
+        ("", ""),
+    ] {
+        assert_eq!(api::fold(name), text, "{name}");
+    }
+    assert_ne!(api::fold("ガ"), api::fold("カ"));
     Ok(())
 }
 

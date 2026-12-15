@@ -2253,6 +2253,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "iced",
  "iced_test",
+ "icu_normalizer",
  "image",
  "keyring-core",
  "libc",
