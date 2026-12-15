@@ -1208,8 +1208,8 @@ pub fn more_by<'a>(app: &'a App, a: &Album) -> Vec<&'a Album> {
 fn detail<'a>(app: &'a App, p: Page<'a>, songs: Rows<'a, Song>, c: Cols) -> El<'a> {
     let loaded = app.route == "liked" || app.cache.contains_key(&app.route);
     let y0 = list_y(app);
-    let pl = own_pl(app);
-    let empty = pl.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
+    let (pl, edits) = (own_pl(app), app.mine_pl(&app.route));
+    let empty = edits && pl.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
     let liked = app.route == "liked";
     let tools = pl.filter(|_| !empty).map(|(p, _)| {
         let pill = |c, label, on: bool, m| {
@@ -1219,7 +1219,7 @@ fn detail<'a>(app: &'a App, p: Page<'a>, songs: Rows<'a, Song>, c: Cols) -> El<'
             let b = button(r.align_y(Center)).padding(Padding::new(6.0).left(12).right(16));
             b.style(theme::solid(bg, [TEXT, BG][k])).on_press(m)
         };
-        let add = pill(i::PLUS, "Add", app.panel == 4, Message::Panel(4));
+        let add = edits.then(|| pill(i::PLUS, "Add", app.panel == 4, Message::Panel(4)));
         let edit = Message::Modal(p.id.clone(), 1);
         let edit = pill(i::PENCIL, "Name & details", false, edit);
         container(row![add, edit].spacing(8)).padding(Padding::new(PAD).top(6).bottom(6))
@@ -1241,7 +1241,7 @@ fn detail<'a>(app: &'a App, p: Page<'a>, songs: Rows<'a, Song>, c: Cols) -> El<'
             .into()
     });
     let body = body.push(none);
-    let find = pl.filter(|_| loaded || empty);
+    let find = pl.filter(|_| edits && (loaded || empty));
     let body = body.push(find.map(|(p, _)| finder(app, p, empty)));
     let foot = app
         .data::<(Album, Vec<Song>)>(&app.route)
@@ -2634,7 +2634,8 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
     let ids = |songs: Vec<Song>| songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
     let pl_list = |skip: &str, add: &dyn Fn(Arc<str>) -> Message| {
         let mut items = vec![it(i::PLUS, "New playlist", add(Arc::from("")))];
-        let pls = matching_playlists(app, &m.find).filter(|p| app.owns(p) && p.id.as_ref() != skip);
+        let pls =
+            matching_playlists(app, &m.find).filter(|p| app.edits(p) && p.id.as_ref() != skip);
         for p in pls {
             if items.len() == 1 {
                 items.push(None);

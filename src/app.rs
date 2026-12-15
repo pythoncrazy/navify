@@ -1143,10 +1143,14 @@ impl App {
                 .is_some_and(|s| s.server.user == p.owner)
     }
 
-    fn mine_pl(&self, key: &str) -> bool {
+    pub(crate) fn edits(&self, p: &Playlist) -> bool {
+        self.owns(p) && p.rules.is_null()
+    }
+
+    pub(crate) fn mine_pl(&self, key: &str) -> bool {
         key.strip_prefix("playlist:")
             .and_then(|id| self.playlist(id))
-            .is_some_and(|p| self.owns(p))
+            .is_some_and(|p| self.edits(p))
     }
 
     pub(crate) fn star_state(&self, kind: usize, id: &str) -> Option<bool> {
@@ -5591,6 +5595,50 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
         assert!(l.albums.iter().map(|x| x.id.as_ref()).eq(ids));
         assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
         assert!(a.is_starred("b", true) && !a.is_starred("d", false));
+    }
+}
+
+#[cfg(test)]
+fn playlist_app(rules: serde_json::Value) -> App {
+    let mut a = test_app();
+    let songs = serde_json::json!([{"id": "a"}, {"id": "b"}, {"id": "c"}]);
+    let songs: Vec<Song> = crate::api::parse(songs).expect("songs");
+    let p = Playlist {
+        id: "p".into(),
+        name: "Mix".into(),
+        ..Default::default()
+    };
+    let lib = Lib {
+        playlists: vec![Playlist { rules, ..p.clone() }],
+        ..Default::default()
+    };
+    let key = "playlist:p".to_string();
+    a.cache
+        .insert("lib".into(), (Instant::now(), Arc::new(lib)));
+    a.cache
+        .insert(key.clone(), (Instant::now(), Arc::new((p, songs))));
+    let _ = a.nav(key);
+    a
+}
+
+#[cfg(test)]
+fn rows(a: &App) -> String {
+    let rows = a.songs_of("playlist:p").expect("playlist").0;
+    rows.iter().map(|s| s.id.as_ref()).collect()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn smart_playlists_keep_their_songs() {
+    for (rules, left) in [(serde_json::json!({"all": []}), "abc"), (().into(), "")] {
+        let mut a = playlist_app(rules);
+        let _ = a.update(Message::RowMenu("playlist:p".into(), 0));
+        let kind = &a.menu.as_ref().expect("a menu").kind;
+        assert_eq!(matches!(kind, MenuKind::SongIn(..)), left.is_empty());
+        let _ = a.update(Message::MenuClose);
+        let _ = a.update(Message::SelectAll);
+        let _ = a.update(Message::DeleteSel);
+        assert_eq!(rows(&a), left);
     }
 }
 
