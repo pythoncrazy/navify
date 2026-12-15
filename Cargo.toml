@@ -37,12 +37,31 @@ icons = [
 ]
 
 [package.metadata.packager.deb]
-depends = ["libasound2t64 | libasound2", "libdbus-1-3"]
+depends = [
+    "libasound2t64 | libasound2",
+    "libdbus-1-3",
+    "libwayland-client0",
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcursor1",
+    "libxi6",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+]
 desktop-template = "assets/navify.desktop"
 section = "sound"
 
 [package.metadata.packager.pacman]
-depends = ["alsa-lib", "dbus"]
+depends = [
+    "alsa-lib",
+    "dbus",
+    "libx11",
+    "libxcursor",
+    "libxi",
+    "libxkbcommon",
+    "libxkbcommon-x11",
+    "wayland",
+]
 
 [package.metadata.packager.nsis]
 installer-icon = "assets/navify.ico"
