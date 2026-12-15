@@ -91,9 +91,12 @@ mod linux {
         thread: JoinHandle<Result<(), Error>>,
     }
 
+    type Clock = Box<dyn Fn() -> f32 + Send>;
+
     enum Internal {
         Metadata(OwnedMetadata),
         Playback(MediaPlayback),
+        Clock(Clock, bool),
         Volume(f64),
         Kill,
     }
@@ -110,6 +113,7 @@ mod linux {
     struct State {
         metadata: OwnedMetadata,
         playback: MediaPlayback,
+        clock: Clock,
         volume: f64,
     }
 
@@ -118,6 +122,7 @@ mod linux {
             Self {
                 metadata: OwnedMetadata::default(),
                 playback: MediaPlayback::Stopped,
+                clock: Box::new(|| 0.0),
                 volume: 1.0,
             }
         }
@@ -178,6 +183,10 @@ mod linux {
 
         pub fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), Error> {
             self.send(Internal::Metadata(metadata.into()))
+        }
+
+        pub fn set_clock(&mut self, clock: Clock, moved: bool) -> Result<(), Error> {
+            self.send(Internal::Clock(clock, moved))
         }
 
         pub fn set_volume(&mut self, volume: f64) -> Result<(), Error> {
@@ -249,17 +258,8 @@ mod linux {
         out
     }
 
-    fn progress(playback: &MediaPlayback) -> i64 {
-        let progress = match playback {
-            MediaPlayback::Playing {
-                progress: Some(progress),
-            }
-            | MediaPlayback::Paused {
-                progress: Some(progress),
-            } => progress.0.as_micros(),
-            _ => 0,
-        };
-        progress.min(i64::MAX as u128) as i64
+    fn position(state: &State) -> i64 {
+        Duration::from_secs_f32((state.clock)().max(0.0)).as_micros() as i64
     }
 
     fn drain(
@@ -267,8 +267,8 @@ mod linux {
         state: &Arc<Mutex<State>>,
         conn: &Connection,
     ) -> Result<bool, Error> {
-        let mut changed = HashMap::new();
-        let mut kill = false;
+        let mut changed = HashMap::<_, Variant<Box<dyn RefArg>>>::new();
+        let (mut kill, mut seeked) = (false, false);
         while let Ok(event) = rx.try_recv() {
             let mut state = state.lock().expect("media state");
             match event {
@@ -291,6 +291,10 @@ mod linux {
                         Variant(Box::new(status.to_owned())),
                     );
                 }
+                Internal::Clock(clock, moved) => {
+                    state.clock = clock;
+                    seeked |= moved;
+                }
                 Internal::Volume(volume) => {
                     state.volume = volume;
                     changed.insert("Volume".to_owned(), Variant(Box::new(volume)));
@@ -298,15 +302,21 @@ mod linux {
                 Internal::Kill => kill = true,
             }
         }
+        let path = dbus::Path::from("/org/mpris/MediaPlayer2");
+        let fail = |()| Error::new_failed("Could not send the media properties");
         if !changed.is_empty() {
             let signal = PropertiesPropertiesChanged {
                 interface_name: "org.mpris.MediaPlayer2.Player".into(),
                 changed_properties: changed,
                 invalidated_properties: Vec::new(),
             };
-            let path = dbus::Path::new("/org/mpris/MediaPlayer2").expect("valid path");
-            conn.send(signal.to_emit_message(&path))
-                .map_err(|()| Error::new_failed("Could not send the media properties"))?;
+            conn.send(signal.to_emit_message(&path)).map_err(fail)?;
+        }
+        if seeked {
+            let at = position(&state.lock().expect("media state"));
+            let player = "org.mpris.MediaPlayer2.Player".into();
+            let signal = dbus::Message::signal(&path, &player, &"Seeked".into()).append1(at);
+            conn.send(signal).map_err(fail)?;
         }
         Ok(kill)
     }
@@ -418,12 +428,10 @@ mod linux {
             method(b, handler, "PlayPause", MediaControlEvent::Toggle);
             method(b, handler, "Stop", MediaControlEvent::Stop);
             method(b, handler, "Play", MediaControlEvent::Play);
-            let seeked = Arc::new(b.signal::<(i64,), _>("Seeked", ("Position",)).msg_fn());
+            b.signal::<(i64,), _>("Seeked", ("Position",));
             b.method("Seek", ("Offset",), (), {
                 let handler = handler.clone();
-                let state = state.clone();
-                let seeked = seeked.clone();
-                move |ctx, _, (offset,): (i64,)| {
+                move |_, _, (offset,): (i64,)| {
                     let direction = if offset > 0 {
                         SeekDirection::Forward
                     } else {
@@ -433,26 +441,19 @@ mod linux {
                         direction,
                         Duration::from_micros(offset.unsigned_abs()),
                     ));
-                    let state = state.lock().expect("media state");
-                    let at = progress(&state.playback).saturating_add(offset).max(0);
-                    let at = state.metadata.duration.map_or(at, |end| at.min(end));
-                    ctx.push_msg(seeked(ctx.path(), &(at,)));
                     Ok(())
                 }
             });
             b.method("SetPosition", ("TrackId", "Position"), (), {
                 let handler = handler.clone();
                 let state = state.clone();
-                let seeked = seeked.clone();
-                move |ctx, _, (_track, at): (dbus::Path, i64)| {
-                    let state = state.lock().expect("media state");
-                    let valid = at >= 0 && state.metadata.duration.is_none_or(|end| at <= end);
-                    if valid {
-                        let at = Duration::from_micros(at as u64);
+                move |_, _, (_track, at): (dbus::Path, i64)| {
+                    let metadata = &state.lock().expect("media state").metadata;
+                    let end = metadata.duration.unwrap_or(i64::MAX);
+                    if (0..=end).contains(&at) {
                         (handler.lock().expect("media handler"))(MediaControlEvent::SetPosition(
-                            MediaPosition(at),
+                            MediaPosition(Duration::from_micros(at as u64)),
                         ));
-                        ctx.push_msg(seeked(ctx.path(), &(at.as_micros() as i64,)));
                     }
                     Ok(())
                 }
@@ -513,7 +514,7 @@ mod linux {
             b.property("Position")
                 .get({
                     let state = state.clone();
-                    move |_, _| Ok(progress(&state.lock().expect("media state").playback))
+                    move |_, _| Ok(position(&state.lock().expect("media state")))
                 })
                 .emits_changed_false();
         });

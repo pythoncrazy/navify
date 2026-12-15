@@ -1169,7 +1169,7 @@ fn player_bar(app: &App) -> El<'_> {
             let row = row![none().align_x(iced::Right), rail, none()].spacing(8);
             container(row.align_y(Center)).center_y(16).into()
         }
-        Some(_) => live(app.clock(), run, bar),
+        Some(_) => live(app.clock(app.seek_preview), run, bar),
     };
     let playing = usize::from(app.playing);
     let glyph = theme::filled([theme::fill::PLAY, theme::fill::PAUSE][playing], 16.0);

@@ -831,7 +831,7 @@ pub struct App {
     pub tray: Option<Box<dyn Any>>,
     win: Option<window::Id>,
     full_size: Option<(f32, f32)>,
-    os: (String, bool, Option<String>, Option<f64>),
+    os: (String, bool, Option<String>, Option<f64>, bool),
     pub queue: Queue,
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,
@@ -2286,7 +2286,7 @@ impl App {
         self.qmove = None;
         self.seek_preview = None;
         (self.position, self.scrobbled, self.heard, self.loaded) = (0.0, false, 0.0, true);
-        self.lyric = true;
+        (self.lyric, self.os.4) = (true, true);
         self.queue_next_refresh();
         let Some(song) = self.current_song().cloned() else {
             return Task::none();
@@ -2335,10 +2335,10 @@ impl App {
         p.map_or(self.position, |p| p.position())
     }
 
-    pub fn clock(&self) -> Box<dyn Fn() -> f32> {
-        let fixed = self.seek_preview.unwrap_or(self.position);
+    pub fn clock(&self, preview: Option<f32>) -> Box<dyn Fn() -> f32 + Send> {
+        let fixed = preview.unwrap_or(self.position);
         let p = self.player.as_ref();
-        match p.filter(|_| self.loaded && self.seek_preview.is_none()) {
+        match p.filter(|_| self.loaded && preview.is_none()) {
             Some(p) => Box::new(p.clock()),
             None => Box::new(move || fixed),
         }
@@ -3153,7 +3153,6 @@ impl App {
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
         use media::MediaPlayback as P;
-        let seek = matches!(m, Message::Seek(_));
         let had_art = self.os.2.is_some();
         let mut t = self.handle(m);
         if self.cache.len() > KEEP {
@@ -3211,10 +3210,11 @@ impl App {
             p.set_volume(if self.muted { 0.0 } else { self.volume });
             p.set_crossfade(self.cfg.settings.crossfade_secs);
         }
+        let moved = std::mem::take(&mut self.os.4);
         let song = self.current_song();
         let id = song.map_or("", |s| s.id.as_ref());
         let track = id != self.os.0;
-        let playback = track || self.playing != self.os.1 || seek;
+        let playback = track || self.playing != self.os.1 || moved;
         let changed = had_art != self.os.2.is_some();
         let volume = f64::from(if self.muted { 0.0 } else { self.volume });
         let volume = (cfg!(target_os = "linux") && self.os.3 != Some(volume)).then_some(volume);
@@ -3240,6 +3240,8 @@ impl App {
         }
         self.os.1 = self.playing;
         self.os.3 = volume.or(self.os.3);
+        #[cfg(target_os = "linux")]
+        let clock = self.clock(None);
         let media = self.media.as_mut().expect("active media controls");
         let art = self.os.2.as_deref();
         let send = || {
@@ -3258,6 +3260,8 @@ impl App {
                 })?;
             }
             if playback || !cfg!(target_os = "linux") {
+                #[cfg(target_os = "linux")]
+                media.set_clock(clock, moved)?;
                 media.set_playback(state)?;
             }
             Ok::<_, media::Error>(())
@@ -3499,7 +3503,7 @@ impl App {
                     Some(n) => self.play_index(n, 0.0),
                     None => {
                         let done = self.halt();
-                        (self.index, self.position) = (0, 0.0);
+                        (self.index, self.position, self.os.4) = (0, 0.0, true);
                         Task::batch([done, self.save_later()])
                     }
                 };
@@ -3511,7 +3515,7 @@ impl App {
                 };
                 let pos = pos.clamp(0.0, dur.max(0.0));
                 let again = pos < 5.0 && self.pos() > 10.0;
-                (self.position, self.lyric) = (pos, true);
+                (self.position, self.lyric, self.os.4) = (pos, true, true);
                 self.player.iter().for_each(|p| p.seek(pos));
                 let save = self.save_later();
                 if again {

@@ -118,6 +118,14 @@ class Library(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "audio/mpeg")
                 self.send_header("Content-Length", "8000000")
                 self.end_headers()
+            elif self.server.case == "tray":
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", "23040044")
+                self.end_headers()
+                sizes = (23040036, b"WAVEfmt ", 16, 1, 2, 48000, 192000, 4, 16, b"data", 23040000)
+                with suppress(BrokenPipeError):
+                    self.wfile.write(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", *sizes) + bytes(576000))
             audio.wait(60)
             self.close_connection = True
             return
@@ -370,6 +378,17 @@ def desktop(app, case):
                        dbus_interface="com.canonical.dbusmenu")
 
         iface = "org.mpris.MediaPlayer2.Player"
+        moves = []
+        bus.add_signal_receiver(lambda at: moves.append(int(at)), "Seeked", iface)
+        toggle(lambda: select(2), "Playing")
+        until = time.monotonic() + 5
+        while position() < 1_000_000:
+            assert time.monotonic() < until, "The position does not change during playback."
+            time.sleep(0.05)
+        toggle(lambda: select(2), "Paused")
+        x("key", "shift+Right")
+        settle()
+        assert moves and moves[-1] == position() > 5_000_000, (moves, position())
         toggle(lambda: select(2), "Playing")
         x("key", "ctrl+w")
         wait("s1", "savePlayQueue")
