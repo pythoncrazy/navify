@@ -4314,7 +4314,7 @@ impl App {
                 };
                 cur.server.native &= note.is_none();
                 let toast = note.map(|n| a.toast(&n));
-                keys.iter().for_each(|k| drop(a.cache.remove(k)));
+                a.stale.extend(keys.iter().cloned());
                 let load = keys.iter().map(|k| a.request(k, 0)).collect::<Vec<_>>();
                 Task::batch(load.into_iter().chain(toast).chain([a.persist()]))
             })

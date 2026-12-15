@@ -100,6 +100,10 @@ class Library(BaseHTTPRequestHandler):
         data = {"status": "ok"}
         native = None
         if url.path.startswith("/api/"):
+            if self.server.case == "expired":
+                with suppress(BrokenPipeError, ConnectionResetError):
+                    self.send_error(401)
+                return
             native = []
             if method == "playlist":
                 native = [dict(id="mix", name="Mix", songCount=3, rules=smart_rules)]
@@ -169,6 +173,8 @@ class Library(BaseHTTPRequestHandler):
                 edits.append((q["playlistId"], args["songIdToAdd"]))
             removals.extend(args.get("songIndexToRemove", []))
         elif method == "getAlbumList2":
+            if self.server.case == "expired":
+                refresh.wait(10)
             start, size = int(q["offset"]), int(q["size"])
             shelf = size == 12 and not start
             tag = q["type"] if shelf else "grid"
@@ -208,7 +214,7 @@ class Library(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            quiet = self.server.case == "native"
+            quiet = self.server.case in ("expired", "native")
             if not quiet and (not delayed or self.server.case not in ("clear", "move")):
                 raise
         finally:
@@ -609,6 +615,16 @@ def desktop(app, case):
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
+    if case == "expired":
+        wait(None, "getAlbumList2")
+        area = "880x30+340+500"
+        home = pixels(area)
+        refresh.set()
+        wait(None, "getStarred2")
+        assert pixels(area) == home, "The expired session cleared the home page."
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case == "keys":
         wait(None, "getStarred2")
         assert bus.name_has_owner(f"org.mpris.MediaPlayer2.navify.instance{app.pid}")
@@ -952,7 +968,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "native", "tray", "show", "sound"):
+        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "native", "expired", "tray", "show", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -1007,6 +1023,9 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                                         current=restored[2], currentIndex=2, position=6233)
                 elif case == "keys":
                     bus.request_name("org.mpris.MediaPlayer2.navify")
+                elif case == "expired":
+                    refresh.clear()
+                    env["XDG_CACHE_HOME"] = tmp
                 elif case == "tray":
                     bus.request_name("org.freedesktop.Notifications")
                     Notes(bus, "/org/freedesktop/Notifications")
@@ -1027,7 +1046,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     private = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
                                        stdout=sp.PIPE, text=True)
                     env["DBUS_SESSION_BUS_ADDRESS"] = private.stdout.readline().strip()
-                server_cfg.update(user="test user", ext=extensions, native=case == "native", jwt="old")
+                server_cfg.update(user="test user", ext=extensions, native=case in ("native", "expired"), jwt="old")
                 servers = [server_cfg, dict(id="other", name="Other", url=url, user="other")]
                 config.write_text(json.dumps(dict(servers=servers, active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
