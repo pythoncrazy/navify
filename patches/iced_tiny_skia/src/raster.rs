@@ -1,6 +1,6 @@
 use crate::core::image as raster;
 use crate::core::Size;
-use crate::engine::{Area, clipped, round_out, touches};
+use crate::engine::{Area, clipped, round_out, rounded, touches};
 use crate::graphics;
 
 use rustc_hash::FxHashMap;
@@ -77,6 +77,13 @@ impl Pipeline {
         let width = edge(bounds.x + bounds.width, sx, tx) - x;
         let height = edge(bounds.y + bounds.height, sy, ty) - y;
 
+        // The app draws round covers with round pixels, so a full circle needs
+        // no corners.
+        let side = width.min(height);
+        let radii = <[f32; 4]>::from(image.border_radius)
+            .map(|r| if r * sx < side / 2.0 { r * sx } else { 0.0 });
+        let corners = [x, y, x + width, y + height].map(|v| v as i32);
+
         if !transform.has_skew()
             && filter_method == raster::FilterMethod::Linear
             && width >= 1.0
@@ -87,7 +94,9 @@ impl Pipeline {
         {
             let (x, y) = (x as i32, y as i32);
 
-            return crate::text::blit(pixels, x, y, scaled, opacity, area);
+            return rounded(pixels, corners, radii, |pixels| {
+                crate::text::blit(pixels, x, y, scaled, opacity, area);
+            });
         }
 
         entry.keep = true;
@@ -106,19 +115,21 @@ impl Pipeline {
             raster::FilterMethod::Nearest => FilterQuality::Nearest,
         };
 
-        clipped(pixels, physical, area, |pixels| {
-            pixels.draw_pixmap(
-                0,
-                0,
-                image,
-                &PixmapPaint {
-                    quality,
-                    opacity,
-                    ..Default::default()
-                },
-                transform,
-                None,
-            );
+        rounded(pixels, corners, radii, |pixels| {
+            clipped(pixels, physical, area, |pixels| {
+                pixels.draw_pixmap(
+                    0,
+                    0,
+                    image,
+                    &PixmapPaint {
+                        quality,
+                        opacity,
+                        ..Default::default()
+                    },
+                    transform,
+                    None,
+                );
+            });
         });
     }
 

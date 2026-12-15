@@ -24,6 +24,9 @@ from gi.repository import GLib
 
 root = Path(__file__).resolve().parents[1]
 art = (root / "assets/icons/hicolor/32x32/apps/navify.png").read_bytes()
+chunk = lambda k, d: len(d).to_bytes(4) + k + d + zlib.crc32(k + d).to_bytes(4)
+photo = chunk(b"IHDR", bytes([0, 0, 0, 100, 0, 0, 0, 100, 8, 2, 0, 0, 0]))
+photo = b"\x89PNG\r\n\x1a\n" + photo + chunk(b"IDAT", zlib.compress((b"\0" + b"\xc8\x28\x28" * 100) * 100)) + chunk(b"IEND", b"")
 requests = []
 reject = threading.Event()
 refresh = threading.Event()
@@ -206,7 +209,8 @@ class Library(BaseHTTPRequestHandler):
         image = method == "getCoverArt"
         if image:
             covers.append((key, q.get("size")))
-        body = art if image else json.dumps({"subsonic-response": data} if native is None else native).encode()
+        picture = photo if self.server.case.startswith("redraw") else art
+        body = picture if image else json.dumps({"subsonic-response": data} if native is None else native).encode()
         self.send_response(200)
         self.send_header("Content-Type", "image/png" if image else "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -760,6 +764,10 @@ def desktop(app, case):
         wait(None, "getStarred2")
         wait("recent0")
         time.sleep(0.4)
+        if case == "redraw 1.0":
+            for left, top in ((565, 88), (356, 299)):
+                corner, edge = pixels(f"1x1+{left}+{top}"), pixels(f"1x1+{left + 20}+{top}")
+                assert corner != edge, f"The cover at {left}, {top} has no round corner."
         w, h = map(int, x("getwindowgeometry", "--shell", win).split("WIDTH=")[1].replace("HEIGHT=", "").split()[:2])
         for step, args in enumerate([
             ("mousemove", 700, 300), ("mousemove", 400, 120), ("click", "--repeat", 3, 5), ("click", 3),

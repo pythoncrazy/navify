@@ -82,6 +82,39 @@ pub(crate) fn clipped(
     }
 }
 
+// Draws an image and blends the old pixels back outside its round corners.
+pub(crate) fn rounded(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    [x0, y0, x1, y1]: Area,
+    radii: [f32; 4],
+    draw: impl FnOnce(&mut tiny_skia::PixmapMut<'_>),
+) {
+    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+    let mut old = Vec::new();
+    for (n, r) in radii.into_iter().enumerate() {
+        let side = r.ceil() as i32;
+        for (i, j) in (0..side * side).map(|k| (k % side, k / side)) {
+            let x = [x0 + i, x1 - 1 - i][usize::from(n == 1 || n == 2)];
+            let y = [y0 + j, y1 - 1 - j][usize::from(n > 1)];
+            let far = (r - i as f32 - 0.5).hypot(r - j as f32 - 0.5) - r;
+            let cover = (0.5 - far).clamp(0.0, 1.0);
+            if cover < 1.0 && (0..w).contains(&x) && (0..h).contains(&y) {
+                let at = (y * w + x) as usize;
+                old.push((at, cover, pixels.pixels_mut()[at]));
+            }
+        }
+    }
+    draw(pixels);
+    for (at, cover, old) in old {
+        let new = &mut pixels.data_mut()[at * 4..][..4];
+        let old = [old.red(), old.green(), old.blue(), old.alpha()];
+        for (new, old) in new.iter_mut().zip(old) {
+            let mix = f32::from(old) * (1.0 - cover) + f32::from(*new) * cover;
+            *new = mix.round() as u8;
+        }
+    }
+}
+
 impl super::Renderer {
     pub(crate) fn draw_quad(
         quad: &Quad,
