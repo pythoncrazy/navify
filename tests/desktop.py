@@ -553,7 +553,10 @@ def desktop(app, case):
         assert pixels(dialog) != shown
         click(1151, 223)
         click(399, 31)
-        x("key", "ctrl+k", "sleep", 0.35, "type", "--delay", 20, "needle")
+        sp.check_call(["setxkbmap", "ru"])
+        x("sleep", 0.3, "key", "ctrl+45", "sleep", 0.35)
+        sp.check_call(["setxkbmap", "us"])
+        x("sleep", 0.3, "type", "--delay", 20, "needle")
         wait("needle", "search3")
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0

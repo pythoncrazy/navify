@@ -4655,10 +4655,11 @@ impl App {
                 ) => Some(Message::Window(id, e)),
                 Event::Keyboard(K::KeyPressed {
                     key,
+                    physical_key,
                     modifiers,
                     repeat,
                     ..
-                }) => keys(&key, modifiers, repeat, status),
+                }) => keys(&key, key.to_latin(physical_key), modifiers, repeat, status),
                 Event::Mouse(M::ButtonPressed(Button::Back)) => Some(Message::Back),
                 Event::Mouse(M::ButtonPressed(Button::Forward)) => Some(Message::Fwd),
                 _ => None,
@@ -4706,7 +4707,13 @@ impl App {
     }
 }
 
-fn keys(key: &Key, m: Modifiers, repeat: bool, status: iced::event::Status) -> Option<Message> {
+fn keys(
+    key: &Key,
+    latin: Option<char>,
+    m: Modifiers,
+    repeat: bool,
+    status: iced::event::Status,
+) -> Option<Message> {
     use iced::keyboard::key::Named::*;
     let k = match key {
         Key::Named(
@@ -4715,7 +4722,7 @@ fn keys(key: &Key, m: Modifiers, repeat: bool, status: iced::event::Status) -> O
         )
         | Key::Unidentified => return None,
         Key::Named(n) => format!("{n:?}"),
-        Key::Character(c) => c.to_uppercase(),
+        Key::Character(c) => latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect()),
     };
     let mods = [
         (m.command(), "C+"),
