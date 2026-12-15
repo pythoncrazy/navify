@@ -21,7 +21,9 @@ use rubato::{
 };
 use rusty_opus::OpusDecoder;
 use symphonia::core::audio::Channels;
-use symphonia::core::codecs::audio::well_known::{CODEC_ID_MP3, CODEC_ID_OPUS, CODEC_ID_VORBIS};
+use symphonia::core::codecs::audio::well_known::{
+    CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS, CODEC_ID_VORBIS,
+};
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
@@ -599,7 +601,7 @@ impl MediaSource for Http {
 }
 
 type Decode = Box<dyn FnMut(Option<Packet>, &mut Vec<f32>) -> Result<usize, SymError> + Send>;
-type Codec = (u32, TimeBase, Option<u64>, f64, u16, Decode);
+type Codec = (u32, TimeBase, Option<u64>, f64, f64, u16, Decode);
 
 fn codec(demux: &dyn FormatReader) -> Res<Codec> {
     let t = demux.default_track(TrackType::Audio);
@@ -685,7 +687,13 @@ fn codec(demux: &dyn FormatReader) -> Res<Codec> {
             })
         }
     };
-    Ok((t.id, tb, t.num_frames, sr as f64, pre, dec))
+    let sr = f64::from(sr);
+    let roll = match p.codec {
+        CODEC_ID_OPUS => 0.08,
+        CODEC_ID_MP3 | CODEC_ID_AAC => 4608.0 / sr,
+        _ => 0.0,
+    };
+    Ok((t.id, tb, t.num_frames, sr, roll, pre, dec))
 }
 
 struct Source {
@@ -699,6 +707,7 @@ struct Source {
     tb: TimeBase,
     rate: f64,
     delay: f64,
+    roll: f64,
     dur: f64,
     base: f64,
     done: u64,
@@ -808,7 +817,7 @@ impl Source {
                 let probe = symphonia::default::get_probe();
                 probe.probe(&Hint::new(), mss, Default::default(), Default::default())?
             };
-            let (tid, tb, frames, sr, pre, dec) = codec(&*demux)?;
+            let (tid, tb, frames, sr, roll, pre, dec) = codec(&*demux)?;
             let base = [0.0, offset as f64][usize::from(track.transcoded)];
             let dur = frames.map_or(track.duration as f64, |n| {
                 base.trunc() + n.saturating_sub(pre.into()) as f64 / sr
@@ -824,6 +833,7 @@ impl Source {
                 tb,
                 rate: sr,
                 delay: pre as f64 / 48_000.0,
+                roll,
                 dur,
                 base,
                 done: 0,
@@ -845,8 +855,6 @@ impl Source {
 
     fn seek(&mut self, secs: f32) -> Res<()> {
         let target = secs as f64 + self.delay;
-        let preroll = if self.delay > 0.0 { 0.08 } else { 0.0 };
-        let time = Time::try_from_secs_f64((target - preroll).max(0.0)).ok_or("invalid seek")?;
         let st = self.net.st();
         let len = st.len.unwrap_or(0);
         let need =
@@ -854,6 +862,7 @@ impl Source {
         let have = usize::from(st.start == 0 && st.end() >= need);
         drop(st);
         let mode = [SeekMode::Coarse, SeekMode::Accurate][have];
+        let time = Time::try_from_secs_f64((target - self.roll).max(0.0)).ok_or("invalid seek")?;
         let (track_id, mut past) = (self.tid, self.dur > 0.0 && secs as f64 >= self.dur);
         let t = self.demux.tracks().iter().find(|t| t.id == track_id);
         let start = t.ok_or("invalid track")?.start_ts;
@@ -924,7 +933,7 @@ impl Source {
                     let p = match self.demux.next_packet() {
                         Err(SymError::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
                         Err(SymError::ResetRequired) => {
-                            let (tid, tb, _, sr, pre, dec) = codec(&*self.demux)?;
+                            let (tid, tb, _, sr, _, pre, dec) = codec(&*self.demux)?;
                             if sr != self.rate {
                                 Err("The stream changed its sample rate.")?
                             }
