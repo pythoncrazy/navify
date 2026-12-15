@@ -4707,9 +4707,13 @@ impl App {
 }
 
 fn keys(key: &Key, m: Modifiers, repeat: bool, status: iced::event::Status) -> Option<Message> {
-    use iced::keyboard::key::Named::{Alt, Control, Meta, Shift, Super};
+    use iced::keyboard::key::Named::*;
     let k = match key {
-        Key::Named(Shift | Control | Alt | Super | Meta) | Key::Unidentified => return None,
+        Key::Named(
+            Shift | Control | Alt | AltGraph | Super | Meta | Hyper | Symbol | SymbolLock | Fn
+            | FnLock | CapsLock | NumLock | ScrollLock,
+        )
+        | Key::Unidentified => return None,
         Key::Named(n) => format!("{n:?}"),
         Key::Character(c) => c.to_uppercase(),
     };

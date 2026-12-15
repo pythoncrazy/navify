@@ -536,7 +536,7 @@ def desktop(app, case):
         time.sleep(0.3)
         assert pixels(controls) != normal
         click(1151, 223)
-        x("key", "ctrl+r")
+        x("key", "Num_Lock", "key", "Num_Lock", "key", "ctrl+r")
         time.sleep(0.3)
         assert pixels(area) != filtered
         x("key", "ctrl+r")
