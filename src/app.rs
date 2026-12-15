@@ -2390,12 +2390,14 @@ impl App {
             self.scrobbled = true;
             let n = self.plays.get(&id).map_or(base, |&n| n.max(base));
             self.plays.insert(id.clone(), n + 1);
-            let done = |s: Session| async move { s.scrobble(&id, true).await };
-            return self.send(
-                done,
-                "Could not send the played track to the server.",
-                |_| Task::none(),
-            );
+            let sent = id.clone();
+            let done = |s: Session| async move { s.scrobble(&sent, true).await };
+            let undo = move |a: &mut App| {
+                a.plays.entry(id).and_modify(|n| *n -= 1);
+                Task::none()
+            };
+            let fail = "Could not send the played track to the server.";
+            return self.send(done, fail, undo);
         }
         let n = self.listen_seq;
         let heard =
@@ -5453,6 +5455,23 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     drain(&mut a, clear, |_| false).await;
     assert!(a.toast.is_none() && !a.save_dirty);
     assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_none());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_scrobbles_do_not_count() {
+    let mut a = test_app();
+    let song = Song {
+        id: "a".into(),
+        duration: 60.0,
+        ..Default::default()
+    };
+    let _ = a.update(Message::Play(vec![song], 0, "t".into()));
+    a.heard = 60.0;
+    let sent = a.listen(false);
+    assert_eq!(a.plays["a"], 1);
+    drain(&mut a, sent, |_| false).await;
+    assert!(a.toast.is_some() && a.plays["a"] == 0);
 }
 
 #[cfg(test)]
