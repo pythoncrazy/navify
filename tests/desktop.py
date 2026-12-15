@@ -382,12 +382,20 @@ def desktop(app, case):
         select(5)
         assert app.wait(timeout=10) == 0
         return
-    if case in ("clear", "move"):
+    if case in ("clear", "move", "shuffle"):
         wait(None, "getStarred2")
         wait("newest0")
         click(140, 308)
         wait("s1")
         play_partial()
+        if case == "shuffle":
+            x("key", "ctrl+s", "sleep", 0.3)
+            complete.set()
+            wait("s0", "savePlayQueue", 2)
+            assert saves[-1] == ("s1", [f"s{i}" for i in range(total)]), len(saves[-1][1])
+            x("key", "ctrl+w")
+            assert app.wait(timeout=10) == 0
+            return
         x("key", "alt+shift+q", "sleep", 0.45)
         if case == "clear":
             click(1211, 257)
@@ -737,7 +745,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "hover", "tray", "sound"):
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "shuffle", "hover", "tray", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()

@@ -4402,9 +4402,8 @@ impl App {
         }
         self.ctx.clone_from(&key);
         let now = self.start(part, src, n, sh);
-        let order = self.shuffle.clone();
         let rest = move |a: &mut App, v: Vec<Song>, _| {
-            if a.shuffle != order || a.queue.is_empty() {
+            if a.queue.is_empty() {
                 return Task::none();
             }
             let mut v = v;
