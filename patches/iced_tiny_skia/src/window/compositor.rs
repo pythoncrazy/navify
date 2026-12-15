@@ -1,4 +1,4 @@
-use crate::core::{Color, Rectangle};
+use crate::core::{Color, Point, Rectangle, Size};
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
@@ -147,7 +147,21 @@ impl crate::graphics::Compositor for Compositor {
             .layer_stack
             .push_front((background_color, scale, layers));
         if !damage.is_empty() {
-            let damage = damage::group(damage, bounds);
+            let size = physical_size;
+            let size = Size::new(size.width as f32, size.height as f32);
+            let damage = damage
+                .into_iter()
+                .filter_map(|b| b.intersection(&bounds))
+                .map(|b| {
+                    let [x0, y0, x1, y1] =
+                        crate::engine::round_out(b * scale).map(|v| v as f32);
+                    Rectangle::new(
+                        Point::new(x0, y0),
+                        Size::new(x1 - x0, y1 - y0),
+                    )
+                });
+            let damage =
+                damage::group(damage.collect(), Rectangle::with_size(size));
 
             let mut frame = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
@@ -184,7 +198,10 @@ pub fn screenshot(
     renderer.draw(
         &mut pixels.as_mut(),
         viewport,
-        &[Rectangle::with_size(viewport.logical_size())],
+        &[Rectangle::with_size(Size::new(
+            size.width as f32,
+            size.height as f32,
+        ))],
         background_color,
     );
     let mut rgba = pixels.take();

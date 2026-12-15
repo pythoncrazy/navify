@@ -743,6 +743,29 @@ def desktop(app, case):
         assert app.wait(timeout=10) == 0
         assert writes == [("2", "1233", restored)], writes
         return
+    if case.startswith("redraw"):
+        wait(None, "getStarred2")
+        wait("recent0")
+        time.sleep(0.4)
+        w, h = map(int, x("getwindowgeometry", "--shell", win).split("WIDTH=")[1].replace("HEIGHT=", "").split()[:2])
+        for step, args in enumerate([
+            ("mousemove", 700, 300), ("mousemove", 400, 120), ("click", "--repeat", 3, 5), ("click", 3),
+            ("mousemove", 450, 200), ("key", "Escape"), ("key", "ctrl+slash"), ("click", "--repeat", 2, 5),
+            ("key", "ctrl+slash"), ("key", "alt+shift+s"), ("mousemove", 1100, 560), ("key", "alt+shift+q"),
+            ("key", "alt+shift+h"), ("mousemove", 700, 500, "click", "--repeat", 4, 5),
+            ("key", "ctrl+comma"), ("mousemove", 700, 400),
+            ("click", "--repeat", 7, 5), ("click", "--repeat", 2, 4), ("key", "alt+shift+l"),
+        ]):
+            x(*args)
+            time.sleep(0.45)
+            partial = pixels(f"{w}x{h}+0+0")
+            x("windowsize", "--sync", win, w, h - 1, "sleep", 0.15, "windowsize", "--sync", win, w, h, "sleep", 0.45)
+            full = pixels(f"{w}x{h}+0+0")
+            bad = [i // 3 for i in range(0, len(full), 3) if full[i:i + 3] != partial[i:i + 3]] if full != partial else []
+            assert not bad, f"{case} step {step} {args}: {len(bad)} pixels are old, first {divmod(bad[0], w)}"
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
         wait(None, "getPlayQueue")
@@ -997,7 +1020,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "native", "expired", "tray", "show", "sound"):
+        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale",
+                     "late", "hover", "redraw 1.0", "redraw 1.1", "native", "expired", "tray", "show", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -1026,6 +1050,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     refresh.clear()
                     (Path(tmp) / case / "navify").mkdir(parents=True)
                     shutil.copy(Path(tmp) / "navify/data", Path(tmp) / case / "navify")
+                settings["zoom"] = float(case[7:]) if case.startswith("redraw") else 1.0
                 if case in ("get", "post"):
                     restore.clear()
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],

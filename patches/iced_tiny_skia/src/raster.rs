@@ -1,5 +1,6 @@
 use crate::core::image as raster;
-use crate::core::{Rectangle, Size};
+use crate::core::Size;
+use crate::engine::{Area, clipped, round_out, touches};
 use crate::graphics;
 
 use rustc_hash::FxHashMap;
@@ -37,20 +38,18 @@ impl Pipeline {
         item: &graphics::Image,
         scale: crate::core::Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        mask: &mut crate::engine::Clip,
-        bounds_clip: Rectangle,
+        area: Area,
     ) {
         let graphics::Image::Raster { image, bounds, .. } = item else {
             unreachable!("only raster images enter the layer")
         };
         let bounds = *bounds;
-        let physical = bounds * scale;
+        let physical = item.bounds() * scale;
 
-        if !bounds_clip.intersects(&physical) {
+        if !touches(round_out(physical), area) {
             return;
         }
 
-        let clip = (!physical.is_within(&bounds_clip)).then_some(bounds_clip);
         let center = physical.center();
         let transform = crate::engine::into_transform(scale).post_rotate_at(
             f32::from(image.rotation).to_degrees(),
@@ -88,28 +87,10 @@ impl Pipeline {
         {
             let (x, y) = (x as i32, y as i32);
 
-            if opacity >= 1.0 {
-                let area = clip.map(crate::engine::area);
-                return crate::text::blit(pixels, x, y, scaled, 1.0, area);
-            }
-
-            let clip_mask = clip.map(|b| mask.get(pixels, b));
-
-            return pixels.draw_pixmap(
-                x,
-                y,
-                scaled,
-                &PixmapPaint {
-                    opacity,
-                    ..Default::default()
-                },
-                Transform::identity(),
-                clip_mask,
-            );
+            return crate::text::blit(pixels, x, y, scaled, opacity, area);
         }
 
         entry.keep = true;
-        let clip_mask = clip.map(|b| mask.get(pixels, b));
 
         let Some(image) = entry.image(handle) else {
             return;
@@ -125,18 +106,20 @@ impl Pipeline {
             raster::FilterMethod::Nearest => FilterQuality::Nearest,
         };
 
-        pixels.draw_pixmap(
-            0,
-            0,
-            image,
-            &PixmapPaint {
-                quality,
-                opacity,
-                ..Default::default()
-            },
-            transform,
-            clip_mask,
-        );
+        clipped(pixels, physical, area, |pixels| {
+            pixels.draw_pixmap(
+                0,
+                0,
+                image,
+                &PixmapPaint {
+                    quality,
+                    opacity,
+                    ..Default::default()
+                },
+                transform,
+                None,
+            );
+        });
     }
 
     pub fn trim_cache(&mut self) {

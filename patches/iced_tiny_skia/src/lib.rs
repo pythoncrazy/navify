@@ -69,9 +69,9 @@ impl Renderer {
         let scale_factor = viewport.scale_factor();
 
         self.layers.flush();
-        let mut mask = engine::Clip::default();
 
-        let full = [Rectangle::with_size(viewport.logical_size())];
+        let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+        let full = [Rectangle::with_size(Size::new(w, h))];
         let damage = match damage.iter().map(Rectangle::area).sum::<f32>()
             > full[0].area() / 2.0
         {
@@ -81,21 +81,15 @@ impl Renderer {
 
         let scale = Transformation::scale(scale_factor);
 
-        for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
-
-            let rect = tiny_skia::Rect::from_xywh(
-                damage_bounds.x,
-                damage_bounds.y,
-                damage_bounds.width,
-                damage_bounds.height,
-            )
-            .expect("Create damage rectangle");
-
-            let path = tiny_skia::PathBuilder::from_rect(rect);
-
-            pixels.fill_path(
-                &path,
+        for &damage in damage {
+            pixels.fill_rect(
+                tiny_skia::Rect::from_xywh(
+                    damage.x,
+                    damage.y,
+                    damage.width,
+                    damage.height,
+                )
+                .expect("Create damage rectangle"),
                 &tiny_skia::Paint {
                     shader: tiny_skia::Shader::SolidColor(engine::into_color(
                         background_color,
@@ -104,17 +98,16 @@ impl Renderer {
                     blend_mode: tiny_skia::BlendMode::Source,
                     ..Default::default()
                 },
-                tiny_skia::FillRule::default(),
                 tiny_skia::Transform::identity(),
                 None,
             );
+            let damage = engine::round_out(damage);
 
             for layer in self.layers.iter() {
-                let Some(bounds) =
-                    damage_bounds.intersection(&(layer.bounds * scale_factor))
-                else {
+                let clip = engine::meet(damage, layer.bounds * scale_factor);
+                if !engine::touches(clip, damage) {
                     continue;
-                };
+                }
 
                 if !layer.quads.is_empty() {
                     let span = debug::render(debug::Primitive::Quad);
@@ -124,8 +117,7 @@ impl Renderer {
                             background,
                             scale,
                             pixels,
-                            &mut mask,
-                            bounds,
+                            clip,
                         );
                     }
                     span.finish();
@@ -135,9 +127,7 @@ impl Renderer {
                 if !layer.images.is_empty() {
                     let span = debug::render(debug::Primitive::Image);
                     for image in &layer.images {
-                        self.raster_pipeline.draw(
-                            image, scale, pixels, &mut mask, bounds,
-                        );
+                        self.raster_pipeline.draw(image, scale, pixels, clip);
                     }
                     span.finish();
                 }
@@ -145,7 +135,7 @@ impl Renderer {
                 if !layer.text.is_empty() {
                     let span = debug::render(debug::Primitive::Text);
                     for text in &layer.text {
-                        self.text_pipeline.draw(text, scale, pixels, bounds);
+                        self.text_pipeline.draw(text, scale, pixels, clip);
                     }
                     span.finish();
                 }

@@ -37,7 +37,7 @@ impl Layer {
         let text = damage::list(
             &previous.text,
             &current.text,
-            |text| text.visible_bounds().into_iter().collect(),
+            |text| crate::text::ink(text).into_iter().collect(),
             Text::eq,
         );
 
