@@ -84,7 +84,20 @@ fn own_pl(app: &App) -> Option<&(Playlist, Vec<Song>)> {
 
 pub fn list_y(app: &App) -> f32 {
     let tools = own_pl(app).is_some_and(|(p, s)| !s.is_empty() || p.song_count > 0);
-    hero_h(app) + BAR + HEAD + [0.0, 42.0][usize::from(tools)]
+    let y = hero_h(app) + BAR + HEAD + [0.0, 42.0][usize::from(tools)];
+    let artist = app.data::<(Artist, Vec<Album>)>(&app.route);
+    match app.route.split(':').next() {
+        Some("search") => 64.0 + HEAD,
+        Some("artist") if artist.is_some_and(|(a, _)| banner(app, a).is_some()) => {
+            y - hero_h(app) + banner_h(app)
+        }
+        Some("profile") => {
+            let top = app.data::<(Vec<Artist>, Vec<Song>)>("profile");
+            let shelf = top.is_some_and(|t| !t.0.is_empty());
+            y + 34.4 + [0.0, app.grid().1 + 153.4][usize::from(shelf)]
+        }
+        _ => y,
+    }
 }
 
 pub(crate) fn matching_playlists<'a>(app: &'a App, q: &str) -> impl Iterator<Item = &'a Playlist> {

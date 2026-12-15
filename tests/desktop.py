@@ -138,6 +138,8 @@ class Library(BaseHTTPRequestHandler):
             end = min(start + min(size, 1700), total)
             songs = [dict(id=f"s{i}", title=f"Track {i}", duration=120) for i in range(start, end)]
             data["searchResult3"] = {"song": songs}
+        elif method == "search3" and self.server.case == "library":
+            data["searchResult3"] = {"song": [dict(id=f"s{i}", title=f"Track {i}") for i in range(20)]}
         elif method == "local-radio" or method == "stream" and ((key or "").startswith("s") or key in restored):
             if method == "local-radio":
                 self.send_response(200)
@@ -788,10 +790,16 @@ def desktop(app, case):
         assert old != top_page, "The list moved after the release of the scroll bar."
         x("key", "alt+shift+h", "sleep", 0.5, "key", "alt+Left")
         wait_pixels(page, old)
-        x("mousemove", 700, 590, "click", 1, "mousemove", 5, 5, "key", "Down", "Down", "Down")
-        time.sleep(0.4)
-        row = pixels("1x50+346+659")
-        assert min(row) == max(row) > 80, "The selected row is not fully in view."
+        for tab in (None, 392):
+            if tab:
+                click(640, 37)
+                x("type", "Track")
+                time.sleep(0.5)
+                click(tab, 100)
+            x("mousemove", 700, 590, "click", 1, "mousemove", 5, 5, "key", "Down", "Down", "Down")
+            time.sleep(0.4)
+            row = pixels("1x50+346+659")
+            assert min(row) == max(row) > 80, "The selected row is not fully in view."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return

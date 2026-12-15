@@ -4131,17 +4131,19 @@ impl App {
                 let Some(list) = self.songs_of(&key).map(|x| x.0).filter(|l| !l.is_empty()) else {
                     return Task::none();
                 };
-                let (step, n) = (|&i: &usize| !list.at(i).is_dir, n.min(list.len() - 1));
+                let kind = key.split(':').next().unwrap_or_default();
+                let len = match kind {
+                    "artist" => list.len().min([5, 10][usize::from(self.popular_all)]),
+                    _ => list.len(),
+                };
+                let (step, n) = (|&i: &usize| !list.at(i).is_dir, n.min(len - 1));
                 let n = match up {
                     true => (0..n).rev().find(step),
-                    false => (n + 1..list.len()).find(step),
+                    false => (n + 1..len).find(step),
                 }
                 .unwrap_or(n);
                 self.pick(key.clone(), n);
-                let (kind, _) = key.split_once(':').unwrap_or((&key, ""));
-                if key != self.route
-                    || !matches!(kind, "album" | "playlist" | "liked" | "songs" | "folder")
-                {
+                if key != self.route {
                     return Task::none();
                 }
                 let discs = self
