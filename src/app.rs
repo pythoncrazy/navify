@@ -629,6 +629,11 @@ fn reply(s: Session, f: impl FnOnce(&mut App) -> Task<Message> + Send + 'static)
     })
 }
 
+fn is_expired(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 fn say(text: String) -> Message {
     task(move |a| a.toast(&text))
 }
@@ -2693,7 +2698,13 @@ impl App {
         Task::perform(f(s.clone()), move |r| {
             reply(s, move |a| match r {
                 Ok(value) => ok(a, value),
-                Err(e) => a.toast(&format!("{fail} {e}")),
+                Err(e) => {
+                    let t = a.toast(&format!("{fail} {e}"));
+                    match is_expired(&e) {
+                        true => Task::batch([t, a.expired(a.key_of(&a.route))]),
+                        false => t,
+                    }
+                }
             })
         })
     }
@@ -5204,11 +5215,7 @@ fn fetch(
         })
     };
     Task::perform(load, move |r| {
-        let io = r
-            .as_ref()
-            .err()
-            .and_then(|e| e.downcast_ref::<std::io::Error>());
-        let expired = io.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let expired = r.as_ref().is_err_and(is_expired);
         let result = r.map_err(|e| e.to_string());
         reply(me, move |a| match expired {
             true => a.expired(key),
@@ -5578,6 +5585,35 @@ async fn a_restored_queue_waits_for_the_last_save() {
         .await
         .expect("a queue");
     assert_eq!(&*a.queue[0].id, "new");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_expired_session_during_play_causes_a_new_login() {
+    use std::io::{Read, Write};
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut a = test_app();
+    a.session = Some(Session::new(crate::api::Server {
+        url: format!("http://{}", srv.local_addr().expect("address")),
+        native: true,
+        ..Default::default()
+    }));
+    std::thread::spawn(move || {
+        for s in srv.incoming() {
+            let mut s = s.expect("client");
+            let _ = s.read(&mut [0; 4096]).expect("request");
+            let head = "HTTP/1.1 401 Unauthorized\r\nConnection: close";
+            write!(s, "{head}\r\nContent-Length: 0\r\n\r\n").expect("reply");
+        }
+    });
+    a.route = "songs:frequent".into();
+    let then = |_: &mut App, _, _| Task::none();
+    let t = a.load_songs(a.route.clone(), true, "", "Could not play.", then);
+    let work = drain(&mut a, t, |a| a.toast.is_some());
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .expect("a reply");
+    assert_eq!(a.expired.0, ["songs:frequent"]);
 }
 
 #[cfg(test)]
