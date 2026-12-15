@@ -176,7 +176,7 @@ async fn log_out_clears_the_play_state() {
     assert!(app.queue.is_empty() && app.shuffle.is_none() && app.starred.is_empty());
     assert!(app.plays.is_empty());
     assert!(app.current_song().is_none() && app.route == "login");
-    let _ = app.update(Message::Key("C+,".into()));
+    let _ = app.update(Message::Key("C+,".into(), false));
     assert_eq!(app.route, "login");
 }
 

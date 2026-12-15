@@ -385,7 +385,9 @@ def desktop(app, case):
         while position() < 1_000_000:
             assert time.monotonic() < until, "The position does not change during playback."
             time.sleep(0.05)
-        toggle(lambda: select(2), "Paused")
+        toggle(lambda: x("keydown", "space", "sleep", 1, "keyup", "space"), "Paused")
+        settle()
+        assert states == ["Paused"], "A held key changes the playback more than one time."
         x("key", "shift+Right")
         settle()
         assert moves and moves[-1] == position() > 5_000_000, (moves, position())

@@ -47,13 +47,13 @@ fn main() {
         if Instant::now() >= next {
             let Some(step) = steps.next() else { break };
             match step {
-                "tab" => emu.update(&app, Message::Key("Tab".into())),
-                "shift-tab" => emu.update(&app, Message::Key("Shift+Tab".into())),
-                "up" => emu.update(&app, Message::Key("ArrowUp".into())),
-                "down" => emu.update(&app, Message::Key("ArrowDown".into())),
-                "enter" => emu.update(&app, Message::Key("Enter".into())),
+                "tab" => emu.update(&app, Message::Key("Tab".into(), false)),
+                "shift-tab" => emu.update(&app, Message::Key("Shift+Tab".into(), false)),
+                "up" => emu.update(&app, Message::Key("ArrowUp".into(), false)),
+                "down" => emu.update(&app, Message::Key("ArrowDown".into(), false)),
+                "enter" => emu.update(&app, Message::Key("Enter".into(), false)),
                 "escape" => emu.update(&app, Message::MenuClose),
-                "select-all" => emu.update(&app, Message::Key("C+A".into())),
+                "select-all" => emu.update(&app, Message::Key("C+A".into(), false)),
                 _ => {
                     let nums = step.split(['(', ',', ')']).map(str::trim);
                     if let [x, y] = nums.filter_map(|t| t.parse().ok()).collect::<Vec<f32>>()[..] {

@@ -721,7 +721,7 @@ pub enum Message {
     CloseWindow,
     Minimized(window::Id),
     Window(window::Id, window::Event),
-    Key(String),
+    Key(String, bool),
     Confirm,
     Covers,
 }
@@ -3701,7 +3701,7 @@ impl App {
                 }
                 (self.menu, self.modal, self.recording, self.held) = (None, None, None, None);
             }
-            Message::Key(c) if self.recording.is_some() => {
+            Message::Key(c, _) if self.recording.is_some() => {
                 let id = self.recording.take().expect("a recording");
                 let named = ["Tab", "Shift+Tab", "Enter", "Delete", "Backspace"];
                 if c.starts_with("Arrow") || named.contains(&c.as_str()) {
@@ -3716,7 +3716,7 @@ impl App {
                 keys.insert(id.into(), c);
                 return self.persist();
             }
-            Message::Key(c) => {
+            Message::Key(c, repeat) => {
                 let open = self.session.is_some() && self.modal.is_none();
                 let help = self.session.is_some() && matches!(self.modal, Some((_, 3)));
                 let hit = KEYS.iter().find(|k| {
@@ -3738,7 +3738,17 @@ impl App {
                     }
                     _ => return Task::none(),
                 };
-                return self.update(m);
+                let again = matches!(
+                    m,
+                    Message::Step(..)
+                        | Message::Arrow(_)
+                        | Message::Prev
+                        | Message::Next(_)
+                        | Message::Back
+                        | Message::Fwd
+                        | Message::CloseWindow
+                );
+                return Task::batch((again || !repeat).then(|| self.update(m)));
             }
             Message::PlAdd(pid, ids) => {
                 if self.modal.as_ref().is_some_and(|m| m.1 == 7) {
@@ -4643,9 +4653,12 @@ impl App {
                     | W::Opened { .. }
                     | W::Resized(_)),
                 ) => Some(Message::Window(id, e)),
-                Event::Keyboard(K::KeyPressed { key, modifiers, .. }) => {
-                    keys(&key, modifiers, status)
-                }
+                Event::Keyboard(K::KeyPressed {
+                    key,
+                    modifiers,
+                    repeat,
+                    ..
+                }) => keys(&key, modifiers, repeat, status),
                 Event::Mouse(M::ButtonPressed(Button::Back)) => Some(Message::Back),
                 Event::Mouse(M::ButtonPressed(Button::Forward)) => Some(Message::Fwd),
                 _ => None,
@@ -4693,7 +4706,7 @@ impl App {
     }
 }
 
-fn keys(key: &Key, m: Modifiers, status: iced::event::Status) -> Option<Message> {
+fn keys(key: &Key, m: Modifiers, repeat: bool, status: iced::event::Status) -> Option<Message> {
     use iced::keyboard::key::Named::{Alt, Control, Meta, Shift, Super};
     let k = match key {
         Key::Named(Shift | Control | Alt | Super | Meta) | Key::Unidentified => return None,
@@ -4710,7 +4723,7 @@ fn keys(key: &Key, m: Modifiers, status: iced::event::Status) -> Option<Message>
     match (c.as_str(), status) {
         ("Escape", _) => Some(Message::MenuClose),
         (_, iced::event::Status::Captured) if !alt => None,
-        _ => Some(Message::Key(c)),
+        _ => Some(Message::Key(c, repeat)),
     }
 }
 
