@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import struct
+import signal
 import subprocess as sp
 import sys
 import tempfile
@@ -766,6 +767,25 @@ def desktop(app, case):
         found = pixels(rows)
         x("mousemove", 140, 500, "click", "--repeat", 40, "--delay", 20, 4, "mousemove", 5, 5)
         wait_pixels(rows, found)
+        click(40, 190)
+        x("key", "ctrl+a", "BackSpace", "Escape")
+        time.sleep(0.4)
+        page = "800x500+400+190"
+        known = requests.count(("search3", None))
+        click(140, 308)
+        wait(None, "search3", known + 1)
+        top_page = pixels(page)
+        x("mousemove", 1219, 120, "sleep", 0.2, "mousedown", 1, "sleep", 0.1, "mousemove", 1219, 250,
+          "sleep", 0.1, "mousemove", 1219, 333, "sleep", 0.2)
+        app.send_signal(signal.SIGSTOP)
+        x("mousemove", 1219, 334, "mouseup", 1, "mousemove", 5, 5)
+        app.send_signal(signal.SIGCONT)
+        time.sleep(0.4)
+        old = top_page
+        while (new := pixels(page)) != old:
+            old = new
+            time.sleep(1)
+        assert old != top_page, "The list moved after the release of the scroll bar."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return

@@ -460,6 +460,13 @@ mod wrap {
                 Event::Window(Resized(_)) => ring.lo = usize::MAX,
                 _ => {}
             }
+            let c = match (e, c) {
+                (Event::Mouse(_), Cursor::Available(_)) => {
+                    let (x, y) = crate::app::cursor();
+                    Cursor::Available(Point::new(x, y))
+                }
+                _ => c,
+            };
             let mut pass = |w: &mut dyn Widget<Message, T, R>,
                             c0: &mut Tree,
                             e: &Event,
