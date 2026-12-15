@@ -14,7 +14,9 @@ pub use linux::{
 mod linux {
     use dbus::arg::{RefArg, Variant};
     use dbus::blocking::Connection;
-    use dbus::blocking::stdintf::org_freedesktop_dbus::PropertiesPropertiesChanged;
+    use dbus::blocking::stdintf::org_freedesktop_dbus::{
+        PropertiesPropertiesChanged, RequestNameReply::PrimaryOwner,
+    };
     use dbus::channel::{BusType, Channel, MatchingReceiver, Sender};
     use dbus::message::SignalArgs;
     use dbus_crossroads::{Crossroads, IfaceBuilder};
@@ -151,7 +153,10 @@ mod linux {
             let mut channel = Channel::get_private(BusType::Session)?;
             channel.set_watch_enabled(true);
             let conn = Connection::from(channel);
-            conn.request_name(&self.bus, false, true, false)?;
+            if conn.request_name(&self.bus, false, true, true)? != PrimaryOwner {
+                let name = format!("{}.instance{}", self.bus, std::process::id());
+                conn.request_name(name, false, true, true)?;
+            }
             let (events, rx) = mpsc::channel();
             let (write, read) = UnixStream::pair().map_err(io_error)?;
             write.set_nonblocking(true).map_err(io_error)?;

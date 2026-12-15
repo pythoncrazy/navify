@@ -482,6 +482,8 @@ def desktop(app, case):
         return
     if case == "keys":
         wait(None, "getStarred2")
+        assert bus.name_has_owner(f"org.mpris.MediaPlayer2.navify.instance{app.pid}")
+        bus.release_name("org.mpris.MediaPlayer2.navify")
         x("mousemove", 5, 5, "key", "ctrl+comma")
         wait(None, "getGenres")
         x("key", "ctrl+f", "sleep", 0.3, "type", "--delay", 35, "shuffle")
@@ -871,6 +873,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                 elif case == "index":
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
                                         current=restored[2], currentIndex=2, position=6233)
+                elif case == "keys":
+                    bus.request_name("org.mpris.MediaPlayer2.navify")
                 elif case == "tray":
                     assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
                     server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)],
