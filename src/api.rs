@@ -684,7 +684,12 @@ fn pairs(q: &Value) -> impl Iterator<Item = (&str, String)> {
 fn bulk(method: &str) -> bool {
     matches!(
         method,
-        "savePlayQueue" | "createPlaylist" | "updatePlaylist" | "star" | "unstar"
+        "savePlayQueue"
+            | "savePlayQueueByIndex"
+            | "createPlaylist"
+            | "updatePlaylist"
+            | "star"
+            | "unstar"
     )
 }
 
@@ -1469,30 +1474,46 @@ impl Session {
         self.act("deletePlaylist", json!({"id": id})).await
     }
 
-    pub async fn play_queue(&self) -> Result<(Vec<Song>, Id, u64)> {
-        let get = self.list("getPlayQueue", Value::Null, ["playQueue", "entry"]);
-        let (v, entry) = POOL.scope(Default::default(), get).await?;
-        let current = intern(v["current"].as_str().unwrap_or_default());
-        let pos = v["position"].as_u64().unwrap_or_default();
-        Ok((entry, current, pos))
+    fn queue_by_index(&self) -> bool {
+        self.server.ext.iter().any(|e| e == "indexBasedQueue")
     }
 
-    pub async fn save_play_queue(&self, ids: &[Id], current: &str, pos: u64) -> Result<()> {
-        self.save_queue_ids(ids.iter().map(|id| id.as_ref()), current, pos)
+    pub async fn play_queue(&self) -> Result<(Vec<Song>, usize, u64)> {
+        let (method, key) = match self.queue_by_index() {
+            true => ("getPlayQueueByIndex", "playQueueByIndex"),
+            false => ("getPlayQueue", "playQueue"),
+        };
+        let get = self.list(method, Value::Null, [key, "entry"]);
+        let (v, entry): (_, Vec<Song>) = POOL.scope(Default::default(), get).await?;
+        let at = v["currentIndex"].as_u64();
+        let mut rows = entry.iter().enumerate();
+        let index = rows.position(|(n, s)| at.map_or(v["current"] == *s.id, |at| at == n as u64));
+        let pos = v["position"].as_u64().unwrap_or_default();
+        Ok((entry, index.unwrap_or(0), pos))
+    }
+
+    pub async fn save_play_queue(&self, ids: &[Id], index: usize, pos: u64) -> Result<()> {
+        self.save_queue_ids(ids.iter().map(|id| id.as_ref()), index, pos)
             .await
     }
 
     pub(crate) async fn save_queue_ids<'a>(
         &self,
-        ids: impl Iterator<Item = &'a str> + Send,
-        current: &str,
+        ids: impl Iterator<Item = &'a str> + Clone + Send,
+        index: usize,
         pos: u64,
     ) -> Result<()> {
-        let method = "savePlayQueue";
+        let (method, key, current) = match self.queue_by_index() {
+            true => ("savePlayQueueByIndex", "currentIndex", index.to_string()),
+            false => {
+                let id = ids.clone().nth(index).unwrap_or_default();
+                ("savePlayQueue", "current", id.to_string())
+            }
+        };
         let mut url = self.api_url(method, &Value::Null);
         url.query_pairs_mut()
             .extend_pairs(ids.map(|id| ("id", id)))
-            .append_pair("current", current)
+            .append_pair(key, &current)
             .append_pair("position", &pos.to_string());
         self.send(method, url).await.map(drop)
     }

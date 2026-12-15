@@ -89,9 +89,11 @@ class Library(BaseHTTPRequestHandler):
         data = {"status": "ok"}
         if method == "getOpenSubsonicExtensions":
             data["openSubsonicExtensions"] = [dict(name=k, versions=[1]) for k in extensions]
-        elif method == "getPlayQueue":
+        elif method in ("getPlayQueue", "getPlayQueueByIndex"):
             restore.wait(15)
-            data["playQueue"] = self.server.queue
+            data[method.removeprefix("getP").replace("lay", "play", 1)] = self.server.queue
+        elif method == "savePlayQueueByIndex":
+            writes.append((q["currentIndex"], q["position"], args["id"]))
         elif method == "savePlayQueue":
             saves.append((q["current"], args.get("id", [])))
             writes.append((self.command, url.path, bool(url.query), encoded,
@@ -545,6 +547,12 @@ def desktop(app, case):
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
+    if case == "index":
+        wait("a+b", "stream")
+        x("key", "shift+Left", "key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        assert writes == [("2", "1233", restored)], writes
+        return
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
         wait(None, "getPlayQueue")
@@ -798,7 +806,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "tray", "sound"):
+        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "tray", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -817,6 +825,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             restore.set()
             server.case = case
             extensions[:] = ["songLyrics"] + (["formPost"] if case in ("warm", "post") else [])
+            extensions += ["indexBasedQueue"] if case == "index" else []
             if case not in ("cold", "warm"):
                 refresh.set()
                 env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case))
@@ -846,6 +855,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     alsa.write_text(f'''pcm.null {{ type null }}
 pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" format "raw" }}''')
                     env["ALSA_CONFIG_PATH"] = str(alsa)
+                elif case == "index":
+                    server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
+                                        current=restored[2], currentIndex=2, position=6233)
                 elif case == "tray":
                     assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
                     server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)],

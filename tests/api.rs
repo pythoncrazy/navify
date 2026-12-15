@@ -255,9 +255,9 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     assert!(tracks.iter().map(|t| &t.id).eq([&ids[1], &ids[2]]));
     s.playlist_delete(&pl.id).await?;
     assert!(!s.playlists().await?.iter().any(|p| p.id == pl.id));
-    s.save_play_queue(&ids, &ids[1], 1234).await?;
+    s.save_play_queue(&ids, 1, 1234).await?;
     let (queue, cur, pos) = s.play_queue().await?;
-    assert!(queue.iter().map(|x| &x.id).eq(&ids) && (cur, pos) == (ids[1].clone(), 1234));
+    assert!(queue.iter().map(|x| &x.id).eq(&ids) && (cur, pos) == (1, 1234));
     Ok(())
 }
 

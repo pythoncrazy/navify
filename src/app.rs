@@ -349,7 +349,7 @@ impl Queue {
             self.added.get(row - base.len())
         }
     }
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Song> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Song> + Clone {
         (0..self.len()).map(|i| &self[i])
     }
     fn insert(&mut self, at: usize, songs: Vec<Song>) {
@@ -1898,8 +1898,7 @@ impl App {
                 return Ok(());
             }
             let ids = queue.iter().map(|s| &*s.id);
-            let cur = queue.get(index).map_or("", |s| &s.id);
-            s.save_queue_ids(ids, cur, pos).await
+            s.save_queue_ids(ids, index, pos).await
         };
         self.call(save, "Could not save the play queue.", move |a, ()| {
             if a.save_seq == n {
@@ -2412,13 +2411,13 @@ impl App {
             return Task::none();
         }
         let seq = self.play_seq;
-        let ok = move |a: &mut App, (songs, cur, pos): (Vec<Song>, Id, u64)| {
+        let ok = move |a: &mut App, (songs, index, pos): (Vec<Song>, usize, u64)| {
             if seq != a.play_seq || !a.cfg.settings.queue_sync {
                 return Task::none();
             }
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
                 a.position = pos as f32 / 1000.0;
-                a.index = songs.iter().position(|s| s.id == cur).unwrap_or(0);
+                a.index = index;
                 if let Some(o) = &mut a.shuffle {
                     *o = shuffle(0..songs.len(), std::mem::take(&mut a.index));
                 }
