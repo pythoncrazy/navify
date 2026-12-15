@@ -412,6 +412,7 @@ type Lists = HashMap<Id, (String, Vec<Id>)>;
 type Item = ((usize, Id), Option<u8>);
 type Busy = HashMap<(usize, Id), (usize, Option<u8>, watch::Receiver<()>)>;
 type EditResult = oneshot::Receiver<Result<(), String>>;
+type Undo = Box<dyn FnOnce(&mut App) -> Task<Message> + Send>;
 type Run = dyn Fn(&mut App) -> Task<Message> + Send + Sync;
 
 macro_rules! pager {
@@ -645,16 +646,6 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
     })
 }
 
-fn reload(pid: &str) -> impl Fn(&mut App) -> Task<Message> + Send + Sync + 'static {
-    let key = format!("playlist:{pid}");
-    move |a| {
-        let shown = a.cache.remove(&key).is_some() && a.route == key;
-        a.cache.remove("lib");
-        let page = Task::batch(shown.then(|| a.request(&key, 0)));
-        Task::batch([a.request("lib", 0), page])
-    }
-}
-
 fn bare(id: &str) -> &str {
     id.split_once('#').map_or(id, |x| x.0)
 }
@@ -831,7 +822,7 @@ pub struct App {
     pub cache: Cache,
     pub seeds: HashMap<String, AnyData>,
     stale: HashSet<String>,
-    dirty: HashMap<String, (EditResult, bool)>,
+    dirty: HashMap<String, (EditResult, bool, Undo)>,
     pub pending: HashSet<String>,
     pub scrolls: HashMap<String, (f32, f32)>,
     pub lyric: bool,
@@ -1396,8 +1387,29 @@ impl App {
         self.edit::<Lib>("lib", |l| l.playlists.iter_mut().filter(mine).for_each(f));
     }
 
+    fn undo_pl(&self, pid: &str) -> Undo {
+        let key = format!("playlist:{pid}");
+        let page = self.cache.get(&key).cloned();
+        let lists = self.data::<Lib>("lib").map(|l| &l.playlists);
+        let at = lists.and_then(|l| l.iter().position(|p| *p.id == *pid));
+        let row = lists.zip(at).map(|(l, i)| (i, l[i].clone()));
+        Box::new(move |a| {
+            a.edit::<Lib>("lib", |l| {
+                if let Some((i, p)) = row {
+                    l.playlists.retain(|x| x.id != p.id);
+                    l.playlists.insert(i.min(l.playlists.len()), p);
+                }
+            });
+            a.cache.extend(page.map(|p| (key.clone(), p)));
+            a.stale.extend(["lib".into(), key.clone()]);
+            let shown = (a.route == key).then(|| a.request(&key, 0));
+            Task::batch([a.request("lib", 0)].into_iter().chain(shown))
+        })
+    }
+
     fn pl_send(&mut self, pid: Id, add: Vec<Id>, rm: Vec<usize>) -> Task<Message> {
         self.menu = None;
+        let undo = self.undo_pl(&pid);
         let key = format!("playlist:{pid}");
         let cached = self
             .cache
@@ -1457,18 +1469,21 @@ impl App {
             l.remove(&pid);
         });
         let (tx, rx) = oneshot::channel();
-        let prev = self.dirty.remove(&key);
+        let (prev, again, undo) = match self.dirty.remove(&key) {
+            Some((rx, again, undo)) => (Some(rx), again, undo),
+            None => (None, false, undo),
+        };
         let pending = self.pending.contains(&format!("{key}#0"));
         if pending {
             self.asked.insert(key.clone(), None);
         }
-        let reload_page = count < add.len() || pending || prev.as_ref().is_some_and(|p| p.1);
-        self.dirty.insert(key.clone(), (rx, reload_page));
+        let reload_page = count < add.len() || pending || again;
+        self.dirty.insert(key.clone(), (rx, reload_page, undo));
         let s = session.clone();
         let id = pid.clone();
         let send = async move {
             let change = async {
-                if let Some((prev, _)) = prev {
+                if let Some(prev) = prev {
                     prev.await
                         .map_err(|_| "An earlier playlist change stopped.")??;
                 }
@@ -1480,16 +1495,16 @@ impl App {
         };
         let sent = Task::perform(send, move |()| {
             reply(session, move |a| {
-                let Some((rx, _)) = a.dirty.get_mut(&key) else {
+                let Some((rx, ..)) = a.dirty.get_mut(&key) else {
                     return Task::none();
                 };
                 let Ok(result) = rx.try_recv() else {
                     return Task::none();
                 };
-                let dropped = a.dirty.remove(&key).expect("the edit is pending").1;
+                let (_, dropped, undo) = a.dirty.remove(&key).expect("the edit is pending");
                 if let Err(e) = result {
                     let note = a.toast(&format!("Could not change the playlist. {e}"));
-                    return Task::batch([reload(&pid)(a), note]);
+                    return Task::batch([undo(a), note]);
                 }
                 a.stale.extend(dropped.then(|| key.clone()));
                 let page = dropped.then(|| a.request(&key, 0));
@@ -3772,6 +3787,7 @@ impl App {
             Message::PlDel(id) => {
                 (self.menu, self.modal) = (None, None);
                 let r = format!("playlist:{id}");
+                let undo = self.undo_pl(&id);
                 self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
                 self.cache.remove(&r);
                 let back = Task::batch((self.route == r).then(|| self.nav("home".into())));
@@ -3785,7 +3801,6 @@ impl App {
                     }
                 }
                 (self.history, self.hi) = (h, hi);
-                let undo = reload(&id);
                 let del = |s: Session| async move { s.playlist_delete(&id).await };
                 return Task::batch([back, self.send(del, "Could not delete the playlist.", undo)]);
             }
@@ -4147,6 +4162,7 @@ impl App {
                 let (name, comment) = (name.trim().to_string(), comment.trim().to_string());
                 assert!(!name.is_empty(), "the dialog blocks an empty name");
                 let key = format!("playlist:{id}");
+                let undo = self.undo_pl(&id);
                 if self.ctx == key {
                     self.source.clone_from(&name);
                 }
@@ -4155,7 +4171,6 @@ impl App {
                 };
                 self.edit_pl(&id, set);
                 self.edit::<(Playlist, Vec<Song>)>(&key, |(p, _)| set(p));
-                let undo = reload(&id);
                 let edit = |s: Session| async move {
                     let (n, c) = (Some(name.as_str()), Some(comment.as_str()));
                     s.playlist_update(&id, n, c, Some(public), &[], &[]).await
@@ -5714,6 +5729,27 @@ async fn smart_playlists_keep_their_songs() {
         let _ = a.update(Message::SelectAll);
         let _ = a.update(Message::DeleteSel);
         assert_eq!(rows(&a), left);
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_playlist_changes_keep_the_library() {
+    for m in [
+        Message::PlDel("p".into()),
+        Message::Edit("p".into(), "New".into(), String::new(), true),
+        Message::PlRemove(vec![0]),
+        Message::PlAdd("p".into(), vec!["d".into()]),
+    ] {
+        let mut a = playlist_app(().into());
+        let t = a.update(m);
+        drain(&mut a, t, |a| {
+            a.toast.as_ref().is_some_and(|t| t.1.contains("Could not"))
+        })
+        .await;
+        let l = a.data::<Lib>("lib").expect("the library");
+        assert!(l.playlists.iter().map(|p| p.name.as_str()).eq(["Mix"]));
+        assert_eq!(rows(&a), "abc");
     }
 }
 
