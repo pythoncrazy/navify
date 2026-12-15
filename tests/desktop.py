@@ -855,6 +855,12 @@ def desktop(app, case):
             time.sleep(0.4)
             row = pixels("1x50+346+659")
             assert min(row) == max(row) > 80, "The selected row is not fully in view."
+            dots = "16x8+1168+678"
+            assert len(set(pixels(dots))) == 1, "A row without the pointer shows its menu button."
+            x("mousemove", 600, 684, "click", 3, "sleep", 0.2, "mousemove", 660, 600, "sleep", 0.4)
+            assert len(set(pixels(dots))) > 1, "The row of the open menu does not show its buttons."
+            x("key", "Escape", "sleep", 0.4)
+            assert len(set(pixels(dots))) == 1, "The row of the closed menu shows its menu button."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -904,6 +910,17 @@ def desktop(app, case):
             full = pixels(f"{w}x{h}+0+0")
             bad = [i // 3 for i in range(0, len(full), 3) if full[i:i + 3] != partial[i:i + 3]] if full != partial else []
             assert not bad, f"{case} step {step} {args}: {len(bad)} pixels are old, first {divmod(bad[0], w)}"
+        ticks = lambda: sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
+        x("key", "alt+shift+h", "mousemove", 5, 5, "sleep", 0.6)
+        card = f"{w - 330}x{h - 250}+320+110"
+        idle = pixels(card)
+        x("mousemove", 400, 400, "sleep", 1)
+        assert pixels(card) != idle
+        start = ticks()
+        time.sleep(1)
+        assert ticks() - start <= 1, "The hover animation of a card does not stop."
+        x("mousemove", 5, 5, "sleep", 0.6)
+        assert pixels(card) == idle, "The card keeps its play button."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -1120,7 +1137,7 @@ def desktop(app, case):
     time.sleep(0.5)
     x("mousemove", 480, 599, "click", 3)
     time.sleep(0.3)
-    x("mousemove", 600, 327, "click", 1, "mousemove", 5, 5)
+    x("mousemove", 600, 287, "click", 1, "mousemove", 5, 5)
     wait(None, "updatePlaylist", 2)
     assert removals == ["1"], removals
     x("key", "Escape")
@@ -1241,7 +1258,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     cover = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local/s1-640"
                     cover.parent.mkdir(parents=True, exist_ok=True)
                     cover.write_bytes(art)
-                    (cover.parent / "colors").write_text("s1 ff0000\n")
+                    (cover.parent / "tones").write_text("s1 ff0000\n")
                     settings.update(tray=True, notify=True)
                 elif case == "show":
                     server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120)

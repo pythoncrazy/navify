@@ -32,6 +32,20 @@ static CAPS: std::sync::LazyLock<[image::Handle; 4]> = std::sync::LazyLock::new(
     })
 });
 
+static GLOW: std::sync::LazyLock<image::Handle> = std::sync::LazyLock::new(|| {
+    let erf = |x: f32| {
+        let (x2, a) = (x * x, 0.147);
+        x.signum() * (1.0 - (-x2 * (1.2732 + a * x2) / (1.0 + a * x2)).exp()).sqrt()
+    };
+    let soft = |d: f32| (erf((116.0 - d) / 42.43) + erf((116.0 + d) / 42.43)) / 2.0;
+    let px = (0..352 * 352).flat_map(|i: u32| {
+        let [x, y] = [i % 352, i / 352].map(|v| v as f32 - 175.5);
+        let a = f32::from(x.abs().max(y.abs()) > 115.0) * 127.5 * soft(x) * soft(y - 4.0);
+        [0, 0, 0, a.round() as u8]
+    });
+    image::Handle::from_rgba(352, 352, px.collect::<Vec<u8>>())
+});
+
 pub fn btn<'a>(c: impl Into<El<'a>>, msg: Message) -> Btn<'a, Message> {
     theme::link_btn(c, TEXT, msg)
 }
@@ -55,7 +69,7 @@ pub fn tool_btn<'a>(glyph: Txt<'a>, msg: Message) -> Btn<'a, Message> {
 
 pub fn picker<'a>(app: &App, k: MenuKind, label: &'a str, glyph: char) -> Btn<'a, Message> {
     let fg = [SUB, TEXT][usize::from(app.menu_is(&k))];
-    let r = row![txt(label, 14.0), i(glyph, 16.0)].spacing(8);
+    let r = row![txt(label, 14.0).font(theme::fw(Normal)), i(glyph, 16.0)].spacing(8);
     theme::link_btn(r.align_y(Center), fg, Message::Menu(Box::new(k)))
 }
 
@@ -128,6 +142,22 @@ pub fn shade<'a>(g: char, r: f32, m: Message) -> El<'a> {
     top.style(theme::link(TEXT)).on_press(m).into()
 }
 
+pub fn grow<'a>(c: impl Into<El<'a>>, shadow: f32) -> El<'a> {
+    wrap(c, Mode::Grow(shadow))
+}
+
+pub fn glow<'a>(c: impl Into<El<'a>>) -> El<'a> {
+    wrap(c, Mode::Glow)
+}
+
+pub fn pill<'a>(label: impl Into<El<'a>>, m: Message) -> El<'a> {
+    grow(theme::pill_btn(label, m), 0.0)
+}
+
+pub fn rise<'a>(on: bool, build: impl Fn(f32) -> El<'a> + 'a) -> El<'a> {
+    wrap(build(0.0), Mode::Rise(Box::new(build), on))
+}
+
 pub fn vgap<'a>(c: impl Into<El<'a>>, lo: usize) -> El<'a> {
     wrap(c, Mode::Gap(lo))
 }
@@ -155,7 +185,7 @@ mod wrap {
     use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved, WheelScrolled};
     use iced::mouse::{Button::Left, Cursor, Interaction, ScrollDelta};
     use iced::window::Event::{RedrawRequested, Resized};
-    use iced::{Color, Event, Length, Point, Radians, Rectangle as Rect, Size};
+    use iced::{Color, Event, Length, Point, Radians, Rectangle as Rect, Size, Transformation};
     use std::sync::atomic::Ordering::Relaxed;
     type R = iced::Renderer;
     type T = iced::Theme;
@@ -172,6 +202,9 @@ mod wrap {
         Gap(usize),
         Bands(Vec<(f32, Color)>, f32),
         Turned(Handle, f32),
+        Glow,
+        Grow(f32),
+        Rise(Box<dyn Fn(f32) -> El<'a> + 'a>, bool),
     }
     pub struct Wrap<'a> {
         pub el: El<'a>,
@@ -234,6 +267,11 @@ mod wrap {
             self.el.as_widget().size()
         }
         fn layout(&mut self, t: &mut Tree, r: &R, l: &layout::Limits) -> layout::Node {
+            if let Mode::Rise(build, _) = &self.mode {
+                let k = t.state.downcast_ref::<Ring>().y;
+                self.el = build(k * k * (3.0 - 2.0 * k));
+                t.diff_children(std::slice::from_ref(&self.el));
+            }
             self.el.as_widget_mut().layout(&mut t.children[0], r, l)
         }
         fn draw(&self, t: &Tree, r: &mut R, th: &T, s: &Style, l: Layout, c: Cursor, v: &Rect) {
@@ -269,6 +307,47 @@ mod wrap {
                 }
             }
             let w = self.el.as_widget();
+            let b = l.bounds();
+            let shift = match &self.mode {
+                Mode::Glow => {
+                    let at = b.expand(b.width * 60.0 / 232.0);
+                    r.draw_image(Image::new(super::GLOW.clone()), at, at);
+                    None
+                }
+                Mode::Grow(shadow) => {
+                    for i in (0..4).filter(|_| *shadow > 0.0) {
+                        let down = iced::Vector::new(0.0, 8.0);
+                        let q = Quad {
+                            bounds: b.expand(3.0 - 2.0 * i as f32) + down,
+                            border: iced::border::rounded(500),
+                            ..Quad::default()
+                        };
+                        r.fill_quad(q, Color::BLACK.scale_alpha(0.085 * shadow));
+                    }
+                    let k = match c.is_over(b) {
+                        true if crate::app::DOWN.load(Relaxed) => 0.98,
+                        true => 1.04,
+                        false => 1.0,
+                    };
+                    let o = b.center();
+                    let back = Transformation::translate(-o.x, -o.y);
+                    (k != 1.0).then(|| {
+                        Transformation::translate(o.x, o.y) * Transformation::scale(k) * back
+                    })
+                }
+                Mode::Rise(..) => match t.state.downcast_ref::<Ring>().y {
+                    0.0 => return,
+                    k => {
+                        let y = 8.0 * (1.0 - k * k * (3.0 - 2.0 * k));
+                        (y > 0.0).then(|| Transformation::translate(0.0, y))
+                    }
+                },
+                _ => None,
+            };
+            if let Some(m) = shift {
+                r.with_transformation(m, |r| w.draw(&t.children[0], r, th, s, l, c, v));
+                return;
+            }
             let busy = matches!(self.mode, Mode::Pane) && t.state.downcast_ref::<Ring>().hold;
             let c = [c, Cursor::Unavailable][usize::from(busy)];
             match l
@@ -309,10 +388,10 @@ mod wrap {
         }
         fn state(&self) -> tree::State {
             tree::State::new(Ring {
-                y: if matches!(self.mode, Mode::Pane) {
-                    f32::NAN
-                } else {
-                    0.0
+                y: match self.mode {
+                    Mode::Pane => f32::NAN,
+                    Mode::Rise(_, true) => 1.0,
+                    _ => 0.0,
                 },
                 lo: match self.mode {
                     Mode::Gap(lo) => lo,
@@ -371,6 +450,25 @@ mod wrap {
                 let wait = p.floor() + 1.15 - p;
                 sh.request_redraw_at(*now + std::time::Duration::from_secs_f32(wait));
             }
+            let frame = std::time::Duration::from_millis(16);
+            if let Mode::Rise(_, on) = self.mode {
+                let ring = t.state.downcast_mut::<Ring>();
+                let goal = f32::from(on || c.is_over(l.bounds()));
+                match e {
+                    _ if ring.y == goal => ring.due = None,
+                    Event::Window(RedrawRequested(now)) => {
+                        let dt = ring.due.map_or(frame, |d| *now - d).as_secs_f32() / 0.3;
+                        ring.y += (goal - ring.y).clamp(-dt, dt);
+                        ring.due = Some(*now);
+                        if ring.y != goal {
+                            sh.request_redraw_at(*now + frame);
+                        }
+                        let size = l.bounds().size();
+                        self.layout(t, r, &layout::Limits::new(size, size));
+                    }
+                    _ => sh.request_redraw(),
+                }
+            }
             let w = self.el.as_widget_mut();
             let c0 = &mut t.children[0];
             let scan = |w: &mut dyn Widget<Message, T, R>, c0: &mut Tree, a, b| {
@@ -385,7 +483,6 @@ mod wrap {
                 let delta = ScrollDelta::Pixels { x: 0.0, y };
                 Event::Mouse(WheelScrolled { delta })
             };
-            let frame = std::time::Duration::from_millis(16);
             let ring = t.state.downcast_mut::<Ring>();
             let Mode::Root(smooth, line, load) = &mut self.mode else {
                 let pane = matches!(self.mode, Mode::Pane);
@@ -650,7 +747,8 @@ mod wrap {
             v: &Rect,
             r: &R,
         ) -> Interaction {
-            if matches!(self.mode, Mode::Pane) && t.state.downcast_ref::<Ring>().hold {
+            let held = matches!(self.mode, Mode::Pane) && t.state.downcast_ref::<Ring>().hold;
+            if held || matches!(self.mode, Mode::Rise(..)) {
                 return Interaction::None;
             }
             let w = self.el.as_widget();
@@ -689,14 +787,14 @@ pub fn media<'a>(
     w: f32,
     fg: Color,
 ) -> Row<'a, Message> {
-    let (title, sub) = (theme::ell(title, w, 16.0, Normal).color(fg), sub.into());
+    let (title, sub) = (theme::ell(title, w, 16.0, Medium).color(fg), sub.into());
     let sub = (!sub.is_empty()).then(|| theme::ell(sub, w, 14.0, Normal).color(SUB));
     let lines = column![title].push(sub);
     let r = row![art, lines.spacing(2).width(Fill)];
     r.spacing(12).align_y(Center)
 }
 
-pub fn artists_line<'a>(artists: &'a [Artist], size: f32, w: f32) -> El<'a> {
+pub fn artists_line<'a>(artists: &'a [Artist], size: f32, w: f32, fg: Color) -> El<'a> {
     let mut left = w;
     let mut r = Row::new();
     for (n, a) in artists.iter().enumerate() {
@@ -713,8 +811,8 @@ pub fn artists_line<'a>(artists: &'a [Artist], size: f32, w: f32) -> El<'a> {
         let line = full.min(left) - x;
         left -= [0.0, full][usize::from(n + 1 < artists.len())];
         r = r.push(match a.id.is_empty() {
-            true => El::from(t.color(SUB)),
-            false => theme::underline(theme::link_btn(t, SUB, go("artist", &a.id)), x, line, size),
+            true => El::from(t.color(fg)),
+            false => theme::underline(theme::link_btn(t, fg, go("artist", &a.id)), x, line, size),
         });
     }
     r.into()
@@ -953,7 +1051,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
                     true => {
                         let b = theme::sq(theme::filled(g, 16.0).color(BG).center(), 40.0);
                         let b = b.style(theme::accent).on_press(m);
-                        let b = container(b).align_right(px).align_bottom(px);
+                        let b = container(grow(b, 1.0)).align_right(px).align_bottom(px);
                         b.padding(8).into()
                     }
                     false => shade(g, [4.0, 24.0][usize::from(route.starts_with("artist:"))], m),
@@ -975,18 +1073,18 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
             (true, _) | (_, 2) => art,
             (_, 0) => {
                 let kind = sub.split(pages::DOT).next().unwrap_or_default().to_string();
-                let name = theme::ell(title, w - 160.0, 14.0, Normal).color(fg);
+                let name = theme::ell(title, w - 160.0, 14.0, Medium).color(fg);
                 let kind = theme::sub(format!("{}{kind}", pages::DOT), 14.0).width(Fill);
                 row![name, kind, live].align_y(Center).into()
             }
             (_, 3) => {
-                let name = theme::ell(title, px, 16.0, Normal).color(fg);
+                let name = theme::ell(title, px, 16.0, Medium).color(fg);
                 column![art, column![name, line(px, sub)].spacing(2)]
                     .spacing(8)
                     .into()
             }
             _ => {
-                let name = theme::ell(title, w - 112.0, 16.0, Normal).color(fg);
+                let name = theme::ell(title, w - 112.0, 16.0, Medium).color(fg);
                 let lines = column![name, line(w - 112.0, sub)].spacing(2).width(Fill);
                 row![art, lines, live].spacing(12).align_y(Center).into()
             }
@@ -1151,11 +1249,11 @@ fn player_bar(app: &App) -> El<'_> {
     let left = song.filter(|_| !app.full).map(|s| {
         let on = app.is_starred(&s.id, s.starred);
         let radio = !s.url.is_empty();
-        let title = theme::ulink(&*s.title, tw, 14.0, Normal, TEXT, album_of(s));
+        let title = theme::ulink(&*s.title, tw, 14.0, Medium, TEXT, album_of(s));
         let label = ["Add to Liked Songs", "Remove from Liked Songs"][usize::from(on)];
         let like = Message::Star(2, vec![s.id.clone()], !on);
         let art = btn(cover(app, &s.cover, 56.0, false), Message::Panel(1));
-        let lines = column![title, artists_line(&s.artists, 12.0, tw)].spacing(2);
+        let lines = column![title, artists_line(&s.artists, 12.0, tw, SUB)].spacing(2);
         let heart = (!radio).then(|| side(theme::saved(on, 16.0), false, label, like));
         row![art, lines, heart].spacing(12).align_y(Center)
     });
@@ -1210,7 +1308,8 @@ fn player_bar(app: &App) -> El<'_> {
     let glyph = theme::filled([theme::fill::PLAY, theme::fill::PAUSE][playing], 16.0);
     let bg = song.map_or(TEXT.scale_alpha(0.3), |_| TEXT);
     let play = theme::sq(glyph.color(BG).center(), 32.0).style(theme::solid([bg; 3], BG));
-    let play = mouse_area(play.on_press(Message::Toggle)).on_enter(act(|a| a.ready(true)));
+    let play = grow(play.on_press(Message::Toggle), 0.0);
+    let play = mouse_area(play).on_enter(act(|a| a.ready(true)));
     let play = tip(play, ["Play", "Pause"][playing], Top);
     let (ic, fi) = (|c| i(c, 16.0), |c| theme::filled(c, 19.0));
     let dim = song.is_none().then_some(SUB.scale_alpha(0.3));
@@ -1365,7 +1464,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             .filter(|s| s.0 > 0)
             .map(|(n, l)| column![bold(fmt_n(n as usize), 32.0), sub(l, 14.0)].into());
         let stats = Column::with_children(stats).spacing(40);
-        let body = row![stats.width(180), txt(bio, 16.0).color(SUB).width(Fill)].padding(40);
+        let body = row![stats.width(180), sub(bio, 16.0).width(Fill)].padding(40);
         let body = scroll(column![top, body]);
         let h = app.view_size().1 * 0.7;
         let body = container(body).width(768).height(h);
@@ -1543,7 +1642,10 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let (c, label) = [(i::GLOBE, "Make public"), (i::LOCK, "Make private")][usize::from(public)];
     let flip = act(|a| a.new_pl_public ^= true);
     let flip = theme::pill_btn(row![i(c, 16.0), bold(label, 14.0)].spacing(8), flip);
-    let flip = flip.padding(iced::Padding::new(6.0).left(11).right(15));
+    let flip = grow(
+        flip.padding(iced::Padding::new(6.0).left(11).right(15)),
+        0.0,
+    );
     let save = row![
         flip,
         Space::new().width(Fill),
@@ -1612,12 +1714,14 @@ pub fn view(app: &App) -> El<'_> {
         let w = app.view_size().0 - 428.0;
         let info = s.map(|s| {
             let lines = column![theme::ell(&*s.title, w, 64.0, Black)];
-            let lines = lines.push(artists_line(&s.artists, 24.0, w)).spacing(8);
+            let lines = lines
+                .push(artists_line(&s.artists, 24.0, w, TEXT))
+                .spacing(8);
             row![cover(app, &s.cover, 300.0, false), lines]
                 .spacing(32)
                 .align_y(iced::Bottom)
         });
-        let from = s.map(|_| column![sub("Playing from", 12.0), bold(&app.source, 14.0)]);
+        let from = s.map(|_| column![txt("Playing from", 12.0), bold(&app.source, 14.0)]);
         let body = column![from.map(|f| f.spacing(4)), Space::new().height(Fill)].push(info);
         let body = column![body.padding(48).height(Fill), player_bar(app)];
         let bg = [(0.0, top.unwrap_or(ELEVATED)), (1.0, BG)];

@@ -35,9 +35,30 @@ pub fn shade(c: Color, k: f32) -> Color {
     Color::from_rgba(r, g, b, c.a)
 }
 
-pub fn dark(c: Color, l: f32) -> Color {
-    let k = (2.0 * l / (c.r.max(c.g).max(c.b) + c.r.min(c.g).min(c.b))).min(1.0);
+pub fn dim(c: Color, k: f32) -> Color {
     Color::from_rgb(c.r * k, c.g * k, c.b * k)
+}
+
+pub fn legible(c: Color) -> Color {
+    let down = |d: u8| {
+        [c.r, c.g, c.b]
+            .map(|v| (v - f32::from(d) / 255.0).max(0.0))
+            .into()
+    };
+    let mut down = (0..=255).map(down);
+    down.find(|c: &Color| c.relative_luminance() <= 0.306)
+        .unwrap_or(BG)
+}
+
+pub fn pale(c: Color) -> Color {
+    let up = |d: u8| {
+        [c.r, c.g, c.b]
+            .map(|v| (v + f32::from(d) / 255.0).min(1.0))
+            .into()
+    };
+    let mut up = (0..=255).map(up);
+    up.find(|c: &Color| c.relative_luminance() >= 0.604)
+        .unwrap_or(TEXT)
 }
 
 pub fn fw(weight: Weight) -> Font {
@@ -48,7 +69,7 @@ pub fn fw(weight: Weight) -> Font {
 }
 
 pub fn txt<'a>(t: impl text::IntoFragment<'a>, size: f32) -> Txt<'a> {
-    text(t).size(size).font(fw(Weight::Normal))
+    text(t).size(size).font(fw(Weight::Medium))
 }
 
 pub fn bold<'a>(t: impl text::IntoFragment<'a>, size: f32) -> Txt<'a> {
@@ -56,7 +77,7 @@ pub fn bold<'a>(t: impl text::IntoFragment<'a>, size: f32) -> Txt<'a> {
 }
 
 pub fn sub<'a>(t: impl text::IntoFragment<'a>, size: f32) -> Txt<'a> {
-    txt(t, size).color(SUB)
+    txt(t, size).font(fw(Weight::Normal)).color(SUB)
 }
 
 pub fn icon<'a>(c: char, size: f32) -> Txt<'a> {
@@ -227,7 +248,7 @@ pub fn solid(c: [Color; 3], fg: Color) -> impl Fn(&Theme, Status) -> BtnStyle {
 }
 
 pub fn accent(t: &Theme, s: Status) -> BtnStyle {
-    solid([ACCENT, color!(0x3be477), color!(0x1abc54)], BG)(t, s)
+    solid([ACCENT, color!(0x1fdf64), color!(0x1abc54)], BG)(t, s)
 }
 
 pub fn round(c: Color) -> impl Fn(&Theme, Status) -> BtnStyle {

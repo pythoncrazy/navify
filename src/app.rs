@@ -580,6 +580,7 @@ pub struct Menu {
     pub sub: u8,
     pub sub_y: f32,
     pub find: String,
+    pub row: String,
 }
 
 #[derive(Clone)]
@@ -862,6 +863,7 @@ pub struct App {
     pub toast: Option<(u64, String)>,
     pub toast_seq: u64,
     pub save_seq: u64,
+    pub sleep: Option<Option<Instant>>,
     save_stop: Option<iced::task::Handle>,
     save_dirty: bool,
     save_locks: HashMap<String, Arc<tokio::sync::Mutex<u64>>>,
@@ -2542,7 +2544,7 @@ impl App {
         type Known = Option<(std::path::PathBuf, HashMap<String, Color>)>;
         static KNOWN: Mutex<Known> = Mutex::new(None);
         let dec = |items: Vec<(String, u32, Result<bytes::Bytes, String>)>, s: &Session| {
-            let (file, s) = (s.cover_file("", 0).with_file_name("colors"), s.clone());
+            let (file, s) = (s.cover_file("", 0).with_file_name("tones"), s.clone());
             async move {
                 if items.is_empty() {
                     return Vec::new();
@@ -3110,7 +3112,7 @@ impl App {
         (self.aim, self.warmed, self.warm_stop) = Default::default();
         (self.writes, self.busy) = Default::default();
         (self.search_q, self.search_stop) = Default::default();
-        (self.route, self.expired) = Default::default();
+        (self.route, self.expired, self.sleep) = Default::default();
         self.queue_y = 0.0;
         self.full_size = None;
         self.save_seq += 1;
@@ -3131,9 +3133,27 @@ impl App {
         if let Some(p) = &self.player {
             let song = |n| &self.queue[self.real_at(n)];
             let n = self.next_index(false);
+            let n = n.filter(|_| self.sleep != Some(None));
             let n = n.filter(|&n| [n, self.index].iter().all(|&n| song(n).url.is_empty()));
             p.queue_next(n.map(|n| self.track(song(n))));
         }
+    }
+
+    pub(crate) fn sleep(&mut self, secs: Option<u16>) -> Task<Message> {
+        let wait = secs.filter(|&s| s > 0).map(f32::from);
+        let at = wait.map(|s| Instant::now() + Duration::from_secs_f32(s));
+        (self.menu, self.sleep) = (None, secs.map(|_| at));
+        self.queue_next_refresh();
+        let text = ["The sleep timer is off.", "The sleep timer is on."];
+        let note = self.toast(text[usize::from(secs.is_some())]);
+        let stop = task(move |a| match a.sleep == Some(at) {
+            true => {
+                a.sleep = None;
+                Task::batch(a.playing.then(|| a.update(Message::Toggle)))
+            }
+            false => Task::none(),
+        });
+        Task::batch([note].into_iter().chain(wait.map(|s| later(s, stop))))
     }
 
     pub(crate) fn ready(&mut self, device: bool) {
@@ -3729,6 +3749,7 @@ impl App {
                     sub: 0,
                     sub_y: 0.0,
                     find: String::new(),
+                    row: String::new(),
                 });
                 return Task::none();
             }
@@ -4102,7 +4123,11 @@ impl App {
                     let rm = idx.map(|i| (self.orig(&key, i), list.at(i).id.clone()));
                     ("Remove from this playlist", Message::PlRemove(rm.collect()))
                 });
-                return self.update(Message::Menu(Box::new(MenuKind::Song(songs, remove))));
+                let t = self.update(Message::Menu(Box::new(MenuKind::Song(songs, remove))));
+                if let Some(m) = &mut self.menu {
+                    m.row = format!("{key}#{n}");
+                }
+                return t;
             }
             Message::SelectAll => {
                 if let Some((list, _)) = self.songs_of(&self.route) {
@@ -4447,6 +4472,12 @@ impl App {
                 };
                 self.index = n;
                 Task::batch([done, self.began(), self.listen(self.playing)])
+            }
+            navify_audio::Event::Ended if self.sleep == Some(None) => {
+                let next = self.next_index(false).unwrap_or(0);
+                let done = self.halt();
+                (self.sleep, self.index, self.position, self.os.4) = (None, next, 0.0, true);
+                Task::batch([done, self.save_later()])
             }
             navify_audio::Event::Ended => self.update(Message::Next(false)),
             navify_audio::Event::Error(e) => {
@@ -5044,10 +5075,10 @@ fn decode(
         let bright = |c| hsl(c).2 >= 0.8 && hsl(c).1 < 0.25;
         let top = sw.iter().filter(|w| !bright(w.0));
         let top = top.map(|w| w.1).fold(0.0, f32::max);
-        let pick = |l: [f32; 3], s: [f32; 3]| {
+        let pick = |good: &dyn Fn(&[f32; 3]) -> bool, l: [f32; 3], s: [f32; 3]| {
             let fit = sw
                 .iter()
-                .filter(|w| w.1 >= top * 0.1)
+                .filter(|w| w.1 >= top * 0.1 && good(&w.0))
                 .filter_map(|&(c, n)| {
                     let (_, cs, cl) = hsl(c);
                     let fit = (s[0]..=s[2]).contains(&cs) && (l[0]..=l[2]).contains(&cl);
@@ -5056,13 +5087,15 @@ fn decode(
                 });
             fit.max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
         };
-        pick([0.3, 0.5, 0.7], [0.35, 1.0, 1.0])
-            .or_else(|| pick([0.0, 0.26, 0.45], [0.35, 1.0, 1.0]))
-            .or_else(|| pick([0.55, 0.74, 1.0], [0.35, 1.0, 1.0]))
-            .or_else(|| pick([0.15, 0.26, 0.45], [0.05, 0.3, 0.4]))
+        let clear = |c: &[f32; 3]| Color::from(*c).relative_luminance() <= 0.31;
+        let yellow = |c: &[f32; 3]| (37.0..70.0).contains(&hsl(*c).0);
+        pick(&clear, [0.3, 0.5, 0.7], [0.35, 1.0, 1.0])
+            .or_else(|| pick(&clear, [0.0, 0.26, 0.45], [0.35, 1.0, 1.0]))
+            .or_else(|| pick(&|c| !yellow(c), [0.3, 0.74, 1.0], [0.35, 1.0, 1.0]))
+            .or_else(|| pick(&yellow, [0.3, 0.74, 1.0], [0.35, 1.0, 1.0]))
+            .or_else(|| pick(&|_| true, [0.15, 0.26, 0.45], [0.05, 0.3, 0.4]))
             .map_or(Color::from_rgb8(83, 83, 83), |c| {
-                let [r, g, b] = c.map(|x| x - (hsl(c).2 - 0.5).max(0.0));
-                Color::from_rgb(r, g, b)
+                crate::theme::legible(c.into())
             })
     });
     if aspect == 0.0 && !big && !round {
@@ -5348,6 +5381,29 @@ mod tests {
         app.queue_y = 2600.0;
         drop(app.view());
         assert!(has(&app, "past49") && !has(&app, "recent#2"));
+    }
+
+    #[test]
+    fn the_header_color_keeps_white_text_readable() {
+        let color = |parts: &[(u32, [u8; 3])]| {
+            let img = ::image::RgbImage::from_fn(64, 64, |x, _| {
+                let part = parts.iter().find(|p| x < p.0).expect("a part");
+                ::image::Rgb(part.1)
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, ::image::ImageFormat::Png).unwrap();
+            let file = std::path::Path::new("/dev/null/cover");
+            let c = decode(png.into_inner().into(), "x", 64, None, file);
+            c.unwrap().0.into_rgba8()
+        };
+        let (yellow, sky) = ([240, 184, 24], [136, 200, 232]);
+        assert_eq!(
+            color(&[(48, yellow), (64, [216, 48, 56])]),
+            [216, 48, 56, 255]
+        );
+        assert_eq!(color(&[(36, yellow), (64, sky)]), [94, 158, 190, 255]);
+        let [r, g, b, _] = color(&[(64, yellow)]);
+        assert!(r > g && g > b && Color::from_rgb8(r, g, b).relative_luminance() <= 0.306);
     }
 
     #[test]
@@ -5880,6 +5936,26 @@ mod tests {
         rt.shutdown_background();
         let _runtime = handle.enter();
         assert!(off(|| ()).now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_sleep_timer_stops_playback() {
+        let mut a = test_app();
+        let _ = a.update(Message::Play(songs("abc"), 0, String::new()));
+        let old = a.sleep(Some(1));
+        let stop = a.sleep(Some(2));
+        drain(&mut a, old, |_| false).await;
+        assert!(a.playing, "The old timer stopped playback.");
+        drain(&mut a, stop, |_| false).await;
+        assert!(!a.playing && a.loaded && a.sleep.is_none());
+        let _ = a.update(Message::Toggle);
+        let _ = a.sleep(Some(0));
+        let n = a.player.as_ref().map_or(0, |p| p.plays());
+        let _ = a.audio(n, navify_audio::Event::Ended);
+        assert!(!a.playing && a.sleep.is_none());
+        assert_eq!((playing(&a), a.position), ("b", 0.0));
+        let _ = a.update(Message::Toggle);
+        assert!(a.playing);
     }
 
     #[tokio::test]
