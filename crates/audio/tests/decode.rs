@@ -149,3 +149,18 @@ fn a_damaged_page_does_not_stop_an_ogg_open() {
     data[page + 200] ^= 1;
     assert!(play(&data, 0.0).len() > 2 * RATE * 2);
 }
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_damaged_aac_packet_does_not_stop_the_song() {
+    let mut data = encode("anoisesrc=d=8:r=48000:a=0.2:seed=1", "-b:a 128k -f adts");
+    let full = play(&data, 0.0).len();
+    let frames = std::iter::successors(Some(0), |&at| {
+        let head = data.get(at + 3..at + 6)?;
+        let len = u32::from_be_bytes([0, head[0] & 3, head[1], head[2]]) >> 5;
+        Some(at + len as usize)
+    });
+    let [at, end] = [100, 101].map(|n| frames.clone().nth(n).expect("AAC frame"));
+    data[(at + end) / 2..end].iter_mut().for_each(|b| *b ^= 255);
+    assert!(play(&data, 0.0).len() + 8192 > full);
+}

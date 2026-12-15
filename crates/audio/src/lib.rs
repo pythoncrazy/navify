@@ -938,7 +938,7 @@ impl Source {
                     }
                     let n = self.pcm.len();
                     match (self.dec)(Some(&p), &mut self.pcm) {
-                        Err(SymError::DecodeError(_)) => continue,
+                        Err(SymError::DecodeError(_) | SymError::IoError(_)) => continue,
                         r => self.skip = self.skip.saturating_sub(r?),
                     }
                     let k = (self.skip * 2).min(self.pcm.len() - n);
