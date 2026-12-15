@@ -24,11 +24,11 @@ fn load(app: &mut App, key: &str, off: usize, data: impl std::any::Any + Send + 
 }
 
 fn ids(app: &App) -> String {
-    app.queue.iter().map(|s| s.id.as_str()).collect()
+    app.queue.iter().map(|s| s.id.as_ref()).collect()
 }
 
 fn cur(app: &App) -> String {
-    app.current_song().expect("a song plays").id.clone()
+    app.current_song().expect("a song plays").id.to_string()
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn page_navigation_keeps_rows_and_artist_data() {
     let p = app
         .data::<(Vec<Album>, usize)>("albums")
         .expect("merged page");
-    assert!(p.0.len() == 150 && p.0[120].id == "120");
+    assert!(p.0.len() == 150 && p.0[120].id.as_ref() == "120");
     let _ = app.update(Message::Nav("album:120".into()));
     assert!(app.seeds.contains_key("album:120"));
     let _ = app.update(Message::Nav("search:long".into()));
@@ -77,7 +77,12 @@ async fn shuffle_keeps_the_current_song() {
     assert_eq!(cur(&app), "c");
     let _ = app.update(Message::Queue(songs("z"), false));
     let order = app.shuffle.clone().expect("shuffle is on");
-    assert_eq!(app.queue[*order.last().expect("order") as usize].id, "z");
+    assert_eq!(
+        app.queue[*order.last().expect("order") as usize]
+            .id
+            .as_ref(),
+        "z"
+    );
     let _ = app.update(Message::PlayQueue(2));
     let playing = cur(&app);
     let _ = app.update(Message::QDel(0));
@@ -94,14 +99,14 @@ async fn shuffle_keeps_the_current_song() {
     assert!(cur(&app) == "a" && !app.playing && app.position == 0.0);
     assert_eq!(app.title(), "Navify");
     let _ = app.update(Message::Toggle);
-    assert!(app.playing && app.title().starts_with(&app.queue[0].title));
+    assert!(app.playing && app.title().starts_with(&*app.queue[0].title));
     let _ = app.update(Message::Play(songs("abcd"), 0, "t".into()));
     app.qmove = Some((1, 3));
     let _ = app.q_drop();
     assert!(ids(&app) == "acdb" && app.qmove.is_none());
     app.qmove = Some((0, 2));
     let _ = app.q_drop();
-    assert_eq!(app.queue[0].id, "a");
+    assert_eq!(app.queue[0].id.as_ref(), "a");
 }
 
 #[tokio::test]
@@ -201,7 +206,7 @@ async fn playlist_search_and_sort_keep_the_server_order() {
     let (p, left) = app
         .data::<(navify::api::Playlist, Vec<Song>)>(&key)
         .expect("playlist");
-    assert_eq!(left.iter().map(|s| s.id.as_str()).collect::<String>(), "ca");
+    assert_eq!(left.iter().map(|s| s.id.as_ref()).collect::<String>(), "ca");
     assert_eq!((p.song_count, p.duration), (2, 120.0));
     app.lib_find = Some("P".into());
     let _ = app.update(Message::MenuClose);
@@ -251,7 +256,7 @@ async fn queue_and_pages_stay_in_order() {
     let _ = app.update(Message::Shuffle);
     assert_eq!(ids(&app), "abxycdef");
     let _ = app.update(Message::Next(true));
-    assert_eq!(app.current_song().map(|s| s.id.as_str()), Some("x"));
+    assert_eq!(app.current_song().map(|s| s.id.as_ref()), Some("x"));
     app.cfg.settings.queue_skip = "a,b,c,d,e,f".into();
     let _ = app.update(Message::Shuffle);
     let titled = ["a", "b", "c"].map(|t| parse(json!({"id": t, "title": t})).expect("song"));
@@ -271,7 +276,7 @@ async fn queue_and_pages_stay_in_order() {
     load(&mut app, "albums", 100, page(100));
     load(&mut app, "albums", 100, page(100));
     let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
-    assert!(p.0.len() == 200 && p.0[150].id == "150");
+    assert!(p.0.len() == 200 && p.0[150].id.as_ref() == "150");
     assert_eq!(app.sel, Some(("albums".into(), 5)));
     let old = snap
         .downcast_ref::<(Vec<Album>, usize)>()
@@ -281,7 +286,7 @@ async fn queue_and_pages_stay_in_order() {
     first[0].name = "New".into();
     load(&mut app, "albums", 0, (first, 300usize));
     let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
-    assert!(p.0.len() == 200 && p.0[0].name == "New" && p.0[150].id == "150");
+    assert!(p.0.len() == 200 && p.0[0].name.as_ref() == "New" && p.0[150].id.as_ref() == "150");
     let mut first: Vec<Album> = items((0..100).map(|i| i.to_string()));
     first[0].id = "changed".into();
     load(&mut app, "albums", 0, (first, 300usize));
@@ -483,7 +488,7 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     let _ = a.update(Message::Nav("liked".into()));
     let old = a.cache["lib"].1.clone();
     let _ = a.update(Message::Star(
-        ["a", "b", "a", "c"].map(String::from).into(),
+        ["a", "b", "a", "c"].map(Arc::from).into(),
         true,
     ));
     let _ = a.update(Message::Star(vec!["b".into()], false));
@@ -495,5 +500,5 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     );
     let l = a.data::<Lib>("lib").expect("library");
     assert_eq!(l.songs.len(), 2);
-    assert!(l.songs.iter().map(|s| s.id.as_str()).eq(["c", "a"]));
+    assert!(l.songs.iter().map(|s| s.id.as_ref()).eq(["c", "a"]));
 }

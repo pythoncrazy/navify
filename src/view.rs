@@ -1118,7 +1118,7 @@ fn player_bar(app: &App) -> El<'_> {
     let left = song.filter(|_| !app.full).map(|s| {
         let on = app.is_starred(&s.id, s.starred);
         let radio = !s.url.is_empty();
-        let title = theme::ulink(&s.title, tw, 14.0, Normal, TEXT, album_of(s));
+        let title = theme::ulink(&*s.title, tw, 14.0, Normal, TEXT, album_of(s));
         let label = ["Add to Liked Songs", "Remove from Liked Songs"][usize::from(on)];
         let like = Message::Star(vec![s.id.clone()], !on);
         let art = btn(cover(app, &s.cover, 56.0, false), Message::Panel(1));
@@ -1409,7 +1409,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
                 let have = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{pid}"));
                 let have = have.map_or(&[][..], |p| &p.1[..]);
                 let new = ids.iter().filter(|id| !have.iter().any(|s| &s.id == *id));
-                let new: Vec<String> = new.cloned().collect();
+                let new: Vec<_> = new.cloned().collect();
                 let (some, yes, ok, text) = match new.is_empty() {
                     true => ("Add anyway", "Don't add", Message::MenuClose, "This is"),
                     false => (
@@ -1578,7 +1578,7 @@ pub fn view(app: &App) -> El<'_> {
         let top = s.and_then(|s| app.covers.color(&s.cover));
         let w = app.view_size().0 - 428.0;
         let info = s.map(|s| {
-            let lines = column![theme::ell(&s.title, w, 64.0, Black)];
+            let lines = column![theme::ell(&*s.title, w, 64.0, Black)];
             let lines = lines.push(artists_line(&s.artists, 24.0, w)).spacing(8);
             row![cover(app, &s.cover, 300.0, false), lines]
                 .spacing(32)

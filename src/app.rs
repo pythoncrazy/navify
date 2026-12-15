@@ -14,7 +14,7 @@ use navify_audio::Track;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
-use crate::api::{Album, Artist, Info, Playlist, Session, Song, Trio};
+use crate::api::{Album, Artist, Id, Info, Playlist, Session, Song, Trio};
 use crate::config::{self, Config};
 use crate::media;
 
@@ -49,7 +49,7 @@ pub(crate) struct Catalog {
     orders: RefCell<HashMap<String, Arc<Vec<u32>>>>,
     ids: Vec<u32>,
     has_dirs: bool,
-    likes: Option<[HashSet<Box<str>>; 3]>,
+    likes: Option<[HashSet<Id>; 3]>,
 }
 
 impl Catalog {
@@ -190,7 +190,7 @@ fn by_id<'a, T>(rows: &'a [T], ids: &[u32], id: &str, key: impl Fn(&T) -> &str) 
 
 fn releases(albums: &mut [Album]) {
     albums.sort_by_cached_key(|a| {
-        std::cmp::Reverse(a.release_date.clone().max(format!("{:04}", a.year)))
+        std::cmp::Reverse(a.release_date.to_string().max(format!("{:04}", a.year)))
     });
 }
 
@@ -408,7 +408,7 @@ impl std::ops::Index<usize> for Queue {
 }
 
 type PlView = (String, Option<String>, u8, usize, Option<Arc<Vec<u32>>>);
-type Lists = HashMap<String, (String, Vec<String>)>;
+type Lists = HashMap<Id, (String, Vec<Id>)>;
 type EditResult = oneshot::Receiver<Result<(), String>>;
 type Run = dyn Fn(&mut App) -> Task<Message> + Send + Sync;
 
@@ -688,21 +688,21 @@ pub enum Message {
     Shuffle,
     Vol(f32),
     Step(bool, f32),
-    Star(Vec<String>, bool),
-    Favorite(usize, String, bool),
-    Rate(String, u8),
+    Star(Vec<Id>, bool),
+    Favorite(usize, Id, bool),
+    Rate(Id, u8),
     Queue(Vec<Song>, bool),
     QDel(usize),
     Menu(Box<MenuKind>),
     MenuBelow(Box<Message>, f32, f32),
     MenuClose,
-    PlAdd(String, Vec<String>),
-    AddCtx(String, String),
+    PlAdd(Id, Vec<Id>),
+    AddCtx(String, Id),
     LibMenu(String),
-    PlNew(String, Vec<String>),
-    PlDel(String),
+    PlNew(String, Vec<Id>),
+    PlDel(Id),
     PlRemove(Vec<usize>),
-    Radio(String),
+    Radio(Id),
     Panel(u8),
     Drag(Option<u8>),
     LField(u8, String),
@@ -715,8 +715,8 @@ pub enum Message {
     ClearCache,
     Close,
     Noop,
-    Edit(String, String, String, bool),
-    Modal(String, u8),
+    Edit(Id, String, String, bool),
+    Modal(Id, u8),
     PlayCtx(String, u8),
     Warm(String),
     RowMenu(String, usize),
@@ -853,11 +853,11 @@ pub struct App {
     since: Option<Instant>,
     listen_seq: u64,
     pub loaded: bool,
-    pub starred: HashMap<String, bool>,
-    other_stars: [HashMap<String, bool>; 2],
+    pub starred: HashMap<Id, bool>,
+    other_stars: [HashMap<Id, bool>; 2],
     star_writes: usize,
-    pub ratings: HashMap<String, u8>,
-    pub plays: HashMap<String, u32>,
+    pub ratings: HashMap<Id, u8>,
+    pub plays: HashMap<Id, u32>,
     pub search_q: String,
     search_stop: [Option<iced::task::Handle>; 2],
     pub menu: Option<Menu>,
@@ -882,7 +882,7 @@ pub struct App {
     pub muted: bool,
     pub login: Login,
     pub hidden: bool,
-    pub modal: Option<(String, u8)>,
+    pub modal: Option<(Id, u8)>,
     pub held: Option<Message>,
     expired: (Vec<String>, Option<Instant>),
     pub recording: Option<&'static str>,
@@ -1130,7 +1130,7 @@ impl App {
 
     pub fn playlist(&self, id: &str) -> Option<&Playlist> {
         let lib = self.data::<Lib>("lib");
-        let p = lib.and_then(|l| l.playlists.iter().find(|p| p.id == id));
+        let p = lib.and_then(|l| l.playlists.iter().find(|p| p.id.as_ref() == id));
         let key = format!("playlist:{id}");
         p.or_else(|| Some(&self.data::<(Playlist, Vec<Song>)>(&key)?.0))
     }
@@ -1385,11 +1385,11 @@ impl App {
     }
 
     fn edit_pl(&mut self, id: &str, f: impl Fn(&mut Playlist)) {
-        let mine = |p: &&mut Playlist| p.id == id;
+        let mine = |p: &&mut Playlist| p.id.as_ref() == id;
         self.edit::<Lib>("lib", |l| l.playlists.iter_mut().filter(mine).for_each(f));
     }
 
-    fn pl_send(&mut self, pid: String, add: Vec<String>, rm: Vec<usize>) -> Task<Message> {
+    fn pl_send(&mut self, pid: Id, add: Vec<Id>, rm: Vec<usize>) -> Task<Message> {
         self.menu = None;
         let key = format!("playlist:{pid}");
         let cached = self
@@ -1492,7 +1492,7 @@ impl App {
         Task::batch([sent, self.toast(&done)])
     }
 
-    fn pl_fresh(&self, id: String, old: String, n: u8) -> Task<Message> {
+    fn pl_fresh(&self, id: Id, old: String, n: u8) -> Task<Message> {
         fn hash(c: &str) -> &str {
             c.split_once('#').map_or("", |x| x.1)
         }
@@ -1514,9 +1514,9 @@ impl App {
         self.call(load, "Could not load the playlists.", ok)
     }
 
-    fn find_songs<'a>(&'a self, ids: &'a [String]) -> impl Iterator<Item = Option<&'a Song>> + 'a {
+    fn find_songs<'a>(&'a self, ids: &'a [Id]) -> impl Iterator<Item = Option<&'a Song>> + 'a {
         let mut by: HashMap<&str, Option<&Song>> =
-            ids.iter().map(|id| (id.as_str(), None)).collect();
+            ids.iter().map(|id| (id.as_ref(), None)).collect();
         let lists = self
             .cache
             .values()
@@ -1536,10 +1536,10 @@ impl App {
             if left == 0 {
                 break;
             }
-            if single.is_some_and(|id| *id != s.id) {
+            if single.is_some_and(|id| id.as_ref() != s.id.as_ref()) {
                 continue;
             }
-            if let Some(slot) = by.get_mut(s.id.as_str())
+            if let Some(slot) = by.get_mut(s.id.as_ref())
                 && slot.is_none()
             {
                 *slot = Some(s);
@@ -1547,7 +1547,7 @@ impl App {
             }
         }
         ids.iter()
-            .map(move |id| by[id.as_str()].or_else(|| self.catalog.as_ref()?.song(id)))
+            .map(move |id| by[id.as_ref()].or_else(|| self.catalog.as_ref()?.song(id)))
     }
 
     fn find_album(&self, id: &str) -> Option<Album> {
@@ -1569,7 +1569,7 @@ impl App {
                 .flatten()
         });
         cached
-            .find(|a| a.id == id)
+            .find(|a| a.id.as_ref() == id)
             .or_else(|| self.catalog.as_ref()?.album(id))
             .cloned()
     }
@@ -1599,7 +1599,7 @@ impl App {
 
     fn star(
         &mut self,
-        ids: &[Vec<String>; 3],
+        ids: &[Vec<Id>; 3],
         on: bool,
         data: &mut Trio,
         positions: &mut [Vec<usize>; 3],
@@ -1613,7 +1613,7 @@ impl App {
             map.extend(group.iter().cloned().map(|id| (id, on)));
         }
         struct Edit<'a> {
-            ids: &'a [Vec<String>; 3],
+            ids: &'a [Vec<Id>; 3],
             on: bool,
             positions: &'a mut [Vec<usize>; 3],
             undo: Option<&'a mut [Vec<bool>; 3]>,
@@ -1635,7 +1635,7 @@ impl App {
                 let selected = || {
                     ids.iter()
                         .enumerate()
-                        .map(|(i, s)| (s.as_str(), i))
+                        .map(|(i, s)| (s.as_ref(), i))
                         .collect::<HashMap<_, _>>()
                 };
                 let Some(changed) = undo else {
@@ -1970,9 +1970,9 @@ impl App {
         let lib = page.as_ref().and_then(|v| v.downcast_ref::<Lib>());
         if let (Some(l), Some(c)) = (lib, &mut self.catalog) {
             c.likes = Some([
-                l.artists.iter().map(|x| Box::from(&*x.id)).collect(),
-                l.albums.iter().map(|x| Box::from(x.id.as_str())).collect(),
-                l.songs.iter().map(|x| Box::from(x.id.as_str())).collect(),
+                l.artists.iter().map(|x| x.id.clone()).collect(),
+                l.albums.iter().map(|x| x.id.clone()).collect(),
+                l.songs.iter().map(|x| x.id.clone()).collect(),
             ]);
         }
         self.cache.retain(|key, (_, data)| {
@@ -2105,7 +2105,7 @@ impl App {
         let format = Some(st.transcode_format.as_str()).filter(|f| !f.is_empty());
         let (url, transcoded) = s.stream_url(song, format, st.transcode_max_bitrate);
         Track {
-            id: song.id.clone(),
+            id: song.id.to_string(),
             url,
             gain: self.gain(song),
             transcoded,
@@ -2150,7 +2150,7 @@ impl App {
         let mut scratch = String::new();
         move |s| {
             words.is_empty()
-                || ![s.title.as_str(), &s.artist, &s.album, &s.genre]
+                || ![s.title.as_ref(), &s.artist, &s.album, &s.genre]
                     .into_iter()
                     .any(|field| {
                         scratch.clear();
@@ -2368,7 +2368,7 @@ impl App {
             return Task::none();
         }
         let seq = self.play_seq;
-        let ok = move |a: &mut App, (songs, cur, pos): (Vec<Song>, String, u64)| {
+        let ok = move |a: &mut App, (songs, cur, pos): (Vec<Song>, Id, u64)| {
             if seq != a.play_seq || !a.cfg.settings.queue_sync {
                 return Task::none();
             }
@@ -2823,9 +2823,9 @@ impl App {
                 let distinct: HashSet<_> = all.filter(|g| !g.is_empty()).collect();
                 let mut all: Vec<_> = distinct.into_iter().collect();
                 all.sort_by_cached_key(|g| (low(g), *g));
-                let all = all
-                    .into_iter()
-                    .map(|g| crate::api::Genre { name: g.clone() });
+                let all = all.into_iter().map(|g| crate::api::Genre {
+                    name: g.to_string(),
+                });
                 Arc::new(all.collect::<Vec<_>>())
             }
             ("genre", g) => {
@@ -3107,7 +3107,7 @@ impl App {
             p.set_crossfade(self.cfg.settings.crossfade_secs);
         }
         let song = self.current_song();
-        let id = song.map_or("", |s| s.id.as_str());
+        let id = song.map_or("", |s| s.id.as_ref());
         let track = id != self.os.0;
         let playback = track || self.playing != self.os.1 || seek;
         let changed = had_art != self.os.2.is_some();
@@ -3148,7 +3148,7 @@ impl App {
         if metadata {
             let song = song.as_ref();
             let result = media.set_metadata(media::MediaMetadata {
-                title: song.map(|s| s.title.as_str()),
+                title: song.map(|s| s.title.as_ref()),
                 album: song.map(|s| &*s.album),
                 artist: song.map(|s| &*s.artist),
                 cover_url: self.os.2.as_deref(),
@@ -3174,7 +3174,7 @@ impl App {
     fn handle(&mut self, m: Message) -> Task<Message> {
         use window::Event as W;
         let st = &self.cfg.settings;
-        let q = (st.confirm_queue && !self.queue.is_empty()).then(|| (String::new(), 4));
+        let q = (st.confirm_queue && !self.queue.is_empty()).then(|| (Arc::from(""), 4));
         let hold = match &m {
             Message::Play(..) => q,
             Message::PlayAt(k, n) => {
@@ -3448,7 +3448,7 @@ impl App {
                     (self.sel, self.picked) = (None, BTreeSet::new());
                     self.hover = self.hover.take().filter(|h| !h.starts_with("liked#"));
                 }
-                let mut kinds: [Vec<String>; 3] = Default::default();
+                let mut kinds: [Vec<Id>; 3] = Default::default();
                 let mut undo: [Vec<bool>; 3] = Default::default();
                 let mut data = Trio::default();
                 let mut seen = HashSet::new();
@@ -3456,7 +3456,7 @@ impl App {
                 let mut found = self.find_songs(if lookup { &ids } else { &[] });
                 for id in &ids {
                     let song = found.next().flatten();
-                    if !seen.insert(id.as_str()) {
+                    if !seen.insert(id.as_ref()) {
                         continue;
                     }
                     let (k, was) = if let Some(s) = song {
@@ -3716,7 +3716,7 @@ impl App {
                 return Task::batch([back, self.send(del, "Could not delete the playlist.", undo)]);
             }
             Message::PlRemove(mut idx) => {
-                let Some(pid) = self.route.strip_prefix("playlist:").map(str::to_string) else {
+                let Some(pid) = self.route.strip_prefix("playlist:").map(Arc::from) else {
                     return Task::none();
                 };
                 idx.sort_unstable();
@@ -3917,7 +3917,7 @@ impl App {
             }
             Message::AddCtx(route, pid) => {
                 self.menu = None;
-                let add = move |a: &mut App, ids: Vec<String>, src| {
+                let add = move |a: &mut App, ids: Vec<Id>, src| {
                     if ids.is_empty() {
                         return a.toast("Nothing to add.");
                     }
@@ -4289,7 +4289,12 @@ impl App {
             navify_audio::Event::Started(id) => {
                 let done = self.listen(false);
                 let next = self.next_index(false);
-                let at = |n: &usize| self.queue.get(self.real_at(*n)).is_some_and(|s| s.id == id);
+                let at = |n: &usize| {
+                    self.queue
+                        .get(self.real_at(*n))
+                        .is_some_and(|s| s.id.as_ref() == id)
+                };
+
                 let mut rest = (self.index + 1..self.queue.len()).chain(0..self.index);
                 let n = next.filter(at).or_else(|| rest.find(at));
                 self.index = n.unwrap_or(self.index);
@@ -4322,7 +4327,7 @@ impl App {
             let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
             let sort = if id.is_empty() { "name" } else { id };
             Ok::<_, anyhow::Error>(match kind {
-                "album" => s.album(id).await.map(|(a, v)| (v, a.name))?,
+                "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
                 "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
                 "artist" => {
                     let name = match artist {
@@ -4677,7 +4682,7 @@ pub const KEYS: [KeyAction; 27] = [
     ("shortcuts", "Keyboard shortcuts", "C+/", || {
         act(|a| match a.modal {
             Some((_, 3)) => a.modal = None,
-            _ => a.modal = Some((String::new(), 3)),
+            _ => a.modal = Some((Arc::from(""), 3)),
         })
     }),
     ("close", "Close the window", "C+W", || Message::CloseWindow),
@@ -5066,7 +5071,7 @@ fn layer_focus(
 fn song_list(v: &AnyData) -> Option<(&[Song], &str)> {
     [
         v.downcast_ref::<(Album, Vec<Song>)>()
-            .map(|(a, s)| (&s[..], a.name.as_str())),
+            .map(|(a, s)| (&s[..], a.name.as_ref())),
         v.downcast_ref::<(Playlist, Vec<Song>)>()
             .map(|(p, s)| (&s[..], p.name.as_str())),
         v.downcast_ref::<Page<Song>>()
@@ -5215,7 +5220,7 @@ fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
     let mut a = test_app();
     let songs = (0..24)
         .map(|i| Song {
-            id: i.to_string(),
+            id: i.to_string().into(),
             album_id: if i % 2 == 0 { "z" } else { "a" }.into(),
             artist_id: "x".into(),
             play_count: i % 3,
@@ -5233,14 +5238,14 @@ fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
     assert_eq!(a.cover_key("z"), "z#art");
     let page = a.seed("album:z").expect("preview");
     let (_, tracks) = page.downcast_ref::<(Album, Vec<Song>)>().expect("album");
-    assert!(tracks.iter().map(|s| s.id.as_str()).eq([
+    assert!(tracks.iter().map(|s| s.id.as_ref()).eq([
         "2", "6", "10", "14", "18", "22", "0", "4", "8", "12", "16", "20"
     ]));
     let top = a.local("top:x").expect("top");
     let top = top.downcast_ref::<Vec<Song>>().expect("tracks");
     assert!(
         top.iter()
-            .map(|s| s.id.as_str())
+            .map(|s| s.id.as_ref())
             .eq(["2", "5", "8", "11", "14", "17", "20", "23", "1", "4"])
     );
 }
@@ -5361,7 +5366,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     assert_eq!(a.star_state(1, "a"), Some(true));
     assert_eq!(a.star_state(2, "a"), Some(false));
     assert_eq!(a.star_state(0, "a"), None);
-    assert_eq!(a.current_song().expect("playing").id, "a");
+    assert_eq!(a.current_song().expect("playing").id.as_ref(), "a");
     let key = "playlist:p";
     let p = Playlist {
         id: "p".into(),
@@ -5380,11 +5385,11 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     assert_eq!((a.index, a.source.as_str()), (2, "Mix"));
     let _ = a.update(Message::PlRemove(vec![0]));
     assert_eq!(a.songs_of(key).expect("playlist").0.len(), 2);
-    assert!(a.queue.iter().map(|s| s.id.as_str()).eq(["a", "b", "b"]));
+    assert!(a.queue.iter().map(|s| s.id.as_ref()).eq(["a", "b", "b"]));
     let _ = a.update(Message::Queue(vec![song("x")], false));
     let _ = a.update(Message::QDel(1));
-    assert!(a.queue.iter().map(|s| s.id.as_str()).eq(["a", "b", "x"]));
-    assert_eq!(a.current_song().expect("playing").id, "b");
+    assert!(a.queue.iter().map(|s| s.id.as_ref()).eq(["a", "b", "x"]));
+    assert_eq!(a.current_song().expect("playing").id.as_ref(), "b");
     let _ = a.update(Message::PlayAt(key.into(), 1));
     let _ = a.update(Message::QDel(0));
     let rows = a.songs_of(key).expect("playlist").0;
@@ -5394,7 +5399,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     q.insert(1, vec![song("x")]);
     q.remove(2);
     assert!(std::ptr::eq(&saved[2], &q[2]));
-    assert!(q.iter().map(|s| s.id.as_str()).eq(["a", "x", "b"]));
+    assert!(q.iter().map(|s| s.id.as_ref()).eq(["a", "x", "b"]));
 }
 
 #[cfg(test)]
@@ -5418,7 +5423,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     };
     a.cache
         .insert("lib".into(), (Instant::now(), Arc::new(lib)));
-    let entries = ["b", "a", "b"].map(String::from).into();
+    let entries = ["b", "a", "b"].map(Arc::from).into();
     let lists = Lists::from([("p".into(), ("v1".into(), entries))]);
     a.cache
         .insert("lists".into(), (Instant::now(), Arc::new(lists)));
@@ -5431,9 +5436,9 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let empty = Arc::new((Vec::<Song>::new(), 0usize));
     let _ = a.update(Message::Loaded("songs".into(), 0, Ok(empty)));
     let _ = a.update(Message::PlayAt("songs".into(), 1));
-    let ids = |q: &Queue| q.iter().map(|s| s.id.as_str()).collect::<String>();
+    let ids = |q: &Queue| q.iter().map(|s| s.id.as_ref()).collect::<String>();
     assert_eq!(ids(&a.queue), "bca");
-    assert_eq!(a.current_song().expect("playing").id, "c");
+    assert_eq!(a.current_song().expect("playing").id.as_ref(), "c");
     assert!(std::ptr::eq(
         &a.queue[1],
         &a.catalog.as_ref().expect("catalog").data.2[2]
@@ -5445,19 +5450,19 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     assert_eq!(ids(&saved), "bca");
     a.qmove = Some((3, 2));
     let _ = a.q_drop();
-    assert_eq!(a.queue[2].id, "a");
+    assert_eq!(a.queue[2].id.as_ref(), "a");
     let _ = a.update(Message::QDel(0));
-    assert_eq!(a.current_song().expect("playing").id, "c");
+    assert_eq!(a.current_song().expect("playing").id.as_ref(), "c");
     a.cfg.settings.queue_skip = "A".into();
     let _ = a.update(Message::PlayAt("songs".into(), 2));
     assert_eq!(a.queue.len(), 1);
-    assert_eq!(a.queue[0].id, "a");
+    assert_eq!(a.queue[0].id.as_ref(), "a");
     a.cfg.settings.queue_skip.clear();
     let _ = a.update(Message::PlayCtx("songs".into(), 0));
     assert_eq!(a.queue.len(), 3);
     let _ = a.update(Message::Nav("playlist:p".into()));
     let rows = a.songs_of("playlist:p").expect("playlist").0;
-    assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
+    assert!(rows.iter().map(|s| s.id.as_ref()).eq(["b", "a", "b"]));
     let key = "playlist:p";
     let old = a.cache[key].1.clone();
     let lib = a.data::<Lib>("lib").expect("library").clone();
@@ -5494,13 +5499,17 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     );
     let _ = a.update(copy());
     let rows = a.songs_of(key).expect("destination").0;
-    assert!(rows.iter().map(|s| s.id.as_str()).eq(["b", "a", "b"]));
+    assert!(rows.iter().map(|s| s.id.as_ref()).eq(["b", "a", "b"]));
     let old = a.cache["playlist:p"].1.clone();
     drop(a.refresh_pages(true));
     assert!(!Arc::ptr_eq(&old, &a.cache["playlist:p"].1));
     let _ = a.type_search("Z".into(), true, false);
     assert_eq!(
-        crate::pages::add_songs(&a).next().expect("local match").id,
+        crate::pages::add_songs(&a)
+            .next()
+            .expect("local match")
+            .id
+            .as_ref(),
         "a"
     );
     assert!(!a.pending.contains("search:Z#0"));
@@ -5509,7 +5518,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let empty = Arc::new(Trio::default());
     let _ = a.update(Message::Loaded("search:Z".into(), 0, Ok(empty)));
     let kept = a.data::<Trio>("search:Z").expect("local match kept");
-    assert_eq!(kept.2.first().expect("a song").id, "a");
+    assert_eq!(kept.2.first().expect("a song").id.as_ref(), "a");
     let current = a.current_song().expect("playing").clone();
     let id = current.id.clone();
     a.starred.insert(id.clone(), false);
@@ -5556,20 +5565,20 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     a.cache
         .insert("songs".into(), (Instant::now(), Arc::new(page)));
     for m in [
-        Message::Star(["b", "d", "b"].map(String::from).into(), true),
+        Message::Star(["b", "d", "b"].map(Arc::from).into(), true),
         Message::Favorite(2, "b".into(), false),
         Message::Favorite(1, "b".into(), false),
         Message::Favorite(0, "b".into(), false),
-        Message::Star(["a", "c"].map(String::from).into(), false),
-        Message::Star(ids.map(String::from).into(), false),
+        Message::Star(["a", "c"].map(Arc::from).into(), false),
+        Message::Star(ids.map(Arc::from).into(), false),
     ] {
         a.toast = None;
         let t = a.update(m);
         drain(&mut a, t, |_| false).await;
         assert!(a.toast.is_some());
         let l = a.data::<Lib>("lib").expect("library");
-        assert!(l.songs.iter().map(|x| x.id.as_str()).eq(ids));
-        assert!(l.albums.iter().map(|x| x.id.as_str()).eq(ids));
+        assert!(l.songs.iter().map(|x| x.id.as_ref()).eq(ids));
+        assert!(l.albums.iter().map(|x| x.id.as_ref()).eq(ids));
         assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
         assert!(a.is_starred("b", true) && !a.is_starred("d", false));
     }

@@ -152,7 +152,7 @@ fn song_and_album_parse_from_native_and_subsonic_json() -> Result<()> {
         (json!({}), "", ""),
     ] {
         let a: Album = api::parse(json!({"id": "al1", "releaseDate": d}))?;
-        assert_eq!(a.release_date, day);
+        assert_eq!(a.release_date.as_ref(), day);
         assert_eq!(navify::pages::date(&a.release_date, true), text);
     }
     assert_eq!(
@@ -223,7 +223,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     assert_eq!(native, same(&s).await?);
     read_suite(&s).await?;
     let songs = s.songs("name", 0, 4).await?.0;
-    let ids: Vec<String> = songs.into_iter().map(|x| x.id).collect();
+    let ids: Vec<_> = songs.into_iter().map(|x| x.id).collect();
     let starred = async || Ok::<_, Error>(s.starred().await?.2.iter().any(|x| x.id == ids[0]));
     let album = s.albums("name", &[], 0, 1).await?.0.remove(0).id;
     let liked = async || Ok::<_, Error>(s.starred().await?.1.iter().any(|x| x.id == album));
@@ -355,16 +355,21 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
         albums
             .iter()
             .enumerate()
-            .all(|(i, a)| a.id == i.to_string())
+            .all(|(i, a)| a.id.as_ref() == i.to_string())
     );
-    assert!(songs.iter().enumerate().all(|(i, s)| s.id == i.to_string()));
+    assert!(
+        songs
+            .iter()
+            .enumerate()
+            .all(|(i, s)| s.id.as_ref() == i.to_string())
+    );
     for (off, n, total) in [(0, 100, 101), (1300, 100, 1401), (1400, 3, 1403)] {
         let (v, t) = s.songs("name", off, 100).await?;
         assert_eq!((v.len(), t), (n, total));
         assert!(
             v.iter()
                 .enumerate()
-                .all(|(i, s)| s.id == (off + i).to_string())
+                .all(|(i, s)| s.id.as_ref() == (off + i).to_string())
         );
     }
     Ok(())
@@ -393,7 +398,12 @@ async fn play_all_follows_server_page_limits() -> Result<()> {
     });
     let songs = s.all_songs("name").await?;
     assert_eq!(songs.len(), 5003);
-    assert!(songs.iter().enumerate().all(|(i, s)| s.id == i.to_string()));
+    assert!(
+        songs
+            .iter()
+            .enumerate()
+            .all(|(i, s)| s.id.as_ref() == i.to_string())
+    );
     let s = fixture(false, |_| {
         ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a"}]}}}"#)
     });
@@ -432,7 +442,7 @@ fn local_search_preserves_rank_and_stable_ties() {
         api::find(&t, &h, q, n)
             .2
             .into_iter()
-            .map(|s| s.id)
+            .map(|s| s.id.as_ref().to_owned())
             .collect::<String>()
     };
     assert_eq!(ids("CAFE", 8), "fdecba");

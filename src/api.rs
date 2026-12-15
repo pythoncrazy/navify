@@ -62,7 +62,7 @@ pub struct Genre {
 #[serde(default, rename_all = "camelCase")]
 pub struct Artist {
     #[serde(deserialize_with = "pooled")]
-    pub id: Arc<str>,
+    pub id: Id,
     #[serde(deserialize_with = "pooled")]
     pub name: Arc<str>,
     #[serde(deserialize_with = "round", skip_serializing_if = "str::is_empty")]
@@ -79,17 +79,21 @@ pub struct Artist {
     pub music_brainz_id: String,
 }
 
-type Pool = (HashSet<Arc<str>>, HashSet<Arc<[Artist]>>);
+type Pool = (
+    hashbrown::HashMap<Arc<str>, ()>,
+    hashbrown::HashSet<Arc<[Artist]>>,
+);
 tokio::task_local! { pub(crate) static POOL: RefCell<Pool>; }
 
 fn intern(s: &str) -> Arc<str> {
+    use hashbrown::hash_map::RawEntryMut;
     POOL.try_with(|p| {
         let pool = &mut p.borrow_mut().0;
-        pool.get(s).cloned().unwrap_or_else(|| {
-            let item: Arc<str> = s.into();
-            pool.insert(item.clone());
-            item
-        })
+        let hash = pool.hasher().hash_one(s);
+        match pool.raw_entry_mut().from_hash(hash, |id| &**id == s) {
+            RawEntryMut::Occupied(entry) => entry.key().clone(),
+            RawEntryMut::Vacant(entry) => entry.insert_hashed_nocheck(hash, s.into(), ()).0.clone(),
+        }
     })
     .unwrap_or_else(|_| s.into())
 }
@@ -116,6 +120,14 @@ fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> 
     Ok(intern(&Text::deserialize(d)?.0))
 }
 
+fn boxed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<str>, D::Error> {
+    Ok(Text::deserialize(d)?.0.into())
+}
+
+fn shared<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+    Ok(Text::deserialize(d)?.0.into())
+}
+
 fn round<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
     let Text(s) = Text::deserialize(d)?;
     Ok(if s.is_empty() || s.starts_with("o:") {
@@ -137,12 +149,22 @@ impl Artist {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Album {
-    pub id: String,
-    pub name: String,
-    #[serde(alias = "albumArtist", skip_serializing_if = "is_default")]
-    pub artist: String,
-    #[serde(alias = "albumArtistId", skip_serializing_if = "is_default")]
-    pub artist_id: String,
+    #[serde(deserialize_with = "pooled")]
+    pub id: Id,
+    #[serde(deserialize_with = "pooled")]
+    pub name: Arc<str>,
+    #[serde(
+        alias = "albumArtist",
+        deserialize_with = "pooled",
+        skip_serializing_if = "is_default"
+    )]
+    pub artist: Arc<str>,
+    #[serde(
+        alias = "albumArtistId",
+        deserialize_with = "pooled",
+        skip_serializing_if = "is_default"
+    )]
+    pub artist_id: Id,
     #[serde(alias = "maxYear", skip_serializing_if = "is_default")]
     pub year: u32,
     #[serde(skip_serializing_if = "is_default")]
@@ -160,11 +182,14 @@ pub struct Album {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub release_types: Vec<String>,
     #[serde(skip_serializing_if = "is_default")]
-    pub release_date: String,
+    #[serde(deserialize_with = "pooled")]
+    pub release_date: Arc<str>,
     #[serde(alias = "createdAt", skip_serializing_if = "is_default")]
-    pub created: String,
+    #[serde(deserialize_with = "pooled")]
+    pub created: Arc<str>,
     #[serde(skip_serializing_if = "is_default")]
-    pub genre: String,
+    #[serde(deserialize_with = "pooled")]
+    pub genre: Arc<str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<Genre>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -177,19 +202,21 @@ pub struct Album {
 
 impl Album {
     pub(crate) fn by(&self, id: &str) -> bool {
-        self.artist_id == id || self.album_artists.iter().any(|a| *a.id == *id)
+        self.artist_id.as_ref() == id || self.album_artists.iter().any(|a| *a.id == *id)
     }
 
-    pub(crate) fn genre_names(&self) -> impl Iterator<Item = &String> {
-        self.genres.iter().map(|g| &g.name).chain([&self.genre])
+    pub(crate) fn genre_names(&self) -> impl Iterator<Item = &str> {
+        self.genres.iter().map(|g| &*g.name).chain([&*self.genre])
     }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Song {
-    pub id: String,
-    pub title: String,
+    #[serde(deserialize_with = "shared")]
+    pub id: Id,
+    #[serde(deserialize_with = "boxed")]
+    pub title: Box<str>,
     #[serde(alias = "trackNumber", skip_serializing_if = "is_default")]
     pub track: u32,
     #[serde(rename = "discNumber", skip_serializing_if = "is_default")]
@@ -203,7 +230,7 @@ pub struct Song {
     #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub artist: Arc<str>,
     #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
-    pub artist_id: Arc<str>,
+    pub artist_id: Id,
     #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub genre: Arc<str>,
     #[serde(skip_serializing_if = "is_default")]
@@ -239,7 +266,8 @@ pub struct Song {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Playlist {
-    pub id: String,
+    #[serde(deserialize_with = "shared")]
+    pub id: Id,
     pub name: String,
     #[serde(skip_serializing_if = "is_default")]
     pub comment: String,
@@ -493,6 +521,8 @@ fn rows<T: Data>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
 }
 
 type Index = (String, Vec<u32>);
+
+pub type Id = Arc<str>;
 
 pub type Hay = [Index; 3];
 
@@ -1395,7 +1425,7 @@ impl Session {
         self.act("scrobble", q).await
     }
 
-    pub async fn star(&self, [songs, albums, artists]: &[Vec<String>; 3], on: bool) -> Result<()> {
+    pub async fn star(&self, [songs, albums, artists]: &[Vec<Id>; 3], on: bool) -> Result<()> {
         let method = if on { "star" } else { "unstar" };
         let mut url = self.api_url(method, &Value::Null);
         for (key, ids) in [("albumId", albums), ("artistId", artists), ("id", songs)] {
@@ -1409,7 +1439,7 @@ impl Session {
         self.act("setRating", json!({"id": id, "rating": n})).await
     }
 
-    pub async fn playlist_create(&self, name: &str, ids: &[String]) -> Result<Playlist> {
+    pub async fn playlist_create(&self, name: &str, ids: &[Id]) -> Result<Playlist> {
         let method = "createPlaylist";
         let mut url = self.api_url(method, &json!({"name": name}));
         url.query_pairs_mut()
@@ -1423,7 +1453,7 @@ impl Session {
         name: Option<&str>,
         comment: Option<&str>,
         public: Option<bool>,
-        add: &[String],
+        add: &[Id],
         remove: &[usize],
     ) -> Result<()> {
         let method = "updatePlaylist";
@@ -1439,16 +1469,16 @@ impl Session {
         self.act("deletePlaylist", json!({"id": id})).await
     }
 
-    pub async fn play_queue(&self) -> Result<(Vec<Song>, String, u64)> {
+    pub async fn play_queue(&self) -> Result<(Vec<Song>, Id, u64)> {
         let get = self.list("getPlayQueue", Value::Null, ["playQueue", "entry"]);
         let (v, entry) = POOL.scope(Default::default(), get).await?;
-        let current = v["current"].as_str().unwrap_or_default().to_string();
+        let current = intern(v["current"].as_str().unwrap_or_default());
         let pos = v["position"].as_u64().unwrap_or_default();
         Ok((entry, current, pos))
     }
 
-    pub async fn save_play_queue(&self, ids: &[String], current: &str, pos: u64) -> Result<()> {
-        self.save_queue_ids(ids.iter().map(String::as_str), current, pos)
+    pub async fn save_play_queue(&self, ids: &[Id], current: &str, pos: u64) -> Result<()> {
+        self.save_queue_ids(ids.iter().map(|id| id.as_ref()), current, pos)
             .await
     }
 

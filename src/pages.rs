@@ -277,7 +277,7 @@ fn card<'a>(
     app: &'a App,
     cid: &str,
     title: &'a str,
-    sub: String,
+    sub: impl Into<std::borrow::Cow<'a, str>>,
     route: String,
     k: MenuKind,
 ) -> El<'a> {
@@ -306,14 +306,14 @@ fn card<'a>(
     mouse_area(b).on_right_press(menu).on_enter(warm).into()
 }
 
-fn album_card<'a>(app: &'a App, a: &'a Album, sub: String) -> El<'a> {
+fn album_card<'a>(app: &'a App, a: &'a Album, sub: impl Into<std::borrow::Cow<'a, str>>) -> El<'a> {
     let k = MenuKind::Album(Box::new(a.clone()));
     card(app, &a.cover, &a.name, sub, format!("album:{}", a.id), k)
 }
 
 fn artist_card<'a>(app: &'a App, a: &'a Artist) -> El<'a> {
     let (r, k) = (format!("artist:{}", a.id), MenuKind::Artist(a.clone()));
-    card(app, &a.cover, &a.name, "Artist".into(), r, k)
+    card(app, &a.cover, &a.name, "Artist", r, k)
 }
 
 fn playlist_card<'a>(app: &'a App, p: &'a Playlist) -> El<'a> {
@@ -402,7 +402,7 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bo
     };
     let tw = c.0 - if art { 52.0 } else { 0.0 };
     let half = [tw, tw / 2.0 - 8.0][usize::from(compact)];
-    let name = ell(&s.title, half, 16.0, Normal).color(fg);
+    let name = ell(&*s.title, half, 16.0, Normal).color(fg);
     let by = (!pop).then(|| artists_line(&s.artists, 14.0, half));
     let title: El = match compact {
         true => row![name.width(half), by]
@@ -611,7 +611,7 @@ fn disc_rows<'a>(
     (0..idx.len()).map(move |i| {
         let a = &albums[idx[i]];
         let n = lengths
-            .get(a.id.as_str())
+            .get(a.id.as_ref())
             .copied()
             .unwrap_or(a.song_count as usize);
         let h = DISC_HEAD + n as f32 * rh + 64.0;
@@ -720,7 +720,7 @@ fn release<'a>(app: &'a App, al: &'a Album, y: f32) -> El<'a> {
     let menu = dots(MenuKind::Album(Box::new(al.clone())));
     let heart = container(heart_btn(1, &al.id, on, 24.0)).width(24);
     let acts = row![play, heart, container(menu).width(24)].spacing(16);
-    let name = theme::ulink(&al.name, nw, 32.0, Bold, TEXT, open);
+    let name = theme::ulink(&*al.name, nw, 32.0, Bold, TEXT, open);
     let info = column![name, sub(meta, 14.0), Space::new().height(Fill)];
     let info = info.push(acts.align_y(Center)).spacing(8).height(136);
     let info = info.padding(padding::bottom(8));
@@ -876,9 +876,9 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         hov(m, tag, None).into()
     };
     let pins = pls.iter().take(3);
-    let pins = pins.map(|p| (&p.cover, &p.name, MenuKind::Playlist(p.clone())));
+    let pins = pins.map(|p| (&p.cover, &*p.name, MenuKind::Playlist(p.clone())));
     let recent = h[0].iter();
-    let recent = recent.map(|a| (&a.cover, &a.name, MenuKind::Album(Box::new(a.clone()))));
+    let recent = recent.map(|a| (&a.cover, &*a.name, MenuKind::Album(Box::new(a.clone()))));
     let rest = pins.chain(recent);
     let liked = tile(liked_art(th), "Liked Songs", "", None);
     let rest = rest.map(|(c, n, k)| tile(cover(app, c, th, false), n, c, Some(k)));
@@ -914,7 +914,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let mut cards = l
             .iter()
             .take(k)
-            .map(|a| album_card(app, a, a.artist.clone()));
+            .map(|a| album_card(app, a, a.artist.as_ref()));
         show(t, Some(format!("albums:{s}")), &mut cards)
     });
     let tiles = Column::from_vec(rows).spacing(gap);
@@ -1317,7 +1317,7 @@ fn sticky<'a>(app: &'a App, header: Option<(&'a str, Color, Option<Cols>)>) -> O
             .find(|r| r.0 + r.1 > off + 120.0)?
             .2;
         let key = format!("album:{}", al.id);
-        let title = ell(&al.name, app.main_w() - 120.0, 24.0, Bold);
+        let title = ell(&*al.name, app.main_w() - 120.0, 24.0, Bold);
         let head = row![play_btn(app, 48.0, &key), title].spacing(8);
         let head = head.align_y(Center);
         let head = bar(head.into(), theme::dark(head_color(app, &al.cover), 0.2));
@@ -1503,7 +1503,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let pick = newest.map(|x| {
         let px = app.grid().1 - 24.0;
         let tw = cut - PAD - px - 40.0;
-        let meta = column![ell(&x.name, tw, 16.0, Bold), sub(year_kind(x), 14.0)].spacing(4);
+        let meta = column![ell(&*x.name, tw, 16.0, Bold), sub(year_kind(x), 14.0)].spacing(4);
         let body = row![cover(app, &x.cover, px, false), meta].spacing(16);
         let b = button(body.align_y(Center)).padding(12).width(Fill);
         let b = b.style(theme::track(0.0)).on_press(go("album", &x.id));
@@ -1522,10 +1522,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let body = body.padding(padding::bottom(PAD * 2.0));
     let banner = banner(app, a);
     let follow = if on { "Following" } else { "Follow" };
-    let follow = theme::pill_btn(
-        bold(follow, 14.0),
-        Message::Favorite(0, a.id.to_string(), !on),
-    );
+    let follow = theme::pill_btn(bold(follow, 14.0), Message::Favorite(0, a.id.clone(), !on));
     let p = Page {
         art: if banner.is_some() {
             Space::new().into()
@@ -1634,7 +1631,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
         container(g).padding(Padding::from([0, 12]).top(27)).into()
     };
     let by = |a: &Album| match a.year {
-        0 => a.artist.clone(),
+        0 => a.artist.to_string(),
         y => format!("{y}{DOT}{}", a.artist),
     };
     let body: El = match tab {
@@ -1678,7 +1675,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
                 };
                 let ctx = || format!("{}:{id}", ["artist", "album"][k]);
                 let live = match k {
-                    2 => app.current_song().is_some_and(|x| x.id == *id),
+                    2 => app.current_song().is_some_and(|x| &*x.id == id),
                     _ => app.ctx == ctx() && app.current_song().is_some(),
                 };
                 let play = match (live, k) {
@@ -1844,7 +1841,7 @@ fn library<'a>(app: &'a App, kind: &str, arg: &'a str) -> El<'a> {
         rows.map(|v| {
             g(v.len(), &|n| {
                 let a = v.at(n);
-                album_card(app, a, a.artist.clone())
+                album_card(app, a, a.artist.as_ref())
             })
         })
     };
@@ -1897,7 +1894,7 @@ fn folders<'a>(app: &'a App) -> El<'a> {
         }
         Some(j) if !songs[j].url.is_empty() => {
             let s = &songs[j];
-            let play = Message::Play(vec![s.clone()], 0, s.title.clone());
+            let play = Message::Play(vec![s.clone()], 0, s.title.to_string());
             dir(i::RADIO, &s.title, &s.url, play)
         }
         Some(j) => track(app, &songs[j], j, &app.route, c, false),
@@ -2292,7 +2289,7 @@ pub fn now_playing<'a>(app: &'a App) -> El<'a> {
     let artist = bold(lead.map_or(&*s.artist, |a| &a.name), 16.0);
     let artist = btn(artist, go("artist", lead.map_or(&s.artist_id, |a| &a.id)));
     let radio = !s.url.is_empty();
-    let title = theme::ulink(&s.title, w - 40.0, 24.0, Bold, TEXT, album_of(s));
+    let title = theme::ulink(&*s.title, w - 40.0, 24.0, Bold, TEXT, album_of(s));
     let next = app.queue.get(app.real_at(app.index + 1)).map(|n| {
         let m = Message::Panel(2);
         let open = theme::ulink("Open queue", f32::INFINITY, 14.0, Bold, SUB, m);
@@ -2629,9 +2626,9 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
     let user = app.session.as_ref().map(|s| &s.server);
     let queue = |r: &str| it(i::LISTPLUS, "Add to queue", Message::PlayCtx(r.into(), 2));
     let ids = |songs: Vec<Song>| songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
-    let pl_list = |skip: &str, add: &dyn Fn(String) -> Message| {
-        let mut items = vec![it(i::PLUS, "New playlist", add(String::new()))];
-        let pls = matching_playlists(app, &m.find).filter(|p| app.owns(p) && p.id != skip);
+    let pl_list = |skip: &str, add: &dyn Fn(Arc<str>) -> Message| {
+        let mut items = vec![it(i::PLUS, "New playlist", add(Arc::from("")))];
+        let pls = matching_playlists(app, &m.find).filter(|p| app.owns(p) && p.id.as_ref() != skip);
         for p in pls {
             if items.len() == 1 {
                 items.push(None);
@@ -2828,7 +2825,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             selected(move |songs, _| {
                 if pid.is_empty() {
                     let name = match &songs[..] {
-                        [s] => s.title.clone(),
+                        [s] => s.title.to_string(),
                         _ => String::new(),
                     };
                     Message::PlNew(name, ids(songs))
@@ -2891,9 +2888,9 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             v
         }
         MenuKind::Artist(a) => {
-            let radio = Message::Radio(a.id.to_string());
+            let radio = Message::Radio(a.id.clone());
             let on = app.star_state(0, &a.id).unwrap_or(a.starred);
-            let star = Message::Favorite(0, a.id.to_string(), !on);
+            let star = Message::Favorite(0, a.id.clone(), !on);
             let k = usize::from(on);
             let follow = it([i::USERPLUS, i::X][k], ["Follow", "Unfollow"][k], star);
             let radio = it(i::RADIO, "Go to artist radio", radio);
