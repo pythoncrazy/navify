@@ -152,6 +152,16 @@ fn a_damaged_page_does_not_stop_an_ogg_open() {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn mp3_without_a_length_header_plays_to_its_end() {
+    let data = encode(
+        "anoisesrc=d=20:r=48000:a=0.2:seed=1,volume=0.0001:enable='gt(t,5)'",
+        "-q:a 4 -write_xing 0 -f mp3",
+    );
+    assert!(play(&data, 0.0).len() >= 20 * RATE * 2);
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn a_damaged_aac_packet_does_not_stop_the_song() {
     let mut data = encode("anoisesrc=d=8:r=48000:a=0.2:seed=1", "-b:a 128k -f adts");
     let full = play(&data, 0.0).len();

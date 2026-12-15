@@ -21,7 +21,7 @@ use rubato::{
 };
 use rusty_opus::OpusDecoder;
 use symphonia::core::audio::Channels;
-use symphonia::core::codecs::audio::well_known::{CODEC_ID_OPUS, CODEC_ID_VORBIS};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_MP3, CODEC_ID_OPUS, CODEC_ID_VORBIS};
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
@@ -598,7 +598,7 @@ impl MediaSource for Http {
     }
 }
 
-type Decode = Box<dyn FnMut(Option<&Packet>, &mut Vec<f32>) -> Result<usize, SymError> + Send>;
+type Decode = Box<dyn FnMut(Option<Packet>, &mut Vec<f32>) -> Result<usize, SymError> + Send>;
 type Codec = (u32, TimeBase, Option<u64>, f64, u16, Decode);
 
 fn codec(demux: &dyn FormatReader) -> Res<Codec> {
@@ -636,13 +636,17 @@ fn codec(demux: &dyn FormatReader) -> Res<Codec> {
             let mut d =
                 symphonia::default::get_codecs().make_audio_decoder(p, &Default::default())?;
             let vorbis = p.codec == CODEC_ID_VORBIS;
+            let pad = (p.codec == CODEC_ID_MP3).then(|| t.padding.unwrap_or(0));
             let (mut buf, mut w) = (Vec::<f32>::new(), Vec::<[f32; 2]>::new());
             Box::new(move |p, out| {
-                let Some(p) = p else {
+                let Some(mut p) = p else {
                     d.reset();
                     return Ok(0);
                 };
-                let b = d.decode(p)?;
+                if pad.is_some_and(|n| p.trim_end.get() > n.into()) {
+                    p.trim_end = Default::default();
+                }
+                let b = d.decode(&p)?;
                 if vorbis && b.frames() == 0 {
                     let secs = |ts| tb.calc_time_saturating(ts).as_secs_f64().max(0.0);
                     let span = secs(p.pts.saturating_add(p.block_dur())) - secs(p.pts);
@@ -937,7 +941,7 @@ impl Source {
                         continue;
                     }
                     let n = self.pcm.len();
-                    match (self.dec)(Some(&p), &mut self.pcm) {
+                    match (self.dec)(Some(p), &mut self.pcm) {
                         Err(SymError::DecodeError(_) | SymError::IoError(_)) => continue,
                         r => self.skip = self.skip.saturating_sub(r?),
                     }
