@@ -1561,7 +1561,7 @@ pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
     let home = app.data::<Home>("home").into_iter().flatten();
     let lib = app.data::<Lib>("lib").into_iter().map(|l| &l.albums);
     let all = app.catalog.as_ref().map(|c| &c.data.1);
-    let hit = |a: &&Album| a.genre.eq_ignore_ascii_case(name);
+    let hit = |a: &&Album| a.genre_names().any(|g| g.eq_ignore_ascii_case(name));
     home.chain(lib)
         .chain(all)
         .flatten()

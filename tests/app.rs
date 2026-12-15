@@ -509,3 +509,21 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     assert_eq!(l.songs.len(), 2);
     assert!(l.songs.iter().map(|s| s.id.as_ref()).eq(["c", "a"]));
 }
+
+#[test]
+fn a_genre_tile_uses_the_cover_of_an_album_with_several_genres() {
+    let mut app = app();
+    let album = json!({"id": "a", "genre": "Rock", "genres": [{"name": "Rock"}, {"name": "Jazz"}]});
+    let albums = vec![parse(album).expect("album")];
+    load(
+        &mut app,
+        "lib",
+        0,
+        Lib {
+            albums,
+            ..Lib::default()
+        },
+    );
+    let cover = |name| navify::pages::genre_cover(&app, name);
+    assert_eq!((cover("Jazz"), cover("Folk")), (Some("a"), None));
+}
