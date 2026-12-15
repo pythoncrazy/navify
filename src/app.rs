@@ -2860,6 +2860,7 @@ impl App {
 
     pub(crate) fn scroll_to(&self, y: f32) -> Task<Message> {
         self.at.set(y);
+        STILL.store(true, Relaxed);
         op::scroll_to(crate::view::SCROLL, AbsoluteOffset { x: 0.0, y })
     }
 
@@ -5262,6 +5263,7 @@ fn shuffle(r: std::ops::Range<usize>, first: usize) -> Vec<u32> {
 }
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);
+pub static STILL: AtomicBool = AtomicBool::new(false);
 pub static CURSOR: AtomicU64 = AtomicU64::new(0);
 
 pub fn cursor() -> (f32, f32) {

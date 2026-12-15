@@ -439,6 +439,9 @@ mod wrap {
                 return;
             };
             let (smooth, line) = (*smooth, *line);
+            if crate::app::STILL.swap(false, Relaxed) {
+                (ring.y, ring.due) = (0.0, None);
+            }
             if matches!(e, Event::Window(RedrawRequested(_))) && std::mem::take(load) {
                 sh.publish(Message::Covers);
             }

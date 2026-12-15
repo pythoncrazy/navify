@@ -811,6 +811,17 @@ def desktop(app, case):
         for y in (112, 170):
             line = pixels(f"60x40+1108+{y}")
             assert line.count(line[:3]) * 3 < len(line), f"The line at {y} is not at the right edge."
+        page = "800x500+400+190"
+        click(140, 308)
+        wait("s3")
+        time.sleep(0.5)
+        old = pixels(page)
+        x("key", "alt+shift+h", "sleep", 0.5)
+        app.send_signal(signal.SIGSTOP)
+        x("mousemove", 700, 400, "click", "--repeat", 3, 5, "key", "alt+Left", "mousemove", 5, 5)
+        app.send_signal(signal.SIGCONT)
+        time.sleep(1)
+        assert pixels(page) == old, "The wheel scroll continued on the next page."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -1129,6 +1140,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     (Path(tmp) / case / "navify").mkdir(parents=True)
                     shutil.copy(Path(tmp) / "navify/data", Path(tmp) / case / "navify")
                 settings["lyrics_align"] = 2 if case == "lyrics" else 0
+                settings["smooth"] = case == "lyrics"
                 settings["zoom"] = float(case[7:]) if case.startswith("redraw") else 1.0
                 if case in ("get", "post"):
                     restore.clear()
