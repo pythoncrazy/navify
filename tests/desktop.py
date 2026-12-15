@@ -875,6 +875,7 @@ def desktop(app, case):
     time.sleep(0.5)
     wait("recent0")
     assert ("getCoverArt", "random0") not in requests
+    assert pixels("6x9+349+390") == pixels("6x9+339+390"), "A small cover is left of its card."
     scroll(14)
     wait("random0")
     click(140, 146)
