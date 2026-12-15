@@ -1120,7 +1120,7 @@ fn player_bar(app: &App) -> El<'_> {
         let radio = !s.url.is_empty();
         let title = theme::ulink(&*s.title, tw, 14.0, Normal, TEXT, album_of(s));
         let label = ["Add to Liked Songs", "Remove from Liked Songs"][usize::from(on)];
-        let like = Message::Star(vec![s.id.clone()], !on);
+        let like = Message::Star(2, vec![s.id.clone()], !on);
         let art = btn(cover(app, &s.cover, 56.0, false), Message::Panel(1));
         let lines = column![title, artists_line(&s.artists, 12.0, tw)].spacing(2);
         let heart = (!radio).then(|| side(theme::saved(on, 16.0), false, label, like));

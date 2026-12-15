@@ -237,7 +237,7 @@ fn play_over<'a>(app: &App, base: El<'a>, top: El<'a>, ctx: &str) -> El<'a> {
 
 fn heart_btn<'a>(kind: usize, id: &str, on: bool, px: f32) -> El<'a> {
     let b = theme::sq(theme::saved(on, px).center(), 32.0).style(theme::link(SUB));
-    b.on_press(Message::Favorite(kind, id.into(), !on)).into()
+    b.on_press(Message::Star(kind, vec![id.into()], !on)).into()
 }
 
 fn bar_btn<'a>(c: char, m: Message) -> El<'a> {
@@ -1522,7 +1522,10 @@ fn artist(app: &App) -> Option<El<'_>> {
     let body = body.padding(padding::bottom(PAD * 2.0));
     let banner = banner(app, a);
     let follow = if on { "Following" } else { "Follow" };
-    let follow = theme::pill_btn(bold(follow, 14.0), Message::Favorite(0, a.id.clone(), !on));
+    let follow = theme::pill_btn(
+        bold(follow, 14.0),
+        Message::Star(0, vec![a.id.clone()], !on),
+    );
     let p = Page {
         art: if banner.is_some() {
             Space::new().into()
@@ -1694,7 +1697,7 @@ fn search<'a>(app: &'a App, q: &str) -> Option<El<'a>> {
                 let on = app.star_state(k, id).unwrap_or(on);
                 let follow = bold(["Follow", "Following"][usize::from(on)], 14.0);
                 match k {
-                    0 => theme::pill_btn(follow, Message::Favorite(0, id.into(), !on)).into(),
+                    0 => theme::pill_btn(follow, Message::Star(0, vec![id.into()], !on)).into(),
                     _ => heart_btn(k, id, on, 16.0),
                 }
             };
@@ -2853,7 +2856,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             if let MenuKind::SongIn(_, t, _) = &m.kind {
                 v.push(it(i::MINUS, t, selected(|_, remove| remove)));
             }
-            let star = selected(move |songs, _| Message::Star(ids(songs), !on));
+            let star = selected(move |songs, _| Message::Star(2, ids(songs), !on));
             let k = usize::from(on);
             v.push(it(['\0', [i::SAVED, '\0'][liked]][k], like[k], star));
             v.push(it(i::LISTPLUS, "Add to queue", q(false)));
@@ -2878,7 +2881,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         MenuKind::Album(a) => {
             let k = usize::from(app.star_state(1, &a.id).unwrap_or(a.starred));
             let save = ["Add to Your Library", "Remove from Your Library"][k];
-            let star = Message::Favorite(1, a.id.clone(), k == 0);
+            let star = Message::Star(1, vec![a.id.clone()], k == 0);
             let r = format!("album:{}", a.id);
             let mut v = vec![it([i::SAVE, i::SAVED][k], save, star), queue(&r)];
             let art = Some(&a.artist_id).filter(|id| !id.is_empty());
@@ -2897,7 +2900,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         MenuKind::Artist(a) => {
             let radio = Message::Radio(a.id.clone());
             let on = app.star_state(0, &a.id).unwrap_or(a.starred);
-            let star = Message::Favorite(0, a.id.clone(), !on);
+            let star = Message::Star(0, vec![a.id.clone()], !on);
             let k = usize::from(on);
             let follow = it([i::USERPLUS, i::X][k], ["Follow", "Unfollow"][k], star);
             let radio = it(i::RADIO, "Go to artist radio", radio);

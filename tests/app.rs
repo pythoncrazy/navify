@@ -308,13 +308,13 @@ async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     let _ = app.update(Message::Panel(4));
     assert!(app.panel == 0 && app.pl_more.is_none());
     app.sel = Some(("settings".into(), 1));
-    let _ = app.update(Message::Star(vec!["a".into()], true));
+    let _ = app.update(Message::Star(2, vec!["a".into()], true));
     assert_eq!(app.sel, Some(("settings".into(), 1)));
     app.full = true;
     let _ = app.update(Message::Nav("liked".into()));
     assert!(!app.full && app.route == "liked");
     app.sel = Some(("liked".into(), 0));
-    let _ = app.update(Message::Star(vec!["a".into()], false));
+    let _ = app.update(Message::Star(2, vec!["a".into()], false));
     assert!(app.sel.is_none());
     assert!(matches!(navify::view::go("album", ""), Message::Noop));
     let e: AnyData = Arc::new("Failed".to_string());
@@ -488,10 +488,11 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     let _ = a.update(Message::Nav("liked".into()));
     let old = a.cache["lib"].1.clone();
     let _ = a.update(Message::Star(
+        2,
         ["a", "b", "a", "c"].map(Arc::from).into(),
         true,
     ));
-    let _ = a.update(Message::Star(vec!["b".into()], false));
+    let _ = a.update(Message::Star(2, vec!["b".into()], false));
     assert!(
         old.downcast_ref::<Lib>()
             .expect("snapshot")
