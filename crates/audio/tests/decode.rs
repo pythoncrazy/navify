@@ -197,3 +197,26 @@ fn a_damaged_aac_packet_does_not_stop_the_song() {
     data[(at + end) / 2..end].iter_mut().for_each(|b| *b ^= 255);
     assert!(play(&data, 0.0).len() + 8192 > full);
 }
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn aac_in_mp4_has_no_encoder_padding() {
+    let sound = "sine=f=440:r=48000:d=2.5";
+    let wave = play(&encode(sound, "-ac 2 -f wav"), 0.0);
+    for (args, itunes) in [("", false), (" -movflags +faststart", false), ("", true)] {
+        let args = format!("-ac 2 -b:a 192k -c:a aac{args} -f ipod");
+        let mut data = encode(sound, &args);
+        if itunes {
+            let at = data.windows(4).position(|w| w == b"elst").expect("edits");
+            data[at..at + 4].copy_from_slice(b"free");
+            data.extend(b"\0\0\0\x70freeiTunSMPB\0\0\0\x58data\0\0\0\x01\0\0\0\0");
+            data.extend(b" 00000000 00000400 00000340 000000000001D4C0 00000000 00000000\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        }
+        let full = play(&data, 0.0);
+        assert_eq!(full.len(), wave.len());
+        let error = full.iter().zip(&wave).map(|(a, b)| (a - b).powi(2));
+        assert!(error.sum::<f32>() / (wave.len() as f32) < 1e-5);
+        assert_seek(&data, &full, RATE + 777);
+        assert_seek(&data, &full, 5 * RATE / 2 - 100);
+    }
+}

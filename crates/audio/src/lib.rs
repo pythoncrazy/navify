@@ -707,6 +707,7 @@ struct Source {
     tb: TimeBase,
     rate: f64,
     delay: f64,
+    trim: bool,
     roll: f64,
     toc: Vec<u8>,
     dur: f64,
@@ -820,8 +821,34 @@ impl Source {
             };
             let (tid, tb, frames, sr, roll, pre, dec) = codec(&*demux)?;
             let base = [0.0, offset as f64][usize::from(track.transcoded)];
+            let mp4 = demux.format_info().short_name == "isomp4";
+            let edit = (mp4 && TimeBase::try_from_recip(sr as u32) == Some(tb)).then(|| net.st());
+            let edit = edit.and_then(|st| {
+                let find = |tag: &[u8], len| {
+                    let mut all = [&st.data, &st.tail.1]
+                        .into_iter()
+                        .flat_map(|b| b.windows(len));
+                    all.find(|w| w.starts_with(tag))
+                };
+                if let Some(w) = find(b"iTunSMPB\0\0\0", 80) {
+                    let text = w.iter().position(|&c| c == b' ')?;
+                    let mut v = std::str::from_utf8(&w[text..]).ok()?.split_whitespace();
+                    let mut hex = |n| u64::from_str_radix(v.nth(n)?, 16).ok();
+                    return hex(1).zip(hex(1));
+                }
+                let int =
+                    |w: &[u8], i| Some(u32::from_be_bytes(w[i..i + 4].try_into().ok()?).into());
+                let w = find(b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01", 28)?;
+                let (span, at): (u64, u64) = (int(w, 16)?, int(w, 20)?);
+                let scale = int(find(b"\0\0\0\x6cmvhd\0\0\0\0", 24)?, 20)?.max(1);
+                Some((at, (span as f64 / scale as f64 * sr) as u64))
+            });
+            let edit = edit.zip(frames).filter(|((at, n), all)| *n > 0 && at < all);
+            let edit = edit.map(|((at, n), all)| (at, Some(all.min(at + n))));
+            let trim = edit.is_some();
+            let (pre, frames) = edit.unwrap_or((pre.into(), frames));
             let dur = frames.map_or(track.duration as f64, |n| {
-                base.trunc() + n.saturating_sub(pre.into()) as f64 / sr
+                base.trunc() + n.saturating_sub(pre) as f64 / sr
             });
             let toc = (demux.format_info().short_name == "mp3").then(|| net.st());
             let toc = toc.and_then(|st| {
@@ -839,7 +866,8 @@ impl Source {
                 rs: None,
                 tb,
                 rate: sr,
-                delay: pre as f64 / 48_000.0,
+                delay: pre as f64 / sr,
+                trim,
                 roll,
                 toc: toc.unwrap_or_default(),
                 dur,
@@ -973,6 +1001,12 @@ impl Source {
                     let k = (self.skip * 2).min(self.pcm.len() - n);
                     self.pcm.drain(n..n + k);
                     self.skip -= k / 2;
+                    let left = (self.dur - self.base) * self.rate - self.done as f64;
+                    let end = self.off + left.round().max(0.0) as usize * 2;
+                    if self.trim && self.pcm.len() >= end {
+                        self.pcm.truncate(end);
+                        self.eof = true;
+                    }
                 }
                 if let Some(rs) = &mut self.rs {
                     let avail = (self.pcm.len() - self.off) / 2;
