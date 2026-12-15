@@ -1,5 +1,6 @@
 """Run with /usr/bin/python3 tests/desktop.py target/debug/navify on Linux."""
 
+import ctypes
 import json
 import os
 import shutil
@@ -444,6 +445,15 @@ def desktop(app, case):
         wait("random0")
         wait("s20")
         shown = pixels("1272x640+8+64")
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        display = ctypes.c_void_p(x11.XOpenDisplay(None))
+        names = [b"_NET_WM_STATE", b"_NET_WM_STATE_MAXIMIZED_HORZ", b"_NET_WM_STATE_MAXIMIZED_VERT"]
+        state, *maximized = [x11.XInternAtom(display, n, 0) for n in names]
+        x11.XSelectInput(display, x11.XDefaultRootWindow(display), 1 << 19)
+        atoms = (ctypes.c_long * 2)(*maximized)
+        x11.XChangeProperty(display, int(win), state, 4, 32, 0, atoms, 2)
+        x11.XSync(display, 0)
         icon = bus.get_object(f"org.kde.StatusNotifierItem-{app.pid}-1", "/StatusNotifierItem",
                               introspect=False)
         for _ in range(2):
@@ -454,6 +464,11 @@ def desktop(app, case):
             assert win != old, "The window did not close."
             x("windowfocus", "--sync", win)
             wait_pixels("1272x640+8+64", shown)
+        event, changes = (ctypes.c_long * 24)(), []
+        while x11.XPending(display):
+            x11.XNextEvent(display, event)
+            changes.append((event[0] & 0xFFFFFFFF, event[5], event[7], *event[8:10]))
+        assert changes.count((33, state, 1, *maximized)) == 1, "The window is not maximized again."
         x("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
           "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
         x("key", "ctrl+q")

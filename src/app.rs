@@ -832,6 +832,7 @@ pub struct App {
     media: Option<media::MediaControls>,
     pub tray: Option<Box<dyn Any>>,
     win: Option<window::Id>,
+    maximized: bool,
     full_size: Option<(f32, f32)>,
     os: Os,
     pub queue: Queue,
@@ -1225,7 +1226,8 @@ impl App {
             window::set_mode(id, window::Mode::Hidden)
         } else {
             self.win = None;
-            window::close(id)
+            window::is_maximized(id)
+                .then(move |on| Task::done(act(move |a| a.maximized = on)).chain(window::close(id)))
         };
         Task::batch([hide, self.save()])
     }
@@ -4345,7 +4347,8 @@ impl App {
             self.hidden = true;
             window::set_mode(id, window::Mode::Windowed).chain(window::minimize(id, true))
         };
-        Task::batch([scroll, min].into_iter().chain(media))
+        let max = self.maximized.then(|| window::maximize(id, true));
+        Task::batch([scroll, min].into_iter().chain(media).chain(max))
     }
 
     fn media_init(&mut self, hwnd: isize) -> Task<Message> {
