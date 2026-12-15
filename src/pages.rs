@@ -1946,7 +1946,6 @@ fn lyrics(app: &App) -> El<'_> {
         };
         let size = app.cfg.settings.lyrics_size;
         let mut words = bold(if line.is_empty() { "\u{266a}" } else { line }, size);
-        // iced draws a right-to-left line outside its bounds when it has an alignment.
         let first = line.chars().find(|c| c.is_alphabetic());
         let rtl = |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}');
         if !first.is_some_and(rtl) {

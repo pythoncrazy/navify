@@ -7,15 +7,12 @@ use navify::app::{App, Message};
 
 static TASKS: AtomicUsize = AtomicUsize::new(0);
 
-// A task counts until it sends its last message.
 fn count(t: Task<Message>) -> Task<Message> {
     TASKS.fetch_add(1, SeqCst);
     t.chain(Task::future(async { TASKS.fetch_sub(1, SeqCst) }).discard())
 }
 
 fn main() {
-    // The emulator uses wgpu when it finds an adapter. wgpu decodes the covers
-    // on another thread, so the only frame of the emulator does not show them.
     unsafe { std::env::set_var("WGPU_BACKEND", "") };
     let fonts = iced_test::renderer::graphics::text::font_system();
     let dir = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts"));
