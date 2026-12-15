@@ -745,6 +745,7 @@ impl Session {
                 }
             });
             let b = reqwest::Client::builder().user_agent(ua).redirect(same);
+            let b = b.referer(false);
             let b = b.connect_timeout(t(10)).read_timeout(t(30));
             b.build().expect("HTTP client")
         })

@@ -26,7 +26,9 @@ fn serve(mut reply: impl FnMut(&str) -> String + Send + 'static) -> String {
         for mut c in srv.incoming().map(|c| c.expect("connection")) {
             let mut lines = BufReader::new(&c).lines().map_while(Result::ok);
             let first = lines.next().unwrap_or_default();
-            lines.take_while(|l| !l.is_empty()).for_each(drop);
+            for l in lines.take_while(|l| !l.is_empty()) {
+                assert!(!l.to_lowercase().starts_with("referer:"), "{l}");
+            }
             let path = first.split(' ').nth(1).unwrap_or_default();
             let _ = c.write_all(reply(path).as_bytes());
         }

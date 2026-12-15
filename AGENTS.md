@@ -91,6 +91,7 @@ Spotify-lookalike desktop client for Navidrome / any OpenSubsonic server. Rust, 
  - Broken connections: when a stream breaks, `fetch` tries again. A seek, a stop, or a new play ends each wait for the network, also the wait for the response headers.
  - Server changes of the queue and playlists (2026-12-15): when the server has `indexBasedQueue`, the app saves and loads the queue by index, so duplicate songs keep their position. Each server has one save lock (`save_locks`), and `restore` waits for it. Likes, ratings, and playlist edits go to the server in order. The app undoes only the change that failed.
  - Sessions: `App::ask` sends all requests and drops the reply when the session changed. A native 401 from a page load or from Play starts one new login (`expired`).
+ - Redirects: the HTTP client sends no `Referer` header. The query of each `/rest` request has the user, the salt, and the token, so the header gave them to the new host.
  - Blocking work: use `api::off`, not `spawn_blocking`. At quit, the runtime cancels blocking work, and `off` then waits and does not panic.
  - Search text: `api::fold` uses NFKD (`icu_normalizer`), so full-width letters, accents, and Japanese voice marks match. A title with only symbols keeps its symbols.
  - Shortcuts: `keys` uses the physical key for layouts that are not Latin. The root `smooth` widget removes the text of a key with only Ctrl or only Alt, so a shortcut does not type its character in a text field. A held key repeats only the volume, seek, track, history, and selection shortcuts.
