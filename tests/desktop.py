@@ -356,10 +356,20 @@ def desktop(app, case):
             assert states == [state], states
             GLib.source_remove(timeout)
 
+        def settle():
+            quiet = time.monotonic() + 0.3
+            while time.monotonic() < quiet:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(0.01)
+
+        def position():
+            return int(player.Get(iface, "Position", dbus_interface="org.freedesktop.DBus.Properties"))
+
         def select(i):
             menu.Event(dbus.Int32(i), "clicked", dbus.Int32(0, variant_level=1), dbus.UInt32(0),
                        dbus_interface="com.canonical.dbusmenu")
 
+        iface = "org.mpris.MediaPlayer2.Player"
         toggle(lambda: select(2), "Playing")
         x("key", "ctrl+w")
         wait("s1", "savePlayQueue")
@@ -371,14 +381,13 @@ def desktop(app, case):
         toggle(lambda: icon.SecondaryActivate(1, 1, dbus_interface="org.kde.StatusNotifierItem"),
                "Playing")
         toggle(lambda: select(2), "Paused")
-        iface = "org.mpris.MediaPlayer2.Player"
         player.SetPosition(dbus.ObjectPath("/"), dbus.Int64(30_000_000), dbus_interface=iface)
         until = time.monotonic() + 5
-        while int(player.Get(iface, "Position", dbus_interface="org.freedesktop.DBus.Properties")) < 29_000_000:
+        while position() < 29_000_000:
             assert time.monotonic() < until, "SetPosition did not change the position"
             time.sleep(0.05)
         player.Seek(dbus.Int64(5_000_000), dbus_interface=iface)
-        while int(player.Get(iface, "Position", dbus_interface="org.freedesktop.DBus.Properties")) < 34_000_000:
+        while position() < 34_000_000:
             assert time.monotonic() < until, "Seek did not change the position"
             time.sleep(0.05)
         player.Set(iface, "Volume", dbus.Double(0.25, variant_level=1),
@@ -386,12 +395,7 @@ def desktop(app, case):
         while abs(float(player.Get(iface, "Volume", dbus_interface="org.freedesktop.DBus.Properties")) - 0.25) > 0.001:
             assert time.monotonic() < until, "the media volume did not change"
             time.sleep(0.05)
-        context = GLib.MainContext.default()
-        quiet = time.monotonic() + 0.3
-        while time.monotonic() < quiet:
-            context.iteration(False)
-            time.sleep(0.01)
-        states.clear()
+        settle()
         toggle(lambda: player.Play(dbus_interface=iface), "Playing")
         toggle(lambda: player.Pause(dbus_interface=iface), "Paused")
         sub.remove()
@@ -465,6 +469,14 @@ def desktop(app, case):
         wait(None, "unstar")
         assert edits == [(m, {"albumId": ["recent0"]}) for m in ("star", "unstar")], edits
         assert not writes
+        x("mousemove", 5, 5)
+        private.terminate()
+        private.wait()
+        x("sleep", 0.3, "key", "ctrl+Down", "sleep", 0.4)
+        area = "760x44+260+653"
+        message = pixels(area)
+        x("sleep", 5.5)
+        assert pixels(area) != message, "The message about the media controls stays."
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -828,7 +840,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             extensions += ["indexBasedQueue"] if case == "index" else []
             if case not in ("cold", "warm"):
                 refresh.set()
-                env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case))
+                env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case),
+                           DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
                 server.queue = dict(entry=[])
                 if case in ("late", "stale"):
                     refresh.clear()
@@ -868,6 +881,10 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     cover.write_bytes(art)
                     (cover.parent / "colors").write_text("s1 ff0000\n")
                     settings["tray"] = True
+                elif case == "hover":
+                    private = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
+                                       stdout=sp.PIPE, text=True)
+                    env["DBUS_SESSION_BUS_ADDRESS"] = private.stdout.readline().strip()
                 server_cfg.update(user="test user", ext=extensions)
                 config.write_text(json.dumps(dict(servers=[server_cfg], active="local", settings=settings)))
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:

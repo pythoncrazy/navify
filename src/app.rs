@@ -3239,38 +3239,36 @@ impl App {
             self.os.2 = None;
         }
         self.os.1 = self.playing;
+        self.os.3 = volume.or(self.os.3);
         let media = self.media.as_mut().expect("active media controls");
-        #[cfg(target_os = "linux")]
-        if let Some(value) = volume {
-            if let Err(e) = media.set_volume(value) {
-                return Task::batch([
-                    t,
-                    self.toast(&format!("Could not update the media volume. {e:?}")),
-                ]);
+        let art = self.os.2.as_deref();
+        let send = || {
+            #[cfg(target_os = "linux")]
+            if let Some(volume) = volume {
+                media.set_volume(volume)?;
             }
-            self.os.3 = Some(value);
-        }
-        if metadata {
-            let song = song.as_ref();
-            let result = media.set_metadata(media::MediaMetadata {
-                title: song.map(|s| s.title.as_ref()),
-                album: song.map(|s| &*s.album),
-                artist: song.map(|s| &*s.artist),
-                cover_url: self.os.2.as_deref(),
-                duration: song.map(|s| Duration::from_secs_f32(s.duration.max(0.0))),
-            });
-            if let Err(e) = result {
-                return Task::batch([
-                    t,
-                    self.toast(&format!("Could not update the track information. {e:?}")),
-                ]);
+            if metadata {
+                let song = song.as_ref();
+                media.set_metadata(media::MediaMetadata {
+                    title: song.map(|s| s.title.as_ref()),
+                    album: song.map(|s| &*s.album),
+                    artist: song.map(|s| &*s.artist),
+                    cover_url: art,
+                    duration: song.map(|s| Duration::from_secs_f32(s.duration.max(0.0))),
+                })?;
             }
-        }
-        let status = playback || !cfg!(target_os = "linux");
-        if status && let Err(e) = media.set_playback(state) {
+            if playback || !cfg!(target_os = "linux") {
+                media.set_playback(state)?;
+            }
+            Ok::<_, media::Error>(())
+        };
+        if let Err(e) = send() {
+            if cfg!(target_os = "linux") {
+                self.media = None;
+            }
             return Task::batch([
                 t,
-                self.toast(&format!("Could not update the playback status. {e:?}")),
+                self.toast(&format!("Could not update the media controls. {e:?}")),
             ]);
         }
         t

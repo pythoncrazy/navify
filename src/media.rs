@@ -1,13 +1,13 @@
 #[cfg(not(target_os = "linux"))]
 pub use souvlaki::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
-    SeekDirection,
+    Error, MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
+    PlatformConfig, SeekDirection,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
-    SeekDirection,
+    Error, MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
+    PlatformConfig, SeekDirection,
 };
 
 #[cfg(target_os = "linux")]
