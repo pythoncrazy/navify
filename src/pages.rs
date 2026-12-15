@@ -5,7 +5,7 @@ use std::sync::Arc;
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::{
     Column, Row, Space, button, column, container, hover, image, mouse_area, pick_list, row,
-    scrollable, slider, stack, text, text_input,
+    slider, stack, text, text_input,
 };
 use iced::{Center, Color, Fill, FillPortion, Padding, Right, Shrink, color, padding};
 
@@ -17,7 +17,8 @@ use crate::theme::{
 };
 use crate::view::{
     El, SONGS_BG, album_of, art, artists_line, back, bands, btn, cover, fmt_dur, fmt_long, fmt_n,
-    focusable, go, hov, icon_btn, liked_art, media, pane, shade, tip, tool_btn, turned, vgap,
+    focusable, go, hov, icon_btn, liked_art, media, picker, scroll, shade, tip, tool_btn, turned,
+    vgap,
 };
 
 type Cols = (f32, f32, f32, f32);
@@ -62,10 +63,9 @@ pub fn banner_h(app: &App) -> f32 {
     (app.view_size().1 * 0.4).clamp(340.0, 500.0).round()
 }
 
-pub fn banner(app: &App, a: &Artist) -> Option<String> {
-    if !app.cfg.settings.banners {
-        return None;
-    }
+pub fn banner(app: &App) -> Option<String> {
+    let artist = app.data::<(Artist, Vec<Album>)>(&app.route);
+    let (a, _) = artist.filter(|_| app.cfg.settings.banners)?;
     let Some(url) = app.data::<String>(&a.banner_key()) else {
         return Some(String::new());
     };
@@ -85,12 +85,9 @@ fn own_pl(app: &App) -> Option<&(Playlist, Vec<Song>)> {
 pub fn list_y(app: &App) -> f32 {
     let tools = own_pl(app).is_some_and(|(p, s)| !s.is_empty() || p.song_count > 0);
     let y = hero_h(app) + BAR + HEAD + [0.0, 42.0][usize::from(tools)];
-    let artist = app.data::<(Artist, Vec<Album>)>(&app.route);
     match app.route.split(':').next() {
         Some("search") => 64.0 + HEAD,
-        Some("artist") if artist.is_some_and(|(a, _)| banner(app, a).is_some()) => {
-            y - hero_h(app) + banner_h(app)
-        }
+        Some("artist") if banner(app).is_some() => y - hero_h(app) + banner_h(app),
         Some("profile") => {
             let top = app.data::<(Vec<Artist>, Vec<Song>)>("profile");
             let shelf = top.is_some_and(|t| !t.0.is_empty());
@@ -129,7 +126,7 @@ fn find_input<'a>(q: &str, id: &'static str) -> iced::widget::TextInput<'a, Mess
     let field = field.on_input(|v| task(move |a| a.type_search(v.clone(), true, false)));
     let field = field.icon(theme::glass(16.0, 8.0));
     let submit = task(|a| a.type_search(a.pl_more.clone().unwrap_or_default(), true, true));
-    field.on_submit(submit).font(theme::fw(Normal))
+    field.on_submit(submit)
 }
 
 fn find_box<'a>(
@@ -155,7 +152,6 @@ fn find_box<'a>(
         })
     });
     let t = t.on_submit(Message::Noop).icon(theme::glass(16.0, 8.0));
-    let t = t.font(theme::fw(Normal));
     let t = t.padding(Padding::new(8.0).left(12).right(28));
     let close = act(|a| (a.recording, a.pl_find) = (None, None));
     let x = icon_btn(i::X, 14.0, close);
@@ -195,8 +191,7 @@ fn cols(app: &App, album: bool, date: bool, n: usize) -> Cols {
 }
 
 fn blk<'a>(w: f32, h: f32, r: f32) -> El<'a> {
-    let b = container(Space::new().width(w).height(h));
-    b.style(fill(theme::CHIP, r)).into()
+    theme::block(w, h, theme::CHIP, r).into()
 }
 
 fn huge(t: &str, tw: f32) -> text::Text<'_> {
@@ -220,8 +215,7 @@ fn fade<'a>(top: Color, h: f32, body: impl Into<El<'a>>) -> El<'a> {
 }
 
 pub fn rule<'a>() -> El<'a> {
-    let line = container(Space::new().width(Fill).height(1));
-    line.style(fill(theme::tint(0.1), 0.0)).into()
+    theme::block(Fill, 1, theme::tint(0.1), 0.0).into()
 }
 
 fn play_icon(app: &App, on: bool) -> char {
@@ -249,18 +243,13 @@ fn play_over<'a>(app: &App, base: El<'a>, top: El<'a>, ctx: &str) -> El<'a> {
 }
 
 fn heart_btn<'a>(kind: usize, id: &str, on: bool, px: f32) -> El<'a> {
-    let b = theme::sq(theme::saved(on, px).center(), 32.0).style(theme::link(SUB));
-    b.on_press(Message::Star(kind, vec![id.into()], !on)).into()
-}
-
-fn bar_btn<'a>(c: char, m: Message) -> El<'a> {
-    let b = theme::sq(i(c, 28.0).center(), 32.0);
-    b.on_press(m).style(theme::link(SUB)).into()
+    let m = Message::Star(kind, vec![id.into()], !on);
+    tool_btn(theme::saved(on, px), m).into()
 }
 
 fn dots<'a>(k: MenuKind) -> El<'a> {
     let m = Message::MenuBelow(Box::new(Message::Menu(Box::new(k))), 4.0, 16.0);
-    focusable(bar_btn(i::DOTS, m.clone()), Some(m), 16.0, None)
+    focusable(tool_btn(i(i::DOTS, 28.0), m.clone()), Some(m), 16.0, None)
 }
 
 fn heading<'a>(t: impl text::IntoFragment<'a>, all: Option<String>) -> El<'a> {
@@ -440,7 +429,7 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bo
         }
     });
     let more = hot.then(|| {
-        let dot = || container(Space::new().width(3).height(3)).style(fill(TEXT, 1.5));
+        let dot = || theme::block(3, 3, TEXT, 1.5);
         let m = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), n)), 0.0, 8.0);
         let dots = container(row![dot(), dot(), dot()].spacing(3.5)).center_y(32);
         let b = btn(dots, m.clone());
@@ -658,19 +647,15 @@ pub fn disc_x(app: &App) -> f32 {
 }
 
 fn disc_tools<'a>(app: &'a App, a: &'a Artist, id: &str, f: &str) -> El<'a> {
-    let label = disc_label(f);
-    let kind = app.menu.as_ref().map(|m| &m.kind);
-    let open = matches!(kind, Some(MenuKind::Disc));
+    let open = app.menu_is(&MenuKind::Disc);
     let caret = [theme::fill::CARET, theme::fill::CARET_UP][usize::from(open)];
-    let filter = row![txt(label, 14.0), theme::filled(caret, 14.0)].spacing(4);
-    let fg = |open: bool| [SUB, TEXT][usize::from(open)];
-    let menu = |k| Message::Menu(Box::new(k));
-    let filter = link_btn(filter.align_y(Center), fg(open), menu(MenuKind::Disc));
+    let filter = row![txt(disc_label(f), 14.0), theme::filled(caret, 14.0)].spacing(4);
+    let fg = [SUB, TEXT][usize::from(open)];
+    let menu = Message::Menu(Box::new(MenuKind::Disc));
+    let filter = link_btn(filter.align_y(Center), fg, menu);
     let view = [i::LIST, i::GRID][usize::from(app.cfg.settings.disc_grid)];
     let order = ["Release date", "Name"][usize::from(app.disc_name)];
-    let order = row![txt(order, 14.0), i(view, 16.0)].spacing(8);
-    let on = fg(matches!(kind, Some(MenuKind::View)));
-    let order = link_btn(order.align_y(Center), on, menu(MenuKind::View));
+    let order = picker(app, MenuKind::View, order, view);
     let w = app.main_w() - 2.0 * PAD - 280.0;
     let name = theme::ulink(&*a.name, w, 24.0, Bold, TEXT, go("artist", id));
     let r = row![name, Space::new().width(Fill), filter, order];
@@ -947,7 +932,6 @@ struct Page<'a> {
     meta: El<'a>,
     color: Color,
     extra: Vec<El<'a>>,
-    banner: Option<String>,
 }
 
 fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
@@ -955,7 +939,7 @@ fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
     let title = |tw: f32| huge(p.title, tw);
     let low = theme::dark(p.color, 0.2);
     let bg = [(0.0, p.color), (1.0, low)];
-    let hero: El = if let Some(key) = &p.banner {
+    let hero: El = if let Some(key) = &banner(app) {
         let bh = banner_h(app);
         let img = app.image(key, 640);
         let img = img.map(|h| image(h).width(Fill).height(bh));
@@ -1001,15 +985,12 @@ fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
             true => ORDER[usize::from(app.pl_sort & 15)],
             false => ["List", "Compact"][usize::from(compact)],
         };
-        let glyph = i([i::LIST, i::COMPACT][usize::from(compact)], 16.0);
-        let c = row![txt(label, 14.0), glyph].spacing(8).align_y(Center);
-        let open = matches!(app.menu.as_ref().map(|m| &m.kind), Some(MenuKind::View));
-        let m = Message::Menu(Box::new(MenuKind::View));
-        link_btn(c, [SUB, TEXT][usize::from(open)], m)
+        let glyph = [i::LIST, i::COMPACT][usize::from(compact)];
+        picker(app, MenuKind::View, label, glyph)
     });
     let bar = Row::new().push((!empty).then(|| play_btn(app, 56.0, &app.route)));
-    let bar =
-        bar.push((!empty).then(|| bar_btn(i::SHUFFLE, Message::PlayCtx(app.route.clone(), 1))));
+    let shuffle = Message::PlayCtx(app.route.clone(), 1);
+    let bar = bar.push((!empty).then(|| tool_btn(i(i::SHUFFLE, 28.0), shuffle)));
     let bar = bar.extend(p.extra).push(view).spacing(PAD);
     let bar = container(bar.align_y(Center)).center_y(BAR);
     let bar = bar.padding([0.0, PAD]);
@@ -1073,7 +1054,6 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
                 dots(MenuKind::Album(Box::new(a.clone()))),
                 Space::new().width(Fill).into(),
             ],
-            banner: None,
         };
         let c = cols(app, true, false, songs.len().max(a.song_count as usize));
         let w = c.0 + c.1;
@@ -1087,7 +1067,7 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
             0 => String::new(),
             n => format!("{DOT}{}, {len}", plural(n, "song")),
         };
-        let shut = |m| tool_btn(i::SEARCH, false, m).into();
+        let shut = |m| tool_btn(i(i::SEARCH, 20.0), m).into();
         let find = find_box(app, "Search in playlist", "plfind", 220.0, shut);
         let some = !songs.is_empty() || p.song_count > 0;
         let comment = (!p.comment.is_empty()).then(|| sub(&p.comment, 14.0));
@@ -1104,7 +1084,6 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
                 Space::new().width(Fill).into(),
                 some.then_some(find).into(),
             ],
-            banner: None,
         };
         let songs = app.songs_of(key).map_or(Rows(songs, None), |x| x.0);
         let n = songs.len().max(p.song_count as usize);
@@ -1144,7 +1123,7 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
         let on = SORTS.iter().find(|(k, _)| *k == cur).map(|(_, l)| *l);
         let to = |l: &str| SORTS.iter().find(|(_, x)| *x == l).expect("a sort label").0;
         let sort = pick_list(SORTS.map(|(_, l)| l), on, move |l| go("songs", to(l)));
-        let sort = sort.text_size(14).font(theme::fw(Normal)).padding([8, 12]);
+        let sort = sort.text_size(14).padding([8, 12]);
         sort.style(theme::pick(true)).menu_style(theme::pick_menu)
     });
     let heads = [
@@ -1167,7 +1146,6 @@ fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
         meta,
         color,
         extra,
-        banner: None,
     };
     Some((page, items, cols(app, true, true, n)))
 }
@@ -1182,8 +1160,7 @@ fn finder<'a>(app: &'a App, p: &'a Playlist, empty: bool) -> El<'a> {
             .into();
     }
     let q = app.pl_more.as_deref().unwrap_or("");
-    let x = theme::sq(i(i::X, 24.0).center(), 32.0).style(theme::link(SUB));
-    let x = (!empty).then(|| x.on_press(act(|a| a.pl_more = None)));
+    let x = (!empty).then(|| tool_btn(i(i::X, 24.0), act(|a| a.pl_more = None)));
     let head = bold("Find songs for your playlist", 24.0).width(Fill);
     let head = row![head, x].align_y(Center);
     let style = theme::input([ELEVATED; 2], [ELEVATED; 2], [0.0; 2], 4.0);
@@ -1348,7 +1325,7 @@ fn sticky<'a>(app: &'a App, header: Option<(&'a str, Color, Option<Cols>)>) -> O
     let artist = app.data::<(Artist, Vec<Album>)>(&app.route);
     let (title, color, cols, banner, some) = match artist {
         Some((a, _)) => {
-            let b = banner(app, a);
+            let b = banner(app);
             let color = head_color(app, b.as_deref().unwrap_or(&a.cover));
             (&a.name[..], color, None, b.is_some(), true)
         }
@@ -1414,11 +1391,10 @@ fn profile(app: &App) -> Option<El<'_>> {
             .into(),
         color: initial(user).1,
         extra: vec![tip(
-            bar_btn(i::SETTINGS, Message::Nav("settings".into())),
+            tool_btn(i(i::SETTINGS, 28.0), Message::Nav("settings".into())),
             "Go to settings",
             iced::widget::tooltip::Position::Top,
         )],
-        banner: None,
     };
     Some(page(app, p, body.into()))
 }
@@ -1508,8 +1484,7 @@ fn artist(app: &App) -> Option<El<'_>> {
         let text = container(column![plays, bio].spacing(8)).padding(40);
         let text = text.max_width(672);
         let text = container(text).width(w).height(516).align_bottom(516);
-        let base = container(Space::new()).width(w).height(516);
-        let base = base.style(fill(theme::MENU, 8.0));
+        let base = theme::block(w, 516, theme::MENU, 8.0);
         let card = btn(stack![base, pic, shade, text], Message::Modal(id.into(), 6));
         column![heading("About", None), container(card).padding([0.0, PAD])].spacing(8)
     });
@@ -1533,7 +1508,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     let body = column![popular, discog, similar, shelf("Appears On", None, appears)];
     let body = body.push(about).spacing(40);
     let body = body.padding(padding::bottom(PAD * 2.0));
-    let banner = banner(app, a);
+    let banner = banner(app);
     let follow = if on { "Following" } else { "Follow" };
     let follow = theme::pill_btn(
         bold(follow, 14.0),
@@ -1550,7 +1525,6 @@ fn artist(app: &App) -> Option<El<'_>> {
         meta: sub(counts, 14.0).color(TEXT).into(),
         color: head_color(app, banner.as_deref().unwrap_or(&a.cover)),
         extra: vec![follow.into(), dots(MenuKind::Artist(a.clone()))],
-        banner,
     };
     Some(page(app, p, body.into()))
 }
@@ -1838,18 +1812,11 @@ fn library<'a>(app: &'a App, kind: &str, arg: &'a str) -> El<'a> {
     };
     let (cols, cw) = app.grid();
     let g = |n, f: &dyn Fn(usize) -> El<'a>| grid(app, n, cols, cw + 52.0, grid_y(app), f);
-    let order = app.data::<Vec<u32>>(&app.route).map(Vec::as_slice);
-    let catalog = app.catalog.as_ref().zip(order);
     let cards = if kind == "artists" {
-        let rows = catalog
-            .map(|(c, idx)| Rows(&c.data.0, Some(idx)))
-            .or_else(|| Some(Rows(&app.data::<(Vec<Artist>, usize)>(&app.route)?.0, None)));
+        let rows = app.listed(&app.route, |t| &t.0);
         rows.map(|v| g(v.len(), &|n| artist_card(app, v.at(n))))
     } else {
-        let rows = catalog
-            .map(|(c, idx)| Rows(&c.data.1, Some(idx)))
-            .or_else(|| Some(Rows(&app.data::<(Vec<Album>, usize)>(&app.route)?.0, None)));
-        rows.map(|v| {
+        app.listed(&app.route, |t| &t.1).map(|v| {
             g(v.len(), &|n| {
                 let a = v.at(n);
                 album_card(app, a, a.artist.as_ref())
@@ -2026,8 +1993,7 @@ fn pick<'a, T: Clone + Send + Sync + 'static>(
     let find = move |l: String| opts.iter().find(|o| o.1 == l).expect("an option").0.clone();
     let p = pick_list(labels, on, move |l| set(f, find(l)));
     let p = p.placeholder("The saved value is not available");
-    let p = p.text_size(14).font(theme::fw(Normal));
-    let p = p.padding(Padding::from([7, 12]).left(16));
+    let p = p.text_size(14).padding(Padding::from([7, 12]).left(16));
     let p = p.handle(pick_list::Handle::Static(pick_list::Icon {
         font: theme::LUCIDE,
         code_point: i::DOWN,
@@ -2149,7 +2115,7 @@ fn settings<'a>(app: &'a App) -> El<'a> {
         let skip = skip.on_input(|v| set(|s, v| s.queue_skip = v, v));
         let skip = skip.on_submit(Message::Noop).width(271);
         let skip = skip.style(theme::input([ELEVATED; 2], [GREY; 2], [0.0, 1.0], 4.0));
-        skip.font(theme::fw(Normal)).padding([7, 12]).size(14)
+        skip.padding([7, 12]).size(14)
     });
     let rates = [0u32, 320, 256, 192, 128, 96].into_iter().map(|b| match b {
         0 => (b, "No limit".into()),
@@ -2373,7 +2339,7 @@ pub fn now_playing<'a>(app: &'a App) -> El<'a> {
     let body = body.spacing(16).padding(Padding::new(16.0).top(0));
     let src = [&*app.source, &s.album][usize::from(app.source.is_empty())];
     let head = panel_head(ell(src, app.right_w() - 64.0, 16.0, Bold), 1);
-    column![head, scrollable(pane(body)).style(theme::scroll)].into()
+    column![head, scroll(body)].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -2385,8 +2351,7 @@ pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
 
 fn panel_head<'a>(title: impl Into<El<'a>>, n: u8) -> El<'a> {
     let title = container(title).width(Fill);
-    let x = theme::sq(i(i::X, 20.0).center(), 32.0).style(theme::link(SUB));
-    let r = row![title, x.on_press(Message::Panel(n))].spacing(8);
+    let r = row![title, tool_btn(i(i::X, 20.0), Message::Panel(n))].spacing(8);
     let r = r.align_y(Center);
     r.padding(Padding::new(8.0).top(16).left(16).right(16))
         .into()
@@ -2439,10 +2404,7 @@ fn queue_row<'a>(app: &'a App, s: &'a Song, n: Option<usize>, w: f32) -> El<'a> 
     };
     let movable = n.filter(|&n| n > app.index && app.panel == 2);
     let to = app.qmove.filter(|&(f, t)| f != t && Some(t) == movable);
-    let line = |on: bool| {
-        let l = container(Space::new().width(Fill).height(2));
-        on.then(|| l.style(fill(ACCENT, 1.0)))
-    };
+    let line = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
     let (up, down) = to.map_or((false, false), |(f, t)| (t < f, t > f));
     let pad = Padding::new(8.0).top(8.0 - 2.0 * f32::from(up));
     let pad = pad.bottom(8.0 - 2.0 * f32::from(down));
@@ -2484,8 +2446,7 @@ pub fn device_panel(app: &App) -> El<'_> {
     let card = container(card).padding(Padding::from([0, 8]).top(8));
     let list = column![card, title, Column::with_children(rows).padding([0, 8])];
     let head = panel_head(bold("Connect", 16.0), 3);
-    let list = scrollable(pane(list.padding(padding::bottom(16))));
-    column![head, list.style(theme::scroll)].into()
+    column![head, scroll(list.padding(padding::bottom(16)))].into()
 }
 
 pub fn add_panel(app: &App) -> El<'_> {
@@ -2513,15 +2474,14 @@ pub fn add_panel(app: &App) -> El<'_> {
         container(r).padding([0, 8]).into()
     });
     let list = column![label, Column::with_children(rows)].padding(padding::bottom(16));
-    column![head, field, scrollable(pane(list)).style(theme::scroll)].into()
+    column![head, field, scroll(list)].into()
 }
 
 pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     let w = app.right_w() - 16.0;
     let note = |t: String| container(sub(t, 14.0)).padding(8);
     let tab = |t: &'static str, on: bool| {
-        let edge = container(Space::new().width(Fill).height(2));
-        let edge = edge.style(fill([CLEAR, ACCENT][usize::from(on)], 1.0));
+        let edge = theme::block(Fill, 2, [CLEAR, ACCENT][usize::from(on)], 1.0);
         let b = column![bold(t, 14.0).wrapping(text::Wrapping::None), edge];
         let b = b.spacing(6).padding(padding::top(8)).width(Shrink);
         let b = button(b).padding(0);
@@ -2555,8 +2515,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     };
     let panel = move |list: Column<'a, Message>| -> El<'a> {
         let list = list.padding(Padding::new(8.0).top(0));
-        let scroll = scrollable(pane(list)).id("queue").style(theme::scroll);
-        let scroll = scroll.on_scroll(move |v| {
+        let scroll = scroll(list).id("queue").on_scroll(move |v| {
             let off = v.absolute_offset().y;
             match (off / 64.0) as usize == (y / 64.0) as usize {
                 true => Message::Noop,
@@ -2957,8 +2916,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         let style = theme::input(hover, hover, [0.0; 2], 4.0);
         let t = text_input("Find a playlist", &m.find).on_submit(Message::Noop);
         let t = t.on_input(|v| act(move |a| a.menu.iter_mut().for_each(|m| m.find = v.clone())));
-        let t = t.icon(theme::glass(16.0, 8.0)).style(style);
-        let t = t.font(theme::fw(Normal)).size(14);
+        let t = t.icon(theme::glass(16.0, 8.0)).style(style).size(14);
         container(t.padding([6, 8])).center_y(40).into()
     });
     let flag = |b: bool| 28.0 * f32::from(b);
@@ -2996,7 +2954,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
         }
         None => rule(),
     });
-    let list = scrollable(pane(Column::with_children(rows))).style(theme::scroll);
+    let list = scroll(Column::with_children(rows));
     boxed(Column::new().push(head).push(list).into(), w, h, 4)
 }
 
@@ -3008,8 +2966,7 @@ pub fn login(app: &App) -> El<'_> {
         let input = text_input("", v).id(format!("login{n}"));
         let input = input.on_input(move |s| Message::LField(n, s));
         let input = input.on_submit(Message::LSubmit).secure(n == 2);
-        let input = input.style(style).font(theme::fw(Normal));
-        let input = input.padding(13).size(16);
+        let input = input.style(style).padding(13).size(16);
         let input = input.line_height(text::LineHeight::Absolute(20.0.into()));
         column![bold(label, 14.0), input].spacing(8).into()
     };
@@ -3056,6 +3013,6 @@ pub fn login(app: &App) -> El<'_> {
     let card = card.width(width).center_x(Fill);
     let card = card.max_width(734).style(fill(theme::PANEL, 8.0));
     let page = container(card).center_x(Fill).padding(32);
-    let page = scrollable(pane(page)).style(theme::scroll).height(Fill);
+    let page = scroll(page).height(Fill);
     back(&[(0.0, color!(0x2a2a2a)), (1.0, BG)], 0.0, page)
 }

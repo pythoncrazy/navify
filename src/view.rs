@@ -3,8 +3,8 @@ use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::mouse::{Interaction, ScrollDelta};
 use iced::widget::tooltip::Position::{Bottom, Left, Right, Top};
 use iced::widget::{
-    Column, Row, Space, button, column, container, hover, image, mouse_area, row, scrollable,
-    slider, stack, text, text_editor, text_input, tooltip,
+    Column, Row, Scrollable, Space, button, column, container, hover, image, mouse_area, row,
+    scrollable, slider, stack, text, text_editor, text_input, tooltip,
 };
 use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, color, padding};
 use std::borrow::Cow;
@@ -48,10 +48,15 @@ pub fn icon_btn<'a>(c: char, size: f32, msg: Message) -> Btn<'a, Message> {
     b.on_press(msg).style(theme::link(SUB))
 }
 
-pub fn tool_btn<'a>(c: char, lit: bool, msg: Message) -> Btn<'a, Message> {
-    let b = theme::sq(i(c, 20.0).center(), 32.0);
-    b.style(theme::link([SUB, TEXT][usize::from(lit)]))
-        .on_press(msg)
+pub fn tool_btn<'a>(glyph: Txt<'a>, msg: Message) -> Btn<'a, Message> {
+    let b = theme::sq(glyph.center(), 32.0);
+    b.on_press(msg).style(theme::link(SUB))
+}
+
+pub fn picker<'a>(app: &App, k: MenuKind, label: &'a str, glyph: char) -> Btn<'a, Message> {
+    let fg = [SUB, TEXT][usize::from(app.menu_is(&k))];
+    let r = row![txt(label, 14.0), i(glyph, 16.0)].spacing(8);
+    theme::link_btn(r.align_y(Center), fg, Message::Menu(Box::new(k)))
 }
 
 pub fn queue_icon<'a>(s: f32, c: Color) -> El<'a> {
@@ -94,8 +99,8 @@ pub fn smooth(c: El<'_>, on: bool, lyr: usize, load: bool) -> El<'_> {
     wrap(c, Mode::Root(on, lyr, load))
 }
 
-pub fn pane<'a>(c: impl Into<El<'a>>) -> El<'a> {
-    wrap(c, Mode::Pane)
+pub fn scroll<'a>(c: impl Into<El<'a>>) -> Scrollable<'a, Message> {
+    scrollable(wrap(c, Mode::Pane)).style(theme::scroll)
 }
 
 pub fn hov<'a>(
@@ -373,6 +378,13 @@ mod wrap {
                 w.operate(c0, l, r, &mut s);
                 (s.0, s.1)
             };
+            let place = |w: &mut dyn Widget<Message, T, R>, c0: &mut Tree| {
+                scan(w, c0, Some((0.0, 0.0)), None).0
+            };
+            let wheel = |y: f32| {
+                let delta = ScrollDelta::Pixels { x: 0.0, y };
+                Event::Mouse(WheelScrolled { delta })
+            };
             let frame = std::time::Duration::from_millis(16);
             let ring = t.state.downcast_mut::<Ring>();
             let Mode::Root(smooth, line, load) = &mut self.mode else {
@@ -537,7 +549,7 @@ mod wrap {
                     match t.map(|t| t + frame).filter(|d| d > now) {
                         Some(due) => sh.request_redraw_at(due),
                         None => {
-                            let at = scan(w, c0, Some((0.0, 0.0)), None).0;
+                            let at = place(w, c0);
                             let y = at.map_or(y, |x| y.min((x.1.height - x.0.height).max(0.0)));
                             let off = at.map_or(y, |x| x.2);
                             let dt = t.map_or(1.0 / 60.0, |t| (*now - t).as_secs_f32());
@@ -560,9 +572,7 @@ mod wrap {
             }
             if lyr
                 && matches!(e, Event::Mouse(WheelScrolled { .. }))
-                && scan(w, c0, Some((0.0, 0.0)), None)
-                    .0
-                    .is_some_and(|x| c.is_over(x.0))
+                && place(w, c0).is_some_and(|x| c.is_over(x.0))
             {
                 (ring.lo, ring.goal) = (usize::MAX - 1, None);
                 sh.publish(super::act(|a| a.lyric = false));
@@ -575,11 +585,7 @@ mod wrap {
                 && c.position().is_some_and(|p| p.y < l.bounds().height - 88.0)
             {
                 if !smooth {
-                    let delta = ScrollDelta::Pixels {
-                        x: 0.0,
-                        y: y * 112.0,
-                    };
-                    pass(w, c0, &Event::Mouse(WheelScrolled { delta }), c, sh, false);
+                    pass(w, c0, &wheel(y * 112.0), c, sh, false);
                     return;
                 }
                 ring.at = c.position().expect("the cursor is on the window");
@@ -590,9 +596,7 @@ mod wrap {
                 if ring.due.is_none() {
                     let step = ring.y * 0.35;
                     (ring.y, ring.due) = (ring.y - step, Some(std::time::Instant::now()));
-                    let delta = ScrollDelta::Pixels { x: 0.0, y: step };
-                    let wheel = Event::Mouse(WheelScrolled { delta });
-                    if !pass(w, c0, &wheel, Cursor::Available(ring.at), sh, false) {
+                    if !pass(w, c0, &wheel(step), Cursor::Available(ring.at), sh, false) {
                         (ring.y, ring.due) = (0.0, None);
                     }
                 } else {
@@ -610,9 +614,7 @@ mod wrap {
                         let glide = ring.y * (1.0 - (-dt / 0.04).exp());
                         let step = [glide, ring.y][usize::from(ring.y.abs() < 3.0)];
                         (ring.y, ring.due) = (ring.y - step, Some(*now));
-                        let delta = ScrollDelta::Pixels { x: 0.0, y: step };
-                        let wheel = Event::Mouse(WheelScrolled { delta });
-                        match pass(w, c0, &wheel, Cursor::Available(ring.at), sh, true) {
+                        match pass(w, c0, &wheel(step), Cursor::Available(ring.at), sh, true) {
                             false => (ring.y, ring.due) = (0.0, None),
                             true if ring.y != 0.0 => sh.request_redraw_at(*now + frame),
                             true => ring.due = None,
@@ -621,14 +623,9 @@ mod wrap {
                 }
             }
             let drag = lyr && matches!(e, Event::Mouse(CursorMoved { .. } | ButtonPressed(_)));
-            let pre = drag.then(|| scan(w, c0, Some((0.0, 0.0)), None).0.map(|x| x.2));
-            let pre = pre.flatten();
+            let pre = drag.then(|| place(w, c0)).flatten();
             pass(w, c0, e, c, sh, false);
-            if pre.is_some_and(|o| {
-                scan(w, c0, Some((0.0, 0.0)), None)
-                    .0
-                    .is_some_and(|x| (x.2 - o).abs() > 0.5)
-            }) {
+            if pre.is_some_and(|o| place(w, c0).is_some_and(|x| (x.2 - o.2).abs() > 0.5)) {
                 (ring.lo, ring.goal) = (usize::MAX - 1, None);
                 sh.publish(super::act(|a| a.lyric = false));
             }
@@ -792,7 +789,7 @@ fn top_bar(app: &App) -> El<'_> {
         .on_input(|v| task(move |a| a.type_search(v.clone(), false, false)));
     let search = search.on_submit(task(|a| a.update(Message::Search(a.search_q.clone()))));
     let search = search.style(style).icon(theme::glass(22.0, 12.0));
-    let search = search.width(474).size(16).font(theme::fw(Normal));
+    let search = search.width(474).size(16);
     let search = search.padding(iced::Padding::new(13.0).left(16.0).right(100.0));
     let search = search.line_height(text::LineHeight::Absolute(22.0.into()));
     let on = app.route == "search" && app.search_q.is_empty();
@@ -805,7 +802,7 @@ fn top_bar(app: &App) -> El<'_> {
     let clear = Message::Search(String::new());
     let x = (!app.search_q.is_empty())
         .then(|| tip(icon_btn(i::X, 20.0, clear.clone()), "Clear", Bottom));
-    let bar = container(Space::new().width(1).height(25)).style(fill(theme::DIM, 0.0));
+    let bar = theme::block(1, 25, theme::DIM, 0.0);
     let all = match on {
         true => theme::filled(theme::fill::BROWSE, 24.0),
         false => i(i::BROWSE, 24.0),
@@ -1016,7 +1013,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         let side = side.map(|_| i(i::SIDE, 16.0));
         let title = row![side, bold("Your Library", 16.0)].spacing(12);
         let title = theme::link_btn(title.align_y(Center), TEXT, act(App::lib_collapse));
-        let open = matches!(app.menu.as_ref().map(|m| &m.kind), Some(MenuKind::Create));
+        let open = app.menu_is(&MenuKind::Create);
         let plus = row![
             i([i::PLUS, i::X][usize::from(open)], 16.0),
             bold("Create", 14.0)
@@ -1089,7 +1086,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         a.lib_find = open.then(String::new);
         iced::Task::batch(open.then(|| iced::widget::operation::focus("libfind")))
     });
-    let x = tool_btn(i::SEARCH, false, find.clone());
+    let x = tool_btn(i(i::SEARCH, 20.0), find.clone());
     let field: El = match &app.lib_find {
         None => tip(x, "Search in Your Library", Bottom),
         Some(v) => {
@@ -1103,7 +1100,6 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
                 })
             });
             let t = t.on_submit(Message::Noop).style(style);
-            let t = t.font(theme::fw(Normal));
             let t = t.line_height(text::LineHeight::Absolute(18.0.into()));
             let t = t.padding(iced::Padding::new(7.0).left(32).right(28));
             let t = t.width(Fill);
@@ -1113,19 +1109,15 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
         }
     };
     let icon = pages::LIB_VIEWS[view as usize];
-    let order = row![txt(pages::LIB_SORTS[sort as usize], 14.0), i(icon, 16.0)].spacing(8);
-    let menu = Message::Menu(Box::new(MenuKind::LibSort));
-    let open = matches!(app.menu.as_ref().map(|m| &m.kind), Some(MenuKind::LibSort));
-    let order = theme::link_btn(order.align_y(Center), [SUB, TEXT][usize::from(open)], menu);
-    let order = order.padding([4, 8]);
+    let label = pages::LIB_SORTS[sort as usize];
+    let order = picker(app, MenuKind::LibSort, label, icon).padding([4, 8]);
     let order = tip(order, "Change the sort order", Bottom);
     let gap = app.lib_find.is_none().then(|| Space::new().width(Fill));
     let tools = row![field].push(gap).push(order);
     let tools = tools.spacing(8).align_y(Center).width(Fill);
     let tools = (!mini).then(|| container(tools).padding([0, 8]));
     let (old_y, old_h) = app.lib_scroll;
-    let list = scrollable(pane(list)).id("library");
-    let list = list.style(theme::scroll).height(Fill);
+    let list = scroll(list).id("library").height(Fill);
     let list = list.on_scroll(move |v| {
         let (y, h) = (v.absolute_offset().y, v.bounds().height);
         match (y / rh) as usize != (old_y / rh) as usize || (h - old_h).abs() > 0.5 {
@@ -1148,7 +1140,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
 fn player_bar(app: &App) -> El<'_> {
     let song = app.current_song();
     fn side(t: impl Into<El<'static>>, on: bool, label: &'static str, m: Message) -> El<'static> {
-        let dot = container(Space::new().width(4).height(4)).style(fill(ACCENT, 2.0));
+        let dot = theme::block(4, 4, ACCENT, 2.0);
         let dot = on.then(|| container(dot).center_x(Fill).align_bottom(Fill));
         let b = theme::sq(stack![container(t).center(Fill)].push(dot), 32.0);
         let b = b.style(theme::link(if on { ACCENT } else { SUB }));
@@ -1207,8 +1199,7 @@ fn player_bar(app: &App) -> El<'_> {
     let run = app.playing && !app.hidden && app.seek_preview.is_none();
     let progress: El = match song.filter(|s| s.url.is_empty()) {
         None => {
-            let rail = Space::new().width(Fill).height(4);
-            let rail = container(rail).style(fill(theme::TRACK, 2.0));
+            let rail = theme::block(Fill, 4, theme::TRACK, 2.0);
             let none = || sub("-:--", 12.0).width(48);
             let row = row![none().align_x(iced::Right), rail, none()].spacing(8);
             container(row.align_y(Center)).center_y(16).into()
@@ -1301,7 +1292,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         let m = Some(Message::MenuClose);
         focusable(b.on_press(Message::MenuClose), m, 16.0, Some("layer"))
     };
-    let close = shut(tool_btn(i::X, false, Message::MenuClose));
+    let close = shut(tool_btn(i(i::X, 20.0), Message::MenuClose));
     let style = fill(theme::MENU, 8.0);
     if kind == 3 {
         let caps = |id: &str| {
@@ -1320,7 +1311,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
                 .into()
         });
         let list = Column::with_children(groups).spacing(24);
-        let list = scrollable(pane(list.padding(padding::right(16)))).height(Fill);
+        let list = scroll(list.padding(padding::right(16))).height(Fill);
         let head = row![bold("Keyboard Shortcuts", 32.0)];
         let hint = row![
             txt("Press", 16.0),
@@ -1333,8 +1324,8 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         ]
         .spacing(12);
         let top = container(top).padding(iced::Padding::new(24.0).top(23).bottom(18));
-        let list = container(list.style(theme::scroll)).padding(iced::Padding::new(24.0).top(22));
-        let x = shut(theme::sq(i(i::X, 32.0).center(), 32.0).style(theme::link(SUB)));
+        let list = container(list).padding(iced::Padding::new(24.0).top(22));
+        let x = shut(tool_btn(i(i::X, 32.0), Message::MenuClose));
         let x = container(x).align_right(Fill);
         let x = x.padding(iced::Padding::ZERO.top(16).right(17));
         let body = stack![column![top, pages::rule(), list], x];
@@ -1375,7 +1366,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             .map(|(n, l)| column![bold(fmt_n(n as usize), 32.0), sub(l, 14.0)].into());
         let stats = Column::with_children(stats).spacing(40);
         let body = row![stats.width(180), txt(bio, 16.0).color(SUB).width(Fill)].padding(40);
-        let body = scrollable(pane(column![top, body])).style(theme::scroll);
+        let body = scroll(column![top, body]);
         let h = app.view_size().1 * 0.7;
         let body = container(body).width(768).height(h);
         return body.style(fill(theme::PANEL, 8.0)).into();
@@ -1419,8 +1410,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
                 .split(',')
                 .filter_map(|f| {
                     let (label, k) = f.rsplit_once(' ').expect("label and key");
-                    let t = text(val(k)?).size(16).font(theme::fw(Normal));
-                    let t = t.wrapping(text::Wrapping::WordOrGlyph);
+                    let t = txt(val(k)?, 16.0).wrapping(text::Wrapping::WordOrGlyph);
                     Some(column![t, sub(label, 14.0)].spacing(2).into())
                 })
                 .collect();
@@ -1432,8 +1422,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             None => v.is_none().then(|| sub("Loading the song details.", 14.0)),
         };
         let list = Column::with_children(groups).push(note).spacing(32);
-        let list = scrollable(pane(list.padding([24, 24]).width(Fill))).height(Fill);
-        let list = list.style(theme::scroll);
+        let list = scroll(list.padding([24, 24]).width(Fill)).height(Fill);
         let title = v.and_then(|v| v["title"].as_str()).unwrap_or_default();
         let head = row![bold("Song details", 24.0).width(Fill), close].align_y(Center);
         let head = column![head, theme::ell(title, 392.0, 16.0, Bold)];
@@ -1503,8 +1492,9 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
                 ))],
             ),
         };
-        let msg = text::Rich::<(), Message>::with_spans(spans).size(14);
-        let msg = msg.font(theme::fw(Normal)).color(BG);
+        let msg = text::Rich::<(), Message>::with_spans(spans)
+            .size(14)
+            .color(BG);
         let cancel = act(no.0, [theme::CLEAR; 3], BG, 0, Some(no.1));
         let ok = act(label, bg, fg, 32, Some(ok));
         let buttons = row![Space::new().width(Fill), cancel, ok].spacing(16);
@@ -1525,7 +1515,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         let t = text_input(hint, v).id("layer");
         let t = t.on_input(move |v| Message::LField(n, v));
         let t = t.on_submit_maybe(ok.clone()).style(style);
-        t.font(theme::fw(Normal)).padding(11).size(14)
+        t.padding(11).size(14)
     };
     let error = (!named).then(|| txt("Enter a name.", 12.0).color(theme::ERR));
     let name = column![input("Add a name", &app.new_pl, 3)];
@@ -1537,7 +1527,7 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         .height(124)
         .padding(8)
         .size(14);
-    let desc = desc.font(theme::fw(Normal)).style(|t, s| {
+    let desc = desc.style(|t, s| {
         let edge = color!(0x535353);
         let w = f32::from(u8::from(matches!(s, text_editor::Status::Focused { .. })));
         let mut st = text_editor::default(t, s);
@@ -1577,8 +1567,7 @@ pub fn view(app: &App) -> El<'_> {
         return pages::login(app);
     }
     let scrim = |c: Color| {
-        let s = container(Space::new()).width(Fill).height(Fill);
-        let s = mouse_area(s.style(fill(c, 0.0))).on_press(Message::MenuClose);
+        let s = mouse_area(theme::block(Fill, Fill, c, 0.0)).on_press(Message::MenuClose);
         let s = s.on_right_press(Message::MenuClose);
         s.interaction(Interaction::Idle)
     };
@@ -1636,7 +1625,7 @@ pub fn view(app: &App) -> El<'_> {
         return stack![body].extend(over).into();
     }
     let (page, sticky) = pages::route(app);
-    let mut scroll = scrollable(pane(page)).id(SCROLL);
+    let mut scroll = scroll(page).id(SCROLL).height(Fill);
     if !matches!(app.route.as_str(), "lyrics" | "settings") {
         let ((old_y, old_h), step) = (app.scroll(), app.row_h());
         let (t0, t1) = (pages::grid_y(app) - 120.0, pages::hero_h(app) - 24.0);
@@ -1653,10 +1642,9 @@ pub fn view(app: &App) -> El<'_> {
             }
         });
     }
-    let scroll = scroll.style(theme::scroll).height(Fill);
     let main = stack![scroll].extend(sticky);
     let main = container(main).width(Fill).height(Fill).clip(true);
-    let gap = || container(Space::new().width(8).height(Fill)).style(fill(BG, 0.0));
+    let gap = || theme::block(8, Fill, BG, 0.0);
     let grip = |n| {
         let g = mouse_area(gap());
         let g = g.interaction(Interaction::ResizingHorizontally);

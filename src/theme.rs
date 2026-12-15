@@ -2,8 +2,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use iced::font::Weight;
 use iced::widget::button::{Status, Style as BtnStyle};
-use iced::widget::{button, container, pick_list, scrollable, slider, text, text_input};
-use iced::{Background, Border, Color, Element, Font, Shadow, Theme, color};
+use iced::widget::{Space, button, container, pick_list, scrollable, slider, text, text_input};
+use iced::{Background, Border, Color, Element, Font, Length, Shadow, Theme, color};
 
 pub const BG: Color = color!(0x000000);
 pub const PANEL: Color = color!(0x121212);
@@ -213,6 +213,15 @@ pub fn track(a: f32) -> impl Fn(&Theme, Status) -> BtnStyle {
     btn([tint(a), tint(a.max(0.1)), tint(0.3)], [TEXT; 3], 4.0)
 }
 
+pub fn block<'a, M: 'a>(
+    w: impl Into<Length>,
+    h: impl Into<Length>,
+    c: Color,
+    r: f32,
+) -> container::Container<'a, M> {
+    container(Space::new().width(w).height(h)).style(fill(c, r))
+}
+
 pub fn solid(c: [Color; 3], fg: Color) -> impl Fn(&Theme, Status) -> BtnStyle {
     btn(c, [fg; 3], 500.0)
 }
@@ -239,9 +248,8 @@ pub fn underline<'a, M: 'a>(
     w: f32,
     size: f32,
 ) -> Element<'a, M> {
-    let line = container(iced::widget::Space::new().width(w).height(1)).style(fill(TEXT, 0.0));
     let pad = iced::Padding::new(0.0).top((size * 1.12).round()).left(x);
-    iced::widget::hover(base, container(line).padding(pad))
+    iced::widget::hover(base, container(block(w, 1, TEXT, 0.0)).padding(pad))
 }
 
 pub fn ulink<'a, M: Clone + 'a>(
@@ -331,9 +339,11 @@ pub fn seek(t: &Theme, s: slider::Status) -> slider::Style {
 }
 
 pub fn switch<'a, M: Clone + 'a>(on: bool, m: M) -> Btn<'a, M> {
-    let knob = container(iced::widget::Space::new().width(20).height(20)).style(fill(TEXT, 10.0));
     let x = [iced::Alignment::Start, iced::Alignment::End][usize::from(on)];
-    let track = container(knob).padding(2).width(42).align_x(x);
+    let track = container(block(20, 20, TEXT, 10.0))
+        .padding(2)
+        .width(42)
+        .align_x(x);
     let [a, h] = [[color!(0x535353), SUB], [color!(0x1db954), ACCENT]][usize::from(on)];
     let b = button(track).padding(0).on_press(m);
     b.style(btn([a, h, h], [TEXT; 3], 12.0))

@@ -1291,6 +1291,11 @@ impl App {
         [self.cfg.settings.panels.0, 72.0][usize::from(self.lib_mini())]
     }
 
+    pub fn menu_is(&self, kind: &MenuKind) -> bool {
+        let open = self.menu.as_ref().map(|m| std::mem::discriminant(&m.kind));
+        open == Some(std::mem::discriminant(kind))
+    }
+
     pub fn menu_on(&self, route: &str) -> bool {
         self.menu.as_ref().is_some_and(|m| match &m.kind {
             MenuKind::Album(a) => route == format!("album:{}", a.id),
@@ -1328,15 +1333,22 @@ impl App {
             let top = self.data::<Vec<Song>>(&format!("top:{id}"))?;
             return Some((Rows(top, None), &self.find_artist(id)?.name));
         }
-        if let Some(order) = self
-            .data::<Vec<u32>>(key)
-            .filter(|_| matches!(key.split(':').next(), Some("songs")))
-        {
-            let all = &self.catalog.as_ref()?.data.2;
-            return Some((Rows(all, Some(order)), "Songs"));
+        if key.split(':').next() == Some("songs") {
+            return Some((self.listed(key, |t| &t.2)?, "Songs"));
         }
         let (s, name) = song_list(&self.cache.get(key)?.1)?;
         Some((Rows(s, self.pl_rows(key).map(|v| v.as_slice())), name))
+    }
+
+    pub(crate) fn listed<T: 'static>(
+        &self,
+        key: &str,
+        all: fn(&Trio) -> &Vec<T>,
+    ) -> Option<Rows<'_, T>> {
+        match self.data::<Vec<u32>>(key) {
+            Some(order) => Some(Rows(all(&self.catalog.as_ref()?.data), Some(order))),
+            None => Some(Rows(&self.data::<Page<T>>(key)?.0, None)),
+        }
     }
 
     fn pl_rows(&self, key: &str) -> Option<&Arc<Vec<u32>>> {

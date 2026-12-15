@@ -58,12 +58,12 @@ fn page_navigation_keeps_rows_and_artist_data() {
     let ar: Artist = parse(json!({"id": "ar1", "name": "A", "mbzArtistId": "m1"})).expect("artist");
     load(&mut app, "artists", 0, (vec![ar.clone()], 1usize));
     let _ = app.update(Message::Nav("artist:ar1".into()));
-    assert!(app.pending.contains("banner:mb:m1#0") && banner(&app, &ar) == Some(String::new()));
+    assert!(app.pending.contains("banner:mb:m1#0") && banner(&app) == Some(String::new()));
     let bare: Artist = parse(json!({"id": "ar1", "name": "A"})).expect("artist");
     load(&mut app, "artist:ar1", 0, (bare, Vec::<Album>::new()));
     assert_eq!(app.find_artist("ar1").unwrap().music_brainz_id, "m1");
     load(&mut app, "banner:mb:m1", 0, String::new());
-    assert!(banner(&app, &ar).is_none());
+    assert!(banner(&app).is_none());
     let _ = app.update(Message::Nav("home".into()));
     let _ = app.update(Message::Nav("artist:ar1".into()));
     assert!(!app.pending.contains("banner:mb:m1#0"));
