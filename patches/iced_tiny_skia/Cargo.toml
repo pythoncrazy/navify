@@ -7,16 +7,14 @@ publish = false
 
 [features]
 default = ["x11", "wayland"]
-image = ["iced_graphics/image"]
+image = []
 wayland = ["softbuffer/wayland", "softbuffer/wayland-dlopen"]
 x11 = ["softbuffer/x11", "softbuffer/x11-dlopen"]
 
 [dependencies]
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
-iced_debug = "0.14"
-iced_graphics = "0.14"
+iced_graphics = { version = "0.14", features = ["image"] }
 kurbo = "0.13.1"
-log = "0.4"
 rustc-hash = "2"
 softbuffer = { version = "0.4", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
@@ -40,13 +38,9 @@ unused_async = "deny"
 useless_conversion = "deny"
 
 [lints.rust]
-missing_docs = "deny"
 unsafe_code = "deny"
 unused_results = "deny"
 
 [lints.rust.rust_2018_idioms]
 level = "deny"
 priority = -1
-
-[lints.rustdoc]
-broken_intra_doc_links = "forbid"

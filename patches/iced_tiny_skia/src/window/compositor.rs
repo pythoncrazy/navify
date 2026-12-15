@@ -1,4 +1,5 @@
-use crate::core::{Color, Point, Rectangle, Size};
+use crate::core::{Color, Rectangle, Size};
+use crate::engine::{rectangle, round_out};
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
@@ -152,14 +153,7 @@ impl crate::graphics::Compositor for Compositor {
             let damage = damage
                 .into_iter()
                 .filter_map(|b| b.intersection(&bounds))
-                .map(|b| {
-                    let [x0, y0, x1, y1] =
-                        crate::engine::round_out(b * scale).map(|v| v as f32);
-                    Rectangle::new(
-                        Point::new(x0, y0),
-                        Size::new(x1 - x0, y1 - y0),
-                    )
-                });
+                .map(|b| rectangle(round_out(b * scale)));
             let damage =
                 damage::group(damage.collect(), Rectangle::with_size(size));
 

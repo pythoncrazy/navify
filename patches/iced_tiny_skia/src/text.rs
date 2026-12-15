@@ -45,26 +45,14 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
             clip_bounds,
             ..
         } => {
-            let x = match align_x {
-                Alignment::Center => bounds.x - bounds.width / 2.0,
-                Alignment::Right => bounds.x - bounds.width,
-                _ => bounds.x,
-            };
-            let y = match align_y {
-                alignment::Vertical::Top => bounds.y,
-                alignment::Vertical::Center => bounds.y - bounds.height / 2.0,
-                alignment::Vertical::Bottom => bounds.y - bounds.height,
-            };
+            let size = bounds.size();
             (
-                Rectangle::new(Point::new(x, y), bounds.size()),
+                Rectangle::new(origin(bounds, size, *align_x, *align_y), size),
                 clip_bounds,
                 Transformation::IDENTITY,
             )
         }
-        Text::Raw {
-            raw,
-            transformation,
-        } => return Some(raw.clip_bounds * *transformation),
+        Text::Raw { .. } => unreachable!("Navify draws no raw text"),
     };
     let ink = bounds.expand(bounds.height.min(32.0));
     let ink = match bounds.is_within(clip) {
@@ -72,6 +60,25 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
         false => ink.intersection(clip),
     };
     ink.map(|ink| ink * transformation)
+}
+
+fn origin(
+    at: &Rectangle,
+    size: Size,
+    align_x: Alignment,
+    align_y: alignment::Vertical,
+) -> Point {
+    let x = match align_x {
+        Alignment::Center => at.x - size.width / 2.0,
+        Alignment::Right => at.x - size.width,
+        Alignment::Default | Alignment::Left | Alignment::Justified => at.x,
+    };
+    let y = match align_y {
+        alignment::Vertical::Top => at.y,
+        alignment::Vertical::Center => at.y - size.height / 2.0,
+        alignment::Vertical::Bottom => at.y - size.height,
+    };
+    Point::new(x, y)
 }
 
 impl Pipeline {
@@ -130,14 +137,7 @@ impl Pipeline {
                     render(fonts, e.buffer(), *position, *color, *transformation);
                 }
             }
-            Text::Raw {
-                raw,
-                transformation,
-            } => {
-                if let Some(b) = raw.buffer.upgrade() {
-                    render(fonts, &b, raw.position, raw.color, *transformation);
-                }
-            }
+            Text::Raw { .. } => unreachable!("Navify draws no raw text"),
             Text::Cached {
                 content,
                 bounds,
@@ -160,23 +160,10 @@ impl Pipeline {
                     align_x: *align_x,
                 };
                 let (_, entry) = self.cache.allocate(fonts, key);
-                let Size { width, height } = entry.min_bounds;
-                let x = match align_x {
-                    Alignment::Default
-                    | Alignment::Left
-                    | Alignment::Justified => bounds.x,
-                    Alignment::Center => bounds.x - width / 2.0,
-                    Alignment::Right => bounds.x - width,
-                };
-                let y = match align_y {
-                    alignment::Vertical::Top => bounds.y,
-                    alignment::Vertical::Center => bounds.y - height / 2.0,
-                    alignment::Vertical::Bottom => bounds.y - height,
-                };
                 render(
                     fonts,
                     &entry.buffer,
-                    Point::new(x, y),
+                    origin(bounds, entry.min_bounds, *align_x, *align_y),
                     *color,
                     Transformation::IDENTITY,
                 );

@@ -1,21 +1,15 @@
-#![allow(missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod window;
 
 mod engine;
 mod layer;
-mod settings;
+mod raster;
 mod text;
 
-#[cfg(feature = "image")]
-mod raster;
-
-use iced_debug as debug;
 pub use iced_graphics as graphics;
 pub use iced_graphics::core;
 
+pub use graphics::Settings;
 pub use layer::Layer;
-pub use settings::Settings;
 
 use crate::core::renderer;
 use crate::core::{
@@ -36,8 +30,6 @@ pub struct Renderer {
     default_text_size: Pixels,
     layers: layer::Stack,
     text_pipeline: crate::text::Pipeline,
-
-    #[cfg(feature = "image")]
     raster_pipeline: crate::raster::Pipeline,
 }
 
@@ -48,8 +40,6 @@ impl Renderer {
             default_text_size,
             layers: layer::Stack::new(),
             text_pipeline: crate::text::Pipeline::default(),
-
-            #[cfg(feature = "image")]
             raster_pipeline: crate::raster::Pipeline::default(),
         }
     }
@@ -109,42 +99,21 @@ impl Renderer {
                     continue;
                 }
 
-                if !layer.quads.is_empty() {
-                    let span = debug::render(debug::Primitive::Quad);
-                    for (quad, background) in &layer.quads {
-                        Self::draw_quad(
-                            quad,
-                            background,
-                            scale,
-                            pixels,
-                            clip,
-                        );
-                    }
-                    span.finish();
+                for (quad, background) in &layer.quads {
+                    Self::draw_quad(quad, background, scale, pixels, clip);
                 }
 
-                #[cfg(feature = "image")]
-                if !layer.images.is_empty() {
-                    let span = debug::render(debug::Primitive::Image);
-                    for image in &layer.images {
-                        self.raster_pipeline.draw(image, scale, pixels, clip);
-                    }
-                    span.finish();
+                for image in &layer.images {
+                    self.raster_pipeline.draw(image, scale, pixels, clip);
                 }
 
-                if !layer.text.is_empty() {
-                    let span = debug::render(debug::Primitive::Text);
-                    for text in &layer.text {
-                        self.text_pipeline.draw(text, scale, pixels, clip);
-                    }
-                    span.finish();
+                for text in &layer.text {
+                    self.text_pipeline.draw(text, scale, pixels, clip);
                 }
             }
         }
 
         self.text_pipeline.trim_cache();
-
-        #[cfg(feature = "image")]
         self.raster_pipeline.trim_cache();
     }
 }
@@ -182,18 +151,12 @@ impl core::Renderer for Renderer {
 
     fn allocate_image(
         &mut self,
-        _handle: &core::image::Handle,
+        handle: &core::image::Handle,
         callback: impl FnOnce(Result<core::image::Allocation, core::image::Error>)
         + Send
         + 'static,
     ) {
-        #[cfg(feature = "image")]
-        #[allow(unsafe_code)]
-        // TODO: Concurrency
-        callback(self.raster_pipeline.load(_handle));
-
-        #[cfg(not(feature = "image"))]
-        callback(Err(core::image::Error::Unsupported));
+        callback(self.raster_pipeline.load(handle));
     }
 }
 
@@ -277,27 +240,6 @@ impl core::text::Renderer for Renderer {
     }
 }
 
-impl graphics::text::Renderer for Renderer {
-    fn fill_raw(&mut self, raw: graphics::text::Raw) {
-        let (layer, transformation) = self.layers.current_mut();
-        layer.text.push(Text::Raw {
-            raw,
-            transformation,
-        });
-    }
-}
-
-impl graphics::mesh::Renderer for Renderer {
-    fn draw_mesh(&mut self, _mesh: graphics::Mesh) {
-        log::warn!("iced_tiny_skia does not support drawing meshes");
-    }
-
-    fn draw_mesh_cache(&mut self, _cache: iced_graphics::mesh::Cache) {
-        log::warn!("iced_tiny_skia does not support drawing meshes");
-    }
-}
-
-#[cfg(feature = "image")]
 impl core::image::Renderer for Renderer {
     type Handle = core::image::Handle;
 

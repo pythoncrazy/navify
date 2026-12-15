@@ -1620,10 +1620,8 @@ name = "iced_tiny_skia"
 version = "0.14.1"
 dependencies = [
  "bytemuck",
- "iced_debug",
  "iced_graphics",
  "kurbo",
- "log",
  "rustc-hash 2.1.4",
  "softbuffer",
  "tiny-skia",
