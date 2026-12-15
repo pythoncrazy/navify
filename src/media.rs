@@ -39,6 +39,7 @@ mod linux {
 
     #[derive(Clone, PartialEq, Eq, Debug, Default)]
     pub struct MediaMetadata<'a> {
+        pub id: Option<&'a str>,
         pub title: Option<&'a str>,
         pub album: Option<&'a str>,
         pub artist: Option<&'a str>,
@@ -101,8 +102,9 @@ mod linux {
         Kill,
     }
 
-    #[derive(Clone, PartialEq, Eq, Debug, Default)]
+    #[derive(Clone, PartialEq, Eq, Debug)]
     struct OwnedMetadata {
+        id: dbus::Path<'static>,
         title: Option<String>,
         album: Option<String>,
         artist: Option<String>,
@@ -120,7 +122,7 @@ mod linux {
     impl Default for State {
         fn default() -> Self {
             Self {
-                metadata: OwnedMetadata::default(),
+                metadata: MediaMetadata::default().into(),
                 playback: MediaPlayback::Stopped,
                 clock: Box::new(|| 0.0),
                 volume: 1.0,
@@ -131,7 +133,13 @@ mod linux {
     impl From<MediaMetadata<'_>> for OwnedMetadata {
         fn from(value: MediaMetadata<'_>) -> Self {
             let micros = |d: Duration| d.as_micros().min(i64::MAX as u128) as i64;
+            let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+            let path = value.id.map_or_else(
+                || "/org/mpris/MediaPlayer2/TrackList/NoTrack".into(),
+                |id| format!("/org/navify/track/{}", hex(id)),
+            );
             Self {
+                id: path.into(),
                 title: value.title.map(str::to_owned),
                 album: value.album.map(str::to_owned),
                 artist: value.artist.map(str::to_owned),
@@ -236,10 +244,7 @@ mod linux {
         let mut insert = |key: &str, value| {
             out.insert(key.to_owned(), Variant(value));
         };
-        insert(
-            "mpris:trackid",
-            Box::new(dbus::Path::new("/").expect("valid path")),
-        );
+        insert("mpris:trackid", Box::new(m.id.clone()));
         if let Some(value) = m.duration {
             insert("mpris:length", Box::new(value));
         }
@@ -447,10 +452,10 @@ mod linux {
             b.method("SetPosition", ("TrackId", "Position"), (), {
                 let handler = handler.clone();
                 let state = state.clone();
-                move |_, _, (_track, at): (dbus::Path, i64)| {
+                move |_, _, (track, at): (dbus::Path, i64)| {
                     let metadata = &state.lock().expect("media state").metadata;
                     let end = metadata.duration.unwrap_or(i64::MAX);
-                    if (0..=end).contains(&at) {
+                    if track == metadata.id && (0..=end).contains(&at) {
                         (handler.lock().expect("media handler"))(MediaControlEvent::SetPosition(
                             MediaPosition(Duration::from_micros(at as u64)),
                         ));

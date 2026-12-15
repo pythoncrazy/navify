@@ -400,15 +400,18 @@ def desktop(app, case):
         toggle(lambda: icon.SecondaryActivate(1, 1, dbus_interface="org.kde.StatusNotifierItem"),
                "Playing")
         toggle(lambda: select(2), "Paused")
-        player.SetPosition(dbus.ObjectPath("/"), dbus.Int64(30_000_000), dbus_interface=iface)
+        track = dbus.ObjectPath(str(meta["mpris:trackid"]))
+        player.SetPosition(track, dbus.Int64(30_000_000), dbus_interface=iface)
         until = time.monotonic() + 5
         while position() < 29_000_000:
             assert time.monotonic() < until, "SetPosition did not change the position"
             time.sleep(0.05)
+        player.SetPosition(dbus.ObjectPath("/stale"), dbus.Int64(60_000_000), dbus_interface=iface)
         player.Seek(dbus.Int64(5_000_000), dbus_interface=iface)
         while position() < 34_000_000:
             assert time.monotonic() < until, "Seek did not change the position"
             time.sleep(0.05)
+        assert position() < 60_000_000, "Navify used the position of an old track."
         for volume in (0.25, float("nan")):
             player.Set(iface, "Volume", dbus.Double(volume, variant_level=1),
                        dbus_interface="org.freedesktop.DBus.Properties")

@@ -3252,6 +3252,8 @@ impl App {
             if metadata {
                 let song = song.as_ref();
                 media.set_metadata(media::MediaMetadata {
+                    #[cfg(target_os = "linux")]
+                    id: song.map(|s| &*s.id),
                     title: song.map(|s| s.title.as_ref()),
                     album: song.map(|s| &*s.album),
                     artist: song.map(|s| &*s.artist),
