@@ -49,9 +49,12 @@ Spotify-lookalike desktop client for Navidrome / any OpenSubsonic server. Rust, 
 - Server tests are `#[ignore]`. Run them with `cargo test --workspace -- --include-ignored`. Live tests read `.env` (`NAVIDROME_HOST`, `NAVIDROME_USERNAME`, `NAVIDROME_PASSWORD`). Local tests read `NAVIFY_TEST_LOCAL_URL`, `NAVIFY_TEST_LOCAL_USERNAME`, and `NAVIFY_TEST_LOCAL_PASSWORD`. The audio player test also needs `ALSA_CONFIG_PATH=$PWD/crates/audio/tests/null.conf` (a full path, because cargo runs the test in `crates/audio`). A missing value makes the test fail. Never print or commit credentials.
 - Dependencies: only versions published ≥7 days ago.
 - Tools: install all developer tools with `cargo install --locked` (not uv, pip, or system packages).
+- Desktop tests (Linux): `/usr/bin/python3 tests/desktop.py target/debug/navify` runs the app on Xvfb with a fake server, real keys, and real clicks. CI runs it. To run some cases, change the `for case in` list. The case `expired` needs `cold` before it, and `sound` must be the last case.
+- Test directories: unit tests use a temporary directory (`config::dir`). An integration test must set `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` before it makes an `App` or a `Session`. A test must not write to the files of the user.
+- Linux run-time libraries: the binary loads the X11, xkbcommon, and Wayland libraries with `dlopen`, so `ldd` does not show them. Keep the `depends` lists in `Cargo.toml` correct.
 - Linux build deps: `libasound2-dev libdbus-1-dev pkg-config mold` (Arch: `alsa-lib dbus pkgconf mold`).
 
-## Status (2026-10-16)
+## Status (2026-12-15)
 
 - `main`: the full app. CI (clippy, tests, prek) passes on Linux, macOS, and Windows. Work goes in small branches with STE pull requests to `main`.
   - `src/app.rs`, `src/pages.rs`, `src/view.rs`, `src/theme.rs`: the iced UI (Phase B done).
@@ -83,6 +86,16 @@ Spotify-lookalike desktop client for Navidrome / any OpenSubsonic server. Rust, 
  - Large lists: `nd` parses a native list one row at a time. On Linux GNU, it calls `malloc_trim` after a body of more than 1 MB, because glibc keeps the freed chunks below the new data. Play from the Songs page with 4900 songs: RSS 131 MB before, 53 MB now. The native random sort sends one `seed` for the session, so all pages of a list use the same order. Seek, skip, and Play fade the cut audio for 5 ms.
  - Playlist changes go to the server one at a time (`pl_send`). The `dirty` map drops a playlist load that started before a change.
  - Output clock (2026-12-15): the position and the `Started` events follow the audio that the user hears (`Shared.heard`), not the audio that the engine wrote. A seek, a pause, or a new next song in the last second of a song uses this clock, so the end of a song is not lost and the old next song does not play. The output period is 50 ms on all systems. With 120 CPU jobs on 40 cores, an emulated device had 110 underruns in 8 minutes with a 10 ms period, and 2 with a 50 ms period. A pause is silent after about 85 ms.
+ - AAC in M4A: `Source::open` reads the encoder delay from `iTunSMPB` or the edit list and removes the padding, so AAC albums are gapless.
+ - Broken connections: when a stream breaks, `fetch` tries again. A seek, a stop, or a new play ends each wait for the network, also the wait for the response headers.
+ - Server changes of the queue and playlists (2026-12-15): when the server has `indexBasedQueue`, the app saves and loads the queue by index, so duplicate songs keep their position. Each server has one save lock (`save_locks`), and `restore` waits for it. Likes, ratings, and playlist edits go to the server in order. The app undoes only the change that failed.
+ - Sessions: `App::ask` sends all requests and drops the reply when the session changed. A native 401 from a page load or from Play starts one new login (`expired`).
+ - Blocking work: use `api::off`, not `spawn_blocking`. At quit, the runtime cancels blocking work, and `off` then waits and does not panic.
+ - Search text: `api::fold` uses NFKD (`icu_normalizer`), so full-width letters, accents, and Japanese voice marks match. A title with only symbols keeps its symbols.
+ - Shortcuts: `keys` uses the physical key for layouts that are not Latin. The root `smooth` widget removes the text of a key with only Ctrl or only Alt, so a shortcut does not type its character in a text field. A held key repeats only the volume, seek, track, history, and selection shortcuts.
+ - Clipboard: `patches/window_clipboard` keeps one X11 connection for the process. Before, each hide and show of the window kept one more thread and connection.
+ - Tray: the app watches for a tray host that starts or stops. Without a host, close does not hide the window.
+ - Scroll offset: `App::at` has the exact offset of the page. `scrolls` gets it when the route changes. `STILL` stops the wheel glide. Mouse events use the position at the time of the event, because iced gives each event of a batch the last position.
  - Pause: the cpal callback fades to silence and stops reading the ring. The engine pauses the stream after the device delay plus 60 ms, so the device buffer has no old audio at the next play. A seek while a gapless change is in the ring puts the old track back (`mix.old`) and makes the next track the pre-opened track again. After the queue restore, the app opens the saved track at the saved position (`App::ready`; two stream requests and 256 KB at start when queue sync is on).
  - Menu position for keyboard: `pane` writes its scroll shift to `SHIFT` while its children get an event. `focusable` uses it when it has no cursor position.
  - Server id: a login reuses the id of the saved server with the same address and user, so the hash does not have to stay the same. The login uses the address after redirects (for example http to https).
@@ -114,7 +127,7 @@ Spotify-lookalike desktop client for Navidrome / any OpenSubsonic server. Rust, 
    - The open sends a 1-byte request (`spare`) with the head and the tail, and the engine sends one after each response that it stops. The connection stays in the pool for the next jump. The open reads the tail in a separate task, so the reader does not wait for the full tail before it reads the head.
    - 26-minute Opus song, five seeks (mean): 1.42 to 1.48 s and 11 connections before, 0.93 s and 6 connections now. Cold play of six Opus songs with a cover in the tags, with no connection in the pool: 1.00 to 1.05 s before, 0.85 s now. Test server at 220 ms: FLAC play 1014 ms before, 823 to 865 ms now; M4A seek 504 ms before, 205 ms now.
    - A tail of 32 KB did not make the open faster (the second TCP flight of the first audio page is the limit now), and the Ogg end scan then needs the full 64 KB for songs above about 140 kbps.
- - Build disk: the root disk of the build machine is often full. Build with `CARGO_TARGET_DIR=/mnt/navify-build` (scratch disk).
+ - Build disk: the root disk of the build machine is often full. Set `CARGO_TARGET_DIR` to a directory on `/mnt` (scratch disk).
  - Config and keyring: the config save runs in a blocking task, and a counter stops an older save from overwriting a newer one. Keyring calls also run in blocking tasks and show errors in the UI.
   - Not done: home chips (the library has only music). The search pill has a Browse button in a clipped `stack` layer (an unclipped layer covers the full window in tiny-skia).
 - Do not enable the iced `tester` feature. It stops the boot tasks of the app.
