@@ -435,6 +435,15 @@ def desktop(app, case):
         select(5)
         assert app.wait(timeout=10) == 0
         return
+    if case == "show":
+        wait("newest0")
+        x("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
+          "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
+        x("key", "ctrl+q")
+        assert app.wait(timeout=10) == 0
+        panels = json.loads(config.read_text())["settings"]["panels"]
+        assert panels[0] > 300 and panels[1] == 320, panels
+        return
     if case in ("clear", "move", "shuffle"):
         wait(None, "getStarred2")
         wait("newest0")
@@ -856,7 +865,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "tray", "sound"):
+        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "tray", "show", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -922,6 +931,9 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     cover.write_bytes(art)
                     (cover.parent / "colors").write_text("s1 ff0000\n")
                     settings["tray"] = True
+                elif case == "show":
+                    server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120)
+                                             for i in range(60)]
                 elif case == "hover":
                     private = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
                                        stdout=sp.PIPE, text=True)

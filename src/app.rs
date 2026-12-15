@@ -4683,7 +4683,8 @@ impl App {
                         Some(0) => {
                             (s.panels.0, s.lib_collapsed) = ((p.x - 8.0).clamp(280.0, 480.0), false)
                         }
-                        _ => s.panels.1 = (vw - 8.0 - p.x).clamp(280.0, 420.0),
+                        Some(_) => s.panels.1 = (vw - 8.0 - p.x).clamp(280.0, 420.0),
+                        None => {}
                     }
                 })),
                 Event::Mouse(M::ButtonReleased(_)) => Some(Message::Drag(None)),
