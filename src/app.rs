@@ -14,7 +14,7 @@ use navify_audio::Track;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 
-use crate::api::{Album, Artist, Id, Info, Playlist, Session, Song, Trio};
+use crate::api::{Album, Artist, Id, Info, Playlist, Session, Song, Trio, off};
 use crate::config::{self, Config};
 use crate::media;
 
@@ -612,9 +612,8 @@ pub fn set<T: Clone + Send + Sync + 'static>(f: fn(&mut config::Settings, T), v:
 }
 
 fn scan_devices() -> Task<Message> {
-    let scan = tokio::task::spawn_blocking(navify_audio::devices);
-    Task::perform(scan, |d| {
-        let d = d.expect("device scan").map(|v| Arc::new(v) as AnyData);
+    Task::perform(off(navify_audio::devices), |d| {
+        let d = d.map(|v| Arc::new(v) as AnyData);
         Message::Loaded("devices".into(), 0, d)
     })
 }
@@ -638,11 +637,9 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
     fail: &'static str,
     f: impl FnOnce() -> Result<(), E> + Send + 'static,
 ) -> Task<Message> {
-    Task::perform(tokio::task::spawn_blocking(f), move |r| {
-        match r.expect("the blocking task ends") {
-            Ok(()) => Message::Noop,
-            Err(e) => say(format!("{fail}{e:#}")),
-        }
+    Task::perform(off(f), move |r| match r {
+        Ok(()) => Message::Noop,
+        Err(e) => say(format!("{fail}{e:#}")),
     })
 }
 
@@ -1929,8 +1926,7 @@ impl App {
             crate::api::trim();
             Some(Catalog::new(i.scan, i.data))
         };
-        Task::perform(tokio::task::spawn_blocking(disk), move |r| {
-            let data = r.expect("index load");
+        Task::perform(off(disk), move |data| {
             reply(s, move |a| {
                 let set = data.map(|catalog| {
                     a.catalog = Some(catalog);
@@ -1961,9 +1957,7 @@ impl App {
                 Some(t) => t,
                 None => s.everything().await?,
             };
-            Ok(Some(
-                tokio::task::spawn_blocking(move || Catalog::new(now, t)).await?,
-            ))
+            Ok(Some(off(move || Catalog::new(now, t)).await))
         };
         let set = |a: &mut App, data: Option<Catalog>| {
             let set = data.map(|catalog| {
@@ -2068,7 +2062,7 @@ impl App {
         };
         let run = async move {
             let s2 = s.clone();
-            let miss = tokio::task::spawn_blocking(move || {
+            let miss = off(move || {
                 let keys =
                     t.0.iter()
                         .map(|a| &a.cover)
@@ -2078,7 +2072,7 @@ impl App {
                     .cloned()
                     .collect::<Vec<_>>()
             });
-            let miss = miss.await.expect("the cover check runs");
+            let miss = miss.await;
             let each = async |k: Arc<str>| drop(s.cover(&k, 192).await);
             iced::futures::StreamExt::for_each_concurrent(
                 iced::futures::stream::iter(miss),
@@ -2143,8 +2137,8 @@ impl App {
             let files = crate::api::cache_files(&dir);
             files.iter().map(|f| f.2).sum::<u64>()
         };
-        Task::perform(tokio::task::spawn_blocking(scan), |n| {
-            let n: AnyData = Arc::new(n.expect("cache scan"));
+        Task::perform(off(scan), |n| {
+            let n: AnyData = Arc::new(n);
             Message::Loaded("disk".into(), 0, Ok(n))
         })
     }
@@ -2449,7 +2443,7 @@ impl App {
             return Task::none();
         }
         let (s, size) = (session.clone(), self.bucket(56.0));
-        let lookup = tokio::task::spawn_blocking(move || {
+        let lookup = off(move || {
             let file = cover_sizes(size)
                 .map(|z| s.cover_file(&key, z))
                 .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0));
@@ -2469,7 +2463,7 @@ impl App {
                 Task::none()
             })
         });
-        Task::perform(lookup, |r| r.expect("cover lookup"))
+        Task::perform(lookup, |r| r)
     }
 
     fn want_covers(&mut self, ids: &[(String, u32)]) -> Task<Message> {
@@ -2516,7 +2510,7 @@ impl App {
                     return Vec::new();
                 }
                 let _one = ONE.acquire().await.expect("the decode semaphore is open");
-                tokio::task::spawn_blocking(move || {
+                off(move || {
                     let mut known = KNOWN.lock().expect("color lock");
                     if known.as_ref().is_none_or(|k| k.0 != file) {
                         let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -2561,7 +2555,6 @@ impl App {
                     out
                 })
                 .await
-                .expect("decode task")
             }
         };
         let apply = |a: &mut App, out: Batch| {
@@ -2597,7 +2590,7 @@ impl App {
         self.covers.disk += 1;
         let s2 = s.clone();
         let load = async move {
-            let (hit, mut miss, s) = tokio::task::spawn_blocking(move || {
+            let (hit, mut miss, s) = off(move || {
                 let (mut hit, mut miss) = (Vec::new(), Vec::new());
                 for (k, sz, seen) in need {
                     let cached = cover_sizes(sz).find_map(|z| {
@@ -2614,8 +2607,7 @@ impl App {
                 }
                 (hit, miss, s)
             })
-            .await
-            .expect("cover files");
+            .await;
             let mut out = dec(hit, &s).await;
             let bad = out.extract_if(.., |x| x.2.is_err());
             miss.extend(bad.map(|(k, sz, _)| (k, sz, false)));
@@ -4306,8 +4298,7 @@ impl App {
         let lookup = id.clone();
         let again = async move {
             anyhow::ensure!(ok, "The server refused the new session.");
-            let pass = tokio::task::spawn_blocking(move || config::recall(&lookup));
-            match pass.await?? {
+            match off(move || config::recall(&lookup)).await? {
                 Some(p) => Session::login(&url, &user, &p).await.map(Some),
                 None => Ok(None),
             }
@@ -4426,12 +4417,12 @@ impl App {
                         .get(self.real_at(*n))
                         .is_some_and(|s| s.id.as_ref() == id)
                 };
-
                 let mut rest = (self.index + 1..self.queue.len()).chain(0..self.index);
-                let n = next.filter(at).or_else(|| rest.find(at));
-                self.index = n.unwrap_or(self.index);
-                let began = Task::batch(n.map(|_| self.began()));
-                Task::batch([done, began, self.listen(self.playing)])
+                let Some(n) = next.filter(at).or_else(|| rest.find(at)) else {
+                    return Task::batch([done, self.update(Message::Next(false))]);
+                };
+                self.index = n;
+                Task::batch([done, self.began(), self.listen(self.playing)])
             }
             navify_audio::Event::Ended => self.update(Message::Next(false)),
             navify_audio::Event::Error(e) => {
@@ -5879,4 +5870,28 @@ async fn a_library_load_keeps_unchanged_playlists_without_an_index() {
         load(&mut a, "v2");
         assert!(!a.cache.contains_key(key) && a.pending.remove("playlist:p#0"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn blocking_work_at_quit_does_not_panic() {
+    use iced::futures::FutureExt;
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let handle = rt.handle().clone();
+    rt.shutdown_background();
+    let _runtime = handle.enter();
+    assert!(off(|| ()).now_or_never().is_none());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_removed_song_does_not_play_after_a_late_start_event() {
+    let mut a = test_app();
+    let v = serde_json::json!([{"id": "a"}, {"id": "b"}, {"id": "c"}]);
+    let v: Vec<Song> = crate::api::parse(v).expect("songs");
+    let _ = a.update(Message::Play(v, 0, String::new()));
+    let _ = a.update(Message::QDel(1));
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio(n, navify_audio::Event::Started("b".into()));
+    assert_eq!(a.current_song().expect("playing").id.as_ref(), "c");
 }

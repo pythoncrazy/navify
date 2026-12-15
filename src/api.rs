@@ -526,6 +526,19 @@ pub type Id = Arc<str>;
 
 pub type Hay = [Index; 3];
 
+pub(crate) fn off<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> + Send {
+    let work = tokio::task::spawn_blocking(f);
+    async {
+        match work.await {
+            Ok(v) => v,
+            Err(e) if e.is_cancelled() => std::future::pending().await,
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        }
+    }
+}
+
 fn append_folded(out: &mut String, s: &str) {
     let start = out.len();
     let mut put = |c: char| match c {
@@ -1066,9 +1079,7 @@ impl Session {
         let b = res.bytes().await.map_err(net_err)?;
         ensure!(!b.is_empty(), "The server returned an empty cover image.");
         let save = b.clone();
-        let _ = tokio::task::spawn_blocking(move || crate::config::write(&file, &save, false))
-            .await
-            .expect("cover write");
+        let _ = off(move || crate::config::write(&file, &save, false)).await;
         Ok(b)
     }
 
