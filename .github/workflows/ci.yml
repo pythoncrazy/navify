@@ -36,7 +36,7 @@ jobs:
         run: |
           cargo test --locked -p navify-audio --test engine seeking_in_a_long_vorbis_stream -- --ignored
           cargo test --locked -p navify-audio --test engine rewind_returns_the_original_flac_frames -- --ignored
-          cargo test --locked -p navify-audio --test decode -- --ignored
+          cargo test --locked -p navify-audio --lib --test decode -- --ignored
           cargo build --locked --bin navify
           /usr/bin/python3 tests/desktop.py target/debug/navify
 

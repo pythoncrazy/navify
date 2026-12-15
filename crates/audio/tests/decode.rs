@@ -163,9 +163,14 @@ fn a_damaged_aac_packet_does_not_stop_the_song() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn aac_in_mp4_has_no_encoder_padding() {
-    let sound = "sine=f=440:r=48000:d=2.5";
-    let wave = play(&encode(sound, "-ac 2 -f wav"), 0.0);
-    for (args, itunes) in [("", false), (" -movflags +faststart", false), ("", true)] {
+    for (secs, args, itunes) in [
+        (2.5, "", false),
+        (2.5, " -movflags +faststart", false),
+        (2.5, "", true),
+        (40.0, "", false),
+    ] {
+        let sound = &format!("sine=f=440:r=48000:d={secs}");
+        let wave = play(&encode(sound, "-ac 2 -f wav"), 0.0);
         let args = format!("-ac 2 -b:a 192k -c:a aac{args} -f ipod");
         let mut data = encode(sound, &args);
         if itunes {
@@ -179,6 +184,6 @@ fn aac_in_mp4_has_no_encoder_padding() {
         let error = full.iter().zip(&wave).map(|(a, b)| (a - b).powi(2));
         assert!(error.sum::<f32>() / (wave.len() as f32) < 1e-5);
         assert_seek(&data, &full, RATE + 777);
-        assert_seek(&data, &full, 5 * RATE / 2 - 100);
+        assert_seek(&data, &full, full.len() / 2 - 100);
     }
 }

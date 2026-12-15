@@ -333,6 +333,7 @@ struct Net0 {
     data: Vec<u8>,
     tail: (u64, Vec<u8>),
     tailing: bool,
+    seen: Option<Vec<u8>>,
     len: Option<u64>,
     want: u64,
     ahead: u64,
@@ -559,6 +560,12 @@ impl Read for Http {
                 let end = st.end();
                 if !tail && end - pos < st.ahead / 2 && st.len.is_none_or(|l| end < l) {
                     self.net.2.notify_one();
+                }
+                if pos == 0 && buf.get(4..8) != Some(b"ftyp") {
+                    st.seen = None;
+                }
+                if let Some(seen) = &mut st.seen {
+                    seen.extend_from_slice(&buf[..n]);
                 }
                 self.pos += n as u64;
                 return Ok(n);
@@ -809,6 +816,7 @@ impl Source {
                 drop(head);
                 return Ok(Source::open(track, io, rate, offset, net)?);
             }
+            net.st().seen = Some(Vec::new());
             task.spawn_on(fetch(net.clone(), http.clone(), url, head), rt);
             let src = Http {
                 net: net.clone(),
@@ -831,15 +839,11 @@ impl Source {
             };
             let (tid, tb, frames, sr, roll, pre, dec) = codec(&*demux)?;
             let base = [0.0, offset as f64][usize::from(track.transcoded)];
+            let seen = net.st().seen.take();
             let mp4 = demux.format_info().short_name == "isomp4";
-            let edit = (mp4 && TimeBase::try_from_recip(sr as u32) == Some(tb)).then(|| net.st());
-            let edit = edit.and_then(|st| {
-                let find = |tag: &[u8], len| {
-                    let mut all = [&st.data, &st.tail.1]
-                        .into_iter()
-                        .flat_map(|b| b.windows(len));
-                    all.find(|w| w.starts_with(tag))
-                };
+            let edit = (mp4 && TimeBase::try_from_recip(sr as u32) == Some(tb)).then_some(seen);
+            let edit = edit.flatten().and_then(|seen| {
+                let find = |tag: &[u8], len| seen.windows(len).find(|w| w.starts_with(tag));
                 if let Some(w) = find(b"iTunSMPB\0\0\0", 80) {
                     let text = w.iter().position(|&c| c == b' ')?;
                     let mut v = std::str::from_utf8(&w[text..]).ok()?.split_whitespace();
@@ -908,7 +912,8 @@ impl Source {
         let have = usize::from(st.start == 0 && st.end() >= need);
         drop(st);
         let mode = [SeekMode::Coarse, SeekMode::Accurate][have];
-        let byte = |i: usize| self.toc.get(i).map_or(256.0, |&b| f64::from(b) + 0.5) / 256.0;
+        let half = |i: usize, b: &u8| f64::from(*b) + i.min(1) as f64 / 2.0;
+        let byte = |i: usize| self.toc.get(i).map_or(256.0, |b| half(i, b)) / 256.0;
         let at = ((target - self.roll) / self.dur * 100.0).clamp(0.0, 99.99);
         let (i, part) = (at as usize, at.fract());
         let shift = match self.toc.is_empty() || have == 1 {
@@ -952,9 +957,12 @@ impl Source {
         }
         let t = Track {
             transcoded: seq,
-            ..self.track
+            ..self.track.clone()
         };
-        Source::open(t, io, rate, secs, Net::new(AHEAD))
+        Source::open(t, io, rate, secs, Net::new(AHEAD)).or_else(|e| match stopped() {
+            true => Ok(self),
+            false => Err(e),
+        })
     }
 
     fn pos(&self) -> f32 {
@@ -1520,10 +1528,16 @@ fn engine(
             }
         }
         if !paused && std::mem::take(&mut stale) {
-            mix.seek(&io, get(&sh.pos)).unwrap_or_else(fail);
+            let at = get(&sh.pos);
+            let c = mix.inc.as_ref().or(mix.cur.as_ref());
+            if c.is_some_and(|c| c.pos() != at) {
+                mix.seek(&io, at).unwrap_or_else(fail);
+            }
         }
-        if let Some((_, p)) = &mut out
-            && let Some(c) = mix.inc.as_ref().or(mix.cur.as_ref()).filter(|_| !paused)
+        if !paused
+            && !stopped()
+            && let Some((_, p)) = &mut out
+            && let Some(c) = mix.inc.as_ref().or(mix.cur.as_ref())
         {
             if let Some(w) = opened.take() {
                 let lead = (WAKE - w.elapsed().as_secs_f64()).max(0.0) * f64::from(mix.rate);

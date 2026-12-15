@@ -1,3 +1,6 @@
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use super::*;
 
 fn source(data: Vec<u8>) -> Http {
@@ -125,4 +128,37 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         }
     }
     send.join().expect("server");
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
+    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let data = common::encode(
+        "anoisesrc=d=600:r=48000:a=0.2:seed=1",
+        "-ac 2 -q:a 0 -f mp3",
+    );
+    let addr = common::proxy(move |req| common::part(&data, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let http = Client::builder().no_proxy().build().expect("client");
+    let (io, url) = ((rt.handle().clone(), http), format!("http://{addr}/"));
+    let t = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let open = |at| Source::open(t.clone(), &io, 48_000, at, Net::new(AHEAD)).expect("open");
+    let read = |s: &mut Source| {
+        let mut out = vec![0.0; 9600];
+        assert_eq!(s.fill(&mut out, 48_000).expect("read"), 4800);
+        out
+    };
+    let (first, mut late) = (read(&mut open(0.0)), open(500.0));
+    read(&mut late);
+    assert!(late.net.st().start > 0);
+    late.seek(0.0).expect("rewind");
+    assert_eq!(late.pos(), 0.0);
+    assert_eq!(read(&mut late), first);
 }

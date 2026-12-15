@@ -50,6 +50,7 @@ writes = []
 pages = []
 songs = {}
 faults = {}
+opens = []
 replied = threading.Event()
 total = 5003
 PACE = '''import os, sys, time
@@ -238,8 +239,17 @@ class Library(BaseHTTPRequestHandler):
                 replied.set()
 
     def sound(self):
-        key = parse_qs(urlsplit(self.path).query)["id"][0]
+        q = parse_qs(urlsplit(self.path).query)
+        key = q["id"][0]
         body = songs[key]
+        if "plain" in faults:
+            opens.append((key, int(q.get("timeOffset", [0])[0])))
+            time.sleep(0.4)
+            self.send_response(200)
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.end_headers()
+                self.wfile.write(body[:44] + body[44 + opens[-1][1] * 8 * int.from_bytes(body[24:28], "little"):])
+            return
         start, _, end = self.headers.get("Range", "bytes=0-")[6:].partition("-")
         start, end = (int(start), int(end or len(body)) + 1) if start else (len(body) - int(end), len(body))
         end = min(end, len(body))
@@ -326,6 +336,17 @@ def sound(app, x):
     time.sleep(0.5)
     seek(2)
     position("z", 3)
+    faults["plain"] = True
+    x("key", "ctrl+Left", "sleep", 0.5, "key", "ctrl+Left", "sleep", 0.8, "key", "ctrl+Left")
+    position("x", 0.5)
+    seek(4)
+    time.sleep(0.1)
+    seek(8)
+    position("x", 8.5)
+    opens.clear()
+    x("key", "space", "sleep", 0.5, "key", "space")
+    position("x", 10)
+    assert len(opens) == 1, f"A resume opens the stream again: {opens}"
     x("key", "ctrl+w")
     assert app.wait(timeout=10) == 0
 
