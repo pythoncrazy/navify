@@ -14,7 +14,7 @@ use symphonia_core::formats::prelude::*;
 use symphonia_core::formats::probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable};
 use symphonia_core::formats::well_known::FORMAT_ID_OGG;
 use symphonia_core::io::*;
-use symphonia_core::meta::{Metadata, MetadataLog, MetadataSideData};
+use symphonia_core::meta::{Metadata, MetadataLog};
 use symphonia_core::support_format;
 
 use log::{debug, info, warn};
@@ -34,7 +34,6 @@ pub struct OggReader<'s> {
     reader: MediaSourceStream<'s>,
     media_info: MediaInfo,
     tracks: Vec<Track>,
-    chapters: Option<ChapterGroup>,
     metadata: MetadataLog,
     /// The page reader.
     pages: Page,
@@ -47,15 +46,7 @@ pub struct OggReader<'s> {
 }
 
 impl<'s> OggReader<'s> {
-    pub fn try_new(mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
-        Self::open(mss, opts, false)
-    }
-
-    pub fn for_playback(mss: MediaSourceStream<'s>) -> Result<Self> {
-        Self::open(mss, FormatOptions::default(), true)
-    }
-
-    fn open(mut mss: MediaSourceStream<'s>, opts: FormatOptions, playback: bool) -> Result<Self> {
+    pub fn try_new(mut mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
         // A seekback buffer equal to the maximum OGG page size is required for this reader.
         mss.ensure_seekback_buffer(OGG_PAGE_MAX_SIZE);
 
@@ -70,7 +61,6 @@ impl<'s> OggReader<'s> {
             reader: mss,
             media_info: Default::default(),
             tracks: Default::default(),
-            chapters: opts.external_data.chapters,
             metadata: opts.external_data.metadata.unwrap_or_default(),
             streams: Default::default(),
             pages,
@@ -78,7 +68,7 @@ impl<'s> OggReader<'s> {
             phys_byte_range_end: None,
         };
 
-        ogg.start_new_physical_stream(playback)?;
+        ogg.start_new_physical_stream()?;
 
         Ok(ogg)
     }
@@ -110,7 +100,7 @@ impl<'s> OggReader<'s> {
 
             // If the page is marked as a first page, then try to start a new physical stream.
             if page.header.is_first_page {
-                self.start_new_physical_stream(false)?;
+                self.start_new_physical_stream()?;
                 return reset_error();
             }
 
@@ -122,90 +112,7 @@ impl<'s> OggReader<'s> {
         Ok(Some(&mut self.streams.get_mut(&serial).expect("buffered stream").packets))
     }
 
-    fn do_seek(&mut self, serial: u32, required_ts: Timestamp) -> Result<SeekedTo> {
-        let stream = &self.streams[&serial];
-        let target_ts = required_ts.saturating_sub(stream.mapper.parser.max_rap_period());
-        debug!("seek: target_ts={target_ts} (rap={})", required_ts.saturating_delta(target_ts));
-        if self.reader.is_seekable() {
-            let mut lo = self.phys_byte_range_start;
-            let Some(mut hi) = self.phys_byte_range_end else {
-                return decode_error("ogg: physical byte range end is unknown");
-            };
-            let track = &stream.mapper.track;
-            let mut from = track.num_frames.map_or(0, |_| track.start_ts.get());
-            let mut to = track.num_frames.unwrap_or(0) as i64;
-            let near = 2 * OGG_PAGE_MAX_SIZE as u64;
-            let target = target_ts.get();
-            // Interpolate the first three probes to avoid extra network requests.
-            for step in 0.. {
-                let span = hi.saturating_sub(lo);
-                let linear = span <= near;
-                let scale = span as f64 / to.saturating_sub(from).max(1) as f64;
-                let at = if linear {
-                    lo
-                } else if step < 3 && to > from {
-                    let estimate = target.saturating_sub(from) as f64 * scale - (near / 4) as f64;
-                    lo + (estimate as u64).min(span - near / 2)
-                } else {
-                    lo + span / 2
-                };
-                self.reader.seek(SeekFrom::Start(at))?;
-                if self.pages.next_page_for_serial(&mut self.reader, serial, linear).is_err() {
-                    if linear {
-                        return seek_error(SeekErrorKind::OutOfRange);
-                    }
-                    debug!("seek: no page in byte range [{at}, {hi}]");
-                    hi = at;
-                    continue;
-                }
-                if linear {
-                    break;
-                }
-                let (start, end) = stream.inspect_page(&self.pages);
-                debug!("seek: page [{start}, {end}], bytes [{lo}, {at}, {hi}]");
-                if target_ts < start {
-                    hi = at;
-                    to = start.get();
-                } else if target_ts > end {
-                    lo = at;
-                    from = end.get();
-                    if step < 3 && target.saturating_sub(from) as f64 * scale < (near / 2) as f64 {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-            for stream in self.streams.values_mut() {
-                stream.reset();
-            }
-            self.streams.get_mut(&serial).expect("validated track").read_page(&self.pages, false)?;
-        }
-
-        // Consume packets until reaching the desired timestamp.
-        while let Some(packets) = self.buffered()? {
-            while let Some(packet) = packets.front() {
-                let end = packet.pts.checked_add(packet.dur);
-
-                if packet.track_id == serial && end.is_none_or(|end| end >= target_ts) {
-                    debug!(
-                        "seeked track={:#x} to packet_ts={} (delta={})",
-                        serial,
-                        packet.pts,
-                        packet.pts.saturating_delta(required_ts),
-                    );
-
-                    return Ok(SeekedTo { track_id: serial, actual_ts: packet.pts, required_ts });
-                }
-
-                packets.pop_front();
-            }
-        }
-
-        seek_error(SeekErrorKind::OutOfRange)
-    }
-
-    fn start_new_physical_stream(&mut self, mut playback: bool) -> Result<()> {
+    fn start_new_physical_stream(&mut self) -> Result<()> {
         assert!(self.pages.header.is_first_page);
         info!("starting new physical stream");
         let mut streams = BTreeMap::new();
@@ -214,14 +121,11 @@ impl<'s> OggReader<'s> {
             let serial = self.pages.header.serial;
             if let Some(packet) = self.pages.packets().next() {
                 let mut mapper = mappings::detect(serial, packet)?;
-                if playback
-                    && let mappings::Parser::Opus { need_comment } = &mut mapper.parser
-                {
+                if let mappings::Parser::Opus { need_comment } = &mut mapper.parser {
                     *need_comment = !mappings::skip_art(&mut self.reader, serial)?;
                 }
                 streams.insert(serial, LogicalStream::new(mapper));
             }
-            playback = false;
             start = self.reader.pos();
             self.pages.next_page(&mut self.reader)?;
             if !self.pages.header.is_first_page {
@@ -231,14 +135,7 @@ impl<'s> OggReader<'s> {
         self.phys_byte_range_start = start;
         loop {
             if let Some(stream) = streams.get_mut(&self.pages.header.serial) {
-                for (rev, extra) in stream.read_page(&self.pages, true)? {
-                    self.metadata.push(rev);
-                    for data in extra {
-                        if let MetadataSideData::Chapters(chapters) = data {
-                            self.chapters = Some(chapters);
-                        }
-                    }
-                }
+                stream.read_page(&self.pages, true)?;
                 if !stream.packets.is_empty() {
                     break;
                 }
@@ -305,53 +202,101 @@ impl FormatReader for OggReader<'_> {
         self.metadata.metadata()
     }
 
-    fn chapters(&self) -> Option<&ChapterGroup> {
-        self.chapters.as_ref()
-    }
-
     fn tracks(&self) -> &[Track] {
         &self.tracks
     }
 
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
-        // Get the timestamp of the desired audio frame.
-        let serial = match &to {
-            SeekTo::Timestamp { track_id, .. } => *track_id,
-            SeekTo::Time { track_id, .. } => track_id
-                .or_else(|| self.tracks.first().map(|t| t.id))
-                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?,
+        // Navify seeks only to timestamps.
+        let SeekTo::Timestamp { ts: required_ts, track_id: serial } = to else {
+            return seek_error(SeekErrorKind::Unseekable);
         };
-
-        let track = &self
-            .streams
-            .get(&serial)
-            .ok_or(Error::SeekError(SeekErrorKind::InvalidTrack))?
-            .mapper
-            .track;
-
-        let ts = match to {
-            SeekTo::Timestamp { ts, .. } => ts,
-            SeekTo::Time { time, .. } => track
-                .time_base
-                .ok_or(Error::SeekError(SeekErrorKind::Unseekable))?
-                .calc_timestamp(time)
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?,
+        let Some(stream) = self.streams.get(&serial) else {
+            return seek_error(SeekErrorKind::InvalidTrack);
         };
-
-        // Timestamp lower-bound out-of-range.
-        if ts < track.start_ts {
+        let track = &stream.mapper.track;
+        if required_ts < track.start_ts
+            || track.num_frames.is_some_and(|n| required_ts.get() > n as i64)
+        {
             return seek_error(SeekErrorKind::OutOfRange);
         }
 
-        // Timestamp upper-bound out-of-range.
-        if track.num_frames.is_some_and(|n| ts.get() > n as i64) {
-            return seek_error(SeekErrorKind::OutOfRange);
+        let target_ts = required_ts.saturating_sub(stream.mapper.parser.max_rap_period());
+        debug!("seek: target_ts={target_ts} (rap={})", required_ts.saturating_delta(target_ts));
+        let mut lo = self.phys_byte_range_start;
+        let Some(mut hi) = self.phys_byte_range_end else {
+            return decode_error("ogg: physical byte range end is unknown");
+        };
+        let mut from = track.num_frames.map_or(0, |_| track.start_ts.get());
+        let mut to = track.num_frames.unwrap_or(0) as i64;
+        let near = 2 * OGG_PAGE_MAX_SIZE as u64;
+        let target = target_ts.get();
+        // Interpolate the first three probes to avoid extra network requests.
+        for step in 0.. {
+            let span = hi.saturating_sub(lo);
+            let linear = span <= near;
+            let scale = span as f64 / to.saturating_sub(from).max(1) as f64;
+            let at = if linear {
+                lo
+            } else if step < 3 && to > from {
+                let estimate = target.saturating_sub(from) as f64 * scale - (near / 4) as f64;
+                lo + (estimate as u64).min(span - near / 2)
+            } else {
+                lo + span / 2
+            };
+            self.reader.seek(SeekFrom::Start(at))?;
+            if self.pages.next_page_for_serial(&mut self.reader, serial, linear).is_err() {
+                if linear {
+                    return seek_error(SeekErrorKind::OutOfRange);
+                }
+                debug!("seek: no page in byte range [{at}, {hi}]");
+                hi = at;
+                continue;
+            }
+            if linear {
+                break;
+            }
+            let (start, end) = stream.inspect_page(&self.pages);
+            debug!("seek: page [{start}, {end}], bytes [{lo}, {at}, {hi}]");
+            if target_ts < start {
+                hi = at;
+                to = start.get();
+            } else if target_ts > end {
+                lo = at;
+                from = end.get();
+                if step < 3 && target.saturating_sub(from) as f64 * scale < (near / 2) as f64 {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        for stream in self.streams.values_mut() {
+            stream.reset();
+        }
+        self.streams.get_mut(&serial).expect("validated track").read_page(&self.pages, false)?;
+
+        // Consume packets until reaching the desired timestamp.
+        while let Some(packets) = self.buffered()? {
+            while let Some(packet) = packets.front() {
+                let end = packet.pts.checked_add(packet.dur);
+
+                if packet.track_id == serial && end.is_none_or(|end| end >= target_ts) {
+                    debug!(
+                        "seeked track={:#x} to packet_ts={} (delta={})",
+                        serial,
+                        packet.pts,
+                        packet.pts.saturating_delta(required_ts),
+                    );
+
+                    return Ok(SeekedTo { track_id: serial, actual_ts: packet.pts, required_ts });
+                }
+
+                packets.pop_front();
+            }
         }
 
-        debug!("seeking track={serial:#x} to frame_ts={ts}");
-
-        // Do the actual seek.
-        self.do_seek(serial, ts)
+        seek_error(SeekErrorKind::OutOfRange)
     }
 
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>

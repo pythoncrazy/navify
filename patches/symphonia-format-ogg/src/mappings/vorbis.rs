@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::{MapResult, Parser};
+use super::Parser;
 
 use symphonia_common::xiph::audio::vorbis::*;
 use symphonia_core::codecs::CodecParameters;
@@ -13,15 +13,10 @@ use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_VORBIS;
 use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::formats::Track;
-use symphonia_core::io::{BitReaderRtl, BufReader, ReadBitsRtl};
+use symphonia_core::io::{BitReaderRtl, ReadBitsRtl};
 use symphonia_core::units::Duration;
 
 use log::warn;
-
-/// The packet type for a comment header.
-const VORBIS_PACKET_TYPE_COMMENT: u8 = 3;
-/// The packet type for a setup header.
-const VORBIS_PACKET_TYPE_SETUP: u8 = 5;
 
 #[derive(Clone, Copy, Default)]
 pub struct Vorbis {
@@ -73,51 +68,33 @@ impl Vorbis {
         Duration::new(period)
     }
 
-    /// Map a header packet. All Vorbis packets indicate the packet type in the first byte. Odd
-    /// numbered packet types are header packets.
-    pub fn header(&mut self, track: &mut Track, packet: &[u8]) -> Result<MapResult> {
-        let Some(data) = packet.get(1..).and_then(|v| v.strip_prefix(b"vorbis")) else {
-            return decode_error("ogg (vorbis): header packet signature invalid");
-        };
-        let mut reader = BufReader::new(data);
+    /// Read the setup header. Other header packets have no data for the timing or the decoder.
+    pub fn header(&mut self, track: &mut Track, packet: &[u8]) {
+        let setup = packet.strip_prefix(b"\x05vorbis").filter(|_| !self.has_setup_header);
+        let Some(data) = setup else { return };
 
-        match packet[0] {
-            VORBIS_PACKET_TYPE_COMMENT => super::comment(&mut reader),
-            VORBIS_PACKET_TYPE_SETUP => {
-                if self.has_setup_header {
-                    return decode_error("ogg (vorbis): duplicate setup header");
-                }
+        // Safety: Audio codec parameters are always available if mapper is instantiated.
+        let params = track
+            .codec_params
+            .as_mut()
+            .and_then(|p| p.audio_mut())
+            .expect("Vorbis audio parameters");
 
-                // Safety: Audio codec parameters are always available if mapper is instantiated.
-                let params = track
-                    .codec_params
-                    .as_mut()
-                    .and_then(|p| p.audio_mut())
-                    .expect("Vorbis audio parameters");
+        // Append the setup header to the extra data.
+        let mut extra = params.extra_data.take().expect("Vorbis header").into_vec();
+        extra.extend_from_slice(packet);
+        params.with_extra_data(extra.into_boxed_slice());
 
-                // Append the setup header to the extra data.
-                let mut extra = params.extra_data.take().expect("Vorbis header").into_vec();
-                extra.extend_from_slice(packet);
-                params.with_extra_data(extra.into_boxed_slice());
-
-                // Try to read the setup header. The decoder still tries the setup if the timing
-                // information can not be parsed.
-                match read_setup(&mut reader, self.n_channels) {
-                    Ok((num_modes, modes_block_flags)) => {
-                        self.num_modes = num_modes;
-                        self.modes_block_flags = modes_block_flags;
-                    }
-                    Err(e) => warn!("ogg (vorbis): setup header timing invalid ({e})"),
-                }
-                self.has_setup_header = true;
-
-                Ok(MapResult::Unknown)
+        // Try to read the setup header. The decoder still tries the setup if the timing
+        // information can not be parsed.
+        match read_setup(data, self.n_channels) {
+            Ok((num_modes, modes_block_flags)) => {
+                self.num_modes = num_modes;
+                self.modes_block_flags = modes_block_flags;
             }
-            packet_type => {
-                warn!("ogg (vorbis): packet type {packet_type} unexpected");
-                Ok(MapResult::Unknown)
-            }
+            Err(e) => warn!("ogg (vorbis): setup header timing invalid ({e})"),
         }
+        self.has_setup_header = true;
     }
 }
 
@@ -154,9 +131,9 @@ pub(super) fn detect(track: &mut Track, buf: &[u8]) -> Option<Parser> {
     Some(Parser::Vorbis(Vorbis { n_channels, bs0_exp, bs1_exp, ..Default::default() }))
 }
 
-fn read_setup(reader: &mut BufReader<'_>, n_channels: u8) -> Result<(u8, u64)> {
+fn read_setup(buf: &[u8], n_channels: u8) -> Result<(u8, u64)> {
     // The remaining portion of the setup header packet is read bitwise.
-    let mut bs = BitReaderRtl::new(reader.read_buf_bytes_available_ref());
+    let mut bs = BitReaderRtl::new(buf);
 
     // Skip the codebooks.
     for _ in 0..=bs.read_bits_leq32(8)? {

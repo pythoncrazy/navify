@@ -5,18 +5,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::{MapResult, Parser};
+use super::Parser;
 
 use symphonia_common::xiph::audio::flac::{MetadataBlockHeader, MetadataBlockType, StreamInfo};
 use symphonia_core::errors::Result;
 use symphonia_core::formats::Track;
 use symphonia_core::io::BufReader;
-use symphonia_core::meta::MetadataBuilder;
-use symphonia_metadata::embedded::flac::{
-    FLAC_METADATA_INFO, read_flac_comment_block, read_flac_picture_block,
-};
-
-use log::warn;
 
 pub(super) fn detect(track: &mut Track, buf: &[u8]) -> Result<Option<Parser>> {
     if buf.len() != 51 || !buf.starts_with(b"\x7fFLAC\x01") || &buf[9..13] != b"fLaC" {
@@ -39,30 +33,4 @@ pub(super) fn detect(track: &mut Track, buf: &[u8]) -> Result<Option<Parser>> {
     symphonia_bundle_flac::read_stream_info(&mut reader, header.block_len, track)?;
 
     Ok(Some(Parser::Flac))
-}
-
-/// Map a FLAC metadata block packet. Packet types in the range 0x01 thru 0x7f, and 0x81 thru 0xfe
-/// are metadata blocks. Packet types 0x00 and 0x80 are invalid.
-pub(super) fn metadata(packet: &[u8]) -> Result<MapResult> {
-    if let Some(&t @ (0x00 | 0x80)) = packet.first() {
-        warn!("ogg (flac): flac packet type {t} unexpected");
-        return Ok(MapResult::Unknown);
-    }
-
-    let mut reader = BufReader::new(packet);
-    let header = MetadataBlockHeader::read(&mut reader)?;
-    let mut builder = MetadataBuilder::new(FLAC_METADATA_INFO);
-
-    match header.block_type {
-        MetadataBlockType::VorbisComment => {
-            read_flac_comment_block(&mut reader, &mut builder)?;
-        }
-        MetadataBlockType::Picture => {
-            builder.add_visual(read_flac_picture_block(&mut reader)?);
-        }
-        _ => return Ok(MapResult::Unknown),
-    }
-
-    let rev = builder.build();
-    Ok(MapResult::SideData((rev, vec![])))
 }

@@ -5,8 +5,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::common::SideData;
-
 use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::formats::Track;
 use symphonia_core::io::BufReader;
@@ -64,16 +62,6 @@ impl Parser {
     }
 }
 
-/// Result of a packet map operation.
-pub enum MapResult {
-    /// The packet contained side data.
-    SideData(SideData),
-    /// The packet contained stream data.
-    StreamData { dur: Duration, discard: Duration },
-    /// The packet contained setup or unknown data.
-    Unknown,
-}
-
 /// Detect a `Mapper` for a logical stream given the identification packet of the stream.
 pub fn detect(serial: u32, buf: &[u8]) -> Result<Mapper> {
     let mut track = Track::new(serial);
@@ -90,26 +78,29 @@ pub fn detect(serial: u32, buf: &[u8]) -> Result<Mapper> {
 }
 
 impl Mapper {
-    /// Map a packet.
-    pub fn map_packet(&mut self, packet: &[u8]) -> Result<MapResult> {
+    /// Get the duration and the number of frames to discard for a packet, or `None` if the packet
+    /// has no stream data.
+    pub fn map_packet(&mut self, packet: &[u8]) -> Result<Option<(Duration, Duration)>> {
         match &mut self.parser {
-            Parser::Unknown => return Ok(MapResult::Unknown),
-            Parser::Flac if packet.first() != Some(&0xff) => return flac::metadata(packet),
+            Parser::Unknown => return Ok(None),
+            // Metadata blocks of Ogg FLAC.
+            Parser::Flac if packet.first() != Some(&0xff) => return Ok(None),
             Parser::Vorbis(v) if packet.first().is_none_or(|b| b & 1 != 0) => {
-                return v.header(&mut self.track, packet);
+                v.header(&mut self.track, packet);
+                return Ok(None);
             }
             Parser::Opus { need_comment } if *need_comment => {
                 let Some(tags) = packet.strip_prefix(b"OpusTags") else {
                     return decode_error("ogg (opus): invalid comment header");
                 };
-                let data = comment(&mut BufReader::new(tags))?;
+                let mut builder = MetadataBuilder::new(VORBIS_COMMENT_METADATA_INFO);
+                read_vorbis_comment(&mut BufReader::new(tags), &mut builder, &mut Vec::new())?;
                 *need_comment = false;
-                return Ok(data);
+                return Ok(None);
             }
             _ => {}
         }
-        let (dur, discard) = self.parser.duration(packet);
-        Ok(MapResult::StreamData { dur, discard })
+        Ok(Some(self.parser.duration(packet)))
     }
 
     /// Get a fresh parser for inspecting packet timing, or `None` if the stream has not read the
@@ -122,13 +113,4 @@ impl Mapper {
         p.reset();
         Some(p)
     }
-}
-
-/// Read a Vorbis comment packet into a metadata revision side data result.
-fn comment(reader: &mut BufReader<'_>) -> Result<MapResult> {
-    let mut builder = MetadataBuilder::new(VORBIS_COMMENT_METADATA_INFO);
-    let mut side_data = Default::default();
-    read_vorbis_comment(reader, &mut builder, &mut side_data)?;
-    let rev = builder.build();
-    Ok(MapResult::SideData((rev, side_data)))
 }

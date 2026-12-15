@@ -16,6 +16,3 @@ symphonia-metadata = { version = "0.6.1", default-features = false, features = [
 [lints.clippy]
 unwrap_used = "warn"
 
-[lints.rust.unexpected_cfgs]
-level = "warn"
-check-cfg = ["cfg(fuzzing)"]

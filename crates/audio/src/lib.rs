@@ -814,7 +814,10 @@ impl Source {
                 && mss.read_quad_bytes()? == *b"OggS";
             mss.seek_buffered(0);
             let demux: Box<dyn FormatReader> = if ogg {
-                Box::new(symphonia::default::formats::OggReader::for_playback(mss)?)
+                Box::new(symphonia::default::formats::OggReader::try_new(
+                    mss,
+                    Default::default(),
+                )?)
             } else {
                 let probe = symphonia::default::get_probe();
                 probe.probe(&Hint::new(), mss, Default::default(), Default::default())?

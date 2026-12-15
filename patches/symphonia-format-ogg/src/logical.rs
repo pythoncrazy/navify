@@ -12,8 +12,7 @@ use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::packet::{Packet, PacketBuilder};
 use symphonia_core::units::{Duration, Timestamp};
 
-use super::common::SideData;
-use super::mappings::{MapResult, Mapper, Parser};
+use super::mappings::{Mapper, Parser};
 use super::page::{Page, PageHeader};
 
 use log::warn;
@@ -68,10 +67,7 @@ impl LogicalStream {
     }
 
     /// Read a page. Specifying whether this is the initial bitstream page.
-    pub fn read_page(&mut self, page: &Page, is_init_page: bool) -> Result<Vec<SideData>> {
-        // Side data vector. This will not allocate unless data is pushed to it (normal case).
-        let mut side_data = Vec::new();
-
+    pub fn read_page(&mut self, page: &Page, is_init_page: bool) -> Result<()> {
         let prev = self.prev_page_info;
         let gap = prev.is_some_and(|(h, _)| page.header.sequence != h.sequence.wrapping_add(1));
         if gap {
@@ -90,7 +86,7 @@ impl LogicalStream {
         // contains no packets, ignore this page entirely.
         if page.header.is_continuation && self.part_buf.is_empty() && iter.next().is_none() {
             warn!("unexpected continuation page, ignoring page");
-            return Ok(side_data);
+            return Ok(());
         }
 
         let mut total_pkt_dur = Duration::ZERO;
@@ -108,11 +104,9 @@ impl LogicalStream {
                 Cow::Owned(std::mem::take(&mut self.part_buf))
             };
 
-            // Perform packet mapping. If the packet contains stream data, queue it onto the packet
-            // queue. If it contains side data, then add it to the side data list. Ignore other
-            // types of packet data.
+            // Queue the packet if it contains stream data.
             match self.mapper.map_packet(&data) {
-                Ok(MapResult::StreamData { dur, discard }) => {
+                Ok(Some((dur, discard))) => {
                     total_pkt_dur = total_pkt_dur.saturating_add(dur);
                     total_pkt_discard = total_pkt_discard.saturating_add(discard);
 
@@ -126,7 +120,6 @@ impl LogicalStream {
 
                     self.packets.push_back(packet);
                 }
-                Ok(MapResult::SideData(data)) => side_data.push(data),
                 Err(e) => {
                     warn!("mapping packet failed ({e}), skipping")
                 }
@@ -140,7 +133,7 @@ impl LogicalStream {
 
         // If no bitstream packets ended in this page, there is nothing further to do.
         if num_prev_packets == self.packets.len() {
-            return Ok(side_data);
+            return Ok(());
         }
 
         // The page's timestamp is one past the last valid frame in the last completed packet
@@ -184,7 +177,7 @@ impl LogicalStream {
             self.start_bound = Some((page.header, trim_start));
         }
 
-        Ok(side_data)
+        Ok(())
     }
 
     /// Examines one or more of the last pages of the codec bitstream to obtain the end time and
