@@ -103,7 +103,7 @@ pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
         app.data::<Trio>(&format!("search:{q}"))
             .map_or(&[][..], |t| &t.2)
     };
-    songs.iter().take(20)
+    songs.iter().filter(|s| s.url.is_empty()).take(20)
 }
 
 pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
@@ -2469,7 +2469,7 @@ pub fn add_panel(app: &App) -> El<'_> {
     let field = find_input(q, "pladd").size(16);
     let field = field.padding(Padding::new(12.0).left(16));
     let field = container(field.style(style)).padding([8, 16]);
-    let label = (q.trim().is_empty() && !app.recent.is_empty())
+    let label = (q.trim().is_empty() && add_songs(app).next().is_some())
         .then(|| container(sub("Recently played", 14.0)).padding(Padding::new(16.0).bottom(8)));
     let w = app.right_w() - 152.0;
     let rows = add_songs(app).map(|s| {

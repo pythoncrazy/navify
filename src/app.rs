@@ -5590,7 +5590,7 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn previous_leaves_a_station_at_once() {
+async fn stations_have_no_restart_and_no_place_in_playlists() {
     let mut a = test_app();
     let mut v: Vec<Song> =
         crate::api::parse(serde_json::json!([{"id": "a"}, {"id": "b"}])).expect("songs");
@@ -5599,4 +5599,6 @@ async fn previous_leaves_a_station_at_once() {
     a.position = 9.0;
     let _ = a.update(Message::Prev);
     assert_eq!(a.current_song().expect("playing").id.as_ref(), "a");
+    let add = crate::pages::add_songs(&a).map(|s| s.id.as_ref());
+    assert_eq!(add.collect::<String>(), "a");
 }
