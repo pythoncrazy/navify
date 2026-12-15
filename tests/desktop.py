@@ -128,7 +128,10 @@ class Library(BaseHTTPRequestHandler):
         elif method == "deletePlaylist":
             del lists[key]
         elif method == "getPlaylist":
-            data["playlist"] = dict(id=key, name=lists[key]["name"], songCount=3, duration=180, entry=mix.copy())
+            entry = mix[1:] if self.server.case == "stale" else mix
+            data["playlist"] = dict(id=key, name=lists[key]["name"], songCount=3, duration=180, entry=entry)
+            if self.server.case == "stale":
+                refresh.wait(15)
         elif method == "updatePlaylist":
             if "name" in q:
                 lists[q["playlistId"]] = dict(name=q["name"], public=q["public"] == "true")
@@ -530,6 +533,18 @@ def desktop(app, case):
         saved = json.loads(zlib.decompress(cache.read_bytes(), -15))["data"]["lib"]["playlists"]
         assert [(p["id"], p.get("public")) for p in saved] == [("new", True)], saved
         return
+    if case == "stale":
+        wait(None, "getStarred2")
+        click(140, 500)
+        wait("mix", "getPlaylist")
+        click(480, 592)
+        x("key", "Delete", "sleep", 0.5)
+        refresh.set()
+        time.sleep(1)
+        assert not removals, "The app removed a song that the user did not select."
+        x("key", "ctrl+w")
+        assert app.wait(timeout=10) == 0
+        return
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
         wait(None, "getPlayQueue")
@@ -783,7 +798,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         server.queue = dict(entry=[])
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "shuffle", "late", "hover", "tray", "sound"):
+        for case in ("cold", "warm", "get", "post", "keys", "clear", "move", "shuffle", "stale", "late", "hover", "tray", "sound"):
             requests.clear()
             refresh.clear()
             complete.clear()
@@ -806,10 +821,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 refresh.set()
                 env.update(XDG_CACHE_HOME=str(Path(tmp) / case), XDG_DATA_HOME=str(Path(tmp) / case))
                 server.queue = dict(entry=[])
-                if case == "late":
+                if case in ("late", "stale"):
                     refresh.clear()
-                    (Path(tmp) / "late/navify").mkdir(parents=True)
-                    shutil.copy(Path(tmp) / "navify/data", Path(tmp) / "late/navify")
+                    (Path(tmp) / case / "navify").mkdir(parents=True)
+                    shutil.copy(Path(tmp) / "navify/data", Path(tmp) / case / "navify")
                 if case in ("get", "post"):
                     restore.clear()
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],

@@ -694,7 +694,7 @@ pub enum Message {
     LibMenu(String),
     PlNew(String, Vec<Id>),
     PlDel(Id),
-    PlRemove(Vec<usize>),
+    PlRemove(Vec<(usize, Id)>),
     Radio(Id),
     Panel(u8),
     Drag(Option<u8>),
@@ -1486,6 +1486,10 @@ impl App {
                 }
             }
         }
+        let load = format!("{key}#0");
+        let check = !rm.is_empty() && (self.stale.contains(&key) || self.pending.contains(&load));
+        let page = self.data::<(Playlist, Vec<Song>)>(&key).filter(|_| check);
+        let ids: Option<Vec<Id>> = page.map(|p| p.1.iter().map(|s| s.id.clone()).collect());
         let mut total = None;
         self.edit::<(Playlist, Vec<Song>)>(&key, |(p, v)| {
             if rm.is_empty() {
@@ -1522,8 +1526,14 @@ impl App {
             l.remove(&pid);
         });
         let (id, lost) = (pid.clone(), count < add.len());
-        let send =
-            |s: Session| async move { s.playlist_update(&id, None, None, None, &add, &rm).await };
+        let send = |s: Session| async move {
+            if let Some(ids) = ids {
+                let (_, now) = s.playlist(&id).await?;
+                let same = now.iter().map(|s| &s.id).eq(&ids);
+                anyhow::ensure!(same, "The playlist changed on the server.");
+            }
+            s.playlist_update(&id, None, None, None, &add, &rm).await
+        };
         let sent = self.pl_change(pid, undo, lost, 3, send);
         Task::batch([sent, self.toast(&done)])
     }
@@ -3834,10 +3844,10 @@ impl App {
                 };
                 idx.sort_unstable();
                 idx.dedup();
-                let len = self
-                    .data::<(Playlist, Vec<Song>)>(&self.route)
-                    .map_or(0, |p| p.1.len());
-                idx.retain(|&i| i < len);
+                let page = self.data::<(Playlist, Vec<Song>)>(&self.route);
+                let song = |i: usize| page.and_then(|p| p.1.get(i));
+                idx.retain(|(i, id)| song(*i).is_some_and(|s| s.id == *id));
+                let idx: Vec<_> = idx.into_iter().map(|row| row.0).collect();
                 if idx.is_empty() {
                     return Task::none();
                 }
@@ -4074,7 +4084,8 @@ impl App {
                     return Task::none();
                 }
                 let kind = if self.mine_pl(&key) {
-                    let rm = Message::PlRemove(idx.map(|i| self.orig(&key, i)).collect());
+                    let rm = idx.map(|i| (self.orig(&key, i), list.at(i).id.clone()));
+                    let rm = Message::PlRemove(rm.collect());
                     MenuKind::SongIn(songs, "Remove from this playlist", rm)
                 } else {
                     MenuKind::Song(songs)
@@ -4090,12 +4101,13 @@ impl App {
             }
             Message::DeleteSel => {
                 let mine = self.sel.as_ref().is_some_and(|s| s.0 == self.route);
-                if mine && self.mine_pl(&self.route) {
-                    let idx = self
-                        .picked
-                        .iter()
-                        .map(|&i| self.orig(&self.route, i))
-                        .collect();
+                if mine
+                    && self.mine_pl(&self.route)
+                    && let Some((list, _)) = self.songs_of(&self.route)
+                {
+                    let row =
+                        |&i: &usize| Some((self.orig(&self.route, i), list.get(i)?.id.clone()));
+                    let idx = self.picked.iter().filter_map(row).collect();
                     return self.update(Message::PlRemove(idx));
                 }
             }
@@ -5500,7 +5512,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     assert!(std::ptr::eq(&a.queue[2], rows.at(2)));
     assert!(a.queue.is_row(2, &rows, 2) && !a.queue.is_row(2, &rows, 1));
     assert_eq!((a.index, a.source.as_str()), (2, "Mix"));
-    let _ = a.update(Message::PlRemove(vec![0]));
+    let _ = a.update(Message::PlRemove(vec![(0, "b".into())]));
     assert_eq!(a.songs_of(key).expect("playlist").0.len(), 2);
     assert!(a.queue.iter().map(|s| s.id.as_ref()).eq(["a", "b", "b"]));
     let _ = a.update(Message::Queue(vec![song("x")], false));
@@ -5755,6 +5767,15 @@ async fn smart_playlists_keep_their_songs() {
         let _ = a.update(Message::DeleteSel);
         assert_eq!(rows(&a), left);
     }
+    let mut a = playlist_app(().into());
+    let _ = a.update(Message::RowMenu("playlist:p".into(), 1));
+    let menu = a.menu.take().expect("a menu").kind;
+    a.edit::<(Playlist, Vec<Song>)>("playlist:p", |p| drop(p.1.remove(0)));
+    let MenuKind::SongIn(_, _, remove) = menu else {
+        panic!("no remove item");
+    };
+    let _ = a.update(remove);
+    assert_eq!(rows(&a), "bc");
 }
 
 #[cfg(test)]
@@ -5763,7 +5784,7 @@ async fn failed_playlist_changes_keep_the_library() {
     for m in [
         Message::PlDel("p".into()),
         Message::Edit("p".into(), "New".into(), String::new(), true),
-        Message::PlRemove(vec![0]),
+        Message::PlRemove(vec![(0, "a".into())]),
         Message::PlAdd("p".into(), vec!["d".into()]),
     ] {
         let mut a = playlist_app(().into());
