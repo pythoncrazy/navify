@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use navify::api::{Album, Artist, Lyrics, Song, Trio, parse};
+use navify::api::{Album, Artist, Lyrics, Playlist, Song, Trio, parse};
 use navify::app::{AnyData, App, Lib, Message, act};
 use navify::pages::{banner, lyric_line, lyric_wait};
 use serde_json::json;
@@ -23,6 +23,21 @@ fn items<T: navify::api::Data>(ids: impl IntoIterator<Item = String>) -> T {
     parse(ids.into_iter().map(|id| json!({"id": id})).collect()).expect("items")
 }
 
+fn songs(ids: &str) -> Vec<Song> {
+    items(ids.chars().map(String::from))
+}
+
+fn titled(titles: [&str; 3], secs: u32) -> Vec<Song> {
+    let song = |t| json!({"id": t, "title": t, "duration": secs});
+    parse(titles.map(song).into()).expect("songs")
+}
+
+type Page = (Vec<Album>, usize);
+
+fn albums(first: usize, n: usize, total: usize) -> Page {
+    (items((first..first + n).map(|i| i.to_string())), total)
+}
+
 fn load(app: &mut App, key: &str, off: usize, data: impl std::any::Any + Send + Sync) {
     let _ = app.update(Message::Loaded(key.into(), off, Ok(Arc::new(data))));
 }
@@ -39,12 +54,9 @@ fn cur(app: &App) -> String {
 fn page_navigation_keeps_rows_and_artist_data() {
     let mut app = app();
     for (offset, n) in [(0, 100), (100, 50)] {
-        let items: Vec<Album> = items((offset..offset + n).map(|i| i.to_string()));
-        load(&mut app, "albums", offset, (items, 150usize));
+        load(&mut app, "albums", offset, albums(offset, n, 150));
     }
-    let p = app
-        .data::<(Vec<Album>, usize)>("albums")
-        .expect("merged page");
+    let p = app.data::<Page>("albums").expect("merged page");
     assert!(p.0.len() == 150 && p.0[120].id.as_ref() == "120");
     let _ = app.update(Message::Nav("album:120".into()));
     assert!(app.seeds.contains_key("album:120"));
@@ -72,7 +84,6 @@ fn page_navigation_keeps_rows_and_artist_data() {
 #[tokio::test]
 async fn shuffle_keeps_the_current_song() {
     let mut app = app();
-    let songs = |ids: &str| items::<Vec<Song>>(ids.chars().map(String::from));
     let _ = app.update(Message::Play(songs("abcdef"), 3, "t".into()));
     assert_eq!(cur(&app), "d");
     let _ = app.update(Message::Shuffle);
@@ -118,8 +129,7 @@ async fn play_button_keeps_shuffle_and_shuffle_starts_anywhere() {
     let mut app = app();
     let key = "album:a1".to_string();
     let album: Album = parse(json!({"id": "a1"})).expect("album");
-    let songs = items::<Vec<Song>>("abcdef".chars().map(String::from));
-    load(&mut app, &key, 0, (album, songs));
+    load(&mut app, &key, 0, (album, songs("abcdef")));
     let _ = app.update(Message::PlayCtx(key.clone(), 0));
     assert!(app.shuffle.is_none());
     let _ = app.update(Message::Shuffle);
@@ -189,11 +199,8 @@ async fn playlist_search_and_sort_keep_the_server_order() {
     let mut app = app();
     let key = "playlist:p1".to_string();
     let _ = app.update(Message::Nav(key.clone()));
-    let songs: Vec<Song> = ["c", "a", "b"]
-        .map(|t| parse(json!({"id": t, "title": t, "duration": 60})).expect("song"))
-        .into();
-    let pl: navify::api::Playlist = parse(json!({"id": "p1", "name": "P"})).expect("playlist");
-    load(&mut app, &key, 0, (pl, songs));
+    let pl: Playlist = parse(json!({"id": "p1", "name": "P"})).expect("playlist");
+    load(&mut app, &key, 0, (pl, titled(["c", "a", "b"], 60)));
     let _ = app.update(Message::PlAdd("p1".into(), vec!["a".into()]));
     assert!(app.modal.as_ref().is_some_and(|m| m.1 == 7) && app.held.is_some());
     let _ = app.update(Message::MenuClose);
@@ -207,9 +214,7 @@ async fn playlist_search_and_sort_keep_the_server_order() {
     let _ = app.update(act(|a| a.pl_find = Some("B".into())));
     let _ = app.update(Message::SelectAll);
     let _ = app.update(Message::DeleteSel);
-    let (p, left) = app
-        .data::<(navify::api::Playlist, Vec<Song>)>(&key)
-        .expect("playlist");
+    let (p, left) = app.data::<(Playlist, Vec<Song>)>(&key).expect("playlist");
     assert_eq!(left.iter().map(|s| s.id.as_ref()).collect::<String>(), "ca");
     assert_eq!((p.song_count, p.duration), (2, 120.0));
     app.lib_find = Some("P".into());
@@ -220,9 +225,7 @@ async fn playlist_search_and_sort_keep_the_server_order() {
 #[tokio::test]
 async fn queue_filter_skips_songs_and_replace_asks_first() {
     let mut app = app();
-    let songs: Vec<Song> = ["a", "b (Live)", "c"]
-        .map(|t| parse(json!({"id": t, "title": t})).expect("song"))
-        .into();
+    let songs = titled(["a", "b (Live)", "c"], 0);
     app.cfg.settings.queue_skip = " live ,".into();
     let _ = app.update(Message::Play(songs.clone(), 2, "t".into()));
     assert_eq!(app.queue.len(), 2);
@@ -236,9 +239,8 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
     let _ = app.update(Message::Arrow(false));
     let _ = app.update(Message::Queue(Vec::new(), false));
     assert!(app.toast.is_none());
-    let dir: Vec<Song> = [json!({"id": "d1", "isDir": true}), json!({"id": "s1"})]
-        .map(|v| parse(v).expect("entry"))
-        .into();
+    let dir = json!([{"id": "d1", "isDir": true}, {"id": "s1"}]);
+    let dir: Vec<Song> = parse(dir).expect("entries");
     let fkey = "folder:f1".to_string();
     load(&mut app, &fkey, 0, ("F".to_string(), dir));
     app.sel = Some((fkey.clone(), 1));
@@ -253,7 +255,6 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
 #[tokio::test]
 async fn queue_and_pages_stay_in_order() {
     let mut app = app();
-    let songs = |ids: &str| items::<Vec<Song>>(ids.chars().map(String::from));
     let _ = app.update(Message::Play(songs("abcdef"), 1, "t".into()));
     let _ = app.update(Message::Shuffle);
     let _ = app.update(Message::Queue(songs("xy"), true));
@@ -263,38 +264,29 @@ async fn queue_and_pages_stay_in_order() {
     assert_eq!(app.current_song().map(|s| s.id.as_ref()), Some("x"));
     app.cfg.settings.queue_skip = "a,b,c,d,e,f".into();
     let _ = app.update(Message::Shuffle);
-    let titled = ["a", "b", "c"].map(|t| parse(json!({"id": t, "title": t})).expect("song"));
-    let _ = app.update(Message::Play(titled.into(), 0, "t".into()));
+    let _ = app.update(Message::Play(titled(["a", "b", "c"], 0), 0, "t".into()));
     let _ = app.update(Message::Queue(songs("z"), false));
     assert!(ids(&app) == "z" && app.shuffle.as_ref().is_some_and(|o| o.len() == 1));
     let _ = app.update(Message::Nav("albums".into()));
-    let page = |o: usize| {
-        (
-            items::<Vec<Album>>((o..o + 100).map(|i| i.to_string())),
-            300usize,
-        )
-    };
-    load(&mut app, "albums", 0, page(0));
+    load(&mut app, "albums", 0, albums(0, 100, 300));
     app.sel = Some(("albums".into(), 5));
     let snap = app.cache["albums"].1.clone();
-    load(&mut app, "albums", 100, page(100));
-    load(&mut app, "albums", 100, page(100));
-    let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
+    load(&mut app, "albums", 100, albums(100, 100, 300));
+    load(&mut app, "albums", 100, albums(100, 100, 300));
+    let p = app.data::<Page>("albums").expect("pages");
     assert!(p.0.len() == 200 && p.0[150].id.as_ref() == "150");
     assert_eq!(app.sel, Some(("albums".into(), 5)));
-    let old = snap
-        .downcast_ref::<(Vec<Album>, usize)>()
-        .expect("old page");
+    let old = snap.downcast_ref::<Page>().expect("old page");
     assert_eq!(old.0.len(), 100);
-    let mut first: Vec<Album> = items((0..100).map(|i| i.to_string()));
-    first[0].name = "New".into();
-    load(&mut app, "albums", 0, (first, 300usize));
-    let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
+    let mut first = albums(0, 100, 300);
+    first.0[0].name = "New".into();
+    load(&mut app, "albums", 0, first);
+    let p = app.data::<Page>("albums").expect("pages");
     assert!(p.0.len() == 200 && p.0[0].name.as_ref() == "New" && p.0[150].id.as_ref() == "150");
-    let mut first: Vec<Album> = items((0..100).map(|i| i.to_string()));
-    first[0].id = "changed".into();
-    load(&mut app, "albums", 0, (first, 300usize));
-    let p = app.data::<(Vec<Album>, usize)>("albums").expect("pages");
+    let mut first = albums(0, 100, 300);
+    first.0[0].id = "changed".into();
+    load(&mut app, "albums", 0, first);
+    let p = app.data::<Page>("albums").expect("pages");
     assert_eq!(p.0.len(), 100);
 }
 
@@ -324,8 +316,8 @@ async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     let e: AnyData = Arc::new("Failed".to_string());
     app.cache
         .insert("playlist:p1".into(), (std::time::Instant::now(), e));
-    let pl: navify::api::Playlist = parse(json!({"id": "p1", "name": "P"})).expect("playlist");
-    let lib = navify::app::Lib {
+    let pl: Playlist = parse(json!({"id": "p1", "name": "P"})).expect("playlist");
+    let lib = Lib {
         playlists: vec![pl],
         ..Default::default()
     };
@@ -375,7 +367,7 @@ fn settings_check_rejects_values_out_of_range() {
     s = serde_json::from_value(json!({"zoom": 3.0})).expect("settings");
     assert!(s.check().is_err());
     let mut app = app();
-    let mut songs = items::<Vec<Song>>(["a".into()]);
+    let mut songs = songs("a");
     songs[0].duration = 10.0;
     app.queue = songs.into();
     let _ = app.update(Message::Nav("lyrics".into()));
@@ -491,8 +483,7 @@ async fn playback_does_not_count_a_track_before_it_starts() {
 #[test]
 fn batch_likes_keep_order_counts_and_shared_snapshots() {
     let mut a = app();
-    let songs: Vec<Song> = items(["a", "b", "c"].map(String::from));
-    load(&mut a, "songs", 0, (songs, 3usize));
+    load(&mut a, "songs", 0, (songs("abc"), 3usize));
     load(&mut a, "lib", 0, Lib::default());
     assert!(a.cache.contains_key("songs"));
     let _ = a.update(Message::Nav("liked".into()));
