@@ -2399,10 +2399,16 @@ fn queue_row<'a>(app: &'a App, s: &'a Song, n: Option<usize>, w: f32) -> El<'a> 
                     return iced::Task::none();
                 };
                 let songs = vec![song.clone()];
+                let id = id.clone();
+                let remove = task(move |a| {
+                    let same = |&n: &usize| a.queue.get(a.real_at(n)).is_some_and(|s| s.id == id);
+                    let mut rows = std::iter::once(i).chain(a.index + 1..a.queue.len());
+                    iced::Task::batch(rows.find(same).map(|n| a.update(Message::QDel(n))))
+                });
                 let kind = if i == a.index {
                     MenuKind::Song(songs)
                 } else {
-                    MenuKind::SongIn(songs, "Remove from queue", Message::QDel(i))
+                    MenuKind::SongIn(songs, "Remove from queue", remove)
                 };
                 a.update(Message::Menu(Box::new(kind)))
             })

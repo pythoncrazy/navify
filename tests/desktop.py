@@ -389,10 +389,15 @@ def desktop(app, case):
         wait("s1")
         play_partial()
         if case == "shuffle":
-            x("key", "ctrl+s", "sleep", 0.3)
+            x("key", "ctrl+s", "key", "alt+shift+q", "sleep", 0.45)
+            x("mousemove", 1060, 308, "click", 3, "sleep", 0.3)
             complete.set()
+            assert replied.wait(5)
+            time.sleep(0.5)
+            x("mousemove", 915, 380, "click", 1)
             wait("s0", "savePlayQueue", 2)
-            assert saves[-1] == ("s1", [f"s{i}" for i in range(total)]), len(saves[-1][1])
+            gone = {f"s{i}" for i in range(total)} - set(saves[-1][1])
+            assert len(saves[-1][1]) == total - 1 and int(gone.pop()[1:]) < 100, saves[-1]
             x("key", "ctrl+w")
             assert app.wait(timeout=10) == 0
             return

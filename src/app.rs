@@ -4447,7 +4447,7 @@ impl App {
             } else {
                 a.index = at;
             }
-            a.queue = v.into();
+            (a.queue, a.qmove) = (v.into(), None);
             a.queue_next_refresh();
             a.save_later()
         };
