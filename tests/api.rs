@@ -4,6 +4,8 @@ use serde_json::json;
 use std::sync::Arc;
 
 async fn session(prefix: &str, keys: [&str; 3]) -> Session {
+    let dir = std::env::temp_dir().join(format!("navify-api-test-{}", std::process::id()));
+    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
     let file = std::fs::read_to_string(".env").unwrap_or_default();
     let [h, u, p] = keys.map(|k| {
         let k = format!("{prefix}{k}");

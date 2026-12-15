@@ -8,7 +8,11 @@ use serde_json::json;
 fn app() -> App {
     static DIR: std::sync::Once = std::sync::Once::new();
     let dir = std::env::temp_dir().join(format!("navify-app-test-{}", std::process::id()));
-    DIR.call_once(|| unsafe { std::env::set_var("XDG_CONFIG_HOME", dir) });
+    DIR.call_once(|| {
+        for k in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
+            unsafe { std::env::set_var(k, &dir) };
+        }
+    });
     let mut app = App::new();
     let server = serde_json::from_value(json!({"url": "http://127.0.0.1:9"}));
     app.session = Some(navify::api::Session::new(server.expect("server")));

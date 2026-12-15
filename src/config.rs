@@ -129,6 +129,7 @@ pub fn dir(kind: &str) -> PathBuf {
         ),
     };
     match () {
+        _ if cfg!(test) => std::env::temp_dir().join(format!("navify-test-{}", std::process::id())),
         _ if cfg!(windows) => env(win).expect("The system has no application data directory."),
         _ if cfg!(target_os = "macos") => home().join(mac),
         _ => env(xdg).unwrap_or_else(|| home().join(unix)),

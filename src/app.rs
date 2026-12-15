@@ -863,7 +863,7 @@ pub struct App {
     pub save_seq: u64,
     save_stop: Option<iced::task::Handle>,
     save_dirty: bool,
-    save_lock: Arc<tokio::sync::Mutex<u64>>,
+    save_locks: HashMap<String, Arc<tokio::sync::Mutex<u64>>>,
     play_seq: u64,
     play_stop: Option<iced::task::Handle>,
     pub panel: u8,
@@ -1863,6 +1863,12 @@ impl App {
         Task::batch([covers, wait])
     }
 
+    fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
+        let id = self.session.as_ref().map(|s| s.server.id.clone());
+        let lock = self.save_locks.entry(id.unwrap_or_default());
+        lock.or_default().clone()
+    }
+
     fn save_queue(&mut self) -> Task<Message> {
         self.save_stop = None;
         if !self.cfg.settings.queue_sync || !self.loaded && !self.save_dirty {
@@ -1870,7 +1876,7 @@ impl App {
         }
         self.save_seq += 1;
         let n = self.save_seq;
-        let lock = self.save_lock.clone();
+        let lock = self.save_lock();
         let queue = self.queue.clone();
         let index = self.real_at(self.index);
         let pos = (self.pos() * 1000.0).round() as u64;
@@ -2406,7 +2412,7 @@ impl App {
         Task::batch(wait)
     }
 
-    fn restore(&self) -> Task<Message> {
+    fn restore(&mut self) -> Task<Message> {
         if !self.cfg.settings.queue_sync || self.shot.is_some() {
             return Task::none();
         }
@@ -2427,7 +2433,12 @@ impl App {
             a.about()
         };
         let fail = "Could not restore the play queue.";
-        self.call(|s| async move { s.play_queue().await }, fail, ok)
+        let lock = self.save_lock();
+        let load = |s: Session| async move {
+            let _saved = lock.lock().await;
+            s.play_queue().await
+        };
+        self.call(load, fail, ok)
     }
 
     pub fn disc_load(&mut self) -> Task<Message> {
@@ -3107,7 +3118,7 @@ impl App {
         self.queue_y = 0.0;
         self.full_size = None;
         self.save_seq += 1;
-        (self.save_stop, self.save_dirty, self.save_lock) = Default::default();
+        (self.save_stop, self.save_dirty) = Default::default();
         self.replace_play();
         Task::batch([save, h, unfull])
     }
@@ -5511,12 +5522,62 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_some());
     let _ = a.q_clear();
     let clear = a.save_queue();
-    *a.save_lock.lock().await = a.save_seq;
+    *a.save_lock().lock().await = a.save_seq;
     drain(&mut a, old, |_| false).await;
     assert!(a.toast.is_none() && a.save_dirty);
     drain(&mut a, clear, |_| false).await;
     assert!(a.toast.is_none() && !a.save_dirty);
     assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_none());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_restored_queue_waits_for_the_last_save() {
+    use std::io::{Read, Write};
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut a = test_app();
+    let url = format!("http://{}", srv.local_addr().expect("address"));
+    let server = crate::api::Server {
+        id: "x".into(),
+        url,
+        ..Default::default()
+    };
+    a.cfg.servers = vec![server.clone()];
+    a.session = Some(Session::new(server));
+    let saved = Arc::new(AtomicBool::new(false));
+    std::thread::spawn(move || {
+        for s in srv.incoming() {
+            let (mut s, saved) = (s.expect("client"), saved.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                let n = s.read(&mut buf).expect("request");
+                let head = String::from_utf8_lossy(&buf[..n]);
+                if head.contains("savePlayQueue") {
+                    std::thread::sleep(Duration::from_millis(300));
+                    saved.store(true, Relaxed);
+                }
+                let id = ["old", "new"][usize::from(saved.load(Relaxed))];
+                let body = format!(
+                    r#"{{"subsonic-response":{{"status":"ok","playQueue":{{"entry":[{{"id":"{id}"}}],"current":"{id}"}}}}}}"#
+                );
+                let n = body.len();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json";
+                write!(s, "{head}\r\nContent-Length: {n}\r\n\r\n{body}").expect("reply");
+            });
+        }
+    });
+    let song = Song {
+        id: "new".into(),
+        ..Default::default()
+    };
+    a.queue = vec![song].into();
+    a.save_dirty = true;
+    let t = a.update(Message::UseServer("x".into()));
+    let work = drain(&mut a, t, |a| !a.queue.is_empty());
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .expect("a queue");
+    assert_eq!(&*a.queue[0].id, "new");
 }
 
 #[cfg(test)]
