@@ -670,6 +670,21 @@ def desktop(app, case):
         x("key", "ctrl+a", "key", "ctrl+c", "type", "--delay", 35, "clipboard")
         time.sleep(0.4)
         click(1151, 223)
+        files = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local"
+
+        def write():
+            with suppress(FileNotFoundError):
+                for i in range(100_000):
+                    (files / f"new{i}").write_bytes(art)
+                    time.sleep(0.0005)
+
+        download = threading.Thread(target=write, daemon=True)
+        download.start()
+        x("key", "ctrl+f", "key", "ctrl+a", "type", "--delay", 35, "cover cache")
+        time.sleep(0.4)
+        click(1151, 223)
+        download.join(5)
+        assert not files.exists(), "The app did not clear the cover cache."
         x("key", "ctrl+f", "key", "ctrl+a", "type", "--delay", 35, "shuffle")
         time.sleep(0.4)
         click(1151, 223)

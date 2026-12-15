@@ -3920,7 +3920,15 @@ impl App {
             Message::ClearCache => {
                 let want = std::mem::take(&mut self.covers.want);
                 (self.covers, self.covers.want) = (Covers::default(), want);
-                let rm = tokio::fs::remove_dir_all(crate::api::cache_dir(""));
+                let rm = async {
+                    use std::io::ErrorKind::DirectoryNotEmpty;
+                    loop {
+                        match tokio::fs::remove_dir_all(crate::api::cache_dir("")).await {
+                            Err(e) if e.kind() == DirectoryNotEmpty => {}
+                            r => return r,
+                        }
+                    }
+                };
                 return Task::perform(rm, |r| match r {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         say(format!("Could not clear the cache. {e}"))
