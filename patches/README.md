@@ -6,7 +6,3 @@
 - `sctk-adwaita` 0.10.1: Use the GTK 3 theme for Wayland title bars. The GTK code comes from `pythoncrazy/weather-rs` at `85a02ee1` (MIT). Navify draws on the window thread and uses its Figtree font without GTK.
 
 Remove each patch when a compatible release provides the same behavior.
-
-## Linux media controls
-
-Souvlaki 0.9.3 waits for a D-Bus message for up to one second after each update. Navify sends one private wake signal per update. Remove these signals when the service can receive updates during the wait.
