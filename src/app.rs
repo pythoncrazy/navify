@@ -2534,7 +2534,13 @@ impl App {
                     let mut add = String::new();
                     let out = items.into_iter().map(|(k, sz, b)| {
                         let c = known.get(&k).copied();
-                        let r = b.and_then(|b| decode(b, &k, sz, c, &s.cover_file(&k, sz)));
+                        let r = b.and_then(|b| {
+                            decode(b, &k, sz, c, &s.cover_file(&k, sz)).inspect_err(|_| {
+                                for z in SIZES {
+                                    let _ = std::fs::remove_file(s.cover_file(&k, z));
+                                }
+                            })
+                        });
                         if let Ok((c, _, _)) = &r
                             && known.insert(k.clone(), *c).is_none()
                         {
@@ -2591,7 +2597,7 @@ impl App {
         self.covers.disk += 1;
         let s2 = s.clone();
         let load = async move {
-            let (hit, miss, s) = tokio::task::spawn_blocking(move || {
+            let (hit, mut miss, s) = tokio::task::spawn_blocking(move || {
                 let (mut hit, mut miss) = (Vec::new(), Vec::new());
                 for (k, sz, seen) in need {
                     let cached = cover_sizes(sz).find_map(|z| {
@@ -2610,7 +2616,10 @@ impl App {
             })
             .await
             .expect("cover files");
-            (dec(hit, &s).await, miss)
+            let mut out = dec(hit, &s).await;
+            let bad = out.extract_if(.., |x| x.2.is_err());
+            miss.extend(bad.map(|(k, sz, _)| (k, sz, false)));
+            (out, miss)
         };
         Task::perform(load, move |(out, miss)| {
             reply(s2, move |a| {

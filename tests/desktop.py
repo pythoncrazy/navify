@@ -622,6 +622,9 @@ def desktop(app, case):
         refresh.set()
         wait(None, "getStarred2")
         assert pixels(area) == home, "The expired session cleared the home page."
+        assert ("getCoverArt", "recent0") in requests, "The app did not replace a damaged cover."
+        complete.set()
+        assert replied.wait(5)
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -1026,6 +1029,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                 elif case == "expired":
                     refresh.clear()
                     env["XDG_CACHE_HOME"] = tmp
+                    for file in (Path(tmp) / "navify/covers/local").glob("recent0-*"):
+                        file.write_bytes(b"damaged")
                 elif case == "tray":
                     bus.request_name("org.freedesktop.Notifications")
                     Notes(bus, "/org/freedesktop/Notifications")
