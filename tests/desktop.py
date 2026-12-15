@@ -390,9 +390,11 @@ def desktop(app, case):
         while position() < 34_000_000:
             assert time.monotonic() < until, "Seek did not change the position"
             time.sleep(0.05)
-        player.Set(iface, "Volume", dbus.Double(0.25, variant_level=1),
-                   dbus_interface="org.freedesktop.DBus.Properties")
-        while abs(float(player.Get(iface, "Volume", dbus_interface="org.freedesktop.DBus.Properties")) - 0.25) > 0.001:
+        for volume in (0.25, float("nan")):
+            player.Set(iface, "Volume", dbus.Double(volume, variant_level=1),
+                       dbus_interface="org.freedesktop.DBus.Properties")
+        settle()
+        while not abs(player.Get(iface, "Volume", dbus_interface="org.freedesktop.DBus.Properties") - 0.25) < 0.001:
             assert time.monotonic() < until, "the media volume did not change"
             time.sleep(0.05)
         settle()

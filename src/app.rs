@@ -4346,7 +4346,7 @@ impl App {
             E::Seek(d) => Message::Step(false, dir(d)),
             E::SeekBy(d, t) => Message::Seek((self.pos() + dir(d) * t.as_secs_f32()).max(0.0)),
             E::SetPosition(p) => Message::Seek(p.0.as_secs_f32()),
-            E::SetVolume(v) => Message::Vol(v.clamp(0.0, 1.0) as f32),
+            E::SetVolume(v) if v.is_finite() => Message::Vol(v.clamp(0.0, 1.0) as f32),
             E::Quit => Message::Close,
             E::Raise => Message::ShowWindow,
             _ => return Task::none(),
