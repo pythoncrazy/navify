@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Center, Color, Fill, FillPortion, Padding, Right, Shrink, color, padding};
 
 use crate::api::{Album, Artist, Genre, Info, Lyrics, Playlist, Server, Song, Trio};
-use crate::app::{App, Home, Lib, Menu, MenuKind, Message, Rows, act, contains, set, task};
+use crate::app::{App, Home, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, set, task};
 use crate::config::Settings;
 use crate::theme::{
     self, ACCENT, BG, CLEAR, ELEVATED, SUB, TEXT, bold, ell, fill, icon as i, link_btn, sub, txt,
@@ -2379,7 +2379,7 @@ fn queue_row<'a>(app: &'a App, s: &'a Song, n: Option<usize>, w: f32) -> El<'a> 
     let r = media(art, &s.title, &*s.artist, w - 100.0, fg).push(x);
     let menu = match n {
         _ if !s.url.is_empty() => Message::Noop,
-        None => Message::Menu(Box::new(MenuKind::Song(vec![s.clone()]))),
+        None => Message::Menu(Box::new(MenuKind::Song(vec![s.clone()], None))),
         Some(i) => {
             let id = s.id.clone();
             task(move |a| {
@@ -2393,12 +2393,8 @@ fn queue_row<'a>(app: &'a App, s: &'a Song, n: Option<usize>, w: f32) -> El<'a> 
                     let mut rows = std::iter::once(i).chain(a.index + 1..a.queue.len());
                     iced::Task::batch(rows.find(same).map(|n| a.update(Message::QDel(n))))
                 });
-                let kind = if i == a.index {
-                    MenuKind::Song(songs)
-                } else {
-                    MenuKind::SongIn(songs, "Remove from queue", remove)
-                };
-                a.update(Message::Menu(Box::new(kind)))
+                let remove = (i != a.index).then_some(("Remove from queue", remove));
+                a.update(Message::Menu(Box::new(MenuKind::Song(songs, remove))))
             })
         }
     };
@@ -2566,8 +2562,7 @@ fn selected(action: impl Fn(Vec<Song>, Message) -> Message + Send + Sync + 'stat
             return iced::Task::none();
         };
         let msg = match menu.kind {
-            MenuKind::Song(s) => action(s, Message::Noop),
-            MenuKind::SongIn(s, _, remove) => action(s, remove),
+            MenuKind::Song(s, remove) => action(s, remove.map_or(Message::Noop, |r| r.1)),
             _ => {
                 a.menu = Some(menu);
                 return iced::Task::none();
@@ -2771,7 +2766,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             let col = column![section("Columns")].extend(rows.into_iter().flatten());
             return boxed(col.into(), 160.0, 42.0 + 48.0 * n as f32 + 8.0, 4);
         }
-        MenuKind::Song(v) | MenuKind::SongIn(v, ..) if level == 2 && v.len() == 1 => {
+        MenuKind::Song(v, _) if level == 2 && v.len() == 1 => {
             let id = &v[0].id;
             let cur = app.ratings.get(id).copied().unwrap_or(v[0].user_rating);
             let stars = (1..=5u8).map(|n| {
@@ -2810,7 +2805,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             let top = [account, profile, recents, settings];
             top.into_iter().chain(others).chain([out]).collect()
         }
-        MenuKind::Song(_) | MenuKind::SongIn(..) if level == 1 => pl_list("", &|pid| {
+        MenuKind::Song(..) if level == 1 => pl_list("", &|pid| {
             selected(move |songs, _| {
                 if pid.is_empty() {
                     let name = match &songs[..] {
@@ -2823,7 +2818,7 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
                 }
             })
         }),
-        MenuKind::Song(songs) | MenuKind::SongIn(songs, ..) => {
+        MenuKind::Song(songs, remove) => {
             let on = songs.iter().all(|s| app.is_starred(&s.id, s.starred));
             let liked = usize::from(app.route == "liked");
             let like = [
@@ -2832,9 +2827,8 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
             ];
             let q = |next| selected(move |songs, _| Message::Queue(songs, next));
             let mut v = vec![open(1, i::PLUS, "Add to playlist")];
-            if let MenuKind::SongIn(_, t, _) = &m.kind {
-                v.push(it(i::MINUS, t, selected(|_, remove| remove)));
-            }
+            let remove = remove.iter();
+            v.extend(remove.map(|(t, _)| it(i::MINUS, t, selected(|_, remove| remove))));
             let star = selected(move |songs, _| Message::Star(2, ids(songs), !on));
             let k = usize::from(on);
             v.push(it(['\0', [i::SAVED, '\0'][liked]][k], like[k], star));
@@ -2961,10 +2955,10 @@ pub fn menu<'a>(app: &'a App, m: &'a Menu, level: u8) -> (El<'a>, f32, f32) {
 pub fn login(app: &App) -> El<'_> {
     let l = &app.login;
     const W: f32 = 324.0;
-    let field = |label: &'static str, v: &str, n: u8| -> El<'_> {
+    let field = |label: &'static str, v: &str, n: u8, f: fn(&mut Login, String)| -> El<'_> {
         let style = theme::input([theme::PANEL; 2], [theme::FIELD, TEXT], [1.0, 2.0], 4.0);
         let input = text_input("", v).id(format!("login{n}"));
-        let input = input.on_input(move |s| Message::LField(n, s));
+        let input = input.on_input(move |s| act(move |a| f(&mut a.login, s.clone())));
         let input = input.on_submit(Message::LSubmit).secure(n == 2);
         let input = input.style(style).padding(13).size(16);
         let input = input.line_height(text::LineHeight::Absolute(20.0.into()));
@@ -2997,9 +2991,9 @@ pub fn login(app: &App) -> El<'_> {
     let submit = button(label.center().width(Fill)).style(theme::accent);
     let submit = submit.width(Fill).padding(14).on_press_maybe(go.clone());
     let form = column![
-        field("Server address", &l.url, 0),
-        field("Username", &l.user, 1),
-        field("Password", &l.pass, 2),
+        field("Server address", &l.url, 0, |l, v| l.url = v),
+        field("Username", &l.user, 1, |l, v| l.user = v),
+        field("Password", &l.pass, 2, |l, v| l.pass = v),
         focusable(remember, Some(flip()), 4.0, None),
         focusable(submit, go, 500.0, None),
     ];

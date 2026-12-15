@@ -558,8 +558,7 @@ fn load_data(server: &str) -> Cache {
 
 #[derive(Clone, Debug)]
 pub enum MenuKind {
-    Song(Vec<Song>),
-    SongIn(Vec<Song>, &'static str, Message),
+    Song(Vec<Song>, Option<(&'static str, Message)>),
     Album(Box<Album>),
     Artist(Artist),
     Playlist(Playlist),
@@ -672,7 +671,6 @@ pub enum Message {
     Back,
     Fwd,
     Scrolled(f32, f32, f32),
-    LibScrolled(f32, f32),
     Search(String),
     Play(Vec<Song>, usize, String),
     PlayQueue(usize),
@@ -699,8 +697,6 @@ pub enum Message {
     Radio(Id),
     Panel(u8),
     Drag(Option<u8>),
-    LField(u8, String),
-    Desc(text_editor::Action),
     LSubmit,
     LogOut,
     UseServer(String),
@@ -1048,7 +1044,7 @@ impl App {
                 }
                 "menu" if !songs.is_empty() => {
                     CURSOR.store(bits(480.0, 300.0), Relaxed);
-                    let kind = Box::new(MenuKind::Song(songs[..1].to_vec()));
+                    let kind = Box::new(MenuKind::Song(songs[..1].to_vec(), None));
                     task = self.update(Message::Menu(kind));
                 }
                 "collapsed" => self.cfg.settings.lib_collapsed = true,
@@ -1685,46 +1681,29 @@ impl App {
             let Some(changed) = undo else {
                 if !on {
                     rows.retain(|r| !selected.contains_key(id(r)));
-                } else if rows.is_empty()
-                    && items.len() == ids.len()
-                    && positions.len() == ids.len()
-                {
-                    *rows = std::mem::take(items);
-                } else if positions.len() == 1 && selected.contains_key(id(&items[0])) {
-                    rows.insert(
-                        positions[0].min(rows.len()),
-                        items.pop().expect("a removed item"),
-                    );
-                } else if !positions.is_empty() {
-                    let mut kept = std::mem::take(rows).into_iter();
-                    rows.reserve_exact(kept.len() + ids.len());
-                    for (at, item) in positions.drain(..).zip(items.drain(..)) {
-                        if selected.contains_key(id(&item)) {
-                            rows.extend(kept.by_ref().take(at.saturating_sub(rows.len())));
-                            rows.push(item);
-                        }
-                    }
-                    rows.extend(kept);
+                    return;
                 }
+                let mut kept = std::mem::take(rows).into_iter();
+                rows.reserve_exact(kept.len() + items.len());
+                for (at, item) in positions.drain(..).zip(items.drain(..)) {
+                    if selected.contains_key(id(&item)) {
+                        rows.extend(kept.by_ref().take(at.saturating_sub(rows.len())));
+                        rows.push(item);
+                    }
+                }
+                rows.extend(kept);
                 return;
             };
             changed.fill(on);
             if on {
-                if !rows.is_empty() {
-                    for r in rows.iter() {
-                        if let Some(i) = selected.remove(id(r)) {
-                            changed[i] = false;
-                        }
+                for r in rows.iter() {
+                    if let Some(i) = selected.remove(id(r)) {
+                        changed[i] = false;
                     }
-                    items.retain(|r| selected.contains_key(id(r)));
                 }
+                items.retain(|r| selected.contains_key(id(r)));
                 if front {
                     items.reverse();
-                }
-                if rows.is_empty() {
-                    items.shrink_to_fit();
-                    *rows = std::mem::take(items);
-                } else if front {
                     rows.splice(..0, std::mem::take(items));
                 } else {
                     rows.append(items);
@@ -3091,7 +3070,6 @@ impl App {
         let heard = self.loaded && diff!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
         let (grid, zoom) = (diff!(disc_grid), diff!(zoom));
         let gain = diff!(replaygain, preamp_db, fallback_db, rg_clip);
-        let unsync = o.queue_sync && !n.queue_sync;
         if (gain || diff!(transcode_format, transcode_max_bitrate))
             && let (Some(p), Some(s)) = (&self.player, self.current_song())
         {
@@ -3102,7 +3080,7 @@ impl App {
         let grid = Task::batch(grid.then(|| self.disc_load()));
         let zoom = Task::batch(zoom.then(|| self.update(Message::Resize(w, h))));
         let heard = Task::batch(heard.then(|| self.listen(self.playing)));
-        if unsync {
+        if o.queue_sync && !self.cfg.settings.queue_sync {
             self.save_seq += 1;
             self.save_stop = None;
             self.save_dirty = false;
@@ -3487,26 +3465,25 @@ impl App {
                 let banner = v.downcast_ref::<(Artist, Vec<Album>)>().filter(|_| banner);
                 let banner = banner.map(|(a, _)| a.banner_key());
                 self.cache.insert(key.clone(), (Instant::now(), v));
-                let fresh = match key == "lib" {
-                    true => {
-                        if self.catalog.is_some() {
-                            self.starred.clear();
-                            self.other_stars.iter_mut().for_each(|m| m.clear());
-                        }
-                        let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
-                        let check = Task::batch(old.then(|| self.index_check()));
-                        Task::batch([self.refresh_pages(false), check])
+                let mut tasks = Vec::new();
+                if key == "lib" {
+                    if self.catalog.is_some() {
+                        self.starred.clear();
+                        self.other_stars.iter_mut().for_each(HashMap::clear);
                     }
-                    false => Task::none(),
-                };
-                let banner = Task::batch([fresh, Task::batch(banner.map(|k| self.request(&k, 0)))]);
+                    let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
+                    tasks.extend(old.then(|| self.index_check()));
+                    tasks.push(self.refresh_pages(false));
+                }
+                tasks.extend(banner.map(|k| self.request(&k, 0)));
                 let setup = shot_key(self.shot.as_deref())
                     .is_some_and(|k| k == key || k == "liked" && key == "lib");
-                let setup = Task::batch(setup.then(|| self.apply_shot_setup()));
+                tasks.extend(setup.then(|| self.apply_shot_setup()));
                 let active =
                     key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
                 self.covers.wait |= off == 0 && !seeded && active && old_missing;
-                return Task::batch([self.disc_load(), setup, banner]);
+                tasks.push(self.disc_load());
+                return Task::batch(tasks);
             }
             Message::Nav(r) => return self.nav(r),
             Message::Back | Message::Fwd => {
@@ -3925,18 +3902,6 @@ impl App {
                     return self.persist();
                 }
             }
-            Message::LField(i, v) => {
-                let l = &mut self.login;
-                let f = [&mut l.url, &mut l.user, &mut l.pass, &mut self.new_pl];
-                *f.into_iter()
-                    .nth(i.into())
-                    .expect("a login or playlist field") = v;
-            }
-            Message::Desc(a) => self
-                .new_pl_desc
-                .as_mut()
-                .expect("an open editor")
-                .perform(a),
             Message::LSubmit if self.login.busy => {}
             Message::LSubmit => {
                 let l = &mut self.login;
@@ -4133,14 +4098,11 @@ impl App {
                 if songs.is_empty() {
                     return Task::none();
                 }
-                let kind = if self.mine_pl(&key) {
+                let remove = self.mine_pl(&key).then(|| {
                     let rm = idx.map(|i| (self.orig(&key, i), list.at(i).id.clone()));
-                    let rm = Message::PlRemove(rm.collect());
-                    MenuKind::SongIn(songs, "Remove from this playlist", rm)
-                } else {
-                    MenuKind::Song(songs)
-                };
-                return self.update(Message::Menu(Box::new(kind)));
+                    ("Remove from this playlist", Message::PlRemove(rm.collect()))
+                });
+                return self.update(Message::Menu(Box::new(MenuKind::Song(songs, remove))));
             }
             Message::SelectAll => {
                 if let Some((list, _)) = self.songs_of(&self.route) {
@@ -4222,7 +4184,6 @@ impl App {
                 self.scrolls.values_mut().for_each(|s| s.1 = h - 152.0);
                 return self.disc_load();
             }
-            Message::LibScrolled(off, view) => self.lib_scroll = (off, view),
             Message::Modal(id, kind) => {
                 self.menu = None;
                 if let 5 | 6 = kind {
@@ -5933,7 +5894,7 @@ async fn smart_playlists_keep_their_songs() {
         let mut a = playlist_app(rules);
         let _ = a.update(Message::RowMenu("playlist:p".into(), 0));
         let kind = &a.menu.as_ref().expect("a menu").kind;
-        assert_eq!(matches!(kind, MenuKind::SongIn(..)), left.is_empty());
+        assert_eq!(matches!(kind, MenuKind::Song(_, Some(_))), left.is_empty());
         let _ = a.update(Message::MenuClose);
         let _ = a.update(Message::SelectAll);
         let _ = a.update(Message::DeleteSel);
@@ -5943,7 +5904,7 @@ async fn smart_playlists_keep_their_songs() {
     let _ = a.update(Message::RowMenu("playlist:p".into(), 1));
     let menu = a.menu.take().expect("a menu").kind;
     a.edit::<(Playlist, Vec<Song>)>("playlist:p", |p| drop(p.1.remove(0)));
-    let MenuKind::SongIn(_, _, remove) = menu else {
+    let MenuKind::Song(_, Some((_, remove))) = menu else {
         panic!("no remove item");
     };
     let _ = a.update(remove);

@@ -1121,7 +1121,7 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let list = list.on_scroll(move |v| {
         let (y, h) = (v.absolute_offset().y, v.bounds().height);
         match (y / rh) as usize != (old_y / rh) as usize || (h - old_h).abs() > 0.5 {
-            true => Message::LibScrolled(y, h),
+            true => act(move |a| a.lib_scroll = (y, h)),
             false => Message::Noop,
         }
     });
@@ -1283,7 +1283,7 @@ fn player_bar(app: &App) -> El<'_> {
 
 fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let pl = app.playlist(id);
-    let act = |label: &'static str, bg: [Color; 3], fg: Color, x: u16, m: Option<Message>| {
+    let action = |label: &'static str, bg: [Color; 3], fg: Color, x: u16, m: Option<Message>| {
         let b = button(bold(label, 16.0)).style(theme::solid(bg, fg));
         let b = b.padding([14, x]).on_press_maybe(m.clone());
         focusable(b, m, 500.0, Some("layer"))
@@ -1495,8 +1495,8 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         let msg = text::Rich::<(), Message>::with_spans(spans)
             .size(14)
             .color(BG);
-        let cancel = act(no.0, [theme::CLEAR; 3], BG, 0, Some(no.1));
-        let ok = act(label, bg, fg, 32, Some(ok));
+        let cancel = action(no.0, [theme::CLEAR; 3], BG, 0, Some(no.1));
+        let ok = action(label, bg, fg, 32, Some(ok));
         let buttons = row![Space::new().width(Fill), cancel, ok].spacing(16);
         let buttons = buttons.align_y(Center).padding(padding::top(24));
         let title = bold(title, 24.0).color(BG);
@@ -1509,26 +1509,26 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let (named, desc) = (!name.is_empty(), editor.text().trim().to_string());
     let public = app.new_pl_public;
     let ok = named.then(|| Message::Edit(id.into(), name, desc, public));
-    let input = |hint: &'static str, v: &str, n: u8| {
-        let edge = [color!(0x535353); 2];
-        let style = theme::input([theme::MENU_HOVER; 2], edge, [0.0, 1.0], 4.0);
-        let t = text_input(hint, v).id("layer");
-        let t = t.on_input(move |v| Message::LField(n, v));
-        let t = t.on_submit_maybe(ok.clone()).style(style);
-        t.padding(11).size(14)
-    };
+    let edge = color!(0x535353);
+    let field = theme::input([theme::MENU_HOVER; 2], [edge; 2], [0.0, 1.0], 4.0);
+    let name = text_input("Add a name", &app.new_pl).id("layer");
+    let name = name.on_input(|v| act(move |a| a.new_pl.clone_from(&v)));
+    let name = name.on_submit_maybe(ok.clone()).style(field);
     let error = (!named).then(|| txt("Enter a name.", 12.0).color(theme::ERR));
-    let name = column![input("Add a name", &app.new_pl, 3)];
-    let name = name.push(error).spacing(6);
+    let name = column![name.padding(11).size(14), error].spacing(6);
     let desc = text_editor(editor).id("layer");
     let desc = desc.placeholder("Add an optional description");
     let desc = desc
-        .on_action(Message::Desc)
+        .on_action(|e| {
+            act(move |a| {
+                let editor = a.new_pl_desc.as_mut().expect("an open editor");
+                editor.perform(e.clone());
+            })
+        })
         .height(124)
         .padding(8)
         .size(14);
-    let desc = desc.style(|t, s| {
-        let edge = color!(0x535353);
+    let desc = desc.style(move |t, s| {
         let w = f32::from(u8::from(matches!(s, text_editor::Status::Focused { .. })));
         let mut st = text_editor::default(t, s);
         (st.background, st.placeholder, st.value) = (theme::MENU_HOVER.into(), SUB, TEXT);
@@ -1541,13 +1541,13 @@ fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let art = cover(app, pl.map_or("", |p| &*p.cover), 180.0, false);
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
     let (c, label) = [(i::GLOBE, "Make public"), (i::LOCK, "Make private")][usize::from(public)];
-    let flip = crate::app::act(|a| a.new_pl_public ^= true);
+    let flip = act(|a| a.new_pl_public ^= true);
     let flip = theme::pill_btn(row![i(c, 16.0), bold(label, 14.0)].spacing(8), flip);
     let flip = flip.padding(iced::Padding::new(6.0).left(11).right(15));
     let save = row![
         flip,
         Space::new().width(Fill),
-        act("Save", white, BG, 32, ok)
+        action("Save", white, BG, 32, ok)
     ];
     let save = save.align_y(Center);
     let head = row![bold("Edit details", 24.0).width(Fill), close].align_y(Center);
