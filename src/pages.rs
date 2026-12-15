@@ -2237,8 +2237,15 @@ fn settings<'a>(app: &'a App) -> El<'a> {
     let paste = task(|_| {
         iced::clipboard::read().map(|t| {
             task(move |a| {
-                let new = serde_json::from_str::<Settings>(t.as_deref().unwrap_or_default());
-                let new = new.map_err(|e| e.to_string());
+                use serde_json::{Map, Value, from_str, from_value, to_value};
+                let old = to_value(&a.cfg.settings).expect("settings are JSON");
+                let new = from_str::<Map<String, Value>>(t.as_deref().unwrap_or_default());
+                let new = new.map_err(|e| e.to_string()).and_then(|m| {
+                    match m.keys().any(|k| old.get(k).is_some()) {
+                        true => from_value::<Settings>(m.into()).map_err(|e| e.to_string()),
+                        false => Err("The text has no known setting.".into()),
+                    }
+                });
                 match new.and_then(|n| n.check().map(|()| n).map_err(String::from)) {
                     Ok(mut new) => {
                         let s = &a.cfg.settings;

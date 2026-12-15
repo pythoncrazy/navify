@@ -666,6 +666,12 @@ def desktop(app, case):
         assert not any(m == "createPlaylist" for m, _ in requests)
         x("key", "ctrl+slash", "sleep", 0.25)
         assert pixels(dialog) != shown
+        x("key", "ctrl+f", "key", "ctrl+a", "type", "{}")
+        x("key", "ctrl+a", "key", "ctrl+c", "type", "--delay", 35, "clipboard")
+        time.sleep(0.4)
+        click(1151, 223)
+        x("key", "ctrl+f", "key", "ctrl+a", "type", "--delay", 35, "shuffle")
+        time.sleep(0.4)
         click(1151, 223)
         click(399, 31)
         sp.check_call(["setxkbmap", "ru"])
