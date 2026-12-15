@@ -823,12 +823,12 @@ impl Source {
             let dur = frames.map_or(track.duration as f64, |n| {
                 base.trunc() + n.saturating_sub(pre.into()) as f64 / sr
             });
-            let toc = {
-                let st = net.st();
-                let tag = st.data.windows(116).find(|w| w.starts_with(b"Xing\0\0\0"));
-                let tag = tag.filter(|w| w[7] & 7 == 7 && dur > 0.0);
-                tag.map_or(Vec::new(), |w| w[16..].to_vec())
-            };
+            let toc = (demux.format_info().short_name == "mp3").then(|| net.st());
+            let toc = toc.and_then(|st| {
+                let mut tags = st.data.windows(116);
+                let tag = tags.find(|w| w.starts_with(b"Xing\0\0\0"))?;
+                (tag[7] & 7 == 7 && dur > 0.0).then(|| tag[16..].to_vec())
+            });
             let mut s = Source {
                 orate: if rate == 0 { sr as u32 } else { rate },
                 track,
@@ -841,7 +841,7 @@ impl Source {
                 rate: sr,
                 delay: pre as f64 / 48_000.0,
                 roll,
-                toc,
+                toc: toc.unwrap_or_default(),
                 dur,
                 base,
                 done: 0,
@@ -870,7 +870,6 @@ impl Source {
         let have = usize::from(st.start == 0 && st.end() >= need);
         drop(st);
         let mode = [SeekMode::Coarse, SeekMode::Accurate][have];
-        // The Xing table gives the byte position, in 1/256 of the file, for each 1/100 of the time.
         let byte = |i: usize| self.toc.get(i).map_or(256.0, |&b| f64::from(b) + 0.5) / 256.0;
         let at = ((target - self.roll) / self.dur * 100.0).clamp(0.0, 99.99);
         let (i, part) = (at as usize, at.fract());
