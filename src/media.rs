@@ -60,8 +60,6 @@ mod linux {
         SeekBy(SeekDirection, Duration),
         SetPosition(MediaPosition),
         SetVolume(f64),
-        SetShuffle(bool),
-        OpenUri(String),
         Raise,
         Quit,
     }
@@ -83,16 +81,17 @@ mod linux {
 
     pub struct MediaControls {
         bus: String,
-        wake: Option<UnixStream>,
         service: Option<Service>,
     }
 
     struct Service {
+        wake: UnixStream,
         events: mpsc::Sender<Internal>,
         thread: JoinHandle<Result<(), Error>>,
     }
 
     type Clock = Box<dyn Fn() -> f32 + Send>;
+    type Bus<F> = (Arc<Mutex<State>>, F);
 
     enum Internal {
         Metadata(OwnedMetadata),
@@ -114,7 +113,7 @@ mod linux {
 
     struct State {
         metadata: OwnedMetadata,
-        playback: MediaPlayback,
+        status: &'static str,
         clock: Clock,
         volume: f64,
         can: [bool; 3],
@@ -132,7 +131,7 @@ mod linux {
         fn default() -> Self {
             Self {
                 metadata: MediaMetadata::default().into(),
-                playback: MediaPlayback::Stopped,
+                status: "Stopped",
                 clock: Box::new(|| 0.0),
                 volume: 1.0,
                 can: [false; 3],
@@ -163,7 +162,6 @@ mod linux {
         pub fn new(config: PlatformConfig) -> Result<Self, Error> {
             Ok(Self {
                 bus: format!("org.mpris.MediaPlayer2.{}", config.dbus_name),
-                wake: None,
                 service: None,
             })
         }
@@ -181,8 +179,8 @@ mod linux {
                 conn.request_name(name, false, true, true)?;
             }
             let (events, rx) = mpsc::channel();
-            let (write, read) = UnixStream::pair().map_err(io_error)?;
-            write.set_nonblocking(true).map_err(io_error)?;
+            let (wake, read) = UnixStream::pair().map_err(io_error)?;
+            wake.set_nonblocking(true).map_err(io_error)?;
             read.set_nonblocking(true).map_err(io_error)?;
             let name = "mpris".to_string();
             let run = move || run_service(conn, rx, read, event_handler);
@@ -190,8 +188,11 @@ mod linux {
                 .name(name)
                 .spawn(run)
                 .map_err(io_error)?;
-            self.wake = Some(write);
-            self.service = Some(Service { events, thread });
+            self.service = Some(Service {
+                wake,
+                events,
+                thread,
+            });
             Ok(())
         }
 
@@ -214,26 +215,22 @@ mod linux {
         fn send(&mut self, event: Internal) -> Result<(), Error> {
             let service = self
                 .service
-                .as_ref()
+                .as_mut()
                 .ok_or_else(|| Error::new_failed("The media controls are not attached"))?;
             service
                 .events
                 .send(event)
                 .map_err(|_| Error::new_failed("The media controls stopped"))?;
-            match self.wake.as_mut().map(|w| w.write(&[1])) {
-                Some(Ok(_)) => Ok(()),
-                Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
-                Some(Err(e)) => Err(io_error(e)),
-                None => Err(Error::new_failed("The media controls are not attached")),
+            match service.wake.write(&[1]) {
+                Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => Err(io_error(e)),
+                _ => Ok(()),
             }
         }
 
         fn detach(&mut self) {
-            if let Some(service) = self.service.take() {
+            if let Some(mut service) = self.service.take() {
                 drop(service.events.send(Internal::Kill));
-                if let Some(wake) = &mut self.wake {
-                    drop(wake.write(&[1]));
-                }
+                drop(service.wake.write(&[1]));
                 drop(service.thread.join());
             }
         }
@@ -295,15 +292,14 @@ mod linux {
                     );
                 }
                 Internal::Playback(playback) => {
-                    state.playback = playback;
-                    let status = match state.playback {
+                    state.status = match playback {
                         MediaPlayback::Playing { .. } => "Playing",
                         MediaPlayback::Paused { .. } => "Paused",
                         MediaPlayback::Stopped => "Stopped",
                     };
                     changed.insert(
                         "PlaybackStatus".to_owned(),
-                        Variant(Box::new(status.to_owned())),
+                        Variant(Box::new(state.status.to_owned())),
                     );
                 }
                 Internal::Clock(clock, moved) => {
@@ -351,8 +347,7 @@ mod linux {
         F: Fn(MediaControlEvent) + Send + 'static,
     {
         let state = Arc::new(Mutex::new(State::default()));
-        let handler = Arc::new(Mutex::new(event_handler));
-        let mut cr = register(&state, &handler);
+        let mut cr = register(state.clone(), event_handler);
         conn.start_receive(
             dbus::message::MatchRule::new_method_call(),
             Box::new(move |msg, conn| {
@@ -409,27 +404,22 @@ mod linux {
         }
     }
 
-    fn method<F>(
-        b: &mut IfaceBuilder<()>,
-        handler: &Arc<Mutex<F>>,
-        name: &'static str,
-        event: MediaControlEvent,
-    ) where
+    fn method<F>(b: &mut IfaceBuilder<Bus<F>>, name: &'static str, event: MediaControlEvent)
+    where
         F: Fn(MediaControlEvent) + Send + 'static,
     {
-        let handler = handler.clone();
-        b.method(name, (), (), move |_, _, _: ()| {
-            (handler.lock().expect("media handler"))(event.clone());
+        b.method(name, (), (), move |_, (_, handler), _: ()| {
+            handler(event.clone());
             Ok(())
         });
     }
 
-    fn register<F>(state: &Arc<Mutex<State>>, handler: &Arc<Mutex<F>>) -> Crossroads
+    fn register<F>(state: Arc<Mutex<State>>, handler: F) -> Crossroads
     where
         F: Fn(MediaControlEvent) + Send + 'static,
     {
         let mut cr = Crossroads::new();
-        let root = cr.register("org.mpris.MediaPlayer2", |b| {
+        let root = cr.register("org.mpris.MediaPlayer2", |b: &mut IfaceBuilder<Bus<F>>| {
             b.property("Identity").get(|_, _| Ok("navify".to_owned()));
             b.property("CanQuit").get(|_, _| Ok(true));
             b.property("CanRaise").get(|_, _| Ok(true));
@@ -438,104 +428,82 @@ mod linux {
                 .get(|_, _| Ok(Vec::<String>::new()));
             b.property("SupportedMimeTypes")
                 .get(|_, _| Ok(Vec::<String>::new()));
-            method(b, handler, "Raise", MediaControlEvent::Raise);
-            method(b, handler, "Quit", MediaControlEvent::Quit);
+            method(b, "Raise", MediaControlEvent::Raise);
+            method(b, "Quit", MediaControlEvent::Quit);
         });
-        let player = cr.register("org.mpris.MediaPlayer2.Player", |b| {
-            method(b, handler, "Next", MediaControlEvent::Next);
-            method(b, handler, "Previous", MediaControlEvent::Previous);
-            method(b, handler, "Pause", MediaControlEvent::Pause);
-            method(b, handler, "PlayPause", MediaControlEvent::Toggle);
-            method(b, handler, "Stop", MediaControlEvent::Stop);
-            method(b, handler, "Play", MediaControlEvent::Play);
-            b.signal::<(i64,), _>("Seeked", ("Position",));
-            b.method("Seek", ("Offset",), (), {
-                let handler = handler.clone();
-                move |_, _, (offset,): (i64,)| {
-                    let direction = if offset > 0 {
-                        SeekDirection::Forward
-                    } else {
-                        SeekDirection::Backward
-                    };
-                    (handler.lock().expect("media handler"))(MediaControlEvent::SeekBy(
-                        direction,
-                        Duration::from_micros(offset.unsigned_abs()),
-                    ));
-                    Ok(())
+        let player = cr.register(
+            "org.mpris.MediaPlayer2.Player",
+            |b: &mut IfaceBuilder<Bus<F>>| {
+                method(b, "Next", MediaControlEvent::Next);
+                method(b, "Previous", MediaControlEvent::Previous);
+                method(b, "Pause", MediaControlEvent::Pause);
+                method(b, "PlayPause", MediaControlEvent::Toggle);
+                method(b, "Stop", MediaControlEvent::Stop);
+                method(b, "Play", MediaControlEvent::Play);
+                b.signal::<(i64,), _>("Seeked", ("Position",));
+                b.method(
+                    "Seek",
+                    ("Offset",),
+                    (),
+                    |_, (_, handler), (offset,): (i64,)| {
+                        let direction = if offset > 0 {
+                            SeekDirection::Forward
+                        } else {
+                            SeekDirection::Backward
+                        };
+                        let offset = Duration::from_micros(offset.unsigned_abs());
+                        handler(MediaControlEvent::SeekBy(direction, offset));
+                        Ok(())
+                    },
+                );
+                let args = ("TrackId", "Position");
+                b.method(
+                    "SetPosition",
+                    args,
+                    (),
+                    |_, bus, (track, at): (dbus::Path, i64)| {
+                        let (state, handler) = bus;
+                        let metadata = &state.lock().expect("media state").metadata;
+                        let end = metadata.duration.unwrap_or(i64::MAX);
+                        if track == metadata.id && (0..=end).contains(&at) {
+                            let at = MediaPosition(Duration::from_micros(at as u64));
+                            handler(MediaControlEvent::SetPosition(at));
+                        }
+                        Ok(())
+                    },
+                );
+                b.method("OpenUri", ("Uri",), (), |_, _, _: (String,)| Ok(()));
+                for name in ["Rate", "MinimumRate", "MaximumRate"] {
+                    b.property(name).get(|_, _| Ok(1.0));
                 }
-            });
-            b.method("SetPosition", ("TrackId", "Position"), (), {
-                let handler = handler.clone();
-                let state = state.clone();
-                move |_, _, (track, at): (dbus::Path, i64)| {
-                    let metadata = &state.lock().expect("media state").metadata;
-                    let end = metadata.duration.unwrap_or(i64::MAX);
-                    if track == metadata.id && (0..=end).contains(&at) {
-                        (handler.lock().expect("media handler"))(MediaControlEvent::SetPosition(
-                            MediaPosition(Duration::from_micros(at as u64)),
-                        ));
-                    }
-                    Ok(())
+                b.property("CanControl").get(|_, _| Ok(true));
+                for (name, i) in CAN {
+                    b.property(name)
+                        .get(move |_, (state, _)| Ok(state.lock().expect("media state").can[i]))
+                        .emits_changed_true();
                 }
-            });
-            b.method("OpenUri", ("Uri",), (), {
-                let handler = handler.clone();
-                move |_, _, (uri,): (String,)| {
-                    (handler.lock().expect("media handler"))(MediaControlEvent::OpenUri(uri));
-                    Ok(())
-                }
-            });
-            for (name, value) in [("Rate", 1.0), ("MinimumRate", 1.0), ("MaximumRate", 1.0)] {
-                b.property(name).get(move |_, _| Ok(value));
-            }
-            b.property("CanControl").get(|_, _| Ok(true));
-            for (name, i) in CAN {
-                let state = state.clone();
-                b.property(name)
-                    .get(move |_, _| Ok(state.lock().expect("media state").can[i]))
+                b.property("PlaybackStatus")
+                    .get(|_, (state, _)| Ok(state.lock().expect("media state").status.to_owned()))
                     .emits_changed_true();
-            }
-            b.property("PlaybackStatus")
-                .get({
-                    let state = state.clone();
-                    move |_, _| {
-                        Ok(match state.lock().expect("media state").playback {
-                            MediaPlayback::Playing { .. } => "Playing".to_owned(),
-                            MediaPlayback::Paused { .. } => "Paused".to_owned(),
-                            MediaPlayback::Stopped => "Stopped".to_owned(),
-                        })
-                    }
-                })
-                .emits_changed_true();
-            b.property("Metadata")
-                .get({
-                    let state = state.clone();
-                    move |_, _| Ok(metadata_dict(&state.lock().expect("media state").metadata))
-                })
-                .emits_changed_true();
-            b.property("Volume")
-                .get({
-                    let state = state.clone();
-                    move |_, _| Ok(state.lock().expect("media state").volume)
-                })
-                .set({
-                    let handler = handler.clone();
-                    move |_, _, volume: f64| {
-                        (handler.lock().expect("media handler"))(MediaControlEvent::SetVolume(
-                            volume,
-                        ));
+                b.property("Metadata")
+                    .get(|_, (state, _)| {
+                        Ok(metadata_dict(&state.lock().expect("media state").metadata))
+                    })
+                    .emits_changed_true();
+                b.property("Volume")
+                    .get(|_, (state, _)| Ok(state.lock().expect("media state").volume))
+                    .set(|_, (_, handler), volume: f64| {
+                        handler(MediaControlEvent::SetVolume(volume));
                         Ok(None)
-                    }
-                })
-                .emits_changed_true();
-            b.property("Position")
-                .get({
-                    let state = state.clone();
-                    move |_, _| Ok(position(&state.lock().expect("media state")))
-                })
-                .emits_changed_false();
-        });
-        cr.insert("/org/mpris/MediaPlayer2", &[root, player], ());
+                    })
+                    .emits_changed_true();
+                b.property("Position")
+                    .get(|_, (state, _)| Ok(position(&state.lock().expect("media state"))))
+                    .emits_changed_false();
+            },
+        );
+        let data = (state, handler);
+        cr.insert("/org/mpris/MediaPlayer2", &[root, player], data);
         cr
     }
 }
