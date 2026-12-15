@@ -489,6 +489,7 @@ def desktop(app, case):
         x11.XSync(display, 0)
         icon = bus.get_object(f"org.kde.StatusNotifierItem-{app.pid}-1", "/StatusNotifierItem",
                               introspect=False)
+        threads = []
         for _ in range(2):
             x("mousemove", 1100, 400, "sleep", 0.2, "key", "ctrl+w", "sleep", 0.5, "mousemove", 5, 5)
             icon.Activate(1, 1, dbus_interface="org.kde.StatusNotifierItem")
@@ -497,6 +498,9 @@ def desktop(app, case):
             assert win != old, "The window did not close."
             x("windowfocus", "--sync", win)
             wait_pixels("1272x640+8+64", shown)
+            names = [p.read_text() for p in Path(f"/proc/{app.pid}/task").glob("*/comm")]
+            threads.append(names.count("navify\n"))
+        assert threads[0] == threads[1], f"Each new window keeps one more thread: {threads}"
         event, changes = (ctypes.c_long * 24)(), []
         while x11.XPending(display):
             x11.XNextEvent(display, event)

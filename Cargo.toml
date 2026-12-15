@@ -155,3 +155,4 @@ iced_tiny_skia = { path = "patches/iced_tiny_skia" }
 symphonia-bundle-flac = { path = "patches/symphonia-bundle-flac" }
 symphonia-format-ogg = { path = "patches/symphonia-format-ogg" }
 sctk-adwaita = { path = "patches/sctk-adwaita" }
+window_clipboard = { path = "patches/window_clipboard" }
