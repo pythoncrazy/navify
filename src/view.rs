@@ -1084,7 +1084,8 @@ fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let tools = tools.spacing(8).align_y(Center).width(Fill);
     let tools = (!mini).then(|| container(tools).padding([0, 8]));
     let (old_y, old_h) = app.lib_scroll;
-    let list = scrollable(pane(list)).style(theme::scroll).height(Fill);
+    let list = scrollable(pane(list)).id("library");
+    let list = list.style(theme::scroll).height(Fill);
     let list = list.on_scroll(move |v| {
         let (y, h) = (v.absolute_offset().y, v.bounds().height);
         match (y / rh) as usize != (old_y / rh) as usize || (h - old_h).abs() > 0.5 {

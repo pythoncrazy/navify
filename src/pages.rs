@@ -2535,7 +2535,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     };
     let panel = move |list: Column<'a, Message>| -> El<'a> {
         let list = list.padding(Padding::new(8.0).top(0));
-        let scroll = scrollable(pane(list)).style(theme::scroll);
+        let scroll = scrollable(pane(list)).id("queue").style(theme::scroll);
         let scroll = scroll.on_scroll(move |v| {
             let off = v.absolute_offset().y;
             match (off / 64.0) as usize == (y / 64.0) as usize {

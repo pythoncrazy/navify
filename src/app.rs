@@ -1199,6 +1199,7 @@ impl App {
         };
         let (id, open) = window::open(settings);
         self.win = Some(id);
+        let at = [self.scroll().0, self.lib_scroll.0, self.queue_y];
         let handle = |id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -1206,7 +1207,7 @@ impl App {
             })
         };
         open.then(handle)
-            .map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize)))
+            .map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize, at)))
     }
 
     fn save(&mut self) -> Task<Message> {
@@ -1219,7 +1220,7 @@ impl App {
             return Task::none();
         };
         (self.hidden, self.full, self.full_size) = (true, false, None);
-        self.recording = None;
+        (self.recording, self.hover) = (None, None);
         let hide = if cfg!(windows) {
             window::set_mode(id, window::Mode::Hidden)
         } else {
@@ -4314,7 +4315,13 @@ impl App {
         })
     }
 
-    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool) -> Task<Message> {
+    fn opened(
+        &mut self,
+        id: window::Id,
+        hwnd: isize,
+        minimize: bool,
+        at: [f32; 3],
+    ) -> Task<Message> {
         if self.win != Some(id) {
             return Task::none();
         }
@@ -4323,7 +4330,11 @@ impl App {
             let tray = tray.inspect_err(|e| eprintln!("The tray icon is not available. {e}"));
             self.tray = tray.ok();
         }
-        let scroll = self.scroll_to(self.scrolls.get(&self.route).map_or(0.0, |s| s.0));
+        let scroll = [crate::view::SCROLL, "library", "queue"]
+            .into_iter()
+            .zip(at);
+        let scroll = scroll.map(|(id, y)| op::scroll_to(id, AbsoluteOffset { x: 0.0, y }));
+        let scroll = Task::batch(scroll);
         let media = self.media.is_none().then(|| self.media_init(hwnd));
         let st = &self.cfg.settings;
         let min = if !minimize {

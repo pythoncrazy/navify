@@ -437,6 +437,23 @@ def desktop(app, case):
         return
     if case == "show":
         wait("newest0")
+        x("key", "alt+shift+q", "sleep", 0.5)
+        for left, steps in [(700, 14), (1100, 16)]:
+            x("mousemove", left, 540, "click", "--repeat", steps, "--delay", 55, 5)
+        x("mousemove", 5, 5)
+        wait("random0")
+        wait("s20")
+        shown = pixels("1272x640+8+64")
+        icon = bus.get_object(f"org.kde.StatusNotifierItem-{app.pid}-1", "/StatusNotifierItem",
+                              introspect=False)
+        for _ in range(2):
+            x("mousemove", 1100, 400, "sleep", 0.2, "key", "ctrl+w", "sleep", 0.5, "mousemove", 5, 5)
+            icon.Activate(1, 1, dbus_interface="org.kde.StatusNotifierItem")
+            old = win
+            win = x("search", "--sync", "--onlyvisible", "--pid", app.pid).splitlines()[0]
+            assert win != old, "The window did not close."
+            x("windowfocus", "--sync", win)
+            wait_pixels("1272x640+8+64", shown)
         x("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
           "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
         x("key", "ctrl+q")
