@@ -102,7 +102,12 @@ pub(crate) fn skip_art(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::R
         }
         reader.seek(SeekFrom::Start(start + offset))?;
         let mut scan = ScopedStream::new(&mut *reader, OGG_PAGE_MAX_SIZE as u64);
-        let audio = Page::read_header(&mut scan, &mut header)?;
+        let audio = loop {
+            let pos = Page::read_header(&mut scan, &mut header)?;
+            if !matches(&header) || header[5] != 1 {
+                break pos;
+            }
+        };
         let next = seq.wrapping_add((end / size) as u32).wrapping_add(1);
         Ok((matches(&header) && header[5] & !4 == 0 && header[18..22] == next.to_le_bytes())
             .then_some(audio))
@@ -198,4 +203,32 @@ fn a_large_comment_can_have_more_tags_before_the_audio() {
     let mut reader = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
     assert!(!skip_art(&mut reader, 0).expect("different page sizes"));
     assert_eq!(reader.pos(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn the_last_tag_page_does_not_hide_the_audio() {
+    for art in (1_800_000u32..1_808_200).step_by(500) {
+        let mut tags = b"OpusTags\0\0\0\0\x01\0\0\0".to_vec();
+        tags.extend(art.to_le_bytes());
+        tags.resize(20 + art as usize, 0);
+        let (mut bytes, mut seq) = (Vec::new(), 1u32);
+        let mut page = |flags, body: &[u8], last: bool| {
+            bytes.extend([b"OggS\0".as_slice(), &[flags], &[0; 12], &seq.to_le_bytes(), &[0; 4]].concat());
+            let n = body.len() / 255 + usize::from(last);
+            bytes.push(n as u8);
+            bytes.extend((0..n).map(|i| (body.len() - i * 255).min(255) as u8));
+            bytes.extend(body);
+            seq += 1;
+            bytes.len() as u64
+        };
+        let mut at = 0;
+        for (i, body) in tags.chunks(8160).enumerate() {
+            at = page(u8::from(i > 0), body, body.len() < 8160);
+        }
+        page(0, &[0; 4000], true);
+        let mut reader = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
+        assert!(skip_art(&mut reader, 0).expect("read tags"), "cover of {art} bytes");
+        assert_eq!(reader.pos(), at);
+    }
 }
