@@ -216,8 +216,10 @@ impl super::Renderer {
             if border_width > 0.0 {
                 let inset = border_width / 2.;
                 let border_bounds = quad.bounds.shrink(inset);
-                let is_simple_border =
-                    radii.iter().all(|&r| r == 0. || r > inset);
+                debug_assert!(
+                    radii.iter().all(|&r| r == 0. || r > inset),
+                    "Navify draws no border wider than its corners"
+                );
                 let limit = border_bounds.width.min(border_bounds.height) / 2.;
                 let border_radius = radii.map(|r| (r - inset).clamp(0., limit));
 
@@ -231,65 +233,13 @@ impl super::Renderer {
                     ..tiny_skia::Stroke::default()
                 };
 
-                // Stroking a path works well in this case
-                if is_simple_border {
-                    let border_path =
-                        rounded_rectangle(border_bounds, border_radius);
-
-                    pixels.stroke_path(
-                        &border_path,
-                        &paint,
-                        &stroke,
-                        transform,
-                        None,
-                    );
-                } else {
-                    // Draw corners that have too small border radii as having no border radius,
-                    // but mask them with the rounded rectangle with the correct border radius.
-                    let (w, h) = (
-                        (quad.bounds.width as u32).max(1),
-                        (quad.bounds.height as u32).max(1),
-                    );
-                    let Some(mut temp_pixmap) = tiny_skia::Pixmap::new(w, h)
-                    else {
-                        return;
-                    };
-
-                    let mut quad_mask = tiny_skia::Mask::new(w, h)
-                        .expect("valid pixmap dimensions");
-
-                    let zero_bounds = Rectangle::with_size(quad.bounds.size());
-                    let path =
-                        rounded_rectangle(zero_bounds, fill_border_radius);
-
-                    quad_mask.fill_path(
-                        &path,
-                        tiny_skia::FillRule::EvenOdd,
-                        true,
-                        transform,
-                    );
-                    let path_bounds = zero_bounds.shrink(inset);
-
-                    let border_radius_path =
-                        rounded_rectangle(path_bounds, border_radius);
-
-                    temp_pixmap.stroke_path(
-                        &border_radius_path,
-                        &paint,
-                        &stroke,
-                        transform,
-                        Some(&quad_mask),
-                    );
-
-                    pixels.draw_pixmap(
-                        quad.bounds.x as i32,
-                        quad.bounds.y as i32,
-                        temp_pixmap.as_ref(),
-                        &tiny_skia::PixmapPaint::default(),
-                        transform,
-                        None,
-                    );
-                }
+                pixels.stroke_path(
+                    &rounded_rectangle(border_bounds, border_radius),
+                    &paint,
+                    &stroke,
+                    transform,
+                    None,
+                );
             }
         });
     }
