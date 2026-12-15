@@ -728,6 +728,7 @@ struct Source {
     base: f64,
     done: u64,
     skip: usize,
+    aim: Option<f64>,
     lead: usize,
     owed: f64,
     eof: bool,
@@ -841,6 +842,7 @@ impl Source {
             let base = [0.0, offset as f64][usize::from(track.transcoded)];
             let seen = net.st().seen.take();
             let mp4 = demux.format_info().short_name == "isomp4";
+            let mkv = demux.format_info().short_name == "matroska";
             let edit = (mp4 && TimeBase::try_from_recip(sr as u32) == Some(tb)).then_some(seen);
             let edit = edit.flatten().and_then(|seen| {
                 let find = |tag: &[u8], len| seen.windows(len).find(|w| w.starts_with(tag));
@@ -880,7 +882,7 @@ impl Source {
                 rs: None,
                 tb,
                 rate: sr,
-                delay: pre as f64 / sr,
+                delay: if mkv { 0.0 } else { pre as f64 / sr },
                 trim,
                 roll,
                 toc: toc.unwrap_or_default(),
@@ -888,6 +890,7 @@ impl Source {
                 base,
                 done: 0,
                 skip: pre as usize + (base.fract() * sr).round() as usize,
+                aim: (mkv && pre == 0).then(|| base.fract()),
                 lead: 0,
                 owed: 0.0,
                 eof: false,
@@ -921,17 +924,31 @@ impl Source {
             false => (byte(i) * (1.0 - part) + byte(i + 1) * part - at / 100.0) * self.dur,
         };
         let target = target + shift;
-        let time = Time::try_from_secs_f64((target - self.roll).max(0.0)).ok_or("invalid seek")?;
         let (track_id, mut past) = (self.tid, self.dur > 0.0 && secs as f64 >= self.dur);
         let t = self.demux.tracks().iter().find(|t| t.id == track_id);
         let start = t.ok_or("invalid track")?.start_ts;
         let mut base = secs as f64;
+        let mkv = self.demux.format_info().short_name == "matroska";
+        let mut go = |back: f64| {
+            let time = Time::try_from_secs_f64((target - self.roll - back).max(0.0));
+            let ts = time.and_then(|t| self.tb.calc_timestamp(t));
+            let ts = ts.ok_or(SymError::SeekError(SeekErrorKind::OutOfRange))?;
+            let to = SeekTo::Timestamp {
+                ts: ts.max(start),
+                track_id,
+            };
+            let to = self.demux.seek(mode, to)?;
+            Ok(self.tb.calc_time_saturating(to.actual_ts).as_secs_f64())
+        };
         if !past {
-            let ts = self.tb.calc_timestamp(time).ok_or("invalid seek")?;
-            let ts = ts.max(start);
-            match self.demux.seek(mode, SeekTo::Timestamp { ts, track_id }) {
-                Ok(to) => {
-                    let at = self.tb.calc_time_saturating(to.actual_ts).as_secs_f64();
+            let mut to = go([0.0, 6.0][usize::from(mkv)]);
+            if mkv && to.as_ref().is_ok_and(|at| *at > target + 0.1) {
+                to = go(33.0);
+            }
+            self.aim = mkv.then_some(target);
+            match to {
+                Ok(at) if mkv && at > target + 0.1 => Err("The seek went past its target.")?,
+                Ok(at) => {
                     self.skip = ((target - at.max(0.0)) * self.rate).round().max(0.0) as usize;
                     base = base.max(at - shift - self.delay);
                 }
@@ -1012,6 +1029,10 @@ impl Source {
                         continue;
                     }
                     let n = self.pcm.len();
+                    if let Some(to) = self.aim {
+                        let at = self.tb.calc_time_saturating(p.pts).as_secs_f64();
+                        self.skip = ((to - at) * self.rate).round().max(0.0) as usize;
+                    }
                     match (self.dec)(Some(p), &mut self.pcm) {
                         Err(SymError::DecodeError(_) | SymError::IoError(_)) => continue,
                         r => self.skip = self.skip.saturating_sub(r?),
@@ -1019,6 +1040,7 @@ impl Source {
                     let k = (self.skip * 2).min(self.pcm.len() - n);
                     self.pcm.drain(n..n + k);
                     self.skip -= k / 2;
+                    self.aim = self.aim.filter(|_| self.pcm.len() == n);
                     let left = (self.dur - self.base) * self.rate - self.done as f64;
                     let end = self.off + left.round().max(0.0) as usize * 2;
                     if self.trim && self.pcm.len() >= end {

@@ -187,3 +187,20 @@ fn aac_in_mp4_has_no_encoder_padding() {
         assert_seek(&data, &full, full.len() / 2 - 100);
     }
 }
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn matroska_seeks_find_the_correct_time() {
+    let noise = "anoisesrc=d=20:r=48000:a=0.2:seed=1";
+    let data = encode(noise, "-ac 2 -c:a flac -f matroska");
+    let full = play(&data, 0.0);
+    for secs in [0.5, 7.25, 12.5, 19.5] {
+        assert_seek(&data, &full, (secs * RATE as f32) as usize);
+    }
+    for args in ["libvorbis -f webm", "libopus -f webm", "aac -f matroska"] {
+        let data = encode(noise, &format!("-ac 2 -c:a {args}"));
+        let left = (play(&data, 0.0).len() - play(&data, 7.25).len()) as f32;
+        let secs = left / (RATE * 2) as f32;
+        assert!((secs - 7.25).abs() < 0.005, "{secs} s with {args}");
+    }
+}
