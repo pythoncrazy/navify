@@ -708,6 +708,7 @@ struct Source {
     rate: f64,
     delay: f64,
     roll: f64,
+    toc: Vec<u8>,
     dur: f64,
     base: f64,
     done: u64,
@@ -822,6 +823,12 @@ impl Source {
             let dur = frames.map_or(track.duration as f64, |n| {
                 base.trunc() + n.saturating_sub(pre.into()) as f64 / sr
             });
+            let toc = {
+                let st = net.st();
+                let tag = st.data.windows(116).find(|w| w.starts_with(b"Xing\0\0\0"));
+                let tag = tag.filter(|w| w[7] & 7 == 7 && dur > 0.0);
+                tag.map_or(Vec::new(), |w| w[16..].to_vec())
+            };
             let mut s = Source {
                 orate: if rate == 0 { sr as u32 } else { rate },
                 track,
@@ -834,6 +841,7 @@ impl Source {
                 rate: sr,
                 delay: pre as f64 / 48_000.0,
                 roll,
+                toc,
                 dur,
                 base,
                 done: 0,
@@ -862,6 +870,15 @@ impl Source {
         let have = usize::from(st.start == 0 && st.end() >= need);
         drop(st);
         let mode = [SeekMode::Coarse, SeekMode::Accurate][have];
+        // The Xing table gives the byte position, in 1/256 of the file, for each 1/100 of the time.
+        let byte = |i: usize| self.toc.get(i).map_or(256.0, |&b| f64::from(b) + 0.5) / 256.0;
+        let at = ((target - self.roll) / self.dur * 100.0).clamp(0.0, 99.99);
+        let (i, part) = (at as usize, at.fract());
+        let shift = match self.toc.is_empty() || have == 1 {
+            true => 0.0,
+            false => (byte(i) * (1.0 - part) + byte(i + 1) * part - at / 100.0) * self.dur,
+        };
+        let target = target + shift;
         let time = Time::try_from_secs_f64((target - self.roll).max(0.0)).ok_or("invalid seek")?;
         let (track_id, mut past) = (self.tid, self.dur > 0.0 && secs as f64 >= self.dur);
         let t = self.demux.tracks().iter().find(|t| t.id == track_id);
@@ -874,7 +891,7 @@ impl Source {
                 Ok(to) => {
                     let at = self.tb.calc_time_saturating(to.actual_ts).as_secs_f64();
                     self.skip = ((target - at.max(0.0)) * self.rate).round().max(0.0) as usize;
-                    base = base.max(at - self.delay);
+                    base = base.max(at - shift - self.delay);
                 }
                 Err(SymError::SeekError(SeekErrorKind::OutOfRange)) => past = true,
                 Err(e) => Err(e)?,

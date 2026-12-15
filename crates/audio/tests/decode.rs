@@ -174,6 +174,17 @@ fn mp3_and_aac_seeks_give_the_samples_of_the_full_decode() {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn mp3_seek_uses_the_time_table() {
+    let data = encode(
+        "anoisesrc=d=600:r=48000:a=0.2:seed=1,volume=0.0001:enable='lt(t,300)'",
+        "-ac 2 -q:a 0 -f mp3",
+    );
+    let left = play(&data, 200.0).len() as f32 / (RATE * 2) as f32;
+    assert!((left - 400.0).abs() < 5.0, "{left} s after the seek");
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn a_damaged_aac_packet_does_not_stop_the_song() {
     let mut data = encode("anoisesrc=d=8:r=48000:a=0.2:seed=1", "-b:a 128k -f adts");
     let full = play(&data, 0.0).len();
