@@ -811,6 +811,8 @@ pub struct Login {
     pub error: String,
 }
 
+type Os = (String, bool, Option<String>, Option<(f64, [bool; 3])>, bool);
+
 #[derive(Default)]
 pub struct App {
     pub session: Option<Session>,
@@ -831,7 +833,7 @@ pub struct App {
     pub tray: Option<Box<dyn Any>>,
     win: Option<window::Id>,
     full_size: Option<(f32, f32)>,
-    os: (String, bool, Option<String>, Option<f64>, bool),
+    os: Os,
     pub queue: Queue,
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,
@@ -3217,8 +3219,11 @@ impl App {
         let playback = track || self.playing != self.os.1 || moved;
         let changed = had_art != self.os.2.is_some();
         let volume = f64::from(if self.muted { 0.0 } else { self.volume });
-        let volume = (cfg!(target_os = "linux") && self.os.3 != Some(volume)).then_some(volume);
-        if self.media.is_none() || !playback && !changed && volume.is_none() {
+        let seekable = song.is_some_and(|s| s.url.is_empty() && s.duration > 0.0);
+        let can = [song.is_some(), seekable, self.next_index(true).is_some()];
+        let controls = Some((volume, can)).filter(|c| self.os.3.as_ref() != Some(c));
+        let controls = controls.filter(|_| cfg!(target_os = "linux"));
+        if self.media.is_none() || !playback && !changed && controls.is_none() {
             return t;
         }
         if track {
@@ -3239,15 +3244,15 @@ impl App {
             self.os.2 = None;
         }
         self.os.1 = self.playing;
-        self.os.3 = volume.or(self.os.3);
+        self.os.3 = controls.or(self.os.3);
         #[cfg(target_os = "linux")]
         let clock = self.clock(None);
         let media = self.media.as_mut().expect("active media controls");
         let art = self.os.2.as_deref();
         let send = || {
             #[cfg(target_os = "linux")]
-            if let Some(volume) = volume {
-                media.set_volume(volume)?;
+            if let Some((volume, can)) = controls {
+                media.set_controls(volume, can)?;
             }
             if metadata {
                 let song = song.as_ref();
@@ -3258,7 +3263,9 @@ impl App {
                     album: song.map(|s| &*s.album),
                     artist: song.map(|s| &*s.artist),
                     cover_url: art,
-                    duration: song.map(|s| Duration::from_secs_f32(s.duration.max(0.0))),
+                    duration: song
+                        .filter(|s| s.duration > 0.0)
+                        .map(|s| Duration::from_secs_f32(s.duration)),
                 })?;
             }
             if playback || !cfg!(target_os = "linux") {

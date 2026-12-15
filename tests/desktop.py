@@ -422,6 +422,13 @@ def desktop(app, case):
         settle()
         toggle(lambda: player.Play(dbus_interface=iface), "Playing")
         toggle(lambda: player.Pause(dbus_interface=iface), "Paused")
+        assert player.Get(iface, "CanGoNext", dbus_interface="org.freedesktop.DBus.Properties")
+        for _ in range(3):
+            bus.call_async(player.bus_name, player.object_path, iface, "Next", "", (), None, None)
+        bus.flush()
+        wait("s4", "stream")
+        settle()
+        assert not player.Get(iface, "CanGoNext", dbus_interface="org.freedesktop.DBus.Properties")
         sub.remove()
         select(5)
         assert app.wait(timeout=10) == 0
@@ -901,7 +908,8 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     bus.request_name("org.mpris.MediaPlayer2.navify")
                 elif case == "tray":
                     assert bus.request_name("org.kde.StatusNotifierWatcher") == 1
-                    server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)],
+                    server.queue = dict(entry=[dict(id=f"s{i}", title=f"Song {i}", duration=120)
+                                               for i in range(1, 5)],
                                         current="s1", position=0)
                     env["XDG_CACHE_HOME"] = str(Path(tmp) / "tray cache")
                     cover = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local/s1-640"

@@ -98,7 +98,7 @@ mod linux {
         Metadata(OwnedMetadata),
         Playback(MediaPlayback),
         Clock(Clock, bool),
-        Volume(f64),
+        Controls(f64, [bool; 3]),
         Kill,
     }
 
@@ -117,7 +117,16 @@ mod linux {
         playback: MediaPlayback,
         clock: Clock,
         volume: f64,
+        can: [bool; 3],
     }
+
+    const CAN: [(&str, usize); 5] = [
+        ("CanPlay", 0),
+        ("CanPause", 0),
+        ("CanGoPrevious", 0),
+        ("CanSeek", 1),
+        ("CanGoNext", 2),
+    ];
 
     impl Default for State {
         fn default() -> Self {
@@ -126,6 +135,7 @@ mod linux {
                 playback: MediaPlayback::Stopped,
                 clock: Box::new(|| 0.0),
                 volume: 1.0,
+                can: [false; 3],
             }
         }
     }
@@ -197,8 +207,8 @@ mod linux {
             self.send(Internal::Clock(clock, moved))
         }
 
-        pub fn set_volume(&mut self, volume: f64) -> Result<(), Error> {
-            self.send(Internal::Volume(volume))
+        pub fn set_controls(&mut self, volume: f64, can: [bool; 3]) -> Result<(), Error> {
+            self.send(Internal::Controls(volume, can))
         }
 
         fn send(&mut self, event: Internal) -> Result<(), Error> {
@@ -300,9 +310,14 @@ mod linux {
                     state.clock = clock;
                     seeked |= moved;
                 }
-                Internal::Volume(volume) => {
-                    state.volume = volume;
-                    changed.insert("Volume".to_owned(), Variant(Box::new(volume)));
+                Internal::Controls(volume, can) => {
+                    if state.volume != volume {
+                        changed.insert("Volume".to_owned(), Variant(Box::new(volume)));
+                    }
+                    for (name, i) in CAN.into_iter().filter(|&(_, i)| state.can[i] != can[i]) {
+                        changed.insert(name.to_owned(), Variant(Box::new(can[i])));
+                    }
+                    (state.volume, state.can) = (volume, can);
                 }
                 Internal::Kill => kill = true,
             }
@@ -473,15 +488,12 @@ mod linux {
             for (name, value) in [("Rate", 1.0), ("MinimumRate", 1.0), ("MaximumRate", 1.0)] {
                 b.property(name).get(move |_, _| Ok(value));
             }
-            for name in [
-                "CanGoNext",
-                "CanGoPrevious",
-                "CanPlay",
-                "CanPause",
-                "CanSeek",
-                "CanControl",
-            ] {
-                b.property(name).get(|_, _| Ok(true));
+            b.property("CanControl").get(|_, _| Ok(true));
+            for (name, i) in CAN {
+                let state = state.clone();
+                b.property(name)
+                    .get(move |_, _| Ok(state.lock().expect("media state").can[i]))
+                    .emits_changed_true();
             }
             b.property("PlaybackStatus")
                 .get({
