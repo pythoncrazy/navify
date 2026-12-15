@@ -82,12 +82,6 @@ impl ColorTheme {
     }
 }
 
-impl Default for ColorTheme {
-    fn default() -> Self {
-        Self::auto()
-    }
-}
-
 /// The color map for various decorcation parts.
 #[derive(Debug, Clone)]
 pub struct ColorMap {
@@ -111,24 +105,8 @@ impl ColorMap {
             font_color: gray(font),
         }
     }
+}
 
-    pub(crate) fn headerbar_paint(&self) -> Paint<'_> {
-        Paint { shader: Shader::SolidColor(self.headerbar), anti_alias: true, ..Default::default() }
-    }
-
-    pub(crate) fn button_idle_paint(&self) -> Paint<'_> {
-        Paint { shader: Shader::SolidColor(self.button_idle), anti_alias: true, ..Default::default() }
-    }
-
-    pub(crate) fn button_hover_paint(&self) -> Paint<'_> {
-        Paint { shader: Shader::SolidColor(self.button_hover), anti_alias: true, ..Default::default() }
-    }
-
-    pub(crate) fn button_icon_paint(&self) -> Paint<'_> {
-        Paint { shader: Shader::SolidColor(self.button_icon), ..Default::default() }
-    }
-
-    pub(crate) fn border_paint(&self) -> Paint<'_> {
-        Paint { shader: Shader::SolidColor(self.border_color), ..Default::default() }
-    }
+pub(crate) fn paint(color: Color) -> Paint<'static> {
+    Paint { shader: Shader::SolidColor(color), ..Default::default() }
 }

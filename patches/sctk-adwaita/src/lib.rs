@@ -33,7 +33,7 @@ mod surface;
 mod title;
 
 use crate::theme::{
-    header_size, ColorMap, ColorTheme, BORDER_SIZE, CORNER_RADIUS, RESIZE_HANDLE_CORNER_SIZE, VISIBLE_BORDER_SIZE,
+    header_size, paint, ColorMap, ColorTheme, BORDER_SIZE, CORNER_RADIUS, RESIZE_HANDLE_CORNER_SIZE, VISIBLE_BORDER_SIZE,
 };
 
 use buttons::{ButtonKind, Buttons};
@@ -162,7 +162,7 @@ where
             // Don't draw the borders.
             decorations.hide(false);
         }
-        let border_paint = colors.border_paint();
+        let border_paint = paint(colors.border_color);
         let gtk = gtk::settings().is_some();
         let window_width = decorations.header().surface_rect.width;
         let window_height = decorations.side_height();
@@ -474,26 +474,17 @@ pub struct FrameConfig {
 }
 
 impl FrameConfig {
-    /// Create the new configuration with the given `theme`.
-    pub fn new(theme: ColorTheme) -> Self {
-        Self { theme }
-    }
-
     /// The desktop's theme, or light when GTK draws the frame with its own theme.
     pub fn auto() -> Self {
         let theme = if gtk::settings().is_some() { ColorTheme::light() } else { ColorTheme::auto() };
         Self { theme }
     }
 
-    /// This is equivalent of calling `FrameConfig::new(ColorTheme::light())`.
-    ///
     /// For details see [`ColorTheme::light`].
     pub fn light() -> Self {
         Self { theme: ColorTheme::light() }
     }
 
-    /// This is equivalent of calling `FrameConfig::new(ColorTheme::dark())`.
-    ///
     /// For details see [`ColorTheme::dark`].
     pub fn dark() -> Self {
         Self { theme: ColorTheme::dark() }
@@ -586,9 +577,9 @@ fn draw_headerbar_bg(pixmap: &mut PixmapMut, scale: f32, colors: &ColorMap, stat
     path.close();
     let bg = path.finish()?;
 
-    pixmap.fill_path(&bg, &colors.headerbar_paint(), FillRule::Winding, Transform::identity(), None);
+    pixmap.fill_path(&bg, &paint(colors.headerbar), FillRule::Winding, Transform::identity(), None);
 
-    pixmap.fill_rect(Rect::from_xywh(0., h - 1., w, h)?, &colors.border_paint(), Transform::identity(), None);
+    pixmap.fill_rect(Rect::from_xywh(0., h - 1., w, h)?, &paint(colors.border_color), Transform::identity(), None);
 
     Some(())
 }

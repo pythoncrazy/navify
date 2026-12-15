@@ -1,7 +1,7 @@
 use smithay_client_toolkit::reexports::csd_frame::{WindowManagerCapabilities, WindowState};
 use tiny_skia::{FillRule, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
-use crate::theme::{metrics, ColorMap};
+use crate::theme::{metrics, paint, ColorMap};
 use crate::{Location, SkiaResult};
 
 #[derive(Debug)]
@@ -117,9 +117,9 @@ impl Button {
     ) -> SkiaResult {
         let button_bg =
             if mouse_location == Location::Button(self.kind) && (resizable || self.kind != ButtonKind::Maximize) {
-                colors.button_hover_paint()
+                paint(colors.button_hover)
             } else {
-                colors.button_idle_paint()
+                paint(colors.button_idle)
             };
 
         // Convert to pixels.
@@ -133,7 +133,7 @@ impl Button {
         let circle = PathBuilder::from_circle(x, y, radius)?;
         pixmap.fill_path(&circle, &button_bg, FillRule::Winding, Transform::identity(), None);
 
-        let mut button_icon_paint = colors.button_icon_paint();
+        let mut button_icon_paint = paint(colors.button_icon);
         // Do AA only for diagonal lines.
         button_icon_paint.anti_alias = self.kind == ButtonKind::Close;
 
