@@ -31,15 +31,14 @@ impl App {
         self.sel = Some((key, n));
     }
 
-    pub(super) fn select_all(&mut self) {
-        let Some((songs, _)) = self.songs_of(&self.route) else {
-            return;
-        };
+    pub(super) fn select_all(&mut self) -> Effect {
+        let (songs, _) = self.songs_of(&self.route)?;
         let rows = songs.iter().enumerate().filter(|(_, s)| !s.is_dir);
         self.picked = rows.map(|(i, _)| i).collect();
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
         self.sel = first.map(|i| (self.route.clone(), i));
+        None
     }
 
     fn picked_songs(&self, key: &str) -> Vec<(usize, &Song)> {
@@ -48,24 +47,24 @@ impl App {
         self.picked.iter().filter_map(song).collect()
     }
 
-    pub(super) fn delete_selected(&mut self) -> Task<Message> {
+    pub(super) fn delete_selected(&mut self) -> Effect {
         if !self.selected(&self.route) || !self.mine_pl(&self.route) {
-            return Task::none();
+            return None;
         }
         let rows = self.picked_songs(&self.route).into_iter();
         let rows = rows.map(|(i, s)| (self.server_row(&self.route, i), s.id.clone()));
         let rows = rows.collect();
-        self.update(Message::PlRemove(rows))
+        Some(self.update(Message::PlRemove(rows)))
     }
 
-    pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Task<Message> {
+    pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
         if !self.selected(&key) || !self.picked.contains(&n) {
             (self.sel, self.picked, self.anchor) = (Some((key.clone(), n)), [n].into(), n);
         }
         let mut rows = self.picked_songs(&key);
         rows.retain(|(_, s)| !s.is_dir);
         if rows.is_empty() {
-            return Task::none();
+            return None;
         }
         let remove = self.mine_pl(&key).then(|| {
             let rows = rows
@@ -77,23 +76,17 @@ impl App {
             )
         });
         let songs = rows.into_iter().map(|(_, s)| s.clone()).collect();
-        let task = self.update(Message::Menu(Box::new(MenuKind::Song(songs, remove))));
-        if let Some(menu) = &mut self.menu {
-            menu.row = format!("{key}#{n}");
-        }
-        task
+        self.open_menu(MenuKind::Song(songs, remove));
+        self.menu.as_mut()?.row = format!("{key}#{n}");
+        None
     }
 
-    pub(super) fn move_selection(&mut self, up: bool) -> Task<Message> {
+    pub(super) fn move_selection(&mut self, up: bool) -> Effect {
         if self.menu.is_some() {
-            return self.focus_move(up);
+            return Some(self.focus_move(up));
         }
-        let Some((key, row)) = self.sel.clone().filter(|_| self.modal.is_none()) else {
-            return Task::none();
-        };
-        let Some((songs, _)) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty()) else {
-            return Task::none();
-        };
+        let (key, row) = self.sel.clone().filter(|_| self.modal.is_none())?;
+        let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
         let kind = key.split(':').next().unwrap_or_default();
         let len = match (kind, self.popular_all) {
             ("artist", true) => songs.len().min(10),
@@ -108,11 +101,11 @@ impl App {
         let row = next.unwrap_or(row);
         self.pick(key.clone(), row);
         if key != self.route {
-            return Task::none();
+            return None;
         }
         let next_page = self.next_offset(&key);
         let next_page = next_page.filter(|&loaded| row + LOAD_AHEAD >= loaded);
-        let more = next_page.map(|offset| self.request(&key, offset));
+        let more = next_page.and_then(|offset| self.request(&key, offset));
         let headers = self.disc_headers(&key);
         let headers = headers.map_or(0, |h| h.1.partition_point(|&(_, first)| first <= row));
         let list = match kind {
@@ -125,10 +118,10 @@ impl App {
         let target = match () {
             _ if top < offset + EDGE => top - EDGE,
             _ if bottom > offset + height => bottom - height,
-            _ => return Task::batch(more),
+            _ => return more,
         };
         let target = target.max(0.0);
         self.scrolls.insert(key, (target, height));
-        Task::batch(more.into_iter().chain([self.scroll_to(target)]))
+        batch![more, self.scroll_to(target)]
     }
 }

@@ -411,22 +411,22 @@ impl App {
         }
     }
 
-    pub(crate) fn request(&mut self, key: &str, offset: usize) -> Task<Message> {
+    pub(crate) fn request(&mut self, key: &str, offset: usize) -> Effect {
         if offset == 0
             && !self.stale.contains(key)
             && let Some((loaded, page)) = self.cache.get(key)
             && loaded.elapsed() < STALE
             && (key.starts_with("banner:") || !page.is::<String>())
         {
-            return Task::none();
+            return None;
         }
         if key == "lib" && self.writes > 0 {
             self.asked.insert(key.into(), None);
-            return Task::none();
+            return None;
         }
         if let Some(edit) = self.dirty.get_mut(key) {
             edit.reload = true;
-            return Task::none();
+            return None;
         }
         if offset == 0
             && indexed(key)
@@ -435,19 +435,17 @@ impl App {
             self.stale.remove(key);
             self.seeds.remove(key);
             self.cache.insert(key.into(), (Instant::now(), page));
-            return Task::none();
+            return None;
         }
         if key == "home"
             && let Some(wanted) = &mut self.home_wait
         {
             *wanted = true;
-            return Task::none();
+            return None;
         }
-        let Some(native) = self.session.as_ref().map(|s| s.server.native) else {
-            return Task::none();
-        };
+        let native = self.session.as_ref().map(|s| s.server.native)?;
         if !self.pending.insert(format!("{key}#{offset}")) {
-            return Task::none();
+            return None;
         }
         if offset == 0
             && let Some(id) = key.strip_prefix("playlist:")
@@ -476,12 +474,12 @@ impl App {
         let load = move |s| fetch(s, wanted, offset, old, artist);
         self.ask(load, move |a, page| match page {
             Err(e) if is_expired(&e) => a.renew_session(key),
-            page => a.handle(Message::Loaded(
-                key,
-                offset,
-                page.map_err(|e| e.to_string()),
-            )),
+            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
         })
+    }
+
+    pub(super) fn request_all(&mut self, keys: impl IntoIterator<Item = String>) -> Task<Message> {
+        Task::batch(keys.into_iter().filter_map(|key| self.request(&key, 0)))
     }
 
     pub(super) fn page_loaded(
@@ -489,22 +487,22 @@ impl App {
         key: String,
         offset: usize,
         result: Result<AnyData, String>,
-    ) -> Task<Message> {
+    ) -> Effect {
         self.pending.remove(&format!("{key}#{offset}"));
         if self.data::<Vec<u32>>(&key).is_some() {
-            return Task::none();
+            return None;
         }
         if let Some(query) = key.strip_prefix("search:") {
             let mut finders = self.pl_more.iter().chain(&self.quick);
             let shown = self.route == key || finders.any(|text| text.trim() == query);
             if self.catalog.is_some() || !shown && result.is_err() {
-                return Task::none();
+                return None;
             }
         }
         if offset == 0 && self.asked.get(&key) == Some(&None) {
             self.asked.remove(&key);
             if self.dirty.contains_key(&key) {
-                return Task::none();
+                return None;
             }
             self.stale.insert(key.clone());
             return self.request(&key, 0);
@@ -515,7 +513,7 @@ impl App {
         }
     }
 
-    fn load_failed(&mut self, key: String, error: String) -> Task<Message> {
+    fn load_failed(&mut self, key: String, error: String) -> Effect {
         if self.shot.is_some() {
             eprintln!("LOAD-ERR {key} {error}");
         }
@@ -532,10 +530,10 @@ impl App {
             return self.warn(error.clone(), &error);
         }
         self.cache.insert(key, (Instant::now(), Arc::new(error)));
-        Task::none()
+        None
     }
 
-    fn store_page(&mut self, key: String, offset: usize, page: AnyData) -> Task<Message> {
+    fn store_page(&mut self, key: String, offset: usize, page: AnyData) -> Effect {
         self.told = None;
         self.stale.remove(&key);
         if let Some((playlist, songs)) = page.downcast_ref::<PlaylistPage>()
@@ -558,7 +556,7 @@ impl App {
         let mut page = match merged {
             Some(page) => page,
             None if offset == 0 => page,
-            None => return Task::none(),
+            None => return None,
         };
         if let Some(id) = music_brainz_id
             && let Some(data) = Arc::get_mut(&mut page)
@@ -572,25 +570,23 @@ impl App {
             .filter(|_| key.starts_with("artist:") && self.cfg.settings.banners)
             .map(|(artist, _)| artist.banner_key());
         self.cache.insert(key.clone(), (Instant::now(), page));
-        let mut tasks = Vec::new();
+        let (mut index, mut pages) = (None, None);
         if key == "lib" {
             if self.catalog.is_some() {
                 self.starred.clear();
                 self.other_stars = Default::default();
             }
             let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
-            tasks.extend(old.then(|| self.check_index()));
-            tasks.push(self.refresh_pages(false));
+            index = old.then(|| self.check_index()).flatten();
+            pages = Some(self.refresh_pages(false));
         }
-        tasks.extend(banner.map(|banner| self.request(&banner, 0)));
+        let banner = banner.and_then(|banner| self.request(&banner, 0));
         let shot = shot_key(self.shot.as_deref());
-        if shot.is_some_and(|shot| shot == key || shot == "liked" && key == "lib") {
-            tasks.push(self.apply_shot_setup());
-        }
+        let shot = shot.is_some_and(|shot| shot == key || shot == "liked" && key == "lib");
+        let shot = shot.then(|| self.apply_shot_setup()).flatten();
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
-        tasks.push(self.disc_load());
-        Task::batch(tasks)
+        batch![index, pages, banner, shot, self.disc_load()]
     }
 
     pub(super) fn trim_cache(&mut self) {
@@ -612,18 +608,14 @@ impl App {
             let oldest = unused
                 .min_by_key(|(key, (loaded, _))| (!self.stale.contains(*key), *loaded, *key))
                 .map(|(key, _)| key.clone());
-            let Some(key) = oldest else {
-                break;
-            };
+            let Some(key) = oldest else { break };
             self.cache.remove(&key);
             self.stale.remove(&key);
         }
     }
 
-    pub(super) fn save_pages(&self) -> Task<Message> {
-        let Some(s) = &self.session else {
-            return Task::none();
-        };
+    pub(super) fn save_pages(&self) -> Effect {
+        let s = self.session.as_ref()?;
         static LAST: Mutex<u64> = Mutex::new(0);
         let pages = Snapshot {
             server: s.server.id.clone(),
@@ -631,7 +623,7 @@ impl App {
             scan: String::new(),
             data: Pages(self.cache.clone()),
         };
-        write_snapshot("data", &LAST, pages)
+        Some(write_snapshot("data", &LAST, pages))
     }
 
     pub(super) fn disk(&self, cover_limit: Option<u64>) -> Task<Message> {
@@ -649,8 +641,7 @@ impl App {
     }
 
     pub fn disc_load(&mut self) -> Task<Message> {
-        let keys = crate::pages::disc_keys(self);
-        Task::batch(keys.iter().map(|key| self.request(key, 0)))
+        self.request_all(crate::pages::disc_keys(self))
     }
 
     pub fn key_of(&self, route: &str) -> String {
@@ -678,7 +669,7 @@ impl App {
         keys
     }
 
-    pub fn retry(&mut self) -> Task<Message> {
+    pub fn retry(&mut self) -> Effect {
         let key = self.key_of(&self.route);
         self.cache.remove(&key);
         self.request(&key, 0)

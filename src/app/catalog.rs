@@ -263,11 +263,9 @@ impl App {
             .or_else(|| self.catalog.as_ref()?.data.0.iter().find(|a| *a.id == *id))
     }
 
-    pub(super) fn load_index(&mut self) -> Task<Message> {
+    pub(super) fn load_index(&mut self) -> Effect {
         self.home_wait = None;
-        let Some(s) = self.session.as_ref().filter(|s| s.server.native) else {
-            return Task::none();
-        };
+        let s = self.session.as_ref().filter(|s| s.server.native)?;
         self.home_wait = Some(false);
         let server = s.server.id.clone();
         let read = move || {
@@ -288,13 +286,14 @@ impl App {
                 a.catalog = Some(catalog);
                 a.refresh_pages(true)
             });
-            let home = (a.home_wait.take() == Some(true)).then(|| a.request("home", 0));
-            Task::batch(pages.into_iter().chain(home).chain([a.check_index()]))
+            let home = a.home_wait.take() == Some(true);
+            let home = home.then(|| a.request("home", 0)).flatten();
+            batch![pages, home, a.check_index()]
         };
         self.ask(|_| off(read), set)
     }
 
-    pub(super) fn check_index(&mut self) -> Task<Message> {
+    pub(super) fn check_index(&mut self) -> Effect {
         self.catalog_at = Some(Instant::now());
         let old = self.catalog.as_ref().map(|c| c.scan.clone());
         let old = old.filter(|scan| !scan.is_empty());
@@ -316,19 +315,17 @@ impl App {
             Ok(Some(off(move || Catalog::new(scan, data)).await))
         };
         let set = |a: &mut App, catalog: Option<Catalog>| {
-            let pages = catalog.map(|catalog| {
+            let pages = catalog.and_then(|catalog| {
                 a.catalog = Some(catalog);
-                [a.refresh_pages(true), a.save_index()]
+                batch![a.refresh_pages(true), a.save_index()]
             });
-            Task::batch(pages.into_iter().flatten().chain([a.prefetch()]))
+            batch![pages, a.prefetch()]
         };
         self.call(check, "Could not load the library index.", set)
     }
 
-    fn save_index(&self) -> Task<Message> {
-        let (Some(s), Some(catalog)) = (&self.session, &self.catalog) else {
-            return Task::none();
-        };
+    fn save_index(&self) -> Effect {
+        let (s, catalog) = (self.session.as_ref()?, self.catalog.as_ref()?);
         static LAST: Mutex<u64> = Mutex::new(0);
         let index = Snapshot {
             server: s.server.id.clone(),
@@ -336,7 +333,7 @@ impl App {
             scan: catalog.scan.clone(),
             data: catalog.data.clone(),
         };
-        write_snapshot("index", &LAST, index)
+        Some(write_snapshot("index", &LAST, index))
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {
@@ -372,7 +369,7 @@ impl App {
         let query = query.filter(|query| !query.is_empty());
         let query = query.map(|query| format!("search:{query}"));
         let keys = [key].into_iter().chain(parts.into_iter().flatten());
-        Task::batch(keys.chain(query).map(|key| self.request(&key, 0)))
+        self.request_all(keys.chain(query))
     }
 
     pub(super) fn local(&self, key: &str) -> Option<AnyData> {

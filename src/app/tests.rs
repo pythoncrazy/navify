@@ -86,14 +86,14 @@ fn rows(a: &App, key: &str) -> String {
     ids(a.songs_of(key).expect("a song list").0.iter())
 }
 
-fn is_empty(task: Task<Message>) -> bool {
-    iced_test::runtime::task::into_stream(task).is_none()
+fn is_empty(task: Effect) -> bool {
+    task.is_none_or(|task| iced_test::runtime::task::into_stream(task).is_none())
 }
 
-async fn drain(a: &mut App, task: Task<Message>, done: impl Fn(&App) -> bool) {
+async fn drain(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> bool) {
     use iced::futures::StreamExt;
     use iced_test::runtime::{Action, task::into_stream};
-    let mut actions = into_stream(task).expect("a stream");
+    let mut actions = into_stream(task.into().expect("a task")).expect("a stream");
     let run = async {
         while let Some(action) = actions.next().await {
             if let Action::Output(m) = action {
@@ -134,7 +134,7 @@ fn replies_apply_once_and_only_to_the_original_session() {
     let session = app.session.clone().expect("a session");
     let change = |a: &mut App| {
         a.index += 1;
-        Task::none()
+        None
     };
     let done = reply(session.clone(), change);
     let _ = app.handle(done.clone());
@@ -698,7 +698,7 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     let url = serve(|_| ("401 Unauthorized", String::new()));
     let mut a = server_app(url, true);
     a.route = "songs:frequent".into();
-    let then = |_: &mut App, _, _| Task::none();
+    let then = |_: &mut App, _, _| None;
     let t = a.load_songs(a.route.clone(), true, "", "Could not play.", then);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.renewal.keys, ["songs:frequent"]);

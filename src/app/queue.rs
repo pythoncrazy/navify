@@ -208,7 +208,7 @@ impl App {
         self.queue_next_refresh();
     }
 
-    pub(super) fn toggle_shuffle(&mut self) -> Task<Message> {
+    pub(super) fn toggle_shuffle(&mut self) -> Effect {
         self.qmove = None;
         let current = self.current_song().map_or(0, |_| self.real_at(self.index));
         (self.shuffle, self.index) = match self.shuffle {
@@ -216,10 +216,9 @@ impl App {
             None => (Some(shuffle(0..self.queue.len(), current)), 0),
         };
         self.queue_next_refresh();
-        match self.queue.is_empty() {
-            true => Task::none(),
-            false => self.save_later(),
-        }
+        (!self.queue.is_empty())
+            .then(|| self.save_later())
+            .flatten()
     }
 
     pub(super) fn kept(&self) -> impl FnMut(&Song) -> bool + use<> {
@@ -245,16 +244,16 @@ impl App {
         }
     }
 
-    pub(super) fn add_to_queue(&mut self, mut songs: Vec<Song>, next: bool) -> Task<Message> {
+    pub(super) fn add_to_queue(&mut self, mut songs: Vec<Song>, next: bool) -> Effect {
         (self.qmove, self.menu) = (None, None);
         if songs.is_empty() {
-            return Task::none();
+            return None;
         }
         if !self.cfg.settings.queue_skip.is_empty() {
             songs.retain(self.kept());
         }
         if songs.is_empty() {
-            return self.toast("The queue filter removed all the songs.");
+            return Some(self.toast("The queue filter removed all the songs."));
         }
         let (len, added) = (self.queue.len(), songs.len());
         let at = match self.current_song() {
@@ -276,13 +275,13 @@ impl App {
             };
             order.splice(position..position, rows);
         }
-        Task::batch([self.queue_edited(), self.toast("Added to queue")])
+        batch![self.queue_edited(), self.toast("Added to queue")]
     }
 
-    pub(super) fn remove_from_queue(&mut self, i: usize) -> Task<Message> {
+    pub(super) fn remove_from_queue(&mut self, i: usize) -> Effect {
         (self.qmove, self.menu) = (None, None);
         if i >= self.queue.len() || i == self.index {
-            return Task::none();
+            return None;
         }
         let removed = self.real_at(i);
         self.queue.remove(removed);
@@ -295,13 +294,11 @@ impl App {
         self.queue_edited()
     }
 
-    pub fn q_drop(&mut self) -> Task<Message> {
-        let Some((from, to)) = self.qmove.take() else {
-            return Task::none();
-        };
+    pub fn q_drop(&mut self) -> Effect {
+        let (from, to) = self.qmove.take()?;
         let (first, last) = (from.min(to), from.max(to));
         if from == to || first <= self.index || last >= self.queue.len() {
-            return Task::none();
+            return None;
         }
         let order = self.shuffle.as_mut();
         let rows = &mut order.unwrap_or_else(|| self.queue.order())[first..=last];
@@ -313,17 +310,17 @@ impl App {
         self.queue_edited()
     }
 
-    pub fn q_clear(&mut self) -> Task<Message> {
+    pub fn q_clear(&mut self) -> Effect {
         self.replace_play();
         let done = self.halt();
         (self.queue, self.index, self.position) = Default::default();
         (self.ctx, self.source, self.qmove) = Default::default();
         self.queue_y = 0.0;
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
-        Task::batch([done, self.save_later()])
+        batch![done, self.save_later()]
     }
 
-    fn queue_edited(&mut self) -> Task<Message> {
+    fn queue_edited(&mut self) -> Effect {
         if self.play_stop.is_some() {
             self.replace_play();
         }
@@ -331,7 +328,7 @@ impl App {
         self.save_later()
     }
 
-    pub(super) fn save_later(&mut self) -> Task<Message> {
+    pub(super) fn save_later(&mut self) -> Effect {
         let art = self
             .current_song()
             .map(|s| (self.cover_key(&s.cover).to_owned(), self.bucket(MEDIA_ART)));
@@ -342,9 +339,8 @@ impl App {
         self.saving.dirty = true;
         self.saving.seq += 1;
         let seq = self.saving.seq;
-        let save = task(move |a| Task::batch((seq == a.saving.seq).then(|| a.save_queue())));
-        let wait = stoppable(later(5.0, save), &mut self.saving.timer);
-        Task::batch([covers, wait])
+        let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue()).flatten());
+        batch![covers, stoppable(later(5.0, save), &mut self.saving.timer)]
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
@@ -353,10 +349,10 @@ impl App {
         lock.or_default().clone()
     }
 
-    pub(super) fn save_queue(&mut self) -> Task<Message> {
+    pub(super) fn save_queue(&mut self) -> Effect {
         self.saving.timer = None;
         if !self.cfg.settings.queue_sync || !self.loaded && !self.saving.dirty {
-            return Task::none();
+            return None;
         }
         self.saving.seq += 1;
         let (seq, lock) = (self.saving.seq, self.save_lock());
@@ -376,13 +372,13 @@ impl App {
         };
         self.call(save, "Could not save the play queue.", move |a, ()| {
             a.saving.dirty &= a.saving.seq != seq;
-            Task::none()
+            None
         })
     }
 
-    pub(super) fn restore(&mut self) -> Task<Message> {
+    pub(super) fn restore(&mut self) -> Effect {
         if !self.cfg.settings.queue_sync || self.shot.is_some() {
-            return Task::none();
+            return None;
         }
         let (seq, lock) = (self.play_seq, self.save_lock());
         let load = |s: Session| async move {
@@ -391,7 +387,7 @@ impl App {
         };
         let set = move |a: &mut App, (songs, index, position): (Vec<Song>, usize, u64)| {
             if seq != a.play_seq || !a.cfg.settings.queue_sync {
-                return Task::none();
+                return None;
             }
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
                 (a.index, a.position) = (index, position as f32 / 1000.0);
@@ -402,7 +398,7 @@ impl App {
                 a.queue = songs.into();
                 a.ready(false);
             }
-            a.about()
+            Some(a.about())
         };
         self.call(load, "Could not restore the play queue.", set)
     }

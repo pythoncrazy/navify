@@ -53,7 +53,7 @@ impl App {
         changed.map_or(default, String::as_str)
     }
 
-    pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Task<Message> {
+    pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
         if let Some(action) = self.recording {
             return self.record_key(action, combo);
         }
@@ -74,17 +74,17 @@ impl App {
                 let step = if key == "ArrowUp" { count - 1 } else { 1 };
                 self.quick_at = (self.quick_at + step) % count;
                 let y = (self.quick_at as f32 * 64.0 - 200.0).max(0.0);
-                return op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y });
+                return Some(op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y }));
             }
-            (_, "Tab") => return self.focus_move(combo.contains("Shift+")),
+            (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
             (_, "ArrowUp") if open => Message::Arrow(true),
             (_, "ArrowDown") if open => Message::Arrow(false),
-            (_, "Enter") if open && self.menu.is_none() => match self.sel.clone() {
-                Some((key, row)) => Message::PlayAt(key, row),
-                None => return Task::none(),
-            },
+            (_, "Enter") if open && self.menu.is_none() => {
+                let (key, row) = self.sel.clone()?;
+                Message::PlayAt(key, row)
+            }
             (_, "Delete" | "Backspace") if open && self.menu.is_none() => Message::DeleteSel,
-            _ => return Task::none(),
+            _ => return None,
         };
         let repeats = matches!(
             message,
@@ -96,14 +96,14 @@ impl App {
                 | Message::Fwd
                 | Message::CloseWindow
         );
-        Task::batch((repeats || !repeat).then(|| self.update(message)))
+        (repeats || !repeat).then(|| self.update(message))
     }
 
-    fn record_key(&mut self, action: &'static str, combo: String) -> Task<Message> {
+    fn record_key(&mut self, action: &'static str, combo: String) -> Effect {
         self.recording = None;
         let fixed = ["Tab", "Shift+Tab", "Enter", "Delete", "Backspace"];
         if combo.starts_with("Arrow") || fixed.contains(&&*combo) {
-            return Task::none();
+            return None;
         }
         for (other, ..) in &KEYS {
             if *other != action && self.binding(other) == combo {
@@ -112,7 +112,7 @@ impl App {
             }
         }
         self.cfg.settings.keys.insert(action.into(), combo);
-        self.persist()
+        Some(self.persist())
     }
 }
 
@@ -139,7 +139,7 @@ pub const KEYS: [KeyAction; 28] = [
         task(|a| {
             let open = !a.route.starts_with("search");
             let open = open.then(|| a.update(Message::Nav("search".into())));
-            Task::batch(open.into_iter().chain([op::focus("search")]))
+            batch![open, op::focus("search")]
         })
     }),
     ("select_all", "Select all", "C+A", || Message::SelectAll),
@@ -148,10 +148,10 @@ pub const KEYS: [KeyAction; 28] = [
             let id = match a.route.as_str() {
                 "settings" => "setfind",
                 r if r.starts_with("playlist:") => "plfind",
-                _ => return Task::none(),
+                _ => return None,
             };
             a.pl_find.get_or_insert_default();
-            Task::batch([a.scroll_to(0.0), op::focus(id)])
+            batch![a.scroll_to(0.0), op::focus(id)]
         })
     }),
     ("lib_find", "Search in Your Library", "C+Alt+F", || {
@@ -176,12 +176,10 @@ pub const KEYS: [KeyAction; 28] = [
     ("toggle", "Play or pause", "Space", || Message::Toggle),
     ("like", "Like the current song", "Alt+Shift+B", || {
         task(|a| {
-            let Some(song) = a.current_song().filter(|s| s.url.is_empty()) else {
-                return Task::none();
-            };
+            let song = a.current_song().filter(|s| s.url.is_empty())?;
             let like = !a.is_starred(&song.id, song.starred);
             let message = Message::Star(SONGS, vec![song.id.clone()], like);
-            a.update(message)
+            Some(a.update(message))
         })
     }),
     ("shuffle", "Shuffle", "C+S", || Message::Shuffle),

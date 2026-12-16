@@ -1,7 +1,7 @@
 use super::*;
 
 impl App {
-    pub(super) fn open_menu(&mut self, kind: MenuKind) {
+    pub(super) fn open_menu(&mut self, kind: MenuKind) -> Effect {
         let (cursor_x, cursor_y) = cursor();
         let (x, y) = match kind {
             MenuKind::Create if self.lib_mini() => (64.0, 128.0),
@@ -26,10 +26,11 @@ impl App {
             find: String::new(),
             row: String::new(),
         });
+        None
     }
 
-    pub(super) fn open_menu_below(&mut self, open: Message, dx: f32, dy: f32) -> Task<Message> {
-        let task = self.update(open);
+    pub(super) fn open_menu_below(&mut self, open: Message, dx: f32, dy: f32) -> Effect {
+        let task = self.handle(open);
         let anchor = *ANCHOR.lock().expect("the anchor lock");
         if let Some(menu) = &mut self.menu {
             (menu.x, menu.y) = (anchor.x + dx, anchor.y + anchor.height + dy);
@@ -38,18 +39,17 @@ impl App {
         task
     }
 
-    pub(super) fn open_item_menu(&mut self, route: &str) -> Task<Message> {
+    pub(super) fn open_item_menu(&mut self, route: &str) -> Effect {
         let kind = match route.split_once(':') {
             Some(("playlist", id)) => self.playlist(id).cloned().map(MenuKind::Playlist),
             Some(("album", id)) => self.find_album(id).map(|a| MenuKind::Album(Box::new(a))),
             Some(("artist", id)) => self.find_artist(id).cloned().map(MenuKind::Artist),
             _ => None,
         };
-        let menu = kind.map(|kind| self.update(Message::Menu(Box::new(kind))));
-        menu.unwrap_or_else(Task::none)
+        self.open_menu(kind?)
     }
 
-    pub(super) fn close_layer(&mut self) -> Task<Message> {
+    pub(super) fn close_layer(&mut self) -> Effect {
         if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
             if self.full {
                 return self.set_full(false);
@@ -59,10 +59,10 @@ impl App {
         }
         (self.menu, self.modal, self.recording, self.held) = (None, None, None, None);
         self.quick = None;
-        Task::none()
+        None
     }
 
-    pub(super) fn open_modal(&mut self, id: Id, kind: u8) -> Task<Message> {
+    pub(super) fn open_modal(&mut self, id: Id, kind: u8) -> Effect {
         self.menu = None;
         let page = match kind {
             modal::SONG => "song",
@@ -74,9 +74,9 @@ impl App {
         load
     }
 
-    fn open_playlist_modal(&mut self, id: Id, kind: u8) -> Task<Message> {
+    fn open_playlist_modal(&mut self, id: Id, kind: u8) -> Effect {
         let Some(p) = self.playlist(&id) else {
-            return self.toast("The playlist is not available.");
+            return Some(self.toast("The playlist is not available."));
         };
         if kind == modal::EDIT {
             let comment = text_editor::Content::with_text(&p.comment);
@@ -84,7 +84,8 @@ impl App {
                 (p.name.clone(), Some(comment), p.public);
         }
         self.modal = Some((id, kind));
-        focus_modal().chain(op::select_all(iced::widget::Id::new("layer")))
+        let select = op::select_all(iced::widget::Id::new("layer"));
+        Some(focus_modal().chain(select))
     }
 
     pub fn menu_is(&self, kind: &MenuKind) -> bool {

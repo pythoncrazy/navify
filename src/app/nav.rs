@@ -12,9 +12,9 @@ pub(super) struct Warm {
 }
 
 impl App {
-    pub(super) fn nav(&mut self, route: String) -> Task<Message> {
+    pub(super) fn nav(&mut self, route: String) -> Effect {
         if route == self.route && !route.starts_with("search") {
-            return Task::none();
+            return None;
         }
         self.history.truncate(self.hi + 1);
         self.history.push(route);
@@ -22,7 +22,7 @@ impl App {
         self.show()
     }
 
-    pub(super) fn show(&mut self) -> Task<Message> {
+    pub(super) fn show(&mut self) -> Effect {
         self.search_stop = Default::default();
         self.recording = None;
         let route = self.history[self.hi].clone();
@@ -61,39 +61,33 @@ impl App {
             self.search_q = query.into();
         }
         self.seeds.clear();
-        let keys = self.page_keys();
-        let mut tasks: Vec<_> = keys.iter().map(|key| self.request(key, 0)).collect();
+        let pages = self.request_all(self.page_keys());
         let key = self.key_of(&route);
         self.seeds.extend(self.seed(&key).map(|page| (key, page)));
-        if self.full {
-            tasks.push(self.set_full(false));
-        }
-        tasks.push(self.disc_load());
-        if route == "lyrics" {
-            self.lyric = true;
-        } else {
-            let offset = self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0);
-            tasks.push(self.scroll_to(offset));
-        }
-        if route == "settings" {
-            tasks.extend([scan_devices(), self.disk(None)]);
-        }
-        Task::batch(tasks)
+        let window = self.full.then(|| self.set_full(false)).flatten();
+        let discs = self.disc_load();
+        self.lyric |= route == "lyrics";
+        let offset = self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0);
+        let scroll = (route != "lyrics").then(|| self.scroll_to(offset));
+        let settings = route == "settings";
+        let devices = settings.then(scan_devices);
+        let disk = settings.then(|| self.disk(None));
+        batch![pages, window, discs, scroll, devices, disk]
     }
 
-    pub(super) fn scrolled(&mut self, offset: f32, height: f32, content: f32) -> Task<Message> {
+    pub(super) fn scrolled(&mut self, offset: f32, height: f32, content: f32) -> Effect {
         let (key, row_h) = (self.route.clone(), self.row_h() as usize);
         let old = self.scrolls.insert(key.clone(), (offset, height));
         let (old_offset, old_height) = old.unwrap_or_default();
         let moved = old_offset as usize / row_h != offset as usize / row_h || old_height != height;
         let near_end = content > 0.0 && offset + height * 3.0 >= content;
         let next = self.next_offset(&key).filter(|_| near_end);
-        let more = next.map(|offset| self.request(&key, offset));
+        let more = next.and_then(|offset| self.request(&key, offset));
         let discs = moved.then(|| self.disc_load());
-        Task::batch(more.into_iter().chain(discs))
+        batch![more, discs]
     }
 
-    pub(super) fn search(&mut self, text: String) -> Task<Message> {
+    pub(super) fn search(&mut self, text: String) -> Effect {
         self.search_stop[0] = None;
         self.search_q = text;
         let route = match self.search_q.trim() {
@@ -111,7 +105,7 @@ impl App {
         self.show()
     }
 
-    pub(crate) fn type_search(&mut self, text: String, i: usize, submit: bool) -> Task<Message> {
+    pub(crate) fn type_search(&mut self, text: String, i: usize, submit: bool) -> Effect {
         fn input(a: &mut App, i: usize) -> &mut String {
             match i {
                 0 => &mut a.search_q,
@@ -124,7 +118,7 @@ impl App {
         self.quick_at = 0;
         let query = text.trim();
         if i > 0 && query.is_empty() {
-            return Task::none();
+            return None;
         }
         let key = format!("search:{query}");
         let wait = !submit
@@ -134,7 +128,7 @@ impl App {
         let run = move |a: &mut App| {
             let open = [true, a.pl_more.is_some(), a.quick.is_some()][i];
             if !open || *input(a, i) != text {
-                return Task::none();
+                return None;
             }
             a.search_stop[i] = None;
             match i {
@@ -146,10 +140,10 @@ impl App {
             return run(self);
         };
         let delay = later(SEARCH_DELAY, reply(session, run));
-        stoppable(delay, &mut self.search_stop[i])
+        Some(stoppable(delay, &mut self.search_stop[i]))
     }
 
-    pub(super) fn warm_page(&mut self, route: String) -> Task<Message> {
+    pub(super) fn warm_page(&mut self, route: String) -> Effect {
         self.warm.aim = Some(route.clone());
         let key = self.key_of(&route);
         let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
@@ -162,28 +156,23 @@ impl App {
             _ => None,
         };
         let size = self.bucket(crate::pages::art_px(self));
-        let mut now = vec![];
-        now.extend((!in_index).then(|| key.clone()));
-        if kind == "artist" {
-            now.extend(["top", "info"].map(|part| format!("{part}:{id}")));
-        }
-        let mut tasks: Vec<_> = now.iter().map(|key| self.request(key, 0)).collect();
+        let parts = ["top", "info"].map(|part| format!("{part}:{id}"));
+        let parts = parts.into_iter().filter(|_| kind == "artist");
+        let page = (!in_index).then(|| key.clone());
+        let now = self.request_all(page.into_iter().chain(parts));
         let artist = self.data::<ArtistPage>(&route);
         let artist = artist.filter(|_| kind == "artist" && self.cfg.settings.banners);
         let banner = artist.map(|(artist, _)| artist.banner_key());
         let rest = move |a: &mut App| {
             if a.warm.aim.as_ref() != Some(&route) {
-                return Task::none();
+                return None;
             }
-            let keys = banner.iter().chain(in_index.then_some(&key));
-            let mut tasks: Vec<_> = keys.map(|key| a.request(key, 0)).collect();
-            let cover = cover
-                .as_deref()
-                .map(|id| (a.cover_key(id).to_owned(), size));
-            tasks.push(a.want_covers(cover.as_slice()));
-            Task::batch(tasks)
+            let page = in_index.then(|| key.clone());
+            let pages = a.request_all(banner.clone().into_iter().chain(page));
+            let cover = cover.as_deref();
+            let cover = cover.map(|id| (a.cover_key(id).to_owned(), size));
+            batch![pages, a.want_covers(cover.as_slice())]
         };
-        tasks.push(later(HOVER_DELAY, task(rest)));
-        Task::batch(tasks)
+        batch![now, later(HOVER_DELAY, task(rest))]
     }
 }

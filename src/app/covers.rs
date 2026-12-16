@@ -113,9 +113,7 @@ impl Covers {
                     slots.filter_map(move |(i, slot)| Some((slot.as_ref()?.used, id, i)))
                 })
                 .min();
-            let Some((_, id, i)) = oldest else {
-                break;
-            };
+            let Some((_, id, i)) = oldest else { break };
             let id = id.clone();
             let slots = &mut self.map.get_mut(&id).expect("the cover is cached").slots;
             self.bytes -= slots[i].take().expect("the slot is full").bytes;
@@ -374,11 +372,9 @@ impl App {
         self.covers.get(id, size)
     }
 
-    pub(super) fn prefetch(&self) -> Task<Message> {
+    pub(super) fn prefetch(&self) -> Effect {
         use iced::futures::{StreamExt, stream};
-        let (Some(s), Some(catalog)) = (self.session.clone(), &self.catalog) else {
-            return Task::none();
-        };
+        let (s, catalog) = (self.session.clone()?, self.catalog.as_ref()?);
         let (disk, data) = (s.clone(), catalog.data.clone());
         let missing = off(move || {
             let (artists, albums, _) = &*data;
@@ -396,7 +392,7 @@ impl App {
                 .await;
             crate::api::trim();
         };
-        Task::perform(load, |()| Message::Noop)
+        Some(Task::perform(load, |()| Message::Noop))
     }
 
     pub fn lead_artist(&self) -> Option<&str> {
@@ -410,7 +406,7 @@ impl App {
         cover.filter(|c| !c.is_empty()).unwrap_or(id)
     }
 
-    pub(super) fn show_covers(&mut self) -> Task<Message> {
+    pub(super) fn show_covers(&mut self) -> Effect {
         let covers = &mut self.covers;
         let mut ids = std::mem::take(&mut covers.shown);
         std::mem::swap(&mut ids, covers.frame.get_mut());
@@ -431,10 +427,8 @@ impl App {
         load
     }
 
-    pub(super) fn want_covers(&mut self, ids: &[CoverId]) -> Task<Message> {
-        if self.session.is_none() {
-            return Task::none();
-        }
+    pub(super) fn want_covers(&mut self, ids: &[CoverId]) -> Effect {
+        self.session.as_ref()?;
         let covers = &mut self.covers;
         let visible = covers.visible.lock().expect("cover set");
         let mut wanted = Vec::new();
@@ -458,7 +452,7 @@ impl App {
         }
         drop(visible);
         if wanted.is_empty() {
-            return Task::none();
+            return None;
         }
         self.covers.disk += 1;
         let visible = self.covers.visible.clone();
@@ -467,17 +461,17 @@ impl App {
             move |a, (covers, missing)| {
                 a.covers.disk = a.covers.disk.saturating_sub(1);
                 a.covers.wait &= a.covers.disk > 0;
-                let mut tasks = vec![a.add_covers(covers)];
-                tasks.extend(missing.into_iter().map(|(key, was_visible)| {
+                let shown = a.add_covers(covers);
+                let load = missing.into_iter().filter_map(|(key, was_visible)| {
                     let visible = visible.clone();
                     a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
-                }));
-                Task::batch(tasks)
+                });
+                batch![shown, Task::batch(load)]
             },
         )
     }
 
-    fn add_covers(&mut self, covers: Vec<Loaded<Decoded>>) -> Task<Message> {
+    fn add_covers(&mut self, covers: Vec<Loaded<Decoded>>) -> Effect {
         let song = self.current_song().map(|s| self.cover_key(&s.cover));
         let playing = |(key, cover): &Loaded<Decoded>| Some(&*key.0) == song && cover.is_ok();
         let art = self.media.is_some() && self.os.art.is_none() && covers.iter().any(playing);
@@ -498,7 +492,10 @@ impl App {
                 }
             }
         }
-        let warning = error.map(|e| self.warn(e.clone(), &format!("Could not load a cover. {e}")));
-        Task::batch(warning.into_iter().chain(art.then(|| self.media_art())))
+        let warning = error.and_then(|e| {
+            let note = format!("Could not load a cover. {e}");
+            self.warn(e, &note)
+        });
+        batch![warning, art.then(|| self.media_art()).flatten()]
     }
 }

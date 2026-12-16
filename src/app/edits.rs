@@ -9,7 +9,7 @@ const RATINGS: usize = 3;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
 type ItemKey = (usize, Id);
-type Undo = Box<dyn FnOnce(&mut App) -> Task<Message> + Send>;
+type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
 
 pub(super) struct PlaylistEdit {
     result: oneshot::Receiver<Result<(), String>>,
@@ -133,12 +133,12 @@ impl App {
             });
             a.cache.extend(page.map(|p| (key.clone(), p)));
             a.stale.extend(["lib".into(), key.clone()]);
-            let shown = (a.route == key).then(|| a.request(&key, 0));
-            Task::batch([a.request("lib", 0)].into_iter().chain(shown))
+            let shown = (a.route == key).then(|| a.request(&key, 0)).flatten();
+            batch![a.request("lib", 0), shown]
         })
     }
 
-    pub(super) fn create_playlist(&mut self, mut name: String, ids: Vec<Id>) -> Task<Message> {
+    pub(super) fn create_playlist(&mut self, mut name: String, ids: Vec<Id>) -> Effect {
         self.menu = None;
         if name.is_empty() {
             let n = self.data::<Lib>("lib").map_or(0, |l| l.playlists.len()) + 1;
@@ -148,7 +148,7 @@ impl App {
         self.write(create, |a, playlist| {
             let playlist = match playlist {
                 Ok(p) => p,
-                Err(e) => return a.toast(&format!("Could not make the playlist. {e}")),
+                Err(e) => return Some(a.toast(&format!("Could not make the playlist. {e}"))),
             };
             let route = format!("playlist:{}", playlist.id);
             let name = playlist.name.to_lowercase();
@@ -161,14 +161,14 @@ impl App {
         })
     }
 
-    pub(super) fn delete_playlist(&mut self, id: Id) -> Task<Message> {
+    pub(super) fn delete_playlist(&mut self, id: Id) -> Effect {
         (self.menu, self.modal) = (None, None);
         let route = format!("playlist:{id}");
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
         self.dirty.remove(&route);
-        let leave = Task::batch((self.route == route).then(|| self.nav("home".into())));
+        let leave = (self.route == route).then(|| self.nav("home".into()));
         let (mut history, mut hi) = (Vec::new(), 0);
         for (i, shown) in std::mem::take(&mut self.history).into_iter().enumerate() {
             if shown != route && history.last() != Some(&shown) {
@@ -181,13 +181,10 @@ impl App {
         (self.history, self.hi) = (history, hi);
         let delete = |s: Session| async move { s.playlist_delete(&id).await };
         let sent = self.write(delete, |a, result| {
-            let Err(e) = result else {
-                return Task::none();
-            };
-            let note = a.toast(&format!("Could not delete the playlist. {e}"));
-            Task::batch([undo(a), note])
+            let note = a.toast(&format!("Could not delete the playlist. {}", result.err()?));
+            batch![undo(a), note]
         });
-        Task::batch([leave, sent])
+        batch![leave.flatten(), sent]
     }
 
     pub(super) fn edit_details(
@@ -196,7 +193,7 @@ impl App {
         name: String,
         comment: String,
         public: bool,
-    ) -> Task<Message> {
+    ) -> Effect {
         (self.menu, self.modal) = (None, None);
         let key = format!("playlist:{id}");
         let undo = self.undo_playlist(&id);
@@ -217,16 +214,14 @@ impl App {
         self.change_playlist(id, undo, false, 0, send)
     }
 
-    pub(super) fn add_page(&mut self, route: String, id: Id) -> Task<Message> {
+    pub(super) fn add_page(&mut self, route: String, id: Id) -> Effect {
         const EMPTY: &str = "Nothing to add.";
         self.menu = None;
         let add = move |a: &mut App, songs: Vec<Id>, name| {
-            if songs.is_empty() {
-                return a.toast(EMPTY);
-            }
-            a.update(match id.is_empty() {
-                true => Message::PlNew(name, songs),
-                false => Message::PlAdd(id, songs),
+            Some(match id.is_empty() {
+                _ if songs.is_empty() => a.toast(EMPTY),
+                true => a.update(Message::PlNew(name, songs)),
+                false => a.update(Message::PlAdd(id, songs)),
             })
         };
         if let Some((songs, name)) = self.songs_of(&route)
@@ -243,34 +238,29 @@ impl App {
         })
     }
 
-    pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Task<Message> {
-        let Some(id) = self.route.strip_prefix("playlist:").map(Arc::from) else {
-            return Task::none();
-        };
+    pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {
+        let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
         rows.sort_unstable();
         rows.dedup();
         let page = self.data::<PlaylistPage>(&self.route);
         let song = |i: usize| page.and_then(|p| p.1.get(i));
         rows.retain(|(i, id)| song(*i).is_some_and(|s| s.id == *id));
         if rows.is_empty() {
-            return Task::none();
+            return None;
         }
         self.deselect();
         let rows = rows.into_iter().map(|row| row.0).collect();
         self.change_rows(id, Vec::new(), rows)
     }
 
-    fn change_playlist<F>(
+    fn change_playlist<F: Reply<()>>(
         &mut self,
         id: Id,
         undo: Undo,
         reload: bool,
         cover_checks: u8,
         send: impl FnOnce(Session) -> F,
-    ) -> Task<Message>
-    where
-        F: Future<Output = anyhow::Result<()>> + Send + 'static,
-    {
+    ) -> Effect {
         let key = format!("playlist:{id}");
         let old_cover = self.playlist(&id).map(|p| p.cover.clone());
         let loading = self.pending.contains(&format!("{key}#0"));
@@ -306,23 +296,23 @@ impl App {
         self.write(send, move |a, _| {
             let last = a.dirty.get_mut(&key).map(|edit| edit.result.try_recv());
             let Some(Ok(result)) = last else {
-                return Task::none();
+                return None;
             };
             let edit = a.dirty.remove(&key).expect("the edit is pending");
             if let Err(e) = result {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
-                return Task::batch([(edit.undo)(a), note]);
+                return batch![(edit.undo)(a), note];
             }
             let page = edit.reload.then(|| {
                 a.stale.insert(key.clone());
                 a.request(&key, 0)
             });
             let cover = a.check_cover(id, old_cover.unwrap_or_default(), cover_checks);
-            Task::batch(page.into_iter().chain([cover]))
+            batch![page.flatten(), cover]
         })
     }
 
-    pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Task<Message> {
+    pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Effect {
         self.menu = None;
         let undo = self.undo_playlist(&id);
         let key = format!("playlist:{id}");
@@ -365,10 +355,10 @@ impl App {
             s.playlist_update(&pid, None, None, None, &add, &rm).await
         };
         let sent = self.change_playlist(id, undo, missing, 3, send);
-        Task::batch([sent, self.toast(&note)])
+        batch![sent, self.toast(&note)]
     }
 
-    fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Task<Message> {
+    fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
         fn hash(cover: &str) -> &str {
             cover.split_once('#').map_or("", |x| x.1)
         }
@@ -382,16 +372,14 @@ impl App {
             }
             let same = busy || new.is_some_and(|p| hash(&p.cover) == hash(&old));
             let again = a.session.clone().filter(|_| tries > 0 && same);
-            Task::batch(again.map(|s| {
-                let check = reply(s, move |a| a.check_cover(id, old, tries - 1));
-                later(2.0, check)
-            }))
+            let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
+            Some(later(2.0, check))
         };
         let load = |s: Session| async move { s.playlists().await };
         self.call(load, "Could not load the playlists.", check)
     }
 
-    pub(super) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Task<Message> {
+    pub(super) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Effect {
         self.menu = None;
         if self.route == "liked" && !on && kind == SONGS {
             self.deselect();
@@ -472,7 +460,7 @@ impl App {
         });
     }
 
-    pub(super) fn set_rating(&mut self, id: Id, rating: u8) -> Task<Message> {
+    pub(super) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {
         let old = self.ratings.insert(id.clone(), rating);
         self.edit::<Lib>("lib", |l| l.seen.clear());
         self.menu = None;
@@ -489,18 +477,12 @@ impl App {
         })
     }
 
-    pub(super) fn write<T, F>(
+    pub(super) fn write<T: Send + 'static, F: Reply<T>>(
         &mut self,
         send: impl FnOnce(Session) -> F,
-        done: impl FnOnce(&mut App, anyhow::Result<T>) -> Task<Message> + Send + 'static,
-    ) -> Task<Message>
-    where
-        F: Future<Output = anyhow::Result<T>> + Send + 'static,
-        T: Send + 'static,
-    {
-        if self.session.is_none() {
-            return Task::none();
-        }
+        done: impl FnOnce(&mut App, anyhow::Result<T>) -> Effect + Send + 'static,
+    ) -> Effect {
+        self.session.as_ref()?;
         self.writes += 1;
         if self.pending.contains("lib#0") {
             self.asked.insert("lib".into(), None);
@@ -512,21 +494,18 @@ impl App {
                 return done;
             }
             a.stale.insert("lib".into());
-            Task::batch([done, a.request("lib", 0)])
+            batch![done, a.request("lib", 0)]
         })
     }
 
-    fn change_items<F>(
+    fn change_items<F: Reply<()>>(
         &mut self,
         items: Vec<(ItemKey, Option<u8>)>,
         to: u8,
         send: impl FnOnce(Session) -> F,
         fail: &'static str,
         undo: impl FnOnce(&mut App, Vec<(ItemKey, Option<u8>)>) + Send + 'static,
-    ) -> Task<Message>
-    where
-        F: Future<Output = anyhow::Result<()>> + Send + 'static,
-    {
+    ) -> Effect {
         let (done, last) = watch::channel(());
         let mut earlier = Vec::new();
         for (key, was) in &items {
@@ -564,11 +543,9 @@ impl App {
                     back.extend((saved != Some(to)).then_some((key, saved)));
                 }
             }
-            let Err(e) = result else {
-                return Task::none();
-            };
+            let error = result.err()?;
             undo(a, back);
-            a.toast(&format!("{fail} {e}"))
+            Some(a.toast(&format!("{fail} {error}")))
         })
     }
 }

@@ -16,6 +16,12 @@ use crate::api::{Album, Artist, Id, Info, Playlist, Session, Song, Trio, off};
 use crate::config::{self, Config};
 use crate::media;
 
+macro_rules! batch {
+    ($($task:expr),+ $(,)?) => {
+        Some(Task::batch([$(Effect::from($task)),+].into_iter().flatten()))
+    };
+}
+
 #[macro_use]
 mod cache;
 mod catalog;
@@ -59,7 +65,8 @@ pub mod modal {
 
 type Sidebar = (u8, u8, String, Vec<String>);
 type Timer = Option<iced::task::Handle>;
-type Action = dyn Fn(&mut App) -> Task<Message> + Send + Sync;
+type Effect = Option<Task<Message>>;
+type Action = dyn Fn(&mut App) -> Effect + Send + Sync;
 
 #[derive(Clone, Debug)]
 pub enum MenuKind {
@@ -97,14 +104,14 @@ impl std::fmt::Debug for Act {
     }
 }
 
-pub fn task(f: impl Fn(&mut App) -> Task<Message> + Send + Sync + 'static) -> Message {
-    Message::Do(Act(Arc::new(f)))
+pub fn task<T: Into<Effect>>(f: impl Fn(&mut App) -> T + Send + Sync + 'static) -> Message {
+    Message::Do(Act(Arc::new(move |a| f(a).into())))
 }
 
 pub fn act(f: impl Fn(&mut App) + Send + Sync + 'static) -> Message {
     task(move |a| {
         f(a);
-        Task::none()
+        Effect::None
     })
 }
 
@@ -370,7 +377,7 @@ impl App {
         let env = |key| std::env::var(key).ok();
         let login_shot = app.shot.as_deref().is_some_and(|s| s.starts_with("login"));
         let minimize = app.cfg.settings.start_min;
-        let open = Task::batch(app.shot.is_none().then(|| app.open(minimize)));
+        let open = app.shot.is_none().then(|| app.open(minimize));
         let start = if app.session.is_none()
             && !login_shot
             && let Some(url) = env("NAVIFY_URL")
@@ -378,19 +385,21 @@ impl App {
             && let Some(pass) = env("NAVIFY_PASS")
         {
             app.login.busy = true;
-            login(url, user, pass)
+            Some(login(url, user, pass))
         } else if app.session.is_some() || app.route != "login" {
             let route = std::mem::take(&mut app.route);
             app.history.clear();
             let extensions = app.shot.is_none().then(|| app.load_extensions());
-            let session = app.open_session(route);
-            Task::batch([session].into_iter().chain(extensions))
+            batch![app.open_session(route), extensions.flatten()]
         } else {
             app.show()
         };
         app.covers.wait = !app.stale.is_empty();
         let prune = app.disk(Some(300 << 20));
-        (app, Task::batch([prune, open, start]))
+        (
+            app,
+            Task::batch([Some(prune), open, start].into_iter().flatten()),
+        )
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
@@ -400,12 +409,12 @@ impl App {
         later(3.0, act(move |a| drop(a.toast.take_if(|t| t.0 == seq))))
     }
 
-    fn warn(&mut self, error: String, text: &str) -> Task<Message> {
+    fn warn(&mut self, error: String, text: &str) -> Effect {
         if self.told.as_ref() == Some(&error) {
-            return Task::none();
+            return None;
         }
         self.told = Some(error);
-        self.toast(text)
+        Some(self.toast(text))
     }
 
     fn persist(&mut self) -> Task<Message> {
@@ -456,11 +465,11 @@ impl App {
         if stop_sync {
             self.saving.cancel();
         }
-        let tasks = [grid, zoom, listen, Some(self.persist())];
+        let tasks = [grid, zoom, listen.flatten(), Some(self.persist())];
         Task::batch(tasks.into_iter().flatten())
     }
 
-    fn open_panel(&mut self, panel: u8) -> Task<Message> {
+    fn open_panel(&mut self, panel: u8) -> Effect {
         self.queue_y = 0.0;
         self.panel = if self.panel == panel { 0 } else { panel };
         if self.panel != panel::ADD {
@@ -468,15 +477,14 @@ impl App {
         }
         let devices = (self.panel == panel::DEVICES).then(scan_devices);
         let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
-        let tasks = [self.about(), self.history()];
-        Task::batch(tasks.into_iter().chain(devices).chain(find))
+        batch![self.about(), self.history(), devices, find]
     }
 
-    pub(crate) fn history(&mut self) -> Task<Message> {
+    pub(crate) fn history(&mut self) -> Effect {
         self.qmove = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
         let shown = native && self.panel == panel::QUEUE && self.recent_tab;
-        Task::batch(shown.then(|| self.request("songs:recent", 0)))
+        self.request(shown.then_some("songs:recent")?, 0)
     }
 
     fn clear_cache(&mut self) -> Task<Message> {
@@ -519,10 +527,10 @@ impl App {
             player.set_crossfade(self.cfg.settings.crossfade_secs);
         }
         let media = self.update_media(had_art);
-        if warm.is_none() && media.is_none() {
-            return task;
+        match (task, warm, media) {
+            (task, None, None) => task.unwrap_or_else(Task::none),
+            (task, warm, media) => Task::batch([task, warm, media].into_iter().flatten()),
         }
-        Task::batch([task].into_iter().chain(warm).chain(media))
     }
 
     fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
@@ -548,132 +556,126 @@ impl App {
         ask.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
     }
 
-    fn handle(&mut self, m: Message) -> Task<Message> {
+    fn handle(&mut self, m: Message) -> Effect {
         if self.modal.is_none()
             && let Some(modal) = self.confirm_first(&m)
         {
             (self.menu, self.modal, self.held) = (None, Some(modal), Some(m));
-            return focus_modal();
+            return Some(focus_modal());
         }
         match m {
-            Message::Do(Act(f)) => return f(self),
-            Message::Noop => {}
-            Message::Covers if self.hidden || self.session.is_none() => {}
-            Message::Covers => return self.show_covers(),
-            Message::Loaded(key, offset, result) => return self.page_loaded(key, offset, result),
+            Message::Do(Act(f)) => f(self),
+            Message::Noop => None,
+            Message::Covers if self.hidden || self.session.is_none() => None,
+            Message::Covers => self.show_covers(),
+            Message::Loaded(key, offset, result) => self.page_loaded(key, offset, result),
             Message::Confirm => {
                 let held = self.held.take().map(|held| self.update(held));
                 self.modal = None;
-                return held.unwrap_or_else(Task::none);
+                held
             }
 
-            Message::Nav(route) => return self.nav(route),
+            Message::Nav(route) => self.nav(route),
             Message::Back | Message::Fwd => {
                 let hi = match m {
                     Message::Back => self.hi.wrapping_sub(1),
                     _ => self.hi + 1,
                 };
-                if hi < self.history.len() && self.session.is_some() && self.modal.is_none() {
-                    self.hi = hi;
-                    return self.show();
+                if hi >= self.history.len() || self.session.is_none() || self.modal.is_some() {
+                    return None;
                 }
+                self.hi = hi;
+                self.show()
             }
-            Message::Scrolled(offset, height, content) => {
-                return self.scrolled(offset, height, content);
-            }
-            Message::Search(text) => return self.search(text),
-            Message::Warm(route) => return self.warm_page(route),
-            Message::Panel(panel) => return self.open_panel(panel),
+            Message::Scrolled(offset, height, content) => self.scrolled(offset, height, content),
+            Message::Search(text) => self.search(text),
+            Message::Warm(route) => self.warm_page(route),
+            Message::Panel(panel) => self.open_panel(panel),
             Message::Drag(divider) => {
                 self.drag = divider;
-                return Task::batch(divider.is_none().then(|| self.persist()));
+                divider.is_none().then(|| self.persist())
             }
 
             Message::Play(songs, i, source) => {
                 self.ctx.clear();
-                return self.start(songs.into(), source, Some(i), self.shuffle.is_some());
+                self.start(songs.into(), source, Some(i), self.shuffle.is_some())
             }
-            Message::PlayCtx(key, mode) => return self.play_from(key, mode, None),
-            Message::PlayAt(key, row) => return self.play_from(key, 0, Some(row)),
+            Message::PlayCtx(key, mode) => self.play_from(key, mode, None),
+            Message::PlayAt(key, row) => self.play_from(key, 0, Some(row)),
             Message::PlayQueue(i) => {
                 self.replace_play();
-                return self.play_index(i, 0.0);
+                self.play_index(i, 0.0)
             }
-            Message::Radio(id) => return self.start_radio(id),
-            Message::Toggle => return self.toggle(),
+            Message::Radio(id) => self.start_radio(id),
+            Message::Toggle => self.toggle(),
             Message::Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
-                return match self.index.checked_sub(1) {
+                match self.index.checked_sub(1) {
                     Some(previous) if !track || self.pos() <= 3.0 => self.play_index(previous, 0.0),
-                    _ => self.update(Message::Seek(0.0)),
-                };
+                    _ => Some(self.update(Message::Seek(0.0))),
+                }
             }
-            Message::Next(manual) => {
-                return match self.next_index(manual) {
-                    Some(next) => self.play_index(next, 0.0),
-                    None => self.stop_at(0),
-                };
-            }
-            Message::Seek(position) => return self.seek(position),
-            Message::Shuffle => return self.toggle_shuffle(),
+            Message::Next(manual) => match self.next_index(manual) {
+                Some(next) => self.play_index(next, 0.0),
+                None => self.stop_at(0),
+            },
+            Message::Seek(position) => self.seek(position),
+            Message::Shuffle => self.toggle_shuffle(),
             Message::Vol(volume) => {
                 (self.volume, self.cfg.settings.volume, self.muted) = (volume, volume, false);
+                None
             }
             Message::Step(true, steps) => {
                 let volume = self.volume + steps * self.cfg.settings.vol_step / 100.0;
-                return self.update(Message::Vol(volume.clamp(0.0, 1.0)));
+                Some(self.update(Message::Vol(volume.clamp(0.0, 1.0))))
             }
             Message::Step(false, steps) => {
                 let position = self.pos() + steps * self.cfg.settings.seek_secs;
-                return self.update(Message::Seek(position.max(0.0)));
+                Some(self.update(Message::Seek(position.max(0.0))))
             }
-            Message::Queue(songs, next) => return self.add_to_queue(songs, next),
-            Message::QDel(i) => return self.remove_from_queue(i),
+            Message::Queue(songs, next) => self.add_to_queue(songs, next),
+            Message::QDel(i) => self.remove_from_queue(i),
 
-            Message::Star(kind, ids, on) => return self.set_starred(kind, ids, on),
-            Message::Rate(id, rating) => return self.set_rating(id, rating),
-            Message::PlNew(name, ids) => return self.create_playlist(name, ids),
-            Message::PlDel(id) => return self.delete_playlist(id),
+            Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
+            Message::Rate(id, rating) => self.set_rating(id, rating),
+            Message::PlNew(name, ids) => self.create_playlist(name, ids),
+            Message::PlDel(id) => self.delete_playlist(id),
             Message::PlAdd(id, ids) => {
                 if matches!(self.modal, Some((_, modal::DUPLICATE))) {
                     (self.modal, self.held) = (None, None);
                 }
-                return self.change_rows(id, ids, Vec::new());
+                self.change_rows(id, ids, Vec::new())
             }
-            Message::PlRemove(rows) => return self.remove_rows(rows),
-            Message::AddCtx(route, id) => return self.add_page(route, id),
+            Message::PlRemove(rows) => self.remove_rows(rows),
+            Message::AddCtx(route, id) => self.add_page(route, id),
             Message::Edit(id, name, comment, public) => {
-                return self.edit_details(id, name, comment, public);
+                self.edit_details(id, name, comment, public)
             }
 
             Message::Menu(kind) => self.open_menu(*kind),
-            Message::MenuBelow(open, dx, dy) => return self.open_menu_below(*open, dx, dy),
-            Message::MenuClose => return self.close_layer(),
-            Message::LibMenu(route) => return self.open_item_menu(&route),
-            Message::RowMenu(key, row) => return self.open_row_menu(key, row),
-            Message::Modal(id, kind) => return self.open_modal(id, kind),
+            Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
+            Message::MenuClose => self.close_layer(),
+            Message::LibMenu(route) => self.open_item_menu(&route),
+            Message::RowMenu(key, row) => self.open_row_menu(key, row),
+            Message::Modal(id, kind) => self.open_modal(id, kind),
             Message::SelectAll => self.select_all(),
-            Message::DeleteSel => return self.delete_selected(),
-            Message::Arrow(up) => return self.move_selection(up),
-            Message::Key(combo, repeat) => return self.key_pressed(combo, repeat),
+            Message::DeleteSel => self.delete_selected(),
+            Message::Arrow(up) => self.move_selection(up),
+            Message::Key(combo, repeat) => self.key_pressed(combo, repeat),
 
-            Message::LSubmit => return self.submit_login(),
-            Message::LogOut => return self.log_out(),
-            Message::UseServer(id) => return self.use_server(id),
-            Message::DropServer(id) => {
-                let forget = self.drop_server(id);
-                return Task::batch([self.persist(), forget]);
-            }
-            Message::ClearCache => return self.clear_cache(),
+            Message::LSubmit => self.submit_login(),
+            Message::LogOut => self.log_out(),
+            Message::UseServer(id) => self.use_server(id),
+            Message::DropServer(id) => batch![self.drop_server(id), self.persist()],
+            Message::ClearCache => Some(self.clear_cache()),
 
-            Message::Window(id, event) => return self.window_event(id, event),
-            Message::Resize(width, height) => return self.resized(width, height),
-            Message::Minimized(id) => return self.minimized(id),
-            Message::ShowWindow => return self.show_window(),
-            Message::CloseWindow => return self.close_window(),
-            Message::Close => return self.quit(),
+            Message::Window(id, event) => self.window_event(id, event),
+            Message::Resize(width, height) => self.resized(width, height),
+            Message::Minimized(id) => self.minimized(id),
+            Message::ShowWindow => Some(self.show_window()),
+            Message::CloseWindow => self.close_window(),
+            Message::Close => self.quit(),
         }
-        Task::none()
     }
 
     pub fn view(&self) -> iced::Element<'_, Message> {

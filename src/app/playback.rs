@@ -93,8 +93,8 @@ impl App {
         source: String,
         row: Option<usize>,
         shuffled: bool,
-    ) -> Task<Message> {
-        let done = Task::batch(self.loaded.then(|| self.listen(false)));
+    ) -> Effect {
+        let done = self.loaded.then(|| self.listen(false)).flatten();
         let filtered = !queue.is_empty();
         let mut first = row.unwrap_or(if shuffled { usize::MAX } else { 0 });
         let has_dirs = match &queue.base {
@@ -120,16 +120,16 @@ impl App {
             (self.queue, self.queue_y, self.qmove) = Default::default();
             (self.index, self.ctx, self.source) = Default::default();
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
-            return Task::batch([done, self.halt()].into_iter().chain(note));
+            return batch![done, self.halt(), note];
         }
-        Task::batch([done, self.play_index(if shuffled { 0 } else { first }, 0.0)])
+        batch![done, self.play_index(if shuffled { 0 } else { first }, 0.0)]
     }
 
-    pub(super) fn play_index(&mut self, i: usize, position: f32) -> Task<Message> {
+    pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
         if self.queue.is_empty() {
-            return Task::none();
+            return None;
         }
-        let done = Task::batch(self.loaded.then(|| self.listen(false)));
+        let done = self.loaded.then(|| self.listen(false)).flatten();
         (self.index, self.playing) = (i.min(self.queue.len() - 1), true);
         let song = &self.queue[self.real_at(self.index)];
         let position = if song.url.is_empty() { position } else { 0.0 };
@@ -138,18 +138,16 @@ impl App {
         }
         let started = self.track_started();
         self.position = position;
-        Task::batch([done, started, self.listen(true)])
+        batch![done, started, self.listen(true)]
     }
 
-    fn track_started(&mut self) -> Task<Message> {
+    fn track_started(&mut self) -> Effect {
         (self.qmove, self.seek_preview) = (None, None);
         (self.listening.sent, self.listening.heard) = (false, 0.0);
         (self.position, self.loaded) = (0.0, true);
         (self.lyric, self.os.moved) = (true, true);
         self.queue_next_refresh();
-        let Some(song) = self.current_song().cloned() else {
-            return Task::none();
-        };
+        let song = self.current_song().cloned()?;
         self.recent.retain(|s| s.id != song.id);
         self.recent.insert(0, song.clone());
         self.recent.truncate(50);
@@ -158,13 +156,12 @@ impl App {
             let id = song.id.clone();
             let send = |s: Session| async move { s.scrobble(&id, false).await };
             let fail = "Could not send the playing track to the server.";
-            self.call(send, fail, |_, ()| Task::none())
+            self.call(send, fail, |_, ()| None)
         });
         let about = self.about();
         let notify = self.cfg.settings.notify;
         let note = notify.then(|| self.notify(song));
-        let save = self.save_later();
-        Task::batch([Some(about), sent, note, Some(save)].into_iter().flatten())
+        batch![about, sent.flatten(), note, self.save_later()]
     }
 
     pub(super) fn about(&mut self) -> Task<Message> {
@@ -173,14 +170,12 @@ impl App {
         let lyrics = panel || self.route == "lyrics";
         let song = self.current_song();
         let song = song.filter(|s| lyrics && s.url.is_empty());
-        let keys = [
-            artist.map(|id| format!("info:{id}")),
-            song.map(|s| format!("lyrics:{}", s.id)),
-        ];
-        Task::batch(keys.iter().flatten().map(|key| self.request(key, 0)))
+        let info = artist.map(|id| format!("info:{id}"));
+        let lyrics = song.map(|s| format!("lyrics:{}", s.id));
+        self.request_all(info.into_iter().chain(lyrics))
     }
 
-    pub(super) fn listen(&mut self, on: bool) -> Task<Message> {
+    pub(super) fn listen(&mut self, on: bool) -> Effect {
         let listening = &mut self.listening;
         listening.timer = None;
         let since = std::mem::replace(&mut listening.since, on.then(Instant::now));
@@ -189,9 +184,7 @@ impl App {
         let (seq, heard, sent) = (listening.seq, listening.heard, listening.sent);
         let st = &self.cfg.settings;
         let counts = |s: &&Song| st.scrobble && !sent && s.duration > 0.0 && s.url.is_empty();
-        let Some(song) = self.current_song().filter(counts) else {
-            return Task::none();
-        };
+        let song = self.current_song().filter(counts)?;
         let target = match st.scrobble_by_time {
             true => st.scrobble_secs,
             false => (song.duration * st.scrobble_pct / 100.0).min(240.0),
@@ -200,10 +193,11 @@ impl App {
         if left > 0.0 {
             let check = task(move |a| {
                 let same = seq == a.listening.seq;
-                Task::batch(same.then(|| a.listen(a.listening.since.is_some())))
+                same.then(|| a.listen(a.listening.since.is_some()))
+                    .flatten()
             });
             let timer = &mut self.listening.timer;
-            return Task::batch(on.then(|| stoppable(later(left, check), timer)));
+            return on.then(|| stoppable(later(left, check), timer));
         }
         let (id, count) = (song.id.clone(), song.play_count);
         self.listening.sent = true;
@@ -212,17 +206,14 @@ impl App {
         let played = id.clone();
         let send = |s: Session| async move { s.scrobble(&played, true).await };
         self.ask(send, move |a, result| {
-            let Err(e) = result else {
-                return Task::none();
-            };
+            let error = result.err()?;
             a.plays.entry(id).and_modify(|n| *n -= 1);
-            a.toast(&format!(
-                "Could not send the played track to the server. {e}"
-            ))
+            let note = format!("Could not send the played track to the server. {error}");
+            Some(a.toast(&note))
         })
     }
 
-    pub(super) fn toggle(&mut self) -> Task<Message> {
+    pub(super) fn toggle(&mut self) -> Effect {
         if !self.loaded {
             return self.play_index(self.index, self.position);
         }
@@ -235,14 +226,12 @@ impl App {
             return listen;
         }
         self.position = self.pos();
-        Task::batch([listen, self.save_queue()])
+        batch![listen, self.save_queue()]
     }
 
-    pub(super) fn seek(&mut self, position: f32) -> Task<Message> {
+    pub(super) fn seek(&mut self, position: f32) -> Effect {
         let song = self.current_song().filter(|s| s.url.is_empty());
-        let Some(duration) = song.map(|s| s.duration) else {
-            return Task::none();
-        };
+        let duration = song.map(|s| s.duration)?;
         let position = position.clamp(0.0, duration.max(0.0));
         let restarts = position < 5.0 && self.pos() > 10.0;
         (self.position, self.lyric, self.os.moved) = (position, true, true);
@@ -255,10 +244,10 @@ impl App {
         }
         let done = self.listen(false);
         (self.listening.sent, self.listening.heard) = (false, 0.0);
-        Task::batch([done, self.listen(self.playing), save])
+        batch![done, self.listen(self.playing), save]
     }
 
-    pub(super) fn halt(&mut self) -> Task<Message> {
+    pub(super) fn halt(&mut self) -> Effect {
         let done = self.listen(false);
         (self.playing, self.loaded, self.seek_preview) = (false, false, None);
         if let Some(player) = &self.player {
@@ -267,13 +256,13 @@ impl App {
         done
     }
 
-    pub(super) fn stop_at(&mut self, index: usize) -> Task<Message> {
+    pub(super) fn stop_at(&mut self, index: usize) -> Effect {
         let done = self.halt();
         (self.index, self.position, self.os.moved) = (index, 0.0, true);
-        Task::batch([done, self.save_later()])
+        batch![done, self.save_later()]
     }
 
-    pub(crate) fn sleep(&mut self, secs: Option<u16>) -> Task<Message> {
+    pub(crate) fn sleep(&mut self, secs: Option<u16>) -> Effect {
         let wait = secs.filter(|&s| s > 0).map(f32::from);
         let at = wait.map(|s| Instant::now() + Duration::from_secs_f32(s));
         (self.menu, self.sleep) = (None, secs.map(|_| at));
@@ -284,12 +273,12 @@ impl App {
         });
         let stop = task(move |a| {
             if a.sleep != Some(at) {
-                return Task::none();
+                return None;
             }
             a.sleep = None;
-            Task::batch(a.playing.then(|| a.update(Message::Toggle)))
+            a.playing.then(|| a.update(Message::Toggle))
         });
-        Task::batch([note].into_iter().chain(wait.map(|s| later(s, stop))))
+        batch![note, wait.map(|s| later(s, stop))]
     }
 
     pub(crate) fn ready(&self, device: bool) {
@@ -308,9 +297,9 @@ impl App {
         player.warm(track, self.position);
     }
 
-    pub(super) fn audio_event(&mut self, plays: u64, event: Event) -> Task<Message> {
+    pub(super) fn audio_event(&mut self, plays: u64, event: Event) -> Effect {
         if self.player.as_ref().is_some_and(|p| p.plays() != plays) {
-            return Task::none();
+            return None;
         }
         match event {
             Event::Started(id) => {
@@ -322,22 +311,22 @@ impl App {
                 let mut others = (self.index + 1..self.queue.len()).chain(0..self.index);
                 let next = self.next_index(false).filter(same);
                 let Some(index) = next.or_else(|| others.find(same)) else {
-                    return Task::batch([done, self.update(Message::Next(false))]);
+                    return batch![done, self.update(Message::Next(false))];
                 };
                 self.index = index;
-                Task::batch([done, self.track_started(), self.listen(self.playing)])
+                batch![done, self.track_started(), self.listen(self.playing)]
             }
             Event::Ended if self.sleep == Some(None) => {
                 let next = self.next_index(false).unwrap_or(0);
                 self.sleep = None;
                 self.stop_at(next)
             }
-            Event::Ended => self.update(Message::Next(false)),
+            Event::Ended => Some(self.update(Message::Next(false))),
             Event::Error(e) => {
                 let done = self.listen(false);
                 self.position = self.pos();
                 (self.playing, self.loaded) = (false, false);
-                Task::batch([done, self.toast(&format!("Playback failed. {e}"))])
+                batch![done, self.toast(&format!("Playback failed. {e}"))]
             }
         }
     }
@@ -348,8 +337,8 @@ impl App {
         replace: bool,
         empty: &'static str,
         fail: &'static str,
-        then: impl FnOnce(&mut App, Vec<Song>, String) -> Task<Message> + Send + 'static,
-    ) -> Task<Message> {
+        then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
+    ) -> Effect {
         let artist = route.strip_prefix("artist:");
         let artist = artist
             .and_then(|id| self.find_artist(id))
@@ -382,20 +371,20 @@ impl App {
         let done = move |a: &mut App, (songs, name): (Vec<Song>, String)| {
             if let Some(seq) = seq {
                 if a.play_seq != seq {
-                    return Task::none();
+                    return None;
                 }
                 a.play_stop = None;
             }
             match songs.is_empty() {
-                true => a.toast(empty),
+                true => Some(a.toast(empty)),
                 false => then(a, songs, name),
             }
         };
-        let load = self.call(load, fail, done);
-        match replace {
+        let load = self.call(load, fail, done)?;
+        Some(match replace {
             true => stoppable(load, &mut self.play_stop),
             false => load,
-        }
+        })
     }
 
     pub(super) fn replace_play(&mut self) -> u64 {
@@ -404,7 +393,7 @@ impl App {
         self.play_seq
     }
 
-    pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Task<Message> {
+    pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
         let mode = match mode {
             0 => self.cfg.settings.play_mode,
             mode => mode,
@@ -415,10 +404,10 @@ impl App {
         }
         let play = move |a: &mut App, songs: Vec<Song>, source, ctx| {
             if songs.is_empty() {
-                return a.toast(NOTHING_TO_PLAY);
+                return Some(a.toast(NOTHING_TO_PLAY));
             }
             if add {
-                return a.update(Message::Queue(songs, next));
+                return Some(a.update(Message::Queue(songs, next)));
             }
             a.ctx = ctx;
             a.start(songs.into(), source, None, mode == 1 || a.shuffle.is_some())
@@ -426,11 +415,9 @@ impl App {
         if let Some((list, source)) = self.songs_of(&key) {
             let source = source.to_owned();
             if let Some(row) = row {
-                let Some(song) = list.get(row).filter(|s| !s.is_dir) else {
-                    return Task::none();
-                };
+                let song = list.get(row).filter(|s| !s.is_dir)?;
                 if add {
-                    return self.update(Message::Queue(vec![song.clone()], next));
+                    return Some(self.update(Message::Queue(vec![song.clone()], next)));
                 }
             }
             let partial = self.partial(&key);
@@ -453,7 +440,7 @@ impl App {
                 return play(self, songs, source, key);
             }
         } else if row.is_some() {
-            return self.update(Message::PlayCtx(key, 0));
+            return Some(self.update(Message::PlayCtx(key, 0)));
         }
         let ctx = key.clone();
         let then = move |a: &mut App, songs, source| play(a, songs, source, ctx);
@@ -467,7 +454,7 @@ impl App {
         source: String,
         row: Option<usize>,
         shuffled: bool,
-    ) -> Task<Message> {
+    ) -> Effect {
         if !self.cfg.settings.queue_skip.is_empty() && !part.iter().any(self.kept()) {
             let ctx = key.clone();
             let start = move |a: &mut App, songs: Vec<Song>, source| {
@@ -482,12 +469,12 @@ impl App {
         let rest = self.load_songs(key, true, NOTHING_TO_PLAY, fail, |a, songs, _| {
             a.complete_queue(songs)
         });
-        Task::batch([now, rest])
+        batch![now, rest]
     }
 
-    fn complete_queue(&mut self, mut songs: Vec<Song>) -> Task<Message> {
+    fn complete_queue(&mut self, mut songs: Vec<Song>) -> Effect {
         if self.queue.is_empty() {
-            return Task::none();
+            return None;
         }
         if !self.cfg.settings.queue_skip.is_empty() {
             songs.retain(self.kept());
@@ -497,9 +484,7 @@ impl App {
             let row = songs.get(row).filter(|s| same(s)).map(|_| row);
             row.or_else(|| songs.iter().position(same))
         };
-        let Some(current) = find(self.real_at(self.index)) else {
-            return Task::none();
-        };
+        let current = find(self.real_at(self.index))?;
         self.index = match &self.shuffle {
             None => current,
             Some(order) => {
@@ -520,19 +505,19 @@ impl App {
         self.save_later()
     }
 
-    pub(super) fn start_radio(&mut self, id: Id) -> Task<Message> {
+    pub(super) fn start_radio(&mut self, id: Id) -> Effect {
         self.menu = None;
         let seq = self.replace_play();
         let load = |s: Session| async move { s.similar_songs(&id, 30).await };
         let play = move |a: &mut App, songs: Vec<Song>| match songs.is_empty() {
-            _ if a.play_seq != seq => Task::none(),
-            true => a.toast("No similar songs were found."),
-            false => a.update(Message::Play(songs, 0, "Radio".into())),
+            _ if a.play_seq != seq => None,
+            true => Some(a.toast("No similar songs were found.")),
+            false => Some(a.update(Message::Play(songs, 0, "Radio".into()))),
         };
         self.call(load, "Could not start the radio.", play)
     }
 
-    pub(super) fn warm_track(&mut self) -> Option<Task<Message>> {
+    pub(super) fn warm_track(&mut self) -> Effect {
         self.player.as_ref()?;
         let row = self.hover.as_deref().and_then(|hover| {
             let (key, row) = hover.rsplit_once('#')?;

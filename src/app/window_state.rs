@@ -35,24 +35,18 @@ impl App {
         });
         self.window.id = Some(id);
         let scrolls = [self.at.get(), self.lib_scroll.0, self.queue_y];
-        open.then(|id| {
+        let handle = open.then(|id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
                 _ => 0,
             })
-        })
-        .map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize, scrolls)))
+        });
+        handle.map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize, scrolls)))
     }
 
-    fn opened(
-        &mut self,
-        id: window::Id,
-        hwnd: isize,
-        minimize: bool,
-        scrolls: [f32; 3],
-    ) -> Task<Message> {
+    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool, scrolls: [f32; 3]) -> Effect {
         if self.window.id != Some(id) {
-            return Task::none();
+            return None;
         }
         if self.tray.is_none() {
             match crate::tray::spawn(CH.0.clone()) {
@@ -64,7 +58,11 @@ impl App {
         let lists = lists.zip(scrolls);
         let scroll = lists.map(|(list, y)| op::scroll_to(list, AbsoluteOffset { x: 0.0, y }));
         let scroll = Task::batch(scroll);
-        let media = self.media.is_none().then(|| self.media_init(hwnd));
+        let media = self
+            .media
+            .is_none()
+            .then(|| self.media_init(hwnd))
+            .flatten();
         let st = &self.cfg.settings;
         let to_tray = self.tray_host && (st.tray || st.min_tray);
         let minimize = minimize.then(|| {
@@ -72,17 +70,16 @@ impl App {
                 return self.hide();
             }
             self.hidden = true;
-            set_mode(id, Mode::Windowed).chain(window::minimize(id, true))
+            Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
         });
         let maximize = self.window.maximized.then(|| window::maximize(id, true));
-        let tasks = [Some(scroll), minimize, media, maximize];
-        Task::batch(tasks.into_iter().flatten())
+        batch![scroll, minimize.flatten(), media, maximize]
     }
 
-    pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Task<Message> {
+    pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
         use window::Event as E;
         if self.window.id != Some(id) {
-            return Task::none();
+            return None;
         }
         match event {
             E::Focused => self.hidden = false,
@@ -91,36 +88,34 @@ impl App {
                 (self.drag, self.qmove, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
                 MODS.store(0, Relaxed);
-                return later(0.3, Message::Noop)
-                    .then(move |_| window::is_minimized(id))
-                    .map(move |minimized| match minimized {
-                        Some(true) => Message::Minimized(id),
-                        _ => Message::Noop,
-                    });
+                let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
+                return Some(check.map(move |minimized| match minimized {
+                    Some(true) => Message::Minimized(id),
+                    _ => Message::Noop,
+                }));
             }
-            E::CloseRequested => return self.handle(Message::CloseWindow),
+            E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } | E::Resized(size) => {
-                return self.handle(Message::Resize(size.width, size.height));
+                return self.resized(size.width, size.height);
             }
             _ => {}
         }
-        Task::none()
+        None
     }
 
-    pub(super) fn minimized(&mut self, id: window::Id) -> Task<Message> {
+    pub(super) fn minimized(&mut self, id: window::Id) -> Effect {
         if self.window.id != Some(id) {
-            return Task::none();
+            return None;
         }
         self.hidden = true;
-        match self.cfg.settings.min_tray && self.tray_host {
-            true => self.hide(),
-            false => Task::none(),
-        }
+        (self.cfg.settings.min_tray && self.tray_host)
+            .then(|| self.hide())
+            .flatten()
     }
 
-    pub(super) fn resized(&mut self, width: f32, height: f32) -> Task<Message> {
+    pub(super) fn resized(&mut self, width: f32, height: f32) -> Effect {
         if width <= 100.0 || height <= 100.0 {
-            return Task::none();
+            return None;
         }
         let size = (width * self.scale(), height * self.scale());
         if self.full {
@@ -131,13 +126,11 @@ impl App {
         for (_, view_height) in self.scrolls.values_mut() {
             *view_height = height - BARS;
         }
-        self.disc_load()
+        Some(self.disc_load())
     }
 
-    fn hide(&mut self) -> Task<Message> {
-        let Some(id) = self.window.id else {
-            return Task::none();
-        };
+    fn hide(&mut self) -> Effect {
+        let id = self.window.id?;
         (self.hidden, self.full, self.window.full_size) = (true, false, None);
         (self.recording, self.hover) = (None, None);
         let hide = if cfg!(windows) {
@@ -148,7 +141,7 @@ impl App {
                 Task::done(act(move |a| a.window.maximized = maximized)).chain(window::close(id))
             })
         };
-        Task::batch([hide, self.save()])
+        batch![hide, self.save()]
     }
 
     pub(super) fn show_window(&mut self) -> Task<Message> {
@@ -162,32 +155,32 @@ impl App {
             .chain(window::gain_focus(id))
     }
 
-    pub(super) fn close_window(&mut self) -> Task<Message> {
+    pub(super) fn close_window(&mut self) -> Effect {
         match self.cfg.settings.tray && self.tray_host {
             true => self.hide(),
             false => self.quit(),
         }
     }
 
-    pub(super) fn quit(&mut self) -> Task<Message> {
+    pub(super) fn quit(&mut self) -> Effect {
         let save = self.save();
         let player = self.player.take();
         let audio = player.map(|p| Task::perform(p.shutdown(), |()| Message::Noop));
         self.media = None;
-        let done = Task::batch(audio.into_iter().chain([save])).collect();
+        let done = Task::batch(audio.into_iter().chain(save)).collect();
         let late = later(3.0, Message::Noop).then(|_| iced::exit());
-        Task::batch([done.then(|_| iced::exit()), late])
+        batch![done.then(|_| iced::exit()), late]
     }
 
-    fn save(&mut self) -> Task<Message> {
+    fn save(&mut self) -> Effect {
         let queue = self.save_queue();
-        Task::batch([queue, self.persist(), self.save_pages()])
+        batch![queue, self.persist(), self.save_pages()]
     }
 
-    pub fn set_full(&mut self, on: bool) -> Task<Message> {
+    pub fn set_full(&mut self, on: bool) -> Effect {
         self.full = on;
         self.window.full_size.take_if(|_| !on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
-        Task::batch(self.window.id.map(|id| set_mode(id, mode)))
+        self.window.id.map(|id| set_mode(id, mode))
     }
 }

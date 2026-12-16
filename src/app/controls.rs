@@ -11,7 +11,7 @@ pub(super) struct OsMedia {
 }
 
 impl App {
-    pub(super) fn media_init(&mut self, hwnd: isize) -> Task<Message> {
+    pub(super) fn media_init(&mut self, hwnd: isize) -> Effect {
         let config = media::PlatformConfig {
             display_name: "navify",
             dbus_name: "navify",
@@ -25,13 +25,13 @@ impl App {
         match controls.and_then(|mut c| c.attach(send).map(|()| c)) {
             Ok(controls) => {
                 (self.media, self.os) = (Some(controls), Default::default());
-                Task::none()
+                None
             }
-            Err(e) => self.toast(&format!("Media controls are not available. {e:?}")),
+            Err(e) => Some(self.toast(&format!("Media controls are not available. {e:?}"))),
         }
     }
 
-    fn media_event(&mut self, event: MediaControlEvent) -> Task<Message> {
+    fn media_event(&mut self, event: MediaControlEvent) -> Effect {
         use media::{MediaControlEvent as E, SeekDirection};
         let sign = |direction| match direction {
             SeekDirection::Forward => 1.0,
@@ -54,12 +54,12 @@ impl App {
             }
             E::Quit => Message::Close,
             E::Raise => Message::ShowWindow,
-            _ => return Task::none(),
+            _ => return None,
         };
-        self.update(message)
+        Some(self.update(message))
     }
 
-    pub(super) fn update_media(&mut self, had_art: bool) -> Option<Task<Message>> {
+    pub(super) fn update_media(&mut self, had_art: bool) -> Effect {
         const LINUX: bool = cfg!(target_os = "linux");
         let moved = std::mem::take(&mut self.os.moved);
         let song = self.current_song();
@@ -75,7 +75,7 @@ impl App {
         if self.media.is_none() || !new_state && !new_art && controls.is_none() {
             return None;
         }
-        let art = new_song.then(|| self.media_art());
+        let art = new_song.then(|| self.media_art()).flatten();
         let position = Duration::from_secs_f32(self.pos().max(0.0));
         let progress = Some(media::MediaPosition(position));
         let state = match song {
@@ -124,17 +124,15 @@ impl App {
         if LINUX {
             self.media = None;
         }
-        let note = self.toast(&format!("Could not update the media controls. {e:?}"));
-        Some(Task::batch(art.into_iter().chain([note])))
+        let note = format!("Could not update the media controls. {e:?}");
+        batch![art, self.toast(&note)]
     }
 
-    pub(super) fn media_art(&self) -> Task<Message> {
-        let Some((song, s)) = self.current_song().zip(self.session.clone()) else {
-            return Task::none();
-        };
+    pub(super) fn media_art(&self) -> Effect {
+        let (song, s) = self.current_song().zip(self.session.clone())?;
         let key = self.cover_key(&song.cover).to_owned();
         if key.is_empty() {
-            return Task::none();
+            return None;
         }
         let (id, size) = (key.clone(), self.bucket(MEDIA_ART));
         let find = move || {
@@ -152,7 +150,7 @@ impl App {
             if same && a.os.art.is_none() {
                 a.os.art = url;
             }
-            Task::none()
+            None
         };
         self.ask(|_| off(find), set)
     }

@@ -6,7 +6,7 @@ pub(super) fn shot_key(shot: Option<&str>) -> Option<String> {
 }
 
 impl App {
-    pub(super) fn apply_shot_setup(&mut self) -> Task<Message> {
+    pub(super) fn apply_shot_setup(&mut self) -> Effect {
         let mut lists = self.cache.values().filter_map(|(_, page)| song_list(page));
         let songs: Vec<Song> = match self.songs_of(&self.route) {
             Some((songs, _)) => songs.iter().take(20).cloned().collect(),
@@ -17,7 +17,7 @@ impl App {
         };
         let shot = self.shot.take().unwrap_or_default();
         let setups = shot.split_once('|').map_or("", |x| x.1);
-        let mut task = Task::none();
+        let mut task = None;
         for setup in setups.split(',') {
             match setup {
                 "queue" | "panel1" => {
@@ -32,16 +32,15 @@ impl App {
                         _ => panel::PLAYING,
                     };
                     let lyrics = first.map(|s| format!("lyrics:{}", s.id));
-                    task = Task::batch(lyrics.map(|key| self.request(&key, 0)));
+                    task = lyrics.and_then(|key| self.request(&key, 0));
                     let recent = self.data::<Home>("home").and_then(|home| home[0].first());
                     if let Some(album) = recent.filter(|_| songs.is_empty()) {
-                        task = self.update(Message::PlayCtx(format!("album:{}", album.id), 0));
+                        task = self.play_from(format!("album:{}", album.id), 0, None);
                     }
                 }
                 "menu" if !songs.is_empty() => {
                     CURSOR.store(bits(480.0, 300.0), Relaxed);
-                    let kind = MenuKind::Song(songs[..1].to_vec(), None);
-                    task = self.update(Message::Menu(Box::new(kind)));
+                    task = self.open_menu(MenuKind::Song(songs[..1].to_vec(), None));
                 }
                 "collapsed" => self.cfg.settings.lib_collapsed = true,
                 "toast" => self.toast = Some((u64::MAX, "Added to queue".into())),
@@ -52,7 +51,7 @@ impl App {
                         "modal1" => modal::EDIT,
                         _ => modal::DELETE,
                     };
-                    task = self.update(Message::Modal(id, kind));
+                    task = self.open_modal(id, kind);
                 }
                 "lyrics" if !songs.is_empty() => {
                     (self.queue, self.index) = (songs[..1].to_vec().into(), 0);
