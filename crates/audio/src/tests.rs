@@ -2,18 +2,19 @@
 mod common;
 
 use super::*;
+use std::io::Read;
+use symphonia::core::io::MediaSource;
 
 fn source(data: Vec<u8>) -> Http {
     let net = Net::new(AHEAD);
-    let mut st = net.st();
-    st.len = Some(data.len() as u64);
-    st.data = data;
-    st.eof = true;
-    drop(st);
+    let mut buffer = net.buffer();
+    buffer.len = Some(data.len() as u64);
+    (buffer.data, buffer.eof) = (data, true);
+    drop(buffer);
     Http {
         net,
         pos: 0,
-        _task: JoinSet::new(),
+        _tasks: JoinSet::new(),
     }
 }
 
@@ -46,9 +47,8 @@ fn empty_tags_do_not_hide_audio() {
 
 #[tokio::test]
 async fn dropping_an_idle_player_closes_the_event_stream() {
-    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let (p, mut events) = Player::new(Handle::current(), Client::new());
+    let http = common::client().build().expect("client");
+    let (p, mut events) = Player::new(Handle::current(), http);
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(p);
     let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await;
@@ -58,9 +58,7 @@ async fn dropping_an_idle_player_closes_the_event_stream() {
 #[tokio::test]
 async fn partial_audio_requires_matching_bounds_and_bytes() {
     use std::io::{BufRead, BufReader, Write};
-    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let http = Client::builder().no_proxy().build().expect("client");
+    let http = common::client().build().expect("client");
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let url: Url = format!("http://{}/", server.local_addr().expect("address"))
         .parse()
@@ -99,23 +97,30 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         let r = http.get(url.clone()).send().await.expect("get");
         assert_eq!(reusable(&r), i == 6);
         if i < 3 {
-            assert_eq!(range(&r), None);
+            assert_eq!(Span::of(&r), None);
             continue;
         }
-        assert_eq!(range(&r), Some((0, 4, 4)));
+        assert_eq!(
+            Span::of(&r),
+            Some(Span {
+                start: 0,
+                end: 4,
+                total: 4
+            })
+        );
         let net = Net::new(AHEAD);
-        net.st().len = Some(4);
+        net.buffer().len = Some(4);
         if i == 6 {
             let h = tokio::spawn(fetch(net.clone(), http.clone(), url.clone(), r));
             tokio::time::timeout(Duration::from_secs(2), async {
-                while net.st().end() != 4 {
+                while net.buffer().end() != 4 {
                     tokio::task::yield_now().await;
                 }
             })
             .await
             .expect("valid range");
             h.abort();
-            assert_eq!(net.st().data, b"abcd");
+            assert_eq!(net.buffer().data, b"abcd");
         } else {
             tokio::time::timeout(
                 Duration::from_secs(2),
@@ -123,8 +128,8 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             )
             .await
             .expect("bad range stops");
-            assert!(net.st().err.is_some());
-            assert!(net.st().end() <= 4);
+            assert!(net.buffer().error.is_some());
+            assert!(net.buffer().end() <= 4);
         }
     }
     send.join().expect("server");
@@ -133,8 +138,6 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
-    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let data = common::encode(
         "anoisesrc=d=600:r=48000:a=0.2:seed=1",
         "-ac 2 -q:a 0 -f mp3",
@@ -142,7 +145,7 @@ fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     let addr = common::proxy(move |req| common::part(&data, req));
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let _runtime = rt.enter();
-    let http = Client::builder().no_proxy().build().expect("client");
+    let http = common::client().build().expect("client");
     let (io, url) = ((rt.handle().clone(), http), format!("http://{addr}/"));
     let t = Track {
         url,
@@ -157,7 +160,7 @@ fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     };
     let (first, mut late) = (read(&mut open(0.0)), open(500.0));
     read(&mut late);
-    assert!(late.net.st().start > 0);
+    assert!(late.net.buffer().start > 0);
     late.seek(0.0).expect("rewind");
     assert_eq!(late.pos(), 0.0);
     assert_eq!(read(&mut late), first);

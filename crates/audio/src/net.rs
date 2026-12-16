@@ -1,328 +1,430 @@
 use super::*;
+use std::cell::RefCell;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::sync::{Mutex, MutexGuard};
 
-pub(super) const TAIL: u64 = 64 * 1024;
-pub(super) const AHEAD: u64 = 4 << 20;
-pub(super) const BACK: u64 = 1 << 20;
-pub(super) const IDLE: u64 = 256 << 10;
-pub(super) const RETRY: u64 = 64 << 10;
-pub(super) type Stop = (watch::Receiver<[u64; 2]>, [u64; 2]);
-pub(super) struct Opening {
-    worker: Option<JoinHandle<()>>,
-    pub(super) result: oneshot::Receiver<Result<Source, String>>,
-    stop: watch::Sender<[u64; 2]>,
+use reqwest::header::{CONNECTION, CONTENT_RANGE, RANGE};
+use reqwest::{Response, StatusCode, Version};
+use symphonia::core::io::MediaSource;
+use tokio::sync::Notify;
+
+const TAIL: u64 = 64 << 10;
+const BEHIND: u64 = 1 << 20;
+const RETRY: u64 = 64 << 10;
+pub const AHEAD: u64 = 4 << 20;
+pub const WARM_AHEAD: u64 = 256 << 10;
+
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+pub struct Turn {
+    pub play: u64,
+    pub seek: u64,
 }
 
-impl Drop for Opening {
-    fn drop(&mut self) {
-        let worker = self.worker.take().expect("open thread");
-        self.stop.send_replace([1, 0]);
-        worker.thread().unpark();
-        worker.join().expect("open thread");
-    }
+#[derive(Clone)]
+pub struct Interrupt {
+    pub turns: watch::Receiver<Turn>,
+    pub turn: Turn,
 }
 
 thread_local! {
-    pub(super) static STOP: RefCell<Option<Stop>> = const { RefCell::new(None) };
+    pub static INTERRUPT: RefCell<Option<Interrupt>> = const { RefCell::new(None) };
 }
 
-pub(super) fn stopped() -> bool {
-    STOP.with_borrow(|s| s.as_ref().is_some_and(|(rx, at)| *rx.borrow() > *at))
+pub fn stopped() -> bool {
+    INTERRUPT.with_borrow(|i| i.as_ref().is_some_and(|i| *i.turns.borrow() > i.turn))
 }
 
-pub(super) fn wait<T>(rt: &Handle, work: impl Future<Output = T>) -> std::io::Result<T> {
-    let Some((mut stop, at)) = STOP.with_borrow(Clone::clone) else {
+pub fn wait<T>(rt: &Handle, work: impl Future<Output = T>) -> std::io::Result<T> {
+    let Some(Interrupt { mut turns, turn }) = INTERRUPT.with_borrow(Clone::clone) else {
         return Ok(rt.block_on(work));
     };
     rt.block_on(async {
         tokio::select! {
             biased;
-            _ = stop.wait_for(|v| *v > at) => Err(ErrorKind::ConnectionAborted.into()),
+            _ = turns.wait_for(|t| *t > turn) => Err(ErrorKind::ConnectionAborted.into()),
             value = work => Ok(value),
         }
     })
 }
 
-impl Opening {
-    pub(super) fn worker(&self) -> &JoinHandle<()> {
-        self.worker.as_ref().expect("open thread")
-    }
-
-    pub(super) fn new(open: impl FnOnce() -> Result<Source, String> + Send + 'static) -> Self {
-        let (tx, result) = oneshot::channel();
-        let (stop, rx) = watch::channel([0; 2]);
-        let worker = thread::spawn(move || {
-            STOP.set(Some((rx, [0; 2])));
-            let _ = tx.send(open());
-        });
-        Self {
-            worker: Some(worker),
-            result,
-            stop,
-        }
-    }
-}
-
 #[derive(Default)]
-pub(super) struct Net0 {
-    pub(super) start: u64,
-    pub(super) data: Vec<u8>,
-    pub(super) tail: (u64, Vec<u8>),
-    pub(super) tailing: bool,
-    pub(super) seen: Option<Vec<u8>>,
-    pub(super) len: Option<u64>,
-    want: u64,
-    pub(super) ahead: u64,
+pub struct Buffer {
+    pub start: u64,
+    pub data: Vec<u8>,
+    pub len: Option<u64>,
+    pub probed: Option<Vec<u8>>,
+    pub error: Option<String>,
+    pub eof: bool,
+    tail_start: u64,
+    tail: Vec<u8>,
+    tail_loading: bool,
+    wanted: u64,
+    ahead: u64,
     jump: bool,
-    rate: f64,
-    pub(super) ttfb: f64,
-    pub(super) err: Option<String>,
-    pub(super) eof: bool,
+    byte_rate: f64,
+    latency: f64,
 }
 
-impl Net0 {
-    pub(super) fn end(&self) -> u64 {
+impl Buffer {
+    pub fn end(&self) -> u64 {
         self.start + self.data.len() as u64
     }
 }
 
 #[derive(Default)]
-pub(super) struct Net(pub(super) Mutex<Net0>, pub(super) Notify, pub(super) Notify);
+pub struct Net {
+    buffer: Mutex<Buffer>,
+    arrived: Notify,
+    moved: Notify,
+}
 
 impl Net {
-    pub(super) fn new(ahead: u64) -> Arc<Net> {
+    pub fn new(ahead: u64) -> Arc<Net> {
         let net = Net::default();
-        net.st().ahead = ahead;
+        net.buffer().ahead = ahead;
         Arc::new(net)
     }
 
-    pub(super) fn st(&self) -> MutexGuard<'_, Net0> {
-        self.0.lock().expect("net lock")
+    pub fn buffer(&self) -> MutexGuard<'_, Buffer> {
+        self.buffer.lock().expect("net lock")
     }
 
-    pub(super) fn full(&self) {
-        if std::mem::replace(&mut self.st().ahead, AHEAD) != AHEAD {
-            self.2.notify_one();
+    pub fn load_full(&self) {
+        if std::mem::replace(&mut self.buffer().ahead, AHEAD) != AHEAD {
+            self.moved.notify_one();
+        }
+    }
+
+    async fn jumped(&self) {
+        while !self.buffer().jump {
+            self.moved.notified().await;
+        }
+    }
+
+    async fn live_audio_needed(&self) {
+        let too_far = || {
+            let buffer = self.buffer();
+            let limit = buffer.wanted.saturating_add(AHEAD);
+            buffer.len.is_none() && !buffer.jump && buffer.end() > limit
+        };
+        while too_far() {
+            self.moved.notified().await;
+        }
+    }
+
+    async fn next_range(&self, low: u64) -> Option<(u64, u64)> {
+        loop {
+            {
+                let mut buffer = self.buffer();
+                let len = buffer.len?;
+                if std::mem::take(&mut buffer.jump) {
+                    (buffer.start, buffer.data) = (buffer.wanted, Vec::new());
+                }
+                let (from, wanted) = (buffer.end(), buffer.wanted);
+                let low = low.min(buffer.ahead / 2);
+                if from < len && from < wanted.saturating_add(low) {
+                    let ahead = if wanted >= from { AHEAD } else { buffer.ahead };
+                    return Some((from, len.min(wanted.saturating_add(ahead)) - 1));
+                }
+            }
+            self.moved.notified().await;
         }
     }
 }
 
-pub(super) fn range(r: &Response) -> Option<(u64, u64, u64)> {
-    if r.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-        return None;
-    }
-    let v = r.headers().get(CONTENT_RANGE)?.to_str().ok()?;
-    let (unit, v) = v.split_once(' ')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
-        return None;
-    }
-    let (span, total) = v.split_once('/')?;
-    let (lo, hi) = span.split_once('-')?;
-    let (lo, hi, total) = (
-        lo.parse::<u64>().ok()?,
-        hi.parse::<u64>().ok()?,
-        total.parse::<u64>().ok()?,
-    );
-    let end = hi.checked_add(1)?;
-    (lo < end && end <= total && r.content_length().is_none_or(|n| n == end - lo))
-        .then_some((lo, end, total))
+#[derive(Debug, PartialEq)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+    pub total: u64,
 }
 
-pub(super) fn reusable(r: &Response) -> bool {
-    r.version() == Version::HTTP_11
-        && !r
-            .headers()
-            .get_all(CONNECTION)
-            .iter()
+impl Span {
+    pub fn of(response: &Response) -> Option<Span> {
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return None;
+        }
+        let header = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+        let (unit, range) = header.split_once(' ')?;
+        let (bounds, total) = range.split_once('/')?;
+        let (first, last) = bounds.split_once('-')?;
+        let [start, last, total] = [first, last, total].map(|n| n.parse::<u64>().ok());
+        let (start, end, total) = (start?, last?.checked_add(1)?, total?);
+        let valid = unit.eq_ignore_ascii_case("bytes")
+            && start < end
+            && end <= total
+            && response.content_length().is_none_or(|n| n == end - start);
+        valid.then_some(Span { start, end, total })
+    }
+}
+
+pub fn reusable(response: &Response) -> bool {
+    let options = response.headers().get_all(CONNECTION).iter();
+    response.version() == Version::HTTP_11
+        && !options
             .filter_map(|v| v.to_str().ok())
             .flat_map(|v| v.split(','))
-            .any(|token| token.trim().eq_ignore_ascii_case("close"))
+            .any(|option| option.trim().eq_ignore_ascii_case("close"))
 }
 
-pub(super) async fn spare(http: Client, url: Url) {
-    if let Ok(mut r) = http.get(url).header(RANGE, "bytes=0-0").send().await
-        && let Some((0, 1, _)) = range(&r)
+async fn keep_spare_connection(http: Client, url: Url) {
+    if let Ok(mut response) = http.get(url).header(RANGE, "bytes=0-0").send().await
+        && let Some(Span {
+            start: 0, end: 1, ..
+        }) = Span::of(&response)
     {
-        drop(r.chunk().await);
+        drop(response.chunk().await);
     }
 }
 
-pub(super) async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
-    let (mut first, mut low) = (Some(first), AHEAD);
-    let text = |e: reqwest::Error| e.without_url().to_string();
-    let jump = || async {
-        while !net.st().jump {
-            net.2.notified().await;
+pub async fn connect(
+    net: &Arc<Net>,
+    http: &Client,
+    url: &Url,
+    ranged: bool,
+    tasks: &mut JoinSet<()>,
+) -> Res<Response> {
+    let (started, ahead) = (Instant::now(), net.buffer().ahead);
+    let mut request = http.get(url.clone());
+    if ranged {
+        request = request.header(RANGE, format!("bytes=0-{}", ahead - 1));
+    }
+    let response = request
+        .send()
+        .await
+        .and_then(Response::error_for_status)
+        .map_err(reqwest::Error::without_url)?;
+    if !ranged {
+        return Ok(response);
+    }
+    let (end, len) = match Span::of(&response) {
+        Some(Span {
+            start: 0,
+            end,
+            total,
+        }) if end <= ahead => (end, total),
+        _ if response.status() == StatusCode::PARTIAL_CONTENT => {
+            return Err("The server sent an invalid audio range.".into());
         }
+        _ => return Ok(response),
     };
-    while let Err(e) = async {
-        loop {
-            let mut resp = match first.take() {
-                Some(r) => r,
-                None => {
-                    let (from, to) = loop {
-                        {
-                            let mut st = net.st();
-                            let Some(len) = st.len else { return Ok(()) };
-                            if std::mem::take(&mut st.jump) {
-                                (st.start, st.data) = (st.want, Vec::new());
-                            }
-                            let near = low.min(st.ahead / 2);
-                            if st.end() < len && st.end() < st.want.saturating_add(near) {
-                                let to = st.want.saturating_add(
-                                    [st.ahead, AHEAD][usize::from(st.want >= st.end())],
-                                );
-                                break (st.end(), len.min(to) - 1);
-                            }
-                        }
-                        net.2.notified().await;
-                    };
-                    let (t, r) = (Instant::now(), http.get(url.clone()));
-                    let r = tokio::select! {
-                        r = r.header(RANGE, format!("bytes={from}-{to}")).send() => r,
-                        () = jump() => continue,
-                    };
-                    net.st().ttfb = t.elapsed().as_secs_f64();
-                    let r = r.and_then(Response::error_for_status).map_err(text)?;
-                    if !matches!(range(&r), Some((lo, end, total)) if lo == from
-                        && end <= to + 1
-                        && Some(total) == net.st().len)
-                    {
-                        return Err("The server does not support range requests.".into());
-                    }
-                    r
-                }
-            };
-            let bytes = range(&resp).map(|(lo, end, _)| end - lo);
-            let (t, mut n) = (Instant::now(), 0u64);
-            let ahead = || {
-                let st = net.st();
-                st.len.is_none() && !st.jump && st.end() > st.want.saturating_add(AHEAD)
-            };
-            loop {
-                let c = tokio::select! {
-                    c = resp.chunk() => c.map_err(text)?,
-                    () = jump() => break,
-                };
-                let Some(c) = c else {
-                    if bytes.is_some_and(|size| n < size) {
-                        return Err("The audio range is incomplete.".into());
-                    }
-                    break;
-                };
-                let stop = {
-                    let mut st = net.st();
-                    if st.jump {
-                        break;
-                    }
-                    n += c.len() as u64;
-                    if bytes.is_some_and(|size| n > size) {
-                        return Err("The server sent too many audio bytes.".into());
-                    }
-                    st.data.extend_from_slice(&c);
-                    st.rate = n as f64 / (t.elapsed().as_secs_f64() + st.ttfb);
-                    let cut = st.want.saturating_sub(BACK).saturating_sub(st.start);
-                    let cut = cut.min(st.data.len() as u64);
-                    if cut > BACK {
-                        st.data.drain(..cut as usize);
-                        st.start += cut;
-                    }
-                    low = AHEAD;
-                    net.1.notify_one();
-                    st.len
-                        .is_some_and(|_| st.end() > st.want.saturating_add(st.ahead))
-                };
-                if stop {
-                    break;
-                }
-                while ahead() {
-                    net.2.notified().await;
-                }
-            }
-            let warm = bytes.is_some_and(|size| n < size) && reusable(&resp);
-            drop(resp);
-            if warm {
-                tokio::spawn(spare(http.clone(), url.clone()));
-            }
-            let mut st = net.st();
-            st.rate = 0.0;
-            st.eof |= st.len.is_none();
-            if st.eof {
-                return Ok::<_, String>(());
-            }
+    let mut buffer = net.buffer();
+    (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
+    if end < len {
+        (buffer.tail_start, buffer.tail_loading) = (len.saturating_sub(TAIL), true);
+        tasks.spawn(fetch_tail(net.clone(), http.clone(), url.clone(), len));
+        if reusable(&response) {
+            tasks.spawn(keep_spare_connection(http.clone(), url.clone()));
         }
     }
-    .await
+    Ok(response)
+}
+
+async fn fetch_tail(net: Arc<Net>, http: Client, url: Url, len: u64) {
+    let start = len.saturating_sub(TAIL);
+    let mut tail = Vec::new();
+    let request = http.get(url).header(RANGE, format!("bytes=-{TAIL}"));
+    if let Ok(mut response) = request.send().await
+        && Span::of(&response)
+            == Some(Span {
+                start,
+                end: len,
+                total: len,
+            })
     {
-        let mut st = net.st();
-        let left = st.end().saturating_sub(st.want);
-        if !st.jump && (st.len.is_none() || left < RETRY) {
-            st.err = Some(e);
+        while let Ok(Some(chunk)) = response.chunk().await {
+            if (tail.len() + chunk.len()) as u64 > len - start {
+                tail.clear();
+                break;
+            }
+            tail.extend_from_slice(&chunk);
+        }
+    }
+    let mut buffer = net.buffer();
+    if tail.len() as u64 == len - start {
+        buffer.tail = tail;
+    }
+    buffer.tail_loading = false;
+    net.arrived.notify_one();
+}
+
+pub async fn fetch(net: Arc<Net>, http: Client, url: Url, first: Response) {
+    let (mut first, mut low) = (Some(first), AHEAD);
+    while let Err(e) = download(&net, &http, &url, first.take(), &mut low).await {
+        let mut buffer = net.buffer();
+        let left = buffer.end().saturating_sub(buffer.wanted);
+        if !buffer.jump && (buffer.len.is_none() || left < RETRY) {
+            buffer.error = Some(e);
             break;
         }
-        (low, st.rate) = (left / 2, 0.0);
+        (low, buffer.byte_rate) = (left / 2, 0.0);
     }
-    net.1.notify_one();
+    net.arrived.notify_one();
 }
 
-pub(super) struct Http {
-    pub(super) net: Arc<Net>,
-    pub(super) pos: u64,
-    pub(super) _task: JoinSet<()>,
+async fn download(
+    net: &Net,
+    http: &Client,
+    url: &Url,
+    mut first: Option<Response>,
+    low: &mut u64,
+) -> Result<(), String> {
+    let text = |e: reqwest::Error| e.without_url().to_string();
+    loop {
+        let mut response = match first.take() {
+            Some(response) => response,
+            None => {
+                let Some((from, to)) = net.next_range(*low).await else {
+                    return Ok(());
+                };
+                let request = http.get(url.clone());
+                let request = request.header(RANGE, format!("bytes={from}-{to}"));
+                let started = Instant::now();
+                let response = tokio::select! {
+                    response = request.send() => response,
+                    () = net.jumped() => continue,
+                };
+                net.buffer().latency = started.elapsed().as_secs_f64();
+                let response = response
+                    .and_then(Response::error_for_status)
+                    .map_err(text)?;
+                let len = net.buffer().len;
+                if !Span::of(&response).is_some_and(|span| {
+                    span.start == from && span.end <= to + 1 && Some(span.total) == len
+                }) {
+                    return Err("The server does not support range requests.".into());
+                }
+                response
+            }
+        };
+        let size = Span::of(&response).map(|span| span.end - span.start);
+        let (started, mut received) = (Instant::now(), 0);
+        loop {
+            let chunk = tokio::select! {
+                chunk = response.chunk() => chunk.map_err(text)?,
+                () = net.jumped() => break,
+            };
+            let Some(chunk) = chunk else {
+                if size.is_some_and(|size| received < size) {
+                    return Err("The audio range is incomplete.".into());
+                }
+                break;
+            };
+            {
+                let mut buffer = net.buffer();
+                if buffer.jump {
+                    break;
+                }
+                received += chunk.len() as u64;
+                if size.is_some_and(|size| received > size) {
+                    return Err("The server sent too many audio bytes.".into());
+                }
+                buffer.data.extend_from_slice(&chunk);
+                buffer.byte_rate =
+                    received as f64 / (started.elapsed().as_secs_f64() + buffer.latency);
+                let old = buffer.wanted.saturating_sub(BEHIND);
+                let old = old.saturating_sub(buffer.start);
+                let old = old.min(buffer.data.len() as u64);
+                if old > BEHIND {
+                    buffer.data.drain(..old as usize);
+                    buffer.start += old;
+                }
+                *low = AHEAD;
+                net.arrived.notify_one();
+                let limit = buffer.wanted.saturating_add(buffer.ahead);
+                if buffer.len.is_some() && buffer.end() > limit {
+                    break;
+                }
+            }
+            net.live_audio_needed().await;
+        }
+        let stopped_early = size.is_some_and(|size| received < size);
+        let keep = stopped_early && reusable(&response);
+        drop(response);
+        if keep {
+            tokio::spawn(keep_spare_connection(http.clone(), url.clone()));
+        }
+        let mut buffer = net.buffer();
+        buffer.byte_rate = 0.0;
+        buffer.eof |= buffer.len.is_none();
+        if buffer.eof {
+            return Ok(());
+        }
+    }
+}
+
+pub struct Http {
+    pub net: Arc<Net>,
+    pub pos: u64,
+    pub _tasks: JoinSet<()>,
 }
 
 impl Read for Http {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
             return Ok(0);
         }
         let pos = self.pos;
-        let mut st = self.net.st();
-        if st.len.is_some_and(|l| pos >= l) {
+        let mut buffer = self.net.buffer();
+        if buffer.len.is_some_and(|len| pos >= len) {
             return Ok(0);
         }
         loop {
-            let span = [st.tail.1.len() as u64, TAIL][usize::from(st.tailing)];
-            let tail =
-                pos >= st.tail.0 && pos - st.tail.0 < span && !(st.start..st.end()).contains(&pos);
-            if !tail {
-                st.want = pos;
+            let tail_len = match buffer.tail_loading {
+                true => TAIL,
+                false => buffer.tail.len() as u64,
+            };
+            let in_tail = (buffer.tail_start..buffer.tail_start + tail_len).contains(&pos)
+                && !(buffer.start..buffer.end()).contains(&pos);
+            if !in_tail {
+                buffer.wanted = pos;
             }
-            let (at, d) = [(st.start, &st.data), (st.tail.0, &st.tail.1)][usize::from(tail)];
-            let d = pos.checked_sub(at).and_then(|i| d.get(i as usize..));
-            if let Some(d) = d.filter(|d| !d.is_empty()) {
-                let n = buf.len().min(d.len());
-                buf[..n].copy_from_slice(&d[..n]);
-                let end = st.end();
-                if !tail && end - pos < st.ahead / 2 && st.len.is_none_or(|l| end < l) {
-                    self.net.2.notify_one();
+            let (start, data) = match in_tail {
+                true => (buffer.tail_start, &buffer.tail),
+                false => (buffer.start, &buffer.data),
+            };
+            let ready = pos.checked_sub(start);
+            let ready = ready.and_then(|skip| data.get(skip as usize..));
+            if let Some(ready) = ready.filter(|data| !data.is_empty()) {
+                let n = out.len().min(ready.len());
+                out[..n].copy_from_slice(&ready[..n]);
+                let end = buffer.end();
+                if !in_tail
+                    && end - pos < buffer.ahead / 2
+                    && buffer.len.is_none_or(|len| end < len)
+                {
+                    self.net.moved.notify_one();
                 }
-                if pos == 0 && buf.get(4..8) != Some(b"ftyp") {
-                    st.seen = None;
+                if pos == 0 && out.get(4..8) != Some(b"ftyp") {
+                    buffer.probed = None;
                 }
-                if let Some(seen) = &mut st.seen {
-                    seen.extend_from_slice(&buf[..n]);
+                if let Some(probed) = &mut buffer.probed {
+                    probed.extend_from_slice(&out[..n]);
                 }
                 self.pos += n as u64;
                 return Ok(n);
             }
-            if let Some(e) = &st.err {
+            if let Some(e) = &buffer.error {
                 return Err(std::io::Error::other(e.clone()));
             }
-            if st.len.is_none() && pos < st.start {
+            if buffer.len.is_none() && pos < buffer.start {
                 return Err(ErrorKind::Unsupported.into());
             }
-            if st.eof {
+            if buffer.eof {
                 return Ok(0);
             }
-            if !tail {
-                let near = [16384.0, st.rate * st.ttfb + 65536.0][usize::from(st.rate > 0.0)];
-                let far = pos.wrapping_sub(st.end()) as f64 > near;
-                st.jump |= st.len.is_some() && far;
-                self.net.2.notify_one();
+            if !in_tail {
+                let near = match buffer.byte_rate > 0.0 {
+                    true => buffer.byte_rate * buffer.latency + 65536.0,
+                    false => 16384.0,
+                };
+                let far = pos.wrapping_sub(buffer.end()) as f64 > near;
+                buffer.jump |= buffer.len.is_some() && far;
+                self.net.moved.notify_one();
             }
-            drop(st);
-            wait(&Handle::current(), self.net.1.notified())?;
-            st = self.net.st();
+            drop(buffer);
+            wait(&Handle::current(), self.net.arrived.notified())?;
+            buffer = self.net.buffer();
         }
     }
 }
@@ -331,9 +433,9 @@ impl Seek for Http {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         let len = self.byte_len().ok_or(ErrorKind::Unsupported);
         self.pos = match pos {
-            SeekFrom::Start(p) => p,
-            SeekFrom::Current(d) => self.pos.saturating_add_signed(d),
-            SeekFrom::End(d) => len?.saturating_add_signed(d),
+            SeekFrom::Start(pos) => pos,
+            SeekFrom::Current(delta) => self.pos.saturating_add_signed(delta),
+            SeekFrom::End(delta) => len?.saturating_add_signed(delta),
         };
         Ok(self.pos)
     }
@@ -345,6 +447,6 @@ impl MediaSource for Http {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.net.st().len
+        self.net.buffer().len
     }
 }

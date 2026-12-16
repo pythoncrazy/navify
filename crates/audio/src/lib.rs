@@ -1,50 +1,34 @@
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::error::Error;
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use cpal::Stream;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use reqwest::header::{CONNECTION, CONTENT_RANGE, RANGE};
-use reqwest::{Client, Response, Url, Version};
-use rtrb::{Producer, RingBuffer};
-use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{
-    Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
-    WindowFunction,
-};
-use rusty_opus::OpusDecoder;
-use symphonia::core::audio::Channels;
-use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS, CODEC_ID_VORBIS,
-};
-use symphonia::core::errors::{Error as SymError, SeekErrorKind};
-use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint};
-use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
-use symphonia::core::packet::Packet;
-use symphonia::core::units::{Time, TimeBase};
+use reqwest::{Client, Url};
+use symphonia::core::formats::FormatReader;
+use symphonia::core::units::TimeBase;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
+mod decoder;
 mod engine;
 mod mixer;
 mod net;
+mod output;
+mod preload;
+mod shared;
 mod source;
 
 pub use mixer::render;
-use {engine::*, mixer::*, net::*, source::*};
+use {decoder::*, engine::*, mixer::*, net::*, output::*, preload::*, shared::*, source::*};
 
 type Io = (Handle, Client);
-
 type Res<T> = Result<T, Box<dyn Error>>;
+type Events = UnboundedSender<(u64, Event)>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
@@ -57,15 +41,6 @@ pub struct Track {
     pub kbps: u32,
 }
 
-impl Track {
-    fn net(&self) -> Arc<Net> {
-        Net::new(match self.kbps {
-            0 => IDLE,
-            k => (u64::from(k) * 500).clamp(64 << 10, IDLE),
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Started(String),
@@ -74,15 +49,16 @@ pub enum Event {
 }
 
 pub fn devices() -> Result<Vec<(String, String)>, String> {
-    let mut seen = std::collections::HashMap::new();
+    let mut counts = std::collections::HashMap::new();
     cpal::default_host()
         .output_devices()
         .map_err(|e| e.to_string())?
-        .map(|d| {
-            let (id, name) = (d.id().map_err(|e| e.to_string())?, d.to_string());
-            let n = seen.entry(name.clone()).or_insert(0);
-            *n += 1;
-            let name = match *n {
+        .map(|device| {
+            let id = device.id().map_err(|e| e.to_string())?;
+            let name = device.to_string();
+            let count = counts.entry(name.clone()).or_insert(0);
+            *count += 1;
+            let name = match *count {
                 1 => name,
                 n => format!("{name} ({n})"),
             };
@@ -99,64 +75,66 @@ pub fn trim() {
 }
 
 pub struct Player {
-    tx: Sender<Cmd>,
-    sh: Arc<Shared>,
-    th: Thread,
-    stop: watch::Sender<[u64; 2]>,
+    commands: Sender<Command>,
+    shared: Arc<Shared>,
+    engine: Thread,
+    turns: watch::Sender<Turn>,
     done: Option<oneshot::Receiver<()>>,
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.turn();
-        let _ = self.tx.send(Cmd::Quit);
-        self.th.unpark();
+        self.next_play();
+        let _ = self.commands.send(Command::Quit);
+        self.engine.unpark();
     }
 }
 
 impl Player {
     pub fn new(rt: Handle, http: Client) -> (Player, UnboundedReceiver<(u64, Event)>) {
-        let (tx, rx) = channel();
-        let (etx, erx) = unbounded_channel();
-        let sh = Arc::new(Shared::default());
-        sh.volume.store(1f32.to_bits(), Relaxed);
-        sh.mark.store(u64::MAX, Relaxed);
-        let esh = sh.clone();
+        let (commands, command_receiver) = channel();
+        let (events, event_receiver) = unbounded_channel();
+        let (turns, turn_receiver) = watch::channel(Turn::default());
         let (finished, done) = oneshot::channel();
-        let (stop, turns) = watch::channel([0; 2]);
-        let th = thread::spawn(move || {
-            engine(rx, etx, esh, (rt, http), turns);
+        let shared = Arc::new(Shared::default());
+        shared.volume.set(1.0);
+        shared.next_event.store(NEVER, Relaxed);
+        let engine_shared = shared.clone();
+        let engine = thread::spawn(move || {
+            let io = (rt, http);
+            Engine::new(command_receiver, events, engine_shared, io, turn_receiver).run();
             let _ = finished.send(());
         });
-        let th = th.thread().clone();
-        (
-            Player {
-                tx,
-                sh,
-                th,
-                stop,
-                done: Some(done),
-            },
-            erx,
-        )
+        let player = Player {
+            commands,
+            shared,
+            engine: engine.thread().clone(),
+            turns,
+            done: Some(done),
+        };
+        (player, event_receiver)
     }
 
-    fn turn(&self) -> [u64; 2] {
-        let to = [self.sh.plays.fetch_add(1, Relaxed) + 1, 0];
-        self.stop.send_replace(to);
-        to
+    fn next_play(&self) -> Turn {
+        let play = self.shared.plays.fetch_add(1, Relaxed) + 1;
+        let turn = Turn { play, seek: 0 };
+        self.turns.send_replace(turn);
+        turn
     }
 
-    fn send(&self, cmd: Cmd) {
-        self.tx.send(cmd).expect("audio engine is running");
-        self.th.unpark();
+    fn send(&self, command: Command) {
+        self.commands
+            .send(command)
+            .expect("audio engine is running");
+        self.engine.unpark();
     }
 
     pub fn play(&self, track: Track, at: f32) {
-        self.sh.set_pos(at.max(0.0), u64::MAX);
-        self.sh.paused.store(false, Relaxed);
-        let to = self.turn();
-        self.send(Cmd::Play(track, at.max(0.0), to));
+        let at = at.max(0.0);
+        self.shared.hold_pos(at);
+        self.shared.paused.store(false, Relaxed);
+        let turn = self.next_play();
+        self.send(Command::Play { track, at, turn });
     }
 
     pub async fn shutdown(mut self) {
@@ -166,57 +144,58 @@ impl Player {
     }
 
     pub fn plays(&self) -> u64 {
-        self.sh.plays.load(Relaxed)
+        self.shared.plays.load(Relaxed)
     }
 
     pub fn warm(&self, track: Track, at: f32) {
-        self.send(Cmd::Warm(track, at.max(0.0)));
+        self.send(Command::Warm(track, at.max(0.0)));
     }
 
     pub fn queue_next(&self, track: Option<Track>) {
-        self.send(Cmd::Next(track));
+        self.send(Command::Next(track));
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.sh.paused.store(paused, Relaxed);
-        self.th.unpark();
+        self.shared.paused.store(paused, Relaxed);
+        self.engine.unpark();
     }
 
     pub fn seek(&self, secs: f32) {
-        self.sh.set_pos(secs.max(0.0), u64::MAX);
-        self.stop.send_modify(|to| to[1] += 1);
-        let to = *self.stop.borrow();
-        self.send(Cmd::Seek(secs.max(0.0), to));
+        let secs = secs.max(0.0);
+        self.shared.hold_pos(secs);
+        self.turns.send_modify(|turn| turn.seek += 1);
+        let turn = *self.turns.borrow();
+        self.send(Command::Seek(secs, turn));
     }
 
     pub fn stop(&self) {
-        self.turn();
-        self.send(Cmd::Stop);
+        self.next_play();
+        self.send(Command::Stop);
     }
 
     pub fn set_gain(&self, gain: f32) {
-        self.send(Cmd::Gain(gain));
+        self.send(Command::Gain(gain));
     }
 
     pub fn set_device(&self, id: &str) {
-        self.send(Cmd::Device(id.to_string()));
+        self.send(Command::Device(id.to_string()));
     }
 
-    pub fn set_volume(&self, v: f32) {
-        self.sh.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
+    pub fn set_volume(&self, volume: f32) {
+        self.shared.volume.set(volume.clamp(0.0, 1.0));
     }
 
     pub fn set_crossfade(&self, secs: f32) {
-        self.sh.crossfade.store(secs.max(0.0).to_bits(), Relaxed);
+        self.shared.crossfade.set(secs.max(0.0));
     }
 
     pub fn position(&self) -> f32 {
-        self.sh.now()
+        self.shared.now()
     }
 
     pub fn clock(&self) -> impl Fn() -> f32 + use<> {
-        let sh = self.sh.clone();
-        move || sh.now()
+        let shared = self.shared.clone();
+        move || shared.now()
     }
 }
 
