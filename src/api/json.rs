@@ -151,8 +151,7 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
 
 struct Rows<'a, T> {
     path: &'a [&'a str],
-    meta: &'a mut Value,
-    list: &'a mut Vec<T>,
+    out: &'a mut (Value, Vec<T>),
 }
 
 impl<'de, T: Data> DeserializeSeed<'de> for Rows<'_, T> {
@@ -184,13 +183,10 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
                 if replace(&mut found, true) {
                     return Err(A::Error::custom("The server repeated a field."));
                 }
-                map.next_value_seed(Rows {
-                    path: rest,
-                    meta: &mut *self.meta,
-                    list: &mut *self.list,
-                })?;
+                let (path, out) = (rest, &mut *self.out);
+                map.next_value_seed(Rows { path, out })?;
             } else if rest.is_empty() {
-                self.meta[key] = map.next_value()?;
+                self.out.0[key] = map.next_value()?;
             } else if rest.len() == 1 && matches!(key.as_str(), "status" | "error") {
                 response[key] = map.next_value()?;
             } else {
@@ -218,7 +214,7 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
         while let Some(mut row) = seq.next_element::<Value>()? {
             normalize(&mut row);
             let row = serde_json::from_value(row).map_err(A::Error::custom)?;
-            self.list.push(row);
+            self.out.1.push(row);
         }
         Ok(())
     }
@@ -230,15 +226,11 @@ fn unexpected(e: serde_json::Error) -> anyhow::Error {
 
 pub(super) fn rows<T: Data>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
     let mut de = serde_json::Deserializer::from_slice(body);
-    let (mut meta, mut list) = (Value::Null, Vec::new());
-    let rows = Rows {
-        path,
-        meta: &mut meta,
-        list: &mut list,
-    };
-    let read = rows.deserialize(&mut de);
+    let mut found = (Value::Null, Vec::new());
+    let out = &mut found;
+    let read = Rows { path, out }.deserialize(&mut de);
     read.and_then(|()| de.end()).map_err(unexpected)?;
-    Ok((meta, list))
+    Ok(found)
 }
 
 pub fn parse<T: Data>(mut value: Value) -> Result<T> {
