@@ -3,7 +3,7 @@ mod common;
 
 use super::*;
 use std::io::Read;
-use symphonia::core::io::MediaSource;
+use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes};
 
 fn assert_passes_through(data: &[u8]) {
     let net = Net::new(AHEAD);
@@ -14,7 +14,7 @@ fn assert_passes_through(data: &[u8]) {
     let mut http = Http {
         net,
         pos: 0,
-        _tasks: JoinSet::new(),
+        _tasks: Default::default(),
     };
     assert_eq!(http.byte_len(), Some(data.len() as u64));
     let mut got = Vec::new();
@@ -38,6 +38,87 @@ fn empty_tags_do_not_hide_audio() {
     data.extend(b"OpusTags");
     data.extend([0; 8]);
     assert_passes_through(&data);
+}
+
+fn after_tags(data: Vec<u8>) -> (u64, bool) {
+    let source = Box::new(std::io::Cursor::new(data));
+    let mut reader = MediaSourceStream::new(source, Default::default());
+    let skipped = skip_tags(&mut reader, 0).expect("read tags");
+    (reader.pos(), skipped)
+}
+
+#[test]
+fn empty_tags_do_not_hide_audio_in_a_large_file() {
+    let mut data = b"OggS\0".to_vec();
+    data.resize(27, 0);
+    data.extend(b"OpusTags");
+    data.extend([0; 8]);
+    data.resize(150_000, 0);
+    assert_eq!(after_tags(data), (0, false));
+}
+
+#[test]
+fn a_large_comment_can_have_more_tags_before_the_audio() {
+    let mut bytes = b"OggS\0".to_vec();
+    bytes.resize(26, 0);
+    bytes.extend([2, 255, 255]);
+    bytes.extend(b"OpusTags");
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(2u32.to_le_bytes());
+    bytes.extend((260u32 * 510 - 20).to_le_bytes());
+    bytes.resize(260 * 539 + 28, 0);
+    bytes.extend(6u32.to_le_bytes());
+    bytes.extend(b"NAME=x");
+    let at = bytes.len() as u64;
+    let head = |page: u32| {
+        let mut head = [0; 27];
+        head[..4].copy_from_slice(b"OggS");
+        head[18..22].copy_from_slice(&page.to_le_bytes());
+        head
+    };
+    let with = |page| [&*bytes, &head(page)].concat();
+    assert_eq!(after_tags(with(262)), (0, false));
+    assert_eq!(after_tags(with(261)), (at, true));
+    let short = &bytes[..260 * 539 + 28 - 27];
+    let other_sizes = [short, &head(260), &head(261)].concat();
+    assert_eq!(after_tags(other_sizes), (0, false));
+}
+
+#[test]
+fn the_last_tag_page_does_not_hide_the_audio() {
+    for art in (1_800_000u32..1_808_200).step_by(500) {
+        let mut tags = b"OpusTags\0\0\0\0\x01\0\0\0".to_vec();
+        tags.extend(art.to_le_bytes());
+        tags.resize(20 + art as usize, 0);
+        let (mut bytes, mut number) = (Vec::new(), 1u32);
+        let mut page = |flags, body: &[u8], last: bool| {
+            bytes.extend(b"OggS\0");
+            bytes.push(flags);
+            bytes.extend([0; 12]);
+            bytes.extend(number.to_le_bytes());
+            bytes.extend([0; 4]);
+            let n = body.len() / 255 + usize::from(last);
+            bytes.push(n as u8);
+            bytes.extend((0..n).map(|i| (body.len() - i * 255).min(255) as u8));
+            bytes.extend(body);
+            number += 1;
+            bytes.len() as u64
+        };
+        let mut at = 0;
+        for (i, body) in tags.chunks(8160).enumerate() {
+            at = page(u8::from(i > 0), body, body.len() < 8160);
+        }
+        page(0, &[0; 4000], true);
+        assert_eq!(after_tags(bytes), (at, true), "cover of {art} bytes");
+    }
+}
+
+#[test]
+fn opus_packets_have_the_correct_length() {
+    assert_eq!(opus_samples(&[0x83, 0xf0]), Some(5760));
+    assert_eq!(opus_samples(&[0x19]), Some(5760));
+    assert_eq!(opus_samples(&[0x83, 49]), None);
+    assert_eq!(opus_samples(&[0x83]), None);
 }
 
 #[tokio::test]

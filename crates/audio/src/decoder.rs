@@ -23,6 +23,7 @@ pub enum Decoder {
         max_trim_end: u64,
         weights: Vec<[f32; 2]>,
     },
+    WideFlac,
 }
 
 pub struct Codec {
@@ -62,6 +63,11 @@ impl Codec {
                 gain: 10f32.powf(f32::from(gain) / 5120.0),
             };
             (u16::from_le_bytes([head[10], head[11]]), decoder)
+        } else if params.codec == CODEC_ID_FLAC
+            && let Some([a, b, ..]) = params.extra_data.as_deref().and_then(|info| info.get(12..))
+            && (a & 15, b >> 4) == (3, 15)
+        {
+            (0, Decoder::WideFlac)
         } else {
             let codecs = symphonia::default::get_codecs();
             let decoder = Decoder::Other {
@@ -91,6 +97,7 @@ impl Codec {
                 **decoder = new.map_err(|_| Error::DecodeError("opus"))?;
             }
             Decoder::Other { decoder, .. } => decoder.reset(),
+            Decoder::WideFlac => {}
         }
         Ok(())
     }
@@ -109,6 +116,10 @@ impl Codec {
                 let end = frames.saturating_sub(packet.trim_end.get() as usize);
                 let start = end.min(packet.trim_start.get() as usize);
                 pcm.extend(self.samples[start * 2..end * 2].iter().map(|s| s * *gain));
+            }
+            Decoder::WideFlac => {
+                let frames = decode_wide(&packet.data).ok_or(Error::DecodeError("flac"))?;
+                pcm.extend(frames.as_flattened());
             }
             Decoder::Other {
                 decoder,

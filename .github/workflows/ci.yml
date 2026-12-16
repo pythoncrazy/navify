@@ -34,9 +34,7 @@ jobs:
       - name: Test audio and the desktop on Linux
         if: runner.os == 'Linux'
         run: |
-          cargo test --locked -p symphonia-format-ogg -p symphonia-bundle-flac --lib
           cargo test --locked -p navify-audio --test engine seeking_in_a_long_vorbis_stream -- --ignored
-          cargo test --locked -p navify-audio --test engine rewind_returns_the_original_flac_frames -- --ignored
           cargo test --locked -p navify-audio --lib --test decode -- --ignored
           cargo build --locked --bin navify
           /usr/bin/python3 tests/desktop.py target/debug/navify

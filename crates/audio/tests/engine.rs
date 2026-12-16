@@ -3,10 +3,6 @@ mod common;
 use common::{client, encode, part, proxy};
 use navify_audio::{Track, render};
 use std::sync::OnceLock;
-use symphonia::core::errors::Error;
-use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, probe::Hint};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::units::Timestamp;
 use tokio::runtime::{Handle, Runtime};
 
 const RATE: u32 = 48_000;
@@ -173,48 +169,4 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
     assert_eq!(full.len(), 360 * RATE as usize * 2);
     assert!(full.ends_with(&tail));
     assert!(play(359.96875) == full[full.len() - 3000..]);
-}
-
-#[test]
-#[ignore = "needs FFmpeg"]
-fn rewind_returns_the_original_flac_frames() {
-    let open = |extra: &str, unknown: bool, damaged: bool| {
-        let args = format!("{extra}-c:a flac -f flac");
-        let mut data = encode("anoisesrc=d=2:r=48000:a=0.05:seed=123", &args);
-        if unknown {
-            data[12..18].fill(0);
-        }
-        if damaged {
-            *data.last_mut().expect("FLAC footer") ^= 1;
-        }
-        let src = MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default());
-        symphonia::default::get_probe()
-            .probe(&Hint::new(), src, Default::default(), Default::default())
-            .expect("FLAC")
-    };
-    let mut f = open("", false, false);
-    let read = |f: &mut dyn FormatReader| f.next_packet().expect("read").expect("packet").data;
-    let first = read(&mut *f);
-    for _ in 1..10 {
-        drop(read(&mut *f));
-    }
-    let seek = |f: &mut dyn FormatReader, ts| {
-        let (ts, track_id) = (Timestamp::new(ts), 0);
-        let to = SeekTo::Timestamp { ts, track_id };
-        f.seek(SeekMode::Accurate, to).expect("seek").actual_ts
-    };
-    seek(&mut *f, 0);
-    assert!(read(&mut *f) == first, "the first frame is different");
-    let large = "-sample_fmt s32 -frame_size 32768 ";
-    for unknown in [false, true] {
-        let mut f = open(large, unknown, false);
-        let packets = std::iter::from_fn(|| f.next_packet().expect("read FLAC"));
-        let tail = packets.last().expect("last packet");
-        assert!(tail.data.len() > 65536);
-        assert_eq!(seek(&mut *f, 95_999), tail.pts);
-        assert!(read(&mut *f) == tail.data, "the last frame is different");
-    }
-    let mut f = open(large, false, true);
-    seek(&mut *f, 95_999);
-    assert!(matches!(f.next_packet(), Err(Error::DecodeError(_))));
 }

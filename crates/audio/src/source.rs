@@ -5,7 +5,7 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::*;
 use symphonia::core::errors::{Error, SeekErrorKind};
 use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
-use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
+use symphonia::core::io::{MediaSourceStream, ReadBytes, SeekBuffered};
 use symphonia::core::units::Time;
 
 pub const CHUNK: usize = 512;
@@ -22,6 +22,7 @@ pub struct Source {
     pub codec: Codec,
     pub duration: f64,
     demux: Box<dyn FormatReader>,
+    flac: Option<Flac>,
     converter: Option<Converter>,
     delay: f64,
     has_end_trim: bool,
@@ -71,11 +72,12 @@ impl Source {
         track.transcoded = no_ranges;
         net.buffer().probed = Some(Vec::new());
         tasks.spawn_on(remote.fetch(response), rt);
-        let demux = open_format(Http {
+        let http = Http {
             net: net.clone(),
             pos: 0,
-            _tasks: tasks,
-        })?;
+            _tasks: Arc::new(tasks),
+        };
+        let demux = open_format(http.clone())?;
         let codec = Codec::new(&*demux)?;
         let rate = codec.rate;
         let base = if track.transcoded { f64::from(at) } else { 0.0 };
@@ -98,11 +100,20 @@ impl Source {
             None => f64::from(track.duration),
         };
         let toc = (format == "mp3" && duration > 0.0).then(|| xing_toc(&net.buffer().data));
+        let (flac, demux) = match format {
+            "flac" if !no_ranges => {
+                let flac = Flac::new(http, demux).ok_or("The FLAC file has a bad header.")?;
+                let demux = flac.open(flac.start())?;
+                (Some(flac), demux)
+            }
+            _ => (None, demux),
+        };
         let mut source = Source {
             track,
             net,
             codec,
             demux,
+            flac,
             duration,
             converter: None,
             delay: if matroska { 0.0 } else { delay as f64 / rate },
@@ -143,6 +154,11 @@ impl Source {
         let track = tracks.find(|t| t.id == codec.track_id);
         let first = track.ok_or("invalid track")?.start_ts;
         let mut seek_before = |back: f64| -> Result<f64, Error> {
+            if let Some(flac) = &self.flac {
+                let at;
+                (self.demux, at) = flac.seek((target * codec.rate).round())?;
+                return Ok(at / codec.rate);
+            }
             let time = Time::try_from_secs_f64((target - preroll - back).max(0.0));
             let ts = time
                 .and_then(|time| codec.time_base.calc_timestamp(time))
@@ -324,6 +340,10 @@ impl Source {
             }
         }
         self.eof |= self.pcm.len() < need;
+        let end = self.base * self.codec.rate + self.played as f64 + self.pcm.len() as f64 / 2.0;
+        if self.flac.is_some() && self.eof && end + 1.0 <= self.duration * self.codec.rate {
+            Err("The audio file is not complete.")?
+        }
         Ok(())
     }
 
@@ -361,13 +381,10 @@ impl Source {
 
 fn open_format(http: Http) -> Res<Box<dyn FormatReader>> {
     let mut stream = MediaSourceStream::new(Box::new(http), Default::default());
-    let ogg = stream.is_seekable()
-        && stream.byte_len().is_some_and(|n| n >= 4)
-        && stream.read_quad_bytes()? == *b"OggS";
+    let ogg = stream.read_quad_bytes().is_ok_and(|head| head == *b"OggS");
     stream.seek_buffered(0);
     if ogg {
-        let reader = symphonia::default::formats::OggReader::try_new(stream, Default::default())?;
-        return Ok(Box::new(reader));
+        return Ok(Box::new(Ogg::new(stream)?));
     }
     let probe = symphonia::default::get_probe();
     Ok(probe.probe(&Hint::new(), stream, Default::default(), Default::default())?)

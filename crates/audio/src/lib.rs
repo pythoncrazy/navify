@@ -16,15 +16,20 @@ use tokio::task::JoinSet;
 
 mod decoder;
 mod engine;
+mod flac;
 mod mixer;
 mod net;
+mod ogg;
 mod output;
 mod preload;
 mod shared;
 mod source;
 
 pub use mixer::render;
-use {decoder::*, engine::*, mixer::*, net::*, output::*, preload::*, shared::*, source::*};
+use {
+    decoder::*, engine::*, flac::*, mixer::*, net::*, ogg::*, output::*, preload::*, shared::*,
+    source::*,
+};
 
 type Io = (Handle, Client);
 type Res<T> = Result<T, Box<dyn Error>>;

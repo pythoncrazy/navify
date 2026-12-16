@@ -313,10 +313,11 @@ impl Remote {
     }
 }
 
+#[derive(Clone)]
 pub struct Http {
     pub net: Arc<Net>,
     pub pos: u64,
-    pub _tasks: JoinSet<()>,
+    pub _tasks: Arc<JoinSet<()>>,
 }
 
 impl Read for Http {
