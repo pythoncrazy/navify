@@ -201,7 +201,6 @@ pub mod icon {
     pub const SAVED_BIG: char = '\u{f020}';
     pub const SHUFFLE_BIG: char = '\u{f019}';
     pub const LINES: char = '\u{f006}';
-    pub const MINI: char = '\u{f00b}';
 }
 
 #[derive(Clone, Copy)]
