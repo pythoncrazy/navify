@@ -18,10 +18,7 @@ fn song(id: &str) -> Song {
 }
 
 fn songs(ids: &str) -> Vec<Song> {
-    ids.split("")
-        .filter(|id| !id.is_empty())
-        .map(song)
-        .collect()
+    ids.chars().map(|id| song(&id.to_string())).collect()
 }
 
 fn ids<'a>(songs: impl IntoIterator<Item = &'a Song>) -> String {
@@ -470,13 +467,8 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
 #[tokio::test]
 async fn the_index_answers_searches_and_keeps_likes() {
     let mut a = index_app();
-    send(
-        &mut a,
-        [
-            Message::Nav("songs".into()),
-            Message::PlayAt("songs".into(), 1),
-        ],
-    );
+    let open = Message::Nav("songs".into());
+    send(&mut a, [open, Message::PlayAt("songs".into(), 1)]);
     let _ = a.type_search("Z".into(), 1, false);
     let found = crate::pages::add_songs(&a).next().expect("local match");
     assert_eq!(&*found.id, "a");
@@ -557,10 +549,8 @@ async fn smart_playlists_keep_their_songs() {
         let _ = a.update(Message::RowMenu(MIX.into(), 0));
         let kind = &a.menu.as_ref().expect("a menu").kind;
         assert_eq!(matches!(kind, MenuKind::Song(_, Some(_))), left.is_empty());
-        send(
-            &mut a,
-            [Message::MenuClose, Message::SelectAll, Message::DeleteSel],
-        );
+        let remove = [Message::MenuClose, Message::SelectAll, Message::DeleteSel];
+        send(&mut a, remove);
         assert_eq!(rows(&a, MIX), left);
     }
     let mut a = playlist_app(().into());

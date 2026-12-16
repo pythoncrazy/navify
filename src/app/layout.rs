@@ -81,10 +81,7 @@ impl App {
     }
 
     fn panel_space(&self) -> f32 {
-        match self.panel {
-            0 => 40.0,
-            _ => self.right_w() + 8.0,
-        }
+        [40.0, self.right_w() + 8.0][usize::from(self.panel > 0)]
     }
 
     pub fn main_w(&self) -> f32 {

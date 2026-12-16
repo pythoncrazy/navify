@@ -17,21 +17,19 @@ type Decoded = (Color, image::Handle, usize);
 type CoverId = (String, u32);
 type Loaded<T> = (CoverId, Result<T, String>);
 
-#[derive(Debug)]
 struct Slot {
     used: u64,
     image: image::Handle,
     bytes: usize,
 }
 
-#[derive(Debug)]
 struct Entry {
     hash: String,
     slots: [Option<Slot>; 4],
     color: Color,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Covers {
     map: HashMap<String, Entry>,
     pub bytes: usize,
@@ -104,23 +102,18 @@ impl Covers {
         let old = entry.slots[slot(size)].replace(Slot { used, image, bytes });
         self.bytes = self.bytes + bytes - old.map_or(0, |slot| slot.bytes);
         while self.bytes > COVER_CAP {
-            let oldest = self
-                .map
-                .iter()
-                .filter(|(id, _)| self.shown.iter().all(|(shown, _)| bare(shown) != *id))
-                .flat_map(|(id, entry)| {
-                    let slots = entry.slots.iter().enumerate();
-                    slots.filter_map(move |(i, slot)| Some((slot.as_ref()?.used, id, i)))
-                })
-                .min();
-            let Some((_, id, i)) = oldest else { break };
-            let id = id.clone();
-            let slots = &mut self.map.get_mut(&id).expect("the cover is cached").slots;
-            self.bytes -= slots[i].take().expect("the slot is full").bytes;
-            if slots.iter().all(Option::is_none) {
-                self.map.remove(&id);
-            }
+            let hidden = |id: &str| self.shown.iter().all(|(shown, _)| bare(shown) != id);
+            let entries = self.map.iter_mut().filter(|(id, _)| hidden(id));
+            let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
+            let full = slots.filter(|slot| slot.is_some());
+            let oldest = full.min_by_key(|slot| slot.as_ref().map(|slot| slot.used));
+            let Some(slot) = oldest.and_then(Option::take) else {
+                break;
+            };
+            self.bytes -= slot.bytes;
         }
+        self.map
+            .retain(|_, entry| entry.slots.iter().any(Option::is_some));
     }
 }
 
@@ -154,9 +147,8 @@ pub(super) fn decode(
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
     let round = key.starts_with("o:");
-    let banner = key
-        .strip_prefix('b')
-        .and_then(|key| key.split_once(':')?.0.parse::<f32>().ok());
+    let banner = key.strip_prefix('b').and_then(|key| key.split_once(':'));
+    let banner = banner.and_then(|(tenths, _)| tenths.parse::<f32>().ok());
     let (size, aspect) = match banner {
         Some(tenths) => (1280, Some(tenths / 10.0)),
         None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
@@ -327,16 +319,11 @@ async fn download(
 ) -> Vec<Loaded<Decoded>> {
     static NET: Semaphore = Semaphore::const_new(16);
     let net = NET.acquire().await.expect("the cover semaphore is open");
-    let seen = || {
-        visible
-            .lock()
-            .expect("cover set")
-            .contains_key(bare(&key.0))
-    };
-    let raw = if was_visible && !seen() {
-        Err(String::new())
-    } else {
-        s.cover(&key.0, key.1).await.map_err(|e| e.to_string())
+    let name = bare(&key.0);
+    let gone = was_visible && !visible.lock().expect("cover set").contains_key(name);
+    let raw = match gone {
+        true => Err(String::new()),
+        false => s.cover(&key.0, key.1).await.map_err(|e| e.to_string()),
     };
     drop(net);
     decode_all(&s, vec![(key, raw)]).await
@@ -413,9 +400,8 @@ impl App {
         let mut visible = covers.visible.lock().expect("cover set");
         visible.clear();
         for (id, _) in &ids {
-            let key = visible
-                .entry(bare(id).to_owned())
-                .or_insert_with(|| id.clone());
+            let key = visible.entry(bare(id).into());
+            let key = key.or_insert_with(|| id.clone());
             if !key.contains('#') && id.contains('#') {
                 key.clone_from(id);
             }

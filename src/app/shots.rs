@@ -10,10 +10,15 @@ impl App {
         let mut lists = self.cache.values().filter_map(|(_, page)| song_list(page));
         let songs: Vec<Song> = match self.songs_of(&self.route) {
             Some((songs, _)) => songs.iter().take(20).cloned().collect(),
-            None => lists
-                .find(|(songs, _)| !songs.is_empty())
-                .map(|(songs, _)| songs.iter().take(20).cloned().collect())
-                .unwrap_or_default(),
+            None => {
+                let songs = lists.find(|(songs, _)| !songs.is_empty());
+                songs
+                    .map_or(&[][..], |x| x.0)
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect()
+            }
         };
         let shot = self.shot.take().unwrap_or_default();
         let setups = shot.split_once('|').map_or("", |x| x.1);
@@ -27,10 +32,7 @@ impl App {
                         Some(song) => song.album.to_string(),
                         None => "Liked Songs".into(),
                     };
-                    self.panel = match setup {
-                        "queue" => panel::QUEUE,
-                        _ => panel::PLAYING,
-                    };
+                    self.panel = [panel::PLAYING, panel::QUEUE][usize::from(setup == "queue")];
                     let lyrics = first.map(|s| format!("lyrics:{}", s.id));
                     task = lyrics.and_then(|key| self.request(&key, 0));
                     let recent = self.data::<Home>("home").and_then(|home| home[0].first());
@@ -47,10 +49,7 @@ impl App {
                 "modal1" | "modal2" => {
                     let lib = self.data::<Lib>("lib").expect("the library is loaded");
                     let id = lib.playlists[0].id.clone();
-                    let kind = match setup {
-                        "modal1" => modal::EDIT,
-                        _ => modal::DELETE,
-                    };
+                    let kind = [modal::DELETE, modal::EDIT][usize::from(setup == "modal1")];
                     task = self.open_modal(id, kind);
                 }
                 "lyrics" if !songs.is_empty() => {

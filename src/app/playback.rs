@@ -16,20 +16,19 @@ pub(super) struct Listening {
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (st, rg) = (&self.cfg.settings, &song.rg);
-        let (gain, peak) = match st.replaygain.as_str() {
-            "track" => (
-                rg.track_gain.or(rg.album_gain),
-                rg.track_peak.or(rg.album_peak),
-            ),
-            "album" => (
-                rg.album_gain.or(rg.track_gain),
-                rg.album_peak.or(rg.track_peak),
-            ),
+        let (track, album) = (
+            (rg.track_gain, rg.track_peak),
+            (rg.album_gain, rg.album_peak),
+        );
+        let (first, other) = match st.replaygain.as_str() {
+            "track" => (track, album),
+            "album" => (album, track),
             _ => return 1.0,
         };
-        let gain = 10f32.powf((gain.unwrap_or(st.fallback_db) + st.preamp_db) / 20.0);
+        let gain = first.0.or(other.0).unwrap_or(st.fallback_db) + st.preamp_db;
+        let gain = 10f32.powf(gain / 20.0);
         match st.rg_clip {
-            true => gain.min(1.0 / peak.unwrap_or(1.0).max(1e-3)),
+            true => gain.min(1.0 / first.1.or(other.1).unwrap_or(1.0).max(1e-3)),
             false => gain.min(f32::MAX),
         }
     }
@@ -68,22 +67,24 @@ impl App {
     fn shared_queue(&self, key: &str) -> Option<Queue> {
         let page = || Some(self.cache.get(key)?.1.clone());
         let mut queue = Queue::default();
-        queue.base = match key.split(':').next()? {
-            "liked" => Tracks::Songs(self.data::<Lib>("lib")?.songs.clone()),
-            "album" => Tracks::Album(page()?.downcast().ok()?),
+        let songs: AnyData = match key.split(':').next()? {
+            "liked" => self.data::<Lib>("lib")?.songs.clone(),
+            "album" => page()?,
             "playlist" => {
                 queue.order = self.playlist_rows(key).cloned();
-                Tracks::Playlist(page()?.downcast().ok()?)
+                page()?
             }
             "songs" => match page()?.downcast::<Vec<u32>>() {
                 Ok(order) => {
                     queue.order = Some(order);
-                    Tracks::Catalog(self.catalog.as_ref()?.data.clone())
+                    self.catalog.as_ref()?.data.clone()
                 }
-                Err(page) => Tracks::Page(page.downcast().ok()?),
+                Err(page) => page,
             },
             _ => return None,
         };
+        song_list(&songs)?;
+        queue.page = Some(songs);
         Some(queue)
     }
 
@@ -97,15 +98,16 @@ impl App {
         let done = self.loaded.then(|| self.listen(false)).flatten();
         let filtered = !queue.is_empty();
         let mut first = row.unwrap_or(if shuffled { usize::MAX } else { 0 });
-        let has_dirs = match &queue.base {
-            Tracks::Catalog(_) => self.catalog.as_ref().is_some_and(|c| c.has_dirs),
-            base => base.as_ref().iter().any(|s| s.is_dir),
+        let has_dirs = match &queue.page {
+            Some(page) if page.is::<Trio>() => self.catalog.as_ref().is_some_and(|c| c.has_dirs),
+            _ => queue.base().iter().any(|s| s.is_dir),
         };
         if has_dirs || !self.cfg.settings.queue_skip.is_empty() {
-            let (mut keep, base) = (self.kept(), queue.base.clone());
+            let (mut keep, all) = (self.kept(), queue.clone());
+            let songs = all.base();
             let (mut rows, mut removed) = (0.., 0);
             queue.order().retain(|&row| {
-                let song = &base.as_ref()[row as usize];
+                let song = &songs[row as usize];
                 let before = rows.next().is_some_and(|row| row < first);
                 let kept = !song.is_dir && keep(song);
                 removed += usize::from(before && !kept);
@@ -340,8 +342,8 @@ impl App {
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
     ) -> Effect {
         let artist = route.strip_prefix("artist:");
+        let artist = artist.and_then(|id| self.find_artist(id));
         let artist = artist
-            .and_then(|id| self.find_artist(id))
             .map(|a| a.name.clone())
             .filter(|name| !name.is_empty());
         let load = |s: Session| async move {
@@ -394,10 +396,7 @@ impl App {
     }
 
     pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
-        let mode = match mode {
-            0 => self.cfg.settings.play_mode,
-            mode => mode,
-        };
+        let mode = [self.cfg.settings.play_mode, mode][usize::from(mode > 0)];
         let (shuffled, add, next) = (mode == 1 || self.shuffle.is_some(), mode >= 2, mode == 3);
         if row.is_none() {
             self.menu = None;
@@ -523,11 +522,7 @@ impl App {
             let (key, row) = hover.rsplit_once('#')?;
             Some((key, row.parse::<usize>().ok()?))
         });
-        let target = if row.is_some() {
-            &self.hover
-        } else {
-            &self.warm.aim
-        };
+        let target = [&self.warm.aim, &self.hover][usize::from(row.is_some())];
         if target.is_none() || self.warm.opened == *target {
             return None;
         }

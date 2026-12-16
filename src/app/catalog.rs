@@ -95,10 +95,9 @@ impl Catalog {
 
     fn album_songs(&self, id: &str) -> Vec<Song> {
         let song = |&i: &u32| &self.data.2[i as usize];
-        let start = self
-            .songs_by_album
-            .partition_point(|i| &*song(i).album_id < id);
-        let songs = self.songs_by_album[start..].iter().map(song);
+        let order = &self.songs_by_album;
+        let start = order.partition_point(|i| &*song(i).album_id < id);
+        let songs = order[start..].iter().map(song);
         songs.take_while(|s| &*s.album_id == id).cloned().collect()
     }
 
@@ -175,9 +174,8 @@ pub(crate) fn contains(text: &str, lower: &str) -> bool {
     if !text.is_ascii() || lower.len() > 32 {
         return text.to_lowercase().contains(lower);
     }
-    text.as_bytes()
-        .windows(lower.len())
-        .any(|part| part.eq_ignore_ascii_case(lower.as_bytes()))
+    let mut parts = text.as_bytes().windows(lower.len());
+    parts.any(|part| part.eq_ignore_ascii_case(lower.as_bytes()))
 }
 
 pub(super) fn indexed(key: &str) -> bool {
@@ -223,16 +221,7 @@ impl App {
     pub(super) fn find_album(&self, id: &str) -> Option<Album> {
         let mut cached = self.cache.values().flat_map(|(_, page)| {
             let home = page.downcast_ref::<Home>().into_iter().flatten();
-            let lists = [
-                page.downcast_ref::<Page<Album>>().map(|p| &p.0[..]),
-                page.downcast_ref::<Trio>().map(|p| &p.1[..]),
-                page.downcast_ref::<ArtistPage>().map(|p| &p.1[..]),
-                page.downcast_ref::<Vec<Album>>().map(|p| &p[..]),
-                page.downcast_ref::<Lib>().map(|l| &l.albums[..]),
-                page.downcast_ref::<AlbumPage>()
-                    .map(|p| std::slice::from_ref(&p.0)),
-            ];
-            let lists = lists.into_iter().flatten();
+            let lists = album_list(page).into_iter();
             lists.chain(home.map(Vec::as_slice)).flatten()
         });
         cached
@@ -242,21 +231,11 @@ impl App {
     }
 
     pub fn find_artist(&self, id: &str) -> Option<&Artist> {
-        let cached = self.cache.values().flat_map(|(_, page)| {
-            let lists = [
-                page.downcast_ref::<Lib>().map(|l| &l.artists[..]),
-                page.downcast_ref::<Page<Artist>>().map(|p| &p.0[..]),
-                page.downcast_ref::<Trio>().map(|p| &p.0[..]),
-                page.downcast_ref::<ArtistPage>()
-                    .map(|p| std::slice::from_ref(&p.0)),
-                page.downcast_ref::<(Vec<Artist>, Vec<Song>)>()
-                    .map(|p| &p.0[..]),
-                page.downcast_ref::<Vec<Artist>>().map(|p| &p[..]),
-                page.downcast_ref::<Info>().map(|info| &info.similar[..]),
-            ];
-            lists.into_iter().flatten().flatten()
-        });
-        let mut same = cached.filter(|a| *a.id == *id);
+        let pages = self
+            .cache
+            .values()
+            .filter_map(|(_, page)| artist_list(page));
+        let mut same = pages.flatten().filter(|a| *a.id == *id);
         same.clone()
             .find(|a| !a.music_brainz_id.is_empty())
             .or_else(|| same.next())

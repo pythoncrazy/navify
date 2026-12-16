@@ -58,11 +58,8 @@ impl App {
         let lists = lists.zip(scrolls);
         let scroll = lists.map(|(list, y)| op::scroll_to(list, AbsoluteOffset { x: 0.0, y }));
         let scroll = Task::batch(scroll);
-        let media = self
-            .media
-            .is_none()
-            .then(|| self.media_init(hwnd))
-            .flatten();
+        let no_media = self.media.is_none();
+        let media = no_media.then(|| self.media_init(hwnd)).flatten();
         let st = &self.cfg.settings;
         let to_tray = self.tray_host && (st.tray || st.min_tray);
         let minimize = minimize.then(|| {
@@ -78,9 +75,6 @@ impl App {
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
         use window::Event as E;
-        if self.window.id != Some(id) {
-            return None;
-        }
         match event {
             E::Focused => self.hidden = false,
             E::Unfocused => {
@@ -103,14 +97,10 @@ impl App {
         None
     }
 
-    pub(super) fn minimized(&mut self, id: window::Id) -> Effect {
-        if self.window.id != Some(id) {
-            return None;
-        }
+    pub(super) fn minimized(&mut self) -> Effect {
         self.hidden = true;
-        (self.cfg.settings.min_tray && self.tray_host)
-            .then(|| self.hide())
-            .flatten()
+        let to_tray = self.cfg.settings.min_tray && self.tray_host;
+        to_tray.then(|| self.hide()).flatten()
     }
 
     pub(super) fn resized(&mut self, width: f32, height: f32) -> Effect {

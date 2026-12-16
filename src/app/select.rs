@@ -5,9 +5,7 @@ const LOAD_AHEAD: usize = 20;
 
 impl App {
     pub(super) fn selected(&self, key: &str) -> bool {
-        self.sel
-            .as_ref()
-            .is_some_and(|(selected, _)| selected == key)
+        matches!(&self.sel, Some((selected, _)) if selected == key)
     }
 
     pub(super) fn deselect(&mut self) {
@@ -67,13 +65,9 @@ impl App {
             return None;
         }
         let remove = self.mine_pl(&key).then(|| {
-            let rows = rows
-                .iter()
-                .map(|(i, s)| (self.server_row(&key, *i), s.id.clone()));
-            (
-                "Remove from this playlist",
-                Message::PlRemove(rows.collect()),
-            )
+            let on_server = |(i, s): &(usize, &Song)| (self.server_row(&key, *i), s.id.clone());
+            let rows = rows.iter().map(on_server).collect();
+            ("Remove from this playlist", Message::PlRemove(rows))
         });
         let songs = rows.into_iter().map(|(_, s)| s.clone()).collect();
         self.open_menu(MenuKind::Song(songs, remove));

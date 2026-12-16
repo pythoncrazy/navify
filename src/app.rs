@@ -68,7 +68,7 @@ type Timer = Option<iced::task::Handle>;
 type Effect = Option<Task<Message>>;
 type Action = dyn Fn(&mut App) -> Effect + Send + Sync;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum MenuKind {
     Song(Vec<Song>, Option<(&'static str, Message)>),
     Album(Box<Album>),
@@ -82,7 +82,7 @@ pub enum MenuKind {
     LibSort,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Menu {
     pub x: f32,
     pub y: f32,
@@ -97,12 +97,6 @@ pub struct Menu {
 
 #[derive(Clone)]
 pub struct Act(Arc<Action>);
-
-impl std::fmt::Debug for Act {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("Act")
-    }
-}
 
 pub fn task<T: Into<Effect>>(f: impl Fn(&mut App) -> T + Send + Sync + 'static) -> Message {
     Message::Do(Act(Arc::new(move |a| f(a).into())))
@@ -162,7 +156,7 @@ static CH: LazyLock<(UnboundedSender<Message>, Receiver)> = LazyLock::new(|| {
     (tx, Mutex::new(Some(rx)))
 });
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Message {
     Loaded(String, usize, Result<AnyData, String>),
     Nav(String),
@@ -396,10 +390,8 @@ impl App {
         };
         app.covers.wait = !app.stale.is_empty();
         let prune = app.disk(Some(300 << 20));
-        (
-            app,
-            Task::batch([Some(prune), open, start].into_iter().flatten()),
-        )
+        let tasks = [Some(prune), open, start].into_iter().flatten();
+        (app, Task::batch(tasks))
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
@@ -669,9 +661,10 @@ impl App {
             Message::DropServer(id) => batch![self.drop_server(id), self.persist()],
             Message::ClearCache => Some(self.clear_cache()),
 
+            Message::Window(id, _) | Message::Minimized(id) if self.window.id != Some(id) => None,
             Message::Window(id, event) => self.window_event(id, event),
             Message::Resize(width, height) => self.resized(width, height),
-            Message::Minimized(id) => self.minimized(id),
+            Message::Minimized(_) => self.minimized(),
             Message::ShowWindow => Some(self.show_window()),
             Message::CloseWindow => self.close_window(),
             Message::Close => self.quit(),

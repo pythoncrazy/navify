@@ -24,32 +24,8 @@ impl<'a, T> Rows<'a, T> {
 }
 
 #[derive(Clone, Default)]
-pub(super) enum Tracks {
-    #[default]
-    Empty,
-    Catalog(Arc<Trio>),
-    Album(Arc<AlbumPage>),
-    Playlist(Arc<PlaylistPage>),
-    Songs(Arc<Vec<Song>>),
-    Page(Arc<Page<Song>>),
-}
-
-impl AsRef<[Song]> for Tracks {
-    fn as_ref(&self) -> &[Song] {
-        match self {
-            Self::Empty => &[],
-            Self::Catalog(c) => &c.2,
-            Self::Album(a) => &a.1,
-            Self::Playlist(p) => &p.1,
-            Self::Songs(s) => s,
-            Self::Page(p) => &p.0,
-        }
-    }
-}
-
-#[derive(Clone, Default)]
 pub struct Queue {
-    pub(super) base: Tracks,
+    pub(super) page: Option<AnyData>,
     added: Arc<Vec<Song>>,
     pub(super) order: Option<Arc<Vec<u32>>>,
 }
@@ -72,7 +48,7 @@ impl QueueSave {
 impl From<Vec<Song>> for Queue {
     fn from(songs: Vec<Song>) -> Self {
         Self {
-            base: Tracks::Songs(Arc::new(songs)),
+            page: Some(Arc::new(songs)),
             ..Default::default()
         }
     }
@@ -86,8 +62,11 @@ impl std::ops::Index<usize> for Queue {
 }
 
 impl Queue {
+    pub(super) fn base(&self) -> &[Song] {
+        self.page.as_ref().and_then(song_list).map_or(&[], |x| x.0)
+    }
     pub fn len(&self) -> usize {
-        let songs = || self.base.as_ref().len() + self.added.len();
+        let songs = || self.base().len() + self.added.len();
         self.order.as_ref().map_or_else(songs, |order| order.len())
     }
     pub fn is_empty(&self) -> bool {
@@ -105,7 +84,7 @@ impl Queue {
         }
     }
     pub fn get(&self, i: usize) -> Option<&Song> {
-        let (row, base) = (self.row(i)?, self.base.as_ref());
+        let (row, base) = (self.row(i)?, self.base());
         match row.checked_sub(base.len()) {
             Some(row) => self.added.get(row),
             None => base.get(row),
@@ -119,7 +98,7 @@ impl Queue {
             *self = songs.into();
             return;
         }
-        let start = self.base.as_ref().len() + self.added.len();
+        let start = self.base().len() + self.added.len();
         if at != self.len() || self.order.is_some() {
             let rows = row32(start)..row32(start + songs.len());
             self.order().splice(at..at, rows);
@@ -131,7 +110,7 @@ impl Queue {
         }
     }
     pub(super) fn remove(&mut self, at: usize) {
-        let base = self.base.as_ref().len();
+        let base = self.base().len();
         let row = self.order().remove(at) as usize;
         if row < base {
             return;
@@ -148,7 +127,7 @@ impl Queue {
         let Some(song) = rows.get(n) else {
             return false;
         };
-        let base = std::ptr::eq(rows.0, self.base.as_ref());
+        let base = std::ptr::eq(rows.0, self.base());
         if base && self.row(at).is_some_and(|row| row < rows.0.len()) {
             return std::ptr::eq(song, &self[at]);
         }
@@ -266,12 +245,10 @@ impl App {
                 *row += row32(added);
             }
             let end = order.len();
-            let (position, rows) = match next {
-                true => (
-                    (self.index + 1).min(end),
-                    (at..at + added).map(row32).collect(),
-                ),
-                false => (end, shuffle(at..at + added, usize::MAX)),
+            let position = [end, end.min(self.index + 1)][usize::from(next)];
+            let rows = match next {
+                true => (at..at + added).map(row32).collect(),
+                false => shuffle(at..at + added, usize::MAX),
             };
             order.splice(position..position, rows);
         }

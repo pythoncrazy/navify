@@ -54,10 +54,8 @@ fn merge<T: Clone + Send + Sync + 'static>(
     } else {
         rows.extend_from_slice(new);
     }
-    *old_total = match new.is_empty() && offset > 0 {
-        true => offset,
-        false => *total,
-    };
+    let ended = new.is_empty() && offset > 0;
+    *old_total = if ended { offset } else { *total };
     Some(old.clone())
 }
 
@@ -67,6 +65,15 @@ macro_rules! pager {
             .or_else(|| $page.downcast_ref::<Page<Artist>>().and_then(|$p| $e))
             .or_else(|| $page.downcast_ref::<Page<Song>>().and_then(|$p| $e))
     };
+}
+
+macro_rules! list_in {
+    ($page:expr; $($t:ty, $content:pat => $list:expr;)+) => {{
+        $(if let Some($content) = $page.downcast_ref::<$t>() {
+            return Some($list);
+        })+
+        None
+    }};
 }
 
 macro_rules! stored {
@@ -209,19 +216,16 @@ async fn fetch(
     let sort = |default: &'static str| if arg.is_empty() { default } else { arg };
     Ok(match kind {
         "home" => {
-            let list = |sort| s.album_page(sort, &[], 0, 12, false);
             let old = old.as_ref().and_then(|old| old.downcast_ref::<Home>());
-            let Some([_, newest, _, random]) = old else {
-                let (recent, newest, frequent, random) = tokio::try_join!(
-                    list("recent"),
-                    list("newest"),
-                    list("frequent"),
-                    list("random")
-                )?;
-                return Ok(Arc::new([recent.0, newest.0, frequent.0, random.0]));
+            let list = async |sort| anyhow::Ok(s.album_page(sort, &[], 0, 12, false).await?.0);
+            let indexed = async |i: usize, sort| match old {
+                Some(home) => Ok(home[i].clone()),
+                None => list(sort).await,
             };
-            let (recent, frequent) = tokio::try_join!(list("recent"), list("frequent"))?;
-            Arc::new([recent.0, newest.clone(), frequent.0, random.clone()])
+            let (recent, frequent) = (list("recent"), list("frequent"));
+            let (newest, random) = (indexed(1, "newest"), indexed(3, "random"));
+            let home = tokio::try_join!(recent, newest, frequent, random)?;
+            Arc::new(Home::from(home))
         }
         "lib" => {
             let seen = async {
@@ -288,21 +292,38 @@ async fn fetch(
 }
 
 pub(super) fn song_list(page: &AnyData) -> Option<(&[Song], &str)> {
-    macro_rules! list {
-        ($t:ty, $p:pat => $list:expr) => {
-            if let Some($p) = page.downcast_ref::<$t>() {
-                return Some($list);
-            }
-        };
+    list_in! { page;
+        AlbumPage, (album, songs) => (songs, &album.name);
+        PlaylistPage, (playlist, songs) => (songs, &playlist.name);
+        Page<Song>, (songs, _) => (songs, "Songs");
+        Trio, (_, _, songs) => (songs, "Search");
+        (String, Vec<Song>), (name, songs) => (songs, name);
+        Vec<Song>, songs => (songs, "Popular");
+        (Vec<Artist>, Vec<Song>), (_, songs) => (songs, "Top tracks");
     }
-    list!(AlbumPage, (album, songs) => (songs, &album.name));
-    list!(PlaylistPage, (playlist, songs) => (songs, &playlist.name));
-    list!(Page<Song>, (songs, _) => (songs, "Songs"));
-    list!(Trio, (_, _, songs) => (songs, "Search"));
-    list!((String, Vec<Song>), (name, songs) => (songs, name));
-    list!(Vec<Song>, songs => (songs, "Popular"));
-    list!((Vec<Artist>, Vec<Song>), (_, songs) => (songs, "Top tracks"));
-    None
+}
+
+pub(super) fn album_list(page: &AnyData) -> Option<&[Album]> {
+    list_in! { page;
+        Page<Album>, (albums, _) => albums;
+        Trio, (_, albums, _) => albums;
+        ArtistPage, (_, albums) => albums;
+        Vec<Album>, albums => albums;
+        Lib, lib => &lib.albums;
+        AlbumPage, (album, _) => std::slice::from_ref(album);
+    }
+}
+
+pub(super) fn artist_list(page: &AnyData) -> Option<&[Artist]> {
+    list_in! { page;
+        Lib, lib => &lib.artists;
+        Page<Artist>, (artists, _) => artists;
+        Trio, (artists, _, _) => artists;
+        ArtistPage, (artist, _) => std::slice::from_ref(artist);
+        (Vec<Artist>, Vec<Song>), (artists, _) => artists;
+        Vec<Artist>, artists => artists;
+        Info, info => &info.similar;
+    }
 }
 
 impl App {
@@ -465,11 +486,9 @@ impl App {
             }),
             _ => None,
         };
-        let artist = key
-            .strip_prefix("top:")
-            .filter(|_| !native)
-            .and_then(|id| self.find_artist(id))
-            .map(|a| a.name.clone());
+        let artist = key.strip_prefix("top:").filter(|_| !native);
+        let artist = artist.and_then(|id| self.find_artist(id));
+        let artist = artist.map(|a| a.name.clone());
         let (wanted, key) = (key.to_string(), key.to_string());
         let load = move |s| fetch(s, wanted, offset, old, artist);
         self.ask(load, move |a, page| match page {
@@ -544,10 +563,9 @@ impl App {
             let ids = songs.iter().map(|s| s.id.clone()).collect();
             unique::<Lists>(lists).insert(playlist.id.clone(), (changed, ids));
         }
-        let music_brainz_id = key
-            .strip_prefix("artist:")
-            .and_then(|id| self.find_artist(id))
-            .map(|a| a.music_brainz_id.clone());
+        let artist = key.strip_prefix("artist:");
+        let artist = artist.and_then(|id| self.find_artist(id));
+        let music_brainz_id = artist.map(|a| a.music_brainz_id.clone());
         let seeded = self.seeds.remove(&key).is_some();
         let old = self.cache.get_mut(&key).map(|(_, page)| page);
         let missing = old.is_none();
@@ -601,10 +619,8 @@ impl App {
         let finders = self.pl_more.iter().chain(&self.quick);
         keep.extend(finders.map(|text| format!("search:{}", text.trim())));
         while self.cache.len() > KEEP {
-            let unused = self
-                .cache
-                .iter()
-                .filter(|(key, _)| !keep.contains(key) && !self.dirty.contains_key(*key));
+            let free = |key| !keep.contains(key) && !self.dirty.contains_key(key);
+            let unused = self.cache.iter().filter(|(key, _)| free(key));
             let oldest = unused
                 .min_by_key(|(key, (loaded, _))| (!self.stale.contains(*key), *loaded, *key))
                 .map(|(key, _)| key.clone());
@@ -717,9 +733,8 @@ impl App {
         let mut rows = range(songs.len());
         rows.retain(|&i| {
             let s = song(i);
-            [&*s.title, &s.artist, &s.album]
-                .iter()
-                .any(|text| contains(text, &query))
+            let mut texts = [&*s.title, &s.artist, &s.album].into_iter();
+            texts.any(|text| contains(text, &query))
         });
         match self.pl_sort & 15 {
             1 => rows.sort_by_cached_key(|&i| song(i).title.to_lowercase()),
