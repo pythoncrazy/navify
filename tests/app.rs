@@ -444,6 +444,23 @@ fn search_prefers_exact_names_and_shows_the_top_hit_once() {
     }];
     let hits = |q| navify::pages::search_hits((&artists, &[], &songs), q).0;
     assert_eq!((hits("beyonce"), hits("Bey")), (Some((0, 0)), Some((0, 0))));
+    let albums = ["Sgt. Pepper's Lonely Hearts Club Band (Super Deluxe Edition)"].map(|n| Album {
+        name: n.into(),
+        ..Album::default()
+    });
+    let artists = [Artist {
+        name: "The Beatles".into(),
+        ..Artist::default()
+    }];
+    let songs = ["Strawberry Fields Forever", "Beatles Interview"].map(|t| Song {
+        title: t.into(),
+        album: albums[0].name.clone(),
+        ..Song::default()
+    });
+    let hits = |q| navify::pages::search_hits((&artists, &albums, &songs), q);
+    let (top, rest) = hits("sgt pepper super deluxe");
+    assert_eq!((top, rest[0]), (Some((1, 0)), (2, 0)));
+    assert_eq!(hits("beatles").0, Some((0, 0)));
 }
 
 #[test]

@@ -15,6 +15,7 @@ pub const TEXT: Color = color!(0xffffff);
 pub const SUB: Color = color!(0xb3b3b3);
 pub const DIM: Color = color!(0x7c7c7c);
 pub const ACCENT: Color = color!(0x1ed760);
+pub const GREEN: Color = color!(0x1db954);
 pub const TRACK: Color = color!(0x4d4d4d);
 pub const FIELD: Color = color!(0x727272);
 pub const ERR: Color = color!(0xf3727f);
@@ -29,36 +30,70 @@ pub fn tint(alpha: f32) -> Color {
     Color::WHITE.scale_alpha(alpha)
 }
 
-pub fn shade(c: Color, k: f32) -> Color {
-    let d = c.r.max(c.g).max(c.b) * (1.0 - k);
-    let [r, g, b] = [c.r, c.g, c.b].map(|v| (v - d).max(0.0));
-    Color::from_rgba(r, g, b, c.a)
-}
-
 pub fn dim(c: Color, k: f32) -> Color {
     Color::from_rgb(c.r * k, c.g * k, c.b * k)
 }
 
-pub fn legible(c: Color) -> Color {
-    let down = |d: u8| {
-        [c.r, c.g, c.b]
-            .map(|v| (v - f32::from(d) / 255.0).max(0.0))
-            .into()
+pub const HEAD: f32 = 0.2927;
+pub const DEEP: f32 = 0.0238;
+
+fn level(c: Color, y: f32, chroma: f32) -> Color {
+    let luma = |c: &Color| {
+        let part = [(c.r, 0.2126729), (c.g, 0.7151522), (c.b, 0.072175)];
+        part.map(|(v, k)| v.powf(2.4) * k).iter().sum::<f32>()
     };
-    let mut down = (0..=255).map(down);
-    down.find(|c: &Color| c.relative_luminance() <= 0.306)
-        .unwrap_or(BG)
+    if chroma == 1.0 && luma(&c) <= y {
+        return c;
+    }
+    let mul = |m: [[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+    let [r, g, b, _] = c.into_linear();
+    let lms = mul(
+        [
+            [0.41222146, 0.53633255, 0.051445995],
+            [0.2119035, 0.6806995, 0.10739696],
+            [0.08830246, 0.28171884, 0.6299787],
+        ],
+        [r, g, b],
+    );
+    let [_, a, b] = mul(
+        [
+            [0.21045426, 0.7936178, -0.004072047],
+            [1.9779985, -2.4285922, 0.4505937],
+            [0.025904037, 0.78277177, -0.80867577],
+        ],
+        lms.map(f32::cbrt),
+    );
+    let (a, b) = (a * chroma, b * chroma);
+    let at = |l: f32| {
+        let lms = [
+            l + 0.39633778 * a + 0.21580376 * b,
+            l - 0.105561346 * a - 0.06385417 * b,
+            l - 0.08948418 * a - 1.2914855 * b,
+        ];
+        let [r, g, b] = mul(
+            [
+                [4.0767417, -3.3077116, 0.23096993],
+                [-1.268438, 2.6097574, -0.34131938],
+                [-0.0041960863, -0.7034186, 1.7076147],
+            ],
+            lms.map(|v| v.powi(3)),
+        )
+        .map(|v| v.clamp(0.0, 1.0));
+        Color::from_linear_rgba(r, g, b, 1.0)
+    };
+    let cut = |(lo, hi), _| match (lo + hi) / 2.0 {
+        l if luma(&at(l)) > y => (lo, l),
+        l => (l, hi),
+    };
+    at((0..16).fold((-1.0, 1.0), cut).0)
+}
+
+pub fn limit(c: Color, y: f32) -> Color {
+    level(c, y, 1.0)
 }
 
 pub fn pale(c: Color) -> Color {
-    let up = |d: u8| {
-        [c.r, c.g, c.b]
-            .map(|v| (v + f32::from(d) / 255.0).min(1.0))
-            .into()
-    };
-    let mut up = (0..=255).map(up);
-    up.find(|c: &Color| c.relative_luminance() >= 0.604)
-        .unwrap_or(TEXT)
+    level(c, 0.595, 0.82)
 }
 
 pub fn fw(weight: Weight) -> Font {
@@ -89,68 +124,61 @@ pub fn filled<'a>(c: char, size: f32) -> Txt<'a> {
 }
 
 pub fn saved<'a>(on: bool, size: f32) -> Txt<'a> {
+    let big = size > 16.0;
     match on {
-        true => filled(fill::SAVED, size).color(ACCENT),
-        false => icon(icon::SAVE, size),
+        true => icon([icon::SAVED, icon::SAVED_BIG][usize::from(big)], size).color(ACCENT),
+        false => icon([icon::SAVE, icon::SAVE_BIG][usize::from(big)], size),
     }
 }
 
 pub mod fill {
-    pub const PLAY: char = '\u{e3d0}';
-    pub const PAUSE: char = '\u{e39e}';
-    pub const PREV: char = '\u{e5a4}';
-    pub const NEXT: char = '\u{e5a6}';
     pub const HEART: char = '\u{e2a8}';
-    pub const SAVED: char = '\u{e184}';
-    pub const HOME: char = '\u{e2c2}';
     pub const CARET: char = '\u{e136}';
     pub const CARET_UP: char = '\u{e13c}';
     pub const PIN: char = '\u{e3e2}';
-    pub const BROWSE: char = '\u{e00c}';
 }
 
 pub mod icon {
-    pub const SHUFFLE: char = '\u{e15e}';
-    pub const REPEAT: char = '\u{e146}';
-    pub const REPEAT1: char = '\u{e1fd}';
-    pub const SAVE: char = '\u{e081}';
-    pub const SAVED: char = '\u{e226}';
-    pub const HOME: char = '\u{e0f5}';
-    pub const SEARCH: char = '\u{e151}';
-    pub const FULL: char = '\u{e112}';
-    pub const DEVICE: char = '\u{e210}';
+    pub const SHUFFLE: char = '\u{f000}';
+    pub const REPEAT: char = '\u{f003}';
+    pub const REPEAT1: char = '\u{f004}';
+    pub const SAVE: char = '\u{f017}';
+    pub const SAVED: char = '\u{f01f}';
+    pub const HOME: char = '\u{f00e}';
+    pub const SEARCH: char = '\u{f010}';
+    pub const FULL: char = '\u{f00c}';
+    pub const DEVICE: char = '\u{f007}';
     pub const LAPTOP: char = '\u{e1d8}';
-    pub const WINDOW: char = '\u{e11a}';
-    pub const LIBRARY: char = '\u{e100}';
+    pub const WINDOW: char = '\u{f00d}';
+    pub const LIBRARY: char = '\u{f015}';
     pub const SIDE: char = '\u{e12a}';
     pub const EXTERNAL: char = '\u{e5a4}';
     pub const PIN: char = '\u{e259}';
     pub const QUEUE: char = '\u{e2e0}';
     pub const EQ: char = '\u{e55a}';
-    pub const LYRICS: char = '\u{e349}';
-    pub const VOL2: char = '\u{e1ab}';
-    pub const VOL1: char = '\u{e1aa}';
-    pub const MUTE: char = '\u{e1ac}';
-    pub const PLAY: char = '\u{e13c}';
-    pub const PLUS: char = '\u{e13d}';
+    pub const LYRICS: char = '\u{f005}';
+    pub const VOL2: char = '\u{f008}';
+    pub const VOL1: char = '\u{f009}';
+    pub const MUTE: char = '\u{f00a}';
+    pub const PLAY: char = '\u{f01d}';
+    pub const PLUS: char = '\u{f016}';
     pub const SETTINGS: char = '\u{e154}';
     pub const MUSIC: char = '\u{e122}';
     pub const ALBUM: char = '\u{e494}';
     pub const RADIO: char = '\u{e142}';
-    pub const LEFT: char = '\u{e06e}';
-    pub const RIGHT: char = '\u{e06f}';
+    pub const LEFT: char = '\u{f013}';
+    pub const RIGHT: char = '\u{f014}';
     pub const X: char = '\u{e1b2}';
     pub const CHECK: char = '\u{e06c}';
-    pub const DOTS: char = '\u{e0b6}';
-    pub const CLOCK: char = '\u{e087}';
+    pub const DOTS: char = '\u{f01c}';
+    pub const CLOCK: char = '\u{f01b}';
     pub const LISTPLUS: char = '\u{e23f}';
     pub const USER: char = '\u{e19f}';
     pub const USERPLUS: char = '\u{e1a2}';
     pub const STAR: char = '\u{e176}';
     pub const FOLDER: char = '\u{e0d7}';
     pub const PENCIL: char = '\u{e1f9}';
-    pub const PR: char = '\u{e431}';
-    pub const LIST: char = '\u{e106}';
+    pub const LIST: char = '\u{f01a}';
     pub const GRID: char = '\u{e0ff}';
     pub const GRID9: char = '\u{e3b1}';
     pub const DOWN: char = '\u{e06d}';
@@ -161,7 +189,17 @@ pub mod icon {
     pub const COMPACT: char = '\u{e115}';
     pub const ARROW_DOWN: char = '\u{e042}';
     pub const ARROW_UP: char = '\u{e04a}';
-    pub const BROWSE: char = '\u{e041}';
+    pub const BROWSE: char = '\u{f011}';
+    pub const PAUSE: char = '\u{f01e}';
+    pub const PREV: char = '\u{f001}';
+    pub const NEXT: char = '\u{f002}';
+    pub const HOME_ON: char = '\u{f00f}';
+    pub const BROWSE_ON: char = '\u{f012}';
+    pub const SAVE_BIG: char = '\u{f018}';
+    pub const SAVED_BIG: char = '\u{f020}';
+    pub const SHUFFLE_BIG: char = '\u{f019}';
+    pub const LINES: char = '\u{f006}';
+    pub const MINI: char = '\u{f00b}';
 }
 
 fn glyphs(s: &str, size: f32, w: Weight) -> Rc<[(f32, usize)]> {
@@ -198,6 +236,32 @@ fn glyphs(s: &str, size: f32, w: Weight) -> Rc<[(f32, usize)]> {
 
 pub fn width(s: &str, size: f32, w: Weight) -> f32 {
     glyphs(s, size, w).last().map_or(0.0, |g| g.0)
+}
+
+pub fn balance(s: &str, px: f32, size: f32, w: Weight) -> f32 {
+    let g = glyphs(s, size, w);
+    let blank = |g: &(f32, usize)| s[..g.1].ends_with(char::is_whitespace);
+    let words: Vec<_> = g
+        .split_inclusive(blank)
+        .scan(0.0, |x, word| {
+            let end = word.iter().rfind(|g| !blank(g)).map_or(*x, |g| g.0);
+            Some((std::mem::replace(x, word.last()?.0), end))
+        })
+        .collect();
+    let lines = |px: f32| {
+        let cut = |(n, from): (u32, f32), &(x, end): &(f32, f32)| match end - from > px {
+            true => (n + 1, x),
+            false => (n, from),
+        };
+        words.iter().fold((1, 0.0), cut).0
+    };
+    let (most, wide) = (lines(px), |m: &(f32, f32)| m.1 - m.0);
+    let least = words.iter().map(wide).fold(0.0, f32::max).min(px);
+    let cut = |(lo, hi), _| match (lo + hi) / 2.0 {
+        m if lines(m) > most => (m, hi),
+        m => (lo, m),
+    };
+    (0..12).fold((least, px), cut).1.ceil() + 1.0
 }
 
 pub fn ell<'a>(s: impl Into<std::borrow::Cow<'a, str>>, px: f32, size: f32, w: Weight) -> Txt<'a> {
@@ -353,7 +417,7 @@ pub fn glass(size: f32, spacing: f32) -> text_input::Icon<Font> {
 pub fn seek(t: &Theme, s: slider::Status) -> slider::Style {
     let hot = s != slider::Status::Active;
     let mut st = slider::default(t, s);
-    st.rail.backgrounds = (if hot { ACCENT } else { TEXT }.into(), TRACK.into());
+    st.rail.backgrounds = (if hot { GREEN } else { TEXT }.into(), TRACK.into());
     st.handle.shape = slider::HandleShape::Circle { radius: 6.0 };
     st.handle.background = if hot { TEXT } else { CLEAR }.into();
     st
@@ -365,7 +429,7 @@ pub fn switch<'a, M: Clone + 'a>(on: bool, m: M) -> Btn<'a, M> {
         .padding(2)
         .width(42)
         .align_x(x);
-    let [a, h] = [[color!(0x535353), SUB], [color!(0x1db954), ACCENT]][usize::from(on)];
+    let [a, h] = [[color!(0x535353), SUB], [GREEN, ACCENT]][usize::from(on)];
     let b = button(track).padding(0).on_press(m);
     b.style(btn([a, h, h], [TEXT; 3], 12.0))
 }

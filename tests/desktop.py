@@ -832,10 +832,10 @@ def desktop(app, case):
         click(140, 308)
         wait(None, "search3", known + 1)
         top_page = pixels(page)
-        x("mousemove", 1219, 120, "sleep", 0.2, "mousedown", 1, "sleep", 0.1, "mousemove", 1219, 250,
-          "sleep", 0.1, "mousemove", 1219, 333, "sleep", 0.2)
+        x("mousemove", 1227, 120, "sleep", 0.2, "mousedown", 1, "sleep", 0.1, "mousemove", 1227, 250,
+          "sleep", 0.1, "mousemove", 1227, 333, "sleep", 0.2)
         app.send_signal(signal.SIGSTOP)
-        x("mousemove", 1219, 334, "mouseup", 1, "mousemove", 5, 5)
+        x("mousemove", 1227, 334, "mouseup", 1, "mousemove", 5, 5)
         app.send_signal(signal.SIGCONT)
         time.sleep(0.4)
         old = top_page
@@ -861,6 +861,11 @@ def desktop(app, case):
             assert len(set(pixels(dots))) > 1, "The row of the open menu does not show its buttons."
             x("key", "Escape", "sleep", 0.4)
             assert len(set(pixels(dots))) == 1, "The row of the closed menu shows its menu button."
+        x("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 17")
+        wait("list 17", "search3")
+        assert ("getPlaylist", "p17") not in requests
+        x("key", "Return")
+        wait("p17", "getPlaylist")
         x("key", "ctrl+w")
         assert app.wait(timeout=10) == 0
         return
@@ -902,12 +907,19 @@ def desktop(app, case):
             ("key", "alt+shift+h"), ("mousemove", 700, 500, "click", "--repeat", 4, 5),
             ("key", "ctrl+comma"), ("mousemove", 700, 400),
             ("click", "--repeat", 7, 5), ("click", "--repeat", 2, 4), ("key", "alt+shift+l"),
+            ("mousemove", 700, 776), ("mousemove", 560, 776), ("key", "ctrl+k"), ("key", "Down"),
+            ("mousemove", 640, 330), ("key", "Escape"),
         ]):
             x(*args)
             time.sleep(0.45)
             partial = pixels(f"{w}x{h}+0+0")
             x("windowsize", "--sync", win, w, h - 1, "sleep", 0.15, "windowsize", "--sync", win, w, h, "sleep", 0.45)
             full = pixels(f"{w}x{h}+0+0")
+            blinks = 12 if {"ctrl+k", "Down", 330} & set(args) else 0
+            while full != partial and blinks:
+                blinks -= 1
+                time.sleep(0.1)
+                full = pixels(f"{w}x{h}+0+0")
             bad = [i // 3 for i in range(0, len(full), 3) if full[i:i + 3] != partial[i:i + 3]] if full != partial else []
             assert not bad, f"{case} step {step} {args}: {len(bad)} pixels are old, first {divmod(bad[0], w)}"
         ticks = lambda: sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
@@ -927,7 +939,7 @@ def desktop(app, case):
     if case in ("get", "post"):
         wait(None, "getOpenSubsonicExtensions")
         wait(None, "getPlayQueue")
-        dot = "6x6+557+755"
+        dot = "6x6+549+756"
         off = pixels(dot)
         x("key", "ctrl+s", "sleep", 0.3)
         on = pixels(dot)
@@ -1057,7 +1069,7 @@ def desktop(app, case):
     wait("recent0")
     assert ("getCoverArt", "random0") not in requests
     assert pixels("6x9+349+390") == pixels("6x9+339+390"), "A small cover is left of its card."
-    assert pixels("3x9+361+390") == pixels("3x9+1000+390"), "The last card is not full."
+    assert pixels("3x9+361+390") == pixels("3x9+1006+390"), "The last card is not full."
     scroll(14)
     wait("random0")
     click(140, 146)
@@ -1142,7 +1154,7 @@ def desktop(app, case):
     assert removals == ["1"], removals
     x("key", "Escape")
     time.sleep(0.3)
-    x("key", "ctrl+k")
+    x("key", "ctrl+l")
     wait(None, "getGenres")
     x("type", "--delay", 10, "track")
     wait("track", "search3")
@@ -1150,6 +1162,8 @@ def desktop(app, case):
     x("key", "ctrl+a", "BackSpace")
     time.sleep(0.4)
     assert [q for m, q in requests if m == "search3"] == ["track"]
+    x("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
+    wait("recent1", "getAlbum")
     x("key", "ctrl+w")
     assert app.wait(timeout=10) == 0
     assert not writes
@@ -1235,7 +1249,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     alsa.write_text(f'''pcm.null {{ type null }}
 pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" format "raw" }}''')
                     env["ALSA_CONFIG_PATH"] = str(alsa)
-                elif case == "index":
+                elif case == "index" or case.startswith("redraw"):
                     server.queue = dict(entry=[dict(id=k, title=k, duration=60) for k in restored],
                                         current=restored[2], currentIndex=2, position=6233)
                 elif case == "keys":
@@ -1258,7 +1272,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
                     cover = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local/s1-640"
                     cover.parent.mkdir(parents=True, exist_ok=True)
                     cover.write_bytes(art)
-                    (cover.parent / "tones").write_text("s1 ff0000\n")
+                    (cover.parent / "colors").write_text("s1 ff0000\n")
                     settings.update(tray=True, notify=True)
                 elif case == "show":
                     server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120)

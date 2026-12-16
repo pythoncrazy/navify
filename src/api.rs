@@ -249,6 +249,8 @@ pub struct Song {
     pub cover: Arc<str>,
     #[serde(skip_serializing_if = "is_default")]
     pub is_dir: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub explicit: bool,
     #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
     pub artists: Arc<[Artist]>,
     #[serde(alias = "streamUrl", skip_serializing_if = "str::is_empty")]
@@ -336,6 +338,19 @@ fn normalize(v: &mut Value) {
                 && name.is_string()
             {
                 m.insert("artists".into(), json!([{"id": id, "name": name}]));
+            }
+            if let (Some(Value::Array(all)), Some(Value::String(text))) =
+                (m.get("artists"), m.get("artist"))
+                && all.len() > 1
+            {
+                let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
+                let joined = |s: &&str| names.join(s) == *text;
+                if ["/", " / ", "; ", ";", " \u{2022} "].iter().any(joined) {
+                    m.insert("artist".into(), names.join(", ").into());
+                }
+            }
+            if let Some(Value::String(s)) = m.remove("explicitStatus") {
+                m.insert("explicit".into(), s.starts_with('e').into());
             }
             if let Some(Value::Object(rg)) = m.remove("replayGain") {
                 m.extend(rg);
@@ -614,35 +629,38 @@ pub(crate) fn top<T>(
     hits.into_sorted_vec().into_iter().map(|(_, _, i)| i)
 }
 
+pub fn rank(all: &str, q: &str) -> Option<u8> {
+    if let Some(rest) = all.strip_prefix(q) {
+        return Some(u8::from(!(rest.is_empty() || rest.starts_with('\n'))));
+    }
+    if !q.split(' ').all(|w| all.contains(w)) {
+        return None;
+    }
+    let name = all.split('\n').next().unwrap_or_default();
+    let starts = |w: &str| {
+        let mut at = name.match_indices(w).map(|m| m.0);
+        at.any(|i| i == 0 || name.as_bytes()[i - 1] == b' ')
+    };
+    Some(match () {
+        _ if starts(q) => 2,
+        _ if q.split(' ').all(starts) => 3,
+        _ => 4 + u8::from(!name.contains(q)),
+    })
+}
+
 pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -> Trio {
     let q = fold(query);
     if q.is_empty() || n == 0 {
         return Trio::default();
     }
-    let words: Vec<_> = q.rsplit(' ').collect();
-    let rank = |all: &str| {
-        if let Some(rest) = all.strip_prefix(&q) {
-            return Some(u8::from(!rest.starts_with('\n')));
-        }
-        if !words.iter().all(|w| all.contains(w)) {
-            return None;
-        }
-        let in_name = all
-            .find(&q)
-            .is_some_and(|i| !all.as_bytes()[..i].contains(&b'\n'));
-        Some(2 + u8::from(!in_name))
-    };
+    let (q, word) = (&*q, q.rsplit(' ').next().unwrap_or_default());
     let ranks = |i: usize| {
         let (text, ends) = &hay[i];
-        let ends = if text.contains(words[0]) {
-            &ends[..]
-        } else {
-            &[]
-        };
+        let ends = if text.contains(word) { &ends[..] } else { &[] };
         ends.iter().scan(0u32, move |start, &end| {
             let row = &text[*start as usize..end as usize];
             *start = end;
-            Some(rank(row))
+            Some(rank(row, q))
         })
     };
     (

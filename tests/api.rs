@@ -136,6 +136,26 @@ fn song_and_album_parse_from_native_and_subsonic_json() -> Result<()> {
         assert_eq!((s.track, s.disc, s.starred, s.user_rating), (3, 2, true, 4));
         assert_eq!((s.rg.track_gain, s.rg.album_peak), (Some(-7.5), Some(1.2)));
     }
+    for (text, names, shown) in [
+        ("A/B", ["A", "B"], "A, B"),
+        ("AC/DC/B", ["AC/DC", "B"], "AC/DC, B"),
+        ("A feat. B", ["A", "B"], "A feat. B"),
+    ] {
+        let artists = names.map(|n| json!({"id": n, "name": n}));
+        let song = json!({"id": "s", "artist": text, "artists": artists});
+        assert_eq!(&*api::parse::<Song>(song)?.artist, shown);
+    }
+    for (status, explicit) in [
+        ("explicit", true),
+        ("e", true),
+        ("clean", false),
+        ("", false),
+    ] {
+        let song = json!({"id": "s", "explicitStatus": status});
+        assert_eq!(api::parse::<Song>(song)?.explicit, explicit);
+    }
+    let one = json!({"id": "s", "artist": "AC/DC", "artistId": "x"});
+    assert_eq!(&*api::parse::<Song>(one)?.artist, "AC/DC");
     let other = json!({"id": "s", "albumId": "9", "coverArt": "9"});
     assert_eq!(&*api::parse::<Song>(other)?.cover, "9");
     let bare = json!({"id": "s", "albumId": "al1", "hasCoverArt": false, "imageHash": "h"});

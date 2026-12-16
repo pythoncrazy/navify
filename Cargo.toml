@@ -84,6 +84,7 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 tokio = { workspace = true, features = ["fs"] }
 iced = { version = "0.14.0", default-features = false, features = [
     "advanced",
+    "advanced-shaping",
     "wgpu-bare",
     "tiny-skia",
     "tokio",

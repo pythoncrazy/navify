@@ -21,7 +21,7 @@ use crate::media;
 pub const PAGE: usize = 100;
 const STALE: Duration = Duration::from_secs(300);
 const KEEP: usize = 64;
-const INDEX_VERSION: u32 = 4;
+const INDEX_VERSION: u32 = 5;
 const COVER_CAP: usize = 8 * 1024 * 1024;
 const SIZES: [u32; 4] = [128, 192, 300, 640];
 pub const ICON: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/navify.png");
@@ -858,7 +858,9 @@ pub struct App {
     pub ratings: HashMap<Id, u8>,
     pub plays: HashMap<Id, u32>,
     pub search_q: String,
-    search_stop: [Option<iced::task::Handle>; 2],
+    search_stop: [Option<iced::task::Handle>; 3],
+    pub quick: Option<String>,
+    pub quick_at: usize,
     pub menu: Option<Menu>,
     pub toast: Option<(u64, String)>,
     pub toast_seq: u64,
@@ -1277,7 +1279,7 @@ impl App {
 
     pub fn lib_mini(&self) -> bool {
         let s = &self.cfg.settings;
-        let right = [48.0, s.panels.1 + 8.0][usize::from(self.panel > 0)];
+        let right = [40.0, s.panels.1 + 8.0][usize::from(self.panel > 0)];
         s.lib_collapsed || self.view_size().0 - 24.0 - s.panels.0 - right < 400.0
     }
 
@@ -1304,7 +1306,11 @@ impl App {
     }
 
     pub fn main_w(&self) -> f32 {
-        let right = [48.0, self.right_w() + 8.0][usize::from(self.panel > 0)];
+        self.pane_w().min(crate::pages::PAGE)
+    }
+
+    pub fn pane_w(&self) -> f32 {
+        let right = [40.0, self.right_w() + 8.0][usize::from(self.panel > 0)];
         self.view_size().0 - 24.0 - self.lib_w() - right
     }
 
@@ -2544,7 +2550,7 @@ impl App {
         type Known = Option<(std::path::PathBuf, HashMap<String, Color>)>;
         static KNOWN: Mutex<Known> = Mutex::new(None);
         let dec = |items: Vec<(String, u32, Result<bytes::Bytes, String>)>, s: &Session| {
-            let (file, s) = (s.cover_file("", 0).with_file_name("tones"), s.clone());
+            let (file, s) = (s.cover_file("", 0).with_file_name("colors"), s.clone());
             async move {
                 if items.is_empty() {
                     return Vec::new();
@@ -2795,38 +2801,31 @@ impl App {
         })
     }
 
-    pub(crate) fn type_search(
-        &mut self,
-        text: String,
-        finder: bool,
-        submit: bool,
-    ) -> Task<Message> {
-        let i = usize::from(finder);
+    pub(crate) fn type_search(&mut self, text: String, i: usize, submit: bool) -> Task<Message> {
+        fn input(a: &mut App, i: usize) -> &mut String {
+            match i {
+                0 => &mut a.search_q,
+                1 => a.pl_more.get_or_insert_default(),
+                _ => a.quick.get_or_insert_default(),
+            }
+        }
         self.search_stop[i] = None;
-        let input = if finder {
-            self.pl_more.get_or_insert_default()
-        } else {
-            &mut self.search_q
-        };
-        input.clone_from(&text);
+        input(self, i).clone_from(&text);
+        self.quick_at = 0;
         let q = text.trim();
-        if finder && q.is_empty() {
+        if i > 0 && q.is_empty() {
             return Task::none();
         }
         let key = format!("search:{q}");
         let immediate =
             submit || q.is_empty() || self.catalog.is_some() || self.data::<Trio>(&key).is_some();
         let run = move |a: &mut App| {
-            let current = if finder {
-                a.pl_more.as_ref()
-            } else {
-                Some(&a.search_q)
-            };
-            if current != Some(&text) {
+            let open = [true, a.pl_more.is_some(), a.quick.is_some()][i];
+            if !open || *input(a, i) != text {
                 return Task::none();
             }
             a.search_stop[i] = None;
-            if finder {
+            if i > 0 {
                 a.request(&key, 0)
             } else {
                 a.handle(Message::Search(text))
@@ -3104,6 +3103,7 @@ impl App {
         (self.menu, self.modal, self.recording, self.hover) = Default::default();
         (self.sel, self.picked, self.pl_find, self.pl_more) = Default::default();
         (self.lib_find, self.full, self.stale, self.dirty) = Default::default();
+        self.quick = None;
         (self.asked, self.catalog_at, self.home_wait) = Default::default();
         self.sidebar.take();
         self.disc_order.take();
@@ -3229,11 +3229,8 @@ impl App {
             keep.extend(crate::pages::disc_keys(self));
             keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
             keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
-            keep.extend(
-                self.pl_more
-                    .as_ref()
-                    .map(|q| format!("search:{}", q.trim())),
-            );
+            let finds = self.pl_more.iter().chain(&self.quick);
+            keep.extend(finds.map(|q| format!("search:{}", q.trim())));
             while self.cache.len() > KEEP {
                 let entries = self.cache.iter().filter(|(k, _)| {
                     !matches!(k.as_str(), "lists" | "devices" | "disk" | "songs:recent")
@@ -3387,7 +3384,8 @@ impl App {
                 return Task::none();
             }
             if let Some(q) = key.strip_prefix("search:") {
-                let live = self.route == *key || self.pl_more.as_deref().map(str::trim) == Some(q);
+                let mut finds = self.pl_more.iter().chain(&self.quick);
+                let live = self.route == *key || finds.any(|t| t.trim() == q);
                 if self.catalog.is_some() || !live && result.is_err() {
                     return Task::none();
                 }
@@ -3733,9 +3731,13 @@ impl App {
             }
             Message::Menu(kind) => {
                 let (x, y) = match *kind {
+                    MenuKind::Create if self.lib_mini() => (64.0, 128.0),
                     MenuKind::Create => (self.lib_w() - 108.0, 123.0),
                     MenuKind::User => (self.view_size().0 - 338.0, 65.0),
-                    MenuKind::View => (self.lib_w() + self.main_w() - 148.0, cursor().1 + 24.0),
+                    MenuKind::View => {
+                        let right = self.lib_w() + (self.pane_w() + self.main_w()) / 2.0;
+                        (right - 148.0, cursor().1 + 24.0)
+                    }
                     MenuKind::Disc => (crate::pages::disc_x(self), cursor().1 + 24.0),
                     MenuKind::LibSort => (self.lib_w() - 220.0, cursor().1 + 24.0),
                     _ => (cursor().0, cursor().1 + 8.0),
@@ -3771,6 +3773,7 @@ impl App {
                     (self.pl_find, self.lib_find, self.pl_more) = (None, None, None);
                 }
                 (self.menu, self.modal, self.recording, self.held) = (None, None, None, None);
+                self.quick = None;
             }
             Message::Key(c, _) if self.recording.is_some() => {
                 let id = self.recording.take().expect("a recording");
@@ -3797,6 +3800,13 @@ impl App {
                 let base = c.rsplit('+').next().filter(|_| !c.starts_with("C+"));
                 let m = match (hit, base.unwrap_or_default()) {
                     (Some(k), _) => (k.3)(),
+                    (_, "ArrowUp" | "ArrowDown") if self.quick.is_some() => {
+                        let n = crate::pages::quick(self).len().max(1);
+                        let step = if c.ends_with("Up") { n - 1 } else { 1 };
+                        self.quick_at = (self.quick_at + step) % n;
+                        let y = (self.quick_at as f32 * 64.0 - 200.0).max(0.0);
+                        return op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y });
+                    }
                     (_, "Tab") => return self.focus_move(c.contains("Shift+")),
                     (_, "ArrowUp") if open => Message::Arrow(true),
                     (_, "ArrowDown") if open => Message::Arrow(false),
@@ -4832,17 +4842,24 @@ pub fn key_label(c: &str) -> String {
 pub type KeyAction = (&'static str, &'static str, &'static str, fn() -> Message);
 
 pub const KEY_GROUPS: [(&str, usize); 4] = [
-    ("Basic", 10),
+    ("Basic", 11),
     ("Playback", 10),
     ("Navigation", 4),
     ("Layout", 3),
 ];
 
-pub const KEYS: [KeyAction; 27] = [
+pub const KEYS: [KeyAction; 28] = [
     ("new_playlist", "Create new playlist", "C+N", || {
         Message::PlNew(String::new(), Vec::new())
     }),
-    ("search", "Search", "C+K", || {
+    ("quick", "Quick search", "C+K", || {
+        task(|a| {
+            (a.menu, a.modal) = (None, Some((Arc::from(""), 8)));
+            (a.quick, a.quick_at) = (Some(String::new()), 0);
+            op::focus("layer")
+        })
+    }),
+    ("search", "Search", "C+L", || {
         task(|a| {
             let go = !a.route.starts_with("search");
             let go = go.then(|| a.update(Message::Nav("search".into())));
@@ -5094,9 +5111,7 @@ fn decode(
             .or_else(|| pick(&|c| !yellow(c), [0.3, 0.74, 1.0], [0.35, 1.0, 1.0]))
             .or_else(|| pick(&yellow, [0.3, 0.74, 1.0], [0.35, 1.0, 1.0]))
             .or_else(|| pick(&|_| true, [0.15, 0.26, 0.45], [0.05, 0.3, 0.4]))
-            .map_or(Color::from_rgb8(83, 83, 83), |c| {
-                crate::theme::legible(c.into())
-            })
+            .map_or(Color::from_rgb8(83, 83, 83), Color::from)
     });
     if aspect == 0.0 && !big && !round {
         let small = png.then(|| save(&img.into_rgba8(), false)).flatten();
@@ -5401,9 +5416,38 @@ mod tests {
             color(&[(48, yellow), (64, [216, 48, 56])]),
             [216, 48, 56, 255]
         );
-        assert_eq!(color(&[(36, yellow), (64, sky)]), [94, 158, 190, 255]);
-        let [r, g, b, _] = color(&[(64, yellow)]);
-        assert!(r > g && g > b && Color::from_rgb8(r, g, b).relative_luminance() <= 0.306);
+        assert_eq!(color(&[(36, yellow), (64, sky)]), [136, 200, 232, 255]);
+        assert_eq!(color(&[(64, yellow)]), [240, 184, 24, 255]);
+        use crate::theme::{DEEP, HEAD, limit, pale};
+        let near = |c: Color, want: [u8; 3]| {
+            let c = c.into_rgba8();
+            let off = (0..3).map(|i| c[i].abs_diff(want[i])).max();
+            assert!(off <= Some(2), "{c:?} is not {want:?}");
+        };
+        for (raw, low) in [
+            ([232, 8, 16], [101, 0, 0]),
+            ([8, 120, 176], [0, 51, 102]),
+            ([40, 160, 72], [0, 61, 0]),
+            ([88, 144, 144], [0, 59, 59]),
+            ([32, 104, 168], [0, 49, 109]),
+            ([83; 3], [53; 3]),
+            ([48, 56, 40], [48, 56, 40]),
+        ] {
+            let c = Color::from_rgb8(raw[0], raw[1], raw[2]);
+            near(limit(c, HEAD), raw);
+            near(limit(c, DEEP), low);
+        }
+        near(limit(Color::WHITE, HEAD), [153; 3]);
+        near(pale(Color::from_rgb8(8, 120, 176)), [143, 214, 255]);
+    }
+
+    #[test]
+    fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
+        let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
+        let (word, two) = (wrap("silver", 900.0), wrap("silver silver", 900.0));
+        assert!(two > 2.0 * word && two < 2.3 * word, "{word} {two}");
+        assert_eq!(wrap("silver silver silver silver", two * 1.6), two);
+        assert_eq!(wrap("silver silver", word + 1.0), word);
     }
 
     #[test]
@@ -5742,7 +5786,7 @@ mod tests {
         let old = a.cache["playlist:p"].1.clone();
         drop(a.refresh_pages(true));
         assert!(!Arc::ptr_eq(&old, &a.cache["playlist:p"].1));
-        let _ = a.type_search("Z".into(), true, false);
+        let _ = a.type_search("Z".into(), 1, false);
         assert_eq!(
             crate::pages::add_songs(&a)
                 .next()
@@ -5752,7 +5796,7 @@ mod tests {
             "a"
         );
         assert!(!a.pending.contains("search:Z#0"));
-        let _ = a.type_search("Z".into(), false, false);
+        let _ = a.type_search("Z".into(), 0, false);
         assert_eq!(a.route, "search:Z");
         loaded(&mut a, "search:Z", Trio::default());
         let kept = a.data::<Trio>("search:Z").expect("local match kept");
