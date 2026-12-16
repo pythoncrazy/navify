@@ -1,11 +1,12 @@
 use iced::Color;
-use image::{DynamicImage, GenericImageView};
+use image::{DynamicImage, imageops::FilterType};
 
 const SIDE: u32 = 112;
-const SWATCHES: usize = 16;
+const SWATCHES: usize = 20;
 
 struct Group<'a> {
-    volume: u32,
+    count: u32,
+    size: u32,
     axis: usize,
     colors: &'a mut [([u8; 3], u32)],
 }
@@ -16,19 +17,17 @@ impl<'a> Group<'a> {
             let values = colors.iter().map(|c| c.0[i]);
             values.clone().max().unwrap_or(0) - values.min().unwrap_or(0)
         });
+        let count = colors.iter().map(|c| c.1).sum();
         Self {
-            volume: span.iter().map(|&s| u32::from(s) + 1).product(),
+            count,
+            size: count * span.iter().map(|&s| u32::from(s) + 1).product::<u32>(),
             axis: (0..3).max_by_key(|&i| span[i]).expect("three channels"),
             colors,
         }
     }
 
-    fn count(&self) -> u32 {
-        self.colors.iter().map(|c| c.1).sum()
-    }
-
     fn split(self) -> [Self; 2] {
-        let half = self.count().div_ceil(2);
+        let half = self.count.div_ceil(2);
         self.colors.sort_by_key(|c| c.0[self.axis]);
         let mut seen = 0;
         let median = self.colors.iter().position(|c| {
@@ -64,16 +63,13 @@ fn usable(color: [f32; 3]) -> bool {
 }
 
 pub(super) fn accent(img: &DynamicImage) -> Color {
-    let mut samples = Vec::with_capacity((SIDE * SIDE) as usize);
-    if img.width() > 0 && img.height() > 0 {
-        let middle = |i: u32, length: u32| (2 * i + 1) * length / (2 * SIDE);
-        for y in (0..SIDE).map(|y| middle(y, img.height())) {
-            for x in (0..SIDE).map(|x| middle(x, img.width())) {
-                let [r, g, b, _] = img.get_pixel(x, y).0;
-                samples.push([r >> 3, g >> 3, b >> 3]);
-            }
-        }
-    }
+    let small = img
+        .resize_exact(SIDE, SIDE, FilterType::Triangle)
+        .into_rgb8();
+    let mut samples: Vec<_> = small
+        .pixels()
+        .map(|pixel| pixel.0.map(|c| c >> 3))
+        .collect();
     samples.sort_unstable();
     let mut colors: Vec<_> = samples
         .chunk_by(|a, b| a == b)
@@ -83,7 +79,7 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
 
     let mut groups = vec![Group::new(&mut colors)];
     while groups.len() < SWATCHES {
-        let largest = (0..groups.len()).max_by_key(|&i| groups[i].volume);
+        let largest = (0..groups.len()).max_by_key(|&i| groups[i].size);
         let group = groups.swap_remove(largest.expect("a group"));
         if group.colors.len() < 2 {
             groups.push(group);
@@ -93,7 +89,7 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     }
     let swatches = groups.iter().filter(|group| !group.colors.is_empty());
     let swatches = swatches.map(|group| {
-        let count = group.count();
+        let count = group.count;
         let mean = [0, 1, 2].map(|i| {
             let total: u32 = group.colors.iter().map(|c| u32::from(c.0[i]) * c.1).sum();
             ((total + count / 2) / count) as u8
@@ -101,22 +97,16 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
         (rgb(mean), count as f32)
     });
     let swatches: Vec<_> = swatches.filter(|swatch| usable(swatch.0)).collect();
-    let top = swatches.iter().map(|swatch| swatch.1).fold(0.0, f32::max);
     let score = |&(color, count): &([f32; 3], f32)| {
         let (hue, saturation, light) = hsl(color);
-        let share = count / top;
+        let share = count / (SIDE * SIDE) as f32;
         if !(0.2..=0.8).contains(&light) {
             return share - 10.0;
         }
-        let warm = if (25.0..=65.0).contains(&hue) {
-            0.2
-        } else {
-            0.0
-        };
-        0.2 * (share / 0.3).min(1.0)
-            - 0.3 * (saturation - 0.9).abs()
-            - 0.5 * (light - 0.45).abs()
-            - warm
+        0.2 * (share / 0.2).min(1.0)
+            - 0.2 * (saturation - 0.9).abs()
+            - 0.35 * (light - 0.5).abs()
+            - f32::from((25.0..=65.0).contains(&hue)) * 0.15
     };
     let best = swatches.iter().max_by(|a, b| score(a).total_cmp(&score(b)));
     best.map_or(Color::from_rgb8(83, 83, 83), |swatch| swatch.0.into())
