@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom};
 
 use symphonia_core::errors::Result;
-use symphonia_core::io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered};
+use symphonia_core::io::{MediaSource, MediaSourceStream, ReadBytes};
 
 use super::logical::{InspectState, LogicalStream};
 use super::page::*;
@@ -56,10 +56,9 @@ pub fn probe(
         if page.next_page(reader).is_err() { break; }
         current = &page;
     }
-    if at != start
-        || reader.pos().abs_diff(original) >= isize::MAX as u64
-        || reader.seek_buffered(original) != original
-    {
+    if at == start {
+        return_to(reader, original)?;
+    } else {
         reader.seek(SeekFrom::Start(original))?;
     }
     Ok(upper)

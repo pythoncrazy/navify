@@ -5,9 +5,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::io::{Seek, SeekFrom};
+
 use symphonia_core::checksum::Crc32;
 use symphonia_core::errors::{Error, Result, decode_error};
-use symphonia_core::io::{BufReader, Monitor, ReadBytes, SeekBuffered};
+use symphonia_core::io::{BufReader, MediaSourceStream, Monitor, ReadBytes, SeekBuffered};
 
 use log::warn;
 
@@ -15,6 +17,14 @@ const OGG_PAGE_MARKER: [u8; 4] = *b"OggS";
 const OGG_PAGE_HEADER_SIZE: usize = 27;
 
 pub const OGG_PAGE_MAX_SIZE: usize = OGG_PAGE_HEADER_SIZE + 255 + 255 * 255;
+
+/// Moves the reader to an absolute position. Seeks the source only if the buffer does not have it.
+pub fn return_to(reader: &mut MediaSourceStream<'_>, pos: u64) -> std::io::Result<()> {
+    if reader.pos().abs_diff(pos) >= isize::MAX as u64 || reader.seek_buffered(pos) != pos {
+        reader.seek(SeekFrom::Start(pos))?;
+    }
+    Ok(())
+}
 
 #[derive(Copy, Clone, Default)]
 pub struct PageHeader {
@@ -180,7 +190,6 @@ impl Page {
 #[cfg(test)]
 #[test]
 fn a_short_page_cannot_expose_old_packet_bytes() {
-    use symphonia_core::io::MediaSourceStream;
     let mut data = [0u8; 30];
     data[..4].copy_from_slice(&OGG_PAGE_MARKER);
     data[26..].copy_from_slice(&[1, 4, 8, 9]);

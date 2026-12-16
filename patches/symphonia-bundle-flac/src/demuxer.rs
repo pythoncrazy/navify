@@ -31,7 +31,8 @@ use super::parser::PacketParser;
 /// The FLAC start of stream marker: "fLaC" in ASCII.
 const FLAC_STREAM_MARKER: [u8; 4] = *b"fLaC";
 
-const NEAR: f64 = 262_144.0;
+/// The byte range that a linear scan reads in place of one more seek.
+const LINEAR_SCAN_LEN: f64 = 262_144.0;
 
 const FLAC_FORMAT_INFO: FormatInfo = FormatInfo {
     format: FORMAT_ID_FLAC,
@@ -268,7 +269,7 @@ impl FormatReader for FlacReader<'_> {
             let rate = span as f64 / until.saturating_sub(from).max(1) as f64;
             let delta = if steps < 3 && until > from {
                 let estimate = target.saturating_sub(from) as f64 * rate;
-                ((estimate - NEAR / 4.0).max(0.0) as u64).min(span - 8096)
+                ((estimate - LINEAR_SCAN_LEN / 4.0).max(0.0) as u64).min(span - 8096)
             }
             else {
                 span / 2
@@ -293,7 +294,7 @@ impl FormatReader for FlacReader<'_> {
                 Ok(frame) if ts < frame.next_ts() => return found(frame.ts),
                 Ok(frame) => {
                     (lo, from) = (probe, frame.next_ts().get());
-                    if steps <= 3 && target.saturating_sub(from) as f64 * rate < NEAR / 2.0 {
+                    if steps <= 3 && target.saturating_sub(from) as f64 * rate < LINEAR_SCAN_LEN / 2.0 {
                         break;
                     }
                 }
