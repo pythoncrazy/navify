@@ -89,8 +89,10 @@ type Value = Box<dyn RefArg>;
 struct Metadata {
     id: dbus::Path<'static>,
     duration: Option<i64>,
-    artist: Option<String>,
-    texts: [(&'static str, Option<String>); 3],
+    artist: Option<Vec<String>>,
+    title: Option<String>,
+    album: Option<String>,
+    cover_url: Option<String>,
 }
 
 struct State {
@@ -112,37 +114,34 @@ impl From<MediaMetadata<'_>> for Metadata {
             || "/org/mpris/MediaPlayer2/TrackList/NoTrack".into(),
             |id| format!("/org/navify/track/{}", hex(id)),
         );
-        let duration = value.duration.map(|d| d.as_micros());
-        let texts = [
-            ("mpris:artUrl", value.cover_url),
-            ("xesam:title", value.title),
-            ("xesam:album", value.album),
-        ];
+        let micros = |d: Duration| d.as_micros().min(i64::MAX as u128) as i64;
         Self {
             id: path.into(),
-            duration: duration.map(|micros| micros.min(i64::MAX as u128) as i64),
-            artist: value.artist.map(str::to_owned),
-            texts: texts.map(|(key, text)| (key, text.map(str::to_owned))),
+            duration: value.duration.map(micros),
+            artist: value.artist.map(|artist| vec![artist.to_owned()]),
+            title: value.title.map(str::to_owned),
+            album: value.album.map(str::to_owned),
+            cover_url: value.cover_url.map(str::to_owned),
         }
     }
 }
 
 impl Metadata {
     fn properties(&self) -> PropMap {
-        let mut properties: Vec<(&str, Value)> = vec![("mpris:trackid", Box::new(self.id.clone()))];
-        if let Some(duration) = self.duration {
-            properties.push(("mpris:length", Box::new(duration)));
+        fn known<T: RefArg + Clone + 'static>(value: &Option<T>) -> Option<Value> {
+            Some(Box::new(value.clone()?))
         }
-        if let Some(artist) = &self.artist {
-            properties.push(("xesam:artist", Box::new(vec![artist.clone()])));
-        }
-        for (key, text) in &self.texts {
-            let text = text.clone().map(|text| (*key, Box::new(text) as Value));
-            properties.extend(text);
-        }
+        let properties = [
+            ("mpris:trackid", known(&Some(self.id.clone()))),
+            ("mpris:length", known(&self.duration)),
+            ("mpris:artUrl", known(&self.cover_url)),
+            ("xesam:title", known(&self.title)),
+            ("xesam:album", known(&self.album)),
+            ("xesam:artist", known(&self.artist)),
+        ];
         let properties = properties.into_iter();
         properties
-            .map(|(key, value)| (key.to_owned(), Variant(value)))
+            .filter_map(|(key, value)| Some((key.to_owned(), Variant(value?))))
             .collect()
     }
 }

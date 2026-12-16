@@ -18,14 +18,9 @@ pub enum Command {
     Quit,
 }
 
-struct Play {
-    target: Preload,
-    open_source: Option<Source>,
-}
-
 #[derive(Default)]
 struct Batch {
-    play: Option<Play>,
+    play: Option<(Preload, Option<Source>)>,
     seek: Option<f32>,
     warm_rate: u32,
 }
@@ -119,10 +114,10 @@ impl Engine {
             }
         }
         self.open_output(&mut batch, new_play);
-        if let Some(play) = batch.play.take()
+        if let Some((target, open_source)) = batch.play.take()
             && self.is_last_play()
         {
-            self.start(play);
+            self.start(target, open_source);
             self.open_output(&mut batch, new_play);
         }
         if !self.paused {
@@ -219,12 +214,12 @@ impl Engine {
                     self.turn = turn;
                     self.shared.hold_pos(secs);
                     match &mut batch.play {
-                        Some(play) => (play.target.at, play.target.opening) = (secs, None),
+                        Some((target, _)) => (target.at, target.opening) = (secs, None),
                         None => batch.seek = Some(secs),
                     }
                 }
                 Command::Gain(gain) => {
-                    let planned = batch.play.as_mut().map(|play| &mut play.target.track);
+                    let planned = batch.play.as_mut().map(|(target, _)| &mut target.track);
                     let latest = self.mixer.latest_mut().map(|source| &mut source.track);
                     if let Some(track) = planned.or(latest) {
                         track.gain = gain;
@@ -288,10 +283,7 @@ impl Engine {
             Some(preload) => Preload { track, ..preload },
             None => Preload::new(track, at),
         };
-        batch.play = Some(Play {
-            target,
-            open_source,
-        });
+        batch.play = Some((target, open_source));
         self.shared.hold_pos(at);
     }
 
@@ -311,7 +303,7 @@ impl Engine {
 
     fn open_output(&mut self, batch: &mut Batch, new_play: bool) {
         let rate = match (&batch.play, &self.mixer.current) {
-            (Some(play), _) => play.target.track.rate,
+            (Some((target, _)), _) => target.track.rate,
             (None, Some(source)) => source.codec.rate as u32,
             _ => batch.warm_rate,
         };
@@ -349,15 +341,16 @@ impl Engine {
         }
     }
 
-    fn start(&mut self, play: Play) {
-        let (target, io) = (play.target, &self.io);
+    fn start(&mut self, target: Preload, open_source: Option<Source>) {
         self.interrupt_after(Turn {
             seek: NEVER,
             ..self.turn
         });
-        let source = match play.open_source {
-            Some(source) => source.with_track(target.track).moved_to(io, target.at),
-            None => Preload::take(&mut Some(target), io).expect("a track"),
+        let source = match open_source {
+            Some(source) => source
+                .with_track(target.track)
+                .moved_to(&self.io, target.at),
+            None => Preload::take(&mut Some(target), &self.io).expect("a track"),
         };
         self.mixer.current = source.map_err(|e| self.fail(e)).ok();
         self.interrupt_after(self.turn);
