@@ -49,7 +49,10 @@ impl App {
     }
 
     pub fn library_width(&self) -> f32 {
-        [self.cfg.settings.panels.0, 72.0][usize::from(self.library_is_narrow())]
+        match self.library_is_narrow() {
+            true => 72.0,
+            false => self.cfg.settings.panels.0,
+        }
     }
 
     pub fn lib_top(&mut self) -> Task<Message> {
@@ -81,7 +84,10 @@ impl App {
     }
 
     fn panel_space(&self) -> f32 {
-        [40.0, self.right_w() + 8.0][usize::from(self.panel > 0)]
+        match self.panel > 0 {
+            true => self.right_w() + 8.0,
+            false => 40.0,
+        }
     }
 
     pub fn main_w(&self) -> f32 {

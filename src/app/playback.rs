@@ -35,14 +35,15 @@ impl App {
         let s = self.session.as_ref().expect("playback needs a session");
         let format = Some(st.transcode_format.as_str()).filter(|f| !f.is_empty());
         let (url, transcoded) = s.stream_url(song, format, st.transcode_max_bitrate);
+        let opus = format == Some("opus");
         Track {
             id: song.id.to_string(),
             url,
             gain: self.gain(song),
             transcoded,
             duration: song.duration,
-            rate: [song.sampling_rate, 48_000][usize::from(format == Some("opus"))],
-            kbps: [song.bit_rate, 0][usize::from(transcoded)],
+            rate: if opus { 48_000 } else { song.sampling_rate },
+            kbps: if transcoded { 0 } else { song.bit_rate },
         }
     }
 
@@ -384,7 +385,10 @@ impl App {
     }
 
     pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
-        let mode = [self.cfg.settings.play_mode, mode][usize::from(mode > 0)];
+        let mode = match mode > 0 {
+            true => mode,
+            false => self.cfg.settings.play_mode,
+        };
         let (shuffled, add, next) = (mode == 1 || self.shuffle.is_some(), mode >= 2, mode == 3);
         if row.is_none() {
             self.menu = None;

@@ -24,7 +24,10 @@ impl App {
                         Some(song) => song.album.to_string(),
                         None => "Liked Songs".into(),
                     };
-                    self.panel = [panel::PLAYING, panel::QUEUE][usize::from(setup == "queue")];
+                    self.panel = match setup == "queue" {
+                        true => panel::QUEUE,
+                        false => panel::PLAYING,
+                    };
                     let lyrics = first.map(|s| format!("lyrics:{}", s.id));
                     task = lyrics.and_then(|key| self.request(&key, 0));
                     let recent = self.data::<Home>("home").and_then(|home| home[0].first());
@@ -41,7 +44,10 @@ impl App {
                 "modal1" | "modal2" => {
                     let lib = self.data::<Lib>("lib").expect("the library is loaded");
                     let id = lib.playlists[0].id.clone();
-                    let kind = [modal::DELETE, modal::EDIT][usize::from(setup == "modal1")];
+                    let kind = match setup == "modal1" {
+                        true => modal::EDIT,
+                        false => modal::DELETE,
+                    };
                     task = self.open_modal(id, kind);
                 }
                 "lyrics" if !songs.is_empty() => {

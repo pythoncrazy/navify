@@ -300,7 +300,10 @@ impl App {
                 total.unwrap_or((p.song_count + count, p.duration + duration));
         });
         self.edit::<Lists>("lists", |l| drop(l.remove(&id)));
-        let verb = ["Removed from", "Added to"][usize::from(rm.is_empty())];
+        let verb = match rm.is_empty() {
+            true => "Added to",
+            false => "Removed from",
+        };
         let name = self.playlist(&id).map_or("", |p| &p.name);
         let note = format!("{verb} {name}.");
         let pid = id.clone();

@@ -33,7 +33,10 @@ pub(super) fn key_event(
 }
 
 pub fn key_label(combo: &str) -> String {
-    let command = ["Ctrl+", "Cmd+"][usize::from(cfg!(target_os = "macos"))];
+    let command = match cfg!(target_os = "macos") {
+        true => "Cmd+",
+        false => "Ctrl+",
+    };
     combo
         .replace("C+", command)
         .replace("ArrowLeft", "\u{2190}")

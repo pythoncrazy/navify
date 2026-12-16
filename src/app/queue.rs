@@ -228,7 +228,7 @@ impl App {
                 *row += row32(added);
             }
             let end = order.len();
-            let position = [end, end.min(self.index + 1)][usize::from(next)];
+            let position = if next { end.min(self.index + 1) } else { end };
             let rows = match next {
                 true => (at..at + added).map(row32).collect(),
                 false => shuffle(at..at + added, usize::MAX),
