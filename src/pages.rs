@@ -8,7 +8,8 @@ use iced::{border, color, gradient, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
-    App, Home, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, pressed_mods, set, task,
+    App, Home, LARGE, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, pressed_mods, set,
+    task,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
@@ -16,7 +17,7 @@ use crate::theme::{across, down, fill, icon, link_btn, pairs, press, square, sub
 use crate::view::dialog::{ARTIST_DETAILS, DELETE_PLAYLIST, EDIT_PLAYLIST, SONG_DETAILS};
 use crate::view::{El, Input, Mode, SONGS_BG, album_of, art, artists_line, back, bands, btn};
 use crate::view::{
-    byline, cover, fmt_dur, fmt_long, fmt_n, focus_btn, go, grow, hovered, icon_btn,
+    byline, cover, fmt_dur, fmt_long, fmt_n, focus_btn, go, grow, hovered, icon_btn, large_cover,
 };
 use crate::view::{layer_btn, liked_art, media, open_menu, picker, pill, rise, scroll, shade, tag};
 use crate::view::{tip, tool_btn, track_hover, wrap};
@@ -69,6 +70,7 @@ fn route_kind(app: &App) -> &str {
 }
 
 fn head_color(app: &App, id: &str) -> Color {
+    app.image(id, LARGE);
     app.covers.color(id).unwrap_or(GREY)
 }
 

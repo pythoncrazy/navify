@@ -82,7 +82,7 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
     let height = grid_y(app) - PAD - 40.0;
     let title = container(huge(name, app.main_w() - 2.0 * PAD)).padding(PAD);
     let title = title.width(Fill).height(height).align_bottom(height);
-    let stops = [(0.0, color), (1.0, theme::limit(color, theme::DEEP))];
+    let stops = [(0.0, color), (1.0, theme::deep(color))];
     let body = down![0;
         Space::new().height(PAD), container(heading("Albums", None)).height(32),
         Space::new().height(8), album_grid(app)

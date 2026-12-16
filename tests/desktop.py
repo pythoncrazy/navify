@@ -1106,7 +1106,7 @@ def case_tray():
     cover = Path(tmp) / "tray cache/navify/covers/local/s1-640"
     cover.parent.mkdir(parents=True, exist_ok=True)
     cover.write_bytes(icon_png)
-    (cover.parent / "accents").write_text("s1 ff0000\n")
+    (cover.parent / "colors").write_text("s1 ff0000\n")
     settings.update(tray=True, notify=True)
     yield
     wait("s1", "stream")

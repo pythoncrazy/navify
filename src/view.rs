@@ -13,7 +13,7 @@ use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Info, Playlist, Song};
 use crate::app::{
-    App, DOWN, Lib, Menu, MenuKind, Message, act, contains, key_label, pressed_mods, set,
+    App, DOWN, LARGE, Lib, Menu, MenuKind, Message, act, contains, key_label, pressed_mods, set,
 };
 use crate::pages::{self, ADD_PANEL, ARTIST, DEVICE_PANEL, DOT, PLAYING_PANEL, QUEUE_PANEL, SONG};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
@@ -178,8 +178,16 @@ pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background>) ->
 }
 
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
+    framed(app.image(id, app.bucket(size)), size, round)
+}
+
+pub fn large_cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
+    framed(app.image(id, LARGE), size, round)
+}
+
+fn framed(photo: Option<image::Handle>, size: f32, round: bool) -> El<'static> {
     let radius = either(round, size / 2.0, corner_radius(size));
-    if let Some(handle) = app.image(id, app.bucket(size)) {
+    if let Some(handle) = photo {
         let image = image(handle).width(size).height(size).border_radius(radius);
         return image.content_fit(ContentFit::Cover).into();
     }
@@ -410,7 +418,10 @@ fn full_screen(app: &App) -> El<'_> {
         let width = app.view_size().0 - 428.0;
         let title = ell(&*s.title, width, 64.0, Black);
         let artists = artists_line(&s.artists, 24.0, width, TEXT);
-        let info = row![cover(app, &s.cover, 300.0, false), down![8; title, artists]];
+        let info = row![
+            large_cover(app, &s.cover, 300.0, false),
+            down![8; title, artists]
+        ];
         info.spacing(32).align_y(iced::Bottom)
     });
     let body = down![0; source, Space::new().height(Fill), info];

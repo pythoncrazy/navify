@@ -61,7 +61,8 @@ pub fn dim(c: Color, k: f32) -> Color {
 }
 
 pub const HEAD: f32 = 0.2927;
-pub const DEEP: f32 = 0.0238;
+pub const BASE: f32 = 0.068;
+pub const DEEP: f32 = 0.0232;
 
 const RGB_TO_LMS: [[f32; 3]; 3] = [
     [0.41222146, 0.53633255, 0.051445995],
@@ -88,27 +89,47 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
         return color;
     }
     let mul = |m: [[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+    let lab = |rgb| mul(LMS_TO_LAB, mul(RGB_TO_LMS, rgb).map(f32::cbrt));
     let [r, g, b, _] = color.into_linear();
-    let [_, a, b] = mul(LMS_TO_LAB, mul(RGB_TO_LMS, [r, g, b]).map(f32::cbrt));
-    let (a, b) = (a * chroma, b * chroma);
+    let [_, a, b] = lab([r, g, b]).map(|v| v * chroma);
     let with_lightness = |l: f32| {
-        let lms = [
-            l + 0.39633778 * a + 0.21580376 * b,
-            l - 0.105561346 * a - 0.06385417 * b,
-            l - 0.08948418 * a - 1.2914855 * b,
-        ];
-        let [r, g, b] = mul(LMS_TO_RGB, lms.map(|v| v.powi(3))).map(|v| v.clamp(0.0, 1.0));
+        let scaled = |k: f32| {
+            let (a, b) = (a * k, b * k);
+            let lms = [
+                l + 0.39633778 * a + 0.21580376 * b,
+                l - 0.105561346 * a - 0.06385417 * b,
+                l - 0.08948418 * a - 1.2914855 * b,
+            ];
+            let rgb = mul(LMS_TO_RGB, lms.map(|v| v.powi(3)));
+            let clipped = rgb.map(|v| v.clamp(0.0, 1.0));
+            let [x, y, z] = lab(clipped);
+            let error = (x - l).hypot(y - a).hypot(z - b);
+            (clipped, rgb == clipped || error < 0.02)
+        };
+        let fit = |(low, high), _| match (low + high) / 2.0 {
+            k if scaled(k).1 => (k, high),
+            k => (low, k),
+        };
+        let whole = scaled(1.0);
+        let [r, g, b] = match whole.1 {
+            true => whole.0,
+            false => scaled((0..12).fold((0.0, 1.0), fit).0).0,
+        };
         Color::from_linear_rgba(r, g, b, 1.0)
     };
     let halve = |(low, high), _| match (low + high) / 2.0 {
         l if luma(with_lightness(l)) > max_luma => (low, l),
         l => (l, high),
     };
-    with_lightness((0..16).fold((-1.0, 1.0), halve).0)
+    with_lightness((0..16).fold((0.0, 1.0), halve).0)
 }
 
 pub fn limit(c: Color, y: f32) -> Color {
     level(c, y, 1.0)
+}
+
+pub fn deep(c: Color) -> Color {
+    limit(limit(c, BASE), DEEP)
 }
 
 pub fn pale(c: Color) -> Color {

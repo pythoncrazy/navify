@@ -93,7 +93,7 @@ pub(super) fn find_box<'a>(
 
 fn banner_hero<'a>(app: &App, key: &str, title: &'a str, meta: El<'a>, under: El<'a>) -> El<'a> {
     let height = banner_h(app);
-    let photo = app.image(key, 640).map(|handle| {
+    let photo = app.image(key, LARGE).map(|handle| {
         let photo = image(handle).width(Fill).height(height);
         photo.content_fit(ContentFit::Fill)
     });
@@ -137,7 +137,7 @@ fn is_empty_list(app: &App) -> bool {
 }
 
 pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
-    let low = theme::limit(page.color, theme::DEEP);
+    let low = theme::deep(page.color);
     let colors = [(0.0, theme::limit(page.color, theme::HEAD)), (1.0, low)];
     let tools = std::mem::take(&mut page.tools);
     let hero = match banner(app) {
@@ -197,7 +197,10 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let liked = app.star_state(ALBUM, &album.id).unwrap_or(album.starred);
     let heart = heart_btn(ALBUM, &album.id, liked, 32.0);
     let page = Page {
-        art: wrap(cover(app, &album.cover, art_px(app), false), Mode::Glow),
+        art: wrap(
+            large_cover(app, &album.cover, art_px(app), false),
+            Mode::Glow,
+        ),
         kind: release_kind(album).0,
         title: &album.name,
         meta: across![0; lead, sub(rest, 14.0)].into(),
@@ -226,7 +229,10 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
     });
     let menu = MenuKind::Playlist(playlist.clone());
     let page = Page {
-        art: wrap(cover(app, &playlist.cover, art_px(app), false), Mode::Glow),
+        art: wrap(
+            large_cover(app, &playlist.cover, art_px(app), false),
+            Mode::Glow,
+        ),
         kind: either(playlist.public, "Public Playlist", "Private Playlist"),
         title: &playlist.name,
         meta: meta.spacing(8).into(),
@@ -419,7 +425,7 @@ pub(super) fn empty_state<'a>(
 
 fn sticky_bar<'a>(content: impl Into<El<'a>>, color: Color) -> El<'a> {
     let content = container(content).padding([0, 16]).center_y(64);
-    let style = fill(theme::limit(color, theme::DEEP), 0.0);
+    let style = fill(theme::deep(color), 0.0);
     container(centered(content.width(Fill))).style(style).into()
 }
 

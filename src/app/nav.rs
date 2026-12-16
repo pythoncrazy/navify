@@ -160,7 +160,6 @@ impl App {
             "artist" => self.find_artist(id).map(|a| a.cover.clone()),
             _ => None,
         };
-        let size = self.bucket(crate::pages::art_px(self));
         let parts = ["top", "info"].map(|part| format!("{part}:{id}"));
         let parts = parts.into_iter().filter(|_| kind == "artist");
         let page = (!in_index).then(|| key.clone());
@@ -173,7 +172,7 @@ impl App {
             let page = in_index.then(|| key.clone());
             let pages = a.request_all(banner.clone().into_iter().chain(page));
             let cover = cover.as_deref();
-            let cover = cover.map(|id| (a.cover_key(id).to_owned(), size));
+            let cover = cover.map(|id| (a.cover_key(id).to_owned(), LARGE));
             batch![pages, a.want_covers(cover.as_slice())]
         };
         batch![now, later(HOVER_DELAY, task(rest))]

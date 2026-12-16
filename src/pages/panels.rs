@@ -69,7 +69,7 @@ fn lyrics_preview<'a>(app: &'a App, song: &'a Song) -> Option<El<'a>> {
     let lines = lyrics.lines[line.unwrap_or(0)..].iter();
     let lines = lines.filter(|(_, text)| !text.is_empty()).take(3);
     let color = head_color(app, &song.cover);
-    let (pale, low) = (theme::pale(color), theme::limit(color, theme::DEEP));
+    let (pale, low) = (theme::pale(color), theme::deep(color));
     let lines = lines.map(|(_, text)| bold(text, 24.0).color(pale).into());
     let shade = bands(&[(0.0, low.scale_alpha(0.0)), (1.0, low)]);
     let shade = container(container(shade).height(32)).align_bottom(Fill);
@@ -107,7 +107,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         panel_card(down![12; row![bold("Next in queue", 16.0).width(Fill), open], row])
     });
     let body = down![16;
-        cover(app, &song.cover, width, false), info.padding(padding::top(2).bottom(8)),
+        large_cover(app, &song.cover, width, false), info.padding(padding::top(2).bottom(8)),
         lyrics_preview(app, song), about,
         (!is_station && !song.artists.is_empty()).then(|| credits(app, song)), next
     ];

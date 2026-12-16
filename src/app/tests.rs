@@ -119,7 +119,7 @@ fn rows(a: &App, key: &str) -> String {
 
 fn cover(bytes: usize) -> Decoded {
     let image = image::Handle::from_rgba(1, 1, vec![0; 4]);
-    (Color::BLACK, image, bytes)
+    (Some(Color::BLACK), image, bytes)
 }
 
 fn is_empty(task: Effect) -> bool {
@@ -221,26 +221,27 @@ fn compact_rows_and_recent_covers_follow_the_view() {
 
 #[test]
 fn the_header_color_keeps_white_text_readable() {
-    use crate::theme::{DEEP, HEAD, limit, pale};
+    use crate::theme::{HEAD, deep, limit, pale};
     use ::image::{ImageFormat, Rgb, RgbImage};
-    let color = |parts: &[(u32, [u8; 3])]| {
+    let paint = |parts: &[(u32, [u8; 3])], size| {
         let part = |x| parts.iter().find(|part| x < part.0).expect("a part").1;
         let img = RgbImage::from_fn(64, 64, |x, _| Rgb(part(x)));
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
         let file = std::path::Path::new("/dev/null/cover");
-        let cover = decode(png.into_inner().into(), "x", 64, None, file);
-        cover.expect("a cover").0.into_rgba8()
+        let cover = decode(png.into_inner().into(), "x", size, None, file);
+        cover.expect("a cover").0.map(Color::into_rgba8)
     };
+    assert_eq!(paint(&[(64, [8, 120, 176])], 300), None);
+    let color = |parts: &[_]| paint(parts, 640).expect("a color");
     let (yellow, sky, red) = ([240, 184, 24], [136, 200, 232], [216, 48, 56]);
-    assert_eq!(color(&[(48, yellow), (64, red)]), [216, 48, 56, 255]);
+    assert_eq!(color(&[(48, yellow), (64, red)]), [240, 184, 24, 255]);
     assert_eq!(color(&[(36, yellow), (64, sky)]), [136, 200, 232, 255]);
     assert_eq!(color(&[(64, yellow)]), [240, 184, 24, 255]);
-    let (pink, orange, blue) = ([224, 112, 120], [240, 168, 96], [8, 120, 176]);
-    assert_eq!(
-        color(&[(26, pink), (52, orange), (64, blue)]),
-        [8, 120, 176, 255]
-    );
+    let (skin, blue, dark) = ([200, 144, 120], [8, 120, 176], [24, 40, 48]);
+    assert_eq!(color(&[(60, skin), (64, blue)]), [8, 120, 176, 255]);
+    assert_eq!(color(&[(60, dark), (64, red)]), [216, 48, 56, 255]);
+    assert_eq!(color(&[(64, [56; 3])]), [83, 83, 83, 255]);
     assert_eq!(color(&[(64, [0; 3])]), [83, 83, 83, 255]);
     let near = |c: Color, want: [u8; 3]| {
         let c = c.into_rgba8();
@@ -258,7 +259,7 @@ fn the_header_color_keeps_white_text_readable() {
     ] {
         let c = Color::from_rgb8(raw[0], raw[1], raw[2]);
         near(limit(c, HEAD), raw);
-        near(limit(c, DEEP), low);
+        near(deep(c), low);
     }
     near(limit(Color::WHITE, HEAD), [153; 3]);
     near(pale(Color::from_rgb8(8, 120, 176)), [143, 214, 255]);

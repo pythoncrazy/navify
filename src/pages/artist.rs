@@ -296,7 +296,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
 fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
     let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
     let key = format!("b{}:{}", (width / 51.6).round(), artist.cover);
-    let photo = app.image(&key, 640).map(|handle| {
+    let photo = app.image(&key, LARGE).map(|handle| {
         let photo = image(handle).width(width).height(ABOUT_HEIGHT);
         photo.border_radius(8.0).content_fit(ContentFit::Fill)
     });
@@ -346,7 +346,7 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
     let body = body.padding(padding::bottom(PAD * 2.0));
     let counts: Vec<_> = artist_counts(artist).collect();
     let banner = banner(app);
-    let face = || cover(app, &artist.cover, art_px(app), true);
+    let face = || large_cover(app, &artist.cover, art_px(app), true);
     let face = banner.is_none().then(face);
     let follow = follow_btn(app, &artist.id, artist.starred);
     let page = Page {

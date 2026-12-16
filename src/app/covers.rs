@@ -8,12 +8,13 @@ use tokio::sync::Semaphore;
 use super::*;
 
 pub(super) const COVER_CAP: usize = 8 * 1024 * 1024;
-pub(super) const SIZES: [u32; 4] = [128, 192, 300, 640];
+pub(super) const SIZES: [u32; 4] = [128, 192, 300, LARGE];
 const THUMB: u32 = 192;
+pub const LARGE: u32 = 640;
 pub(super) const MEDIA_ART: f32 = 56.0;
 
 type Visible = Mutex<HashMap<String, String>>;
-pub(super) type Decoded = (Color, image::Handle, usize);
+pub(super) type Decoded = (Option<Color>, image::Handle, usize);
 type CoverId = (String, u32);
 type Loaded<T> = (CoverId, Result<T, String>);
 
@@ -26,7 +27,7 @@ struct Slot {
 struct Entry {
     hash: String,
     slots: [Option<Slot>; 4],
-    color: Color,
+    color: Option<Color>,
 }
 
 #[derive(Default)]
@@ -81,7 +82,7 @@ impl Covers {
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
-        self.map.get(bare(id)).map(|entry| entry.color)
+        self.map.get(bare(id))?.color
     }
 
     pub fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
@@ -92,12 +93,13 @@ impl Covers {
             slots: Default::default(),
             color,
         });
-        entry.color = color;
         if !hash.is_empty() && entry.hash != hash {
             let freed = entry.slots.iter_mut().filter_map(Option::take);
             self.bytes -= freed.map(|slot| slot.bytes).sum::<usize>();
             entry.hash = hash.to_string();
+            entry.color = None;
         }
+        entry.color = color.or(entry.color);
         let used = self.tick;
         let old = entry.slots[slot(size)].replace(Slot { used, image, bytes });
         self.bytes = self.bytes + bytes - old.map_or(0, |slot| slot.bytes);
@@ -146,6 +148,7 @@ pub(super) fn decode(
 ) -> Result<Decoded, String> {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
+    let paint = color.is_none() && size >= LARGE;
     let round = key.starts_with("o:");
     let banner = key.strip_prefix('b').and_then(|key| key.split_once(':'));
     let banner = banner.and_then(|(tenths, _)| tenths.parse::<f32>().ok());
@@ -155,8 +158,10 @@ pub(super) fn decode(
     };
     let plain = aspect.is_none() && !round;
     let reader = || ImageReader::new(Cursor::new(&raw)).with_guessed_format();
+    let png = raw.starts_with(b"\x89PNG");
     if plain
-        && let Some(color) = color
+        && !paint
+        && (color.is_some() || !png)
         && let Some((w, h)) = reader().ok().and_then(|r| r.into_dimensions().ok())
         && w <= size
         && h <= size
@@ -172,7 +177,7 @@ pub(super) fn decode(
     let scaled = SCALED.lock().expect("cover lock");
     let cached = scaled.iter().find(|e| e.0 == hash).map(|e| e.1.clone());
     drop(scaled);
-    if let Some(cover) = cached {
+    if let Some(cover) = cached.filter(|cover| cover.0.is_some() || !paint) {
         if !round
             && let image::Handle::Rgba {
                 width,
@@ -196,9 +201,8 @@ pub(super) fn decode(
     if large {
         img = img.thumbnail(size, size);
     }
-    let color = color.unwrap_or_else(|| palette::accent(&img));
+    let color = color.or_else(|| paint.then(|| palette::accent(&img)));
     if plain && !large {
-        let png = raw.starts_with(b"\x89PNG");
         let small = png.then(|| write_scaled(&img.into_rgba8(), file, Some(raw.len())));
         let raw = small.flatten().map_or(raw, Bytes::from);
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
@@ -249,7 +253,7 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Vec<Loaded<Decode
     let _one = ONE.acquire().await.expect("the decode semaphore is open");
     let s = s.clone();
     off(move || {
-        let file = s.cover_file("", 0).with_file_name("accents");
+        let file = s.cover_file("", 0).with_file_name("colors");
         let mut colors = COLORS.lock().expect("color lock");
         if colors.0 != file {
             *colors = (file.clone(), read_colors(&file));
@@ -265,7 +269,7 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Vec<Loaded<Decode
                     }
                 })
             });
-            if let Ok((color, ..)) = &cover
+            if let Ok((Some(color), ..)) = &cover
                 && colors.1.insert(id.clone(), *color).is_none()
             {
                 let [r, g, b, _] = color.into_rgba8();
@@ -332,7 +336,10 @@ async fn download(
 impl App {
     pub fn bucket(&self, px: f32) -> u32 {
         let need = px * self.scale();
-        SIZES.into_iter().find(|&s| s as f32 >= need).unwrap_or(640)
+        SIZES
+            .into_iter()
+            .find(|&s| s as f32 >= need)
+            .unwrap_or(LARGE)
     }
 
     pub fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {

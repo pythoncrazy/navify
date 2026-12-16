@@ -39,7 +39,7 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         return state;
     }
     let color = head_color(app, &song.cover);
-    let background = fill(theme::limit(color, theme::DEEP), 0.0);
+    let background = fill(theme::deep(color), 0.0);
     let Some((lyrics, line, synced, _)) = lyric_place(app, song) else {
         let none = bold("No lyrics are available for this song.", 24.0);
         let none = container(none).center_x(Fill).padding(80);
