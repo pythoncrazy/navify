@@ -1,6 +1,6 @@
 use crate::core::image as raster;
 use crate::core::Size;
-use crate::engine::{Area, clipped, round_out, rounded, touches};
+use crate::engine::{Area, clipped, rounded};
 use crate::graphics;
 
 use rustc_hash::FxHashMap;
@@ -46,7 +46,7 @@ impl Pipeline {
         let bounds = *bounds;
         let physical = item.bounds() * scale;
 
-        if !touches(round_out(physical), area) {
+        if !Area::round_out(physical).touches(area) {
             return;
         }
 
@@ -56,8 +56,12 @@ impl Pipeline {
             center.x,
             center.y,
         );
-        let (handle, filter_method, opacity) =
-            (&image.handle, image.filter_method, image.opacity);
+        let raster::Image {
+            handle,
+            filter_method,
+            opacity,
+            ..
+        } = image;
 
         let cache = self.cache.get_mut();
         let frame = cache.frame;
@@ -82,20 +86,24 @@ impl Pipeline {
         let side = width.min(height);
         let radii = <[f32; 4]>::from(image.border_radius)
             .map(|r| if r * sx < side / 2.0 { r * sx } else { 0.0 });
-        let corners = [x, y, x + width, y + height].map(|v| v as i32);
+        let target = Area {
+            left: x as i32,
+            top: y as i32,
+            right: (x + width) as i32,
+            bottom: (y + height) as i32,
+        };
 
         if !transform.has_skew()
-            && filter_method == raster::FilterMethod::Linear
+            && *filter_method == raster::FilterMethod::Linear
             && width >= 1.0
             && height >= 1.0
             && width as u32 <= entry.size.width
             && height as u32 <= entry.size.height
             && let Some(scaled) = entry.fit(handle, width as u32, height as u32, frame)
         {
-            let (x, y) = (x as i32, y as i32);
-
-            return rounded(pixels, corners, radii, |pixels| {
-                crate::text::blit(pixels, x, y, scaled, opacity, area);
+            return rounded(pixels, target, radii, |pixels| {
+                let (x, y) = (target.left, target.top);
+                crate::text::blit(pixels, x, y, scaled, *opacity, area);
             });
         }
 
@@ -115,7 +123,7 @@ impl Pipeline {
             raster::FilterMethod::Nearest => FilterQuality::Nearest,
         };
 
-        rounded(pixels, corners, radii, |pixels| {
+        rounded(pixels, target, radii, |pixels| {
             clipped(pixels, physical, area, |pixels| {
                 pixels.draw_pixmap(
                     0,
@@ -123,7 +131,7 @@ impl Pipeline {
                     image,
                     &PixmapPaint {
                         quality,
-                        opacity,
+                        opacity: *opacity,
                         ..Default::default()
                     },
                     transform,
@@ -146,8 +154,15 @@ const AGE: u64 = 30;
 
 #[derive(Debug, Default)]
 struct Cache {
-    entries: FxHashMap<raster::Id, (u64, Option<Entry>)>,
+    entries: FxHashMap<raster::Id, Slot>,
     frame: u64,
+}
+
+// An image that does not decode has no entry.
+#[derive(Debug)]
+struct Slot {
+    last_use: u64,
+    entry: Option<Entry>,
 }
 
 impl Cache {
@@ -155,9 +170,10 @@ impl Cache {
         &mut self,
         handle: &raster::Handle,
     ) -> Result<&mut Entry, raster::Error> {
-        let (seen, entry) = match self.entries.entry(handle.id()) {
-            hash_map::Entry::Occupied(e) => e.into_mut(),
-            hash_map::Entry::Vacant(e) => {
+        let last_use = self.frame;
+        let slot = match self.entries.entry(handle.id()) {
+            hash_map::Entry::Occupied(slot) => slot.into_mut(),
+            hash_map::Entry::Vacant(slot) => {
                 let entry = match decode(handle) {
                     Ok(pixels) => Entry {
                         size: Size::new(pixels.width(), pixels.height()),
@@ -166,35 +182,37 @@ impl Cache {
                     },
                     Err(err) => {
                         if !matches!(err, raster::Error::Empty) {
-                            let _ = e.insert((self.frame, None));
+                            let _ = slot.insert(Slot {
+                                last_use,
+                                entry: None,
+                            });
                         }
                         return Err(err);
                     }
                 };
-                e.insert((self.frame, Some(entry)))
+                slot.insert(Slot {
+                    last_use,
+                    entry: Some(entry),
+                })
             }
         };
-        *seen = self.frame;
-        entry.as_mut().ok_or(raster::Error::Empty)
+        slot.last_use = last_use;
+        slot.entry.as_mut().ok_or(raster::Error::Empty)
     }
 
     fn trim(&mut self) {
         let frame = self.frame;
 
-        self.entries.retain(|_, (seen, entry)| {
-            if *seen + AGE <= frame {
-                return false;
-            }
+        self.entries.retain(|_, slot| {
+            if let Some(entry) = &mut slot.entry {
+                entry.scaled.retain(|copy| copy.last_use + AGE > frame);
 
-            if let Some(e) = entry {
-                e.scaled.retain(|s| s.1 + AGE > frame);
-
-                if !std::mem::take(&mut e.keep) {
-                    e.pixels = None;
+                if !std::mem::take(&mut entry.keep) {
+                    entry.pixels = None;
                 }
             }
 
-            true
+            slot.last_use + AGE > frame
         });
 
         self.frame += 1;
@@ -221,19 +239,31 @@ fn decode(handle: &raster::Handle) -> Result<Pixmap, raster::Error> {
 struct Entry {
     size: Size<u32>,
     pixels: Option<Pixmap>,
-    scaled: Vec<(Pixmap, u64)>,
+    scaled: Vec<Scaled>,
     keep: bool,
+}
+
+#[derive(Debug)]
+struct Scaled {
+    pixels: Pixmap,
+    last_use: u64,
+}
+
+impl Scaled {
+    fn has_size(&self, width: u32, height: u32) -> bool {
+        self.pixels.width() == width && self.pixels.height() == height
+    }
 }
 
 impl Entry {
     fn image(&mut self, handle: &raster::Handle) -> Option<PixmapRef<'_>> {
         if self.pixels.is_none() {
             if !matches!(handle, raster::Handle::Path(..))
-                && let Some(i) = self.scaled.iter().position(|(p, _)| {
-                    Size::new(p.width(), p.height()) == self.size
+                && let Some(at) = self.scaled.iter().position(|copy| {
+                    copy.has_size(self.size.width, self.size.height)
                 })
             {
-                return Some(self.scaled[i].0.as_ref());
+                return Some(self.scaled[at].pixels.as_ref());
             }
             let image = decode(handle).ok()?;
             let size = Size::new(image.width(), image.height());
@@ -254,11 +284,10 @@ impl Entry {
         frame: u64,
     ) -> Option<PixmapRef<'_>> {
         let wanted = (width, height);
-        let matches =
-            |(p, _): &(Pixmap, u64)| (p.width(), p.height()) == wanted;
-        if let Some(at) = self.scaled.iter().position(matches) {
-            self.scaled[at].1 = frame;
-            return Some(self.scaled[at].0.as_ref());
+        let fits = |copy: &Scaled| copy.has_size(width, height);
+        if let Some(at) = self.scaled.iter().position(fits) {
+            self.scaled[at].last_use = frame;
+            return Some(self.scaled[at].pixels.as_ref());
         }
         let image = self.image(handle)?;
         let scaled = if (image.width(), image.height()) == wanted {
@@ -287,7 +316,11 @@ impl Entry {
             }
         };
         self.scaled.truncate(2);
-        self.scaled.insert(0, (scaled, frame));
-        Some(self.scaled[0].0.as_ref())
+        let copy = Scaled {
+            pixels: scaled,
+            last_use: frame,
+        };
+        self.scaled.insert(0, copy);
+        Some(self.scaled[0].pixels.as_ref())
     }
 }

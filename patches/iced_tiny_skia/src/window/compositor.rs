@@ -1,5 +1,5 @@
 use crate::core::{Color, Rectangle, Size};
-use crate::engine::{rectangle, round_out};
+use crate::engine::Area;
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
@@ -20,8 +20,14 @@ pub struct Surface {
         Box<dyn compositor::Display>,
         Box<dyn compositor::Window>,
     >,
-    layer_stack: VecDeque<(Color, f32, Arc<[Layer]>)>,
+    frames: VecDeque<Frame>,
     max_age: u8,
+}
+
+struct Frame {
+    background_color: Color,
+    scale: f32,
+    layers: Arc<[Layer]>,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -69,7 +75,7 @@ impl crate::graphics::Compositor for Compositor {
 
         let mut surface = Surface {
             window,
-            layer_stack: VecDeque::new(),
+            frames: VecDeque::new(),
             max_age: 0,
         };
 
@@ -94,7 +100,7 @@ impl crate::graphics::Compositor for Compositor {
             )
             .expect("Resize surface");
 
-        surface.layer_stack.clear();
+        surface.frames.clear();
     }
 
     fn information(&self) -> Information {
@@ -121,13 +127,16 @@ impl crate::graphics::Compositor for Compositor {
 
         let age = buffer.age();
         surface.max_age = surface.max_age.max(age);
-        surface.layer_stack.truncate(surface.max_age as usize);
+        surface.frames.truncate(surface.max_age as usize);
         let scale = viewport.scale_factor();
         let last = age
             .checked_sub(1)
-            .and_then(|n| surface.layer_stack.get(n as usize))
-            .filter(|(color, s, _)| *color == background_color && *s == scale)
-            .map(|(_, _, layers)| layers);
+            .and_then(|n| surface.frames.get(n as usize))
+            .filter(|frame| {
+                frame.background_color == background_color
+                    && frame.scale == scale
+            })
+            .map(|frame| &frame.layers);
         let bounds = Rectangle::with_size(viewport.logical_size());
         let current = renderer.layers();
         let damage = match last {
@@ -144,18 +153,18 @@ impl crate::graphics::Compositor for Compositor {
         } else {
             Arc::from(current)
         };
-        surface
-            .layer_stack
-            .push_front((background_color, scale, layers));
+        surface.frames.push_front(Frame {
+            background_color,
+            scale,
+            layers,
+        });
         if !damage.is_empty() {
-            let size = physical_size;
-            let size = Size::new(size.width as f32, size.height as f32);
             let damage = damage
                 .into_iter()
                 .filter_map(|b| b.intersection(&bounds))
-                .map(|b| rectangle(round_out(b * scale)));
+                .map(|b| Area::round_out(b * scale).rectangle());
             let damage =
-                damage::group(damage.collect(), Rectangle::with_size(size));
+                damage::group(damage.collect(), whole(physical_size));
 
             let mut frame = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
@@ -181,6 +190,10 @@ impl crate::graphics::Compositor for Compositor {
     }
 }
 
+fn whole(size: Size<u32>) -> Rectangle {
+    Rectangle::with_size(Size::new(size.width as f32, size.height as f32))
+}
+
 pub fn screenshot(
     renderer: &mut Renderer,
     viewport: &Viewport,
@@ -192,10 +205,7 @@ pub fn screenshot(
     renderer.draw(
         &mut pixels.as_mut(),
         viewport,
-        &[Rectangle::with_size(Size::new(
-            size.width as f32,
-            size.height as f32,
-        ))],
+        &[whole(size)],
         background_color,
     );
     let mut rgba = pixels.take();

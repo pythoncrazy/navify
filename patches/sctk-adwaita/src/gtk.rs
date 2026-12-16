@@ -1,7 +1,7 @@
 //! Draw the frame with GTK 3 if the system has it.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_double, c_int, c_void, CString};
+use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
@@ -131,13 +131,21 @@ pub(crate) struct Canvas<'a> {
     pub scale: u32,
 }
 
+/// A title bar button at `x` logical points from the left edge.
+pub(crate) struct HeaderButton {
+    pub kind: ButtonKind,
+    pub x: f32,
+    pub hover: bool,
+    pub pressed: bool,
+}
+
 struct Gtk {
     api: Api,
     /// Style contexts by CSS selector chain and state, kept for the life of the process like
     /// Chromium's `GtkCssContext` caches.
     contexts: HashMap<(WindowState, &'static str, u32), Ptr>,
     /// Symbolic icon surfaces by name, state and scale.
-    icons: HashMap<(&'static std::ffi::CStr, u32, u32), Ptr>,
+    icons: HashMap<(&'static CStr, u32, u32), Ptr>,
 }
 
 // winit creates and draws frames on the event thread. Other threads only read settings.
@@ -179,7 +187,7 @@ pub(crate) fn draw_header(
     title: &str,
     room: (f32, f32),
     window_height: u32,
-    buttons: impl Iterator<Item = (ButtonKind, f32, bool, bool)>,
+    buttons: impl Iterator<Item = HeaderButton>,
 ) {
     let scale = canvas.scale;
     let width = f64::from(canvas.width / scale);
@@ -195,9 +203,13 @@ pub(crate) fn draw_header(
             let bar = gtk.context(state, HEADER, 0);
             gtk.paint(bar, cr, (0., 0., width, height));
             gtk.title(cr, state, title, room, (width, height));
-            for (kind, x, hover, pressed) in buttons {
-                let flags = if pressed { STATE_PRELIGHT | STATE_ACTIVE } else if hover { STATE_PRELIGHT } else { 0 };
-                gtk.button(cr, state, (kind, x), flags, height, scale);
+            for button in buttons {
+                let flags = match button {
+                    HeaderButton { pressed: true, .. } => STATE_PRELIGHT | STATE_ACTIVE,
+                    HeaderButton { hover: true, .. } => STATE_PRELIGHT,
+                    _ => 0,
+                };
+                gtk.button(cr, state, (button.kind, button.x), flags, height, scale);
             }
         });
     });
@@ -231,7 +243,7 @@ impl Gtk {
     }
 
     /// A string setting of GTK's.
-    fn setting(&self, name: &std::ffi::CStr) -> Option<String> {
+    fn setting(&self, name: &CStr) -> Option<String> {
         let api = &self.api;
         let mut value: *mut c_char = null_mut();
         // SAFETY: a string property, copied out and freed.
@@ -244,7 +256,7 @@ impl Gtk {
             if value.is_null() {
                 return None;
             }
-            let text = std::ffi::CStr::from_ptr(value).to_string_lossy().into_owned();
+            let text = CStr::from_ptr(value).to_string_lossy().into_owned();
             (api.g_free)(value.cast());
             Some(text)
         }
@@ -309,7 +321,7 @@ impl Gtk {
         ctx
     }
 
-    fn int(&self, ctx: Ptr, state: u32, property: &std::ffi::CStr) -> i32 {
+    fn int(&self, ctx: Ptr, state: u32, property: &CStr) -> i32 {
         let mut value: c_int = 0;
         // SAFETY: `property` is an integer CSS property, written to `value`.
         unsafe {
@@ -482,7 +494,7 @@ impl Gtk {
 
     /// The symbolic icon `name`, recoloured for the button's state like
     /// `NavButtonProviderGtk`.
-    fn icon(&mut self, ctx: Ptr, name: &'static std::ffi::CStr, flags: u32, scale: u32) -> Ptr {
+    fn icon(&mut self, ctx: Ptr, name: &'static CStr, flags: u32, scale: u32) -> Ptr {
         if let Some(icon) = self.icons.get(&(name, flags, scale)) {
             return *icon;
         }

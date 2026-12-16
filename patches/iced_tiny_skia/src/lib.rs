@@ -60,11 +60,10 @@ impl Renderer {
 
         self.layers.flush();
 
-        let (w, h) = (pixels.width() as f32, pixels.height() as f32);
-        let full = [Rectangle::with_size(Size::new(w, h))];
-        let damage = match damage.iter().map(Rectangle::area).sum::<f32>()
-            > full[0].area() / 2.0
-        {
+        let size = Size::new(pixels.width() as f32, pixels.height() as f32);
+        let full = [Rectangle::with_size(size)];
+        let damaged: f32 = damage.iter().map(Rectangle::area).sum();
+        let damage = match damaged > full[0].area() / 2.0 {
             true => &full[..],
             false => damage,
         };
@@ -91,11 +90,11 @@ impl Renderer {
                 tiny_skia::Transform::identity(),
                 None,
             );
-            let damage = engine::round_out(damage);
+            let damage = engine::Area::round_out(damage);
 
             for layer in self.layers.iter() {
-                let clip = engine::meet(damage, layer.bounds * scale_factor);
-                if !engine::touches(clip, damage) {
+                let clip = damage.meet(layer.bounds * scale_factor);
+                if !clip.touches(damage) {
                     continue;
                 }
 

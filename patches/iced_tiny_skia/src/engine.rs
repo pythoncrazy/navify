@@ -1,46 +1,60 @@
 use crate::core::renderer::Quad;
 use crate::core::{Background, Color, Gradient, Rectangle, Transformation};
 
-pub(crate) type Area = [i32; 4];
-
-// The pixels of the area that are inside the bounds. Each edge is rounded
-// alone, so each damage area gives the same edge.
-pub(crate) fn meet([x0, y0, x1, y1]: Area, b: Rectangle) -> Area {
-    let edge = |v: f32, lo: i32, hi: i32| {
-        v.max(lo as f32).min(hi as f32).round() as i32
-    };
-    [
-        edge(b.x, x0, x1),
-        edge(b.y, y0, y1),
-        edge(b.x + b.width, x0, x1),
-        edge(b.y + b.height, y0, y1),
-    ]
+/// Whole pixels: from `left` and `top` up to, but not including, `right` and
+/// `bottom`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Area {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
-pub(crate) fn round_out(b: Rectangle) -> Area {
-    [
-        b.x.floor() as i32,
-        b.y.floor() as i32,
-        (b.x + b.width).ceil() as i32,
-        (b.y + b.height).ceil() as i32,
-    ]
-}
-
-pub(crate) fn rectangle([x0, y0, x1, y1]: Area) -> Rectangle {
-    Rectangle {
-        x: x0 as f32,
-        y: y0 as f32,
-        width: (x1 - x0) as f32,
-        height: (y1 - y0) as f32,
+impl Area {
+    pub fn round_out(b: Rectangle) -> Self {
+        Self {
+            left: b.x.floor() as i32,
+            top: b.y.floor() as i32,
+            right: (b.x + b.width).ceil() as i32,
+            bottom: (b.y + b.height).ceil() as i32,
+        }
     }
-}
 
-pub(crate) fn touches(a: Area, b: Area) -> bool {
-    a[0].max(b[0]) < a[2].min(b[2]) && a[1].max(b[1]) < a[3].min(b[3])
-}
+    // The pixels of the area that are inside the bounds. Each edge is rounded
+    // alone, so each damage area gives the same edge.
+    pub fn meet(self, b: Rectangle) -> Self {
+        let edge = |v: f32, lo: i32, hi: i32| {
+            v.max(lo as f32).min(hi as f32).round() as i32
+        };
+        Self {
+            left: edge(b.x, self.left, self.right),
+            top: edge(b.y, self.top, self.bottom),
+            right: edge(b.x + b.width, self.left, self.right),
+            bottom: edge(b.y + b.height, self.top, self.bottom),
+        }
+    }
 
-pub(crate) fn inside(a: Area, b: Area) -> bool {
-    a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3]
+    pub fn rectangle(self) -> Rectangle {
+        Rectangle {
+            x: self.left as f32,
+            y: self.top as f32,
+            width: (self.right - self.left) as f32,
+            height: (self.bottom - self.top) as f32,
+        }
+    }
+
+    pub fn touches(self, other: Self) -> bool {
+        self.left.max(other.left) < self.right.min(other.right)
+            && self.top.max(other.top) < self.bottom.min(other.bottom)
+    }
+
+    fn is_inside(self, other: Self) -> bool {
+        self.left >= other.left
+            && self.top >= other.top
+            && self.right <= other.right
+            && self.bottom <= other.bottom
+    }
 }
 
 // Draws without a mask and puts the pixels outside the clip area back. A
@@ -51,33 +65,33 @@ pub(crate) fn clipped(
     clip: Area,
     draw: impl FnOnce(&mut tiny_skia::PixmapMut<'_>),
 ) {
-    let bounds = round_out(bounds);
-    if inside(bounds, clip) {
+    let bounds = Area::round_out(bounds);
+    if bounds.is_inside(clip) {
         return draw(pixels);
     }
-    let width = pixels.width() as i32;
-    let frame = [0, 0, width, pixels.height() as i32];
-    let [x0, y0, x1, y1] = bounds;
-    let [x0, x1] = [x0, x1].map(|x| x.clamp(frame[0], frame[2]));
-    let [y0, y1] = [y0, y1].map(|y| y.clamp(frame[1], frame[3]));
+    let (width, height) = (pixels.width() as i32, pixels.height() as i32);
+    let [x0, x1] = [bounds.left, bounds.right].map(|x| x.clamp(0, width));
+    let [y0, y1] = [bounds.top, bounds.bottom].map(|y| y.clamp(0, height));
     let spans = || {
         (y0..y1).flat_map(move |y| {
-            let cut = match (clip[1]..clip[3]).contains(&y) {
-                true => [clip[0], clip[2]].map(|x| x.clamp(x0, x1)),
+            let [left, right] = match (clip.top..clip.bottom).contains(&y) {
+                true => [clip.left, clip.right].map(|x| x.clamp(x0, x1)),
                 false => [x1; 2],
             };
-            [(x0, cut[0]), (cut[1], x1)].map(|(a, b)| {
+            [(x0, left), (right, x1)].map(|(a, b)| {
                 (y * width + a) as usize * 4..(y * width + b) as usize * 4
             })
         })
     };
     let mut saved = Vec::new();
-    spans().for_each(|s| saved.extend_from_slice(&pixels.data_mut()[s]));
+    for span in spans() {
+        saved.extend_from_slice(&pixels.data_mut()[span]);
+    }
     draw(pixels);
     let mut rest = &saved[..];
-    for s in spans() {
-        let (row, next) = rest.split_at(s.len());
-        pixels.data_mut()[s].copy_from_slice(row);
+    for span in spans() {
+        let (row, next) = rest.split_at(span.len());
+        pixels.data_mut()[span].copy_from_slice(row);
         rest = next;
     }
 }
@@ -85,21 +99,27 @@ pub(crate) fn clipped(
 // Draws an image and blends the old pixels back outside its round corners.
 pub(crate) fn rounded(
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    [x0, y0, x1, y1]: Area,
-    radii: [f32; 4],
+    bounds: Area,
+    [top_left, top_right, bottom_right, bottom_left]: [f32; 4],
     draw: impl FnOnce(&mut tiny_skia::PixmapMut<'_>),
 ) {
-    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+    let (width, height) = (pixels.width() as i32, pixels.height() as i32);
     let mut old = Vec::new();
-    for (n, r) in radii.into_iter().enumerate() {
-        let side = r.ceil() as i32;
+    for (radius, right, bottom) in [
+        (top_left, false, false),
+        (top_right, true, false),
+        (bottom_right, true, true),
+        (bottom_left, false, true),
+    ] {
+        let side = radius.ceil() as i32;
         for (i, j) in (0..side * side).map(|k| (k % side, k / side)) {
-            let x = [x0 + i, x1 - 1 - i][usize::from(n == 1 || n == 2)];
-            let y = [y0 + j, y1 - 1 - j][usize::from(n > 1)];
-            let far = (r - i as f32 - 0.5).hypot(r - j as f32 - 0.5) - r;
-            let cover = (0.5 - far).clamp(0.0, 1.0);
-            if cover < 1.0 && (0..w).contains(&x) && (0..h).contains(&y) {
-                let at = (y * w + x) as usize;
+            let x = if right { bounds.right - 1 - i } else { bounds.left + i };
+            let y = if bottom { bounds.bottom - 1 - j } else { bounds.top + j };
+            let [dx, dy] = [i, j].map(|step| radius - step as f32 - 0.5);
+            let cover = (0.5 - (dx.hypot(dy) - radius)).clamp(0.0, 1.0);
+            let visible = (0..width).contains(&x) && (0..height).contains(&y);
+            if cover < 1.0 && visible {
+                let at = (y * width + x) as usize;
                 old.push((at, cover, pixels.pixels_mut()[at]));
             }
         }
@@ -125,7 +145,7 @@ impl super::Renderer {
     ) {
         let physical_bounds = quad.bounds * transformation;
 
-        if !touches(round_out(physical_bounds.expand(1.0)), clip) {
+        if !Area::round_out(physical_bounds.expand(1.0)).touches(clip) {
             return;
         }
 
@@ -181,9 +201,9 @@ impl super::Renderer {
         });
         // A flat quad with one color and no border is drawn only near the clip
         // area. The margin keeps the edges of the cut outside the clip area.
-        let near = [clip[0] - 2, clip[1] - 2, clip[2] + 2, clip[3] + 2];
+        let near = clip.rectangle().expand(2.0);
         let drawn = match solid && border_width <= 0.0 {
-            true => physical_bounds.intersection(&rectangle(near)),
+            true => physical_bounds.intersection(&near),
             false => Some(physical_bounds),
         };
         let Some(drawn) = drawn else {
