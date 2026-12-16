@@ -71,6 +71,8 @@ Spotify-lookalike desktop client for Navidrome / any OpenSubsonic server. Rust, 
   - Kerning: the iced feature `advanced-shaping` is on. Without it, iced draws ASCII text with no kerning, but `theme::glyphs` measures with kerning, so some lines wrapped too early.
   - Quick search (Ctrl+K): a dialog of 722x800 px with rows of 64 px. The arrow keys select, Enter opens, and Shift+Enter plays. With no text, it shows the new albums. The search field has the shortcut Ctrl+L.
   - Seek bar: under the pointer, a gray part shows the distance from the position to the pointer, and a label shows the time (`Mode::Scrub`).
+  - Artist page: the content has `k` columns of 180 px or more with a 24 px gap: `k = floor((width + 24) / 204)`. The right part uses 3 columns and Popular uses `k - 3`. With less than 6 columns, the page shows only Popular. The play counts align to the right. Six window widths agree within 1 px.
+  - Wheel: one step of the mouse wheel moves the page 120 px. `xdotool click 5` gives two steps in Navify, because winit counts the press and the release.
   - Content width: 1955 px at most. The Now playing panel has an About card and a Credits card. An album with more than one artist shows the names with dots and no artist image.
   - Own icons: code points U+F000 to U+F020 in `lucide.ttf` are our drawings with the metrics of Spotify. `assets/fonts/NAVIFY-GLYPHS.txt` has the paths, and `docs/glyphs.py` puts them into the font.
   - Text weight (measured on Spotify screenshots): white text is Figtree Medium (`txt`, titles) and gray text is Regular (`sub`). The ink of a 16 px song title is 3.51 for each pixel of width in Navify and 3.45 in Spotify (3.07 with Regular). The widths are the same within 1%.

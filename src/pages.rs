@@ -433,7 +433,11 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bo
     let plays = || fmt_n(count as usize);
     let second = (c.1 > 0.0).then(|| -> El {
         match (pop, in_album) {
-            (true, _) => sub(plays(), 14.0).color(dim).width(c.1).into(),
+            (true, _) => sub(plays(), 14.0)
+                .color(dim)
+                .width(c.1)
+                .align_x(Right)
+                .into(),
             (_, true) => container(sub(plays(), 14.0).color(dim).width(100).align_x(Right))
                 .width(c.1)
                 .into(),
@@ -475,7 +479,9 @@ fn track<'a>(app: &'a App, s: &'a Song, n: usize, key: &str, c: Cols, tagged: bo
     let count = (app.cfg.settings.plays && !pop && !in_album)
         .then(|| sub(plays(), 14.0).width(64).align_x(Right));
     let r = r.push(added).push(stars).push(count);
-    let r = r.push(tail.align_y(Center)).spacing(16);
+    let tail = container(tail.align_y(Center));
+    let tail = if pop { tail.align_right(Fill) } else { tail };
+    let r = r.push(tail).spacing(16);
     let r = r.padding(padding::left(16).right(18));
     let r = r.height(app.row_h()).align_y(Center);
     let a = [[0.0, 0.1], [0.3; 2]][usize::from(sel)][usize::from(hot)];
@@ -1453,12 +1459,12 @@ fn artist(app: &App) -> Option<El<'_>> {
     let on = app.star_state(0, &a.id).unwrap_or(a.starred);
     let all = app.popular_all;
     let n = if all { 10 } else { 5 }.min(top.len());
-    let newest = albums
-        .first()
-        .filter(|_| app.main_w() >= 1000.0 && !top.is_empty());
-    let cut = (app.main_w() - 2.0 * PAD) * [0.0, 0.5][usize::from(newest.is_some())];
-    let c = cols(app, false, false, n);
-    let c3 = (c.0 - cut - 136.0, 120.0, 0.0, c.3);
+    let w = app.main_w() - 2.0 * PAD;
+    let parts = ((w + PAD) / 204.0).floor();
+    let newest = albums.first().filter(|_| parts >= 6.0 && !top.is_empty());
+    let cut = newest.map_or(0.0, |_| 3.0 * (w + PAD) / parts);
+    let plays_end = (0.664 * (w - cut) + 21.5).min(0.577 * (w - cut) + 102.0);
+    let c3 = (plays_end - 186.0, 120.0, 0.0, 18.0);
     let more = (top.len() > 5).then(|| {
         let label = bold(if all { "Show less" } else { "See more" }, 14.0);
         let b = button(label).padding(16).style(theme::link(SUB));
@@ -1467,7 +1473,8 @@ fn artist(app: &App) -> Option<El<'_>> {
     });
     let rows = top.iter().take(n).enumerate();
     let rows = rows.map(|(k, s)| track(app, s, k, key, c3, false));
-    let rows = rows.map(|t| container(t).padding([0.0, PAD]).into());
+    let edge = padding::left(PAD).right(if newest.is_some() { 0.0 } else { PAD });
+    let rows = rows.map(|t| container(t).padding(edge).into());
     let rows = Column::with_children(rows).push(more);
     let popular = column![heading("Popular", None), rows];
     let k = app.grid().0;
@@ -1529,7 +1536,7 @@ fn artist(app: &App) -> Option<El<'_>> {
     });
     let pick = newest.map(|x| {
         let px = app.grid().1 - 24.0;
-        let tw = cut - PAD - px - 40.0;
+        let tw = cut - px - 40.0;
         let meta = column![ell(&*x.name, tw, 16.0, Bold), sub(year_kind(x), 14.0)].spacing(4);
         let body = row![cover(app, &x.cover, px, false), meta].spacing(16);
         let b = button(body.align_y(Center)).padding(12).width(Fill);
@@ -1540,7 +1547,7 @@ fn artist(app: &App) -> Option<El<'_>> {
             .width(Fill)
     });
     let popular = (!top.is_empty()).then(|| {
-        let left = popular.spacing(18).width(app.main_w() - cut);
+        let left = popular.spacing(18).width(w + PAD + edge.right - cut);
         row![left].push(pick).padding(padding::top(5))
     });
     let discog = (!albums.is_empty()).then(|| discog.spacing(14));

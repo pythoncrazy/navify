@@ -716,14 +716,14 @@ mod wrap {
                 && c.position().is_some_and(|p| p.y < l.bounds().height - 88.0)
             {
                 if !smooth {
-                    pass(w, c0, &wheel(y * 112.0), c, sh, false);
+                    pass(w, c0, &wheel(y * 120.0), c, sh, false);
                     return;
                 }
                 ring.at = c.position().expect("the cursor is on the window");
                 if ring.y * y < 0.0 {
                     (ring.y, ring.due) = (0.0, None);
                 }
-                ring.y += y * 112.0;
+                ring.y += y * 120.0;
                 if ring.due.is_none() {
                     let step = ring.y * 0.35;
                     (ring.y, ring.due) = (ring.y - step, Some(std::time::Instant::now()));
