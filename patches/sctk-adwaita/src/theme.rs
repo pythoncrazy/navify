@@ -9,37 +9,26 @@ pub(crate) const BORDER_SIZE: u32 = crate::shadow::SHADOW_SIZE + VISIBLE_BORDER_
 pub(crate) const CORNER_RADIUS: u32 = 10;
 pub(crate) const VISIBLE_BORDER_SIZE: u32 = 1;
 
-/// The title bar's sizes in logical points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Metrics {
-    /// The title bar's height.
     pub header: u32,
-    /// A button's width and height.
     pub button: (f32, f32),
-    /// A button's distance from the top of the bar.
     pub button_top: f32,
-    /// The space before the first button on the left and after the last on the right.
     pub inset: (f32, f32),
-    /// The space between two buttons.
     pub spacing: f32,
 }
 
-/// The built-in libadwaita look's sizes.
 pub(crate) const ADWAITA: Metrics =
     Metrics { header: 35, button: (24., 24.), button_top: 5., inset: (5., 5.), spacing: 13. };
 
-/// The sizes the frames of this process use: the GTK theme's when GTK draws them (see
-/// [`crate::gtk`]), else libadwaita's.
 pub(crate) fn metrics() -> Metrics {
     crate::gtk::settings().map_or(ADWAITA, |s| s.metrics)
 }
 
-/// The title bar's height in logical points.
 pub(crate) fn header_size() -> u32 {
     metrics().header
 }
 
-/// The color theme to use with the decorations frame.
 #[derive(Debug, Clone)]
 pub struct ColorTheme {
     pub active: ColorMap,
@@ -47,17 +36,10 @@ pub struct ColorTheme {
 }
 
 impl ColorTheme {
-    /// Automatically choose between light & dark themes based on:
-    /// * dbus org.freedesktop.portal.Settings
-    ///   <https://flatpak.github.io/xdg-desktop-portal/#gdbus-interface-org-freedesktop-portal-Settings>
     pub fn auto() -> Self {
-        match crate::config::prefer_dark() {
-            true => Self::dark(),
-            false => Self::light(),
-        }
+        if crate::config::prefer_dark() { Self::dark() } else { Self::light() }
     }
 
-    /// Predefined light variant, which aims to replecate Adwaita theme.
     pub fn light() -> Self {
         Self {
             active: ColorMap::gray([235, 216, 207, 42, 220, 47]),
@@ -65,7 +47,6 @@ impl ColorTheme {
         }
     }
 
-    /// Predefined dark variant, which aims to replecate Adwaita-dark theme.
     pub fn dark() -> Self {
         Self {
             active: ColorMap::gray([48, 69, 79, 255, 58, 255]),
@@ -74,15 +55,10 @@ impl ColorTheme {
     }
 
     pub(crate) fn for_state(&self, active: bool) -> &ColorMap {
-        if active {
-            &self.active
-        } else {
-            &self.inactive
-        }
+        if active { &self.active } else { &self.inactive }
     }
 }
 
-/// The color map for various decorcation parts.
 #[derive(Debug, Clone)]
 pub struct ColorMap {
     pub headerbar: Color,

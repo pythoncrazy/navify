@@ -686,10 +686,6 @@ impl App {
         rows.filter(|_| self.playlist_view.route == key)
     }
 
-    pub(super) fn server_row(&self, key: &str, row: usize) -> usize {
-        self.playlist_rows(key).map_or(row, |v| v[row] as usize)
-    }
-
     pub(super) fn update_playlist_view(&mut self) {
         let page = self.cache.get(&self.route);
         let page = page.map_or(0, |(_, page)| Arc::as_ptr(page).cast::<()>() as usize);

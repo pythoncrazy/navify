@@ -14,7 +14,6 @@ use crate::theme::Metrics;
 
 type Ptr = *mut c_void;
 
-/// `GtkBorder`.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 struct Border {
@@ -36,8 +35,6 @@ impl Border {
 
 macro_rules! api {
     ($($name:ident: fn($($arg:ty),* $(; $va:tt)?) $(-> $ret:ty)?;)*) => {
-        /// The GTK, GDK, cairo and pango entry points, resolved from `libgtk-3.so.0` and its
-        /// dependencies.
         struct Api {
             $($name: unsafe extern "C" fn($($arg),* $(, $va)?) $(-> $ret)?,)*
         }
@@ -123,7 +120,6 @@ const PANGO_SCALE: c_int = 1024;
 const ICON_SIZE: c_int = 16;
 const HEADER: &str = "headerbar.titlebar.default-decoration";
 
-/// A buffer of the frame: `Argb8888` pixels and its device scale.
 pub(crate) struct Canvas<'a> {
     pub pixels: &'a mut [u8],
     pub width: u32,
@@ -131,7 +127,6 @@ pub(crate) struct Canvas<'a> {
     pub scale: u32,
 }
 
-/// A title bar button at `x` logical points from the left edge.
 pub(crate) struct HeaderButton {
     pub kind: ButtonKind,
     pub x: f32,
@@ -141,10 +136,7 @@ pub(crate) struct HeaderButton {
 
 struct Gtk {
     api: Api,
-    /// Style contexts by CSS selector chain and state, kept for the life of the process like
-    /// Chromium's `GtkCssContext` caches.
     contexts: HashMap<(WindowState, &'static str, u32), Ptr>,
-    /// Symbolic icon surfaces by name, state and scale.
     icons: HashMap<(&'static CStr, u32, u32), Ptr>,
 }
 
@@ -180,7 +172,6 @@ fn draw(f: impl FnOnce(&mut Gtk)) {
     GTK.with_borrow_mut(|gtk| f(gtk.as_mut().expect("draw on the window thread")));
 }
 
-/// Draws the title bar into `canvas`, which covers the header exactly.
 pub(crate) fn draw_header(
     canvas: Canvas,
     state: WindowState,
@@ -215,8 +206,6 @@ pub(crate) fn draw_header(
     });
 }
 
-/// Draws the window's shadow into `canvas`, a border part whose top left corner sits at
-/// `origin` logical points from the window's top left corner (title bar included).
 pub(crate) fn draw_shadow(canvas: Canvas, origin: (i32, i32), window: (u32, u32), state: WindowState) {
     draw(|gtk| {
         gtk.with_cairo(canvas, |gtk, cr| {
@@ -228,7 +217,6 @@ pub(crate) fn draw_shadow(canvas: Canvas, origin: (i32, i32), window: (u32, u32)
 }
 
 impl Gtk {
-    /// Opens GTK, if it is installed and can reach the display.
     fn open() -> Option<Self> {
         let api = Api::load()?;
         // SAFETY: GTK is initialised once, on this thread, before any other call. GTK must
@@ -242,7 +230,6 @@ impl Gtk {
         Some(Self { api, contexts: HashMap::new(), icons: HashMap::new() })
     }
 
-    /// A string setting of GTK's.
     fn setting(&self, name: &CStr) -> Option<String> {
         let api = &self.api;
         let mut value: *mut c_char = null_mut();
@@ -271,8 +258,6 @@ impl Gtk {
         }
     }
 
-    /// A style context for `node` (`name.class.class`) in `state`, with the extra state
-    /// flags of a hover or press. Chromium's `AppendCssNodeToStyleContext`.
     fn context(&mut self, state: WindowState, node: &'static str, extra: u32) -> Ptr {
         let flags = backdrop(state) | extra;
         let key = (state & (WindowState::MAXIMIZED | WindowState::TILED), node, flags);
@@ -285,13 +270,7 @@ impl Gtk {
             HEADER | "decoration" => self.context(state, "window", 0),
             _ => self.context(state, HEADER, 0),
         };
-        let window;
-        let node = if node == "window" {
-            window = window_node(state);
-            &window[..]
-        } else {
-            node
-        };
+        let node = if node == "window" { window_node(state) } else { node.to_owned() };
         let api = &self.api;
         // SAFETY: plain GTK object construction; `parent` is a live context or null.
         let ctx = unsafe {
@@ -343,7 +322,6 @@ impl Gtk {
         border
     }
 
-    /// The box sizes of a node: min size plus padding and border.
     fn size(&self, ctx: Ptr, state: u32) -> (i32, i32) {
         let padding = self.border(ctx, state, self.api.gtk_style_context_get_padding);
         let border = self.border(ctx, state, self.api.gtk_style_context_get_border);
@@ -383,7 +361,6 @@ impl Gtk {
         }
     }
 
-    /// Runs `draw` with a cairo context over `canvas`, in logical points.
     fn with_cairo(&mut self, canvas: Canvas, draw: impl FnOnce(&mut Self, Ptr)) {
         let api = &self.api;
         // SAFETY: the surface borrows `canvas.pixels` (an `Argb8888` buffer of exactly
@@ -409,15 +386,11 @@ impl Gtk {
         }
     }
 
-    /// Chromium's `WindowFrameProviderGtk`: the `decoration` node's shadow and outline around
-    /// the window box at the origin.
     fn decoration(&mut self, cr: Ptr, (width, height): (u32, u32), state: WindowState) {
         let ctx = self.context(state, "decoration", 0);
         self.paint(ctx, cr, (0., 0., f64::from(width), f64::from(height)));
     }
 
-    /// The title, centred on the whole bar like `GtkHeaderBar` when it fits between the
-    /// buttons, else pushed beside them and ellipsized.
     fn title(&mut self, cr: Ptr, state: WindowState, title: &str, (start, end): (f32, f32), (width, height): (f64, f64)) {
         let (start, end) = (f64::from(start), f64::from(end));
         if title.is_empty() || end <= start {
@@ -492,8 +465,6 @@ impl Gtk {
         }
     }
 
-    /// The symbolic icon `name`, recoloured for the button's state like
-    /// `NavButtonProviderGtk`.
     fn icon(&mut self, ctx: Ptr, name: &'static CStr, flags: u32, scale: u32) -> Ptr {
         if let Some(icon) = self.icons.get(&(name, flags, scale)) {
             return *icon;
@@ -528,32 +499,19 @@ impl Gtk {
     }
 }
 
-/// The `window` node with GTK's classes for the window's state.
 fn window_node(state: WindowState) -> String {
-    let mut node = String::from("window.background.csd");
-    if state.contains(WindowState::MAXIMIZED) {
-        node.push_str(".maximized");
-    }
-    if state.intersects(WindowState::TILED) {
-        node.push_str(".tiled");
-        for (edge, class) in [
-            (WindowState::TILED_TOP, ".tiled-top"),
-            (WindowState::TILED_RIGHT, ".tiled-right"),
-            (WindowState::TILED_BOTTOM, ".tiled-bottom"),
-            (WindowState::TILED_LEFT, ".tiled-left"),
-        ] {
-            if state.contains(edge) {
-                node.push_str(class);
-            }
-        }
-    }
-    node
+    let classes = [
+        (WindowState::MAXIMIZED, ".maximized"),
+        (WindowState::TILED, ".tiled"),
+        (WindowState::TILED_TOP, ".tiled-top"),
+        (WindowState::TILED_RIGHT, ".tiled-right"),
+        (WindowState::TILED_BOTTOM, ".tiled-bottom"),
+        (WindowState::TILED_LEFT, ".tiled-left"),
+    ];
+    let classes = classes.iter().filter(|(flag, _)| state.intersects(*flag)).map(|(_, class)| *class);
+    std::iter::once("window.background.csd").chain(classes).collect()
 }
 
 fn backdrop(state: WindowState) -> u32 {
-    if state.contains(WindowState::ACTIVATED) {
-        0
-    } else {
-        STATE_BACKDROP
-    }
+    if state.contains(WindowState::ACTIVATED) { 0 } else { STATE_BACKDROP }
 }

@@ -1,14 +1,12 @@
-use crate::core::image as raster;
 use crate::core::Size;
+use crate::core::image as raster;
 use crate::engine::{Area, clipped, rounded};
 use crate::graphics;
 
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::hash_map;
-use tiny_skia::{
-    ColorU8, FilterQuality, IntSize, Pixmap, PixmapPaint, PixmapRef, Transform,
-};
+use tiny_skia::{ColorU8, FilterQuality, IntSize, Pixmap, PixmapPaint, PixmapRef, Transform};
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
@@ -16,17 +14,11 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn dimensions(
-        &self,
-        handle: &raster::Handle,
-    ) -> Result<Size<u32>, raster::Error> {
+    pub fn dimensions(&self, handle: &raster::Handle) -> Result<Size<u32>, raster::Error> {
         Ok(self.cache.borrow_mut().allocate(handle)?.size)
     }
 
-    pub fn load(
-        &self,
-        handle: &raster::Handle,
-    ) -> Result<raster::Allocation, raster::Error> {
+    pub fn load(&self, handle: &raster::Handle) -> Result<raster::Allocation, raster::Error> {
         let size = self.dimensions(handle)?;
 
         #[allow(unsafe_code)]
@@ -45,7 +37,6 @@ impl Pipeline {
         };
         let bounds = *bounds;
         let physical = item.bounds() * scale;
-
         if !Area::round_out(physical).touches(area) {
             return;
         }
@@ -65,7 +56,6 @@ impl Pipeline {
 
         let cache = self.cache.get_mut();
         let frame = cache.frame;
-
         let Ok(entry) = cache.allocate(handle) else {
             return;
         };
@@ -73,10 +63,8 @@ impl Pipeline {
         // An upright image is scaled one time to its display size and
         // then copied to whole pixels. The edges are rounded, so the copy
         // stays inside the bounds of the image.
-        let edge =
-            |at: f32, scale: f32, move_by: f32| (at * scale + move_by).round();
-        let (sx, sy, tx, ty) =
-            (transform.sx, transform.sy, transform.tx, transform.ty);
+        let edge = |at: f32, scale: f32, move_by: f32| (at * scale + move_by).round();
+        let (sx, sy, tx, ty) = (transform.sx, transform.sy, transform.tx, transform.ty);
         let (x, y) = (edge(bounds.x, sx, tx), edge(bounds.y, sy, ty));
         let width = edge(bounds.x + bounds.width, sx, tx) - x;
         let height = edge(bounds.y + bounds.height, sy, ty) - y;
@@ -108,11 +96,9 @@ impl Pipeline {
         }
 
         entry.keep = true;
-
         let Some(image) = entry.image(handle) else {
             return;
         };
-
         let transform = transform.pre_translate(bounds.x, bounds.y).pre_scale(
             bounds.width / image.width() as f32,
             bounds.height / image.height() as f32,
@@ -122,21 +108,14 @@ impl Pipeline {
             raster::FilterMethod::Linear => FilterQuality::Bilinear,
             raster::FilterMethod::Nearest => FilterQuality::Nearest,
         };
-
+        let paint = PixmapPaint {
+            quality,
+            opacity: *opacity,
+            ..Default::default()
+        };
         rounded(pixels, target, radii, |pixels| {
             clipped(pixels, physical, area, |pixels| {
-                pixels.draw_pixmap(
-                    0,
-                    0,
-                    image,
-                    &PixmapPaint {
-                        quality,
-                        opacity: *opacity,
-                        ..Default::default()
-                    },
-                    transform,
-                    None,
-                );
+                pixels.draw_pixmap(0, 0, image, &paint, transform, None);
             });
         });
     }
@@ -159,10 +138,7 @@ struct Cache {
 }
 
 impl Cache {
-    pub fn allocate(
-        &mut self,
-        handle: &raster::Handle,
-    ) -> Result<&mut Entry, raster::Error> {
+    pub fn allocate(&mut self, handle: &raster::Handle) -> Result<&mut Entry, raster::Error> {
         let (seen, entry) = match self.entries.entry(handle.id()) {
             hash_map::Entry::Occupied(e) => e.into_mut(),
             hash_map::Entry::Vacant(e) => {
@@ -207,8 +183,7 @@ impl Cache {
 
 fn decode(handle: &raster::Handle) -> Result<Pixmap, raster::Error> {
     let image = graphics::image::load(handle)?;
-    let size = IntSize::from_wh(image.width(), image.height())
-        .ok_or(raster::Error::Empty)?;
+    let size = IntSize::from_wh(image.width(), image.height()).ok_or(raster::Error::Empty)?;
     let len = size.width() as usize * size.height() as usize * 4;
     let mut data: Vec<u8> = match handle {
         raster::Handle::Rgba { .. } => image.as_raw()[..len].to_vec(),
@@ -245,9 +220,10 @@ impl Entry {
     fn image(&mut self, handle: &raster::Handle) -> Option<PixmapRef<'_>> {
         if self.pixels.is_none() {
             if !matches!(handle, raster::Handle::Path(..))
-                && let Some(at) = self.scaled.iter().position(|copy| {
-                    copy.has_size(self.size.width, self.size.height)
-                })
+                && let Some(at) = self
+                    .scaled
+                    .iter()
+                    .position(|copy| copy.has_size(self.size.width, self.size.height))
             {
                 return Some(self.scaled[at].pixels.as_ref());
             }
@@ -283,8 +259,11 @@ impl Entry {
             loop {
                 let from = half.as_ref().map_or(image, Pixmap::as_ref);
                 let (w, h) = (from.width() / 2, from.height() / 2);
-                let (w, h) =
-                    if w < width || h < height { wanted } else { (w, h) };
+                let (w, h) = if w < width || h < height {
+                    wanted
+                } else {
+                    (w, h)
+                };
                 let mut to = Pixmap::new(w, h)?;
                 let scale = Transform::from_scale(
                     w as f32 / from.width() as f32,

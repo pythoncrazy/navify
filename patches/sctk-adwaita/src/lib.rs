@@ -43,41 +43,20 @@ use pointer::{Location, MouseState};
 use shadow::Shadow;
 use title::TitleText;
 
-/// XXX this is not result, so `must_use` when needed.
 type SkiaResult = Option<()>;
 
-/// A simple set of decorations
 #[derive(Debug)]
 pub struct AdwaitaFrame<State> {
-    /// The base surface used to create the window.
     base_surface: WlSurface,
-
     compositor: Arc<CompositorState>,
-
-    /// Subcompositor to create/drop subsurfaces ondemand.
     subcompositor: Arc<SubcompositorState>,
-
-    /// Queue handle to perform object creation.
     queue_handle: QueueHandle<State>,
-
-    /// The drawable decorations, `None` when hidden.
     decorations: Option<DecorationParts>,
-
-    /// Memory pool to allocate the buffers for the decorations.
     pool: SlotPool,
-
-    /// Whether the frame should be redrawn.
     dirty: bool,
-
-    /// Whether the drawing should be synced with the main surface.
     should_sync: bool,
-
-    /// Scale factor used for the surface.
     scale_factor: u32,
-
-    /// Wether the frame is resizable.
     resizable: bool,
-
     buttons: Buttons,
     state: WindowState,
     wm_capabilities: WindowManagerCapabilities,
@@ -102,17 +81,10 @@ where
     ) -> Result<Self, Box<dyn Error>> {
         let base_surface = base_surface.wl_surface().clone();
         let gtk = gtk::settings();
-
-        let pool = SlotPool::new(1, shm)?;
-
-        let decorations = Some(DecorationParts::new(&base_surface, &subcompositor, &queue_handle));
-
-        let theme = frame_config.theme;
-
         Ok(AdwaitaFrame {
+            decorations: Some(DecorationParts::new(&base_surface, &subcompositor, &queue_handle)),
             base_surface,
-            decorations,
-            pool,
+            pool: SlotPool::new(1, shm)?,
             compositor,
             subcompositor,
             queue_handle,
@@ -121,7 +93,7 @@ where
             should_sync: true,
             title: String::new(),
             title_text: gtk.is_none().then_some(TitleText::default()),
-            theme,
+            theme: frame_config.theme,
             buttons: Buttons::new(gtk.and_then(|s| s.layout.clone()).or_else(get_button_layout_config)),
             mouse: MouseState::new(gtk.map(|s| s.titlebar).unwrap_or_default()),
             state: WindowState::empty(),
@@ -131,7 +103,6 @@ where
         })
     }
 
-    /// Update the current frame config.
     pub fn set_config(&mut self, config: FrameConfig) {
         self.theme = config.theme;
         self.dirty = true;
@@ -144,11 +115,9 @@ where
     fn redraw_inner(&mut self) -> Option<bool> {
         let decorations = self.decorations.as_ref()?;
 
-        // Reset the dirty bit.
         self.dirty = false;
         let should_sync = mem::take(&mut self.should_sync);
 
-        // Don't draw borders if the frame explicitly hidden or fullscreened.
         if self.state.contains(WindowState::FULLSCREEN) {
             decorations.hide(true);
             return Some(true);
@@ -158,25 +127,17 @@ where
 
         let draw_borders = !self.state.contains(WindowState::MAXIMIZED);
         if !draw_borders {
-            // Don't draw the borders.
             decorations.hide(false);
         }
-        let border_paint = paint(colors.border_color);
         let gtk = gtk::settings().is_some();
         let window_width = decorations.header().surface_rect.width;
         let window_height = decorations.side_height();
         let header = header_size();
 
-        // Draw the borders.
         for (idx, part) in decorations.parts().filter(|(idx, _)| *idx == DecorationParts::HEADER || draw_borders) {
             let scale = self.scale_factor;
 
             let mut rect = part.surface_rect;
-            // XXX to perfectly align the visible borders we draw them with
-            // the header, otherwise rounded corners won't look 'smooth' at the
-            // start. To achieve that, we enlargen the width of the header by
-            // 2 * `VISIBLE_BORDER_SIZE`, and move `x` by `VISIBLE_BORDER_SIZE`
-            // to the left.
             if idx == DecorationParts::HEADER && draw_borders && !gtk {
                 rect.width += 2 * VISIBLE_BORDER_SIZE;
                 rect.x -= VISIBLE_BORDER_SIZE as i32;
@@ -206,7 +167,7 @@ where
                     let pressed = self.mouse.pressed;
                     let resizable = self.resizable;
                     let buttons = self.buttons.visible(0., w).map(|b| {
-                        let kind = b.kind();
+                        let kind = b.kind;
                         let hover = location == Location::Button(kind) && (resizable || kind != ButtonKind::Maximize);
                         gtk::HeaderButton { kind, x: b.x(), hover, pressed: hover && pressed == Some(kind) }
                     });
@@ -216,11 +177,8 @@ where
                     gtk::draw_shadow(canvas, origin, (window_width, window_height), self.state);
                 }
             } else {
-                // Create the pixmap and fill with transparent color.
                 let mut pixmap = PixmapMut::from_bytes(canvas, rect.width, rect.height)?;
 
-                // Fill everything with transparent background, since we draw rounded corners and
-                // do invisible borders to enlarge the input zone.
                 pixmap.fill(Color::TRANSPARENT);
 
                 if !self.state.intersects(WindowState::TILED) {
@@ -245,22 +203,15 @@ where
                         );
                     }
                     border => {
-                        // Fill the visible border, if present.
                         if let Some(border_rect) = visible_border(border, rect, scale) {
-                            pixmap.fill_rect(border_rect, &border_paint, Transform::identity(), None);
+                            pixmap.fill_rect(border_rect, &paint(colors.border_color), Transform::identity(), None);
                         }
                     }
-                };
+                }
             }
 
-            if should_sync {
-                part.subsurface.set_sync();
-            } else {
-                part.subsurface.set_desync();
-            }
-
+            if should_sync { part.subsurface.set_sync() } else { part.subsurface.set_desync() }
             part.surface.set_buffer_scale(scale as i32);
-
             part.subsurface.set_position(rect.x, rect.y);
             buffer.attach_to(&part.surface).ok()?;
 
@@ -273,7 +224,6 @@ where
             if let Some(input_rect) = part.input_rect {
                 let input_region = Region::new(&*self.compositor).ok()?;
                 input_region.add(input_rect.x, input_rect.y, input_rect.width as i32, input_rect.height as i32);
-
                 part.surface.set_input_region(Some(input_region.wl_region()));
             }
 
@@ -388,7 +338,6 @@ where
     }
 
     fn set_scaling_factor(&mut self, scale_factor: f64) {
-        // NOTE: Clamp it just in case to some ok-ish range.
         self.scale_factor = scale_factor.clamp(0.1, 64.).ceil() as u32;
         self.dirty = true;
         self.should_sync = true;
@@ -423,7 +372,6 @@ where
         };
         let new_cursor = self.mouse.moved(location, x, y, self.resizable);
 
-        // Set dirty if we moved the cursor between the buttons.
         self.dirty |= (matches!(old_location, Location::Button(_))
             || matches!(self.mouse.location, Location::Button(_)))
             && old_location != self.mouse.location;
@@ -445,25 +393,21 @@ where
     }
 }
 
-/// The configuration for the [`AdwaitaFrame`] frame.
 #[derive(Debug, Clone)]
 pub struct FrameConfig {
     pub theme: ColorTheme,
 }
 
 impl FrameConfig {
-    /// The desktop's theme, or light when GTK draws the frame with its own theme.
     pub fn auto() -> Self {
         let theme = if gtk::settings().is_some() { ColorTheme::light() } else { ColorTheme::auto() };
         Self { theme }
     }
 
-    /// For details see [`ColorTheme::light`].
     pub fn light() -> Self {
         Self { theme: ColorTheme::light() }
     }
 
-    /// For details see [`ColorTheme::dark`].
     pub fn dark() -> Self {
         Self { theme: ColorTheme::dark() }
     }
@@ -484,35 +428,24 @@ fn draw_headerbar(
 
     let _ = draw_headerbar_bg(pixmap, scale, colors, state);
 
-    // Horizontal margin.
     let margin_h = get_margin_h_lp(state) * 2.0;
-
-    let canvas_w = pixmap.width() as f32;
-    let canvas_h = pixmap.height() as f32;
-
-    let header_w = canvas_w - margin_h * 2.0;
-    let header_h = canvas_h;
+    let header_w = pixmap.width() as f32 - margin_h * 2.0;
+    let header_h = pixmap.height() as f32;
 
     if let Some(text_pixmap) = text_pixmap {
         const TEXT_OFFSET: f32 = 10.;
         let offset_x = TEXT_OFFSET * scale;
-
         let text_w = text_pixmap.width() as f32;
         let text_h = text_pixmap.height() as f32;
-
         let x = margin_h + header_w / 2. - text_w / 2.;
         let y = header_h / 2. - text_h / 2.;
-
-        let left_buttons_end_x = buttons.left_buttons_end_x().unwrap_or(0.0) * scale;
-        let right_buttons_start_x = buttons.right_buttons_start_x().unwrap_or(header_w / scale) * scale;
-
-        let start = left_buttons_end_x + offset_x;
-        let end = right_buttons_start_x - offset_x;
+        let start = buttons.left_buttons_end_x().unwrap_or(0.0) * scale + offset_x;
+        let end = buttons.right_buttons_start_x().unwrap_or(header_w / scale) * scale - offset_x;
         let start = if x > start && x + text_w < end { x } else { start };
         let x = start.max(margin_h + offset_x);
         if end > start {
             let mask = if x.round() + text_w > end || x.round() < start {
-                Rect::from_xywh(start, 0., end - start, canvas_h).and_then(|clip| {
+                Rect::from_xywh(start, 0., end - start, header_h).and_then(|clip| {
                     let mut mask = Mask::new(pixmap.width(), pixmap.height())?;
                     mask.fill_path(&PathBuilder::from_rect(clip), FillRule::Winding, false, Transform::identity());
                     Some(mask)
@@ -531,27 +464,20 @@ fn draw_headerbar(
         }
     }
 
-    // Draw the buttons.
     for b in buttons.visible(margin_h, header_w) {
         let _ = b.draw(scale, colors, mouse, pixmap, resizable, state);
     }
 }
 
-/// The visible border inside the buffer of a border part, whose `rect` has a size in pixels.
 fn visible_border(border: usize, rect: surface::Rect, scale: u32) -> Option<Rect> {
-    // The visible border is one pt.
     let b = VISIBLE_BORDER_SIZE * scale;
 
-    // XXX we do all the match using integral types and then convert to f32 in the
-    // end to ensure that result is finite.
     let x = (rect.x.unsigned_abs() * scale).saturating_sub(b);
     let y = rect.y.unsigned_abs() * scale;
     let height = rect.height.saturating_sub(y) as f32;
     match border {
         DecorationParts::LEFT => Rect::from_xywh(x as f32, y as f32, b as f32, height),
         DecorationParts::RIGHT => Rect::from_xywh(0., y as f32, b as f32, height),
-        // We draw small visible border only bellow the window surface, no need to
-        // handle `TOP`.
         DecorationParts::BOTTOM => {
             Rect::from_xywh(x as f32, 0., rect.width.saturating_sub(2 * x) as f32, b as f32)
         }
@@ -575,18 +501,12 @@ fn draw_headerbar_bg(pixmap: &mut PixmapMut, scale: f32, colors: &ColorMap, stat
     path.cubic_to(w - r + k, 0., w, r - k, w, r);
     path.line_to(w, h);
     path.close();
-    let bg = path.finish()?;
-
-    pixmap.fill_path(&bg, &paint(colors.headerbar), FillRule::Winding, Transform::identity(), None);
-
+    pixmap.fill_path(&path.finish()?, &paint(colors.headerbar), FillRule::Winding, Transform::identity(), None);
     pixmap.fill_rect(Rect::from_xywh(0., h - 1., w, h)?, &paint(colors.border_color), Transform::identity(), None);
-
     Some(())
 }
 
-// returns horizontal margin, logical points
 fn get_margin_h_lp(state: &WindowState) -> f32 {
-    // GTK's header covers exactly the window's width.
     if gtk::settings().is_some() || state.intersects(WindowState::MAXIMIZED | WindowState::TILED) {
         0.
     } else {

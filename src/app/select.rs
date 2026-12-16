@@ -45,8 +45,9 @@ impl App {
     }
 
     fn remove_picked(&self, key: &str) -> Option<Message> {
+        let server_row = |i: usize| self.playlist_rows(key).map_or(i, |rows| rows[i] as usize);
         let rows = self.picked_songs(key).into_iter();
-        let rows = rows.map(|(i, s)| (self.server_row(key, i), s.id.clone()));
+        let rows = rows.map(|(i, s)| (server_row(i), s.id.clone()));
         self.owns_playlist(key)
             .then(|| Message::RemoveFromPlaylist(rows.collect()))
     }

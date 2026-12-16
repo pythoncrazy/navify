@@ -62,12 +62,7 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
     ink.map(|ink| ink * transformation)
 }
 
-fn origin(
-    at: &Rectangle,
-    size: Size,
-    align_x: Alignment,
-    align_y: alignment::Vertical,
-) -> Point {
+fn origin(at: &Rectangle, size: Size, align_x: Alignment, align_y: alignment::Vertical) -> Point {
     let x = match align_x {
         Alignment::Center => at.x - size.width / 2.0,
         Alignment::Right => at.x - size.width,
@@ -97,23 +92,7 @@ impl Pipeline {
         }
         let mut fonts = font_system().write().expect("Write font system");
         let fonts = fonts.raw();
-        let mut render = |fonts: &mut cosmic_text::FontSystem,
-                          buffer: &cosmic_text::Buffer,
-                          position: Point,
-                          color: Color,
-                          local: Transformation| {
-            let glyphs = &mut self.glyph_cache;
-            draw(
-                fonts,
-                glyphs,
-                buffer,
-                position,
-                color,
-                pixels,
-                clip,
-                scale * local,
-            );
-        };
+        let glyphs = &mut self.glyph_cache;
         match text {
             Text::Paragraph {
                 paragraph,
@@ -123,7 +102,17 @@ impl Pipeline {
                 ..
             } => {
                 if let Some(p) = paragraph.upgrade() {
-                    render(fonts, p.buffer(), *position, *color, *transformation);
+                    let to = scale * *transformation;
+                    draw(
+                        fonts,
+                        glyphs,
+                        p.buffer(),
+                        *position,
+                        *color,
+                        pixels,
+                        clip,
+                        to,
+                    );
                 }
             }
             Text::Editor {
@@ -134,7 +123,17 @@ impl Pipeline {
                 ..
             } => {
                 if let Some(e) = editor.upgrade() {
-                    render(fonts, e.buffer(), *position, *color, *transformation);
+                    let to = scale * *transformation;
+                    draw(
+                        fonts,
+                        glyphs,
+                        e.buffer(),
+                        *position,
+                        *color,
+                        pixels,
+                        clip,
+                        to,
+                    );
                 }
             }
             Text::Raw { .. } => unreachable!("Navify draws no raw text"),
@@ -160,12 +159,16 @@ impl Pipeline {
                     align_x: *align_x,
                 };
                 let (_, entry) = self.cache.allocate(fonts, key);
-                render(
+                let at = origin(bounds, entry.min_bounds, *align_x, *align_y);
+                draw(
                     fonts,
+                    glyphs,
                     &entry.buffer,
-                    origin(bounds, entry.min_bounds, *align_x, *align_y),
+                    at,
                     *color,
-                    Transformation::IDENTITY,
+                    pixels,
+                    clip,
+                    scale,
                 );
             }
         }
@@ -188,34 +191,21 @@ fn draw(
     transformation: Transformation,
 ) {
     let position = position * transformation;
-
+    let scale = transformation.scale_factor();
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
-            let physical_glyph = glyph.physical(
-                (position.x, position.y),
-                transformation.scale_factor(),
-            );
-
+            let physical_glyph = glyph.physical((position.x, position.y), scale);
             if let Some((buffer, placement)) = glyph_cache.allocate(
                 physical_glyph.cache_key,
                 glyph.color_opt.map(from_color).unwrap_or(color),
                 font_system,
             ) {
-                let pixmap = tiny_skia::PixmapRef::from_bytes(
-                    buffer,
-                    placement.width,
-                    placement.height,
-                )
-                .expect("Create glyph pixel map");
-
-                let opacity = color.a
-                    * glyph.color_opt.map_or(1.0, |c| c.a() as f32 / 255.0);
-
+                let pixmap =
+                    tiny_skia::PixmapRef::from_bytes(buffer, placement.width, placement.height)
+                        .expect("Create glyph pixel map");
+                let opacity = color.a * glyph.color_opt.map_or(1.0, |c| c.a() as f32 / 255.0);
                 let x = physical_glyph.x + placement.left;
-                let y = physical_glyph.y - placement.top
-                    + (run.line_y * transformation.scale_factor()).round()
-                        as i32;
-
+                let y = physical_glyph.y - placement.top + (run.line_y * scale).round() as i32;
                 blit(pixels, x, y, pixmap, opacity, clip);
             }
         }
@@ -224,7 +214,6 @@ fn draw(
 
 fn from_color(color: cosmic_text::Color) -> Color {
     let [r, g, b, a] = color.as_rgba();
-
     Color::from_rgba8(r, g, b, a as f32 / 255.0)
 }
 
@@ -257,17 +246,12 @@ impl GlyphCache {
         } = self;
         let (seen, value) = entries.entry(key).or_insert_with(|| {
             let mut render = || {
-                let swash =
-                    swash.get_or_insert_with(cosmic_text::SwashCache::new);
+                let swash = swash.get_or_insert_with(cosmic_text::SwashCache::new);
                 let image = swash.get_image_uncached(font_system, cache_key)?;
-
-                let glyph_size = image.placement.width as usize
-                    * image.placement.height as usize;
-
+                let glyph_size = image.placement.width as usize * image.placement.height as usize;
                 if glyph_size == 0 {
                     return None;
                 }
-
                 let pixel = |r, g, b, a| {
                     bytemuck::cast::<_, u32>(
                         tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
@@ -350,7 +334,10 @@ fn partial_redraw_does_not_darken_the_first_letter() {
     use crate::graphics::text::Paragraph;
 
     let bytes = include_bytes!("../../../assets/fonts/Figtree-Regular.ttf");
-    font_system().write().expect("font system").load_font(bytes.as_slice().into());
+    font_system()
+        .write()
+        .expect("font system")
+        .load_font(bytes.as_slice().into());
     let text = Paragraph::with_text(CoreText {
         content: "Jan 1, 2025",
         bounds: Size::new(160., 32.),
@@ -371,8 +358,23 @@ fn partial_redraw_does_not_darken_the_first_letter() {
         clip_bounds: Rectangle::INFINITE,
         transformation: Transformation::IDENTITY,
     };
-    let clip = Area { left: 21, top: 8, right: 181, bottom: 40 };
-    Pipeline::default().draw(&paragraph, Transformation::IDENTITY, &mut frame.as_mut(), clip);
+    let clip = Area {
+        left: 21,
+        top: 8,
+        right: 181,
+        bottom: 40,
+    };
+    Pipeline::default().draw(
+        &paragraph,
+        Transformation::IDENTITY,
+        &mut frame.as_mut(),
+        clip,
+    );
     assert!(frame.pixels().iter().any(|p| p.alpha() > 0));
-    assert!(frame.pixels().chunks_exact(200).all(|row| row[..21].iter().all(|p| p.alpha() == 0)));
+    assert!(
+        frame
+            .pixels()
+            .chunks_exact(200)
+            .all(|row| row[..21].iter().all(|p| p.alpha() == 0))
+    );
 }

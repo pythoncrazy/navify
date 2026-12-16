@@ -6,32 +6,17 @@ use smithay_client_toolkit::reexports::csd_frame::{
 
 use crate::{buttons::ButtonKind, theme::header_size};
 
-/// Time to register the next click as a double click.
-///
-/// The value is the same as the default in gtk4.
 const DOUBLE_CLICK_DURATION: Duration = Duration::from_millis(400);
 
-/// The state of the mouse input inside the decorations frame.
 #[derive(Debug, Default)]
 pub(crate) struct MouseState {
     pub location: Location,
-
-    /// The surface local location inside the surface.
     position: (f64, f64),
-
-    /// The instant of the last click.
     last_normal_click: Option<Duration>,
-
-    /// The button under a press that has not been released yet.
     pub pressed: Option<ButtonKind>,
-
-    /// What clicks on the title bar do.
     pub titlebar: TitlebarActions,
 }
 
-/// What a double click and a right click on the title bar do: GTK's `gtk-titlebar-double-click`
-/// and `gtk-titlebar-right-click`, which Chromium's `GtkUi::GetWindowFrameAction` reads for
-/// Electron.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TitlebarActions {
     pub double_click: TitlebarAction,
@@ -101,7 +86,6 @@ impl MouseState {
         Self { titlebar, ..Self::default() }
     }
 
-    /// The normal click on decorations frame was made.
     pub fn click(
         &mut self,
         timestamp: Duration,
@@ -150,14 +134,12 @@ impl MouseState {
         }
     }
 
-    /// Alternative click on decorations frame was made.
     pub fn alternate_click(
         &mut self,
         pressed: bool,
         state: &WindowState,
         wm_capabilities: &WindowManagerCapabilities,
     ) -> Option<FrameAction> {
-        // Invalidate the normal click.
         self.last_normal_click = None;
 
         match self.location {
@@ -168,7 +150,6 @@ impl MouseState {
         }
     }
 
-    /// The mouse moved inside the decorations frame.
     pub fn moved(&mut self, location: Location, x: f64, y: f64, resizable: bool) -> CursorIcon {
         self.location = location;
         self.position = (x, y);
@@ -187,9 +168,7 @@ impl MouseState {
         }
     }
 
-    /// The mouse left the decorations frame.
     pub fn left(&mut self) {
-        // Reset only the location and the pressed button.
         self.location = Location::None;
         self.pressed = None;
     }

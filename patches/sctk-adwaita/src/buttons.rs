@@ -36,7 +36,6 @@ impl Buttons {
         buttons
     }
 
-    /// Rearrange the buttons with the new width.
     pub fn arrange(&mut self, width: u32, margin_h: f32) {
         let m = metrics();
         let step = m.button.0 + m.spacing;
@@ -48,7 +47,6 @@ impl Buttons {
         }
     }
 
-    /// Find the coordinate of the button.
     pub fn find_button(&self, x: f64, y: f64, width: u32) -> Location {
         let m = metrics();
         if !(y > f64::from(m.button_top) && y < f64::from(m.button_top + m.button.1)) {
@@ -77,7 +75,6 @@ impl Buttons {
         self.buttons_left.last().map(|button| button.end_x())
     }
 
-    /// The buttons that fit between `start_x` and `end_x`.
     pub fn visible(&self, start_x: f32, end_x: f32) -> impl Iterator<Item = &Button> {
         let limit = self.right_buttons_start_x().unwrap_or(end_x).min(end_x) - metrics().spacing;
         let left = self.buttons_left.iter().filter(move |b| b.end_x() < limit);
@@ -87,17 +84,11 @@ impl Buttons {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Button {
-    /// The button offset into the header bar canvas.
     offset: f32,
-    /// The kind of the button.
-    kind: ButtonKind,
+    pub kind: ButtonKind,
 }
 
 impl Button {
-    pub fn kind(&self) -> ButtonKind {
-        self.kind
-    }
-
     pub fn x(&self) -> f32 {
         self.offset
     }
@@ -115,29 +106,21 @@ impl Button {
         resizable: bool,
         state: &WindowState,
     ) -> SkiaResult {
-        let button_bg =
-            if mouse_location == Location::Button(self.kind) && (resizable || self.kind != ButtonKind::Maximize) {
-                paint(colors.button_hover)
-            } else {
-                paint(colors.button_idle)
-            };
+        let hover = mouse_location == Location::Button(self.kind) && (resizable || self.kind != ButtonKind::Maximize);
+        let button_bg = paint(if hover { colors.button_hover } else { colors.button_idle });
 
-        // Convert to pixels.
         let m = metrics();
         let radius = m.button.0 / 2.;
         let x = (self.offset + radius) * scale;
         let y = (m.button_top + m.button.1 / 2.) * scale;
         let radius = radius * scale;
 
-        // Draw the button background.
         let circle = PathBuilder::from_circle(x, y, radius)?;
         pixmap.fill_path(&circle, &button_bg, FillRule::Winding, Transform::identity(), None);
 
         let mut button_icon_paint = paint(colors.button_icon);
-        // Do AA only for diagonal lines.
         button_icon_paint.anti_alias = self.kind == ButtonKind::Close;
 
-        // Draw the icon.
         let mut path = PathBuilder::new();
         let d = 4.0 * scale;
         let width = match self.kind {

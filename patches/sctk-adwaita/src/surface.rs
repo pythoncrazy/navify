@@ -16,7 +16,6 @@ pub struct Part {
     /// Positioned relative to the main surface.
     pub surface_rect: Rect,
     /// Positioned relative to the local surface, aka. `surface_rect`.
-    ///
     /// `None` if it fully covers `surface_rect`.
     pub input_rect: Option<Rect>,
 }

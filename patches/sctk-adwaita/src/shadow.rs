@@ -10,7 +10,6 @@ const SHADOW_PARAMS_INACTIVE: (f32, f32, f32) = (0.168_297_29, 0.204_299_8, 0.00
 
 fn shadow(pixel_dist: f32, scale: u32, active: bool) -> f32 {
     let (a, b, c) = if active { SHADOW_PARAMS_ACTIVE } else { SHADOW_PARAMS_INACTIVE };
-
     a * (-b * (pixel_dist / scale as f32)).exp() + c
 }
 
@@ -25,30 +24,22 @@ impl RenderedShadow {
         let shadow_size = SHADOW_SIZE * scale;
         let corner_radius = theme::CORNER_RADIUS * scale;
 
-        #[allow(clippy::unwrap_used)]
-        let mut side = Pixmap::new(shadow_size, 1).unwrap();
-        for x in 0..side.width() as usize {
-            let alpha = (shadow(x as f32 + 0.5, scale, active) * u8::MAX as f32).round() as u8;
-
-            #[allow(clippy::unwrap_used)]
-            let color = PremultipliedColorU8::from_rgba(0, 0, 0, alpha).unwrap();
-            side.pixels_mut()[x] = color;
+        let color = |dist: f32| {
+            let alpha = (shadow(dist, scale, active) * u8::MAX as f32).round() as u8;
+            PremultipliedColorU8::from_rgba(0, 0, 0, alpha).expect("black with alpha")
+        };
+        let mut side = Pixmap::new(shadow_size, 1).expect("valid shadow size");
+        for (x, pixel) in side.pixels_mut().iter_mut().enumerate() {
+            *pixel = color(x as f32 + 0.5);
         }
 
         let edges_size = (corner_radius + shadow_size) * 2;
-        #[allow(clippy::unwrap_used)]
-        let mut edges = Pixmap::new(edges_size, edges_size).unwrap();
-        let edges_middle = Point::from_xy(edges_size as f32 / 2.0, edges_size as f32 / 2.0);
-        for y in 0..edges_size as usize {
-            let y_pos = y as f32 + 0.5;
-            for x in 0..edges_size as usize {
-                let dist = edges_middle.distance(Point::from_xy(x as f32 + 0.5, y_pos)) - corner_radius as f32;
-                let alpha = (shadow(dist, scale, active) * u8::MAX as f32).round() as u8;
-
-                #[allow(clippy::unwrap_used)]
-                let color = PremultipliedColorU8::from_rgba(0, 0, 0, alpha).unwrap();
-                edges.pixels_mut()[y * edges_size as usize + x] = color;
-            }
+        let mut edges = Pixmap::new(edges_size, edges_size).expect("valid shadow size");
+        let middle = Point::from_xy(edges_size as f32 / 2.0, edges_size as f32 / 2.0);
+        for (i, pixel) in edges.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (i as u32 % edges_size, i as u32 / edges_size);
+            let dist = middle.distance(Point::from_xy(x as f32 + 0.5, y as f32 + 0.5));
+            *pixel = color(dist - corner_radius as f32);
         }
 
         RenderedShadow { side, edges }
@@ -114,7 +105,6 @@ impl RenderedShadow {
     }
 }
 
-/// The shadow pixels of one decoration part.
 #[derive(Debug)]
 struct PartShadow {
     scale: u32,

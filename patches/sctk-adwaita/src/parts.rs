@@ -10,14 +10,12 @@ use smithay_client_toolkit::subcompositor::SubcompositorState;
 use crate::surface::{Part, Rect};
 use crate::theme::{header_size, BORDER_SIZE, RESIZE_HANDLE_SIZE};
 
-/// The decoration's 'parts'.
 #[derive(Debug)]
 pub struct DecorationParts {
     parts: [Part; 5],
 }
 
 impl DecorationParts {
-    // XXX keep in sync with `Self;:new`.
     // Order is important. The lower the number, the earlier the part gets drawn.
     // Because the header can overlap other parts, we draw it last.
     pub const TOP: usize = 0;
@@ -34,7 +32,6 @@ impl DecorationParts {
     where
         State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
     {
-        // XXX the order must be in sync with associated constants.
         let b = BORDER_SIZE;
         let grip = RESIZE_HANDLE_SIZE;
         let inset = (b - grip) as i32;
@@ -43,7 +40,6 @@ impl DecorationParts {
         let rect = |x, y, width, height| Rect { x, y, width, height };
         let part = |surface_rect, input_rect| {
             let (subsurface, surface) = subcompositor.create_subsurface(base_surface.clone(), queue_handle);
-            // Sync with the parent surface.
             subsurface.set_sync();
             Part { surface, subsurface, surface_rect, input_rect }
         };

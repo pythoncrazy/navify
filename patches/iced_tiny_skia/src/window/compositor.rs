@@ -16,10 +16,7 @@ pub struct Compositor {
 }
 
 pub struct Surface {
-    window: softbuffer::Surface<
-        Box<dyn compositor::Display>,
-        Box<dyn compositor::Window>,
-    >,
+    window: softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>,
     frames: VecDeque<Frame>,
     max_age: u8,
 }
@@ -57,10 +54,7 @@ impl crate::graphics::Compositor for Compositor {
     }
 
     fn create_renderer(&self) -> Self::Renderer {
-        Renderer::new(
-            self.settings.default_font,
-            self.settings.default_text_size,
-        )
+        Renderer::new(self.settings.default_font, self.settings.default_text_size)
     }
 
     fn create_surface<W: compositor::Window + Clone>(
@@ -69,9 +63,8 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let window =
-            softbuffer::Surface::new(&self.context, Box::new(window) as _)
-                .expect("Create softbuffer surface for window");
+        let window = softbuffer::Surface::new(&self.context, Box::new(window) as _)
+            .expect("Create softbuffer surface for window");
 
         let mut surface = Surface {
             window,
@@ -86,12 +79,7 @@ impl crate::graphics::Compositor for Compositor {
         surface
     }
 
-    fn configure_surface(
-        &mut self,
-        surface: &mut Self::Surface,
-        width: u32,
-        height: u32,
-    ) {
+    fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
         surface
             .window
             .resize(
@@ -132,20 +120,12 @@ impl crate::graphics::Compositor for Compositor {
         let last = age
             .checked_sub(1)
             .and_then(|n| surface.frames.get(n as usize))
-            .filter(|frame| {
-                frame.background_color == background_color
-                    && frame.scale == scale
-            })
+            .filter(|frame| frame.background_color == background_color && frame.scale == scale)
             .map(|frame| &frame.layers);
         let bounds = Rectangle::with_size(viewport.logical_size());
         let current = renderer.layers();
         let damage = match last {
-            Some(old) => damage::diff(
-                old,
-                current,
-                |layer| vec![layer.bounds],
-                Layer::damage,
-            ),
+            Some(old) => damage::diff(old, current, |layer| vec![layer.bounds], Layer::damage),
             None => vec![bounds],
         };
         let layers = if damage.is_empty() {
@@ -163,8 +143,7 @@ impl crate::graphics::Compositor for Compositor {
                 .into_iter()
                 .filter_map(|b| b.intersection(&bounds))
                 .map(|b| Area::round_out(b * scale).rectangle());
-            let damage =
-                damage::group(damage.collect(), whole(physical_size));
+            let damage = damage::group(damage.collect(), whole(physical_size));
 
             let mut frame = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
@@ -200,8 +179,8 @@ pub fn screenshot(
     background_color: Color,
 ) -> Vec<u8> {
     let size = viewport.physical_size();
-    let mut pixels = tiny_skia::Pixmap::new(size.width, size.height)
-        .expect("Create offscreen pixel map");
+    let mut pixels =
+        tiny_skia::Pixmap::new(size.width, size.height).expect("Create offscreen pixel map");
     renderer.draw(
         &mut pixels.as_mut(),
         viewport,
