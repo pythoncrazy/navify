@@ -101,6 +101,19 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
 }
 
 #[test]
+fn a_file_that_is_not_audio_gives_a_clear_error() {
+    let url = common::proxy(|req| common::part(&[b'x'; 9000], req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("not audio");
+    assert_eq!(error.to_string(), "Navify cannot play this audio format.");
+}
+
+#[test]
 #[ignore = "needs FFmpeg"]
 fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     let data = common::encode(
