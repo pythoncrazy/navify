@@ -1,8 +1,8 @@
+use iced::widget::column;
 use iced::widget::text::{Rich, Span};
 
-use iced::widget::column;
-
 use super::*;
+use crate::api::Id;
 use crate::pages::Found;
 
 pub const EDIT_PLAYLIST: u8 = 1;
@@ -25,10 +25,13 @@ pub(super) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     }
 }
 
+fn card<'a>(body: impl Into<El<'a>>, color: Color, radius: f32, size: [f32; 2]) -> El<'a> {
+    let card = container(body).width(size[0]).height(size[1]);
+    card.style(fill(color, radius)).into()
+}
+
 fn close(button: Button<'_, Message>) -> El<'_> {
-    let close = Message::MenuClose;
-    let button = button.on_press(close.clone());
-    focusable(button, Some(close), 16.0, Some(LAYER))
+    focus_btn(button, Message::MenuClose, 16.0, Some(LAYER))
 }
 
 fn close_btn<'a>(size: f32) -> El<'a> {
@@ -37,24 +40,17 @@ fn close_btn<'a>(size: f32) -> El<'a> {
 
 fn action<'a>(
     label: &'static str,
-    background: [Color; 3],
+    shades: [Color; 3],
     color: Color,
-    padding: u16,
-    message: Option<Message>,
-) -> El<'a> {
-    let button = button(bold(label, 16.0)).padding([14, padding]);
-    let button = button.style(theme::solid(background, color));
-    focusable(
-        button.on_press_maybe(message.clone()),
-        message,
-        500.0,
-        Some(LAYER),
-    )
+    space: u16,
+) -> Button<'a, Message> {
+    let action = button(bold(label, 16.0)).padding([14, space]);
+    action.style(theme::solid(shades, color))
 }
 
 fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool) -> El<'a> {
     const WIDTH: f32 = 675.0 - 17.0 - 40.0 - 16.0 - 100.0;
-    let color = if found.live { ACCENT } else { TEXT };
+    let color = either(found.live, ACCENT, TEXT);
     let name = ell(found.name, WIDTH, 16.0, Medium).color(color);
     let by = (!found.by.is_empty()).then(|| ell(found.by, WIDTH, 14.0, Normal).color(SUB));
     let kind = ["Artist", "Album", "Track", "Playlist"][found.kind];
@@ -64,15 +60,11 @@ fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool) -> El<'a> {
         tag(txt(kind, 14.0), [4, 8])
     ];
     let line = line.spacing(16).align_y(Center).height(Fill);
-    let shades = [if chosen { 0.1 } else { 0.0 }, 0.1, 0.1];
-    let open = found.open;
-    button(line)
-        .padding([0, 17])
-        .width(675)
-        .height(64)
-        .style(theme::btn(shades.map(tint), [TEXT; 3], 4.0))
-        .on_press(task(move |a| close_and(a, Some(open.clone()))))
-        .into()
+    let shades = [either(chosen, 0.1, 0.0), 0.1, 0.1].map(tint);
+    let line = button(line).padding([0, 17]).width(675).height(64);
+    let open = task(move |a| close_and(a, Some(found.open.clone())));
+    let style = theme::btn(shades, [TEXT; 3], 4.0);
+    line.style(style).on_press(open).into()
 }
 
 fn close_and(app: &mut App, message: Option<Message>) -> iced::Task<Message> {
@@ -87,10 +79,8 @@ fn quick_search(app: &App) -> El<'_> {
     let submit = task(move |a| {
         let keys = iced::keyboard::Modifiers::from_bits_truncate(MODS.load(Relaxed));
         let chosen = chosen.clone();
-        close_and(
-            a,
-            chosen.map(|(open, play)| if keys.shift() { play } else { open }),
-        )
+        let chosen = chosen.map(|(open, play)| either(keys.shift(), play, open));
+        close_and(a, chosen)
     });
     let style = |theme: &_, status| text_input::Style {
         value: BG,
@@ -127,15 +117,15 @@ fn quick_search(app: &App) -> El<'_> {
     let head = column![field, container(hints).padding([0, 16])].spacing(16);
     let head = container(head).padding(padding::right(16));
     let body = column![head, list.height(Fill)].spacing(16);
-    let body = container(body.padding(padding::top(16).left(16))).width(722);
-    let body = body.height((app.view_size().1 - 64.0).min(800.0));
-    body.style(fill(color!(0x181818), 8.0)).into()
+    let height = (app.view_size().1 - 64.0).min(800.0);
+    let body = body.padding(padding::top(16).left(16));
+    card(body, color!(0x181818), 8.0, [722.0, height])
 }
 
 fn shortcuts(app: &App) -> El<'_> {
-    let keys = |id: &str| match key_label(app.binding(id)) {
-        keys if keys.is_empty() => keycaps("Not set", 16.0, TEXT),
-        keys => keycaps(&keys, 16.0, TEXT),
+    let keys = |id| {
+        let keys = key_label(app.binding(id));
+        keycaps(if keys.is_empty() { "Not set" } else { &keys }, 16.0, TEXT)
     };
     let line = |&(id, label, ..): &crate::app::KeyAction| {
         let line = row![txt(label, 16.0).width(Fill), keys(id)];
@@ -149,22 +139,21 @@ fn shortcuts(app: &App) -> El<'_> {
     });
     let list = Column::with_children(groups).spacing(24);
     let list = scroll(list.padding(padding::right(16))).height(Fill);
-    let list = container(list).padding(Padding::new(24.0).top(22));
+    let start = txt("Press", 16.0);
+    let end = txt("to open or close this dialog.", 16.0);
+    let hint = row![start, keys("shortcuts"), end].spacing(6);
     let title = row![bold("Keyboard Shortcuts", 32.0)];
-    let hint = row![
-        txt("Press", 16.0),
-        keys("shortcuts"),
-        txt("to open or close this dialog.", 16.0)
-    ];
-    let hint = hint.spacing(6).align_y(Center);
-    let head = column![title.align_y(Center).height(42), hint].spacing(12);
-    let head = container(head).padding(Padding::new(24.0).top(23).bottom(18));
+    let title = title.align_y(Center).height(42);
+    let head = column![title, hint.align_y(Center)].spacing(12);
     let close = container(close_btn(32.0)).align_right(Fill);
-    let close = close.padding(padding::top(16).right(17));
-    let body = stack![column![head, pages::rule(), list], close];
-    let body = container(body).width(500);
-    let body = body.height((app.view_size().1 - 218.0).max(300.0));
-    body.style(fill(ELEVATED, 4.0)).into()
+    let body = column![
+        container(head).padding(Padding::new(24.0).top(23).bottom(18)),
+        pages::rule(),
+        container(list).padding(Padding::new(24.0).top(22))
+    ];
+    let body = stack![body, close.padding(padding::top(16).right(17))];
+    let height = (app.view_size().1 - 218.0).max(300.0);
+    card(body, ELEVATED, 4.0, [500.0, height])
 }
 
 fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
@@ -199,9 +188,8 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     });
     let counts = Column::with_children(counts).spacing(40).width(180);
     let body = row![counts, sub(biography, 16.0).width(Fill)].padding(40);
-    let body = container(scroll(column![top, body])).width(768);
-    let body = body.height(app.view_size().1 * 0.7);
-    body.style(fill(theme::PANEL, 8.0)).into()
+    let size = [768.0, app.view_size().1 * 0.7];
+    card(scroll(column![top, body]), theme::PANEL, 8.0, size)
 }
 
 fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {
@@ -230,30 +218,17 @@ fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Optio
 }
 
 fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
-    const GROUPS: [(&str, &str); 5] = [
-        (
-            "Artist",
-            "Artist displayArtist,Album artist displayAlbumArtist",
-        ),
-        ("Composition & Lyrics", "Composer displayComposer"),
-        (
-            "Your listening",
-            "Plays playCount,Last played played,Added created",
-        ),
-        (
-            "Song",
-            "Album album,Genre genre,Year year,Disc discNumber,Track track,\
-            Duration duration,BPM bpm,Comment comment",
-        ),
-        (
-            "File",
-            "Format suffix,Bit rate bitRate,Sample rate samplingRate,Bit depth bitDepth,\
-            Channels channelCount,Size size,Track gain trackGain,Album gain albumGain,Path path",
-        ),
-    ];
+    const GROUPS: &str = "Artist:Artist displayArtist,Album artist displayAlbumArtist;\
+        Composition & Lyrics:Composer displayComposer;\
+        Your listening:Plays playCount,Last played played,Added created;\
+        Song:Album album,Genre genre,Year year,Disc discNumber,Track track,\
+        Duration duration,BPM bpm,Comment comment;\
+        File:Format suffix,Bit rate bitRate,Sample rate samplingRate,Bit depth bitDepth,\
+        Channels channelCount,Size size,Track gain trackGain,Album gain albumGain,Path path";
     let key = format!("song:{id}");
     let song = app.data::<serde_json::Value>(&key);
-    let groups = GROUPS.iter().filter_map(|(name, fields)| {
+    let groups = GROUPS.split(';').filter_map(|group| {
+        let (name, fields) = group.split_once(':').expect("name and fields");
         let fields = fields.split(',').filter_map(|field| {
             let (label, key) = field.rsplit_once(' ').expect("label and key");
             let content = txt(song_field(app, id, song?, key)?, 16.0);
@@ -263,7 +238,7 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
         let fields: Vec<El> = fields.collect();
         let shown = !fields.is_empty();
         let fields = Column::with_children(fields).spacing(16);
-        shown.then(|| column![bold(*name, 20.0), fields].spacing(16).into())
+        shown.then(|| column![bold(name, 20.0), fields].spacing(16).into())
     });
     let note = match app.data::<String>(&key) {
         Some(error) => Some(sub(error, 14.0)),
@@ -277,8 +252,7 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let head = row![bold("Song details", 24.0).width(Fill), close_btn(20.0)];
     let head = column![head.align_y(Center), ell(title, 392.0, 16.0, Bold)];
     let body = column![container(head).padding(24), pages::rule(), list];
-    let body = container(body).width(440).height(542);
-    body.style(fill(theme::PANEL, 8.0)).into()
+    card(body, theme::PANEL, 8.0, [440.0, 542.0])
 }
 
 struct Question<'a> {
@@ -288,35 +262,9 @@ struct Question<'a> {
     accept: (&'static str, Message),
 }
 
-fn duplicates_question<'a>(
-    app: &'a App,
-    name: Span<'a>,
-    playlist: &crate::api::Id,
-    ids: &[crate::api::Id],
-) -> Question<'a> {
-    let saved = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{playlist}"));
-    let is_new = |id: &&_| !saved.is_some_and(|(_, songs)| songs.iter().any(|s| s.id == **id));
-    let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
-    let (what, all, accept) = match new.is_empty() {
-        true => ("This is", "Add anyway", ("Don't add", Message::MenuClose)),
-        false => {
-            let add = Message::PlAdd(playlist.clone(), new);
-            ("Some of these are", "Add all", ("Add new ones", add))
-        }
-    };
-    let what = Span::new(format!("{what} already in the playlist "));
-    Question {
-        title: "Already added",
-        message: vec![what, name, Span::new(".")],
-        cancel: (all, Message::Confirm),
-        accept,
-    }
-}
-
 fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let strong = |words| Span::new(words).font(theme::figtree(Bold));
     let name = strong(app.playlist(id).map_or("", |p| p.name.as_str()));
-    let cancel = ("Cancel", Message::MenuClose);
     let question = match (kind, &app.held) {
         (ADD_DUPLICATES, Some(Message::PlAdd(playlist, ids))) => {
             duplicates_question(app, name, playlist, ids)
@@ -326,7 +274,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             Question {
                 title: "Delete from Your Library?",
                 message: vec![start, name, middle, strong("Your Library.")],
-                cancel,
+                cancel: ("Cancel", Message::MenuClose),
                 accept: ("Delete", Message::PlDel(id.into())),
             }
         }
@@ -336,7 +284,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             Question {
                 title: "Replace the queue?",
                 message: vec![Span::new(message)],
-                cancel,
+                cancel: ("Cancel", Message::MenuClose),
                 accept: ("Replace", Message::Confirm),
             }
         }
@@ -346,11 +294,12 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         _ => ([ACCENT, theme::ACCENT_HOVER, theme::ACCENT_DARK], BG),
     };
     let message = Rich::<(), Message>::with_spans(question.message);
-    let (cancel, accept) = (question.cancel, question.accept);
+    let focus = |button, message| focus_btn(button, message, 500.0, Some(LAYER));
+    let ((cancel, on_cancel), (accept, on_accept)) = (question.cancel, question.accept);
     let buttons = row![
-        Space::new().width(Fill),
-        action(cancel.0, [CLEAR; 3], BG, 0, Some(cancel.1)),
-        action(accept.0, shades, color, 32, Some(accept.1))
+        pages::spring(),
+        focus(action(cancel, [CLEAR; 3], BG, 0), on_cancel),
+        focus(action(accept, shades, color, 32), on_accept)
     ];
     let buttons = buttons.spacing(16).align_y(Center);
     let body = column![
@@ -360,6 +309,26 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     ];
     let body = container(body.spacing(8).width(420).padding(32));
     body.style(fill(TEXT, 8.0)).into()
+}
+
+fn duplicates_question<'a>(app: &App, name: Span<'a>, playlist: &Id, ids: &[Id]) -> Question<'a> {
+    let saved = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{playlist}"));
+    let is_new = |id: &&Id| !saved.is_some_and(|(_, songs)| songs.iter().any(|s| s.id == **id));
+    let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
+    let (what, all) = match new.is_empty() {
+        true => ("This is", "Add anyway"),
+        false => ("Some of these are", "Add all"),
+    };
+    let what = Span::new(format!("{what} already in the playlist "));
+    Question {
+        title: "Already added",
+        message: vec![what, name, Span::new(".")],
+        cancel: (all, Message::Confirm),
+        accept: match new.is_empty() {
+            true => ("Don't add", Message::MenuClose),
+            false => ("Add new ones", Message::PlAdd(playlist.clone(), new)),
+        },
+    }
 }
 
 fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
@@ -382,9 +351,8 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         ))
         .padding(11)
         .size(14);
-    let error = save
-        .is_none()
-        .then(|| txt("Enter a name.", 12.0).color(theme::ERR));
+    let error = || txt("Enter a name.", 12.0).color(theme::ERR);
+    let error = save.is_none().then(error);
     let description = text_editor(editor)
         .id(LAYER)
         .placeholder("Add an optional description")
@@ -413,19 +381,15 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let fields = row![cover(app, art, 180.0, false), fields].spacing(16);
     let head = row![bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
     let top = column![head.align_y(Center), fields.padding(padding::right(9))];
-    let (glyph, label) = match public {
-        true => (icon::LOCK, "Make private"),
-        false => (icon::GLOBE, "Make public"),
-    };
-    let flip = act(|a| a.new_pl_public ^= true);
-    let flip = theme::pill_btn(row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8), flip);
+    let glyph = either(public, icon::LOCK, icon::GLOBE);
+    let label = either(public, "Make private", "Make public");
+    let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
+    let flip = theme::pill_btn(label, act(|a| a.new_pl_public ^= true));
     let flip = flip.padding(Padding::new(6.0).left(11).right(15));
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
-    let buttons = row![
-        grow(flip, 0.0),
-        Space::new().width(Fill),
-        action("Save", white, BG, 32, save)
-    ];
+    let save_btn = action("Save", white, BG, 32).on_press_maybe(save.clone());
+    let save_btn = focusable(save_btn, save, 500.0, Some(LAYER));
+    let buttons = row![grow(flip, 0.0), pages::spring(), save_btn];
     let buttons = buttons.align_y(Center).padding(padding::right(9));
     let body = column![top.spacing(24), buttons].spacing(8).width(524);
     let body = body.padding(Padding::new(24.0).top(22).right(15));

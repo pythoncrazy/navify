@@ -14,14 +14,15 @@ use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{App, Home, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, set, task};
 use crate::config::Settings;
 use crate::theme::{
-    self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, ell, fill, icon, link_btn, sub, tint,
-    txt,
+    self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell, fill, icon, link_btn,
+    sub, tint, txt,
 };
 use crate::view::dialog::{ARTIST_DETAILS, DELETE_PLAYLIST, EDIT_PLAYLIST, SONG_DETAILS};
 use crate::view::{
     El, LAYER, SONGS_BG, album_of, art, artists_line, back, bands, btn, byline, cover, fmt_dur,
-    fmt_long, fmt_n, focusable, glow, go, grow, hovered, icon_btn, liked_art, media, open_menu,
-    picker, pill, rise, scroll, shade, tag, tip, tool_btn, track_hover, turned, virtual_rows,
+    fmt_long, fmt_n, focus_btn, focusable, glow, go, grow, hovered, icon_btn, liked_art, media,
+    open_menu, picker, pill, rise, scroll, shade, tag, tip, tool_btn, track_hover, turned,
+    virtual_rows,
 };
 
 mod artist;
@@ -86,11 +87,7 @@ pub fn list_y(app: &App) -> f32 {
         "profile" => {
             let top = app.data::<(Vec<Artist>, Vec<Song>)>("profile");
             let has_artists = top.is_some_and(|(artists, _)| !artists.is_empty());
-            let shelf = if has_artists {
-                app.grid().1 + 153.4
-            } else {
-                0.0
-            };
+            let shelf = either(has_artists, app.grid().1 + 153.4, 0.0);
             hero_h(app) + below_hero + 34.4 + shelf
         }
         _ => hero_h(app) + below_hero,
@@ -123,11 +120,8 @@ pub fn grid_y(app: &App) -> f32 {
 }
 
 fn fade<'a>(top: Color, height: f32, body: impl Into<El<'a>>) -> El<'a> {
-    back(
-        &[(0.0, top), (1.0, theme::PANEL)],
-        Some(height),
-        centered(body),
-    )
+    let stops = [(0.0, top), (1.0, theme::PANEL)];
+    back(&stops, Some(height), centered(body))
 }
 
 fn centered<'a>(content: impl Into<El<'a>>) -> El<'a> {
@@ -144,11 +138,7 @@ fn is_current(app: &App, route: &str) -> bool {
 }
 
 fn play_icon(app: &App, current: bool) -> char {
-    if current && app.playing {
-        icon::PAUSE
-    } else {
-        icon::PLAY
-    }
+    either(current && app.playing, icon::PAUSE, icon::PLAY)
 }
 
 fn play_message(app: &App, route: &str) -> Message {
@@ -169,9 +159,10 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     let play = grow(play, if size < 56.0 { alpha } else { 0.0 });
     match current {
         true => play,
-        false => mouse_area(play)
-            .on_enter(Message::Warm(route.into()))
-            .into(),
+        false => {
+            let warm = Message::Warm(route.into());
+            mouse_area(play).on_enter(warm).into()
+        }
     }
 }
 
@@ -199,11 +190,7 @@ fn dots<'a>(kind: MenuKind) -> El<'a> {
 fn heading<'a>(title: impl text::IntoFragment<'a>, all: Option<String>) -> El<'a> {
     let all = all.map(|route| {
         let discography = route.starts_with("discography:") && route.matches(':').count() == 1;
-        let label = if discography {
-            "See discography"
-        } else {
-            "Show all"
-        };
+        let label = either(discography, "See discography", "Show all");
         more_link(label, Message::Nav(route))
     });
     let line = row![bold(title, 24.0).width(Fill), all].align_y(Center);
@@ -274,18 +261,14 @@ fn album_card<'a>(
 }
 
 fn artist_card<'a>(app: &'a App, artist: &'a Artist) -> El<'a> {
-    let (route, kind) = (
-        format!("artist:{}", artist.id),
-        MenuKind::Artist(artist.clone()),
-    );
+    let route = format!("artist:{}", artist.id);
+    let kind = MenuKind::Artist(artist.clone());
     card(app, &artist.cover, &artist.name, "Artist", route, kind)
 }
 
 fn playlist_card<'a>(app: &'a App, playlist: &'a Playlist) -> El<'a> {
-    let (line, route) = (
-        format!("By {}", playlist.owner),
-        format!("playlist:{}", playlist.id),
-    );
+    let line = format!("By {}", playlist.owner);
+    let route = format!("playlist:{}", playlist.id);
     let kind = MenuKind::Playlist(playlist.clone());
     card(app, &playlist.cover, &playlist.name, line, route, kind)
 }
@@ -440,10 +423,7 @@ struct Tile<'a> {
 
 fn home_tile<'a>(app: &'a App, tile: Tile<'a>, size: &HomeTiles) -> El<'a> {
     let (height, route) = (size.height, tile.route);
-    let (text_size, play_size, gap) = match height > 48.0 {
-        true => (16.0, 48.0, 16),
-        false => (14.0, 32.0, 8),
-    };
+    let (text_size, play_size, gap) = either(height > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
     let art = match tile.cover {
         Some(id) => cover(app, id, height, false),
         None => liked_art(height),
@@ -499,10 +479,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     });
     let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
     let tiles: Vec<_> = tiles.collect();
-    let hot = tiles
-        .iter()
-        .find(|t| hovered(app, &format!("tile:{}", t.route)));
-    let color = match hot {
+    let is_hot = |tile: &&Tile| hovered(app, &format!("tile:{}", tile.route));
+    let color = match tiles.iter().find(is_hot) {
         Some(tile) => tile.cover.map_or(LIKED, |id| head_color(app, id)),
         None => recent.first().map_or(GREY, |a| head_color(app, &a.cover)),
     };
@@ -527,11 +505,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let cards: Cards = Box::new(cards);
         (title, Some(format!("albums:{sort}")), cards)
     });
-    let own = playlists
-        .iter()
-        .take(columns)
-        .map(|p| playlist_card(app, p));
-    let own: Cards = Box::new(own);
+    let own = playlists.iter().take(columns);
+    let own: Cards = Box::new(own.map(|p| playlist_card(app, p)));
     let shelves = albums.chain([("Your playlists", None, own)]);
     let shelves = shelves.map(|(title, all, cards)| {
         let height = if cards.len() == 0 { 0.0 } else { full_height };

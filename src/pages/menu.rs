@@ -25,13 +25,9 @@ struct MenuItem<'a> {
 
 type Items<'a> = Vec<Option<MenuItem<'a>>>;
 
-fn panel<'a>(content: impl Into<El<'a>>, width: f32, height: f32) -> MenuPanel<'a> {
-    let content = container(content)
-        .padding(4)
-        .width(width)
-        .height(height)
-        .style(fill(theme::MENU, 4.0))
-        .into();
+fn panel<'a>(content: impl Into<El<'a>>, radius: f32, width: f32, height: f32) -> MenuPanel<'a> {
+    let content = container(content).padding(4).width(width).height(height);
+    let content = content.style(fill(theme::MENU, radius)).into();
     MenuPanel {
         content,
         width,
@@ -42,43 +38,30 @@ fn panel<'a>(content: impl Into<El<'a>>, width: f32, height: f32) -> MenuPanel<'
 fn entry<'a>(content: Row<'a, Message>, message: Message, height: f32) -> El<'a> {
     let shades = [CLEAR, theme::MENU_HOVER, theme::MENU_HOVER];
     let content = container(content.spacing(12).align_y(Center));
-    let entry = button(content.center_y(Fill))
-        .padding([0, 12])
-        .height(height)
-        .width(Fill)
-        .style(theme::btn(shades, [tint(0.9); 3], 2.0))
-        .on_press(message.clone());
-    focusable(entry, Some(message), 2.0, Some(LAYER))
+    let entry = button(content.center_y(Fill)).padding([0, 12]);
+    let entry = entry.style(theme::btn(shades, [tint(0.9); 3], 2.0));
+    focus_btn(entry.width(Fill).height(height), message, 2.0, Some(LAYER))
 }
 
 fn section_label<'a>(label: &'a str) -> El<'a> {
+    let around = Padding::new(12.0).top(13);
     let label = container(bold(label, 12.0).color(tint(0.7)));
-    label
-        .padding(Padding::new(12.0).top(13))
-        .height(LABEL)
-        .into()
+    label.padding(around).height(LABEL).into()
 }
 
-fn choice<'a>(
-    label: &'a str,
-    glyph: Option<char>,
-    on: bool,
-    mark: char,
-    message: Message,
-) -> El<'a> {
-    let color = if on { ACCENT } else { tint(0.9) };
+fn choice<'a>(label: &'a str, glyph: Option<char>, on: bool, mark: char, pick: Message) -> El<'a> {
+    let color = either(on, ACCENT, tint(0.9));
     let glyph = glyph.map(|glyph| icon(glyph, 16.0).color(color));
     let mark = on.then(|| icon(mark, 16.0).color(color));
     let label = txt(label, 14.0).color(color).width(Fill);
-    entry(row![glyph, label, mark], message, ROW)
+    entry(row![glyph, label, mark], pick, ROW)
 }
 
 fn opener(submenu: u8) -> Message {
     act(move |a| {
         let y = crate::app::cursor().1;
-        if let Some(menu) = a.menu.as_mut().filter(|menu| menu.sub != submenu) {
-            (menu.sub, menu.sub_y) = (submenu, y);
-        }
+        let menu = a.menu.iter_mut().filter(|menu| menu.sub != submenu);
+        menu.for_each(|menu| (menu.sub, menu.sub_y) = (submenu, y));
     })
 }
 
@@ -87,28 +70,15 @@ fn create_menu<'a>() -> MenuPanel<'a> {
     let hint = sub("Create a playlist with songs", 14.0);
     let label = column![bold("Playlist", 16.0), hint].spacing(2);
     let content = row![glyph.style(fill(tint(0.1), 24.0)), label].spacing(12);
+    let shades = [0.0, 0.1, 0.1].map(tint);
+    let entry = button(content.align_y(Center)).padding(8).width(Fill);
+    let entry = entry.style(theme::btn(shades, [TEXT; 3], 6.0));
     let create = Message::PlNew(String::new(), Vec::new());
-    let entry = button(content.align_y(Center))
-        .padding(8)
-        .width(Fill)
-        .style(theme::btn([CLEAR, tint(0.1), tint(0.1)], [TEXT; 3], 6.0))
-        .on_press(create.clone());
-    let entry = focusable(entry, Some(create), 6.0, Some(LAYER));
-    let (width, height) = (367.0, 72.0);
-    let content = container(entry).padding(4).width(width).height(height);
-    MenuPanel {
-        content: content.style(fill(theme::MENU, 8.0)).into(),
-        width,
-        height,
-    }
+    panel(focus_btn(entry, create, 6.0, Some(LAYER)), 8.0, 367.0, 72.0)
 }
 
 fn discography_view_menu<'a>(app: &App) -> MenuPanel<'a> {
-    let arrow = if app.disc_old {
-        icon::ARROW_UP
-    } else {
-        icon::ARROW_DOWN
-    };
+    let arrow = either(app.disc_old, icon::ARROW_UP, icon::ARROW_DOWN);
     let sort = |label, by_name: bool| {
         let on = app.disc_name == by_name;
         let select = task(move |a| {
@@ -130,7 +100,7 @@ fn discography_view_menu<'a>(app: &App) -> MenuPanel<'a> {
         view("List", icon::LIST, false),
         view("Grid", icon::GRID, true),
     ];
-    panel(content, 160.0, 2.0 * LABEL + 4.0 * ROW + AROUND)
+    panel(content, 4.0, 160.0, 2.0 * LABEL + 4.0 * ROW + AROUND)
 }
 
 fn track_view_menu<'a>(app: &App) -> MenuPanel<'a> {
@@ -138,11 +108,7 @@ fn track_view_menu<'a>(app: &App) -> MenuPanel<'a> {
     let saved = app.pl_sort;
     let sorts = app.route.starts_with("playlist:").then(|| {
         let down = saved & SORT_DOWN != 0;
-        let arrow = if down {
-            icon::ARROW_DOWN
-        } else {
-            icon::ARROW_UP
-        };
+        let arrow = either(down, icon::ARROW_DOWN, icon::ARROW_UP);
         let sorts = ORDER.iter().zip(0..).map(|(label, sort)| {
             let on = sort == saved & SORT_KEY;
             let next = match sort {
@@ -172,7 +138,12 @@ fn track_view_menu<'a>(app: &App) -> MenuPanel<'a> {
         view("Compact", icon::COMPACT, true),
         view("List", icon::LIST, false)
     ];
-    panel(content, 160.0, sorts_height + LABEL + 2.0 * ROW + AROUND)
+    panel(
+        content,
+        4.0,
+        160.0,
+        sorts_height + LABEL + 2.0 * ROW + AROUND,
+    )
 }
 
 fn library_menu<'a>(app: &App) -> MenuPanel<'a> {
@@ -183,15 +154,12 @@ fn library_menu<'a>(app: &App) -> MenuPanel<'a> {
     });
     let views = LIB_VIEWS.iter().zip(0..).map(|(&glyph, view)| {
         let on = settings.lib_view == view;
-        let color = if on { ACCENT } else { SUB };
-        let idle = tint(if on { 0.1 } else { 0.0 });
-        let shades = [idle, tint(0.1), tint(0.1)];
-        button(icon(glyph, 16.0).color(color).center())
-            .width(48)
-            .height(32)
-            .style(theme::btn(shades, [color; 3], 4.0))
-            .on_press(set(|s, view| s.lib_view = view, view))
-            .into()
+        let color = either(on, ACCENT, SUB);
+        let shades = [either(on, 0.1, 0.0), 0.1, 0.1].map(tint);
+        let view_btn = button(icon(glyph, 16.0).color(color).center());
+        let view_btn = view_btn.style(theme::btn(shades, [color; 3], 4.0));
+        let select = set(|s, view| s.lib_view = view, view);
+        view_btn.width(48).height(32).on_press(select).into()
     });
     let views = container(Row::with_children(views)).padding(4);
     let content = column![section_label("Sort by")].extend(sorts);
@@ -201,24 +169,28 @@ fn library_menu<'a>(app: &App) -> MenuPanel<'a> {
         views.style(fill(ELEVATED, 4.0)).into(),
     ]);
     let sorts_height = LABEL + LIB_SORTS.len() as f32 * ROW;
-    panel(content, 208.0, sorts_height + 6.0 + LABEL + ROW + AROUND)
+    panel(
+        content,
+        4.0,
+        208.0,
+        sorts_height + 6.0 + LABEL + ROW + AROUND,
+    )
 }
 
 fn release_menu<'a>(app: &App) -> MenuPanel<'a> {
     let Some(discography) = Discography::of(app) else {
-        return panel(Space::new(), 0.0, 0.0);
+        return panel(Space::new(), 4.0, 0.0, 0.0);
     };
-    let groups = GROUPS
-        .iter()
-        .filter(|(group, _)| has_group(discography.albums, group));
+    let albums = discography.albums;
+    let groups = GROUPS.iter().filter(|(group, _)| has_group(albums, group));
     let rows = groups.map(|(group, label)| {
-        let label = if *group == "all" { "All" } else { label };
+        let label = either(*group == "all", "All", label);
         let open = go("discography", &format!("{}:{group}", discography.id));
         choice(label, None, *group == discography.group, icon::CHECK, open)
     });
     let rows: Vec<El> = rows.collect();
     let height = rows.len() as f32 * ROW + AROUND;
-    panel(Column::from_vec(rows), 160.0, height)
+    panel(Column::from_vec(rows), 4.0, 160.0, height)
 }
 
 fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
@@ -228,63 +200,60 @@ fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
     let has_dates = matches!(route_kind(app), "playlist" | "liked" | "songs");
     let check = |label, on: bool, change: fn(&mut Settings, bool)| {
         let mark = container(on.then(|| icon(icon::CHECK, 12.0).color(BG))).center(16);
-        let (color, background) = match on {
-            true => (ACCENT, ACCENT),
-            false => (tint(0.9), Color::TRANSPARENT),
-        };
+        let (color, background) = either(on, (ACCENT, ACCENT), (tint(0.9), Color::TRANSPARENT));
         let edge = border::rounded(2).width(f32::from(!on)).color(SUB);
         let style = container::Style::default().background(background);
         let mark = mark.style(move |_| style.border(edge));
         let label = txt(label, 14.0).color(color).width(Fill);
         entry(row![label, mark], set(change, !on), CHECK_ROW)
     };
-    let rows = [
-        (!is_album).then(|| check("Album", !settings.hide_album, |s, on| s.hide_album = !on)),
-        has_dates.then(|| {
-            check("Date added", !settings.hide_added, |s, on| {
-                s.hide_added = !on
-            })
+    type Change = fn(&mut Settings, bool);
+    let rows: [(bool, &str, bool, Change); 6] = [
+        (!is_album, "Album", !settings.hide_album, |s, on| {
+            s.hide_album = !on
         }),
-        is_album.then(|| check("Plays", !settings.hide_plays, |s, on| s.hide_plays = !on)),
-        Some(check("Rating", settings.ratings, |s, on| s.ratings = on)),
-        (!is_album).then(|| check("Plays", settings.plays, |s, on| s.plays = on)),
-        Some(check("Duration", !settings.hide_duration, |s, on| {
+        (has_dates, "Date added", !settings.hide_added, |s, on| {
+            s.hide_added = !on
+        }),
+        (is_album, "Plays", !settings.hide_plays, |s, on| {
+            s.hide_plays = !on
+        }),
+        (true, "Rating", settings.ratings, |s, on| s.ratings = on),
+        (!is_album, "Plays", settings.plays, |s, on| s.plays = on),
+        (true, "Duration", !settings.hide_duration, |s, on| {
             s.hide_duration = !on
-        })),
+        }),
     ];
-    let rows: Vec<_> = rows.into_iter().flatten().collect();
+    let rows = rows.into_iter().filter(|(is_shown, ..)| *is_shown);
+    let rows = rows.map(|(_, label, on, change)| check(label, on, change));
+    let rows: Vec<_> = rows.collect();
     let height = LABEL + CHECK_ROW * rows.len() as f32 + AROUND;
     let content = column![section_label("Columns")].extend(rows);
-    panel(content, 160.0, height)
+    panel(content, 4.0, 160.0, height)
 }
 
 fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
-    let rating = app.ratings.get(&song.id).copied();
-    let rating = rating.unwrap_or(song.user_rating);
+    let rating = rating_of(app, song);
     let stars = (1..=5u8).map(|n| {
-        let rate = Message::Rate(song.id.clone(), if n == rating { 0 } else { n });
-        let color = if n <= rating { ACCENT } else { SUB };
-        let star = theme::square(icon(icon::STAR, 20.0).center(), 36.0)
-            .style(theme::link(color))
-            .on_press(rate.clone());
-        focusable(star, Some(rate), 18.0, Some(LAYER))
+        let star = theme::square(icon(icon::STAR, 20.0).center(), 36.0);
+        let star = star.style(theme::link(either(n <= rating, ACCENT, SUB)));
+        focus_btn(star, rate(song, rating, n), 18.0, Some(LAYER))
     });
     let stars = container(Row::with_children(stars)).padding(2);
-    panel(stars, 192.0, 48.0)
+    panel(stars, 4.0, 192.0, 48.0)
 }
 
-fn plain_item<'a>(label: impl Into<String>, message: Message) -> Option<MenuItem<'a>> {
+fn item<'a>(
+    glyph: impl Into<Option<char>>,
+    label: impl Into<String>,
+    message: Message,
+) -> Option<MenuItem<'a>> {
+    let glyph = glyph.into().map(|glyph| {
+        let is_set = matches!(glyph, icon::SAVED | icon::X);
+        icon(glyph, 16.0).color_maybe(is_set.then_some(ACCENT))
+    });
     Some(MenuItem {
-        icon: None,
-        label: label.into(),
-        message,
-        opens: false,
-    })
-}
-
-fn item<'a>(glyph: char, label: impl Into<String>, message: Message) -> Option<MenuItem<'a>> {
-    Some(MenuItem {
-        icon: Some(icon(glyph, 16.0).into()),
+        icon: glyph.map(Into::into),
         label: label.into(),
         message,
         opens: false,
@@ -339,17 +308,17 @@ fn user_items(app: &App) -> Items<'_> {
     });
     let mut items = vec![
         item(icon::EXTERNAL, "Account", account),
-        plain_item("Profile", Message::Nav("profile".into())),
-        plain_item("Recents", Message::Nav("albums:recent".into())),
-        plain_item("Settings", Message::Nav("settings".into())),
+        item(None, "Profile", Message::Nav("profile".into())),
+        item(None, "Recents", Message::Nav("albums:recent".into())),
+        item(None, "Settings", Message::Nav("settings".into())),
     ];
     let servers = app.cfg.servers.iter();
     let others = servers.filter(|s| app.cfg.active.as_ref() != Some(&s.id));
     items.extend(others.map(|s| {
         let label = format!("Switch to {}", s.name);
-        plain_item(label, Message::UseServer(s.id.clone()))
+        item(None, label, Message::UseServer(s.id.clone()))
     }));
-    items.push(plain_item("Log out", Message::LogOut));
+    items.push(item(None, "Log out", Message::LogOut));
     items
 }
 
@@ -394,22 +363,19 @@ fn playlist_items<'a>(app: &App, menu: &Menu) -> Items<'a> {
     };
     let playlists = matching_playlists(app, &menu.find);
     let playlists = playlists.filter(|p| app.edits(p) && &*p.id != skip);
-    let mut playlists = playlists
-        .map(|p| plain_item(&*p.name, add(p.id.clone())))
-        .peekable();
-    let line = playlists.peek().is_some().then_some(None);
-    let new = item(icon::PLUS, "New playlist", add(Id::from("")));
-    let items = std::iter::once(new).chain(line);
-    items.chain(playlists).collect()
+    let mut items = vec![item(icon::PLUS, "New playlist", add(Id::from(""))), None];
+    items.extend(playlists.map(|p| item(None, &*p.name, add(p.id.clone()))));
+    items.truncate(if items.len() > 2 { items.len() } else { 1 });
+    items
 }
 
 fn sleep_items<'a>(app: &App) -> Items<'a> {
     let after = |seconds| task(move |a| a.sleep(seconds));
     let minutes = [5, 10, 15, 30, 45];
-    let minutes = minutes.map(|n| plain_item(format!("{n} minutes"), after(Some(n * 60))));
+    let minutes = minutes.map(|n| item(None, format!("{n} minutes"), after(Some(n * 60))));
     let mut items = Vec::from(minutes);
-    items.push(plain_item("1 hour", after(Some(3600))));
-    items.push(plain_item("End of track", after(Some(0))));
+    items.push(item(None, "1 hour", after(Some(3600))));
+    items.push(item(None, "End of track", after(Some(0))));
     if let Some(end) = app.sleep {
         let label = match end {
             Some(end) => {
@@ -418,7 +384,7 @@ fn sleep_items<'a>(app: &App) -> Items<'a> {
             }
             None => "Turn off timer".into(),
         };
-        items.extend([None, plain_item(label, after(None))]);
+        items.extend([None, item(None, label, after(None))]);
     }
     items
 }
@@ -476,15 +442,8 @@ fn song_items<'a>(app: &App, songs: &[Song], remove_label: Option<&str>) -> Item
 fn album_items<'a>(app: &App, album: &Album) -> Items<'a> {
     let saved = app.star_state(ALBUM, &album.id).unwrap_or(album.starred);
     let save = Message::Star(ALBUM, vec![album.id.clone()], !saved);
-    let save = match saved {
-        true => Some(MenuItem {
-            icon: Some(icon(icon::SAVED, 16.0).color(ACCENT).into()),
-            label: "Remove from Your Library".into(),
-            message: save,
-            opens: false,
-        }),
-        false => item(icon::SAVE, "Add to Your Library", save),
-    };
+    let label = either(saved, "Remove from Your Library", "Add to Your Library");
+    let save = item(either(saved, icon::SAVED, icon::SAVE), label, save);
     let mut items = vec![save, queue_item(format!("album:{}", album.id))];
     let artist = &album.artist_id;
     if !artist.is_empty() {
@@ -505,15 +464,8 @@ fn album_items<'a>(app: &App, album: &Album) -> Items<'a> {
 fn artist_items<'a>(app: &App, artist: &Artist) -> Items<'a> {
     let on = app.star_state(ARTIST, &artist.id).unwrap_or(artist.starred);
     let follow = Message::Star(ARTIST, vec![artist.id.clone()], !on);
-    let follow = match on {
-        true => Some(MenuItem {
-            icon: Some(icon(icon::X, 16.0).color(ACCENT).into()),
-            label: "Unfollow".into(),
-            message: follow,
-            opens: false,
-        }),
-        false => item(icon::USERPLUS, "Follow", follow),
-    };
+    let label = either(on, "Unfollow", "Follow");
+    let follow = item(either(on, icon::X, icon::USERPLUS), label, follow);
     let radio = Message::Radio(artist.id.clone());
     let radio = item(icon::RADIO, "Go to artist radio", radio);
     vec![follow, radio, pin_item(app, "artist", &artist.id)]
@@ -523,10 +475,8 @@ fn own_playlist_items<'a>(app: &App, playlist: &Playlist) -> Items<'a> {
     let mut items = vec![queue_item(format!("playlist:{}", playlist.id)), None];
     if app.owns(playlist) {
         let dialog = |kind| Message::Modal(playlist.id.clone(), kind);
-        let (glyph, label) = match playlist.public {
-            true => (icon::LOCK, "Make private"),
-            false => (icon::GLOBE, "Make public"),
-        };
+        let glyph = either(playlist.public, icon::LOCK, icon::GLOBE);
+        let label = either(playlist.public, "Make private", "Make public");
         let (name, comment) = (playlist.name.clone(), playlist.comment.clone());
         let flip = Message::Edit(playlist.id.clone(), name, comment, !playlist.public);
         let create = Message::PlNew(String::new(), Vec::new());
@@ -549,9 +499,8 @@ fn own_playlist_items<'a>(app: &App, playlist: &Playlist) -> Items<'a> {
 fn find_playlist(menu: &Menu) -> El<'_> {
     let set_find = |find: String| {
         act(move |a| {
-            if let Some(menu) = &mut a.menu {
-                menu.find = find.clone();
-            }
+            let menu = a.menu.iter_mut();
+            menu.for_each(|menu| menu.find.clone_from(&find));
         })
     };
     let shades = [theme::MENU_HOVER; 2];
@@ -567,10 +516,8 @@ fn find_playlist(menu: &Menu) -> El<'_> {
 
 fn item_list<'a>(menu: &'a Menu, level: u8, items: Items<'a>) -> MenuPanel<'a> {
     let is_user = matches!(menu.kind, MenuKind::User);
-    let signs = |item: &MenuItem| {
-        let count = usize::from(item.opens) + usize::from(item.icon.is_some());
-        28.0 * count as f32
-    };
+    let part = |on: bool| either(on, 28.0, 0.0);
+    let signs = |item: &MenuItem| part(item.opens) + part(item.icon.is_some());
     let shown = items.iter().flatten();
     let widths = shown.map(|item| theme::width(&item.label, 14.0, Medium) + 37.0 + signs(item));
     let least = if is_user { 328.0 } else { 250.0 };
@@ -579,27 +526,18 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items<'a>) -> MenuPanel<'a> {
     let lines = items.iter().filter(|item| item.is_none()).count();
     let rows = items.len() - lines + usize::from(find.is_some());
     let height = rows as f32 * ROW + lines as f32 + AROUND;
-    let height = if level == MAIN {
-        height
-    } else {
-        height.min(400.0)
-    };
+    let height = either(level == MAIN, height, height.min(400.0));
     let rows = items.into_iter().map(|item| {
-        let Some(item) = item else {
-            return rule();
-        };
+        let Some(item) = item else { return rule() };
         let room = width - 36.0 - signs(&item);
         let label = ell(item.label, room, 14.0, Medium).width(Fill);
-        let content = match is_user {
-            true => row![label, item.icon],
-            false => row![item.icon, label],
+        let content = if is_user {
+            row![label, item.icon]
+        } else {
+            row![item.icon, label]
         };
         let arrow = item.opens.then(|| icon(icon::PLAY, 12.0));
-        let enter = if item.opens {
-            item.message.clone()
-        } else {
-            opener(MAIN)
-        };
+        let enter = either(item.opens, item.message.clone(), opener(MAIN));
         let entry = entry(content.push(arrow), item.message, ROW);
         match level {
             MAIN => mouse_area(entry).on_enter(enter).into(),
@@ -607,7 +545,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items<'a>) -> MenuPanel<'a> {
         }
     });
     let list = scroll(Column::with_children(rows));
-    panel(column![find, list], width, height)
+    panel(column![find, list], 4.0, width, height)
 }
 
 pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8) -> MenuPanel<'a> {

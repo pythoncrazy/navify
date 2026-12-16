@@ -17,7 +17,7 @@ use iced::{Transformation, Vector, border, color};
 use super::glide::{Child, FRAME, Glide, without_shortcut_text};
 use super::{El, GLOW, Message, fmt_dur};
 use crate::app::{ANCHOR, DOWN, SHIFT, bits, cursor, point};
-use crate::theme::{self, CHIP, CLEAR, TEXT};
+use crate::theme::{self, CHIP, CLEAR, TEXT, either};
 
 type Build<'a> = Box<dyn Fn(f32) -> El<'a> + 'a>;
 
@@ -39,29 +39,13 @@ pub(super) enum Mode<'a> {
         load_covers: bool,
     },
     Pane,
-    Rows {
-        first: usize,
-    },
-    Bands {
-        stops: Vec<(f32, Color)>,
-        height: Option<f32>,
-    },
-    Turned {
-        image: Handle,
-        size: f32,
-    },
+    Rows(usize),
+    Bands(Vec<(f32, Color)>, Option<f32>),
+    Turned(Handle, f32),
     Glow,
-    Grow {
-        shadow: f32,
-    },
-    Rise {
-        build: Build<'a>,
-        shown: bool,
-    },
-    Scrub {
-        position: f32,
-        length: f32,
-    },
+    Grow(f32),
+    Rise(Build<'a>, bool),
+    Scrub(f32, f32),
 }
 
 pub(super) struct Wrap<'a> {
@@ -69,6 +53,7 @@ pub(super) struct Wrap<'a> {
     pub(super) mode: Mode<'a>,
 }
 
+#[derive(Default)]
 struct State {
     focused: bool,
     first_row: usize,
@@ -172,11 +157,7 @@ fn draw_bands(renderer: &mut Renderer, stops: &[(f32, Color)], area: Rectangle, 
         let end = end.unwrap_or(stops.len() - 1);
         let ((from, a), (to, b)) = (stops[end.saturating_sub(1)], stops[end]);
         let part = (at - from) / (to - from);
-        let part = if part.is_nan() {
-            1.0
-        } else {
-            part.clamp(0.0, 1.0)
-        };
+        let part = either(part.is_nan(), 1.0, part.clamp(0.0, 1.0));
         let mix = |a: f32, b: f32| a + (b - a) * part;
         Color::from_rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
     };
@@ -235,7 +216,7 @@ fn draw_scrub(renderer: &mut Renderer, bounds: Rectangle, x: f32, position: f32,
 
 impl Wrap<'_> {
     fn rebuild(&mut self, tree: &mut Tree, layout: Layout, renderer: &Renderer, value: f32) {
-        let (Mode::Live { build, .. } | Mode::Rise { build, .. }) = &self.mode else {
+        let (Mode::Live { build, .. } | Mode::Rise(build, _)) = &self.mode else {
             return;
         };
         self.content = build(value);
@@ -258,7 +239,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        if let Mode::Rise { build, .. } = &self.mode {
+        if let Mode::Rise(build, _) = &self.mode {
             self.content = build(eased(tree.state.downcast_ref::<State>().risen));
             tree.diff_children(std::slice::from_ref(&self.content));
         }
@@ -283,10 +264,10 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             widget.draw(tree, renderer, theme, style, layout, cursor, view);
         };
         match &self.mode {
-            Mode::Live { .. } | Mode::Root { .. } | Mode::Rows { .. } => {
+            Mode::Live { .. } | Mode::Root { .. } | Mode::Rows(_) => {
                 content(renderer, cursor, view);
             }
-            Mode::Bands { stops, height } => {
+            Mode::Bands(stops, height) => {
                 let height = height.map_or(bounds.height, |h| h.min(bounds.height));
                 let area = Rectangle { height, ..bounds };
                 if area.intersects(view) {
@@ -299,7 +280,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 renderer.draw_image(Image::new(GLOW.clone()), area, area);
                 content(renderer, cursor, view);
             }
-            Mode::Grow { shadow } => {
+            Mode::Grow(shadow) => {
                 for i in (0..4).filter(|_| *shadow > 0.0) {
                     let spread = bounds.expand(3.0 - 2.0 * i as f32);
                     let quad = Quad {
@@ -319,8 +300,8 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     * Transformation::translate(-center.x, -center.y);
                 renderer.with_transformation(grown, |r| content(r, cursor, view));
             }
-            Mode::Rise { .. } if state.risen == 0.0 => {}
-            Mode::Rise { .. } => {
+            Mode::Rise(..) if state.risen == 0.0 => {}
+            Mode::Rise(..) => {
                 let down = 8.0 * (1.0 - eased(state.risen));
                 if down <= 0.0 {
                     return content(renderer, cursor, view);
@@ -329,18 +310,14 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 renderer.with_transformation(moved, |r| content(r, cursor, view));
             }
             Mode::Pane => {
-                let cursor = if state.scrolls {
-                    Cursor::Unavailable
-                } else {
-                    cursor
-                };
+                let cursor = either(state.scrolls, Cursor::Unavailable, cursor);
                 let Some(mut clip) = bounds.intersection(view) else {
                     return content(renderer, cursor, view);
                 };
                 clip.height -= (view.y * 0.618).fract() * 0.01;
                 renderer.with_layer(clip, |r| content(r, cursor, &clip.expand(1.0)));
             }
-            Mode::Turned { image, size } => {
+            Mode::Turned(image, size) => {
                 content(renderer, cursor, view);
                 if let Some(clip) = bounds.intersection(view) {
                     let x = bounds.x + bounds.width * 0.85 - size / 2.0;
@@ -350,7 +327,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     renderer.with_layer(clip, |r| r.draw_image(image.snap(true), area, bounds));
                 }
             }
-            Mode::Scrub { position, length } => {
+            Mode::Scrub(position, length) => {
                 content(renderer, cursor, view);
                 if let Some(at) = cursor.position_over(bounds) {
                     draw_scrub(renderer, bounds, at.x - bounds.x, *position, *length);
@@ -376,20 +353,14 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     }
 
     fn state(&self) -> tree::State {
-        let first_row = match self.mode {
-            Mode::Rows { first } => first,
-            _ => usize::MAX,
-        };
-        let shown = matches!(self.mode, Mode::Rise { shown: true, .. });
         tree::State::new(State {
-            focused: false,
-            first_row,
-            risen: if shown { 1.0 } else { 0.0 },
-            due: None,
-            scrolls: false,
+            first_row: match self.mode {
+                Mode::Rows(first) => first,
+                _ => usize::MAX,
+            },
+            risen: f32::from(matches!(self.mode, Mode::Rise(_, true))),
             scroll_y: f32::NAN,
-            hovered: None,
-            glide: Glide::default(),
+            ..State::default()
         })
     }
 
@@ -398,7 +369,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        if let Mode::Rows { first } = self.mode {
+        if let Mode::Rows(first) = self.mode {
             let state = tree.state.downcast_mut::<State>();
             let old = std::mem::replace(&mut state.first_row, first);
             let rows = &mut tree.children[0].children;
@@ -464,19 +435,15 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     }
                 }
             }
-            Mode::Scrub { .. } => {
+            Mode::Scrub(..) => {
                 let hovered = cursor.position_over(bounds);
                 if hovered != state.hovered {
                     shell.request_redraw();
                 }
                 state.hovered = hovered;
             }
-            Mode::Rise { shown, .. } => {
-                let goal = if *shown || cursor.is_over(bounds) {
-                    1.0
-                } else {
-                    0.0
-                };
+            Mode::Rise(_, shown) => {
+                let goal = f32::from(*shown || cursor.is_over(bounds));
                 if state.risen == goal {
                     state.due = None;
                 } else if let Some(now) = frame {
@@ -521,11 +488,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 if state.hold(event, view.y, shell) {
                     return;
                 }
-                let cursor = if state.scrolls {
-                    Cursor::Unavailable
-                } else {
-                    cursor
-                };
+                let cursor = either(state.scrolls, Cursor::Unavailable, cursor);
                 let shift = bits(bounds.x - view.x, bounds.y - view.y);
                 let outer = SHIFT.swap(shift, Relaxed);
                 child.update(event, cursor, shell);
@@ -560,7 +523,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         renderer: &Renderer,
     ) -> Interaction {
         let state = tree.state.downcast_ref::<State>();
-        if state.scrolls || matches!(self.mode, Mode::Rise { .. }) {
+        if state.scrolls || matches!(self.mode, Mode::Rise(..)) {
             return Interaction::None;
         }
         let content = self.content.as_widget();

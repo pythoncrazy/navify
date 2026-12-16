@@ -72,10 +72,7 @@ fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
     let all = more_link("Show all", Message::Modal(song.id.clone(), SONG_DETAILS));
     let main = song.artists.first().map(|a| &a.id);
     let rows = song.artists.iter().take(5).map(|a| {
-        let role = match Some(&a.id) == main {
-            true => "Main Artist",
-            false => "Featured Artist",
-        };
+        let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
         let name = btn(txt(&*a.name, 16.0), go("artist", &a.id));
         let lines = column![name, sub(role, 14.0)].width(Fill);
         let line = row![lines, follow_small(app, &a.id)].spacing(8);
@@ -143,11 +140,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         next
     ];
     let body = body.spacing(16).padding(Padding::new(16.0).top(0));
-    let source = if app.source.is_empty() {
-        &*song.album
-    } else {
-        &*app.source
-    };
+    let source = either(app.source.is_empty(), &*song.album, &*app.source);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
     column![panel_head(source, PLAYING_PANEL), scroll(body)].into()
 }
@@ -304,10 +297,7 @@ pub fn add_panel(app: &App) -> El<'_> {
 }
 
 fn queue_tab<'a>(app: &App, label: &'static str, recent: bool) -> El<'a> {
-    let (color, line) = match app.recent_tab == recent {
-        true => (TEXT, ACCENT),
-        false => (SUB, CLEAR),
-    };
+    let (color, line) = either(app.recent_tab == recent, (TEXT, ACCENT), (SUB, CLEAR));
     let label = bold(label, 14.0).wrapping(text::Wrapping::None);
     let tab = column![label, theme::block(Fill, 2, line, 1.0)].spacing(6);
     button(tab.padding(padding::top(8)).width(Shrink))

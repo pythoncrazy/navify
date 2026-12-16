@@ -15,12 +15,8 @@ pub(super) const GROUPS: [(&str, &str); 4] = [
 ];
 
 pub(super) fn release_kind(album: &Album) -> (&'static str, &'static str) {
-    let is = |kind: &str| {
-        album
-            .release_types
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(kind))
-    };
+    let types = &album.release_types;
+    let is = |kind: &str| types.iter().any(|t| t.eq_ignore_ascii_case(kind));
     match () {
         _ if album.compilation || is("compilation") => ("Compilation", "compilation"),
         _ if is("single") => ("Single", "single"),
@@ -119,17 +115,13 @@ impl<'a> Discography<'a> {
     }
 
     fn tools(&self, app: &'a App) -> El<'a> {
-        let (caret, color) = match app.menu_is(&MenuKind::Disc) {
-            true => (theme::fill::CARET_UP, TEXT),
-            false => (theme::fill::CARET, SUB),
-        };
+        let is_open = app.menu_is(&MenuKind::Disc);
+        let caret = either(is_open, theme::fill::CARET_UP, theme::fill::CARET);
+        let color = if is_open { TEXT } else { SUB };
         let group = txt(group_label(self.group), 14.0);
         let group = row![group, theme::filled(caret, 14.0)].spacing(4);
         let group = link_btn(group.align_y(Center), color, open_menu(MenuKind::Disc));
-        let view = match app.cfg.settings.disc_grid {
-            true => icon::GRID,
-            false => icon::LIST,
-        };
+        let view = either(app.cfg.settings.disc_grid, icon::GRID, icon::LIST);
         let width = app.main_w() - 2.0 * PAD - 280.0;
         let open = go("artist", self.id);
         let tools = row![
@@ -173,11 +165,7 @@ fn group_label(group: &str) -> &'static str {
 }
 
 fn order_label(app: &App) -> &'static str {
-    if app.disc_name {
-        "Name"
-    } else {
-        "Release date"
-    }
+    either(app.disc_name, "Name", "Release date")
 }
 
 pub fn disc_x(app: &App) -> f32 {
@@ -290,9 +278,8 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let rows = songs.iter().take(if all { 10 } else { 5 }).enumerate();
     let rows = rows.map(|(n, song)| {
         let row = track(app, song, n, &app.route, columns, false);
-        container(row)
-            .padding(padding::left(PAD).right(right))
-            .into()
+        let around = padding::left(PAD).right(right);
+        container(row).padding(around).into()
     });
     let more = (songs.len() > 5).then(|| {
         let label = if all { "Show less" } else { "See more" };
@@ -309,10 +296,8 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
         let lines = column![name, sub(year_kind(album), 14.0)].spacing(4);
         let line = row![cover(app, &album.cover, size, false), lines].spacing(16);
         let card = button(line.align_y(Center)).padding(12).width(Fill);
-        let card = card
-            .style(theme::track(0.0))
-            .on_press(go("album", &album.id));
-        let card = container(card).padding([0.0, PAD - 12.0]);
+        let card = card.on_press(go("album", &album.id));
+        let card = container(card.style(theme::track(0.0))).padding([0.0, PAD - 12.0]);
         let latest = column![heading("Latest release", None), card];
         latest.spacing(8).width(Fill)
     });

@@ -13,7 +13,8 @@ use iced::{Event, Point, Rectangle, Renderer, Theme, Vector};
 
 use super::{Message, PLAYER_BAR, SCROLL};
 use crate::app::{CURSOR, DOWN, MODS, STILL, act, bits, cursor};
-use crate::pages::{LYRIC_FREE, LYRIC_OFF};
+use crate::pages::LYRIC_FREE;
+use crate::theme::either;
 
 pub(super) const FRAME: Duration = Duration::from_millis(16);
 const NOTCH: f32 = 120.0;
@@ -59,10 +60,8 @@ impl Child<'_> {
             shell.request_redraw_at(inner.redraw_request());
         }
         shell.request_input_method(inner.input_method());
-        let messages = messages.into_iter();
-        messages
-            .filter(|m| !matches!(m, Message::Noop))
-            .for_each(|m| shell.publish(m));
+        messages.retain(|m| !matches!(m, Message::Noop));
+        messages.into_iter().for_each(|m| shell.publish(m));
         captured
     }
 
@@ -77,8 +76,8 @@ impl Child<'_> {
             target,
             ..Find::default()
         };
-        self.widget
-            .operate(self.tree, self.layout, self.renderer, &mut find);
+        let widget = &mut self.widget;
+        widget.operate(self.tree, self.layout, self.renderer, &mut find);
         find
     }
 
@@ -87,7 +86,6 @@ impl Child<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Page {
     bounds: Rectangle,
     content: Rectangle,
@@ -152,26 +150,14 @@ struct Goal {
     offset: f32,
 }
 
+#[derive(Default)]
 pub(super) struct Glide {
     rest: f32,
     stepped: Option<Instant>,
     pointer: Point,
     modified: bool,
-    line: usize,
+    line: Option<usize>,
     goal: Option<Goal>,
-}
-
-impl Default for Glide {
-    fn default() -> Self {
-        Self {
-            rest: 0.0,
-            stepped: None,
-            pointer: Point::ORIGIN,
-            modified: false,
-            line: LYRIC_OFF,
-            goal: None,
-        }
-    }
 }
 
 impl Glide {
@@ -191,9 +177,10 @@ impl Glide {
         let cursor = exact(event, cursor);
         let follows = line < LYRIC_FREE;
         match event {
-            _ if !follows => (self.line, self.goal) = (line, None),
+            _ if !follows => (self.line, self.goal) = ((line == LYRIC_FREE).then_some(line), None),
             Event::Window(RedrawRequested(now)) => {
-                self.follow(&mut child, *now, shell, smooth, line);
+                self.goal = self.goal_at(&mut child, smooth, line);
+                self.follow(&mut child, *now, shell);
             }
             Event::Mouse(WheelScrolled { .. })
                 if child.page().is_some_and(|p| cursor.is_over(p.bounds)) =>
@@ -246,7 +233,7 @@ impl Glide {
                 MODS.store(keys.bits(), Relaxed);
                 self.modified = !keys.is_empty();
             }
-            Event::Window(Resized(_)) => self.line = LYRIC_OFF,
+            Event::Window(Resized(_)) => self.line = None,
             _ => {}
         }
     }
@@ -275,10 +262,8 @@ impl Glide {
         let Some(elapsed) = elapsed(self.stepped, now, shell) else {
             return;
         };
-        let step = match self.rest.abs() < 3.0 {
-            true => self.rest,
-            false => self.rest * (1.0 - (-elapsed / 0.04).exp()),
-        };
+        let part = self.rest * (1.0 - (-elapsed / 0.04).exp());
+        let step = either(self.rest.abs() < 3.0, self.rest, part);
         (self.rest, self.stepped) = (self.rest - step, Some(now));
         match child.wheel(step, Cursor::Available(self.pointer), shell, true) {
             false => self.stop(),
@@ -287,38 +272,35 @@ impl Glide {
         }
     }
 
-    fn follow(
-        &mut self,
-        child: &mut Child,
-        now: Instant,
-        shell: &mut Shell<Message>,
-        smooth: bool,
-        line: usize,
-    ) {
-        if self.line != line
-            && let Find {
-                page: Some(page),
-                lyric: Some(lyric),
-                ..
-            } = child.find(true, None)
-        {
-            let old = std::mem::replace(&mut self.line, line);
-            let top = lyric.y - page.content.y;
-            let target = top + lyric.height * 0.5 - page.bounds.height * 0.45;
-            let target = target.clamp(0.0, page.end());
-            let distance = (target - page.offset).abs();
-            let near = old == LYRIC_FREE || distance < page.bounds.height;
-            if smooth && old != LYRIC_OFF && near && distance >= 1.0 {
-                self.goal = Some(Goal {
-                    target,
-                    stepped: self.goal.take().and_then(|g| g.stepped),
-                    offset: f32::NAN,
-                });
-            } else {
-                self.goal = None;
-                child.find(false, Some(target));
-            }
+    fn goal_at(&mut self, child: &mut Child, smooth: bool, line: usize) -> Option<Goal> {
+        let goal = self.goal.take();
+        if self.line == Some(line) {
+            return goal;
         }
+        let found = child.find(true, None);
+        let (Some(page), Some(lyric)) = (found.page, found.lyric) else {
+            return goal;
+        };
+        let old = self.line.replace(line);
+        let top = lyric.y - page.content.y;
+        let target = top + lyric.height * 0.5 - page.bounds.height * 0.45;
+        let target = target.clamp(0.0, page.end());
+        let distance = (target - page.offset).abs();
+        let near = old == Some(LYRIC_FREE) || distance < page.bounds.height;
+        if smooth && old.is_some() && near && distance >= 1.0 {
+            let stepped = goal.and_then(|g| g.stepped);
+            let offset = f32::NAN;
+            return Some(Goal {
+                target,
+                stepped,
+                offset,
+            });
+        }
+        child.find(false, Some(target));
+        None
+    }
+
+    fn follow(&mut self, child: &mut Child, now: Instant, shell: &mut Shell<Message>) {
         let Some(goal) = &mut self.goal else {
             return;
         };
@@ -326,23 +308,24 @@ impl Glide {
             return;
         };
         let page = child.page();
-        goal.target = page.map_or(goal.target, |p| goal.target.min(p.end()));
-        let offset = page.map_or(goal.target, |p| p.offset);
-        let rest = goal.target - offset;
-        let next = if rest.abs() < 1.0 || (offset - goal.offset).abs() < 0.25 {
-            let target = goal.target;
+        goal.target = page
+            .as_ref()
+            .map_or(goal.target, |p| goal.target.min(p.end()));
+        let (target, offset) = (goal.target, page.map_or(goal.target, |p| p.offset));
+        let rest = target - offset;
+        if rest.abs() < 1.0 || (offset - goal.offset).abs() < 0.25 {
             self.goal = None;
-            target
-        } else {
-            (goal.stepped, goal.offset) = (Some(now), offset);
-            shell.request_redraw_at(now + FRAME);
-            offset + rest * (1.0 - (-elapsed / 0.08).exp())
-        };
+            child.find(false, Some(target));
+            return;
+        }
+        (goal.stepped, goal.offset) = (Some(now), offset);
+        shell.request_redraw_at(now + FRAME);
+        let next = offset + rest * (1.0 - (-elapsed / 0.08).exp());
         child.find(false, Some(next));
     }
 
     fn release(&mut self, shell: &mut Shell<Message>) {
-        (self.line, self.goal) = (LYRIC_FREE, None);
+        (self.line, self.goal) = (Some(LYRIC_FREE), None);
         shell.publish(act(|a| a.lyric = false));
     }
 }

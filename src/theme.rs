@@ -31,6 +31,10 @@ pub const RED: Color = color!(0xed2c3f);
 pub const CLEAR: Color = Color::TRANSPARENT;
 pub const LUCIDE: Font = Font::with_name("lucide");
 
+pub fn either<T>(on: bool, yes: T, no: T) -> T {
+    if on { yes } else { no }
+}
+
 pub fn tint(alpha: f32) -> Color {
     Color::WHITE.scale_alpha(alpha)
 }
@@ -122,11 +126,10 @@ pub fn filled<'a>(c: char, size: f32) -> Text<'a> {
 }
 
 pub fn saved<'a>(on: bool, size: f32) -> Text<'a> {
-    match (on, size > 16.0) {
-        (true, true) => icon(icon::SAVED_BIG, size).color(ACCENT),
-        (true, false) => icon(icon::SAVED, size).color(ACCENT),
-        (false, true) => icon(icon::SAVE_BIG, size),
-        (false, false) => icon(icon::SAVE, size),
+    let is_big = size > 16.0;
+    match on {
+        true => icon(either(is_big, icon::SAVED_BIG, icon::SAVED), size).color(ACCENT),
+        false => icon(either(is_big, icon::SAVE_BIG, icon::SAVE), size),
     }
 }
 
@@ -219,10 +222,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * 1.3));
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
-        let runs = buffer.layout_runs();
-        let mut glyphs: Vec<_> = runs
-            .flat_map(|r| r.glyphs.iter().map(|g| (g.end, g.w)))
-            .collect();
+        let glyphs = buffer.layout_runs().flat_map(|run| run.glyphs);
+        let mut glyphs: Vec<_> = glyphs.map(|g| (g.end, g.w)).collect();
         glyphs.sort_by_key(|g| g.0);
         let add = |right: &mut f32, (end, width): (usize, f32)| {
             *right += width;
@@ -239,71 +240,49 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
 }
 
 pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
-    glyphs(content, size, weight)
-        .last()
-        .map_or(0.0, |g| g.right)
+    let glyphs = glyphs(content, size, weight);
+    glyphs.last().map_or(0.0, |g| g.right)
 }
 
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
     let glyphs = glyphs(content, size, weight);
     let blank = |g: &Glyph| content[..g.end].ends_with(char::is_whitespace);
-    let words: Vec<(f32, f32)> = glyphs
-        .split_inclusive(blank)
-        .scan(0.0, |left, word| {
-            let right = word.iter().rfind(|g| !blank(g)).map_or(*left, |g| g.right);
-            Some((std::mem::replace(left, word.last()?.right), right))
-        })
-        .collect();
+    let words = glyphs.split_inclusive(blank).scan(0.0, |left, word| {
+        let right = word.iter().rfind(|g| !blank(g)).map_or(*left, |g| g.right);
+        Some((std::mem::replace(left, word.last()?.right), right))
+    });
+    let words: Vec<(f32, f32)> = words.collect();
     let lines = |width: f32| {
         let wrap = |(count, start): (u32, f32), &(left, right): &(f32, f32)| {
-            if right - start > width {
-                (count + 1, left)
-            } else {
-                (count, start)
-            }
+            either(right - start > width, (count + 1, left), (count, start))
         };
         words.iter().fold((1, 0.0), wrap).0
     };
     let most = lines(max_width);
-    let widest = words
-        .iter()
-        .map(|(left, right)| right - left)
-        .fold(0.0, f32::max);
+    let widths = words.iter().map(|(left, right)| right - left);
+    let least = widths.fold(0.0, f32::max).min(max_width);
     let halve = |(low, high), _| match (low + high) / 2.0 {
         middle if lines(middle) > most => (middle, high),
         middle => (low, middle),
     };
-    (0..12)
-        .fold((widest.min(max_width), max_width), halve)
-        .1
-        .ceil()
-        + 1.0
+    (0..12).fold((least, max_width), halve).1.ceil() + 1.0
 }
 
-pub fn ell<'a>(
-    content: impl Into<Cow<'a, str>>,
-    max_width: f32,
-    size: f32,
-    weight: Weight,
-) -> Text<'a> {
+pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
     const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
-    let mut content = content.into();
+    let mut content = text.into();
     if content.contains(BREAKS) {
         content = content.replace(BREAKS, " ").into();
     }
     let glyphs = glyphs(&content, size, weight);
-    if glyphs.last().is_some_and(|g| g.right > max_width) {
-        let room = max_width - width("\u{2026}", size, weight);
-        let end = glyphs
-            .iter()
-            .take_while(|g| g.right <= room)
-            .last()
-            .map_or(0, |g| g.end);
+    if glyphs.last().is_some_and(|g| g.right > max) {
+        let room = max - width("\u{2026}", size, weight);
+        let end = glyphs.iter().take_while(|g| g.right <= room).last();
+        let end = end.map_or(0, |g| g.end);
         content = format!("{}\u{2026}", content[..end].trim_end()).into();
     }
-    txt(content, size)
-        .font(figtree(weight))
-        .wrapping(text::Wrapping::None)
+    let label = txt(content, size).font(figtree(weight));
+    label.wrapping(text::Wrapping::None)
 }
 
 pub fn line_height(px: f32) -> text::LineHeight {
@@ -330,7 +309,7 @@ pub fn btn(
 }
 
 pub fn link(color: Color) -> impl Fn(&Theme, Status) -> button::Style {
-    let hover = if color == ACCENT { ACCENT_HOVER } else { TEXT };
+    let hover = either(color == ACCENT, ACCENT_HOVER, TEXT);
     btn([CLEAR; 3], [color, hover, hover], 0.0)
 }
 
@@ -369,10 +348,8 @@ pub fn link_btn<'a, M: Clone + 'a>(
     color: Color,
     message: M,
 ) -> Button<'a, M> {
-    button(content)
-        .padding(0)
-        .style(link(color))
-        .on_press(message)
+    let button = button(content).padding(0);
+    button.style(link(color)).on_press(message)
 }
 
 pub fn underline<'a, M: 'a>(
@@ -401,27 +378,19 @@ pub fn ulink<'a, M: Clone + 'a>(
 
 pub fn pill_btn<'a, M: Clone + 'a>(label: impl Into<Element<'a, M>>, message: M) -> Button<'a, M> {
     let style = |theme: &Theme, status| {
-        let edge = if status == Status::Active {
-            FIELD
-        } else {
-            TEXT
-        };
+        let edge = either(status == Status::Active, FIELD, TEXT);
         button::Style {
             border: Border::default().color(edge).width(1).rounded(500),
             ..link(TEXT)(theme, status)
         }
     };
-    button(label)
-        .style(style)
-        .padding([7, 15])
-        .on_press(message)
+    let pill = button(label).padding([7, 15]);
+    pill.style(style).on_press(message)
 }
 
 pub fn chip_btn<'a, M: Clone + 'a>(label: &'a str, on: bool, message: M) -> Element<'a, M> {
-    let style = match on {
-        true => solid([TEXT; 3], BG),
-        false => solid([CHIP, color!(0x333333), CHIP], TEXT),
-    };
+    let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);
+    let style = solid(shades, either(on, BG, TEXT));
     let chip = button(txt(label, 14.0)).padding([6, 12]);
     chip.style(style).on_press(message).into()
 }
@@ -492,10 +461,8 @@ pub fn seek(theme: &Theme, status: slider::Status) -> slider::Style {
 }
 
 pub fn switch<'a, M: Clone + 'a>(on: bool, message: M) -> Button<'a, M> {
-    let (side, idle, hover) = match on {
-        true => (iced::Alignment::End, GREEN, ACCENT),
-        false => (iced::Alignment::Start, GREY, SUB),
-    };
+    let side = either(on, iced::Alignment::End, iced::Alignment::Start);
+    let (idle, hover) = either(on, (GREEN, ACCENT), (GREY, SUB));
     let knob = container(block(20, 20, TEXT, 10.0)).padding(2);
     let style = btn([idle, hover, hover], [TEXT; 3], 12.0);
     let switch = button(knob.width(42).align_x(side)).padding(0);
@@ -505,19 +472,17 @@ pub fn switch<'a, M: Clone + 'a>(on: bool, message: M) -> Button<'a, M> {
 pub fn pick(flat: bool) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
     move |_, status| {
         let hot = status != pick_list::Status::Active;
-        let color = if hot { TEXT } else { SUB };
-        let background = match (flat, hot) {
-            (false, false) => ELEVATED,
-            (false, true) => CHIP,
-            (true, false) => CLEAR,
-            (true, true) => tint(0.0),
+        let color = either(hot, TEXT, SUB);
+        let background = match flat {
+            true => either(hot, tint(0.0), CLEAR),
+            false => either(hot, CHIP, ELEVATED),
         };
         pick_list::Style {
             text_color: color,
             placeholder_color: SUB,
             handle_color: color,
             background: background.into(),
-            border: Border::default().rounded(if flat { 0 } else { 4 }),
+            border: Border::default().rounded(either(flat, 0, 4)),
         }
     }
 }

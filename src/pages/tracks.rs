@@ -40,11 +40,7 @@ pub(super) fn columns(app: &App, second: bool, added: bool, count: usize) -> Col
     let extra = 106.0 * f32::from(settings.ratings) + 80.0 * f32::from(plays)
         - 58.0 * f32::from(settings.hide_duration);
     let room = app.main_w() - 2.0 * PAD - 168.0 - number - extra;
-    let hidden = if in_album(app) {
-        settings.hide_plays
-    } else {
-        settings.hide_album
-    };
+    let hidden = either(in_album(app), settings.hide_plays, settings.hide_album);
     let second = f32::from(second && !hidden && room > 480.0);
     let added = f32::from(added && !settings.hide_added && room > 640.0);
     let room = room - 16.0 * (second + added);
@@ -110,10 +106,7 @@ pub fn date(day: &str, full: bool) -> String {
     ];
     let parts = day.get(..10).unwrap_or(day).split('-');
     let parts: Vec<usize> = parts.filter_map(|part| part.parse().ok()).collect();
-    let name = |month: usize| match full {
-        true => MONTHS[month - 1],
-        false => &MONTHS[month - 1][..3],
-    };
+    let name = |month: usize| either(full, MONTHS[month - 1], &MONTHS[month - 1][..3]);
     match parts[..] {
         [year, month @ 1..=12, day @ 1..=31] => format!("{} {day}, {year}", name(month)),
         [year, month @ 1..=12] => format!("{} {year}", name(month)),
@@ -127,18 +120,22 @@ fn is_playing_row(app: &App, song: &Song, n: usize, key: &str) -> bool {
         && (app.ctx != key || app.songs_of(key).is_none_or(is_row))
 }
 
-fn rating_stars<'a>(app: &App, song: &Song, hot: bool) -> El<'a> {
+pub(super) fn rating_of(app: &App, song: &Song) -> u8 {
     let rating = app.ratings.get(&song.id).copied();
-    let rating = rating.unwrap_or(song.user_rating);
-    let stars = (1..=5u8).map(|k| {
-        let rate = Message::Rate(song.id.clone(), if k == rating { 0 } else { k });
-        let color = match (k <= rating, hot) {
-            (true, _) => ACCENT,
-            (false, true) => SUB,
-            (false, false) => Color::TRANSPARENT,
-        };
+    rating.unwrap_or(song.user_rating)
+}
+
+pub(super) fn rate(song: &Song, rating: u8, stars: u8) -> Message {
+    Message::Rate(song.id.clone(), either(stars == rating, 0, stars))
+}
+
+fn rating_stars<'a>(app: &App, song: &Song, hot: bool) -> El<'a> {
+    let rating = rating_of(app, song);
+    let stars = (1..=5u8).map(|n| {
+        let color = either(n <= rating, ACCENT, either(hot, SUB, CLEAR));
         let star = theme::square(icon(icon::STAR, 14.0).center(), 18.0);
-        star.style(theme::link(color)).on_press(rate).into()
+        let star = star.style(theme::link(color));
+        star.on_press(rate(song, rating, n)).into()
     });
     Row::with_children(stars).into()
 }
@@ -167,11 +164,7 @@ pub(super) fn track<'a>(
 
     let number: El = match (hot, current && app.playing) {
         (true, _) => {
-            let toggle = if current {
-                Message::Toggle
-            } else {
-                play.clone()
-            };
+            let toggle = either(current, Message::Toggle, play.clone());
             let glyph = icon(play_icon(app, current), 16.0).center();
             btn(glyph, toggle).width(columns.number).into()
         }
@@ -180,11 +173,7 @@ pub(super) fn track<'a>(
             bars.width(columns.number).center().into()
         }
         _ => {
-            let number = if has_numbers {
-                song.track as usize
-            } else {
-                n + 1
-            };
+            let number = either(has_numbers, song.track as usize, n + 1);
             let number = sub(number, 16.0).color(if current { ACCENT } else { SUB });
             number.width(columns.number).center().into()
         }
@@ -224,11 +213,7 @@ pub(super) fn track<'a>(
         container(second).width(columns.second).into()
     });
     let added = (columns.added > 0.0).then(|| {
-        let day = if is_liked {
-            &song.starred_at
-        } else {
-            &song.created
-        };
+        let day = either(is_liked, &song.starred_at, &song.created);
         sub(date(day, false), 14.0).width(columns.added)
     });
     let count = (settings.plays && !is_popular && !is_album).then(|| plays(64.0));

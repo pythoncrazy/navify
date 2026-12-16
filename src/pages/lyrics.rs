@@ -20,10 +20,8 @@ fn line_ms(app: &App, lyrics: &Lyrics, time: u64) -> i64 {
 pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a>> {
     let all = app.data::<Vec<Lyrics>>(&format!("lyrics:{}", song.id))?;
     let mut filled = all.iter().filter(|l| !l.lines.is_empty());
-    let lyrics = filled
-        .clone()
-        .find(|l| l.synced)
-        .or_else(|| filled.next())?;
+    let synced = filled.clone().find(|l| l.synced);
+    let lyrics = synced.or_else(|| filled.next())?;
     let now = (app.pos() * 1000.0) as i64;
     let end = (song.duration * 1000.0) as i64;
     let at = |time: u64| line_ms(app, lyrics, time);
@@ -58,12 +56,7 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         let none = container(none).center_x(Fill).padding(80);
         return none.height(app.scroll().1).style(background).into();
     };
-    let LyricPlace {
-        lyrics,
-        line,
-        synced,
-        ..
-    } = place;
+    let (lyrics, line, synced) = (place.lyrics, place.line, place.synced);
     let settings = &app.cfg.settings;
     let align = match settings.lyrics_align {
         0 => Horizontal::Left,

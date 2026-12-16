@@ -20,7 +20,7 @@ use crate::app::{
 };
 use crate::pages::{self, ADD_PANEL, ARTIST, DEVICE_PANEL, DOT, PLAYING_PANEL, QUEUE_PANEL, SONG};
 use crate::theme::{
-    self, ACCENT, BG, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, bold, ell, fill, icon,
+    self, ACCENT, BG, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, bold, either, ell, fill, icon,
     link_btn, sub, tint, txt,
 };
 
@@ -75,10 +75,10 @@ pub fn btn<'a>(content: impl Into<El<'a>>, message: Message) -> Button<'a, Messa
 }
 
 pub fn go(kind: &str, id: &str) -> Message {
-    match id.is_empty() {
-        true => Message::Noop,
-        false => Message::Nav(format!("{kind}:{id}")),
+    if id.is_empty() {
+        return Message::Noop;
     }
+    Message::Nav(format!("{kind}:{id}"))
 }
 
 pub fn open_menu(kind: MenuKind) -> Message {
@@ -127,6 +127,15 @@ pub fn focusable<'a>(
         id,
     };
     wrap(content, mode)
+}
+
+pub fn focus_btn<'a>(
+    button: Button<'a, Message>,
+    message: Message,
+    radius: f32,
+    id: Option<&'static str>,
+) -> El<'a> {
+    focusable(button.on_press(message.clone()), Some(message), radius, id)
 }
 
 pub fn live<'a>(
@@ -184,7 +193,7 @@ pub fn shade<'a>(glyph: char, radius: f32, message: Message) -> El<'a> {
 }
 
 pub fn grow<'a>(content: impl Into<El<'a>>, shadow: f32) -> El<'a> {
-    wrap(content, Mode::Grow { shadow })
+    wrap(content, Mode::Grow(shadow))
 }
 
 pub fn glow<'a>(content: impl Into<El<'a>>) -> El<'a> {
@@ -196,22 +205,19 @@ pub fn pill<'a>(label: &'a str, message: Message) -> El<'a> {
 }
 
 pub fn rise<'a>(shown: bool, build: impl Fn(f32) -> El<'a> + 'a) -> El<'a> {
-    let content = build(0.0);
-    let build = Box::new(build);
-    wrap(content, Mode::Rise { build, shown })
+    wrap(build(0.0), Mode::Rise(Box::new(build), shown))
 }
 
 pub fn virtual_rows<'a>(content: impl Into<El<'a>>, first: usize) -> El<'a> {
-    wrap(content, Mode::Rows { first })
+    wrap(content, Mode::Rows(first))
 }
 
 pub fn turned<'a>(content: impl Into<El<'a>>, image: image::Handle, size: f32) -> El<'a> {
-    wrap(content, Mode::Turned { image, size })
+    wrap(content, Mode::Turned(image, size))
 }
 
 pub fn back<'a>(stops: &[(f32, Color)], height: Option<f32>, content: impl Into<El<'a>>) -> El<'a> {
-    let stops = stops.to_vec();
-    wrap(content, Mode::Bands { stops, height })
+    wrap(content, Mode::Bands(stops.to_vec(), height))
 }
 
 pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {
@@ -230,11 +236,7 @@ pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background>) ->
 }
 
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
-    let radius = if round {
-        size / 2.0
-    } else {
-        corner_radius(size)
-    };
+    let radius = either(round, size / 2.0, corner_radius(size));
     if let Some(handle) = app.image(id, app.bucket(size)) {
         let image = image(handle).width(size).height(size);
         return image
@@ -360,11 +362,7 @@ fn search_bar(app: &App) -> El<'_> {
     const HINT: &str = "What do you want to play?";
     let empty = app.search_q.is_empty();
     let is_open = app.route.starts_with("search");
-    let idle = if hovered(app, "search") {
-        CHIP
-    } else {
-        ELEVATED
-    };
+    let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let field = text_input(HINT, &app.search_q)
         .id("search")
         .on_input(|text| task(move |a| a.type_search(text.clone(), 0, false)))
@@ -377,11 +375,7 @@ fn search_bar(app: &App) -> El<'_> {
         .padding(Padding::new(13.0).left(12.0).right(100.0))
         .width(474);
     let open = Message::Nav("search".into());
-    let click = if empty && !is_open {
-        open.clone()
-    } else {
-        Message::Noop
-    };
+    let click = either(empty && !is_open, open.clone(), Message::Noop);
     let clear = Message::Search(String::new());
     let clear_btn = (!empty).then(|| tip(icon_btn(icon::X, 20.0, clear.clone()), "Clear", Bottom));
     let (glyph, color) = match app.route == "search" && empty {
@@ -454,10 +448,7 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let (max_x, max_y) = (view_width - GAP, view_height - GAP);
     let panel = pages::menu(app, menu, 0);
     let (width, height) = (panel.width, panel.height);
-    let x = match menu.x + width > max_x {
-        true => menu.x + menu.dx - width,
-        false => menu.x,
-    };
+    let x = either(menu.x + width > max_x, menu.x + menu.dx - width, menu.x);
     let y = match menu.y + height > max_y {
         true => menu.y - 2.0 * menu.dy - height,
         false => menu.y,
