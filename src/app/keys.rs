@@ -1,14 +1,14 @@
 use super::*;
 
-pub(super) fn keys(
+pub(super) fn key_event(
     key: &Key,
     latin: Option<char>,
-    m: Modifiers,
+    mods: Modifiers,
     repeat: bool,
     status: iced::event::Status,
 ) -> Option<Message> {
     use iced::keyboard::key::Named::*;
-    let k = match key {
+    let name = match key {
         Key::Named(
             Shift | Control | Alt | AltGraph | Super | Meta | Hyper | Symbol | SymbolLock | Fn
             | FnLock | CapsLock | NumLock | ScrollLock,
@@ -17,26 +17,103 @@ pub(super) fn keys(
         Key::Named(n) => format!("{n:?}"),
         Key::Character(c) => latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect()),
     };
-    let mods = [
-        (m.command(), "C+"),
-        (m.alt(), "Alt+"),
-        (m.shift(), "Shift+"),
+    let held = [
+        (mods.command(), "C+"),
+        (mods.alt(), "Alt+"),
+        (mods.shift(), "Shift+"),
     ];
-    let c = mods.iter().filter(|x| x.0).map(|x| x.1).collect::<String>() + &k;
-    let alt = m.alt() && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
-    match (c.as_str(), status) {
-        ("Escape", _) => Some(Message::MenuClose),
-        (_, iced::event::Status::Captured) if !alt => None,
-        _ => Some(Message::Key(c, repeat)),
+    let held = held.iter().filter(|x| x.0).map(|x| x.1);
+    let combo = held.chain([&*name]).collect::<String>();
+    let alt = mods.alt() && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
+    match status {
+        _ if combo == "Escape" => Some(Message::MenuClose),
+        iced::event::Status::Captured if !alt => None,
+        _ => Some(Message::Key(combo, repeat)),
     }
 }
 
-pub fn key_label(c: &str) -> String {
-    let cmd = ["Ctrl+", "Cmd+"][usize::from(cfg!(target_os = "macos"))];
-    let c = c.replace("C+", cmd).replace("ArrowLeft", "\u{2190}");
-    let c = c.replace("ArrowUp", "\u{2191}");
-    let c = c.replace("ArrowRight", "\u{2192}");
-    c.replace("ArrowDown", "\u{2193}")
+pub fn key_label(combo: &str) -> String {
+    let command = if cfg!(target_os = "macos") {
+        "Cmd+"
+    } else {
+        "Ctrl+"
+    };
+    combo
+        .replace("C+", command)
+        .replace("ArrowLeft", "\u{2190}")
+        .replace("ArrowUp", "\u{2191}")
+        .replace("ArrowRight", "\u{2192}")
+        .replace("ArrowDown", "\u{2193}")
+}
+
+impl App {
+    pub fn binding(&self, id: &str) -> &str {
+        let (_, _, default, _) = KEYS.iter().find(|k| k.0 == id).expect("a known action");
+        let changed = self.cfg.settings.keys.get(id);
+        changed.map_or(default, String::as_str)
+    }
+
+    pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Task<Message> {
+        if let Some(action) = self.recording {
+            return self.record_key(action, combo);
+        }
+        let open = self.session.is_some() && self.modal.is_none();
+        let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
+        let action = KEYS.iter().find(|(id, ..)| {
+            let allowed = open || matches!(*id, "close" | "quit") || help && *id == "shortcuts";
+            allowed && self.binding(id) == combo
+        });
+        let key = match combo.starts_with("C+") {
+            true => "",
+            false => combo.rsplit('+').next().unwrap_or_default(),
+        };
+        let message = match (action, key) {
+            (Some((.., message)), _) => message(),
+            (_, "ArrowUp" | "ArrowDown") if self.quick.is_some() => {
+                let count = crate::pages::quick(self).len().max(1);
+                let step = if key == "ArrowUp" { count - 1 } else { 1 };
+                self.quick_at = (self.quick_at + step) % count;
+                let y = (self.quick_at as f32 * 64.0 - 200.0).max(0.0);
+                return op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y });
+            }
+            (_, "Tab") => return self.focus_move(combo.contains("Shift+")),
+            (_, "ArrowUp") if open => Message::Arrow(true),
+            (_, "ArrowDown") if open => Message::Arrow(false),
+            (_, "Enter") if open && self.menu.is_none() => match self.sel.clone() {
+                Some((key, row)) => Message::PlayAt(key, row),
+                None => return Task::none(),
+            },
+            (_, "Delete" | "Backspace") if open && self.menu.is_none() => Message::DeleteSel,
+            _ => return Task::none(),
+        };
+        let repeats = matches!(
+            message,
+            Message::Step(..)
+                | Message::Arrow(_)
+                | Message::Prev
+                | Message::Next(_)
+                | Message::Back
+                | Message::Fwd
+                | Message::CloseWindow
+        );
+        Task::batch((repeats || !repeat).then(|| self.update(message)))
+    }
+
+    fn record_key(&mut self, action: &'static str, combo: String) -> Task<Message> {
+        self.recording = None;
+        let fixed = ["Tab", "Shift+Tab", "Enter", "Delete", "Backspace"];
+        if combo.starts_with("Arrow") || fixed.contains(&&*combo) {
+            return Task::none();
+        }
+        for (other, ..) in &KEYS {
+            if *other != action && self.binding(other) == combo {
+                let keys = &mut self.cfg.settings.keys;
+                keys.insert((*other).into(), String::new());
+            }
+        }
+        self.cfg.settings.keys.insert(action.into(), combo);
+        self.persist()
+    }
 }
 
 pub type KeyAction = (&'static str, &'static str, &'static str, fn() -> Message);
@@ -53,16 +130,16 @@ pub const KEYS: [KeyAction; 28] = [
     }),
     ("quick", "Quick search", "C+K", || {
         task(|a| {
-            (a.menu, a.modal) = (None, Some((Arc::from(""), 8)));
+            (a.menu, a.modal) = (None, Some((Arc::from(""), modal::QUICK)));
             (a.quick, a.quick_at) = (Some(String::new()), 0);
             op::focus("layer")
         })
     }),
     ("search", "Search", "C+L", || {
         task(|a| {
-            let go = !a.route.starts_with("search");
-            let go = go.then(|| a.update(Message::Nav("search".into())));
-            Task::batch(go.into_iter().chain([op::focus("search")]))
+            let open = !a.route.starts_with("search");
+            let open = open.then(|| a.update(Message::Nav("search".into())));
+            Task::batch(open.into_iter().chain([op::focus("search")]))
         })
     }),
     ("select_all", "Select all", "C+A", || Message::SelectAll),
@@ -89,8 +166,8 @@ pub const KEYS: [KeyAction; 28] = [
     }),
     ("shortcuts", "Keyboard shortcuts", "C+/", || {
         act(|a| match a.modal {
-            Some((_, 3)) => a.modal = None,
-            _ => a.modal = Some((Arc::from(""), 3)),
+            Some((_, modal::SHORTCUTS)) => a.modal = None,
+            _ => a.modal = Some((Arc::from(""), modal::SHORTCUTS)),
         })
     }),
     ("close", "Close the window", "C+W", || Message::CloseWindow),
@@ -99,9 +176,12 @@ pub const KEYS: [KeyAction; 28] = [
     ("toggle", "Play or pause", "Space", || Message::Toggle),
     ("like", "Like the current song", "Alt+Shift+B", || {
         task(|a| {
-            let s = a.current_song().filter(|s| s.url.is_empty());
-            let s = s.map(|s| (s.id.clone(), !a.is_starred(&s.id, s.starred)));
-            Task::batch(s.map(|(id, on)| a.update(Message::Star(2, vec![id], on))))
+            let Some(song) = a.current_song().filter(|s| s.url.is_empty()) else {
+                return Task::none();
+            };
+            let like = !a.is_starred(&song.id, song.starred);
+            let message = Message::Star(SONGS, vec![song.id.clone()], like);
+            a.update(message)
         })
     }),
     ("shuffle", "Shuffle", "C+S", || Message::Shuffle),
@@ -132,64 +212,30 @@ pub const KEYS: [KeyAction; 28] = [
         act(App::lib_collapse)
     }),
     ("now_playing", "Now playing view", "Alt+Shift+J", || {
-        Message::Panel(1)
+        Message::Panel(panel::PLAYING)
     }),
-    ("queue", "Queue", "Alt+Shift+Q", || Message::Panel(2)),
+    ("queue", "Queue", "Alt+Shift+Q", || {
+        Message::Panel(panel::QUEUE)
+    }),
 ];
-
-pub(super) fn layer_focus(
-    layer: bool,
-    pick: impl Fn(Option<usize>, usize) -> usize + Send + 'static,
-) -> Task<Message> {
-    use iced::advanced::widget::operation::{Focusable, Outcome};
-    use iced::advanced::widget::{Id, Operation};
-    type Pick = Box<dyn Fn(Option<usize>, usize) -> usize + Send>;
-    struct Focus(bool, Option<Pick>, usize, Option<usize>);
-    impl Operation<Message> for Focus {
-        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
-            f(self);
-        }
-        fn focusable(&mut self, id: Option<&Id>, _: iced::Rectangle, s: &mut dyn Focusable) {
-            let (mine, n) = (!self.0 || id == Some(&Id::from("layer")), self.2);
-            self.2 += mine as usize;
-            match &self.1 {
-                Some(_) if mine && s.is_focused() => self.3 = Some(n),
-                Some(_) => {}
-                None if mine && self.3 == Some(n) => s.focus(),
-                None => s.unfocus(),
-            }
-        }
-        fn finish(&self) -> Outcome<Message> {
-            match &self.1 {
-                Some(p) if self.2 > 0 => {
-                    Outcome::Chain(Box::new(Focus(self.0, None, 0, Some(p(self.3, self.2)))))
-                }
-                _ => Outcome::None,
-            }
-        }
-    }
-    iced::advanced::widget::operate(Focus(layer, Some(Box::new(pick)), 0, None))
-}
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);
 pub static STILL: AtomicBool = AtomicBool::new(false);
+pub static MODS: AtomicU32 = AtomicU32::new(0);
 pub static CURSOR: AtomicU64 = AtomicU64::new(0);
+pub static SHIFT: AtomicU64 = AtomicU64::new(0);
+pub static ANCHOR: Mutex<iced::Rectangle> =
+    Mutex::new(iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::ZERO));
+
 pub fn cursor() -> (f32, f32) {
     point(CURSOR.load(Relaxed))
 }
 
 pub fn bits(x: f32, y: f32) -> u64 {
-    (x.to_bits() as u64) << 32 | y.to_bits() as u64
+    u64::from(x.to_bits()) << 32 | u64::from(y.to_bits())
 }
 
 pub fn point(bits: u64) -> (f32, f32) {
-    (
-        f32::from_bits((bits >> 32) as u32),
-        f32::from_bits(bits as u32),
-    )
+    let (x, y) = ((bits >> 32) as u32, bits as u32);
+    (f32::from_bits(x), f32::from_bits(y))
 }
-
-pub static SHIFT: AtomicU64 = AtomicU64::new(0);
-pub static MODS: AtomicU32 = AtomicU32::new(0);
-pub static ANCHOR: Mutex<iced::Rectangle> =
-    Mutex::new(iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::ZERO));

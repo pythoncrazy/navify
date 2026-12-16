@@ -222,7 +222,7 @@ async fn drain(a: &mut App, t: Task<Message>, done: impl Fn(&App) -> bool) {
 #[tokio::test]
 async fn a_canceled_edit_releases_the_playlist() {
     let mut a = test_app();
-    let edit = |a: &mut App| a.pl_send("p".into(), vec!["s".into()], Vec::new());
+    let edit = |a: &mut App| a.change_rows("p".into(), vec!["s".into()], Vec::new());
     drop(edit(&mut a));
     let t = edit(&mut a);
     let finish = drain(&mut a, t, |a: &App| a.dirty.is_empty());
@@ -241,7 +241,7 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     let mut a = test_app();
     let key = "playlist:p";
     let _ = a.request(key, 0);
-    let _ = a.pl_send("p".into(), vec!["s".into()], Vec::new());
+    let _ = a.change_rows("p".into(), vec!["s".into()], Vec::new());
     a.dirty.clear();
     loaded(&mut a, key, (Playlist::default(), Vec::<Song>::new()));
     assert!(!a.cache.contains_key(key));
@@ -261,21 +261,21 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     let wait = a.update(Message::Seek(35.0));
     assert_eq!(a.position, 35.0);
     let old = a.save_queue();
-    assert!(a.save_stop.is_none());
+    assert!(a.saving.timer.is_none());
     tokio::time::timeout(Duration::from_secs(1), drain(&mut a, wait, |_| false))
         .await
         .expect("the old timer stops");
     let _ = a.update(Message::Toggle);
-    a.save_dirty = false;
+    a.saving.dirty = false;
     let _ = a.update(Message::Next(false));
     assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_some());
     let _ = a.q_clear();
     let clear = a.save_queue();
-    *a.save_lock().lock().await = a.save_seq;
+    *a.save_lock().lock().await = a.saving.seq;
     drain(&mut a, old, |_| false).await;
-    assert!(a.toast.is_none() && a.save_dirty);
+    assert!(a.toast.is_none() && a.saving.dirty);
     drain(&mut a, clear, |_| false).await;
-    assert!(a.toast.is_none() && !a.save_dirty);
+    assert!(a.toast.is_none() && !a.saving.dirty);
     assert!(iced_test::runtime::task::into_stream(a.save_queue()).is_none());
 }
 
@@ -288,7 +288,7 @@ async fn failed_scrobbles_do_not_count() {
         ..Default::default()
     };
     let _ = a.update(Message::Play(vec![song], 0, "t".into()));
-    a.heard = 60.0;
+    a.listening.heard = 60.0;
     let sent = a.listen(false);
     assert_eq!(a.plays["a"], 1);
     drain(&mut a, sent, |_| false).await;
@@ -450,7 +450,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let p = a.playlist("dest").expect("destination");
     assert_eq!((p.song_count, p.duration), (3, 180.0));
     let key = "playlist:dest";
-    assert!(!a.cache.contains_key(key) && !a.dirty[key].1);
+    assert!(!a.cache.contains_key(key) && !a.dirty[key].reload);
     put(&mut a, key, (dest, Vec::<Song>::new()));
     let _ = a.update(copy());
     let rows = a.songs_of(key).expect("destination").0;
@@ -667,7 +667,7 @@ async fn the_sleep_timer_stops_playback() {
     let _ = a.update(Message::Toggle);
     let _ = a.sleep(Some(0));
     let n = a.player.as_ref().map_or(0, |p| p.plays());
-    let _ = a.audio(n, navify_audio::Event::Ended);
+    let _ = a.audio_event(n, navify_audio::Event::Ended);
     assert!(!a.playing && a.sleep.is_none());
     assert_eq!((playing(&a), a.position), ("b", 0.0));
     let _ = a.update(Message::Toggle);
@@ -680,7 +680,7 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let _ = a.update(Message::Play(songs("abc"), 0, String::new()));
     let _ = a.update(Message::QDel(1));
     let n = a.player.as_ref().map_or(0, |p| p.plays());
-    let _ = a.audio(n, navify_audio::Event::Started("b".into()));
+    let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
     assert_eq!(playing(&a), "c");
 }
 
@@ -742,7 +742,7 @@ async fn a_restored_queue_waits_for_the_last_save() {
         ..Default::default()
     };
     a.queue = vec![song].into();
-    a.save_dirty = true;
+    a.saving.dirty = true;
     let t = a.update(Message::UseServer("x".into()));
     let work = drain(&mut a, t, |a| !a.queue.is_empty());
     tokio::time::timeout(Duration::from_secs(5), work)
@@ -776,5 +776,5 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     tokio::time::timeout(Duration::from_secs(5), work)
         .await
         .expect("a reply");
-    assert_eq!(a.expired.0, ["songs:frequent"]);
+    assert_eq!(a.renewal.keys, ["songs:frequent"]);
 }

@@ -63,7 +63,7 @@ fn slot(size: u32) -> usize {
     i.unwrap_or_else(|| panic!("cover size {size} is not a bucket"))
 }
 
-fn larger_first(size: u32) -> impl Iterator<Item = u32> {
+pub(super) fn larger_first(size: u32) -> impl Iterator<Item = u32> {
     let (smaller, larger) = SIZES.split_at(slot(size));
     larger.iter().chain(smaller.iter().rev()).copied()
 }
@@ -480,7 +480,7 @@ impl App {
     fn add_covers(&mut self, covers: Vec<Loaded<Decoded>>) -> Task<Message> {
         let song = self.current_song().map(|s| self.cover_key(&s.cover));
         let playing = |(key, cover): &Loaded<Decoded>| Some(&*key.0) == song && cover.is_ok();
-        let art = self.media.is_some() && self.os.2.is_none() && covers.iter().any(playing);
+        let art = self.media.is_some() && self.os.art.is_none() && covers.iter().any(playing);
         let mut error = None;
         let visible = self.covers.visible.clone();
         let visible = visible.lock().expect("cover set");
@@ -500,35 +500,5 @@ impl App {
         }
         let warning = error.map(|e| self.warn(e.clone(), &format!("Could not load a cover. {e}")));
         Task::batch(warning.into_iter().chain(art.then(|| self.media_art())))
-    }
-
-    pub(super) fn media_art(&self) -> Task<Message> {
-        let Some((song, s)) = self.current_song().zip(self.session.clone()) else {
-            return Task::none();
-        };
-        let key = self.cover_key(&song.cover).to_owned();
-        if key.is_empty() {
-            return Task::none();
-        }
-        let (id, size) = (key.clone(), self.bucket(MEDIA_ART));
-        let lookup = off(move || {
-            let file = larger_first(size)
-                .map(|size| s.cover_file(&id, size))
-                .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))?;
-            if cfg!(target_os = "linux") {
-                let url = reqwest::Url::from_file_path(file).ok()?;
-                return Some(url.to_string());
-            }
-            Some(format!("file://{}", file.display()))
-        });
-        let set = move |a: &mut App, url| {
-            let song = a.current_song();
-            let same = song.is_some_and(|s| a.cover_key(&s.cover) == key);
-            if same && a.os.2.is_none() {
-                a.os.2 = url;
-            }
-            Task::none()
-        };
-        self.ask(|_| lookup, set)
     }
 }
