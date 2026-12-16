@@ -1,3 +1,4 @@
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -107,32 +108,31 @@ impl Settings {
 }
 
 pub fn dir(kind: &str) -> PathBuf {
-    let env = |k: &str| {
-        std::env::var_os(k)
+    let env = |name: &str| {
+        std::env::var_os(name)
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+            .filter(|path| path.is_absolute())
     };
     let home = || std::env::home_dir().expect("The system has no home directory.");
-    let (xdg, unix, mac, win) = match kind {
-        "config" => (
-            "XDG_CONFIG_HOME",
-            ".config",
-            "Library/Application Support",
-            "APPDATA",
-        ),
-        "cache" => ("XDG_CACHE_HOME", ".cache", "Library/Caches", "LOCALAPPDATA"),
-        _ => (
-            "XDG_DATA_HOME",
-            ".local/share",
-            "Library/Application Support",
-            "APPDATA",
-        ),
-    };
-    match () {
-        _ if cfg!(test) => std::env::temp_dir().join(format!("navify-test-{}", std::process::id())),
-        _ if cfg!(windows) => env(win).expect("The system has no application data directory."),
-        _ if cfg!(target_os = "macos") => home().join(mac),
-        _ => env(xdg).unwrap_or_else(|| home().join(unix)),
+    let cache = kind == "cache";
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("navify-test-{}", std::process::id()))
+    } else if cfg!(windows) {
+        let name = if cache { "LOCALAPPDATA" } else { "APPDATA" };
+        env(name).expect("The system has no application data directory.")
+    } else if cfg!(target_os = "macos") {
+        home().join(if cache {
+            "Library/Caches"
+        } else {
+            "Library/Application Support"
+        })
+    } else {
+        let (variable, folder) = match kind {
+            "config" => ("XDG_CONFIG_HOME", ".config"),
+            "cache" => ("XDG_CACHE_HOME", ".cache"),
+            _ => ("XDG_DATA_HOME", ".local/share"),
+        };
+        env(variable).unwrap_or_else(|| home().join(folder))
     }
 }
 
@@ -141,7 +141,6 @@ fn path() -> PathBuf {
 }
 
 pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
-    use std::io::Write;
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = path.parent().expect("a file directory");
     std::fs::create_dir_all(dir)?;
@@ -152,11 +151,11 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     let (tmp, mut file) = loop {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!("navify-{}-{n}.tmp", std::process::id()));
+        let count = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("navify-{}-{count}.tmp", std::process::id()));
         match options.open(&tmp) {
             Ok(file) => break (tmp, file),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     };
@@ -173,13 +172,16 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
 
 impl Config {
     pub fn load() -> Self {
-        let p = path();
-        let s = match std::fs::read_to_string(&p) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
-            r => r.map_err(anyhow::Error::from),
+        let path = path();
+        let text = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),
+            text => text.map_err(anyhow::Error::from),
         };
-        s.and_then(|s| Ok(serde_json::from_str(&s)?))
-            .unwrap_or_else(|e| panic!("Cannot read the configuration file {}: {e}", p.display()))
+        text.and_then(|text| Ok(serde_json::from_str(&text)?))
+            .unwrap_or_else(|e| {
+                let path = path.display();
+                panic!("Cannot read the configuration file {path}: {e}")
+            })
     }
 
     pub fn save(&self) -> Result<()> {
@@ -189,12 +191,12 @@ impl Config {
 
 fn entry(server_id: &str) -> Result<keyring_core::Entry> {
     #[cfg(target_os = "macos")]
-    let s = apple_native_keyring_store::keychain::Store::new();
+    let store = apple_native_keyring_store::keychain::Store::new();
     #[cfg(target_os = "windows")]
-    let s = windows_native_keyring_store::Store::new();
+    let store = windows_native_keyring_store::Store::new();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let s = dbus_secret_service_keyring_store::Store::new();
-    keyring_core::set_default_store(s.context("The credential store is not available.")?);
+    let store = dbus_secret_service_keyring_store::Store::new();
+    keyring_core::set_default_store(store.context("The credential store is not available.")?);
     keyring_core::Entry::new("navify", server_id).context("Could not access the credential store.")
 }
 
@@ -207,13 +209,13 @@ pub fn remember(server_id: &str, password: &str) -> Result<()> {
 pub fn recall(server_id: &str) -> Result<Option<String>> {
     match entry(server_id)?.get_password() {
         Err(keyring_core::Error::NoEntry) => Ok(None),
-        r => r.map(Some).context("Could not read the password."),
+        password => password.map(Some).context("Could not read the password."),
     }
 }
 
 pub fn forget(server_id: &str) -> Result<()> {
     match entry(server_id)?.delete_credential() {
         Err(keyring_core::Error::NoEntry) => Ok(()),
-        r => r.context("Could not delete the password."),
+        result => result.context("Could not delete the password."),
     }
 }
