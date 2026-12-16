@@ -75,30 +75,13 @@ photo_png = (b"\x89PNG\r\n\x1a\n"
              + png_chunk(b"IDAT", zlib.compress((b"\0" + b"\xc8\x28\x28" * 100) * 100))
              + png_chunk(b"IEND", b""))
 
-requests = []
-saves = []
-writes = []
-edits = []
-removals = []
-covers = []
-pages = []
-opens = []
-lists = {}
-faults = {}
-sounds = {}
-extensions = []
+requests, saves, writes, edits, removals, covers, pages, opens, extensions = ([] for _ in range(9))
+lists, faults, sounds = {}, {}, {}
 favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
              for i in range(3)]
 mix = favorites.copy()
 
-reject = threading.Event()
-refresh = threading.Event()
-complete = threading.Event()
-loading = threading.Event()
-audio = threading.Event()
-restore = threading.Event()
-accept = threading.Event()
-replied = threading.Event()
+reject, refresh, complete, loading, audio, restore, accept, replied = (threading.Event() for _ in range(8))
 
 
 class Notes(dbus.service.Object):
@@ -382,8 +365,7 @@ def keys_of(method):
 
 
 def click(left, top):
-    xdo("mousemove", left, top, "click", 1, *PARK)
-    time.sleep(0.25)
+    xdo("mousemove", left, top, "click", 1, *PARK, "sleep", 0.25)
 
 
 def double_click(left, top):
@@ -400,8 +382,8 @@ def scroll(steps):
         55 if down else 20, 5 if down else 4, *PARK)
 
 
-def press(*keys, pause):
-    xdo("key", *keys)
+def type_text(text, delay=10, pause=0.5):
+    xdo("type", "--delay", delay, text)
     time.sleep(pause)
 
 
@@ -425,13 +407,9 @@ def is_gap(left):
     return pixels(f"8x100+{left}+130") == bytes(8 * 100 * 3)
 
 
-def wait_for_exit():
-    assert app.wait(timeout=10) == 0
-
-
 def quit_app():
     xdo("key", "ctrl+w")
-    wait_for_exit()
+    assert app.wait(timeout=10) == 0
 
 
 def saved_pages():
@@ -448,13 +426,6 @@ def media_property(player, name):
     return player.Get(PLAYER, name, dbus_interface=PROPERTIES)
 
 
-def desktop(app, case):
-    global win
-    win = find_window(app)
-    xdo("windowfocus", "--sync", win)
-    globals()[f"case_{case.split()[0]}"]()
-
-
 def restored_songs():
     return [dict(id=k, title=k, duration=60) for k in RESTORED]
 
@@ -468,7 +439,7 @@ def use_saved_pages():
 
 def open_liked_songs():
     wait(None, "getStarred2")
-    press("alt+shift+s", pause=0.5)
+    xdo("key", "alt+shift+s", "sleep", 0.5)
     assert requests.count(("getStarred2", None)) == 1, requests
 
 
@@ -486,6 +457,7 @@ def toggle_like(top):
 
 
 def case_cold():
+    yield
     open_liked_songs()
     refresh.set()
     wait("fav2")
@@ -502,7 +474,7 @@ def case_cold():
 
 
 def check_home_and_albums():
-    press("alt+Left", pause=0.5)
+    xdo("key", "alt+Left", "sleep", 0.5)
     wait("recent0")
     assert ("getCoverArt", "random0") not in requests
     assert pixels("6x9+349+390") == pixels("6x9+339+390"), "A small cover is left of its card."
@@ -517,13 +489,13 @@ def check_home_and_albums():
     wait("detail")
     header = "750x190+355+120"
     detail = pixels(header)
-    press("alt+Left", pause=0.4)
+    xdo("key", "alt+Left", "sleep", 0.4)
     assert pixels(header) != detail
     before = len(requests)
     click(405, 366)
     assert pixels(header) == detail
     assert not any(m in ("getAlbum", "getCoverArt") for m, _ in requests[before:])
-    press("alt+Left", pause=0.4)
+    xdo("key", "alt+Left", "sleep", 0.4)
     scroll(18)
     wait("grid30")
 
@@ -542,7 +514,7 @@ def check_artists():
 
 def check_add_to_playlist():
     unselected = pixels(LIKED_ROWS)
-    press("ctrl+a", pause=0.3)
+    xdo("key", "ctrl+a", "sleep", 0.3)
     right_click(480, 549)
     xdo("mousemove", 580, 581, "sleep", 0.4, "mousemove", 770, 581, "sleep", 0.3,
         "mousemove", 810, 660, "sleep", 0.3, "click", 1, *PARK)
@@ -569,47 +541,43 @@ def check_likes_after_errors():
 
 
 def check_playlist_filter():
-    press("alt+shift+h", pause=0.6)
+    xdo("key", "alt+shift+h", "sleep", 0.6)
     scroll(-40)
     time.sleep(0.4)
     click(664, 112)
     wait("mix", "getPlaylist")
-    press("ctrl+f", pause=0.3)
-    xdo("type", "--delay", 10, "absent")
-    time.sleep(0.5)
+    xdo("key", "ctrl+f", "sleep", 0.3)
+    type_text("absent")
     before = len(requests)
     click(369, 421)
     time.sleep(0.5)
     assert requests.count(("getPlaylist", "mix")) == 1, requests[-8:]
     assert not any(m == "stream" for m, _ in requests[before:]), requests[before:]
-    press("ctrl+f", pause=0.2)
+    xdo("key", "ctrl+f", "sleep", 0.2)
     xdo("key", "ctrl+a")
-    xdo("type", "--delay", 10, "favorite 1")
-    time.sleep(0.5)
+    type_text("favorite 1")
     right_click(480, 599)
     xdo("mousemove", 600, 287, "click", 1, *PARK)
     wait(None, "updatePlaylist", 2)
     assert removals == ["1"], removals
-    press("Escape", pause=0.3)
+    xdo("key", "Escape", "sleep", 0.3)
 
 
 def check_search():
     xdo("key", "ctrl+l")
     wait(None, "getGenres")
-    xdo("type", "--delay", 10, "track")
+    type_text("track", pause=0)
     wait("track", "search3")
     xdo("key", "ctrl+a", "type", "--delay", 5, "other")
-    press("ctrl+a", "BackSpace", pause=0.4)
+    xdo("key", "ctrl+a", "BackSpace", "sleep", 0.4)
     assert keys_of("search3") == ["track"]
     xdo("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
     wait("recent1", "getAlbum")
 
 
-def prepare_warm():
-    extensions.append("formPost")
-
-
 def case_warm():
+    extensions.append("formPost")
+    yield
     open_liked_songs()
     check_unlike_before_refresh()
     check_narrow_window()
@@ -640,17 +608,15 @@ def check_unlike_before_refresh():
 
 
 def check_narrow_window():
-    xdo("windowsize", "--sync", win, 1000, 800)
-    time.sleep(0.4)
+    xdo("windowsize", "--sync", win, 1000, 800, "sleep", 0.4)
     assert is_gap(308)
     assert not is_gap(80)
-    press("alt+shift+q", pause=0.4)
+    xdo("key", "alt+shift+q", "sleep", 0.4)
     assert is_gap(80)
     assert is_gap(664)
     assert not is_gap(308)
     xdo("key", "alt+shift+q")
-    xdo("windowsize", "--sync", win, 1280, 800)
-    time.sleep(0.4)
+    xdo("windowsize", "--sync", win, 1280, 800, "sleep", 0.4)
 
 
 def check_play_all_songs():
@@ -665,15 +631,14 @@ def check_play_all_songs():
     wait("s0", "savePlayQueue", 2)
     assert saves[-1] == ("s1", [f"s{i}" for i in range(TOTAL_SONGS)]), saves[-1][:1]
     click(*FIRST_ROW)
-    xdo("mousemove", *SECOND_ROW, "keydown", "shift", "click", 1, "keyup", "shift", *PARK)
-    time.sleep(0.25)
+    xdo("mousemove", *SECOND_ROW, "keydown", "shift", "click", 1, "keyup", "shift", *PARK, "sleep", 0.25)
     right_click(*FIRST_ROW)
     click(600, 700)
     xdo("key", "space", "sleep", 0.3, "key", "space")
     wait("s0", "savePlayQueue", 3)
     expected = ["s0", "s1", "s0", "s1"] + [f"s{i}" for i in range(2, TOTAL_SONGS)]
     assert saves[-1] == ("s1", expected), saves[-1]
-    press("Escape", pause=0.2)
+    xdo("key", "Escape", "sleep", 0.2)
 
 
 def check_visible_covers():
@@ -692,7 +657,7 @@ def check_visible_covers():
 
 
 def check_queue_panel():
-    press("alt+shift+q", pause=0.4)
+    xdo("key", "alt+shift+q", "sleep", 0.4)
     assert ("getCoverArt", "s99") not in requests
     panel = "270x440+970+194"
     top = pixels(panel)
@@ -707,26 +672,26 @@ def check_queue_panel():
     assert pixels(panel) != bottom
     click(1000, 99)
     wait_pixels(panel, bottom)
-    press("alt+shift+q", pause=0.3)
+    xdo("key", "alt+shift+q", "sleep", 0.3)
 
 
 def check_lyrics_page():
     xdo("key", "alt+shift+j")
     wait("s1", "getLyricsBySongId")
-    press("alt+shift+j", pause=0.3)
+    xdo("key", "alt+shift+j", "sleep", 0.3)
     click(140, 437)
     wait(None, "getInternetRadioStations")
     click(480, 230)
     wait(None, "local-radio")
-    press("alt+shift+j", pause=0.3)
+    xdo("key", "alt+shift+j", "sleep", 0.3)
     main = "400x180+336+124"
     before = pixels(main)
     click(1027, 756)
     assert pixels(main) != before
-    press("alt+Left", pause=0.4)
+    xdo("key", "alt+Left", "sleep", 0.4)
     assert pixels(main) == before
     assert keys_of("getLyricsBySongId") == ["s1"]
-    press("alt+shift+j", pause=0.3)
+    xdo("key", "alt+shift+j", "sleep", 0.3)
 
 
 def restore_queue(position):
@@ -753,40 +718,32 @@ def check_restored_queue(method, position):
                        ["test user"], ["c &d"], [position], RESTORED)], writes
 
 
-def prepare_get():
-    restore_queue(6234)
-
-
 def case_get():
+    restore_queue(6234)
+    yield
     check_restored_queue("GET", "1234")
 
 
-def prepare_post():
+def case_post():
     extensions.append("formPost")
     restore_queue(6233)
-
-
-def case_post():
+    yield
     check_restored_queue("POST", "1233")
 
 
-def prepare_index():
+def case_index():
     extensions.append("indexBasedQueue")
     server.queue = dict(entry=restored_songs(), current=RESTORED[2], currentIndex=2, position=6233)
-
-
-def case_index():
+    yield
     wait("a+b", "stream")
     xdo("key", "shift+Left")
     quit_app()
     assert writes == [("2", "1233", RESTORED)], writes
 
 
-def prepare_keys():
-    bus.request_name(MPRIS)
-
-
 def case_keys():
+    bus.request_name(MPRIS)
+    yield
     wait(None, "getStarred2")
     assert bus.name_has_owner(f"{MPRIS}.instance{app.pid}")
     bus.release_name(MPRIS)
@@ -795,8 +752,8 @@ def case_keys():
     check_shortcut_settings()
     check_shortcuts_dialog()
     xdo("key", "ctrl+f", "key", "ctrl+a", "type", "{}")
-    xdo("key", "ctrl+a", "key", "ctrl+c", "type", "--delay", 35, "clipboard")
-    time.sleep(0.4)
+    xdo("key", "ctrl+a", "key", "ctrl+c")
+    type_text("clipboard", 35)
     click(*FIRST_SWITCH)
     check_clear_cache()
     find_setting("shuffle")
@@ -814,29 +771,26 @@ def case_keys():
 
 
 def find_setting(text):
-    xdo("key", "ctrl+f", "key", "ctrl+a", "type", "--delay", 35, text)
-    time.sleep(0.4)
+    xdo("key", "ctrl+f", "key", "ctrl+a")
+    type_text(text, 35)
 
 
 def check_shortcut_settings():
-    xdo("key", "ctrl+f", "sleep", 0.3, "type", "--delay", 35, "shuffle")
-    time.sleep(0.4)
+    find_setting("shuffle")
     area = "840x130+350+162"
     controls = "198x40+541+722"
     normal = pixels(controls)
     filtered = pixels(area)
-    xdo("mousemove", *FIRST_SWITCH, "click", 1, *PARK, "sleep", 0.25, "key", "Escape")
-    time.sleep(0.3)
+    xdo("mousemove", *FIRST_SWITCH, "click", 1, *PARK, "sleep", 0.25, "key", "Escape", "sleep", 0.3)
     wait_pixels(area, filtered)
     click(*FIRST_SWITCH)
     assert pixels(area) != filtered
     xdo("key", "Tab")
     wait_pixels(area, filtered)
-    press("ctrl+s", pause=0.3)
+    xdo("key", "ctrl+s", "sleep", 0.3)
     assert pixels(controls) != normal
     click(*FIRST_SWITCH)
-    xdo("key", "Num_Lock", "key", "Num_Lock", "key", "ctrl+r")
-    time.sleep(0.3)
+    xdo("key", "Num_Lock", "key", "Num_Lock", "key", "ctrl+r", "sleep", 0.3)
     assert pixels(area) != filtered
     xdo("key", "ctrl+r")
     wait_pixels(controls, normal)
@@ -881,6 +835,7 @@ def open_partial_queue():
 
 
 def case_clear():
+    yield
     open_partial_queue()
     xdo("key", "alt+shift+q", "sleep", 0.45)
     click(1211, 257)
@@ -888,6 +843,7 @@ def case_clear():
 
 
 def case_move():
+    yield
     open_partial_queue()
     xdo("key", "alt+shift+q", "sleep", 0.45)
     first, third = "95x30+1028+292", "95x30+1028+356"
@@ -914,6 +870,7 @@ def check_late_songs(expected):
 
 
 def case_shuffle():
+    yield
     open_partial_queue()
     xdo("key", "ctrl+s", "key", "alt+shift+q", "sleep", 0.45)
     right_click(1060, 308)
@@ -925,14 +882,11 @@ def case_shuffle():
     _, ids = saves[-1]
     removed = {f"s{i}" for i in range(TOTAL_SONGS)} - set(ids)
     assert len(ids) == TOTAL_SONGS - 1 and int(removed.pop()[1:]) < 100, saves[-1]
-    quit_app()
-
-
-def prepare_stale():
-    use_saved_pages()
 
 
 def case_stale():
+    use_saved_pages()
+    yield
     wait(None, "getStarred2")
     click(*PLAYLIST)
     wait("mix", "getPlaylist")
@@ -941,14 +895,11 @@ def case_stale():
     refresh.set()
     time.sleep(1)
     assert not removals, "The app removed a song that the user did not select."
-    quit_app()
-
-
-def prepare_late():
-    use_saved_pages()
 
 
 def case_late():
+    use_saved_pages()
+    yield
     wait(None, "getStarred2")
     xdo("key", "ctrl+n")
     wait(None, "createPlaylist")
@@ -966,17 +917,14 @@ def case_late():
     assert [(p["id"], p.get("public")) for p in saved] == [("new", True)], saved
 
 
-def prepare_hover():
-    server.private_bus = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
-                                  stdout=sp.PIPE, text=True)
-    env["DBUS_SESSION_BUS_ADDRESS"] = server.private_bus.stdout.readline().strip()
-
-
 def case_hover():
+    private_bus = sp.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
+                           stdout=sp.PIPE, text=True)
+    env["DBUS_SESSION_BUS_ADDRESS"] = private_bus.stdout.readline().strip()
+    yield
     wait("recent0")
     xdo(*PARK, "sleep", 0.25)
-    xdo("mousemove", 872, 109, "sleep", 0.04, *PARK)
-    time.sleep(0.35)
+    xdo("mousemove", 872, 109, "sleep", 0.04, *PARK, "sleep", 0.35)
     assert ("getAlbum", "recent0") not in requests, requests
     xdo("mousemove", 872, 109)
     wait("recent0", "getAlbum")
@@ -1000,29 +948,25 @@ def case_hover():
     assert edits == [(m, {"albumId": ["recent0"]}) for m in ("star", "unstar")], edits
     assert not writes
     xdo(*PARK)
-    server.private_bus.terminate()
-    server.private_bus.wait()
+    private_bus.terminate()
+    private_bus.wait()
     xdo("sleep", 0.3, "key", "ctrl+Down", "sleep", 0.4)
     toast = "760x44+260+653"
     message = pixels(toast)
     xdo("sleep", 5.5)
     assert pixels(toast) != message, "The message about the media controls stays."
-    quit_app()
-
-
-def prepare_library():
-    lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40)})
 
 
 def case_library():
+    lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40)})
+    yield
     wait(None, "getStarred2")
     wait("mix")
     check_playlist_finder()
     check_scroll_bar()
     check_selected_row()
     click(640, 37)
-    xdo("type", "Track")
-    time.sleep(0.5)
+    type_text("Track")
     click(392, 100)
     check_selected_row()
     xdo("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 17")
@@ -1030,7 +974,6 @@ def case_library():
     assert ("getPlaylist", "p17") not in requests
     xdo("key", "Return")
     wait("p17", "getPlaylist")
-    quit_app()
 
 
 def check_playlist_finder():
@@ -1044,8 +987,7 @@ def check_playlist_finder():
     assert low != top
     click(*finder)
     assert pixels(rows) == low, "The search field moved the library list."
-    xdo("type", "List")
-    time.sleep(0.4)
+    type_text("List")
     found = pixels(rows)
     xdo("mousemove", *PLAYLIST, "click", "--repeat", 40, "--delay", 20, 4, *PARK)
     wait_pixels(rows, found)
@@ -1056,7 +998,7 @@ def check_playlist_finder():
         assert pixels(title) != page, f"{keys} did nothing in a text field."
         page = pixels(title)
     click(*finder)
-    press("ctrl+a", "BackSpace", "Escape", pause=0.4)
+    xdo("key", "ctrl+a", "BackSpace", "Escape", "sleep", 0.4)
 
 
 def check_scroll_bar():
@@ -1081,8 +1023,7 @@ def check_scroll_bar():
 
 def check_selected_row():
     menu_button = "16x8+1168+678"
-    xdo("mousemove", 700, 590, "click", 1, *PARK, "key", "Down", "Down", "Down")
-    time.sleep(0.4)
+    xdo("mousemove", 700, 590, "click", 1, *PARK, "key", "Down", "Down", "Down", "sleep", 0.4)
     row = pixels("1x50+346+659")
     assert min(row) == max(row) > 80, "The selected row is not fully in view."
     assert one_color(menu_button), "A row without the pointer shows its menu button."
@@ -1092,12 +1033,10 @@ def check_selected_row():
     assert one_color(menu_button), "The row of the closed menu shows its menu button."
 
 
-def prepare_lyrics():
+def case_lyrics():
     settings.update(lyrics_align=2, smooth=True)
     server.queue = dict(entry=[dict(id="s1", title="Song", duration=0)], current="s1", position=30000)
-
-
-def case_lyrics():
+    yield
     wait("s1")
     click(1027, 756)
     wait("s1", "getLyricsBySongId")
@@ -1115,15 +1054,12 @@ def case_lyrics():
     app.send_signal(signal.SIGCONT)
     time.sleep(1)
     assert pixels(PAGE) == old, "The wheel scroll continued on the next page."
-    quit_app()
-
-
-def prepare_redraw():
-    settings["zoom"] = float(server.case.split()[1])
-    server.queue = dict(entry=restored_songs(), current=RESTORED[2], currentIndex=2, position=6233)
 
 
 def case_redraw():
+    settings["zoom"] = float(server.case.split()[1])
+    server.queue = dict(entry=restored_songs(), current=RESTORED[2], currentIndex=2, position=6233)
+    yield
     wait(None, "getStarred2")
     wait("recent0")
     time.sleep(0.4)
@@ -1143,12 +1079,10 @@ def case_redraw():
         ("mousemove", 700, 776), ("mousemove", 560, 776), ("key", "ctrl+k"), ("key", "Down"),
         ("mousemove", 640, 330), ("key", "Escape"),
     ]):
-        xdo(*args)
-        time.sleep(0.45)
+        xdo(*args, "sleep", 0.45)
         check_full_redraw(f"{server.case} step {step} {args}", width, height,
                           blinks=12 if {"ctrl+k", "Down", 330} & set(args) else 0)
     check_card_hover(f"{width - 330}x{height - 250}+320+110")
-    quit_app()
 
 
 def check_full_redraw(step, width, height, blinks):
@@ -1181,11 +1115,9 @@ def check_card_hover(card):
     assert pixels(card) == idle, "The card keeps its play button."
 
 
-def prepare_native():
-    server_config["native"] = True
-
-
 def case_native():
+    server_config["native"] = True
+    yield
     rows = "700x163+355+521"
     wait("recent0")
     click(*PLAYLIST)
@@ -1208,18 +1140,15 @@ def case_native():
     wait_for(lambda: json.loads(config.read_text())["active"] == "other", config.read_text, step=0.02)
     token = json.loads(config.read_text())["servers"][0]["jwt"]
     assert token == "new", "The switch to a different server lost the new session token."
-    quit_app()
 
 
-def prepare_expired():
+def case_expired():
     server_config["native"] = True
     refresh.clear()
     env["XDG_CACHE_HOME"] = tmp
     for file in (Path(tmp) / "navify/covers/local").glob("recent0-*"):
         file.write_bytes(b"damaged")
-
-
-def case_expired():
+    yield
     wait(None, "getAlbumList2")
     cards = "880x30+340+500"
     home = pixels(cards)
@@ -1229,27 +1158,20 @@ def case_expired():
     assert ("getCoverArt", "recent0") in requests, "The app did not replace a damaged cover."
     complete.set()
     assert replied.wait(5)
-    quit_app()
 
 
-def playing_cover():
-    return Path(tmp) / "tray cache/navify/covers/local/s1-640"
-
-
-def prepare_tray():
+def case_tray():
     bus.request_name("org.freedesktop.Notifications")
-    bus.notes = Notes(bus, "/org/freedesktop/Notifications")
+    notes = Notes(bus, "/org/freedesktop/Notifications")
     songs = [dict(id=f"s{i}", title=f"Song {i}", duration=120, artist="<A> & B") for i in range(1, 5)]
     server.queue = dict(entry=songs, current="s1", position=0)
     env["XDG_CACHE_HOME"] = str(Path(tmp) / "tray cache")
-    cover = playing_cover()
+    cover = Path(tmp) / "tray cache/navify/covers/local/s1-640"
     cover.parent.mkdir(parents=True, exist_ok=True)
     cover.write_bytes(icon_png)
     (cover.parent / "accents").write_text("s1 ff0000\n")
     settings.update(tray=True, notify=True)
-
-
-def case_tray():
+    yield
     wait("s1", "stream")
     assert bus.request_name(TRAY_WATCHER) == 1
     player = media_player()
@@ -1257,7 +1179,7 @@ def case_tray():
     def metadata():
         return media_property(player, "Metadata")
 
-    wait_for(lambda: metadata().get("mpris:artUrl") == playing_cover().as_uri(), metadata)
+    wait_for(lambda: metadata().get("mpris:artUrl") == cover.as_uri(), metadata)
     assert ("getCoverArt", "s1") not in requests
     name = f"{TRAY_ICON}-{app.pid}-1"
     menu = bus.get_object(name, "/Menu", introspect=False)
@@ -1339,27 +1261,25 @@ def case_tray():
     for _ in range(3):
         settle()
     assert len(Notes.titles) < 3 and Notes.titles[-1] == "Song 4", Notes.titles
-    assert bus.notes.body == "&lt;A&gt; &amp; B", bus.notes.body
+    assert notes.body == "&lt;A&gt; &amp; B", notes.body
     Notes.markup = "actions"
     player.Previous(dbus_interface=PLAYER)
     wait("s3", "stream")
     settle()
-    assert bus.notes.body == "<A> & B", bus.notes.body
+    assert notes.body == "<A> & B", notes.body
     player.Next(dbus_interface=PLAYER)
     settle()
     assert not media_property(player, "CanGoNext")
     changes.remove()
     select(5)
-    wait_for_exit()
-
-
-def prepare_show():
-    server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120) for i in range(60)]
-    settings["notify"] = False
+    assert app.wait(timeout=10) == 0
 
 
 def case_show():
     global win
+    server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120) for i in range(60)]
+    settings["notify"] = False
+    yield
     page = "1272x640+8+64"
     wait("newest0")
     xdo("key", "alt+shift+q", "sleep", 0.5)
@@ -1404,24 +1324,6 @@ def case_show():
     assert panels[0] > 300 and panels[1] == 320, panels
 
 
-def prepare_sound():
-    for key, gain, rate, length in [("x", 20, 48000, 15), ("y", 30, 44100, 12), ("z", 40, 44100, 20)]:
-        pcm = array("f", bytes(8 * rate * length))
-        pcm[::2] = array("f", [(i + 1) / 2**23 for i in range(rate * length)])
-        pcm[1::2] = array("f", [gain / 100]) * (rate * length)
-        sounds[key] = wav_header(3, rate, 32, len(pcm) * 4) + pcm.tobytes()
-        server.queue["entry"].append(dict(id=key, title=key, duration=length, suffix="wav", samplingRate=rate))
-    server.queue.update(current="x", position=0)
-    settings["tray"] = False
-    faults["cut", "z"] = 1_500_000
-    pace = Path(tmp) / "pace.py"
-    pace.write_text(PACE)
-    alsa = Path(tmp) / "alsa.conf"
-    alsa.write_text(f'''pcm.null {{ type null }}
-pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" format "raw" }}''')
-    env["ALSA_CONFIG_PATH"] = str(alsa)
-
-
 def heard():
     """Gives the start of the sound and the [song, start, end] spans of each output file."""
     files = []
@@ -1445,6 +1347,22 @@ def heard():
 
 
 def case_sound():
+    for key, gain, rate, length in [("x", 20, 48000, 15), ("y", 30, 44100, 12), ("z", 40, 44100, 20)]:
+        pcm = array("f", bytes(8 * rate * length))
+        pcm[::2] = array("f", [(i + 1) / 2**23 for i in range(rate * length)])
+        pcm[1::2] = array("f", [gain / 100]) * (rate * length)
+        sounds[key] = wav_header(3, rate, 32, len(pcm) * 4) + pcm.tobytes()
+        server.queue["entry"].append(dict(id=key, title=key, duration=length, suffix="wav", samplingRate=rate))
+    server.queue.update(current="x", position=0)
+    settings["tray"] = False
+    faults["cut", "z"] = 1_500_000
+    pace = Path(tmp) / "pace.py"
+    pace.write_text(PACE)
+    alsa = Path(tmp) / "alsa.conf"
+    alsa.write_text(f'''pcm.null {{ type null }}
+pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" format "raw" }}''')
+    env["ALSA_CONFIG_PATH"] = str(alsa)
+    yield
     player = media_player()
 
     def wait_heard(song, second):
@@ -1478,7 +1396,7 @@ def case_sound():
     xdo("key", "ctrl+r")
     seek(18.5)
     wait_heard("z", 19.2)
-    press("ctrl+r", pause=1.5)
+    xdo("key", "ctrl+r", "sleep", 1.5)
     (*_, end), (song, start, _) = heard()[-1][1][-2:]
     assert song == "z" and start < 0.02 and end > 19.98, f"The old next song plays: {heard()}"
     faults["stall", "z"] = 17 * 352800
@@ -1503,7 +1421,6 @@ def case_sound():
         runs = [(k, len(list(v))) for k, v in groupby(array("f", body[:len(body) // 4 * 4])[1::96], bool)]
         starts = [n for (_, gap), (k, n) in pairwise(runs[:-1]) if k and gap > 40]
         assert all(n >= 45 for n in starts), f"The sound stops immediately after its start: {runs}"
-    quit_app()
 
 
 def save_config(servers):
@@ -1528,10 +1445,12 @@ def prepare(case):
                    DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
         settings.update(lyrics_align=0, smooth=False, zoom=1.0)
         server_config.update(user="test user", ext=extensions, native=False, jwt="old")
-    globals().get(f"prepare_{case.split()[0]}", lambda: None)()
+    steps = globals()[f"case_{case.split()[0]}"]()
+    next(steps)
     if not first_run:
         other = dict(id="other", name="Other", url=server_config["url"], user="other")
         save_config([server_config, other])
+    return steps
 
 
 if len(sys.argv) == 2:
@@ -1559,10 +1478,15 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale",
                      "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native", "expired",
                      "tray", "show", "sound"):
-            prepare(case)
+            steps = prepare(case)
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
-                    desktop(app, case)
+                    win = find_window(app)
+                    xdo("windowfocus", "--sync", win)
+                    next(steps, None)
+                    if app.poll() is None:
+                        quit_app()
+                    assert app.returncode == 0
                 except BaseException:
                     log.seek(0)
                     print(log.read().decode(errors="replace")[-3000:], file=sys.stderr)
