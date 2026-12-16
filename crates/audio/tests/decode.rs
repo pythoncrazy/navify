@@ -185,3 +185,33 @@ fn matroska_seeks_find_the_correct_time() {
         assert!((secs - 7.25).abs() < 0.005, "{secs} s with {args}");
     }
 }
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_broken_end_of_a_song_does_not_stop_the_crossfade() {
+    let songs = [1, 2].map(|seed| {
+        let source = format!("anoisesrc=d=8:r=48000:a=0.2:seed={seed}");
+        encode(&source, "-ac 2 -c:a pcm_s16le -f wav")
+    });
+    let url = proxy(move |req| {
+        if req.contains("/new") {
+            return part(&songs[1], req);
+        }
+        let (head, mut body) = part(&songs[0], req);
+        let mut numbers = head.split(&['s', '-', ' ']).filter_map(|n| n.parse().ok());
+        let start: usize = numbers.next_back().expect("a range");
+        body.truncate((songs[0].len() - 200_000).saturating_sub(start));
+        (head, body)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let io = (rt.handle().clone(), client());
+    let tracks = ["old", "new"].map(|name| Track {
+        id: name.into(),
+        url: format!("{url}{name}"),
+        gain: 1.0,
+        duration: 8.0,
+        ..Track::default()
+    });
+    let pcm = render(io, tracks.into(), RATE as u32, 0.0, 3.0).expect("render");
+    assert_eq!(pcm.len() / 2, (5 * RATE).next_multiple_of(512) + 8 * RATE);
+}

@@ -87,7 +87,10 @@ impl Mixer {
                 _ => self.next_error = None,
             }
         }
-        let filled = current.fill(out, rate)?;
+        let filled = match current.fill(out, rate) {
+            Err(_) if self.incoming.is_some() && !stopped() => 0,
+            filled => filled?,
+        };
         out[filled * 2..].fill(0.0);
         if self.incoming.is_some() {
             return Ok((filled.max(self.mix_incoming(out)?), event));
