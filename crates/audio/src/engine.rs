@@ -172,9 +172,11 @@ impl Engine {
             let previous_is_audible = self.previous_is_audible();
             if previous_is_audible
                 && let Command::Next(next) = &command
-                && let Some(source) = self.mixer.latest_mut()
+                && (next.is_some() || self.mixer.latest().is_some())
             {
-                if let Some(next) = next.as_ref().filter(|t| t.url == source.track.url) {
+                if let Some(source) = self.mixer.latest_mut()
+                    && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
+                {
                     source.track.gain = next.gain;
                     continue;
                 }

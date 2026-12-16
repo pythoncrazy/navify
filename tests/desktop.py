@@ -1336,6 +1336,16 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
     xdo("key", "space", "sleep", 0.5, "key", "space")
     wait_heard("x", 10)
     assert len(opens) == 1, f"A resume opens the stream again: {opens}"
+
+    faults.clear()
+    xdo("key", "ctrl+r", "key", "--delay", 30, "ctrl+Right", "ctrl+Right")
+    wait_heard("z", 1)
+    set_position(player, 18.5)
+    wait_heard("z", 19.65)
+    xdo("key", "ctrl+r", "sleep", 1.5)
+    spans = heard()[-1][1]
+    assert len(spans) > 1 and spans[-2][0] == "z" and spans[-2][2] > 19.98 and spans[-1][1] < 0.02, \
+        f"A late next song has a gap: {heard()}"
     for path in Path(tmp).glob("*.raw"):
         body = path.read_bytes()
         runs = [(k, len(list(v))) for k, v in groupby(array("f", body[:len(body) // 4 * 4])[1::96], bool)]
