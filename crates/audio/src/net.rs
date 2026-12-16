@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 use reqwest::header::{CONNECTION, CONTENT_RANGE, RANGE};
@@ -132,30 +133,23 @@ impl Net {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Span {
-    pub start: u64,
-    pub end: u64,
-    pub total: u64,
-}
-
-impl Span {
-    pub fn of(response: &Response) -> Option<Span> {
-        if response.status() != StatusCode::PARTIAL_CONTENT {
-            return None;
-        }
-        let header = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
-        let (unit, range) = header.split_once(' ')?;
-        let (bounds, total) = range.split_once('/')?;
-        let (first, last) = bounds.split_once('-')?;
-        let [start, last, total] = [first, last, total].map(|n| n.parse::<u64>().ok());
-        let (start, end, total) = (start?, last?.checked_add(1)?, total?);
-        let valid = unit.eq_ignore_ascii_case("bytes")
-            && start < end
-            && end <= total
-            && response.content_length().is_none_or(|n| n == end - start);
-        valid.then_some(Span { start, end, total })
+pub fn content_range(response: &Response) -> Option<(Range<u64>, u64)> {
+    if response.status() != StatusCode::PARTIAL_CONTENT {
+        return None;
     }
+    let header = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+    let (unit, range) = header.split_once(' ')?;
+    let (range, total) = range.split_once('/')?;
+    let (first, last) = range.split_once('-')?;
+    let [first, last, total] = [first, last, total].map(|n| n.parse::<u64>().ok());
+    let (bytes, total) = (first?..last?.checked_add(1)?, total?);
+    let valid = unit.eq_ignore_ascii_case("bytes")
+        && !bytes.is_empty()
+        && bytes.end <= total
+        && response
+            .content_length()
+            .is_none_or(|n| n == bytes.end - bytes.start);
+    valid.then_some((bytes, total))
 }
 
 pub fn reusable(response: &Response) -> bool {
@@ -169,9 +163,7 @@ pub fn reusable(response: &Response) -> bool {
 
 async fn keep_spare_connection(http: Client, url: Url) {
     if let Ok(mut response) = http.get(url).header(RANGE, "bytes=0-0").send().await
-        && let Some(Span {
-            start: 0, end: 1, ..
-        }) = Span::of(&response)
+        && content_range(&response).is_some_and(|(bytes, _)| bytes == (0..1))
     {
         drop(response.chunk().await);
     }
@@ -197,12 +189,8 @@ pub async fn connect(
     if !ranged {
         return Ok(response);
     }
-    let (end, len) = match Span::of(&response) {
-        Some(Span {
-            start: 0,
-            end,
-            total,
-        }) if end <= ahead => (end, total),
+    let (end, len) = match content_range(&response) {
+        Some((bytes, len)) if bytes.start == 0 && bytes.end <= ahead => (bytes.end, len),
         _ if response.status() == StatusCode::PARTIAL_CONTENT => {
             return Err("The server sent an invalid audio range.".into());
         }
@@ -225,12 +213,7 @@ async fn fetch_tail(net: Arc<Net>, http: Client, url: Url, len: u64) {
     let mut tail = Vec::new();
     let request = http.get(url).header(RANGE, format!("bytes=-{TAIL}"));
     if let Ok(mut response) = request.send().await
-        && Span::of(&response)
-            == Some(Span {
-                start,
-                end: len,
-                total: len,
-            })
+        && content_range(&response) == Some((start..len, len))
     {
         while let Ok(Some(chunk)) = response.chunk().await {
             if (tail.len() + chunk.len()) as u64 > len - start {
@@ -289,15 +272,15 @@ async fn download(
                     .and_then(Response::error_for_status)
                     .map_err(text)?;
                 let len = net.buffer().len;
-                if !Span::of(&response).is_some_and(|span| {
-                    span.start == from && span.end <= to + 1 && Some(span.total) == len
+                if !content_range(&response).is_some_and(|(bytes, total)| {
+                    bytes.start == from && bytes.end <= to + 1 && Some(total) == len
                 }) {
                     return Err("The server does not support range requests.".into());
                 }
                 response
             }
         };
-        let size = Span::of(&response).map(|span| span.end - span.start);
+        let size = content_range(&response).map(|(bytes, _)| bytes.end - bytes.start);
         let (started, mut received) = (Instant::now(), 0);
         loop {
             let chunk = tokio::select! {
@@ -322,8 +305,7 @@ async fn download(
                 buffer.data.extend_from_slice(&chunk);
                 buffer.byte_rate =
                     received as f64 / (started.elapsed().as_secs_f64() + buffer.latency);
-                let old = buffer.wanted.saturating_sub(BEHIND);
-                let old = old.saturating_sub(buffer.start);
+                let old = buffer.wanted.saturating_sub(BEHIND + buffer.start);
                 let old = old.min(buffer.data.len() as u64);
                 if old > BEHIND {
                     buffer.data.drain(..old as usize);
@@ -370,10 +352,8 @@ impl Read for Http {
             return Ok(0);
         }
         loop {
-            let tail_len = match buffer.tail_loading {
-                true => TAIL,
-                false => buffer.tail.len() as u64,
-            };
+            let loaded = buffer.tail.len() as u64;
+            let tail_len = if buffer.tail_loading { TAIL } else { loaded };
             let in_tail = (buffer.tail_start..buffer.tail_start + tail_len).contains(&pos)
                 && !(buffer.start..buffer.end()).contains(&pos);
             if !in_tail {
@@ -383,9 +363,11 @@ impl Read for Http {
                 true => (buffer.tail_start, &buffer.tail),
                 false => (buffer.start, &buffer.data),
             };
-            let ready = pos.checked_sub(start);
-            let ready = ready.and_then(|skip| data.get(skip as usize..));
-            if let Some(ready) = ready.filter(|data| !data.is_empty()) {
+            let ready = pos
+                .checked_sub(start)
+                .and_then(|skip| data.get(skip as usize..))
+                .filter(|data| !data.is_empty());
+            if let Some(ready) = ready {
                 let n = out.len().min(ready.len());
                 out[..n].copy_from_slice(&ready[..n]);
                 let end = buffer.end();

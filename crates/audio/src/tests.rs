@@ -97,17 +97,10 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         let r = http.get(url.clone()).send().await.expect("get");
         assert_eq!(reusable(&r), i == 6);
         if i < 3 {
-            assert_eq!(Span::of(&r), None);
+            assert_eq!(content_range(&r), None);
             continue;
         }
-        assert_eq!(
-            Span::of(&r),
-            Some(Span {
-                start: 0,
-                end: 4,
-                total: 4
-            })
-        );
+        assert_eq!(content_range(&r), Some((0..4, 4)));
         let net = Net::new(AHEAD);
         net.buffer().len = Some(4);
         if i == 6 {
@@ -152,7 +145,7 @@ fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
         gain: 1.0,
         ..Default::default()
     };
-    let open = |at| Source::open(t.clone(), &io, 48_000, at, Net::new(AHEAD)).expect("open");
+    let open = |at| Source::open(t.clone(), &io, at, Net::new(AHEAD)).expect("open");
     let read = |s: &mut Source| {
         let mut out = vec![0.0; 9600];
         assert_eq!(s.fill(&mut out, 48_000).expect("read"), 4800);

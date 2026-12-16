@@ -19,18 +19,13 @@ struct Converter {
 pub struct Source {
     pub track: Track,
     pub net: Arc<Net>,
+    pub codec: Codec,
     pub duration: f64,
-    pub rate: f64,
     demux: Box<dyn FormatReader>,
     matroska: bool,
-    track_id: u32,
-    time_base: TimeBase,
-    decoder: Box<dyn Decode>,
     converter: Option<Converter>,
-    out_rate: u32,
     delay: f64,
     has_end_trim: bool,
-    preroll: f64,
     toc: Vec<u8>,
     base: f64,
     played: u64,
@@ -43,24 +38,16 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn open(
-        track: Track,
-        io: &Io,
-        out_rate: u32,
-        at: f32,
-        net: Arc<Net>,
-    ) -> Result<Source, String> {
+    pub fn open(track: Track, io: &Io, at: f32, net: Arc<Net>) -> Result<Source, String> {
         let url = track.url.clone();
-        Self::try_open(track, io, out_rate, at, net)
-            .map_err(|e| e.to_string().replace(&url, "<stream>"))
+        Self::try_open(track, io, at, net).map_err(|e| e.to_string().replace(&url, "<stream>"))
     }
 
-    fn try_open(mut track: Track, io: &Io, out_rate: u32, at: f32, net: Arc<Net>) -> Res<Source> {
+    fn try_open(mut track: Track, io: &Io, mut at: f32, net: Arc<Net>) -> Res<Source> {
         let (rt, http) = io;
-        let at = match track.transcoded && track.duration <= 0.0 {
-            true => 0.0,
-            false => at,
-        };
+        if track.transcoded && track.duration <= 0.0 {
+            at = 0.0;
+        }
         let mut url: Url = track.url.parse().map_err(|_| "invalid stream url")?;
         if track.transcoded && at >= 1.0 {
             url.query_pairs_mut()
@@ -74,7 +61,7 @@ impl Source {
             track.transcoded = true;
             if at >= 1.0 {
                 drop(response);
-                return Source::try_open(track, io, out_rate, at, net);
+                return Source::try_open(track, io, at, net);
             }
         }
         net.buffer().probed = Some(Vec::new());
@@ -84,54 +71,39 @@ impl Source {
             pos: 0,
             _tasks: tasks,
         })?;
-        let Codec {
-            track_id,
-            time_base,
-            frames,
-            rate,
-            preroll,
-            delay,
-            decoder,
-        } = Codec::new(&*demux)?;
+        let codec = Codec::new(&*demux)?;
+        let rate = codec.rate;
         let base = if track.transcoded { f64::from(at) } else { 0.0 };
         let probed = net.buffer().probed.take();
         let format = demux.format_info().short_name;
         let matroska = format == "matroska";
-        let in_samples = TimeBase::try_from_recip(rate as u32) == Some(time_base);
+        let in_samples = TimeBase::try_from_recip(rate as u32) == Some(codec.time_base);
         let edit = probed
             .filter(|_| format == "isomp4" && in_samples)
             .and_then(|head| mp4_edit(&head, rate))
-            .zip(frames)
+            .zip(codec.frames)
             .filter(|((delay, len), frames)| *len > 0 && delay < frames)
             .map(|((delay, len), frames)| (delay, frames.min(delay + len)));
         let (delay, frames) = match edit {
             Some((delay, end)) => (delay, Some(end)),
-            None => (delay.into(), frames),
+            None => (codec.delay.into(), codec.frames),
         };
         let duration = match frames {
             Some(n) => base.trunc() + n.saturating_sub(delay) as f64 / rate,
             None => f64::from(track.duration),
         };
-        let toc = match format == "mp3" && duration > 0.0 {
-            true => xing_toc(&net.buffer().data).unwrap_or_default(),
-            false => Vec::new(),
-        };
+        let toc = (format == "mp3" && duration > 0.0).then(|| xing_toc(&net.buffer().data));
         let mut source = Source {
             track,
             net,
-            duration,
-            rate,
+            codec,
             demux,
             matroska,
-            track_id,
-            time_base,
-            decoder,
+            duration,
             converter: None,
-            out_rate: if out_rate == 0 { rate as u32 } else { out_rate },
             delay: if matroska { 0.0 } else { delay as f64 / rate },
             has_end_trim: edit.is_some(),
-            preroll,
-            toc,
+            toc: toc.flatten().unwrap_or_default(),
             base,
             played: 0,
             skip: delay as usize + (base.fract() * rate).round() as usize,
@@ -149,7 +121,7 @@ impl Source {
 
     pub fn seek(&mut self, secs: f32) -> Res<()> {
         let secs = f64::from(secs);
-        let target = secs + self.delay;
+        let (target, preroll) = (secs + self.delay, self.codec.preroll);
         let loaded = {
             let buffer = self.net.buffer();
             let len = buffer.len.unwrap_or(0);
@@ -158,23 +130,27 @@ impl Source {
         };
         let (mode, shift) = match loaded {
             true => (SeekMode::Accurate, 0.0),
-            false => (SeekMode::Coarse, self.toc_shift(target - self.preroll)),
+            false => (SeekMode::Coarse, self.toc_shift(target - preroll)),
         };
         let target = target + shift;
         let mut tracks = self.demux.tracks().iter();
-        let track = tracks.find(|t| t.id == self.track_id);
+        let track = tracks.find(|t| t.id == self.codec.track_id);
         let first = track.ok_or("invalid track")?.start_ts;
         let mut seek_before = |back: f64| -> Result<f64, Error> {
-            let time = Time::try_from_secs_f64((target - self.preroll - back).max(0.0));
+            let time = Time::try_from_secs_f64((target - preroll - back).max(0.0));
             let ts = time
-                .and_then(|time| self.time_base.calc_timestamp(time))
+                .and_then(|time| self.codec.time_base.calc_timestamp(time))
                 .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
             let to = SeekTo::Timestamp {
                 ts: ts.max(first),
-                track_id: self.track_id,
+                track_id: self.codec.track_id,
             };
             let found = self.demux.seek(mode, to)?.actual_ts;
-            Ok(self.time_base.calc_time_saturating(found).as_secs_f64())
+            Ok(self
+                .codec
+                .time_base
+                .calc_time_saturating(found)
+                .as_secs_f64())
         };
         let mut base = secs;
         let mut past_end = self.duration > 0.0 && secs >= self.duration;
@@ -188,14 +164,15 @@ impl Source {
             match found {
                 Ok(at) if late(at) => Err("The seek went past its target.")?,
                 Ok(at) => {
-                    self.skip = ((target - at.max(0.0)) * self.rate).round().max(0.0) as usize;
+                    self.skip =
+                        ((target - at.max(0.0)) * self.codec.rate).round().max(0.0) as usize;
                     base = base.max(at - shift - self.delay);
                 }
                 Err(Error::SeekError(SeekErrorKind::OutOfRange)) => past_end = true,
                 Err(e) => Err(e)?,
             }
         }
-        self.decoder.reset()?;
+        self.codec.decoder.reset()?;
         (self.base, self.played, self.eof) = (base, 0, past_end);
         (self.converter, self.pcm_start) = (None, 0);
         self.pcm.clear();
@@ -218,7 +195,7 @@ impl Source {
         (real - percent / 100.0) * self.duration
     }
 
-    pub fn moved_to(mut self, io: &Io, rate: u32, secs: f32) -> Result<Source, String> {
+    pub fn moved_to(mut self, io: &Io, secs: f32) -> Result<Source, String> {
         let live = self.net.buffer().len.is_none();
         if live && self.duration > 0.0 && f64::from(secs) >= self.duration {
             let end = self.duration as f32;
@@ -231,7 +208,7 @@ impl Source {
             transcoded: live,
             ..self.track.clone()
         };
-        Source::open(track, io, rate, secs, Net::new(AHEAD)).or_else(|e| match stopped() {
+        Source::open(track, io, secs, Net::new(AHEAD)).or_else(|e| match stopped() {
             true => Ok(self),
             false => Err(e),
         })
@@ -242,7 +219,7 @@ impl Source {
     }
 
     pub fn pos(&self) -> f32 {
-        (self.base + self.played as f64 / self.rate) as f32
+        (self.base + self.played as f64 / self.codec.rate) as f32
     }
 
     pub fn fill(&mut self, out: &mut [f32], out_rate: u32) -> Res<usize> {
@@ -285,15 +262,13 @@ impl Source {
     }
 
     fn set_out_rate(&mut self, out_rate: u32) -> Res<()> {
-        if out_rate != self.out_rate {
-            (self.out_rate, self.converter) = (out_rate, None);
-        }
-        if f64::from(out_rate) == self.rate {
+        let ratio = f64::from(out_rate) / self.codec.rate;
+        let converter = self.converter.as_ref();
+        if ratio == 1.0 {
             self.converter = None;
-        } else if self.converter.is_none() {
+        } else if converter.is_none_or(|c| c.resampler.resample_ratio() != ratio) {
             let sinc = SincInterpolationParameters::new(128, WindowFunction::Blackman2)
                 .interpolation(SincInterpolationType::Linear);
-            let ratio = f64::from(out_rate) / self.rate;
             let resampler = Async::new_sinc(ratio, 1.0, &sinc, CHUNK, 2, FixedAsync::Output)?;
             self.converter = Some(Converter {
                 delay: resampler.output_delay(),
@@ -315,11 +290,12 @@ impl Source {
                 Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
                 Err(Error::ResetRequired) => {
                     let codec = Codec::new(&*self.demux)?;
-                    if codec.rate != self.rate {
+                    if codec.rate != self.codec.rate {
                         Err("The stream changed its sample rate.")?
                     }
-                    (self.track_id, self.time_base) = (codec.track_id, codec.time_base);
-                    (self.decoder, self.skip) = (codec.decoder, codec.delay.into());
+                    self.skip = codec.delay.into();
+                    let preroll = self.codec.preroll;
+                    self.codec = Codec { preroll, ..codec };
                     continue;
                 }
                 packet => packet?,
@@ -328,16 +304,16 @@ impl Source {
                 self.eof = true;
                 break;
             };
-            if packet.track_id != self.track_id {
+            if packet.track_id != self.codec.track_id {
                 continue;
             }
             if let Some(target) = self.skip_until {
-                let at = self.time_base.calc_time_saturating(packet.pts);
-                let skip = (target - at.as_secs_f64()) * self.rate;
+                let at = self.codec.time_base.calc_time_saturating(packet.pts);
+                let skip = (target - at.as_secs_f64()) * self.codec.rate;
                 self.skip = skip.round().max(0.0) as usize;
             }
             let before = self.pcm.len();
-            match self.decoder.decode(packet, &mut self.pcm) {
+            match self.codec.decoder.decode(packet, &mut self.pcm) {
                 Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
                 missing => self.skip = self.skip.saturating_sub(missing?),
             }
@@ -348,7 +324,7 @@ impl Source {
                 self.skip_until = None;
             }
             if self.has_end_trim {
-                let left = (self.duration - self.base) * self.rate - self.played as f64;
+                let left = (self.duration - self.base) * self.codec.rate - self.played as f64;
                 let end = left.round().max(0.0) as usize * 2;
                 if self.pcm.len() >= end {
                     self.pcm.truncate(end);

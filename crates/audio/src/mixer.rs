@@ -32,19 +32,17 @@ impl Mixer {
 
     pub fn seek(&mut self, io: &Io, secs: f32) -> Result<(), String> {
         let source = self.incoming.take().or(self.current.take());
-        self.current = source
-            .map(|source| source.moved_to(io, self.rate, secs))
-            .transpose()?;
+        self.current = source.map(|source| source.moved_to(io, secs)).transpose()?;
         Ok(())
     }
 
     pub fn undo_transition(&mut self, io: &Io) {
-        let next = match self.incoming.take() {
-            Some(incoming) => Some(incoming),
-            None => std::mem::replace(&mut self.current, self.previous.take()),
-        };
+        let mut next = self.incoming.take();
+        if next.is_none() {
+            next = std::mem::replace(&mut self.current, self.previous.take());
+        }
         if let Some(next) = next {
-            self.next = Some(Preload::rewind(next, io, self.rate));
+            self.next = Some(Preload::rewind(next, io));
         }
     }
 
@@ -65,7 +63,7 @@ impl Mixer {
         if let Some(next) = &mut self.next {
             let near_end = left <= LOAD_FULL_SECS + crossfade;
             if near_end || !next.track.transcoded {
-                next.start(io, rate, Duration::ZERO);
+                next.start(io, Duration::ZERO);
             }
             if near_end {
                 next.load_full();
@@ -78,7 +76,7 @@ impl Mixer {
         let mut event = None;
         let in_fade = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
         if in_fade && self.incoming.is_none() && next_is_open {
-            match Preload::take(&mut self.next, io, rate) {
+            match Preload::take(&mut self.next, io) {
                 Some(Ok(source)) => {
                     event = Some(Event::Started(source.track.id.clone()));
                     self.fade_pos = 0;
@@ -100,7 +98,7 @@ impl Mixer {
         self.previous = self.current.take();
         let next = match self.next_error.take() {
             Some(e) => Some(Err(e)),
-            None => Preload::take(&mut self.next, io, rate),
+            None => Preload::take(&mut self.next, io),
         };
         match next {
             Some(Ok(mut source)) => {
@@ -146,10 +144,10 @@ pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) ->
     let _runtime = io.0.enter();
     let mut tracks = tracks.into_iter();
     let first = tracks.next().ok_or("no tracks")?;
-    let mut upcoming = tracks.map(|track| Preload::new(track, 0.0));
+    let mut upcoming = tracks.map(Preload::new);
     let mut mixer = Mixer {
         rate,
-        current: Some(Source::open(first, &io, rate, at, Net::new(AHEAD))?),
+        current: Some(Source::open(first, &io, at, Net::new(AHEAD))?),
         next: upcoming.next(),
         ..Mixer::default()
     };

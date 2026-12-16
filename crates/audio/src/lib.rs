@@ -102,7 +102,7 @@ impl Player {
         let engine_shared = shared.clone();
         let engine = thread::spawn(move || {
             let io = (rt, http);
-            Engine::new(command_receiver, events, engine_shared, io, turn_receiver).run();
+            Engine::run(command_receiver, events, engine_shared, io, turn_receiver);
             let _ = finished.send(());
         });
         let player = Player {

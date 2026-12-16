@@ -3,7 +3,7 @@ use super::*;
 struct Opening {
     worker: Option<JoinHandle<()>>,
     result: oneshot::Receiver<Result<Source, String>>,
-    turns: watch::Sender<Turn>,
+    stop: watch::Sender<Turn>,
     net: Arc<Net>,
 }
 
@@ -13,22 +13,18 @@ impl Opening {
         net: Arc<Net>,
         open: impl FnOnce(&Io) -> Result<Source, String> + Send + 'static,
     ) -> Opening {
+        let (io, turn) = (io.clone(), Turn::default());
         let (sender, result) = oneshot::channel();
-        let turn = Turn::default();
-        let (turns, receiver) = watch::channel(turn);
-        let io = io.clone();
+        let (stop, turns) = watch::channel(turn);
         let worker = thread::spawn(move || {
             let _runtime = io.0.enter();
-            INTERRUPT.set(Some(Interrupt {
-                turns: receiver,
-                turn,
-            }));
+            INTERRUPT.set(Some(Interrupt { turns, turn }));
             let _ = sender.send(open(&io));
         });
         Opening {
             worker: Some(worker),
             result,
-            turns,
+            stop,
             net,
         }
     }
@@ -41,12 +37,13 @@ impl Opening {
 impl Drop for Opening {
     fn drop(&mut self) {
         let worker = self.worker.take().expect("open thread");
-        self.turns.send_replace(Turn { play: 1, seek: 0 });
+        self.stop.send_replace(Turn { play: 1, seek: 0 });
         worker.thread().unpark();
         worker.join().expect("open thread");
     }
 }
 
+#[derive(Default)]
 pub struct Preload {
     pub track: Track,
     pub at: f32,
@@ -54,24 +51,21 @@ pub struct Preload {
 }
 
 impl Preload {
-    pub fn new(track: Track, at: f32) -> Preload {
+    pub fn new(track: Track) -> Preload {
         Preload {
             track,
-            at,
-            opening: None,
+            ..Preload::default()
         }
     }
 
-    pub fn rewind(source: Source, io: &Io, rate: u32) -> Preload {
+    pub fn rewind(source: Source, io: &Io) -> Preload {
         let (track, net) = (source.track.clone(), source.net.clone());
-        let opening = Opening::new(io, net, move |io| source.moved_to(io, rate, 0.0));
-        Preload {
-            opening: Some(opening),
-            ..Preload::new(track, 0.0)
-        }
+        let opening = Opening::new(io, net, move |io| source.moved_to(io, 0.0));
+        let (at, opening) = (0.0, Some(opening));
+        Preload { track, at, opening }
     }
 
-    pub fn start(&mut self, io: &Io, rate: u32, delay: Duration) {
+    pub fn start(&mut self, io: &Io, delay: Duration) {
         if self.opening.is_some() {
             return;
         }
@@ -82,7 +76,7 @@ impl Preload {
         let (track, at, stream) = (self.track.clone(), self.at, net.clone());
         self.opening = Some(Opening::new(io, net, move |io| {
             thread::park_timeout(delay);
-            Source::open(track, io, rate, at, stream)
+            Source::open(track, io, at, stream)
         }));
     }
 
@@ -101,11 +95,11 @@ impl Preload {
         }
     }
 
-    pub fn take(slot: &mut Option<Preload>, io: &Io, rate: u32) -> Option<Result<Source, String>> {
+    pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
         let mut preload = slot.take()?;
         preload.load_full();
         let source = match &mut preload.opening {
-            None => Source::open(preload.track.clone(), io, rate, preload.at, Net::new(AHEAD)),
+            None => Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD)),
             Some(opening) => {
                 opening.worker().thread().unpark();
                 match wait(&io.0, &mut opening.result) {
