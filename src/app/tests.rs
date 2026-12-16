@@ -266,6 +266,25 @@ fn the_header_color_keeps_white_text_readable() {
 }
 
 #[test]
+fn a_scaled_cover_keeps_only_its_compressed_bytes() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let img = RgbImage::from_fn(400, 400, |x, y| Rgb([x as u8, y as u8, 99]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let raw = bytes::Bytes::from(png.into_inner());
+    let file = config::dir("cache").join("scaled");
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(&file);
+        let (_, image, bytes) = decode(raw.clone(), "x", 192, None, &file).expect("a cover");
+        assert!(matches!(image, image::Handle::Bytes(..)) && bytes < 192 * 192);
+        assert_eq!(
+            std::fs::metadata(&file).expect("a file").len(),
+            bytes as u64
+        );
+    }
+}
+
+#[test]
 fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
     let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
     let (word, two) = (wrap("silver", 900.0), wrap("silver silver", 900.0));
@@ -730,7 +749,7 @@ async fn a_restored_queue_waits_for_the_last_save() {
             std::thread::sleep(Duration::from_millis(300));
             saved.store(true, Relaxed);
         }
-        let id = ["old", "new"][usize::from(saved.load(Relaxed))];
+        let id = if saved.load(Relaxed) { "new" } else { "old" };
         let queue = json!({"entry": [{"id": id}], "current": id});
         let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
         ("200 OK", reply.to_string())

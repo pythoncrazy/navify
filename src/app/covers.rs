@@ -177,17 +177,9 @@ pub(super) fn decode(
     let scaled = SCALED.lock().expect("cover lock");
     let cached = scaled.iter().find(|e| e.0 == hash).map(|e| e.1.clone());
     drop(scaled);
-    if let Some(cover) = cached.filter(|cover| cover.0.is_some() || !paint) {
-        if !round
-            && let image::Handle::Rgba {
-                width,
-                height,
-                pixels,
-                ..
-            } = &cover.1
-        {
-            let img = RgbaImage::from_raw(*width, *height, pixels.to_vec());
-            write_scaled(&img.expect("the pixels fit the size"), file, None);
+    if let Some(cover) = cached {
+        if let image::Handle::Bytes(_, scaled) = &cover.1 {
+            let _ = config::write(file, scaled, false);
         }
         return Ok(cover);
     }
@@ -208,9 +200,6 @@ pub(super) fn decode(
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
     let mut img = img.into_rgba8();
-    if plain {
-        write_scaled(&img, file, None);
-    }
     let (w, h) = img.dimensions();
     if round {
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -220,8 +209,13 @@ pub(super) fn decode(
             pixel[3] = (pixel[3] as f32 * alpha) as u8;
         }
     }
-    let bytes = (w * h * 4) as usize;
-    let cover = (color, image::Handle::from_rgba(w, h, img.into_raw()), bytes);
+    let small = plain.then(|| write_scaled(&img, file, None)).flatten();
+    let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
+    let image = match small {
+        Some(small) => image::Handle::from_bytes(small),
+        None => image::Handle::from_rgba(w, h, img.into_raw()),
+    };
+    let cover = (color, image, bytes);
     if large && aspect.is_none() && size <= 300 {
         let mut scaled = SCALED.lock().expect("cover lock");
         scaled.truncate(3);
