@@ -1,5 +1,16 @@
 use super::*;
-use iced::widget::column;
+
+pub(super) type TrackList<'a> = (Page<'a>, Rows<'a, Song>, Columns);
+pub(super) type Header<'a> = (&'a str, Color, Option<Columns>);
+
+pub(super) struct Page<'a> {
+    pub(super) art: El<'a>,
+    pub(super) kind: &'static str,
+    pub(super) title: &'a str,
+    pub(super) meta: El<'a>,
+    pub(super) color: Color,
+    pub(super) tools: Vec<El<'a>>,
+}
 
 pub fn art_px(app: &App) -> f32 {
     (128.0 + (app.main_w() - 600.0) * 104.0 / 424.0).clamp(128.0, 232.0)
@@ -10,497 +21,444 @@ pub fn banner_h(app: &App) -> f32 {
 }
 
 pub fn banner(app: &App) -> Option<String> {
-    let artist = app.data::<(Artist, Vec<Album>)>(&app.route);
-    let (a, _) = artist.filter(|_| app.cfg.settings.banners)?;
-    let Some(url) = app.data::<String>(&a.banner_key()) else {
+    let artist = app.data::<ArtistPage>(&app.route);
+    let (artist, _) = artist.filter(|_| app.cfg.settings.banners)?;
+    let Some(url) = app.data::<String>(&artist.banner_key()) else {
         return Some(String::new());
     };
-    let tenths = (app.pane_w() / banner_h(app) * 10.0).round();
-    (!url.is_empty()).then(|| format!("b{tenths}:{url}"))
+    let aspect = (app.pane_w() / banner_h(app) * 10.0).round();
+    (!url.is_empty()).then(|| format!("b{aspect}:{url}"))
 }
 
 pub fn hero_h(app: &App) -> f32 {
     art_px(app) + PAD + 72.0
 }
 
-pub(super) fn own_pl(app: &App) -> Option<&(Playlist, Vec<Song>)> {
-    let pl = app.data::<(Playlist, Vec<Song>)>(&app.route);
-    pl.filter(|(p, _)| app.owns(p))
+pub(super) fn own_playlist(app: &App) -> Option<&PlaylistPage> {
+    let page = app.data::<PlaylistPage>(&app.route);
+    page.filter(|(playlist, _)| app.owns(playlist))
 }
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
-    let q = app.pl_more.as_deref().unwrap_or("").trim();
-    let songs = if q.is_empty() {
-        &app.recent[..]
-    } else {
-        app.data::<Trio>(&format!("search:{q}"))
-            .map_or(&[][..], |t| &t.2)
-    };
+    let find = app.pl_more.as_deref().unwrap_or("").trim();
+    let found = app.data::<Trio>(&format!("search:{find}"));
+    let found = found.map_or(&[][..], |(_, _, songs)| songs);
+    let songs = either(find.is_empty(), &app.recent[..], found);
     songs.iter().filter(|s| s.url.is_empty()).take(20)
 }
 
 pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
-    let typed = app.pl_more.as_deref().is_some_and(|q| !q.trim().is_empty());
-    add_songs(app).take(if typed { 10 } else { 0 })
+    let find = app.pl_more.as_deref().unwrap_or("").trim();
+    add_songs(app).take(if find.is_empty() { 0 } else { 10 })
 }
 
-pub(super) fn find_input<'a>(q: &str, id: &'static str) -> iced::widget::TextInput<'a, Message> {
-    let field = text_input("Search for songs", q).id(id);
-    let field = field.on_input(|v| task(move |a| a.type_search(v.clone(), 1, false)));
-    let field = field.icon(theme::glass(16.0, 8.0));
+pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
     let submit = task(|a| a.type_search(a.pl_more.clone().unwrap_or_default(), 1, true));
-    field.on_submit(submit)
+    text_input("Search for songs", app.pl_more.as_deref().unwrap_or(""))
+        .id(id)
+        .on_input(|text| task(move |a| a.type_search(text.clone(), 1, false)))
+        .on_submit(submit)
+        .icon(theme::glass(16.0, 8.0))
+        .style(theme::input([ELEVATED; 2], [ELEVATED; 2], [0.0; 2], radius))
 }
 
 pub(super) fn find_box<'a>(
     app: &App,
     hint: &'a str,
     id: &'static str,
-    w: f32,
-    shut: impl FnOnce(Message) -> El<'a>,
+    width: f32,
+    closed: impl FnOnce(Message) -> El<'a>,
 ) -> El<'a> {
-    let Some(q) = &app.pl_find else {
-        return shut(task(move |a| {
-            a.recording = None;
-            a.pl_find = Some(String::new());
+    let Some(find) = &app.pl_find else {
+        return closed(task(move |a| {
+            (a.recording, a.pl_find) = (None, Some(String::new()));
             iced::widget::operation::focus(id)
         }));
     };
-    let style = theme::input([ELEVATED; 2], [BG; 2], [0.0; 2], 4.0);
-    let t = text_input(hint, q).id(id).width(w).size(14).style(style);
-    let t = t.on_input(|v| {
-        act(move |a| {
-            a.recording = None;
-            a.pl_find = Some(v.clone());
-        })
-    });
-    let t = t.on_submit(Message::Noop).icon(theme::glass(16.0, 8.0));
-    let t = t.padding(Padding::new(8.0).left(12).right(28));
+    let field = text_input(hint, find)
+        .id(id)
+        .on_input(|text| act(move |a| (a.recording, a.pl_find) = (None, Some(text.clone()))))
+        .on_submit(Message::Noop)
+        .style(theme::input([ELEVATED; 2], [BG; 2], [0.0; 2], 4.0))
+        .icon(theme::glass(16.0, 8.0))
+        .size(14)
+        .padding(Padding::new(8.0).left(12).right(28))
+        .width(width);
     let close = act(|a| (a.recording, a.pl_find) = (None, None));
-    let x = icon_btn(i::X, 14.0, close);
-    stack![t, container(x).align_right(Fill).center_y(Fill)]
-        .width(w)
-        .into()
+    let close = container(icon_btn(icon::X, 14.0, close)).align_right(Fill);
+    stack![field, close.center_y(Fill)].width(width).into()
 }
 
-pub(super) struct Page<'a> {
-    pub(super) art: El<'a>,
-    pub(super) kind: &'static str,
-    pub(super) title: &'a str,
-    pub(super) meta: El<'a>,
-    pub(super) color: Color,
-    pub(super) extra: Vec<El<'a>>,
+fn banner_hero<'a>(app: &App, key: &str, title: &'a str, meta: El<'a>, under: El<'a>) -> El<'a> {
+    let height = banner_h(app);
+    let photo = app.image(key, 640).map(|handle| {
+        let photo = image(handle).width(Fill).height(height);
+        photo.content_fit(ContentFit::Fill)
+    });
+    let shade = |alpha| BG.scale_alpha(alpha);
+    let shade = bands(&[(0.0, CLEAR), (0.5, shade(0.1)), (1.0, shade(0.6))]);
+    let title = down![8; huge(title, app.main_w() - 2.0 * PAD), meta];
+    let title = container(title).padding(PAD).width(Fill);
+    let title = centered(title.height(height).align_bottom(height));
+    let under = container(under).width(Fill).height(height);
+    stack![under, photo, container(shade).height(height), title].into()
 }
 
-pub(super) fn page<'a>(app: &App, p: Page<'a>, body: El<'a>) -> El<'a> {
-    let px = art_px(app);
-    let title = |tw: f32| huge(p.title, tw);
-    let low = theme::limit(p.color, theme::DEEP);
-    let bg = [(0.0, theme::limit(p.color, theme::HEAD)), (1.0, low)];
-    let hero: El = if let Some(key) = &banner(app) {
-        let bh = banner_h(app);
-        let img = app.image(key, 640);
-        let img = img.map(|h| image(h).width(Fill).height(bh));
-        let img = img.map(|i| i.content_fit(iced::ContentFit::Fill));
-        let a = |x| BG.scale_alpha(x);
-        let dim = bands(&[(0.0, CLEAR), (0.5, a(0.1)), (1.0, a(0.6))]);
-        let dim = container(dim).height(bh);
-        let text = column![title(app.main_w() - 2.0 * PAD), p.meta].spacing(8);
-        let text = container(text).padding(PAD);
-        let text = mid(text.width(Fill).height(bh).align_bottom(bh));
-        let back = container(bands(&bg)).width(Fill).height(bh);
-        stack![back].push(img).push(dim).push(text).into()
-    } else {
-        let id = app.route.strip_prefix("playlist:");
-        let edit = id.filter(|id| app.playlist(id).is_some_and(|p| app.owns(p)));
-        let edit = edit.map(|id| Message::Modal(id.into(), 1));
-        let click = |e: El<'a>| -> El<'a> {
-            let hand = iced::mouse::Interaction::Pointer;
-            match edit.clone() {
-                Some(m) => mouse_area(e).on_press(m).interaction(hand).into(),
-                None => e,
-            }
-        };
-        let kind = (!p.kind.is_empty()).then(|| txt(p.kind, 14.0).font(theme::fw(Medium)));
-        let name = click(title(app.main_w() - 3.0 * PAD - px).into());
-        let line = |e: El<'a>, gap: f32| container(e).padding(padding::left(2).bottom(gap));
-        let kind = kind.map(|k| line(k.into(), 6.0));
-        let info = column![kind, name, Space::new().height(13), line(p.meta, 0.0)];
-        let art = container(click(p.art)).padding(padding::bottom(2));
-        let hero = row![art, info].spacing(PAD - 2.0).align_y(iced::Bottom);
-        let hero = container(hero).padding(Padding::new(PAD).top(72.0).bottom(22));
-        let hero = hero.width(Fill);
-        back(&bg, 0.0, mid(hero.height(hero_h(app))))
+fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
+    let id = app.route.strip_prefix("playlist:");
+    let id = id.filter(|id| app.playlist(id).is_some_and(|p| app.owns(p)));
+    let edit = |content: El<'a>| {
+        let Some(id) = id else { return content };
+        let edit = mouse_area(content).on_press(Message::Modal(id.into(), EDIT_PLAYLIST));
+        edit.interaction(iced::mouse::Interaction::Pointer).into()
     };
-    let compact = app.cfg.settings.compact;
-    let pl = app.data::<(Playlist, Vec<Song>)>(&app.route);
-    let pl = pl.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
-    let none = app.data::<(Vec<Song>, usize)>(&app.route);
-    let none = none.is_some_and(|x| x.1 == 0)
-        || app.data::<Vec<u32>>(&app.route).is_some_and(Vec::is_empty)
-        || app.route == "liked" && app.data::<Lib>("lib").is_some_and(|l| l.songs.is_empty());
-    let empty = app.route == "profile" || pl || none;
-    let tables = ["album", "playlist", "liked", "songs"];
-    let view = (!empty && tables.contains(&app.route.split(':').next().unwrap_or(""))).then(|| {
-        let label = match app.route.starts_with("playlist:") {
-            true => ORDER[usize::from(app.pl_sort & 15)],
-            false => ["List", "Compact"][usize::from(compact)],
-        };
-        let glyph = [i::LIST, i::COMPACT][usize::from(compact)];
+    let kind = || container(txt(page.kind, 14.0)).padding(padding::left(2).bottom(6));
+    let kind = (!page.kind.is_empty()).then(kind);
+    let title = huge(page.title, app.main_w() - 3.0 * PAD - art_px(app));
+    let meta = container(page.meta).padding(padding::left(2));
+    let info = down![0; kind, edit(title.into()), Space::new().height(13), meta];
+    let art = container(edit(page.art)).padding(padding::bottom(2));
+    let hero = row![art, info].spacing(PAD - 2.0).align_y(iced::Bottom);
+    let hero = container(hero).padding(Padding::new(PAD).top(72.0).bottom(22));
+    centered(hero.width(Fill).height(hero_h(app)))
+}
+
+fn is_empty_list(app: &App) -> bool {
+    let playlist = app.data::<PlaylistPage>(&app.route);
+    let songs = app.data::<SongsPage>(&app.route);
+    let index = app.data::<Vec<u32>>(&app.route);
+    let liked = app.data::<Lib>("lib").filter(|_| app.route == "liked");
+    playlist.is_some_and(|(p, songs)| songs.is_empty() && p.song_count == 0)
+        || songs.is_some_and(|(_, total)| *total == 0)
+        || index.is_some_and(Vec::is_empty)
+        || liked.is_some_and(|lib| lib.songs.is_empty())
+}
+
+pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
+    let low = theme::limit(page.color, theme::DEEP);
+    let colors = [(0.0, theme::limit(page.color, theme::HEAD)), (1.0, low)];
+    let tools = std::mem::take(&mut page.tools);
+    let hero = match banner(app) {
+        Some(key) => banner_hero(app, &key, page.title, page.meta, bands(&colors)),
+        None => back(&colors, None, cover_hero(app, page)),
+    };
+    let playable = app.route != "profile" && !is_empty_list(app);
+    let has_table = matches!(route_kind(app), "album" | "playlist" | "liked" | "songs");
+    let view = (playable && has_table).then(|| {
+        let is_compact = app.cfg.settings.compact;
+        let glyph = either(is_compact, icon::COMPACT, icon::LIST);
+        let label = either(is_compact, "Compact", "List");
+        let order = ORDER[usize::from(app.pl_sort & SORT_KEY)];
+        let label = either(app.route.starts_with("playlist:"), order, label);
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
     });
-    let bar = Row::new().push((!empty).then(|| play_btn(app, 56.0, &app.route, 1.0)));
+    let play = playable.then(|| play_btn(app, 56.0, &app.route, 1.0));
     let shuffle = Message::PlayCtx(app.route.clone(), 1);
-    let bar = bar.push((!empty).then(|| tool_btn(i(i::SHUFFLE_BIG, 32.0), shuffle)));
-    let bar = bar.extend(p.extra).push(view).spacing(PAD);
-    let bar = container(bar.align_y(Center)).center_y(BAR);
-    let bar = bar.padding([0.0, PAD]);
-    let top = Color::from_rgb(
-        low.r * 0.7 + 0.3 * theme::PANEL.r,
-        low.g * 0.7 + 0.3 * theme::PANEL.g,
-        low.b * 0.7 + 0.3 * theme::PANEL.b,
-    );
-    let rest = fade(top, 173.0, column![bar, body]);
-    column![hero, rest].into()
+    let shuffle = playable.then(|| tool_btn(icon(icon::SHUFFLE_BIG, 32.0), shuffle));
+    let bar = row![play, shuffle].extend(tools).push(view);
+    let bar = container(bar.spacing(PAD).align_y(Center)).center_y(BAR);
+    let [r, g, b] = [low.r, low.g, low.b].map(|part| part * 0.7 + 0.3 * theme::PANEL.r);
+    let top = Color::from_rgb(r, g, b);
+    let body = down![0; bar.padding([0.0, PAD]), body];
+    down![0; hero, fade(top, 173.0, body)].into()
 }
 
-pub(super) fn meta<'a>(lead: impl Into<El<'a>>, rest: String) -> El<'a> {
-    row![lead.into(), sub(rest, 14.0)].align_y(Center).into()
+fn owner_line<'a>(user: &'a str, rest: String) -> El<'a> {
+    across![0; across![8; avatar(user, 24.0), bold(user, 14.0)], sub(rest, 14.0)].into()
 }
 
-pub(super) fn detail_of(app: &App) -> Option<(Page<'_>, Rows<'_, Song>, Cols)> {
+pub fn spring<'a>() -> El<'a> {
+    Space::new().width(Fill).into()
+}
+
+fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> {
+    let mut names: Vec<_> = album.artists.iter().map(|a| (&*a.id, &*a.name)).collect();
+    if names.is_empty() {
+        names.push((&album.artist_id, &album.artist));
+    }
+    let face = album.artists.first().map(|a| &*a.cover);
+    let face = face.filter(|id| !id.is_empty()).unwrap_or(&album.artist_id);
+    let face = (names.len() == 1).then(|| cover(app, face, 24.0, true));
+    let links = names.iter().enumerate().map(|(n, (id, name))| {
+        let dot = either(n > 0, DOT, "");
+        let label = bold(format!("{dot}{name}"), 14.0);
+        let link = link_btn(label, TEXT, go("artist", id));
+        let width = |label| theme::width(label, 14.0, Bold);
+        theme::underline(link, width(dot), width(name), 14.0)
+    });
+    let links = Row::with_children(links).height(24).align_y(Center);
+    let count = plural(album.song_count, "song");
+    let year = (album.year > 0).then(|| format!("{DOT}{}", album.year));
+    let year = year.unwrap_or_default();
+    let rest = format!("{year}{DOT}{count}, {}", fmt_long(album.duration));
+    let lead = across![8; face, links];
+    let liked = app.star_state(ALBUM, &album.id).unwrap_or(album.starred);
+    let heart = heart_btn(ALBUM, &album.id, liked, 32.0);
+    let page = Page {
+        art: wrap(cover(app, &album.cover, art_px(app), false), Mode::Glow),
+        kind: release_kind(album).0,
+        title: &album.name,
+        meta: across![0; lead, sub(rest, 14.0)].into(),
+        color: head_color(app, &album.cover),
+        tools: vec![heart, dots(album_menu(album)), spring()],
+    };
+    let mut columns = columns(app, true, false, songs.len().max(album.song_count as usize));
+    if columns.second > 0.0 {
+        let both = columns.title + columns.second;
+        let part = (app.main_w() - 2.0 * PAD - 80.0 - columns.number) / 7.0;
+        (columns.title, columns.second) = (4.0 * part, both - 4.0 * part);
+    }
+    (page, Rows(songs, None), columns)
+}
+
+fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> TrackList<'a> {
+    let count = plural(playlist.song_count, "song");
+    let rest = format!("{DOT}{count}, {}", fmt_long(playlist.duration));
+    let rest = either(playlist.song_count > 0, rest, String::new());
+    let comment = (!playlist.comment.is_empty()).then(|| sub(&playlist.comment, 14.0));
+    let meta = down![0; comment, owner_line(&playlist.owner, rest)];
+    let count = songs.len().max(playlist.song_count as usize);
+    let find = (count > 0).then(|| {
+        let open = |message| tool_btn(icon(icon::SEARCH, 20.0), message).into();
+        find_box(app, "Search in playlist", "plfind", 220.0, open)
+    });
+    let menu = MenuKind::Playlist(playlist.clone());
+    let page = Page {
+        art: wrap(cover(app, &playlist.cover, art_px(app), false), Mode::Glow),
+        kind: either(playlist.public, "Public Playlist", "Private Playlist"),
+        title: &playlist.name,
+        meta: meta.spacing(8).into(),
+        color: head_color(app, &playlist.cover),
+        tools: vec![dots(menu), spring(), find.into()],
+    };
+    let rows = app.songs_of(&app.route);
+    let songs = rows.map_or(Rows(songs, None), |(rows, _)| rows);
+    let count = songs.len().max(playlist.song_count as usize);
+    (page, songs, columns(app, true, true, count))
+}
+
+fn liked_list(app: &App) -> Option<TrackList<'_>> {
+    let (songs, _) = app.songs_of("liked")?;
+    let length = (!songs.is_empty()).then(|| {
+        let lib = app.data::<Lib>("lib").expect("loaded liked songs");
+        let sum = || lib.songs.iter().map(|s| s.duration).sum();
+        format!(", {}", fmt_long(*lib.duration.get_or_init(sum)))
+    });
+    let count = plural(songs.len() as u32, "song");
+    let rest = format!("{DOT}{count}{}", length.unwrap_or_default());
+    let page = Page {
+        art: wrap(liked_art(art_px(app)), Mode::Glow),
+        kind: "Playlist",
+        title: "Liked Songs",
+        meta: owner_line(user(app), rest),
+        color: LIKED,
+        tools: vec![spring()],
+    };
+    let columns = columns(app, true, true, songs.len());
+    Some((page, songs, columns))
+}
+
+fn song_list(app: &App) -> Option<TrackList<'_>> {
+    const SORTS: [(&str, &str); 8] = pairs! {
+        "name" => "Title", "artist" => "Artist", "album" => "Album", "newest" => "Recently added",
+        "recent" => "Recently played", "frequent" => "Most played", "year" => "Year",
+        "rating" => "Rating"
+    };
     let key = app.route.as_str();
-    let px = art_px(app);
-    if let Some((a, songs)) = app.data::<(Album, Vec<Song>)>(key) {
-        let names = a.artists.iter().map(|x| (&*x.id, &*x.name));
-        let mut names: Vec<_> = names.collect();
-        if names.is_empty() {
-            names.push((&a.artist_id, &a.artist));
-        }
-        let face = a.artists.first().map(|x| &*x.cover);
-        let face = face.filter(|c| !c.is_empty()).unwrap_or(&a.artist_id);
-        let links = names.iter().enumerate().map(|(n, (id, name))| {
-            let x = [0.0, theme::width(DOT, 14.0, Bold)][usize::from(n > 0)];
-            let w = theme::width(name, 14.0, Bold);
-            let name = format!("{}{name}", if n > 0 { DOT } else { "" });
-            let b = link_btn(bold(name, 14.0), TEXT, go("artist", id));
-            theme::underline(b, x, w, 14.0)
-        });
-        let face = (names.len() == 1).then(|| cover(app, face, 24.0, true));
-        let links = Row::with_children(links).height(24).align_y(Center);
-        let lead = row![face, links].spacing(8);
-        let year = (a.year > 0).then(|| format!("{DOT}{}", a.year));
-        let (year, len) = (year.unwrap_or_default(), fmt_long(a.duration));
-        let rest = format!("{year}{DOT}{}, {len}", plural(a.song_count, "song"));
-        let liked = app.star_state(1, &a.id).unwrap_or(a.starred);
-        let heart = heart_btn(1, &a.id, liked, 32.0);
-        let p = Page {
-            art: glow(cover(app, &a.cover, px, false)),
-            kind: kind(a).0,
-            title: &a.name,
-            meta: meta(lead.align_y(Center), rest),
-            color: head_color(app, &a.cover),
-            extra: vec![
-                heart,
-                dots(MenuKind::Album(Box::new(a.clone()))),
-                Space::new().width(Fill).into(),
-            ],
+    let (songs, _) = app.songs_of(key)?;
+    let total = app.data::<SongsPage>(key).map_or(0, |(_, total)| *total);
+    let count = total.max(songs.len());
+    let native = app.session.as_ref().is_some_and(|s| s.server.native);
+    let rest = native.then(|| format!("{DOT}{}", plural(count as u32, "song")));
+    let sort = native.then(|| {
+        let saved = key.strip_prefix("songs:").unwrap_or("name");
+        let saved = SORTS.iter().find(|(id, _)| *id == saved);
+        let saved = saved.map(|(_, label)| *label);
+        let open = |label: &str| {
+            let sort = SORTS.iter().find(|(_, l)| *l == label);
+            go("songs", sort.expect("a sort label").0)
         };
-        let c = cols(app, true, false, songs.len().max(a.song_count as usize));
-        let w = c.0 + c.1;
-        let fr = (app.main_w() - 2.0 * PAD - 80.0 - c.3) / 7.0;
-        let c = [c, (4.0 * fr, w - 4.0 * fr, c.2, c.3)][usize::from(c.1 > 0.0)];
-        return Some((p, Rows(songs, None), c));
-    }
-    if let Some((p, songs)) = app.data::<(Playlist, Vec<Song>)>(key) {
-        let len = fmt_long(p.duration);
-        let rest = match p.song_count {
-            0 => String::new(),
-            n => format!("{DOT}{}, {len}", plural(n, "song")),
-        };
-        let shut = |m| tool_btn(i(i::SEARCH, 20.0), m).into();
-        let find = find_box(app, "Search in playlist", "plfind", 220.0, shut);
-        let some = !songs.is_empty() || p.song_count > 0;
-        let comment = (!p.comment.is_empty()).then(|| sub(&p.comment, 14.0));
-        let owner = row![avatar(&p.owner, 24.0), bold(&p.owner, 14.0)].spacing(8);
-        let meta = column![comment, meta(owner.align_y(Center), rest)];
-        let page = Page {
-            art: glow(cover(app, &p.cover, px, false)),
-            kind: ["Private Playlist", "Public Playlist"][usize::from(p.public)],
-            title: &p.name,
-            meta: meta.spacing(8).into(),
-            color: head_color(app, &p.cover),
-            extra: vec![
-                dots(MenuKind::Playlist(p.clone())),
-                Space::new().width(Fill).into(),
-                some.then_some(find).into(),
-            ],
-        };
-        let songs = app.songs_of(key).map_or(Rows(songs, None), |x| x.0);
-        let n = songs.len().max(p.song_count as usize);
-        return Some((page, songs, cols(app, true, true, n)));
-    }
-    let liked = key == "liked";
-    let (items, _) = app
-        .songs_of(key)
-        .filter(|_| liked || key.split(':').next() == Some("songs"))?;
-    let total = app.data::<(Vec<Song>, usize)>(key).map_or(0, |x| x.1);
-    let server = app.session.as_ref().map(|s| &s.server);
-    let (user, native) = server.map_or(("", false), |s| (s.user.as_str(), s.native));
-    let n = total.max(items.len());
-    let len = (liked && n > 0).then(|| {
-        let l = app.data::<Lib>("lib").expect("loaded liked songs");
-        let seconds = l
-            .duration
-            .get_or_init(|| l.songs.iter().map(|s| s.duration).sum());
-        format!(", {}", fmt_long(*seconds))
-    });
-    let count = (liked || native).then(|| {
-        let songs = plural(n as u32, "song");
-        format!("{DOT}{songs}{}", len.unwrap_or_default())
-    });
-    const SORTS: [(&str, &str); 8] = [
-        ("name", "Title"),
-        ("artist", "Artist"),
-        ("album", "Album"),
-        ("newest", "Recently added"),
-        ("recent", "Recently played"),
-        ("frequent", "Most played"),
-        ("year", "Year"),
-        ("rating", "Rating"),
-    ];
-    let sort = (!liked && native).then(|| {
-        let cur = key.strip_prefix("songs:").unwrap_or("name");
-        let on = SORTS.iter().find(|(k, _)| *k == cur).map(|(_, l)| *l);
-        let to = |l: &str| SORTS.iter().find(|(_, x)| *x == l).expect("a sort label").0;
-        let sort = pick_list(SORTS.map(|(_, l)| l), on, move |l| go("songs", to(l)));
+        let sort = pick_list(SORTS.map(|(_, label)| label), saved, open);
         let sort = sort.text_size(14).padding([8, 12]);
         sort.style(theme::pick(true)).menu_style(theme::pick_menu)
     });
-    let heads = [
-        ("Library", "Songs", color!(0x1e6b52)),
-        ("Playlist", "Liked Songs", LIKED),
-    ];
-    let (kind, title, color) = heads[usize::from(liked)];
-    let art = match liked {
-        true => glow(liked_art(px)),
-        false => glow(art(px, i(i::MUSIC, 0.0).color(ACCENT), SONGS_BG)),
-    };
-    let owner = row![avatar(user, 24.0), bold(user, 14.0)].spacing(8);
-    let meta = meta(owner.align_y(Center), count.unwrap_or_default());
-    let mut extra = vec![Space::new().width(Fill).into()];
-    extra.extend(sort.map(Into::into));
+    let glyph = icon(icon::MUSIC, 0.0).color(ACCENT);
     let page = Page {
-        art,
-        kind,
-        title,
-        meta,
-        color,
-        extra,
+        art: wrap(art(art_px(app), glyph, SONGS_BG), Mode::Glow),
+        kind: "Library",
+        title: "Songs",
+        meta: owner_line(user(app), rest.unwrap_or_default()),
+        color: color!(0x1e6b52),
+        tools: vec![spring(), sort.into()],
     };
-    Some((page, items, cols(app, true, true, n)))
+    Some((page, songs, columns(app, true, true, count)))
 }
 
-pub(super) fn finder<'a>(app: &'a App, p: &'a Playlist, empty: bool) -> El<'a> {
-    if !empty && (app.panel == 4 || app.pl_more.is_none()) {
-        let m = (app.panel != 4).then_some(Message::Panel(4));
-        let open = button(bold("Find more", 14.0)).padding(0);
-        let open = open.style(theme::link(TEXT));
-        return container(open.on_press_maybe(m))
-            .padding([16.0, PAD])
-            .into();
+pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
+    let key = app.route.as_str();
+    let album = app.data(key).map(|page| album_list(app, page));
+    let playlist = || app.data(key).map(|page| playlist_list(app, page));
+    album.or_else(playlist).or_else(|| match route_kind(app) {
+        "liked" => liked_list(app),
+        "songs" => song_list(app),
+        _ => None,
+    })
+}
+
+fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
+    let in_panel = app.panel == ADD_PANEL;
+    if !required && (in_panel || app.pl_more.is_none()) {
+        let open = (!in_panel).then_some(Message::Panel(ADD_PANEL));
+        let more = press(bold("Find more", 14.0), 0, theme::link(TEXT), open);
+        return container(more).padding([16.0, PAD]).into();
     }
-    let q = app.pl_more.as_deref().unwrap_or("");
-    let x = (!empty).then(|| tool_btn(i(i::X, 24.0), act(|a| a.pl_more = None)));
-    let head = bold("Find songs for your playlist", 24.0).width(Fill);
-    let head = row![head, x].align_y(Center);
-    let style = theme::input([ELEVATED; 2], [ELEVATED; 2], [0.0; 2], 4.0);
-    let field = find_input(q, "plmore").width(360).size(14).style(style);
-    let w = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
+    let title = bold("Find songs for your playlist", 24.0).width(Fill);
+    let close = act(|a| a.pl_more = None);
+    let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), close));
+    let field = song_finder(app, "plmore", 4.0).width(360).size(14);
+    let width = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
     let rows = finder_songs(app).map(|s| {
         let art = cover(app, &s.cover, 40.0, false);
-        let add = Message::PlAdd(p.id.clone(), vec![s.id.clone()]);
-        let add = pill(bold("Add", 14.0), add);
-        let album = container(theme::ell(&*s.album, w - 16.0, 14.0, Normal).color(SUB)).width(w);
-        let r = row![
-            media(art, &s.title, &*s.artist, w - 52.0, TEXT),
-            album,
-            Space::new().width(Fill),
-            add
-        ];
-        let r = container(r.spacing(12).align_y(Center)).padding([4, 8]);
-        hot_row(app, format!("add:{}", s.id), r)
+        let album = ell(&*s.album, width - 16.0, 14.0, Normal).color(SUB);
+        let add = Message::PlAdd(playlist.id.clone(), vec![s.id.clone()]);
+        let song = media(art, &s.title, &*s.artist, width - 52.0, TEXT);
+        let album = container(album).width(width);
+        let line = row![song, album, spring(), pill("Add", add)];
+        let line = container(line.spacing(12).align_y(Center)).padding([4, 8]);
+        hot_row(app, format!("add:{}", s.id), line)
     });
-    let col = column![head, field.padding([10, 12])].spacing(16);
-    let col = col.push(Column::with_children(rows));
-    container(col.spacing(16)).padding([16.0, PAD]).into()
+    let head = across![0; title, close];
+    let body = down![16; head, field.padding([10, 12]), Column::with_children(rows)];
+    container(body).padding([16.0, PAD]).into()
 }
 
-pub fn more_by<'a>(app: &'a App, a: &Album) -> Vec<&'a Album> {
-    let key = format!("artist:{}", a.artist_id);
-    let all = app.data::<(Artist, Vec<Album>)>(&key);
-    let all = all.map_or(&[][..], |x| &x.1[..]);
-    all.iter()
-        .filter(|x| x.id != a.id)
-        .take(app.grid().0)
-        .collect()
+pub fn more_by<'a>(app: &'a App, album: &Album) -> impl Iterator<Item = &'a Album> {
+    let page = app.data::<ArtistPage>(&format!("artist:{}", album.artist_id));
+    let albums = page.into_iter().flat_map(|(_, albums)| albums);
+    albums.filter(|a| a.id != album.id).take(app.grid().0)
 }
 
-pub(super) fn detail<'a>(app: &'a App, p: Page<'a>, songs: Rows<'a, Song>, c: Cols) -> El<'a> {
-    let loaded = app.route == "liked" || app.cache.contains_key(&app.route);
-    let y0 = list_y(app);
-    let (pl, edits) = (own_pl(app), app.mine_pl(&app.route));
-    let empty = edits && pl.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
+fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
+    let year = (album.year > 0).then(|| album.year.to_string());
+    let day = Some(date(&album.release_date, true)).filter(|day| !day.is_empty());
+    let label = (!album.labels.is_empty()).then(|| {
+        let year = year.as_ref().map(|y| format!("{y} ")).unwrap_or_default();
+        sub(format!("\u{2117} {year}{}", album.labels.join(", ")), 12.0)
+    });
+    let notes = container(down![2; day.or(year).map(|day| sub(day, 14.0)), label]);
+    let more = more_by(app, album).map(|a| {
+        let year = either(a.year > 0, a.year.to_string(), String::new());
+        album_card(app, a, year)
+    });
+    let all = Some(format!("discography:{}", album.artist_id));
+    let more = shelf(format!("More by {}", album.artist), all, more);
+    let notes = notes.padding(Padding::from([0.0, PAD]).top(9));
+    down![66; notes, more].padding(padding::bottom(PAD)).into()
+}
+
+fn playlist_tools<'a>(app: &App, playlist: &Playlist) -> El<'a> {
+    let tool = |glyph, label, on, message| {
+        let label = across![8; icon(glyph, 16.0), bold(label, 14.0)];
+        let shades = either(on, [TEXT; 3], [0.1, 0.2, 0.2].map(tint));
+        let style = theme::solid(shades, either(on, BG, TEXT));
+        press(label, Padding::new(6.0).left(12).right(16), style, message)
+    };
+    let adds = app.panel == ADD_PANEL;
+    let add = app.mine_pl(&app.route);
+    let add = add.then(|| tool(icon::PLUS, "Add", adds, Message::Panel(ADD_PANEL)));
+    let edit = Message::Modal(playlist.id.clone(), EDIT_PLAYLIST);
+    let edit = tool(icon::PENCIL, "Name & details", false, edit);
+    let tools = container(row![add, edit].spacing(8));
+    tools.padding(Padding::new(PAD).top(6).bottom(6)).into()
+}
+
+pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> El<'a> {
     let liked = app.route == "liked";
-    let tools = pl.filter(|_| !empty).map(|(p, _)| {
-        let pill = |c, label, on: bool, m| {
-            let r = row![i(c, 16.0), bold(label, 14.0)].spacing(8);
-            let k = usize::from(on);
-            let bg = [[0.1, 0.2, 0.2].map(theme::tint), [TEXT; 3]][k];
-            let b = button(r.align_y(Center)).padding(Padding::new(6.0).left(12).right(16));
-            b.style(theme::solid(bg, [TEXT, BG][k])).on_press(m)
-        };
-        let add = edits.then(|| pill(i::PLUS, "Add", app.panel == 4, Message::Panel(4)));
-        let edit = Message::Modal(p.id.clone(), 1);
-        let edit = pill(i::PENCIL, "Name & details", false, edit);
-        container(row![add, edit].spacing(8)).padding(Padding::new(PAD).top(6).bottom(6))
-    });
-    let head = (!empty && !(liked && songs.is_empty())).then(|| table_head(app, c, 16.0));
-    let body = column![tools, head];
-    let body = body.push(vlist(app, &songs, &app.route, c, y0));
-    let none = (loaded && songs.is_empty() && !empty).then(|| -> El<'a> {
+    let loaded = liked || app.cache.contains_key(&app.route);
+    let own = own_playlist(app);
+    let edits = app.mine_pl(&app.route);
+    let is_new = edits && own.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
+    let tools = own.filter(|_| !is_new).map(|(p, _)| playlist_tools(app, p));
+    let has_table = !is_new && !(liked && songs.is_empty());
+    let head = has_table.then(|| table_head(app, columns, 16.0));
+    let rows = track_rows(app, &songs, columns);
+    let none = (loaded && songs.is_empty() && !is_new).then(|| -> El<'a> {
         if !liked {
-            return container(sub("There are no songs to show.", 16.0))
-                .padding(PAD)
-                .into();
+            let none = sub("There are no songs to show.", 16.0);
+            return container(none).padding(PAD).into();
         }
         let title = bold("Songs that you like show here", 32.0);
         let hint = txt("To save a song, click the plus icon.", 16.0);
-        container(blank(None, title, hint, "Find songs"))
-            .center_x(Fill)
-            .padding(64)
-            .into()
+        let none = empty_state(None, title, hint, "Find songs");
+        container(none).center_x(Fill).padding(64).into()
     });
-    let body = body.push(none);
-    let find = pl.filter(|_| edits && (loaded || empty));
-    let body = body.push(find.map(|(p, _)| finder(app, p, empty)));
-    let foot = app
-        .data::<(Album, Vec<Song>)>(&app.route)
-        .filter(|_| loaded)
-        .map(|(a, _)| {
-            let day = Some(date(&a.release_date, true)).filter(|d| !d.is_empty());
-            let day = day.or((a.year > 0).then(|| a.year.to_string()));
-            let year = Some(a.year).filter(|&y| y > 0).map(|y| format!("{y} "));
-            let year = year.unwrap_or_default();
-            let label =
-                (!a.labels.is_empty()).then(|| format!("\u{2117} {year}{}", a.labels.join(", ")));
-            let notes = column![day.map(|d| sub(d, 14.0)), label.map(|l| sub(l, 12.0))].spacing(2);
-            let year = |x: &Album| match x.year {
-                0 => String::new(),
-                y => y.to_string(),
-            };
-            let more = more_by(app, a).into_iter();
-            let more = more.map(|x| album_card(app, x, year(x)));
-            let all = Some(format!("discography:{}", a.artist_id));
-            let more = shelf(format!("More by {}", a.artist), all, more);
-            let notes = container(notes).padding(Padding::from([0.0, PAD]).top(9));
-            column![notes, more]
-                .spacing(66)
-                .padding(padding::bottom(PAD))
-        });
-    page(app, p, body.push(foot).into())
+    let find = own.filter(|_| edits && (loaded || is_new));
+    let find = find.map(|(p, _)| finder(app, p, is_new));
+    let album = app.data::<AlbumPage>(&app.route).filter(|_| loaded);
+    let notes = album.map(|(album, _)| album_notes(app, album));
+    let body = down![0; tools, head, rows, none, find, notes];
+    page(app, top, body.into())
 }
 
-pub(super) fn blank<'a>(
-    icon: Option<El<'a>>,
-    title: text::Text<'a>,
-    hint: text::Text<'a>,
+pub(super) fn empty_state<'a>(
+    glyph: Option<El<'a>>,
+    title: Text<'a>,
+    hint: Text<'a>,
     find: &'a str,
 ) -> El<'a> {
-    let find = button(bold(find, 16.0)).padding([12, 32]);
-    let find = find.style(theme::solid([TEXT, color!(0xf0f0f0), color!(0xb7b7b7)], BG));
-    let find = find.on_press(Message::Nav("search".into()));
-    let top = [16, 32][usize::from(icon.is_some())];
-    let head = column![icon, title].spacing(40);
-    let col = column![
-        head.align_x(Center),
-        hint.align_x(Center),
-        container(find).padding(padding::top(top))
-    ];
-    col.spacing(8).align_x(Center).into()
+    let shades = [TEXT, color!(0xf0f0f0), color!(0xb7b7b7)];
+    let gap = either(glyph.is_some(), 32, 16);
+    let open = Message::Nav("search".into());
+    let find = press(bold(find, 16.0), [12, 32], theme::solid(shades, BG), open);
+    let find = container(find).padding(padding::top(gap));
+    let body = down![8; down![40; glyph, title].align_x(Center), hint.align_x(Center), find];
+    body.align_x(Center).into()
 }
 
-pub(super) fn sticky<'a>(
-    app: &'a App,
-    header: Option<(&'a str, Color, Option<Cols>)>,
-) -> Option<El<'a>> {
-    let off = app.scrolls.get(&app.route).map_or(0.0, |s| s.0);
-    let bar = |c: El<'a>, bg: Color| {
-        let c = mid(container(c).padding([0, 16]).center_y(64).width(Fill));
-        container(c).style(fill(bg, 0.0))
-    };
-    if lyric_line(app) == usize::MAX - 1 {
-        let t = bold("Show the current line", 14.0);
-        let b = button(t).padding([10, 20]);
-        let b = b.on_press(act(|a| a.lyric = true));
-        let b = b.style(theme::btn([TEXT; 3], [BG; 3], 500.0));
-        let b = container(b).center_x(Fill).align_bottom(Fill);
-        return Some(b.padding(24).into());
+fn sticky_bar<'a>(content: impl Into<El<'a>>, color: Color) -> El<'a> {
+    let content = container(content).padding([0, 16]).center_y(64);
+    let style = fill(theme::limit(color, theme::DEEP), 0.0);
+    container(centered(content.width(Fill))).style(style).into()
+}
+
+pub fn title_bar<'a>(app: &App, route: &str, title: &'a str, color: Color, plays: bool) -> El<'a> {
+    let play = plays.then(|| play_btn(app, 48.0, route, 1.0));
+    let title = ell(title, app.main_w() - 120.0, 24.0, Bold);
+    sticky_bar(across![8; play, title], color)
+}
+
+pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<'a>> {
+    let offset = app.scrolls.get(&app.route).map_or(0.0, |s| s.0);
+    if lyric_line(app) == LYRIC_FREE {
+        let style = theme::solid([TEXT; 3], BG);
+        let follow = act(|a| a.lyric = true);
+        let show = press(bold("Show the current line", 14.0), [10, 20], style, follow);
+        let show = container(show).center_x(Fill).align_bottom(Fill);
+        return Some(show.padding(24).into());
     }
-    if let Some((id, f, a, albums)) = disc_args(app) {
-        if off <= grid_y(app) - 120.0 {
-            return None;
-        }
-        let tools = container(disc_tools(app, a, id, f)).padding([0.0, PAD]);
-        let tools = mid(tools.center_y(56).width(Fill));
-        let tools = container(tools).style(fill(theme::PANEL, 0.0));
-        if app.cfg.settings.disc_grid {
-            return Some(column![Option::<El>::None, tools].into());
-        }
-        let al = disc_rows(app, albums, f)
-            .find(|r| r.0 + r.1 > off + 120.0)?
-            .2;
-        let key = format!("album:{}", al.id);
-        let title = ell(&*al.name, app.main_w() - 120.0, 24.0, Bold);
-        let head = row![play_btn(app, 48.0, &key, 1.0), title].spacing(8);
-        let head = head.align_y(Center);
-        let head = bar(
-            head.into(),
-            theme::limit(head_color(app, &al.cover), theme::DEEP),
-        );
-        return Some(column![head, tools].into());
+    if let Some(discography) = Discography::of(app) {
+        let shown = (offset > grid_y(app) - 120.0).then_some(discography);
+        return shown.and_then(|discography| discography.sticky(app, offset));
     }
-    if off <= hero_h(app) - 24.0 {
+    if offset <= hero_h(app) - 24.0 {
         return None;
     }
     if app.route == "profile" {
-        let user = app.session.as_ref().map_or("", |s| s.server.user.as_str());
-        let t = ell(user, app.main_w() - 2.0 * PAD, 24.0, Bold);
-        let bg = theme::limit(initial(user).1, theme::DEEP);
-        return Some(bar(t.into(), bg).into());
+        let name = ell(user(app), app.main_w() - 2.0 * PAD, 24.0, Bold);
+        return Some(sticky_bar(name, initial(user(app)).1));
     }
-    let artist = app.data::<(Artist, Vec<Album>)>(&app.route);
-    let (title, color, cols, banner, some) = match artist {
-        Some((a, _)) => {
-            let b = banner(app);
-            let color = head_color(app, b.as_deref().unwrap_or(&a.cover));
-            (&a.name[..], color, None, b.is_some(), true)
-        }
-        None => {
-            let (title, color, cols) = header?;
-            (title, color, cols, false, cols.is_some())
-        }
-    };
-    let top = [hero_h(app), banner_h(app)][usize::from(banner)];
-    if off <= top - 24.0 {
-        return None;
+    if let Some((artist, _)) = app.data::<ArtistPage>(&app.route) {
+        let banner = banner(app);
+        let height = either(banner.is_some(), banner_h(app), hero_h(app));
+        let color = head_color(app, banner.as_deref().unwrap_or(&artist.cover));
+        let bar = || title_bar(app, &app.route, &artist.name, color, true);
+        return (offset > height - 24.0).then(bar);
     }
-    let title = ell(title, app.main_w() - 120.0, 24.0, Bold);
-    let play = some.then(|| play_btn(app, 48.0, &app.route, 1.0));
-    let head = Row::new().push(play).push(title).spacing(8).align_y(Center);
-    let head = bar(head.into(), theme::limit(color, theme::DEEP));
-    let cols = cols.filter(|_| off > list_y(app) - HEAD - 64.0);
-    let cols = cols.map(|c| table_head(app, c, 0.0));
-    let cols = cols.map(|c| container(mid(c)).style(fill(ELEVATED, 0.0)));
-    Some(column![head].push(cols).into())
+    let (title, color, columns) = header?;
+    let bar = title_bar(app, &app.route, title, color, columns.is_some());
+    let columns = columns.filter(|_| offset > list_y(app) - HEAD - 64.0);
+    let table = columns.map(|columns| {
+        container(centered(table_head(app, columns, 0.0))).style(fill(ELEVATED, 0.0))
+    });
+    Some(down![0; bar, table].into())
 }

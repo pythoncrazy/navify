@@ -1,366 +1,320 @@
 use super::*;
-use iced::widget::column;
+use crate::pages::Found;
+use iced::widget::text::{Rich, Span};
+
+pub const EDIT_PLAYLIST: u8 = 1;
+pub const DELETE_PLAYLIST: u8 = 2;
+pub const SHORTCUTS: u8 = 3;
+pub const REPLACE_QUEUE: u8 = 4;
+pub const SONG_DETAILS: u8 = 5;
+pub const ARTIST_DETAILS: u8 = 6;
+pub const ADD_DUPLICATES: u8 = 7;
+pub const QUICK_SEARCH: u8 = 8;
 
 pub(super) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
-    let pl = app.playlist(id);
-    let action = |label: &'static str, bg: [Color; 3], fg: Color, x: u16, m: Option<Message>| {
-        let b = button(bold(label, 16.0)).style(theme::solid(bg, fg));
-        let b = b.padding([14, x]).on_press_maybe(m.clone());
-        focusable(b, m, 500.0, Some("layer"))
-    };
-    let shut = |b: Btn<'a, Message>| {
-        let m = Some(Message::MenuClose);
-        focusable(b.on_press(Message::MenuClose), m, 16.0, Some("layer"))
-    };
-    let close = shut(tool_btn(i(i::X, 20.0), Message::MenuClose));
-    let style = fill(theme::MENU, 8.0);
-    if kind == 8 {
-        let rows = pages::quick(app);
-        let shut = |m: Message| {
-            task(move |a| {
-                let close = a.update(Message::MenuClose);
-                close.chain(a.update(m.clone()))
-            })
-        };
-        let pick = rows
-            .get(app.quick_at)
-            .map(|(_, f)| [f.6.clone(), f.7.clone()]);
-        let open = task(move |a| {
-            let mods = crate::app::MODS.load(std::sync::atomic::Ordering::Relaxed);
-            let shift = iced::keyboard::Modifiers::from_bits_truncate(mods).shift();
-            let m = pick.clone().map(|p| p[usize::from(shift)].clone());
-            let close = a.update(Message::MenuClose);
-            close.chain(iced::Task::batch(m.map(|m| a.update(m))))
-        });
-        let dark = move |t: &iced::Theme, s| iced::widget::text_input::Style {
-            value: BG,
-            icon: BG,
-            placeholder: color!(0x6a6a6a),
-            selection: BG.scale_alpha(0.2),
-            ..theme::input([TEXT; 2], [theme::CLEAR; 2], [0.0; 2], 24.0)(t, s)
-        };
-        let q = app.quick.as_deref().unwrap_or("");
-        let field = text_input("What do you want to play?", q).id("layer");
-        let field = field.icon(theme::glass(24.0, 12.0)).style(dark).size(16);
-        let field = field.padding(iced::Padding::new(13.0).left(13.0));
-        let field = field.line_height(text::LineHeight::Absolute(22.0.into()));
-        let field = field.on_input(|v| task(move |a| a.type_search(v.clone(), 2, false)));
-        let field = field.on_submit(open).font(theme::fw(Medium));
-        let hint = |keys: &[&str], label| -> El<'a> {
-            let keys = keys.iter().map(|k| caps(k, 12.0, SUB).into());
-            row![
-                Row::with_children(keys).spacing(4),
-                txt(label, 12.0).color(SUB)
-            ]
-            .spacing(4)
-            .align_y(Center)
-            .into()
-        };
-        let hints = row![
-            hint(&["\u{2191}", "\u{2193}"], "Navigate"),
-            container(hint(&["Enter"], "Open")).center_x(Fill),
-            hint(&["Shift", "Enter"], "Play"),
-        ];
-        let list = rows.into_iter().enumerate().map(|(n, ((k, _), f))| {
-            let (cid, name, line, _, _, live, nav, ..) = f;
-            let fg = [TEXT, ACCENT][usize::from(live)];
-            let by = line.split_once(pages::DOT).map_or("", |x| x.1);
-            let tag = ["Artist", "Album", "Track", "Playlist"][k];
-            let tw = 675.0 - 17.0 - 40.0 - 16.0 - 100.0;
-            let by = (!by.is_empty()).then(|| {
-                theme::ell(by.to_owned(), tw, 14.0, iced::font::Weight::Normal).color(SUB)
-            });
-            let text = column![theme::ell(name, tw, 16.0, Medium).color(fg)].push(by);
-            let tag = container(txt(tag, 14.0).color(SUB)).padding([4, 8]);
-            let tag = tag.style(fill(theme::tint(0.1), 4.0));
-            let line = row![cover(app, cid, 40.0, k == 0), text.width(Fill), tag];
-            let line = line.spacing(16).align_y(Center).height(Fill);
-            let on = theme::tint([0.0, 0.1][usize::from(n == app.quick_at)]);
-            let b = button(line).padding([0, 17]).width(675).height(64);
-            let b = b.style(theme::btn(
-                [on, theme::tint(0.1), theme::tint(0.1)],
-                [TEXT; 3],
-                4.0,
-            ));
-            b.on_press(shut(nav)).into()
-        });
-        let list = scroll(Column::with_children(list).width(706)).id("quick list");
-        let top = column![field, container(hints).padding([0, 16])].spacing(16);
-        let top = container(top).padding(padding::right(16));
-        let body = column![top, list.height(Fill)].spacing(16);
-        let body = container(body.padding(iced::Padding::new(16.0).right(0).bottom(0)));
-        let body = body
-            .width(722)
-            .height((app.view_size().1 - 64.0).min(800.0));
-        return body.style(fill(color!(0x181818), 8.0)).into();
+    match kind {
+        SHORTCUTS => shortcuts(app),
+        SONG_DETAILS => song_details(app, id),
+        ARTIST_DETAILS => artist_details(app, id),
+        QUICK_SEARCH => quick_search(app),
+        DELETE_PLAYLIST | REPLACE_QUEUE | ADD_DUPLICATES => confirm(app, id, kind),
+        _ => edit_playlist(app, id),
     }
-    if kind == 3 {
-        let caps = |id: &str| {
-            let c = crate::app::key_label(app.binding(id));
-            caps(if c.is_empty() { "Not set" } else { &c }, 16.0, TEXT)
-        };
-        let line = |k: &crate::app::KeyAction| -> El<'a> {
-            let what = txt(k.1, 16.0).width(Fill);
-            row![what, caps(k.0)].align_y(Center).height(32).into()
-        };
-        let mut keys = crate::app::KEYS.iter();
-        let groups = crate::app::KEY_GROUPS.iter().map(|&(name, n)| {
-            let rows = Column::with_children(keys.by_ref().take(n).map(line));
-            column![bold(name, 24.0), rows.spacing(16)]
-                .spacing(16)
-                .into()
-        });
-        let list = Column::with_children(groups).spacing(24);
-        let list = scroll(list.padding(padding::right(16))).height(Fill);
-        let head = row![bold("Keyboard Shortcuts", 32.0)];
-        let hint = row![
-            txt("Press", 16.0),
-            caps("shortcuts"),
-            txt("to open or close this dialog.", 16.0)
-        ];
-        let top = column![
-            head.align_y(Center).height(42),
-            hint.spacing(6).align_y(Center)
-        ]
-        .spacing(12);
-        let top = container(top).padding(iced::Padding::new(24.0).top(23).bottom(18));
-        let list = container(list).padding(iced::Padding::new(24.0).top(22));
-        let x = shut(tool_btn(i(i::X, 32.0), Message::MenuClose));
-        let x = container(x).align_right(Fill);
-        let x = x.padding(iced::Padding::ZERO.top(16).right(17));
-        let body = stack![column![top, pages::rule(), list], x];
-        let h = (app.view_size().1 - 218.0).max(300.0);
-        let body = container(body).width(500).height(h);
-        return body.style(fill(ELEVATED, 4.0)).into();
-    }
-    if kind == 6 {
-        let Some((a, _)) = app.data::<(Artist, Vec<crate::api::Album>)>(&format!("artist:{id}"))
-        else {
-            return Space::new().into();
-        };
-        let bio = app.data::<crate::api::Info>(&format!("info:{id}"));
-        let bio = bio.map_or(String::new(), |i| pages::plain(&i.biography));
-        let pic = app
-            .covers
-            .get(&format!("b18:{}", app.artist_cover(id)), 640);
-        let pic = pic.map(|h| {
-            let img = image(h).width(Fill).height(432);
-            let img = img.border_radius(iced::border::Radius::new(8.0).bottom(0.0));
-            img.content_fit(iced::ContentFit::Fill)
-        });
-        let dark = BG.scale_alpha(0.7);
-        let x = theme::sq(i(i::X, 16.0).center(), 32.0);
-        let x = shut(x.style(theme::solid([dark, BG.scale_alpha(0.8), dark], TEXT)));
-        let top = stack![
-            container(pic).width(Fill).height(432),
-            container(x).align_right(Fill).padding(16)
-        ];
-        let stats = [
-            (a.album_count, "Albums"),
-            (a.song_count, "Songs"),
-            (a.play_count, "Plays"),
-        ];
-        let stats = stats
-            .into_iter()
-            .filter(|s| s.0 > 0)
-            .map(|(n, l)| column![bold(fmt_n(n as usize), 32.0), sub(l, 14.0)].into());
-        let stats = Column::with_children(stats).spacing(40);
-        let body = row![stats.width(180), sub(bio, 16.0).width(Fill)].padding(40);
-        let body = scroll(column![top, body]);
-        let h = app.view_size().1 * 0.7;
-        let body = container(body).width(768).height(h);
-        return body.style(fill(theme::PANEL, 8.0)).into();
-    }
-    if kind == 5 {
-        let key = format!("song:{id}");
-        let v = app.data::<serde_json::Value>(&key);
-        let val = |k: &str| -> Option<String> {
-            let x = v?.get(k)?;
-            let s = match k {
-                "size" => format!("{:.1} MB", x.as_f64()? / 1e6),
-                "duration" => fmt_dur(x.as_f64()? as f32),
-                "created" | "played" => pages::date(x.as_str()?, false),
-                "playCount" => {
-                    let local = app.plays.get(id).copied().unwrap_or(0) as u64;
-                    fmt_n(local.max(x.as_u64()?) as usize)
-                }
-                "displayAlbumArtist" if v?.get("displayArtist") == Some(x) => return None,
-                _ => x.as_str().map_or_else(|| x.to_string(), String::from),
-            };
-            let unit = match k {
-                "bitRate" => " kbps",
-                "samplingRate" => " Hz",
-                "bitDepth" => " bits",
-                "trackGain" | "albumGain" => " dB",
-                _ => "",
-            };
-            (!s.is_empty() && s != "0").then(|| s + unit)
-        };
-        let groups = "Artist:Artist displayArtist,Album artist displayAlbumArtist;\
-            Composition & Lyrics:Composer displayComposer;\
-            Your listening:Plays playCount,Last played played,Added created;\
-            Song:Album album,Genre genre,Year year,Disc discNumber,Track track,\
-            Duration duration,BPM bpm,Comment comment;\
-            File:Format suffix,Bit rate bitRate,Sample rate samplingRate,\
-            Bit depth bitDepth,Channels channelCount,Size size,\
-            Track gain trackGain,Album gain albumGain,Path path";
-        let groups = groups.split(';').filter_map(|g| {
-            let (name, fields) = g.split_once(':').expect("name and fields");
-            let rows: Vec<El> = fields
-                .split(',')
-                .filter_map(|f| {
-                    let (label, k) = f.rsplit_once(' ').expect("label and key");
-                    let t = txt(val(k)?, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-                    Some(column![t, sub(label, 14.0)].spacing(2).into())
-                })
-                .collect();
-            let rows = (!rows.is_empty()).then(|| Column::with_children(rows));
-            rows.map(|r| column![bold(name, 20.0), r.spacing(16)].spacing(16).into())
-        });
-        let note = match app.data::<String>(&key) {
-            Some(e) => Some(sub(e.clone(), 14.0)),
-            None => v.is_none().then(|| sub("Loading the song details.", 14.0)),
-        };
-        let list = Column::with_children(groups).push(note).spacing(32);
-        let list = scroll(list.padding([24, 24]).width(Fill)).height(Fill);
-        let title = v.and_then(|v| v["title"].as_str()).unwrap_or_default();
-        let head = row![bold("Song details", 24.0).width(Fill), close].align_y(Center);
-        let head = column![head, theme::ell(title, 392.0, 16.0, Bold)];
-        let body = column![container(head).padding(24), pages::rule(), list];
-        let body = container(body).width(440).height(542);
-        return body.style(fill(theme::PANEL, 8.0)).into();
-    }
-    if [2, 4, 7].contains(&kind) {
-        let name = pl.map_or("", |p| p.name.as_str());
-        let b = theme::fw(Bold);
-        let red = [color!(0xe91429), color!(0xd81326), color!(0xa60e1d)];
-        let green = [ACCENT, color!(0x3be477), color!(0x1abc54)];
-        let n = app.queue.len();
-        let no = ("Cancel", Message::MenuClose);
-        let (title, no, label, ok, bg, fg, spans) = match (kind, &app.held) {
-            (7, Some(Message::PlAdd(pid, ids))) => {
-                let have = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{pid}"));
-                let have = have.map_or(&[][..], |p| &p.1[..]);
-                let new = ids.iter().filter(|id| !have.iter().any(|s| &s.id == *id));
-                let new: Vec<_> = new.cloned().collect();
-                let (some, yes, ok, text) = match new.is_empty() {
-                    true => ("Add anyway", "Don't add", Message::MenuClose, "This is"),
-                    false => (
-                        "Add all",
-                        "Add new ones",
-                        Message::PlAdd(pid.clone(), new),
-                        "Some of these are",
-                    ),
-                };
-                (
-                    "Already added",
-                    (some, Message::Confirm),
-                    yes,
-                    ok,
-                    green,
-                    BG,
-                    vec![
-                        text::Span::new(format!("{text} already in the playlist ")),
-                        text::Span::new(name).font(b),
-                        text::Span::new("."),
-                    ],
-                )
-            }
-            (2, _) => (
-                "Delete from Your Library?",
-                no,
-                "Delete",
-                Message::PlDel(id.into()),
-                red,
-                TEXT,
-                vec![
-                    text::Span::new("This will delete "),
-                    text::Span::new(name).font(b),
-                    text::Span::new(" from "),
-                    text::Span::new("Your Library.").font(b),
-                ],
-            ),
-            _ => (
-                "Replace the queue?",
-                no,
-                "Replace",
-                Message::Confirm,
-                green,
-                BG,
-                vec![text::Span::new(format!(
-                    "This removes the {n} songs that are in the queue now."
-                ))],
-            ),
-        };
-        let msg = text::Rich::<(), Message>::with_spans(spans)
-            .size(14)
-            .color(BG);
-        let cancel = action(no.0, [theme::CLEAR; 3], BG, 0, Some(no.1));
-        let ok = action(label, bg, fg, 32, Some(ok));
-        let buttons = row![Space::new().width(Fill), cancel, ok].spacing(16);
-        let buttons = buttons.align_y(Center).padding(padding::top(24));
-        let title = bold(title, 24.0).color(BG);
-        let body = column![title, msg, buttons].spacing(8);
-        let body = body.width(420).padding(32);
-        return container(body).style(fill(TEXT, 8.0)).into();
-    }
-    let name = app.new_pl.trim().to_string();
-    let editor = app.new_pl_desc.as_ref().expect("an open editor");
-    let (named, desc) = (!name.is_empty(), editor.text().trim().to_string());
-    let public = app.new_pl_public;
-    let ok = named.then(|| Message::Edit(id.into(), name, desc, public));
-    let edge = color!(0x535353);
-    let field = theme::input([theme::MENU_HOVER; 2], [edge; 2], [0.0, 1.0], 4.0);
-    let name = text_input("Add a name", &app.new_pl).id("layer");
-    let name = name.on_input(|v| act(move |a| a.new_pl.clone_from(&v)));
-    let name = name.on_submit_maybe(ok.clone()).style(field);
-    let error = (!named).then(|| txt("Enter a name.", 12.0).color(theme::ERR));
-    let name = column![name.padding(11).size(14), error].spacing(6);
-    let desc = text_editor(editor).id("layer");
-    let desc = desc.placeholder("Add an optional description");
-    let desc = desc
-        .on_action(|e| {
-            act(move |a| {
-                let editor = a.new_pl_desc.as_mut().expect("an open editor");
-                editor.perform(e.clone());
-            })
-        })
-        .height(124)
-        .padding(8)
-        .size(14);
-    let desc = desc.style(move |t, s| {
-        let w = f32::from(u8::from(matches!(s, text_editor::Status::Focused { .. })));
-        let mut st = text_editor::default(t, s);
-        (st.background, st.placeholder, st.value) = (theme::MENU_HOVER.into(), SUB, TEXT);
-        (st.border, st.selection) = (
-            Border::default().color(edge).width(w).rounded(4.0),
-            theme::tint(0.3),
-        );
-        st
+}
+
+fn card<'a>(body: impl Into<El<'a>>, color: Color, radius: f32, size: [f32; 2]) -> El<'a> {
+    let card = container(body).width(size[0]).height(size[1]);
+    card.style(fill(color, radius)).into()
+}
+
+fn close_btn<'a>(size: f32) -> El<'a> {
+    let close = || Message::MenuClose;
+    layer_btn(tool_btn(icon(icon::X, size), close()), close(), 16.0)
+}
+
+fn answer<'a>(
+    label: &'static str,
+    shades: [Color; 3],
+    color: Color,
+    space: u16,
+    message: impl Into<Option<Message>>,
+) -> El<'a> {
+    let style = theme::solid(shades, color);
+    let answer = press(bold(label, 16.0), [14, space], style, None);
+    layer_btn(answer, message, 500.0)
+}
+
+fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool) -> El<'a> {
+    const WIDTH: f32 = 675.0 - 17.0 - 40.0 - 16.0 - 100.0;
+    let color = either(found.live, ACCENT, TEXT);
+    let name = ell(found.name, WIDTH, 16.0, Medium).color(color);
+    let by = (!found.by.is_empty()).then(|| ell(found.by, WIDTH, 14.0, Normal).color(SUB));
+    let kind = ["Artist", "Album", "Track", "Playlist"][found.kind];
+    let line = across![16;
+        cover(app, found.cover, 40.0, found.kind == ARTIST), down![0; name, by].width(Fill),
+        tag(txt(kind, 14.0), [4, 8])
+    ];
+    let line = line.height(Fill);
+    let shades = [either(chosen, 0.1, 0.0), 0.1, 0.1].map(tint);
+    let open = task(move |a| close_and(a, Some(found.open.clone())));
+    let line = press(line, [0, 17], theme::btn(shades, [TEXT; 3], 4.0), open);
+    line.width(675).height(64).into()
+}
+
+fn close_and(app: &mut App, message: Option<Message>) -> iced::Task<Message> {
+    let close = app.update(Message::MenuClose);
+    close.chain(iced::Task::batch(message.map(|m| app.update(m))))
+}
+
+fn quick_search(app: &App) -> El<'_> {
+    let rows = pages::quick(app);
+    let chosen = rows.get(app.quick_at);
+    let chosen = chosen.map(|found| (found.open.clone(), found.play.clone()));
+    let submit = task(move |a| {
+        let keys = iced::keyboard::Modifiers::from_bits_truncate(MODS.load(Relaxed));
+        let chosen = chosen.clone();
+        let chosen = chosen.map(|(open, play)| either(keys.shift(), play, open));
+        close_and(a, chosen)
     });
-    let art = cover(app, pl.map_or("", |p| &*p.cover), 180.0, false);
+    let style = |theme: &_, status| {
+        let mut style = theme::input([TEXT; 2], [CLEAR; 2], [0.0; 2], 24.0)(theme, status);
+        (style.value, style.icon, style.placeholder) = (BG, BG, color!(0x6a6a6a));
+        style.selection = BG.scale_alpha(0.2);
+        style
+    };
+    let find = app.quick.as_deref().unwrap_or("");
+    let field = big_search("What do you want to play?", find, LAYER, 2);
+    let field = field.on_submit(submit).style(style).padding(13);
+    let hint = |keys: &[&str], label: &'static str| {
+        let keys = keys.iter().map(|k| keycaps(k, 12.0, SUB).into());
+        across![4; Row::with_children(keys).spacing(4), txt(label, 12.0).color(SUB)]
+    };
+    let hints = row![
+        hint(&["\u{2191}", "\u{2193}"], "Navigate"),
+        container(hint(&["Enter"], "Open")).center_x(Fill),
+        hint(&["Shift", "Enter"], "Play"),
+    ];
+    let rows = rows.into_iter().enumerate();
+    let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_at));
+    let list = scroll(Column::with_children(rows).width(706)).id("quick list");
+    let head = down![16; field, container(hints).padding([0, 16])];
+    let body = down![16; head.padding(padding::right(16)), list.height(Fill)];
+    let height = (app.view_size().1 - 64.0).min(800.0);
+    let body = body.padding(padding::top(16).left(16));
+    card(body, color!(0x181818), 8.0, [722.0, height])
+}
+
+fn shortcuts(app: &App) -> El<'_> {
+    let keys = |id| {
+        let keys = key_label(app.binding(id));
+        keycaps(if keys.is_empty() { "Not set" } else { &keys }, 16.0, TEXT)
+    };
+    let line = |&(id, label, ..): &crate::app::KeyAction| {
+        let line = across![0; txt(label, 16.0).width(Fill), keys(id)];
+        line.height(32).into()
+    };
+    let mut actions = crate::app::KEYS.iter();
+    let groups = crate::app::KEY_GROUPS.iter().map(|&(name, count)| {
+        let lines = Column::with_children(actions.by_ref().take(count).map(line));
+        down![16; bold(name, 24.0), lines.spacing(16)].into()
+    });
+    let list = Column::with_children(groups).spacing(24);
+    let list = list.padding(padding::right(16));
+    let end = txt("to open or close this dialog.", 16.0);
+    let hint = across![6; txt("Press", 16.0), keys("shortcuts"), end];
+    let title = container(bold("Keyboard Shortcuts", 32.0)).center_y(42);
+    let close = container(close_btn(32.0)).align_right(Fill);
+    let body = down![0;
+        container(down![12; title, hint]).padding(Padding::new(24.0).top(23).bottom(18)),
+        pages::rule(), container(scroll(list).height(Fill)).padding(Padding::new(24.0).top(22))
+    ];
+    let body = stack![body, close.padding(padding::top(16).right(17))];
+    let height = (app.view_size().1 - 218.0).max(300.0);
+    card(body, ELEVATED, 4.0, [500.0, height])
+}
+
+fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
+    const PHOTO_HEIGHT: f32 = 432.0;
+    let Some((artist, _)) = app.data::<(Artist, Vec<Album>)>(&format!("artist:{id}")) else {
+        return Space::new().into();
+    };
+    let info = app.data::<Info>(&format!("info:{id}"));
+    let biography = info.map_or(String::new(), |i| pages::plain(&i.biography));
+    let photo = format!("b18:{}", app.artist_cover(id));
+    let photo = app.covers.get(&photo, 640).map(|handle| {
+        let photo = image(handle).width(Fill).height(PHOTO_HEIGHT);
+        let photo = photo.border_radius(border::Radius::new(8.0).bottom(0.0));
+        photo.content_fit(ContentFit::Fill)
+    });
+    let style = theme::solid([0.7, 0.8, 0.7].map(|alpha| BG.scale_alpha(alpha)), TEXT);
+    let x = square(icon(icon::X, 16.0).center(), 32.0, style, None);
+    let x = container(layer_btn(x, Message::MenuClose, 16.0)).align_right(Fill);
+    let photo = container(photo).width(Fill).height(PHOTO_HEIGHT);
+    let top = stack![photo, x.padding(16)];
+    let (albums, songs, plays) = (artist.album_count, artist.song_count, artist.play_count);
+    let counts = [(albums, "Albums"), (songs, "Songs"), (plays, "Plays")];
+    let counts = counts.into_iter().filter(|(count, _)| *count > 0);
+    let counts = counts
+        .map(|(count, label)| down![0; bold(fmt_n(count as usize), 32.0), sub(label, 14.0)].into());
+    let counts = Column::with_children(counts).spacing(40).width(180);
+    let body = row![counts, sub(biography, 16.0).width(Fill)].padding(40);
+    let size = [768.0, app.view_size().1 * 0.7];
+    card(scroll(down![0; top, body]), theme::PANEL, 8.0, size)
+}
+
+fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {
+    let value = song.get(key)?;
+    let plays = || u64::from(app.plays.get(id).copied().unwrap_or(0));
+    let content = match key {
+        "size" => format!("{:.1} MB", value.as_f64()? / 1e6),
+        "duration" => fmt_dur(value.as_f64()? as f32),
+        "created" | "played" => pages::date(value.as_str()?, false),
+        "playCount" => fmt_n(plays().max(value.as_u64()?) as usize),
+        "displayAlbumArtist" if song.get("displayArtist") == Some(value) => return None,
+        _ => value.as_str().map_or(value.to_string(), String::from),
+    };
+    let unit = match key {
+        "bitRate" => " kbps",
+        "samplingRate" => " Hz",
+        "bitDepth" => " bits",
+        "trackGain" | "albumGain" => " dB",
+        _ => "",
+    };
+    (!content.is_empty() && content != "0").then(|| content + unit)
+}
+
+fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
+    const GROUPS: &str = "Artist:Artist displayArtist,Album artist displayAlbumArtist;\
+        Composition & Lyrics:Composer displayComposer;\
+        Your listening:Plays playCount,Last played played,Added created;\
+        Song:Album album,Genre genre,Year year,Disc discNumber,Track track,\
+        Duration duration,BPM bpm,Comment comment;\
+        File:Format suffix,Bit rate bitRate,Sample rate samplingRate,Bit depth bitDepth,\
+        Channels channelCount,Size size,Track gain trackGain,Album gain albumGain,Path path";
+    let key = format!("song:{id}");
+    let song = app.data::<serde_json::Value>(&key);
+    let groups = GROUPS.split(';').filter_map(|group| {
+        let (name, fields) = group.split_once(':').expect("name and fields");
+        let mut fields = fields.split(',').filter_map(|field| {
+            let (label, key) = field.rsplit_once(' ').expect("label and key");
+            let content = txt(song_field(app, id, song?, key)?, 16.0);
+            let content = content.wrapping(text::Wrapping::WordOrGlyph);
+            Some(down![2; content, sub(label, 14.0)].into())
+        });
+        let fields = Column::with_children([fields.next()?]).extend(fields);
+        Some(down![16; bold(name, 20.0), fields.spacing(16)].into())
+    });
+    let error = app.data::<String>(&key).map(String::as_str);
+    let note = error.or(song.is_none().then_some("Loading the song details."));
+    let note = note.map(|note| sub(note, 14.0));
+    let list = Column::with_children(groups).push(note).spacing(32);
+    let list = scroll(list.padding(24).width(Fill)).height(Fill);
+    let title = song.and_then(|s| s["title"].as_str()).unwrap_or_default();
+    let head = row![bold("Song details", 24.0).width(Fill), close_btn(20.0)];
+    let head = down![0; head.align_y(Center), ell(title, 392.0, 16.0, Bold)];
+    let body = down![0; container(head).padding(24), pages::rule(), list];
+    card(body, theme::PANEL, 8.0, [440.0, 542.0])
+}
+
+fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
+    let strong = |words| Span::new(words).font(theme::figtree(Bold));
+    let name = strong(app.playlist(id).map_or("", |p| p.name.as_str()));
+    let cancel = ("Cancel", Message::MenuClose);
+    let (title, message, cancel, accept) = match (kind, &app.held) {
+        (ADD_DUPLICATES, Some(Message::PlAdd(playlist, ids))) => {
+            let saved = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{playlist}"));
+            let songs = saved.map_or(&[][..], |(_, songs)| songs);
+            let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
+            let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
+            let (what, all, accept) = match new.is_empty() {
+                true => ("This is", "Add anyway", ("Don't add", Message::MenuClose)),
+                false => {
+                    let add = Message::PlAdd(playlist.clone(), new);
+                    ("Some of these are", "Add all", ("Add new ones", add))
+                }
+            };
+            let what = Span::new(format!("{what} already in the playlist "));
+            let message = vec![what, name, Span::new(".")];
+            ("Already added", message, (all, Message::Confirm), accept)
+        }
+        (DELETE_PLAYLIST, _) => {
+            let (start, middle) = (Span::new("This will delete "), Span::new(" from "));
+            let message = vec![start, name, middle, strong("Your Library.")];
+            let delete = ("Delete", Message::PlDel(id.into()));
+            ("Delete from Your Library?", message, cancel, delete)
+        }
+        _ => {
+            let count = app.queue.len();
+            let message = format!("This removes the {count} songs that are in the queue now.");
+            let replace = ("Replace", Message::Confirm);
+            let message = vec![Span::new(message)];
+            ("Replace the queue?", message, cancel, replace)
+        }
+    };
+    let (shades, color) = match kind {
+        DELETE_PLAYLIST => ([color!(0xe91429), color!(0xd81326), color!(0xa60e1d)], TEXT),
+        _ => ([ACCENT, theme::ACCENT_HOVER, theme::ACCENT_DARK], BG),
+    };
+    let cancel = answer(cancel.0, [CLEAR; 3], BG, 0, cancel.1);
+    let accept = answer(accept.0, shades, color, 32, accept.1);
+    let buttons = across![16; pages::spring(), cancel, accept];
+    let message = Rich::<(), Message>::with_spans(message).size(14).color(BG);
+    let title = bold(title, 24.0).color(BG);
+    let body = down![0; title, message, buttons.padding(padding::top(24))];
+    let body = container(body.spacing(8).width(420).padding(32));
+    body.style(fill(TEXT, 8.0)).into()
+}
+
+fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
+    let name = app.new_pl.trim();
+    let editor = app.new_pl_desc.as_ref().expect("an open editor");
+    let public = app.new_pl_public;
+    let save = (!name.is_empty()).then(|| {
+        let description = editor.text().trim().to_string();
+        Message::Edit(id.into(), name.into(), description, public)
+    });
+    let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
+    let name = text_input("Add a name", &app.new_pl).id(LAYER);
+    let name = name.on_input(|name| act(move |a| a.new_pl.clone_from(&name)));
+    let name = name.on_submit_maybe(save.clone()).style(style);
+    let name = name.padding(11).size(14);
+    let error = || txt("Enter a name.", 12.0).color(theme::ERR);
+    let error = save.is_none().then(error);
+    let edit = |action: text_editor::Action| {
+        act(move |a| {
+            let editor = a.new_pl_desc.as_mut().expect("an open editor");
+            editor.perform(action.clone());
+        })
+    };
+    let style = |_: &_, status| {
+        let focused = matches!(status, text_editor::Status::Focused { .. });
+        let edge = border::rounded(4).color(GREY);
+        text_editor::Style {
+            background: theme::MENU_HOVER.into(),
+            border: edge.width(f32::from(focused)),
+            placeholder: SUB,
+            value: TEXT,
+            selection: tint(0.3),
+        }
+    };
+    let description = text_editor(editor).id(LAYER).on_action(edit);
+    let description = description.placeholder("Add an optional description");
+    let description = description.height(124).padding(8).size(14).style(style);
+    let fields = down![16; down![6; name, error], description];
+    let art = app.playlist(id).map_or("", |p| &*p.cover);
+    let art = cover(app, art, 180.0, false);
+    let fields = row![art, fields].spacing(16).padding(padding::right(9));
+    let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
+    let top = down![24; head, fields];
+    let glyph = either(public, icon::LOCK, icon::GLOBE);
+    let label = either(public, "Make private", "Make public");
+    let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
+    let flip = theme::pill_btn(label, act(|a| a.new_pl_public ^= true));
+    let flip = flip.padding(Padding::new(6.0).left(11).right(15));
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
-    let (c, label) = [(i::GLOBE, "Make public"), (i::LOCK, "Make private")][usize::from(public)];
-    let flip = act(|a| a.new_pl_public ^= true);
-    let flip = theme::pill_btn(row![i(c, 16.0), bold(label, 14.0)].spacing(8), flip);
-    let flip = grow(
-        flip.padding(iced::Padding::new(6.0).left(11).right(15)),
-        0.0,
-    );
-    let save = row![
-        flip,
-        Space::new().width(Fill),
-        action("Save", white, BG, 32, ok)
-    ];
-    let save = save.align_y(Center);
-    let head = row![bold("Edit details", 24.0).width(Fill), close].align_y(Center);
-    let fields = row![art, column![name, desc].spacing(16)].spacing(16);
-    let fields = fields.padding(padding::right(9));
-    let body = column![
-        column![head, fields].spacing(24),
-        save.padding(padding::right(9))
-    ];
-    let body = body.spacing(8).width(524);
-    let body = body.padding(iced::Padding::new(24.0).top(22).right(15));
-    container(body).style(style).into()
+    let save = answer("Save", white, BG, 32, save);
+    let buttons = across![0; grow(flip, 0.0), pages::spring(), save];
+    let body = down![8; top, buttons.padding(padding::right(9))].width(524);
+    let body = body.padding(Padding::new(24.0).top(22).right(15));
+    container(body).style(fill(MENU, 8.0)).into()
 }

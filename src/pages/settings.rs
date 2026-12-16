@@ -1,348 +1,328 @@
 use super::*;
-use iced::widget::column;
-
-pub(super) fn pick<'a, T: Clone + Send + Sync + 'static>(
-    opts: impl IntoIterator<Item = (T, impl Into<String>)>,
-    cur: impl PartialEq<T>,
-    f: fn(&mut Settings, T),
-) -> El<'a> {
-    let opts: Vec<(T, String)> = opts.into_iter().map(|(v, l)| (v, l.into())).collect();
-    let on = opts.iter().find(|o| cur == o.0).map(|o| o.1.clone());
-    let labels: Vec<String> = opts.iter().map(|o| o.1.clone()).collect();
-    let find = move |l: String| opts.iter().find(|o| o.1 == l).expect("an option").0.clone();
-    let p = pick_list(labels, on, move |l| set(f, find(l)));
-    let p = p.placeholder("The saved value is not available");
-    let p = p.text_size(14).padding(Padding::from([7, 12]).left(16));
-    let p = p.handle(pick_list::Handle::Static(pick_list::Icon {
-        font: theme::LUCIDE,
-        code_point: i::DOWN,
-        size: Some(16.into()),
-        line_height: Default::default(),
-        shaping: Default::default(),
-    }));
-    let p = p.width(271).style(theme::pick(false));
-    p.menu_style(theme::pick_menu).into()
-}
+use std::ops::RangeInclusive;
 
 pub(super) fn devices(app: &App) -> Vec<(String, String)> {
     let found = app.data::<Vec<(String, String)>>("devices");
+    let default = (String::new(), "System default".into());
     let found = found.into_iter().flatten().cloned();
-    std::iter::once((String::new(), "System default".into()))
-        .chain(found)
-        .collect()
+    std::iter::once(default).chain(found).collect()
 }
 
-pub(super) fn settings<'a>(app: &'a App) -> El<'a> {
-    let st = &app.cfg.settings;
-    let num = |v: f32, r: RangeInclusive<f32>, f: fn(&mut Settings, f32), unit: &str| {
-        let step = [0.1f32, 1.0][usize::from(*r.start() >= 1.0)];
-        let label = match *r.start() < 0.0 {
-            true => format!("{v:+.1}{unit}"),
-            false => format!("{v:.p$}{unit}", p = usize::from(step < 1.0)),
-        };
-        let s = slider(r, v, move |x| set(f, x)).step(step);
-        let label = sub(label, 14.0).width(56).align_x(Right);
-        let r = row![s.width(200).style(theme::seek), label];
-        El::from(r.spacing(12).align_y(Center))
+fn choice_box<'a, T: Clone + Send + Sync + 'static>(
+    options: impl IntoIterator<Item = (T, impl Into<String>)>,
+    saved: impl PartialEq<T>,
+    change: fn(&mut Settings, T),
+) -> El<'a> {
+    let options = options.into_iter();
+    let options = options.map(|(option, label)| (option, label.into()));
+    let options: Vec<(T, String)> = options.collect();
+    let shown = options.iter().find(|(option, _)| saved == *option);
+    let shown = shown.map(|(_, label)| label.clone());
+    let labels: Vec<_> = options.iter().map(|(_, label)| label.clone()).collect();
+    let select = move |label| {
+        let chosen = options.iter().find(|(_, l)| *l == label);
+        set(change, chosen.expect("an option").0.clone())
     };
-    let q = app.pl_find.as_deref().unwrap_or_default().to_lowercase();
-    let matches = |label: &str| contains(label, &q);
-    let mut visible: Vec<El<'a>> = Vec::new();
-    let mut section = Some("Playback");
-    let mut push = |section: &mut Option<&'static str>, row: El<'a>| {
-        if let Some(t) = section.take() {
-            let h = bold(t, 16.0).line_height(text::LineHeight::Absolute(22.0.into()));
-            visible.push(
-                container(h)
-                    .padding(padding::top(PAD - 4.0).bottom(4))
-                    .into(),
-            );
+    let arrow = pick_list::Icon {
+        font: theme::LUCIDE,
+        code_point: icon::DOWN,
+        size: Some(16.into()),
+        line_height: Default::default(),
+        shaping: Default::default(),
+    };
+    let pick = pick_list(labels, shown, select).handle(pick_list::Handle::Static(arrow));
+    let pick = pick.placeholder("The saved value is not available");
+    let pick = pick.padding(Padding::from([7, 12]).left(16)).text_size(14);
+    let pick = pick.style(theme::pick(false)).menu_style(theme::pick_menu);
+    pick.width(271).into()
+}
+
+fn number_box<'a>(
+    number: f32,
+    range: RangeInclusive<f32>,
+    unit: &str,
+    change: fn(&mut Settings, f32),
+) -> El<'a> {
+    let least = *range.start();
+    let label = match least {
+        ..0.0 => format!("{number:+.1}{unit}"),
+        0.0..1.0 => format!("{number:.1}{unit}"),
+        _ => format!("{number:.0}{unit}"),
+    };
+    let slider = slider(range, number, move |number| set(change, number));
+    let slider = slider.step(either(least >= 1.0, 1.0f32, 0.1));
+    let slider = slider.width(200).style(theme::seek);
+    across![12; slider, sub(label, 14.0).width(56).align_x(Right)].into()
+}
+
+struct Form<'a> {
+    find: String,
+    section: Option<&'static str>,
+    rows: Vec<El<'a>>,
+}
+
+impl<'a> Form<'a> {
+    fn push(&mut self, row: impl Into<El<'a>>) {
+        self.rows.extend(self.section.take().map(|title| {
+            let title = bold(title, 16.0).line_height(theme::line_height(22.0));
+            let title = container(title).padding(padding::top(PAD - 4.0).bottom(4));
+            title.into()
+        }));
+        self.rows.push(row.into());
+    }
+    fn line(&mut self, label: impl Into<Cow<'a, str>>, control: impl Into<El<'a>>) {
+        let label = label.into();
+        if contains(&label, &self.find) {
+            let label = sub(label, 14.0).width(Fill).height(24).align_y(Center);
+            self.push(across![0; label, control.into()].padding([4, 0]));
         }
-        visible.push(row);
+    }
+}
+
+fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
+    use serde_json::{Map, Value, from_str, from_value, to_value};
+    let known = to_value(old).expect("settings are JSON");
+    let new: Map<String, Value> = from_str(text).map_err(|e| e.to_string())?;
+    if !new.keys().any(|key| known.get(key).is_some()) {
+        return Err("The text has no known setting.".into());
+    }
+    let mut new: Settings = from_value(new.into()).map_err(|e| e.to_string())?;
+    new.check()?;
+    (new.window, new.device) = (old.window, old.device.clone());
+    Ok(new)
+}
+
+fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
+    match parse_settings(&text.unwrap_or_default(), &app.cfg.settings) {
+        Ok(new) => {
+            app.volume = new.volume;
+            let old = std::mem::replace(&mut app.cfg.settings, new);
+            let save = app.settings(old);
+            iced::Task::batch([save, app.toast("Applied the settings from the clipboard.")])
+        }
+        Err(error) => app.toast(&format!(
+            "The clipboard does not contain Navify settings. {error}"
+        )),
+    }
+}
+
+fn shortcut_btn<'a>(app: &App, id: &'static str) -> El<'a> {
+    let recording = app.recording == Some(id);
+    let keys = crate::app::key_label(app.binding(id));
+    let label = match keys.is_empty() {
+        _ if recording => "Press a key".into(),
+        true => "Not set".into(),
+        false => keys,
     };
-    macro_rules! line {
-        ($label:expr, $control:expr $(,)?) => {{
-            let label = $label;
-            if matches(&label) {
-                let t = sub(label, 14.0).width(Fill).height(24);
-                let r = row![t.align_y(Center), $control].align_y(Center);
-                push(&mut section, r.padding([4, 0]).into());
-            }
-        }};
-    }
-    macro_rules! num {
-        ($label:expr, $f:ident, $r:expr, $unit:expr) => {
-            line!($label, num(st.$f, $r, |s, v| s.$f = v, $unit))
+    let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
+    let shades = either(recording, [ACCENT; 3], shades);
+    let style = theme::solid(shades, either(recording, BG, TEXT));
+    let record = act(move |a| a.recording = (!recording).then_some(id));
+    press(bold(label, 12.0), [6, 12], style, record).into()
+}
+
+pub(super) fn settings(app: &App) -> El<'_> {
+    let settings = &app.cfg.settings;
+    let find = app.pl_find.as_deref().unwrap_or_default().to_lowercase();
+    let mut form = Form {
+        find,
+        section: None,
+        rows: Vec::new(),
+    };
+    macro_rules! number {
+        ($label:expr, $field:ident, $range:expr, $unit:expr) => {
+            let number = number_box(settings.$field, $range, $unit, |s, v| s.$field = v);
+            form.line($label, number)
         };
     }
-    macro_rules! pick {
-        ($label:expr, $o:expr, $f:ident) => {
-            line!($label, pick($o, st.$f.clone(), |s, v| s.$f = v.into()))
+    macro_rules! choice {
+        ($label:expr, $field:ident, $options:expr) => {
+            let saved = settings.$field.clone();
+            let choice = choice_box($options, saved, |s, v| s.$field = v.into());
+            form.line($label, choice)
         };
     }
-    macro_rules! on {
-        ($label:expr, $f:ident) => {
-            line!($label, theme::switch(st.$f, set(|s, b| s.$f = b, !st.$f)))
+    macro_rules! toggle {
+        ($label:expr, $field:ident) => {
+            let flip = set(|s, on| s.$field = on, !settings.$field);
+            form.line($label, theme::switch(settings.$field, flip))
         };
     }
-    let formats = [
-        ("", "Original"),
-        ("mp3", "MP3"),
-        ("opus", "Opus"),
-        ("aac", "AAC"),
-    ];
-    let modes = [
-        (0u8, "Play now"),
-        (3, "Add next"),
-        (2, "Add to the end"),
-        (1, "Shuffle"),
-    ];
-    let gain = [("off", "Off"), ("track", "Track"), ("album", "Album")];
-    let by = [(false, "Part of the track"), (true, "Time played")];
-    pick!("Output device", devices(app), device);
-    pick!("ReplayGain", gain, replaygain);
-    num!("Preamp", preamp_db, -15.0..=15.0, " dB");
-    num!(
-        "Gain for tracks without ReplayGain",
-        fallback_db,
-        -15.0..=15.0,
-        " dB"
-    );
-    on!("Limit the gain to stop clipping", rg_clip);
-    num!("Crossfade", crossfade_secs, 0.0..=12.0, " s");
-    num!(
-        "Seek step for keys and media controls",
-        seek_secs,
-        1.0..=30.0,
-        " s"
-    );
-    num!(
-        "Volume step for keys and the mouse wheel",
-        vol_step,
-        1.0..=25.0,
-        "%"
-    );
-    pick!(
-        "Action of the play buttons and double-click",
-        modes,
-        play_mode
-    );
-    section = Some("Queue");
-    on!("Ask before you replace the queue", confirm_queue);
-    line!("Do not add songs with these words (use commas)", {
-        let skip = text_input("live, remix, intro", &st.queue_skip);
-        let skip = skip.on_input(|v| set(|s, v| s.queue_skip = v, v));
-        let skip = skip.on_submit(Message::Noop).width(271);
-        let skip = skip.style(theme::input([ELEVATED; 2], [GREY; 2], [0.0, 1.0], 4.0));
-        skip.padding([7, 12]).size(14)
-    });
-    let rates = [0u32, 320, 256, 192, 128, 96].into_iter().map(|b| match b {
-        0 => (b, "No limit".into()),
-        b => (b, format!("{b} kbps")),
-    });
-    section = Some("Streaming");
-    pick!("Transcode format", formats, transcode_format);
-    pick!("Maximum bitrate", rates, transcode_max_bitrate);
-    section = Some("Library");
-    on!("Sync the play queue with the server", queue_sync);
-    on!("Send played tracks to the server (scrobble)", scrobble);
-    pick!("Scrobble by", by, scrobble_by_time);
-    if st.scrobble_by_time {
-        num!("Scrobble after", scrobble_secs, 10.0..=600.0, " s");
+
+    form.section = Some("Playback");
+    choice! { "Output device", device, devices(app) }
+    choice! { "ReplayGain", replaygain, [("off", "Off"), ("track", "Track"), ("album", "Album")] }
+    number! { "Preamp", preamp_db, -15.0..=15.0, " dB" }
+    number! { "Gain for tracks without ReplayGain", fallback_db, -15.0..=15.0, " dB" }
+    toggle! { "Limit the gain to stop clipping", rg_clip }
+    number! { "Crossfade", crossfade_secs, 0.0..=12.0, " s" }
+    number! { "Seek step for keys and media controls", seek_secs, 1.0..=30.0, " s" }
+    number! { "Volume step for keys and the mouse wheel", vol_step, 1.0..=25.0, "%" }
+    let acts = pairs! { 0u8 => "Play now", 3 => "Add next", 2 => "Add to the end", 1 => "Shuffle" };
+    choice! { "Action of the play buttons and double-click", play_mode, acts }
+
+    form.section = Some("Queue");
+    toggle! { "Ask before you replace the queue", confirm_queue }
+    let skip = text_input("live, remix, intro", &settings.queue_skip);
+    let skip = skip.on_input(|words| set(|s, words| s.queue_skip = words, words));
+    let skip = skip.on_submit(Message::Noop).width(271);
+    let skip = skip.style(theme::input([ELEVATED; 2], [GREY; 2], [0.0, 1.0], 4.0));
+    let skip = skip.padding([7, 12]).size(14);
+    form.line("Do not add songs with these words (use commas)", skip);
+
+    form.section = Some("Streaming");
+    let formats = pairs! { "" => "Original", "mp3" => "MP3", "opus" => "Opus", "aac" => "AAC" };
+    choice! { "Transcode format", transcode_format, formats }
+    let label = |rate| either(rate == 0, "No limit".into(), format!("{rate} kbps"));
+    let rates = [0u32, 320, 256, 192, 128, 96].map(|rate| (rate, label(rate)));
+    choice! { "Maximum bitrate", transcode_max_bitrate, rates }
+
+    form.section = Some("Library");
+    toggle! { "Sync the play queue with the server", queue_sync }
+    toggle! { "Send played tracks to the server (scrobble)", scrobble }
+    let units = [(false, "Part of the track"), (true, "Time played")];
+    choice! { "Scrobble by", scrobble_by_time, units }
+    if settings.scrobble_by_time {
+        number! { "Scrobble after", scrobble_secs, 10.0..=600.0, " s" }
     } else {
-        num!("Scrobble after", scrobble_pct, 10.0..=100.0, "%");
+        number! { "Scrobble after", scrobble_pct, 10.0..=100.0, "%" }
     }
-    section = Some("Display");
-    let zooms = Settings::ZOOMS
-        .into_iter()
-        .map(|z| (z, format!("{:.0}%", z * 100.0)));
-    pick!("Zoom", zooms, zoom);
-    on!(
-        "Show artist banners from TheAudioDB (this sends artist names to TheAudioDB)",
-        banners
-    );
-    on!("Show the rating column", ratings);
-    on!("Show the play count column", plays);
-    on!("Smooth scrolling", smooth);
-    on!("Scroll the lyrics with the track", lyrics_follow);
-    num!(
-        "Lyrics offset (positive shows the lines later)",
-        lyrics_offset,
-        -5.0..=5.0,
-        " s"
-    );
-    num!(
-        "Lyrics text size in a narrow window",
-        lyrics_size,
-        20.0..=48.0,
-        " px"
-    );
-    pick!(
-        "Lyrics alignment",
-        [(0u8, "Left"), (1, "Center"), (2, "Right")],
-        lyrics_align
-    );
-    let none = [" (no system tray found)", ""][usize::from(app.tray_host)];
-    on!(
-        format!("Keep Navify in the system tray when you close the window{none}"),
-        tray
-    );
-    on!("Start minimized", start_min);
-    on!("Show a notification when a new track starts", notify);
-    on!("Keep the computer awake while music plays", awake);
-    on!("Hide in the tray when you minimize the window", min_tray);
-    section = Some("Keyboard shortcuts");
-    for &(id, name, ..) in &crate::app::KEYS {
-        line!(name, {
-            let on = app.recording == Some(id);
-            let label = match crate::app::key_label(app.binding(id)) {
-                _ if on => "Press a key".to_string(),
-                c if c.is_empty() => "Not set".to_string(),
-                c => c,
-            };
-            let idle = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
-            let bg = [idle, [ACCENT; 3]][usize::from(on)];
-            let b = button(bold(label, 12.0)).padding([6, 12]);
-            let b = b.style(theme::solid(bg, [TEXT, BG][usize::from(on)]));
-            b.on_press(act(move |a| a.recording = (!on).then_some(id)))
-        });
+
+    form.section = Some("Display");
+    let zooms = Settings::ZOOMS.map(|zoom| (zoom, format!("{:.0}%", zoom * 100.0)));
+    choice! { "Zoom", zoom, zooms }
+    toggle! { "Show artist banners from TheAudioDB (this sends artist names to TheAudioDB)", banners }
+    toggle! { "Show the rating column", ratings }
+    toggle! { "Show the play count column", plays }
+    toggle! { "Smooth scrolling", smooth }
+    toggle! { "Scroll the lyrics with the track", lyrics_follow }
+    number! { "Lyrics offset (positive shows the lines later)", lyrics_offset, -5.0..=5.0, " s" }
+    number! { "Lyrics text size in a narrow window", lyrics_size, 20.0..=48.0, " px" }
+    choice! { "Lyrics alignment", lyrics_align, [(0u8, "Left"), (1, "Center"), (2, "Right")] }
+    let no_host = either(app.tray_host, "", " (no system tray found)");
+    toggle! { format!("Keep Navify in the system tray when you close the window{no_host}"), tray }
+    toggle! { "Start minimized", start_min }
+    toggle! { "Show a notification when a new track starts", notify }
+    toggle! { "Keep the computer awake while music plays", awake }
+    toggle! { "Hide in the tray when you minimize the window", min_tray }
+
+    form.section = Some("Keyboard shortcuts");
+    for &(id, label, ..) in &crate::app::KEYS {
+        form.line(label, shortcut_btn(app, id));
     }
-    let reset = pill(bold("Reset", 14.0), set(|s, ()| s.keys.clear(), ()));
-    line!("Use the default shortcuts", reset);
-    section = Some("Servers");
-    for s in &app.cfg.servers {
-        if !q.is_empty() && !matches(&format!("{} {}", s.name, s.url)) {
+    let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
+    form.line("Use the default shortcuts", reset);
+
+    form.section = Some("Servers");
+    for server in &app.cfg.servers {
+        if !contains(&format!("{} {}", server.name, server.url), &form.find) {
             continue;
         }
-        let active = app.cfg.active.as_ref() == Some(&s.id);
-        let who = sub(format!("{}{DOT}{}", s.user, s.url), 14.0);
-        let info = column![txt(&s.name, 14.0), who].spacing(2).width(Fill);
-        let out = active.then(|| pill(bold("Log out", 14.0), Message::LogOut));
-        push(
-            &mut section,
-            row![info, out].align_y(Center).height(56).into(),
-        );
+        let address = format!("{}{DOT}{}", server.user, server.url);
+        let info = down![2; txt(&server.name, 14.0), sub(address, 14.0)];
+        let is_active = app.cfg.active.as_ref() == Some(&server.id);
+        let log_out = is_active.then(|| pill("Log out", Message::LogOut));
+        form.push(across![0; info.width(Fill), log_out].height(56));
     }
-    let mb = |b: u64| b as f32 / 1_048_576.0;
-    let disk = mb(app.data::<u64>("disk").copied().unwrap_or(0));
-    let memory = mb(app.covers.bytes as u64);
+
+    form.section = Some("Storage");
+    let megabytes = |bytes: u64| bytes as f32 / 1_048_576.0;
+    let disk = megabytes(app.data::<u64>("disk").copied().unwrap_or(0));
+    let memory = megabytes(app.covers.bytes as u64);
     let cache = format!("{disk:.1} MB on disk, {memory:.1} MB in memory");
-    let cache = sub(cache, 14.0);
-    let clear = pill(bold("Clear", 14.0), Message::ClearCache);
-    let cache = row![cache, clear].spacing(16).align_y(Center);
-    let version = sub(env!("CARGO_PKG_VERSION"), 14.0);
+    let cache = row![sub(cache, 14.0), pill("Clear", Message::ClearCache)];
+    form.line("Cover cache", cache.spacing(16).align_y(Center));
     let copy = task(|a| {
-        let json = serde_json::to_string_pretty(&a.cfg.settings).expect("settings are JSON");
-        iced::Task::batch([
-            iced::clipboard::write(json),
-            a.toast("Copied the settings to the clipboard."),
-        ])
+        let settings = serde_json::to_string_pretty(&a.cfg.settings);
+        let copy = iced::clipboard::write(settings.expect("settings are JSON"));
+        iced::Task::batch([copy, a.toast("Copied the settings to the clipboard.")])
     });
-    let paste = task(|_| {
-        iced::clipboard::read().map(|t| {
-            task(move |a| {
-                use serde_json::{Map, Value, from_str, from_value, to_value};
-                let old = to_value(&a.cfg.settings).expect("settings are JSON");
-                let new = from_str::<Map<String, Value>>(t.as_deref().unwrap_or_default());
-                let new = new.map_err(|e| e.to_string()).and_then(|m| {
-                    match m.keys().any(|k| old.get(k).is_some()) {
-                        true => from_value::<Settings>(m.into()).map_err(|e| e.to_string()),
-                        false => Err("The text has no known setting.".into()),
-                    }
-                });
-                match new.and_then(|n| n.check().map(|()| n).map_err(String::from)) {
-                    Ok(mut new) => {
-                        let s = &a.cfg.settings;
-                        (new.window, new.device) = (s.window, s.device.clone());
-                        a.volume = new.volume;
-                        let old = std::mem::replace(&mut a.cfg.settings, new);
-                        iced::Task::batch([
-                            a.settings(old),
-                            a.toast("Applied the settings from the clipboard."),
-                        ])
-                    }
-                    Err(e) => a.toast(&format!(
-                        "The clipboard does not contain Navify settings. {e}"
-                    )),
-                }
-            })
-        })
-    });
-    let copy = pill(bold("Copy", 14.0), copy);
-    let io = row![copy, pill(bold("Paste", 14.0), paste)].spacing(8);
-    section = Some("Storage");
-    line!("Cover cache", cache);
-    line!("Copy the settings to the clipboard, or paste them", io);
-    section = Some("About");
-    line!("Version", version);
-    let bottom = iced::widget::tooltip::Position::Bottom;
-    let shut = |m| tip(icon_btn(i::SEARCH, 16.0, m), "Search settings", bottom);
-    let find = find_box(app, "Search settings", "setfind", 240.0, shut);
-    let title = row![bold("Settings", 32.0), Space::new().width(Fill), find];
+    let apply = |text: Option<String>| task(move |a| apply_settings(a, text.clone()));
+    let paste = task(move |_| iced::clipboard::read().map(apply));
+    let label = "Copy the settings to the clipboard, or paste them";
+    let share = row![pill("Copy", copy), pill("Paste", paste)];
+    form.line(label, share.spacing(8));
+
+    form.section = Some("About");
+    form.line("Version", sub(env!("CARGO_PKG_VERSION"), 14.0));
+    let search = |open| {
+        let open = icon_btn(icon::SEARCH, 16.0, open);
+        tip(open, "Search settings", tooltip::Position::Bottom)
+    };
+    let search = find_box(app, "Search settings", "setfind", 240.0, search);
+    let title = row![bold("Settings", 32.0), spring(), search];
     let title = container(title.height(55)).padding(padding::bottom(4));
-    let none = visible.is_empty().then(|| {
-        let t = sub(format!("No settings match \"{q}\""), 16.0);
-        container(t).padding(padding::top(PAD)).into()
+    let none = form.rows.is_empty().then(|| {
+        let none = sub(format!("No settings match \"{}\"", form.find), 16.0);
+        container(none).padding(padding::top(PAD))
     });
-    let col = column![title].extend(visible).extend(none).max_width(836);
-    container(col).padding(32).center_x(Fill).into()
+    let body = down![0; title].extend(form.rows).push(none).max_width(836);
+    container(body).padding(32).center_x(Fill).into()
+}
+
+const FORM_WIDTH: f32 = 324.0;
+
+fn login_field<'a>(
+    label: &'static str,
+    content: &str,
+    id: &'static str,
+    change: fn(&mut Login, String),
+) -> El<'a> {
+    let shades = [theme::PANEL; 2];
+    let field = text_input("", content).id(id);
+    let field = field.on_input(move |text| act(move |a| change(&mut a.login, text.clone())));
+    let field = field.on_submit(Message::LSubmit);
+    let field = field.secure(label == "Password");
+    let field = field.style(theme::input(shades, [theme::FIELD, TEXT], [1.0, 2.0], 4.0));
+    let field = field.padding(13).size(16);
+    down![8; bold(label, 14.0), field.line_height(theme::line_height(20.0))].into()
+}
+
+fn saved_servers(app: &App) -> Column<'_, Message> {
+    let servers = app.cfg.servers.iter().map(|server| {
+        let drop = Message::DropServer(server.id.clone());
+        let drop_btn = focus_btn(icon_btn(icon::X, 14.0, drop.clone()), drop, 14.0);
+        let face = avatar(&server.user, 40.0).into();
+        let line = media(face, &server.name, &server.user, FORM_WIDTH - 120.0, TEXT);
+        let pick = Message::UseServer(server.id.clone());
+        let server = press(line.push(drop_btn), 8, theme::track(0.0), pick.clone());
+        focus_btn(server.width(Fill), pick, 4.0)
+    });
+    let title = down![0; bold("Saved servers", 14.0)];
+    title.extend(servers).spacing(4).width(FORM_WIDTH)
 }
 
 pub fn login(app: &App) -> El<'_> {
-    let l = &app.login;
-    const W: f32 = 324.0;
-    let field = |label: &'static str, v: &str, n: u8, f: fn(&mut Login, String)| -> El<'_> {
-        let style = theme::input([theme::PANEL; 2], [theme::FIELD, TEXT], [1.0, 2.0], 4.0);
-        let input = text_input("", v).id(format!("login{n}"));
-        let input = input.on_input(move |s| act(move |a| f(&mut a.login, s.clone())));
-        let input = input.on_submit(Message::LSubmit).secure(n == 2);
-        let input = input.style(style).padding(13).size(16);
-        let input = input.line_height(text::LineHeight::Absolute(20.0.into()));
-        column![bold(label, 14.0), input].spacing(8).into()
-    };
-    let saved = app.cfg.servers.iter().map(|s| -> El<'_> {
-        let avatar = avatar(&s.user, 40.0);
-        let drop = Message::DropServer(s.id.clone());
-        let drop = focusable(icon_btn(i::X, 14.0, drop.clone()), Some(drop), 14.0, None);
-        let body = media(avatar.into(), &s.name, &s.user, W - 120.0, TEXT).push(drop);
-        let pick = Message::UseServer(s.id.clone());
-        let b = button(body).padding(8).width(Fill);
-        let b = b.style(theme::track(0.0));
-        focusable(b.on_press(pick.clone()), Some(pick), 4.0, None)
+    let login = &app.login;
+    let error = (!login.error.is_empty()).then(|| {
+        let error = row![icon(icon::X, 16.0), txt(&login.error, 14.0)].spacing(12);
+        let error = container(error.align_y(Center)).padding(12);
+        error.width(Fill).style(fill(theme::RED, 4.0))
     });
-    let error = (!l.error.is_empty()).then(|| {
-        let r = row![i(i::X, 16.0), txt(&l.error, 14.0)].spacing(12);
-        let r = container(r.align_y(Center)).padding(12).width(Fill);
-        r.style(fill(theme::RED, 4.0))
-    });
-    let has = !app.cfg.servers.is_empty();
-    let saved = column![bold("Saved servers", 14.0)].extend(saved);
-    let saved = saved.spacing(4).width(W);
     let flip = || act(|a| a.login.remember = !a.login.remember);
-    let label = txt("Remember password", 14.0);
-    let remember = row![theme::switch(l.remember, flip()), label].spacing(12);
+    let switch = theme::switch(login.remember, flip());
+    let remember = row![switch, txt("Remember password", 14.0)].spacing(12);
     let remember = btn(remember.align_y(Center), flip());
-    let go = (!l.busy).then_some(Message::LSubmit);
-    let label = bold(if l.busy { "Wait…" } else { "Log In" }, 16.0).color(BG);
-    let submit = button(label.center().width(Fill)).style(theme::accent);
-    let submit = submit.width(Fill).padding(14).on_press_maybe(go.clone());
-    let form = column![
-        field("Server address", &l.url, 0, |l, v| l.url = v),
-        field("Username", &l.user, 1, |l, v| l.user = v),
-        field("Password", &l.pass, 2, |l, v| l.pass = v),
-        focusable(remember, Some(flip()), 4.0, None),
-        focusable(submit, go, 500.0, None),
+    let submit = (!login.busy).then_some(Message::LSubmit);
+    let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
+    let label = label.color(BG).center().width(Fill);
+    let submit_btn = press(label, 14, theme::accent(), submit.clone()).width(Fill);
+    let form = down![16;
+        login_field("Server address", &login.url, "login0", |l, v| l.url = v),
+        login_field("Username", &login.user, "login1", |l, v| l.user = v),
+        login_field("Password", &login.pass, "login2", |l, v| l.pass = v),
+        focus_btn(remember, flip(), 4.0), focus_btn(submit_btn, submit, 500.0)
     ];
+    let has_servers = !app.cfg.servers.is_empty();
     let title = bold("Log in to navify", 48.0).line_height(1.1);
-    let title = title.align_x(Center);
-    let logo = container(i(i::MUSIC, 36.0)).padding(8);
-    let card = column![logo, title, error, has.then_some(saved), has.then(rule)];
-    let card = card.push(form.spacing(16).width(W)).spacing(32);
-    let width = (app.view_size().0 - 64.0).clamp(W + 64.0, 734.0);
-    let card = container(card.align_x(Center)).padding([40, 32]);
-    let card = card.width(width).center_x(Fill);
-    let card = card.max_width(734).style(fill(theme::PANEL, 8.0));
-    let page = container(card).center_x(Fill).padding(32);
-    let page = scroll(page).height(Fill);
-    back(&[(0.0, color!(0x2a2a2a)), (1.0, BG)], 0.0, page)
+    let card = down![0;
+        container(icon(icon::MUSIC, 36.0)).padding(8), title.align_x(Center), error,
+        has_servers.then(|| saved_servers(app)), has_servers.then(rule), form.width(FORM_WIDTH)
+    ];
+    let width = (app.view_size().0 - 64.0).clamp(FORM_WIDTH + 64.0, 734.0);
+    let card = container(card.spacing(32).align_x(Center)).padding([40, 32]);
+    let card = card.width(width).center_x(Fill).max_width(734);
+    let card = card.style(fill(theme::PANEL, 8.0));
+    let page = scroll(container(card).center_x(Fill).padding(32)).height(Fill);
+    back(&[(0.0, theme::CHIP), (1.0, BG)], None, page)
 }
