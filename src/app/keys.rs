@@ -73,8 +73,11 @@ impl App {
                 return Some(op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y }));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
-            (_, "ArrowUp") if open => Message::Arrow(true),
-            (_, "ArrowDown") if open => Message::Arrow(false),
+            (_, "ArrowUp" | "ArrowDown") if open => {
+                let mut mods = Modifiers::empty();
+                mods.set(Modifiers::SHIFT, combo.contains("Shift+"));
+                Message::Arrow(key == "ArrowUp", mods)
+            }
             (_, "Enter") if open && self.menu.is_none() => {
                 let (key, row) = self.sel.clone()?;
                 Message::PlayAt(key, row)
@@ -87,7 +90,7 @@ impl App {
         let repeats = matches!(
             message,
             Message::Step(..)
-                | Message::Arrow(_)
+                | Message::Arrow(..)
                 | Message::Prev
                 | Message::Next(_)
                 | Message::Back
@@ -202,6 +205,10 @@ keys! {
 pub static DOWN: AtomicBool = AtomicBool::new(false);
 pub static STILL: AtomicBool = AtomicBool::new(false);
 pub static MODS: AtomicU32 = AtomicU32::new(0);
+pub fn pressed_mods() -> Modifiers {
+    Modifiers::from_bits_truncate(MODS.load(Relaxed))
+}
+
 pub static CURSOR: AtomicU64 = AtomicU64::new(0);
 pub static SHIFT: AtomicU64 = AtomicU64::new(0);
 pub static ANCHOR: Mutex<iced::Rectangle> =

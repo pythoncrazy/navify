@@ -7,7 +7,9 @@ use iced::{Center, Color, ContentFit, Fill, FillPortion, Padding, Right, Shrink,
 use iced::{border, color, gradient, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
-use crate::app::{App, Home, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, set, task};
+use crate::app::{
+    App, Home, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, pressed_mods, set, task,
+};
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
 use crate::theme::{across, down, fill, icon, link_btn, pairs, press, square, sub, tint, txt};

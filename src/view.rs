@@ -12,7 +12,9 @@ use iced::{Background, Center, Color, ContentFit, Element, Fill, FillPortion, Pa
 use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Info, Playlist, Song};
-use crate::app::{App, DOWN, Lib, MODS, Menu, MenuKind, Message, act, contains, key_label, set};
+use crate::app::{
+    App, DOWN, Lib, Menu, MenuKind, Message, act, contains, key_label, pressed_mods, set,
+};
 use crate::pages::{self, ADD_PANEL, ARTIST, DEVICE_PANEL, DOT, PLAYING_PANEL, QUEUE_PANEL, SONG};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
 use crate::theme::{across, bold, down, either, ell, fill, icon, link_btn, square, sub, tint, txt};

@@ -497,6 +497,19 @@ def case_cold():
     wait("fav2")
 
     unselected = pixels(LIKED_ROWS)
+    for extend in (("key", "shift+Down"), ("mousemove", 480, 605, "keydown", "shift", "click", 1, "keyup", "shift", *PARK)):
+        click(480, 549)
+        one = pixels(LIKED_ROWS)
+        xdo(*extend)
+        wait_for(lambda: pixels(LIKED_ROWS) not in (one, unselected), "Shift did not select a second row.")
+        two = pixels(LIKED_ROWS)
+        click(480, 549)
+        app.send_signal(signal.SIGSTOP)
+        xdo(*extend)
+        app.send_signal(signal.SIGCONT)
+        wait_pixels(LIKED_ROWS, two)
+    xdo("key", "Escape")
+    wait_pixels(LIKED_ROWS, unselected)
     xdo("key", "ctrl+a", "sleep", 0.3)
     right_click(480, 549)
     xdo("mousemove", 580, 581, "sleep", 0.4, "mousemove", 770, 581, "sleep", 0.3,

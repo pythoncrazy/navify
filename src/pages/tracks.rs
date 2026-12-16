@@ -194,7 +194,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     let wash = either(selected, 0.3, either(hot, 0.1, 0.0));
     let list = key.to_string();
     let line = mouse_area(container(line).style(theme::wash(wash)))
-        .on_press(act(move |a| a.pick(list.clone(), n)))
+        .on_press(act(move |a| a.pick(list.clone(), n, pressed_mods())))
         .on_double_click(play)
         .on_right_press(Message::RowMenu(key.into(), n));
     track_hover(line, tag, None).into()

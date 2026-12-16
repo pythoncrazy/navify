@@ -71,9 +71,8 @@ fn quick_search(app: &App) -> El<'_> {
     let chosen = rows.get(app.quick_at);
     let chosen = chosen.map(|found| (found.open.clone(), found.play.clone()));
     let submit = task(move |a| {
-        let keys = iced::keyboard::Modifiers::from_bits_truncate(MODS.load(Relaxed));
         let chosen = chosen.clone();
-        let chosen = chosen.map(|(open, play)| either(keys.shift(), play, open));
+        let chosen = chosen.map(|(open, play)| either(pressed_mods().shift(), play, open));
         close_and(a, chosen)
     });
     let style = |theme: &_, status| {

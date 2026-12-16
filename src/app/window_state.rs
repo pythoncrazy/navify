@@ -80,7 +80,6 @@ impl App {
                 self.recording = None;
                 (self.drag, self.qmove, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
-                MODS.store(0, Relaxed);
                 let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
                 return Some(check.map(move |minimized| match minimized {
                     Some(true) => Message::Minimized(id),

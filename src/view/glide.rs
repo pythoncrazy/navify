@@ -5,11 +5,11 @@ use crate::theme::either;
 use iced::advanced::widget::operation::Scrollable;
 use iced::advanced::widget::{Id, Operation, Tree, Widget};
 use iced::advanced::{self, Clipboard, Layout};
-use iced::keyboard::{Event::KeyPressed, Event::ModifiersChanged, Key};
+use iced::keyboard::{Event::KeyPressed, Event::ModifiersChanged, Key, Modifiers};
 use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved, WheelScrolled};
 use iced::mouse::{Button, Cursor, ScrollDelta};
 use iced::widget::operation::AbsoluteOffset;
-use iced::window::Event::{RedrawRequested, Resized};
+use iced::window::Event::{RedrawRequested, Resized, Unfocused};
 use iced::{Event, Point, Rectangle, Renderer, Theme, Vector};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -119,7 +119,7 @@ pub(super) struct Glide {
     rest: f32,
     stepped: Option<Instant>,
     pointer: Point,
-    modified: bool,
+    mods: Modifiers,
     line: Option<usize>,
     goal: Option<f32>,
     followed: Option<Instant>,
@@ -149,7 +149,7 @@ impl Glide {
         let limit = child.layout.bounds().height - PLAYER_BAR;
         if let Event::Mouse(WheelScrolled { delta }) = event
             && let ScrollDelta::Lines { x: 0.0, y } = delta
-            && !self.modified
+            && self.mods.is_empty()
             && let Some(at) = cursor.position().filter(|p| p.y < limit)
         {
             if self.smooth {
@@ -177,12 +177,12 @@ impl Glide {
             Event::Mouse(ButtonPressed(button)) => {
                 self.stop();
                 DOWN.fetch_or(*button == Button::Left, Relaxed);
+                MODS.store(self.mods.bits(), Relaxed);
             }
             Event::Mouse(ButtonReleased(Button::Left)) => DOWN.store(false, Relaxed),
-            Event::Keyboard(ModifiersChanged(keys)) => {
-                MODS.store(keys.bits(), Relaxed);
-                self.modified = !keys.is_empty();
-            }
+            Event::Keyboard(ModifiersChanged(mods)) => self.mods = *mods,
+            Event::Keyboard(KeyPressed { modifiers, .. }) => MODS.store(modifiers.bits(), Relaxed),
+            Event::Window(Unfocused) => self.mods = Modifiers::empty(),
             Event::Window(Resized(_)) => self.line = None,
             _ => {}
         }

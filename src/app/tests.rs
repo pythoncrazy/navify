@@ -926,7 +926,7 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
     assert!(a.modal.is_none() && playing(&a) == "a");
     a.sel = Some(("album:gone".into(), 3));
     let queue = Message::Queue(Vec::new(), false);
-    send(&mut a, [Message::Arrow(false), queue]);
+    send(&mut a, [Message::Arrow(false, Modifiers::empty()), queue]);
     assert!(a.toast.is_none());
     let folder = Song {
         is_dir: true,
@@ -938,7 +938,7 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
         ("F".to_string(), vec![folder, song("s1")]),
     );
     a.sel = Some(("folder:f1".into(), 1));
-    let _ = a.update(Message::Arrow(true));
+    let _ = a.update(Message::Arrow(true, Modifiers::empty()));
     assert_eq!(a.sel.as_ref().map(|s| s.1), Some(1));
     let _ = a.update(Message::PlayAt("folder:f1".into(), 0));
     assert!(a.modal.is_none() && a.toast.is_none() && playing(&a) == "a");

@@ -201,7 +201,7 @@ pub enum Message {
     Warm(String),
     RowMenu(String, usize),
     PlayAt(String, usize),
-    Arrow(bool),
+    Arrow(bool, Modifiers),
     Resize(f32, f32),
     ShowWindow,
     CloseWindow,
@@ -636,7 +636,7 @@ impl App {
             Message::LibMenu(route) => self.open_item_menu(&route),
             Message::RowMenu(key, row) => self.open_row_menu(key, row),
             Message::Modal(id, kind) => self.open_modal(id, kind),
-            Message::Arrow(up) => self.move_selection(up),
+            Message::Arrow(up, mods) => self.move_selection(up, mods),
             Message::Key(combo, repeat) => self.key_pressed(combo, repeat),
 
             Message::LSubmit => self.submit_login(),

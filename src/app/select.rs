@@ -13,8 +13,7 @@ impl App {
         self.picked.clear();
     }
 
-    pub(crate) fn pick(&mut self, key: String, n: usize) {
-        let mods = Modifiers::from_bits_truncate(MODS.load(Relaxed));
+    pub(crate) fn pick(&mut self, key: String, n: usize, mods: Modifiers) {
         let same = self.selected(&key);
         if same && mods.shift() {
             self.picked = (self.anchor.min(n)..=self.anchor.max(n)).collect();
@@ -73,7 +72,7 @@ impl App {
         None
     }
 
-    pub(super) fn move_selection(&mut self, up: bool) -> Effect {
+    pub(super) fn move_selection(&mut self, up: bool, mods: Modifiers) -> Effect {
         if self.menu.is_some() {
             return Some(self.focus_move(up));
         }
@@ -91,7 +90,7 @@ impl App {
             false => (row + 1..len).find(playable),
         };
         let row = next.unwrap_or(row);
-        self.pick(key.clone(), row);
+        self.pick(key.clone(), row, mods);
         if key != self.route {
             return None;
         }
