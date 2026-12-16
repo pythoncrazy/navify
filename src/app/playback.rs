@@ -101,12 +101,12 @@ impl App {
             let songs = all.base();
             queue.order().retain(|&row| kept(&songs[row as usize]));
         }
-        (self.queue, self.source, self.listening.sent) = (queue, source, true);
+        (self.queue, self.queue_name, self.listening.sent) = (queue, source, true);
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
-            (self.queue, self.queue_y, self.qmove) = Default::default();
-            (self.index, self.ctx, self.source) = Default::default();
+            (self.queue, self.queue_y, self.queue_drag) = Default::default();
+            (self.index, self.queue_page, self.queue_name) = Default::default();
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
@@ -130,7 +130,7 @@ impl App {
     }
 
     fn track_started(&mut self) -> Effect {
-        (self.qmove, self.seek_preview) = (None, None);
+        (self.queue_drag, self.seek_preview) = (None, None);
         (self.listening.sent, self.listening.heard) = (false, 0.0);
         (self.position, self.loaded) = (0.0, true);
         (self.lyric, self.os.moved) = (true, true);
@@ -402,7 +402,7 @@ impl App {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
                 let source = source.to_owned();
-                self.ctx.clone_from(&key);
+                self.queue_page.clone_from(&key);
                 let now = self.start(queue, source, row, shuffled);
                 if !partial {
                     return now;
@@ -413,14 +413,14 @@ impl App {
                 return batch![now, rest];
             }
         } else if row.is_some() {
-            return Some(self.update(Message::PlayCtx(key, 0)));
+            return Some(self.update(Message::PlayPage(key, 0)));
         }
-        let ctx = key.clone();
+        let queue_page = key.clone();
         let play = move |a: &mut App, songs: Vec<Song>, source| {
             if add {
                 return Some(a.update(Message::Queue(songs, next)));
             }
-            a.ctx = ctx;
+            a.queue_page = queue_page;
             a.start(songs.into(), source, row, mode == 1 || a.shuffle.is_some())
         };
         self.load_songs(key, !add, NOTHING_TO_PLAY, "Could not play.", play)
@@ -452,7 +452,7 @@ impl App {
                 index
             }
         };
-        (self.queue, self.qmove) = (songs.into(), None);
+        (self.queue, self.queue_drag) = (songs.into(), None);
         self.queue_next_refresh();
         self.save_later()
     }

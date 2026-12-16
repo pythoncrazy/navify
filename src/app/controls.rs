@@ -50,7 +50,7 @@ impl App {
             }
             E::SetPosition(position) => Message::Seek(position.0.as_secs_f32()),
             E::SetVolume(volume) if volume.is_finite() => {
-                Message::Vol(volume.clamp(0.0, 1.0) as f32)
+                Message::Volume(volume.clamp(0.0, 1.0) as f32)
             }
             E::Quit => Message::Close,
             E::Raise => Message::ShowWindow,

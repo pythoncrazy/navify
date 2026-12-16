@@ -381,8 +381,8 @@ impl App {
         if key == "lib" {
             self.sidebar.take();
         }
-        if self.pl_view.route == key {
-            self.pl_view.page = 0;
+        if self.playlist_view.route == key {
+            self.playlist_view.page = 0;
         }
         if let Some((_, page)) = self.cache.get_mut(key)
             && page.is::<T>()
@@ -470,7 +470,7 @@ impl App {
             return None;
         }
         if let Some(query) = key.strip_prefix("search:") {
-            let mut finders = self.pl_more.iter().chain(&self.quick);
+            let mut finders = self.song_finder.iter().chain(&self.quick_text);
             let shown = self.route == key || finders.any(|text| text.trim() == query);
             if self.catalog.is_some() || !shown && result.is_err() {
                 return None;
@@ -511,7 +511,7 @@ impl App {
     }
 
     fn store_page(&mut self, key: String, offset: usize, page: AnyData) -> Effect {
-        self.told = None;
+        self.last_warning = None;
         self.stale.remove(&key);
         if let Some((playlist, songs)) = page.downcast_ref::<PlaylistPage>()
             && let Some(changed) = self.asked.remove(&key).flatten()
@@ -569,7 +569,7 @@ impl App {
         keep.extend(crate::pages::disc_keys(self));
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
-        let finders = self.pl_more.iter().chain(&self.quick);
+        let finders = self.song_finder.iter().chain(&self.quick_text);
         keep.extend(finders.map(|text| format!("search:{}", text.trim())));
         while self.cache.len() > KEEP {
             let free = |key| !keep.contains(key) && !self.dirty.contains_key(key);
@@ -682,8 +682,8 @@ impl App {
     }
 
     pub(super) fn playlist_rows(&self, key: &str) -> Option<&Arc<Vec<u32>>> {
-        let rows = self.pl_view.rows.as_ref();
-        rows.filter(|_| self.pl_view.route == key)
+        let rows = self.playlist_view.rows.as_ref();
+        rows.filter(|_| self.playlist_view.route == key)
     }
 
     pub(super) fn server_row(&self, key: &str, row: usize) -> usize {
@@ -693,9 +693,9 @@ impl App {
     pub(super) fn update_playlist_view(&mut self) {
         let page = self.cache.get(&self.route);
         let page = page.map_or(0, |(_, page)| Arc::as_ptr(page).cast::<()>() as usize);
-        let view = &self.pl_view;
+        let view = &self.playlist_view;
         let same_route = view.route == self.route;
-        let same_order = view.find == self.pl_find && view.sort == self.pl_sort;
+        let same_order = view.find == self.playlist_search && view.sort == self.playlist_sort;
         if same_route && same_order && view.page == page {
             return;
         }
@@ -704,18 +704,18 @@ impl App {
             self.deselect();
         }
         let rows = playlist.then(|| self.sort_playlist()).flatten();
-        self.pl_view = PlaylistView {
+        self.playlist_view = PlaylistView {
             route: self.route.clone(),
-            find: self.pl_find.clone(),
-            sort: self.pl_sort,
+            find: self.playlist_search.clone(),
+            sort: self.playlist_sort,
             page,
             rows: rows.map(Arc::new),
         };
     }
 
     fn sort_playlist(&self) -> Option<Vec<u32>> {
-        let query = self.pl_find.as_deref().unwrap_or("").to_lowercase();
-        if query.is_empty() && self.pl_sort == 0 {
+        let query = self.playlist_search.as_deref().unwrap_or("").to_lowercase();
+        if query.is_empty() && self.playlist_sort == 0 {
             return None;
         }
         let songs = &self.data::<PlaylistPage>(&self.route)?.1;
@@ -723,14 +723,14 @@ impl App {
         let texts = |i| [&*song(i).title, &song(i).artist, &song(i).album];
         let mut rows = range(songs.len());
         rows.retain(|&i| texts(i).iter().any(|text| contains(text, &query)));
-        match usize::from(self.pl_sort & 15) {
+        match usize::from(self.playlist_sort & 15) {
             n @ 1..=3 => rows.sort_by_cached_key(|&i| texts(i)[n - 1].to_lowercase()),
             4 => rows.sort_by_key(|&i| &song(i).created),
             5 => rows.sort_by_key(|&i| song(i).year),
             6 => rows.sort_by_key(|&i| (song(i).duration * 1000.0) as u32),
             _ => {}
         }
-        if self.pl_sort & 16 != 0 {
+        if self.playlist_sort & 16 != 0 {
             rows.reverse();
         }
         Some(rows)

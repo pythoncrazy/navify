@@ -78,7 +78,7 @@ impl App {
             E::Focused => self.hidden = false,
             E::Unfocused => {
                 self.recording = None;
-                (self.drag, self.qmove, self.seek_preview) = (None, None, None);
+                (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
                 let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
                 return Some(check.map(move |minimized| match minimized {

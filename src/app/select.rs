@@ -5,11 +5,11 @@ const LOAD_AHEAD: usize = 20;
 
 impl App {
     pub(super) fn selected(&self, key: &str) -> bool {
-        matches!(&self.sel, Some((selected, _)) if selected == key)
+        matches!(&self.selection, Some((selected, _)) if selected == key)
     }
 
     pub(super) fn deselect(&mut self) {
-        self.sel = None;
+        self.selection = None;
         self.picked.clear();
     }
 
@@ -25,7 +25,7 @@ impl App {
                 self.picked.insert(n);
             }
         }
-        self.sel = Some((key, n));
+        self.selection = Some((key, n));
     }
 
     pub(super) fn select_all(&mut self) -> Effect {
@@ -34,7 +34,7 @@ impl App {
         self.picked = rows.map(|(i, _)| i).collect();
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
-        self.sel = first.map(|i| (self.route.clone(), i));
+        self.selection = first.map(|i| (self.route.clone(), i));
         None
     }
 
@@ -47,7 +47,8 @@ impl App {
     fn remove_picked(&self, key: &str) -> Option<Message> {
         let rows = self.picked_songs(key).into_iter();
         let rows = rows.map(|(i, s)| (self.server_row(key, i), s.id.clone()));
-        self.mine_pl(key).then(|| Message::PlRemove(rows.collect()))
+        self.owns_playlist(key)
+            .then(|| Message::RemoveFromPlaylist(rows.collect()))
     }
 
     pub(super) fn delete_selected(&mut self) -> Effect {
@@ -58,7 +59,7 @@ impl App {
 
     pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
         if !self.selected(&key) || !self.picked.contains(&n) {
-            (self.sel, self.picked, self.anchor) = (Some((key.clone(), n)), [n].into(), n);
+            (self.selection, self.picked, self.anchor) = (Some((key.clone(), n)), [n].into(), n);
         }
         let songs = self.picked_songs(&key).into_iter().map(|(_, s)| s);
         let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
@@ -76,7 +77,7 @@ impl App {
         if self.menu.is_some() {
             return Some(self.focus_move(up));
         }
-        let (key, row) = self.sel.clone().filter(|_| self.modal.is_none())?;
+        let (key, row) = self.selection.clone().filter(|_| self.modal.is_none())?;
         let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
         let kind = key.split(':').next().unwrap_or_default();
         let len = match (kind, self.popular_all) {

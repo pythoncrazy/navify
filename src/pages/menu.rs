@@ -57,7 +57,7 @@ fn create_menu<'a>() -> MenuPanel<'a> {
     let content = across![12; glyph.style(fill(tint(0.1), 24.0)), label];
     let entry = button(content).padding(8).width(Fill);
     let entry = entry.style(theme::btn([0.0, 0.1, 0.1].map(tint), [TEXT; 3], 6.0));
-    let create = Message::PlNew(String::new(), Vec::new());
+    let create = Message::CreatePlaylist(String::new(), Vec::new());
     panel(layer_btn(entry, create, 6.0), 8.0, 367.0, 72.0)
 }
 
@@ -76,7 +76,7 @@ fn release_sorts<'a>(app: &App) -> Vec<El<'a>> {
 
 fn playlist_sorts<'a>(app: &App) -> Vec<El<'a>> {
     const ADDED: u8 = 4;
-    let saved = app.pl_sort;
+    let saved = app.playlist_sort;
     let arrow = either(saved & SORT_DOWN != 0, icon::ARROW_DOWN, icon::ARROW_UP);
     let sorts = ORDER.iter().zip(0..).map(|(label, sort)| {
         let on = sort == saved & SORT_KEY;
@@ -86,7 +86,7 @@ fn playlist_sorts<'a>(app: &App) -> Vec<El<'a>> {
             ADDED => ADDED | SORT_DOWN,
             _ => sort,
         };
-        let select = act(move |a| (a.menu, a.pl_sort) = (None, next));
+        let select = act(move |a| (a.menu, a.playlist_sort) = (None, next));
         let mark = either(sort == 0, icon::CHECK, arrow);
         choice(label, None, on, mark, select)
     });
@@ -269,11 +269,11 @@ fn playlist_items(app: &App, menu: &Menu) -> Items {
         _ => (None, ""),
     };
     let add = |playlist: Id| match &route {
-        Some(route) => Message::AddCtx(route.clone(), playlist),
+        Some(route) => Message::AddPage(route.clone(), playlist),
         None => selected(move |songs, _| match &songs[..] {
-            _ if !playlist.is_empty() => Message::PlAdd(playlist.clone(), song_ids(songs)),
-            [song] => Message::PlNew(song.title.to_string(), song_ids(songs)),
-            _ => Message::PlNew(String::new(), song_ids(songs)),
+            _ if !playlist.is_empty() => Message::AddToPlaylist(playlist.clone(), song_ids(songs)),
+            [song] => Message::CreatePlaylist(song.title.to_string(), song_ids(songs)),
+            _ => Message::CreatePlaylist(String::new(), song_ids(songs)),
         }),
     };
     let mut playlists = matching_playlists(app, &menu.find);
@@ -339,7 +339,7 @@ fn album_items(app: &App, album: &Album) -> Items {
     let save = Message::Star(ALBUM, vec![album.id.clone()], !saved);
     let label = either(saved, "Remove from Your Library", "Add to Your Library");
     let save = item(either(saved, icon::SAVED, icon::SAVE), label, save);
-    let queue = Message::PlayCtx(format!("album:{}", album.id), 2);
+    let queue = Message::PlayPage(format!("album:{}", album.id), 2);
     let mut items = vec![save, item(icon::LISTPLUS, "Add to queue", queue)];
     let artist = &album.artist_id;
     if !artist.is_empty() {
@@ -365,15 +365,15 @@ fn artist_items(app: &App, artist: &Artist) -> Items {
 }
 
 fn own_playlist_items(app: &App, playlist: &Playlist) -> Items {
-    let queue = Message::PlayCtx(format!("playlist:{}", playlist.id), 2);
+    let queue = Message::PlayPage(format!("playlist:{}", playlist.id), 2);
     let mut items = vec![item(icon::LISTPLUS, "Add to queue", queue), None];
     if app.owns(playlist) {
         let dialog = |kind| Message::Modal(playlist.id.clone(), kind);
         let glyph = either(playlist.public, icon::LOCK, icon::GLOBE);
         let label = either(playlist.public, "Make private", "Make public");
         let (name, comment) = (playlist.name.clone(), playlist.comment.clone());
-        let flip = Message::Edit(playlist.id.clone(), name, comment, !playlist.public);
-        let create = Message::PlNew(String::new(), Vec::new());
+        let flip = Message::EditPlaylist(playlist.id.clone(), name, comment, !playlist.public);
+        let create = Message::CreatePlaylist(String::new(), Vec::new());
         items.extend([
             item(icon::PENCIL, "Edit details", dialog(EDIT_PLAYLIST)),
             item(icon::MINUS, "Delete", dialog(DELETE_PLAYLIST)),

@@ -20,7 +20,7 @@ impl App {
                 "queue" | "panel1" => {
                     (self.queue, self.index) = (songs.clone().into(), 0);
                     let first = songs.first();
-                    self.source = match first.filter(|_| self.route.starts_with("album:")) {
+                    self.queue_name = match first.filter(|_| self.route.starts_with("album:")) {
                         Some(song) => song.album.to_string(),
                         None => "Liked Songs".into(),
                     };

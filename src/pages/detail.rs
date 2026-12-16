@@ -40,7 +40,7 @@ pub(super) fn own_playlist(app: &App) -> Option<&PlaylistPage> {
 }
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
-    let find = app.pl_more.as_deref().unwrap_or("").trim();
+    let find = app.song_finder.as_deref().unwrap_or("").trim();
     let found = app.data::<Trio>(&format!("search:{find}"));
     let found = found.map_or(&[][..], |(_, _, songs)| songs);
     let songs = either(find.is_empty(), &app.recent[..], found);
@@ -48,13 +48,13 @@ pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
 }
 
 pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
-    let find = app.pl_more.as_deref().unwrap_or("").trim();
+    let find = app.song_finder.as_deref().unwrap_or("").trim();
     add_songs(app).take(if find.is_empty() { 0 } else { 10 })
 }
 
 pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
-    let submit = task(|a| a.type_search(a.pl_more.clone().unwrap_or_default(), 1, true));
-    text_input("Search for songs", app.pl_more.as_deref().unwrap_or(""))
+    let submit = task(|a| a.type_search(a.song_finder.clone().unwrap_or_default(), 1, true));
+    text_input("Search for songs", app.song_finder.as_deref().unwrap_or(""))
         .id(id)
         .on_input(|text| task(move |a| a.type_search(text.clone(), 1, false)))
         .on_submit(submit)
@@ -69,22 +69,24 @@ pub(super) fn find_box<'a>(
     width: f32,
     closed: impl FnOnce(Message) -> El<'a>,
 ) -> El<'a> {
-    let Some(find) = &app.pl_find else {
+    let Some(find) = &app.playlist_search else {
         return closed(task(move |a| {
-            (a.recording, a.pl_find) = (None, Some(String::new()));
+            (a.recording, a.playlist_search) = (None, Some(String::new()));
             iced::widget::operation::focus(id)
         }));
     };
     let field = text_input(hint, find)
         .id(id)
-        .on_input(|text| act(move |a| (a.recording, a.pl_find) = (None, Some(text.clone()))))
+        .on_input(|text| {
+            act(move |a| (a.recording, a.playlist_search) = (None, Some(text.clone())))
+        })
         .on_submit(Message::Noop)
         .style(theme::input([ELEVATED; 2], [BG; 2], [0.0; 2], 4.0))
         .icon(theme::glass(16.0, 8.0))
         .size(14)
         .padding(Padding::new(8.0).left(12).right(28))
         .width(width);
-    let close = act(|a| (a.recording, a.pl_find) = (None, None));
+    let close = act(|a| (a.recording, a.playlist_search) = (None, None));
     let close = container(icon_btn(icon::X, 14.0, close)).align_right(Fill);
     stack![field, close.center_y(Fill)].width(width).into()
 }
@@ -148,12 +150,12 @@ pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
         let is_compact = app.cfg.settings.compact;
         let glyph = either(is_compact, icon::COMPACT, icon::LIST);
         let label = either(is_compact, "Compact", "List");
-        let order = ORDER[usize::from(app.pl_sort & SORT_KEY)];
+        let order = ORDER[usize::from(app.playlist_sort & SORT_KEY)];
         let label = either(app.route.starts_with("playlist:"), order, label);
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
     });
     let play = playable.then(|| play_btn(app, 56.0, &app.route, 1.0));
-    let shuffle = Message::PlayCtx(app.route.clone(), 1);
+    let shuffle = Message::PlayPage(app.route.clone(), 1);
     let shuffle = playable.then(|| tool_btn(icon(icon::SHUFFLE_BIG, 32.0), shuffle));
     let bar = row![play, shuffle].extend(tools).push(view);
     let bar = container(bar.spacing(PAD).align_y(Center)).center_y(BAR);
@@ -307,20 +309,20 @@ pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
 
 fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
     let in_panel = app.panel == ADD_PANEL;
-    if !required && (in_panel || app.pl_more.is_none()) {
+    if !required && (in_panel || app.song_finder.is_none()) {
         let open = (!in_panel).then_some(Message::Panel(ADD_PANEL));
         let more = press(bold("Find more", 14.0), 0, theme::link(TEXT), open);
         return container(more).padding([16.0, PAD]).into();
     }
     let title = bold("Find songs for your playlist", 24.0).width(Fill);
-    let close = act(|a| a.pl_more = None);
+    let close = act(|a| a.song_finder = None);
     let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), close));
     let field = song_finder(app, "plmore", 4.0).width(360).size(14);
     let width = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
     let rows = finder_songs(app).map(|s| {
         let art = cover(app, &s.cover, 40.0, false);
         let album = ell(&*s.album, width - 16.0, 14.0, Normal).color(SUB);
-        let add = Message::PlAdd(playlist.id.clone(), vec![s.id.clone()]);
+        let add = Message::AddToPlaylist(playlist.id.clone(), vec![s.id.clone()]);
         let song = media(art, &s.title, &*s.artist, width - 52.0, TEXT);
         let album = container(album).width(width);
         let line = row![song, album, spring(), pill("Add", add)];
@@ -364,7 +366,7 @@ fn playlist_tools<'a>(app: &App, playlist: &Playlist) -> El<'a> {
         press(label, Padding::new(6.0).left(12).right(16), style, message)
     };
     let adds = app.panel == ADD_PANEL;
-    let add = app.mine_pl(&app.route);
+    let add = app.owns_playlist(&app.route);
     let add = add.then(|| tool(icon::PLUS, "Add", adds, Message::Panel(ADD_PANEL)));
     let edit = Message::Modal(playlist.id.clone(), EDIT_PLAYLIST);
     let edit = tool(icon::PENCIL, "Name & details", false, edit);
@@ -376,7 +378,7 @@ pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> 
     let liked = app.route == "liked";
     let loaded = liked || app.cache.contains_key(&app.route);
     let own = own_playlist(app);
-    let edits = app.mine_pl(&app.route);
+    let edits = app.owns_playlist(&app.route);
     let is_new = edits && own.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
     let tools = own.filter(|_| !is_new).map(|(p, _)| playlist_tools(app, p));
     let has_table = !is_new && !(liked && songs.is_empty());

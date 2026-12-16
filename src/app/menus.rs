@@ -7,15 +7,15 @@ impl App {
     pub(super) fn open_menu(&mut self, kind: MenuKind) -> Effect {
         let (cursor_x, cursor_y) = cursor();
         let (x, y) = match kind {
-            MenuKind::Create if self.lib_mini() => (64.0, 128.0),
-            MenuKind::Create => (self.lib_w() - 108.0, 123.0),
+            MenuKind::Create if self.library_is_narrow() => (64.0, 128.0),
+            MenuKind::Create => (self.library_width() - 108.0, 123.0),
             MenuKind::User => (self.view_size().0 - 338.0, 65.0),
             MenuKind::View => {
-                let right = self.lib_w() + (self.pane_w() + self.main_w()) / 2.0;
+                let right = self.library_width() + (self.pane_w() + self.main_w()) / 2.0;
                 (right - 148.0, cursor_y + 24.0)
             }
             MenuKind::Disc => (crate::pages::disc_x(self), cursor_y + 24.0),
-            MenuKind::LibSort => (self.lib_w() - 220.0, cursor_y + 24.0),
+            MenuKind::LibSort => (self.library_width() - 220.0, cursor_y + 24.0),
             _ => (cursor_x, cursor_y + 8.0),
         };
         self.menu = Some(Menu {
@@ -57,10 +57,10 @@ impl App {
                 return self.set_full(false);
             }
             self.deselect();
-            (self.pl_find, self.lib_find, self.pl_more) = (None, None, None);
+            (self.playlist_search, self.library_search, self.song_finder) = (None, None, None);
         }
-        (self.menu, self.modal, self.recording, self.held) = (None, None, None, None);
-        self.quick = None;
+        (self.menu, self.modal, self.recording, self.held_message) = (None, None, None, None);
+        self.quick_text = None;
         None
     }
 
@@ -75,8 +75,11 @@ impl App {
                 };
                 if kind == modal::EDIT {
                     let comment = text_editor::Content::with_text(&p.comment);
-                    (self.new_pl, self.new_pl_desc, self.new_pl_public) =
-                        (p.name.clone(), Some(comment), p.public);
+                    (
+                        self.playlist_name,
+                        self.playlist_description,
+                        self.playlist_public,
+                    ) = (p.name.clone(), Some(comment), p.public);
                 }
                 Some(focus_modal().chain(op::select_all("layer")))
             }

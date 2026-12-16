@@ -74,7 +74,7 @@ impl App {
         self.owns(p) && p.rules.is_null()
     }
 
-    pub(crate) fn mine_pl(&self, key: &str) -> bool {
+    pub(crate) fn owns_playlist(&self, key: &str) -> bool {
         let id = key.strip_prefix("playlist:");
         id.is_some_and(|id| self.playlist(id).is_some_and(|p| self.edits(p)))
     }
@@ -147,16 +147,16 @@ impl App {
         self.cache.remove(&route);
         self.dirty.remove(&route);
         let leave = (self.route == route).then(|| self.nav("home".into()));
-        let (mut history, mut hi) = (Vec::new(), 0);
+        let (mut history, mut history_at) = (Vec::new(), 0);
         for (i, shown) in std::mem::take(&mut self.history).into_iter().enumerate() {
             if shown != route && history.last() != Some(&shown) {
                 history.push(shown);
             }
-            if i == self.hi {
-                hi = history.len() - 1;
+            if i == self.history_at {
+                history_at = history.len() - 1;
             }
         }
-        (self.history, self.hi) = (history, hi);
+        (self.history, self.history_at) = (history, history_at);
         let delete = |s: Session| async move { s.playlist_delete(&id).await };
         let sent = self.write(delete, |a, result| {
             let note = a.toast(&format!("Could not delete the playlist. {}", result.err()?));
@@ -175,8 +175,8 @@ impl App {
         (self.menu, self.modal) = (None, None);
         let key = format!("playlist:{id}");
         let undo = self.undo_playlist(&id);
-        if self.ctx == key {
-            self.source.clone_from(&name);
+        if self.queue_page == key {
+            self.queue_name.clone_from(&name);
         }
         let set = |p: &mut Playlist| {
             (p.name, p.comment, p.public) = (name.clone(), comment.clone(), public);
@@ -197,8 +197,8 @@ impl App {
         let add = move |a: &mut App, songs: Vec<Song>, name| {
             let songs = songs.into_iter().map(|s| s.id).collect();
             Some(a.update(match id.is_empty() {
-                true => Message::PlNew(name, songs),
-                false => Message::PlAdd(id, songs),
+                true => Message::CreatePlaylist(name, songs),
+                false => Message::AddToPlaylist(id, songs),
             }))
         };
         let fail = "Could not add the songs.";

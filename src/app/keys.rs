@@ -65,11 +65,11 @@ impl App {
         };
         let message = match (action, key) {
             (Some((.., message)), _) => message(),
-            (_, "ArrowUp" | "ArrowDown") if self.quick.is_some() => {
+            (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
                 let count = crate::pages::quick(self).len().max(1);
                 let step = if key == "ArrowUp" { count - 1 } else { 1 };
-                self.quick_at = (self.quick_at + step) % count;
-                let y = (self.quick_at as f32 * 64.0 - 200.0).max(0.0);
+                self.quick_row = (self.quick_row + step) % count;
+                let y = (self.quick_row as f32 * 64.0 - 200.0).max(0.0);
                 return Some(op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y }));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
@@ -79,7 +79,7 @@ impl App {
                 Message::Arrow(key == "ArrowUp", mods)
             }
             (_, "Enter") if open && self.menu.is_none() => {
-                let (key, row) = self.sel.clone()?;
+                let (key, row) = self.selection.clone()?;
                 Message::PlayAt(key, row)
             }
             (_, "Delete" | "Backspace") if open && self.menu.is_none() => {
@@ -94,7 +94,7 @@ impl App {
                 | Message::Prev
                 | Message::Next(_)
                 | Message::Back
-                | Message::Fwd
+                | Message::Forward
                 | Message::CloseWindow
         );
         (repeats || !repeat).then(|| self.update(message))
@@ -118,7 +118,7 @@ impl App {
 
     fn open_quick_search(&mut self) -> Task<Message> {
         (self.menu, self.modal) = (None, Some((Arc::from(""), modal::QUICK)));
-        (self.quick, self.quick_at) = (Some(String::new()), 0);
+        (self.quick_text, self.quick_row) = (Some(String::new()), 0);
         op::focus("layer")
     }
 
@@ -134,13 +134,13 @@ impl App {
             route if route.starts_with("playlist:") => "plfind",
             _ => return None,
         };
-        self.pl_find.get_or_insert_default();
+        self.playlist_search.get_or_insert_default();
         batch![self.scroll_to(0.0), op::focus(id)]
     }
 
     fn focus_library(&mut self) -> Task<Message> {
         self.cfg.settings.lib_collapsed = false;
-        self.lib_find.get_or_insert_default();
+        self.library_search.get_or_insert_default();
         op::focus("libfind")
     }
 
@@ -172,12 +172,12 @@ macro_rules! keys {
 }
 
 keys! {
-    "new_playlist", "Create new playlist", "C+N" => Message::PlNew(String::new(), Vec::new());
+    "new_playlist", "Create new playlist", "C+N" => Message::CreatePlaylist(String::new(), Vec::new());
     "quick", "Quick search", "C+K" => task(App::open_quick_search);
     "search", "Search", "C+L" => task(App::focus_search);
     "select_all", "Select all", "C+A" => task(App::select_all);
     "filter", "Filter", "C+F" => task(App::focus_filter);
-    "lib_find", "Search in Your Library", "C+Alt+F" => task(App::focus_library);
+    "library_search", "Search in Your Library", "C+Alt+F" => task(App::focus_library);
     "settings", "Settings", "C+," => Message::Nav("settings".into());
     "shortcuts", "Keyboard shortcuts", "C+/" => act(App::toggle_shortcuts);
     "close", "Close the window", "C+W" => Message::CloseWindow;
@@ -195,7 +195,7 @@ keys! {
     "vol_down", "Volume down", "C+ArrowDown" => Message::Step(true, -1.0);
     "home", "Home", "Alt+Shift+H" => Message::Nav("home".into());
     "back", "Go back", "Alt+ArrowLeft" => Message::Back;
-    "forward", "Go forward", "Alt+ArrowRight" => Message::Fwd;
+    "forward", "Go forward", "Alt+ArrowRight" => Message::Forward;
     "liked", "Liked Songs", "Alt+Shift+S" => Message::Nav("liked".into());
     "library", "Collapse Your Library", "Alt+Shift+L" => act(App::lib_collapse);
     "now_playing", "Now playing view", "Alt+Shift+J" => Message::Panel(panel::PLAYING);

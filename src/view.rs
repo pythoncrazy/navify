@@ -296,12 +296,12 @@ fn big_search<'a>(hint: &str, find: &str, id: &'static str, field: usize) -> Inp
 
 fn search_bar(app: &App) -> El<'_> {
     const HINT: &str = "What do you want to play?";
-    let empty = app.search_q.is_empty();
+    let empty = app.search_text.is_empty();
     let is_open = app.route.starts_with("search");
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
-    let field = big_search(HINT, &app.search_q, "search", 0)
-        .on_submit(task(|a| a.update(Message::Search(a.search_q.clone()))))
+    let field = big_search(HINT, &app.search_text, "search", 0)
+        .on_submit(task(|a| a.update(Message::Search(a.search_text.clone()))))
         .style(style)
         .padding(Padding::new(13.0).left(12.0).right(100.0))
         .width(474);
@@ -331,10 +331,10 @@ fn top_bar(app: &App) -> El<'_> {
         let arrow = square(glyph, 32.0, style, on.then_some(message));
         tip(arrow, label, Bottom)
     };
-    let newer = app.hi + 1 < app.history.len();
+    let newer = app.history_at + 1 < app.history.len();
     let arrows = row![
-        arrow(icon::LEFT, app.hi > 0, "Go back", Message::Back),
-        arrow(icon::RIGHT, newer, "Go forward", Message::Fwd)
+        arrow(icon::LEFT, app.history_at > 0, "Go back", Message::Back),
+        arrow(icon::RIGHT, newer, "Go forward", Message::Forward)
     ];
     let on = app.route == "home";
     let home = icon(either(on, icon::HOME_ON, icon::HOME), 24.0);
@@ -404,7 +404,7 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
 fn full_screen(app: &App) -> El<'_> {
     let song = app.current_song();
     let color = song.and_then(|s| app.covers.color(&s.cover));
-    let source = || down![0; txt("Playing from", 12.0), bold(&app.source, 14.0)];
+    let source = || down![0; txt("Playing from", 12.0), bold(&app.queue_name, 14.0)];
     let source = song.map(|_| source().spacing(4));
     let info = song.map(|s| {
         let width = app.view_size().0 - 428.0;
@@ -476,7 +476,7 @@ fn corners(app: &App) -> El<'_> {
         0 => container(corners(48.0)).width(40).clip(true),
         _ => container(corners(app.right_w())),
     };
-    let (library, page) = (corners(app.lib_w()), corners(app.pane_w()));
+    let (library, page) = (corners(app.library_width()), corners(app.pane_w()));
     let panels = row![gap(), library, gap(), page, gap(), right].height(Fill);
     down![0; Space::new().height(TOP_BAR), panels, Space::new().height(PLAYER_BAR)].into()
 }

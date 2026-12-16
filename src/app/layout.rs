@@ -28,14 +28,14 @@ impl App {
     }
 
     pub fn lib_layout(&self) -> (u8, usize, f32, f32) {
-        let width = self.lib_w() - 16.0;
+        let width = self.library_width() - 16.0;
         let grid = |view, min_width: f32, text: f32| {
             let columns = ((width / min_width) as usize).max(2);
             let side = width / columns as f32;
             (view, columns, side, side + text)
         };
         match self.cfg.settings.lib_view {
-            _ if self.lib_mini() => (1, 1, width, 64.0),
+            _ if self.library_is_narrow() => (1, 1, width, 64.0),
             0 => (0, 1, width, 32.0),
             2 => grid(2, 90.0, 0.0),
             3 => grid(3, 128.0, 50.0),
@@ -43,13 +43,13 @@ impl App {
         }
     }
 
-    pub fn lib_mini(&self) -> bool {
+    pub fn library_is_narrow(&self) -> bool {
         let st = &self.cfg.settings;
         st.lib_collapsed || self.view_size().0 - 24.0 - st.panels.0 - self.panel_space() < 400.0
     }
 
-    pub fn lib_w(&self) -> f32 {
-        [self.cfg.settings.panels.0, 72.0][usize::from(self.lib_mini())]
+    pub fn library_width(&self) -> f32 {
+        [self.cfg.settings.panels.0, 72.0][usize::from(self.library_is_narrow())]
     }
 
     pub fn lib_top(&mut self) -> Task<Message> {
@@ -89,7 +89,7 @@ impl App {
     }
 
     pub fn pane_w(&self) -> f32 {
-        self.view_size().0 - 24.0 - self.lib_w() - self.panel_space()
+        self.view_size().0 - 24.0 - self.library_width() - self.panel_space()
     }
 
     pub fn grid(&self) -> (usize, f32) {

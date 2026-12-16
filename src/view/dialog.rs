@@ -68,7 +68,7 @@ fn close_and(app: &mut App, message: Option<Message>) -> iced::Task<Message> {
 
 fn quick_search(app: &App) -> El<'_> {
     let rows = pages::quick(app);
-    let chosen = rows.get(app.quick_at);
+    let chosen = rows.get(app.quick_row);
     let chosen = chosen.map(|found| (found.open.clone(), found.play.clone()));
     let submit = task(move |a| {
         let chosen = chosen.clone();
@@ -81,7 +81,7 @@ fn quick_search(app: &App) -> El<'_> {
         style.selection = BG.scale_alpha(0.2);
         style
     };
-    let find = app.quick.as_deref().unwrap_or("");
+    let find = app.quick_text.as_deref().unwrap_or("");
     let field = big_search("What do you want to play?", find, LAYER, 2);
     let field = field.on_submit(submit).style(style).padding(13);
     let hint = |keys: &[&str], label: &'static str| {
@@ -93,9 +93,13 @@ fn quick_search(app: &App) -> El<'_> {
         container(hint(&["Enter"], "Open")).center_x(Fill),
         hint(&["Shift", "Enter"], "Play"),
     ];
+    let text = find.trim();
+    let searched = !text.is_empty() && app.cache.contains_key(&format!("search:{text}"));
+    let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
-    let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_at));
-    let list = scroll(Column::with_children(rows).width(706)).id("quick list");
+    let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_row));
+    let list = Column::with_children(rows.chain(none)).width(706);
+    let list = scroll(list).id("quick list");
     let head = down![16; field, container(hints).padding([0, 16])];
     let body = down![16; head.padding(padding::right(16)), list.height(Fill)];
     let height = (app.view_size().1 - 64.0).min(800.0);
@@ -219,8 +223,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let strong = |words| Span::new(words).font(theme::figtree(Bold));
     let name = strong(app.playlist(id).map_or("", |p| p.name.as_str()));
     let cancel = ("Cancel", Message::MenuClose);
-    let (title, message, cancel, accept) = match (kind, &app.held) {
-        (ADD_DUPLICATES, Some(Message::PlAdd(playlist, ids))) => {
+    let (title, message, cancel, accept) = match (kind, &app.held_message) {
+        (ADD_DUPLICATES, Some(Message::AddToPlaylist(playlist, ids))) => {
             let saved = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{playlist}"));
             let songs = saved.map_or(&[][..], |(_, songs)| songs);
             let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
@@ -228,7 +232,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             let (what, all, accept) = match new.is_empty() {
                 true => ("This is", "Add anyway", ("Don't add", Message::MenuClose)),
                 false => {
-                    let add = Message::PlAdd(playlist.clone(), new);
+                    let add = Message::AddToPlaylist(playlist.clone(), new);
                     ("Some of these are", "Add all", ("Add new ones", add))
                 }
             };
@@ -239,7 +243,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         (DELETE_PLAYLIST, _) => {
             let (start, middle) = (Span::new("This will delete "), Span::new(" from "));
             let message = vec![start, name, middle, strong("Your Library.")];
-            let delete = ("Delete", Message::PlDel(id.into()));
+            let delete = ("Delete", Message::DeletePlaylist(id.into()));
             ("Delete from Your Library?", message, cancel, delete)
         }
         _ => {
@@ -265,23 +269,23 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
 }
 
 fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
-    let name = app.new_pl.trim();
-    let editor = app.new_pl_desc.as_ref().expect("an open editor");
-    let public = app.new_pl_public;
+    let name = app.playlist_name.trim();
+    let editor = app.playlist_description.as_ref().expect("an open editor");
+    let public = app.playlist_public;
     let save = (!name.is_empty()).then(|| {
         let description = editor.text().trim().to_string();
-        Message::Edit(id.into(), name.into(), description, public)
+        Message::EditPlaylist(id.into(), name.into(), description, public)
     });
     let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
-    let name = text_input("Add a name", &app.new_pl).id(LAYER);
-    let name = name.on_input(|name| act(move |a| a.new_pl.clone_from(&name)));
+    let name = text_input("Add a name", &app.playlist_name).id(LAYER);
+    let name = name.on_input(|name| act(move |a| a.playlist_name.clone_from(&name)));
     let name = name.on_submit_maybe(save.clone()).style(style);
     let name = name.padding(11).size(14);
     let error = || txt("Enter a name.", 12.0).color(theme::ERR);
     let error = save.is_none().then(error);
     let edit = |action: text_editor::Action| {
         act(move |a| {
-            let editor = a.new_pl_desc.as_mut().expect("an open editor");
+            let editor = a.playlist_description.as_mut().expect("an open editor");
             editor.perform(action.clone());
         })
     };
@@ -308,7 +312,7 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let glyph = either(public, icon::LOCK, icon::GLOBE);
     let label = either(public, "Make private", "Make public");
     let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
-    let flip = theme::pill_btn(label, act(|a| a.new_pl_public ^= true));
+    let flip = theme::pill_btn(label, act(|a| a.playlist_public ^= true));
     let flip = flip.padding(Padding::new(6.0).left(11).right(15));
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
     let save = answer("Save", white, BG, 32, save);

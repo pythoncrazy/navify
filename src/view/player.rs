@@ -100,7 +100,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let on_lyrics = app.route == "lyrics";
     let flip_lyrics = match on_lyrics {
         false => Message::Nav("lyrics".into()),
-        true if app.hi > 0 => Message::Back,
+        true if app.history_at > 0 => Message::Back,
         true => Message::Nav("home".into()),
     };
     let idle = either(hovered(app, "queue"), TEXT, SUB);
@@ -123,7 +123,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     };
     let mute = either(app.muted, "Unmute", "Mute");
     let mute = toggle(glyph(speaker), false, mute, act(|a| a.muted = !a.muted));
-    let volume = slider(0.0..=1.0, volume, Message::Vol).step(0.01f32);
+    let volume = slider(0.0..=1.0, volume, Message::Volume).step(0.01f32);
     let volume = volume.width(free.min(93.0)).style(theme::seek);
     let volume = mouse_area(volume).on_scroll(|delta| match delta {
         ScrollDelta::Lines { y, .. } => Message::Step(true, y.clamp(-1.0, 1.0)),

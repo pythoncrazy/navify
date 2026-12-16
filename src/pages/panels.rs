@@ -112,7 +112,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         (!is_station && !song.artists.is_empty()).then(|| credits(app, song)), next
     ];
     let body = body.padding(Padding::new(16.0).top(0));
-    let source = either(app.source.is_empty(), &*song.album, &*app.source);
+    let source = either(app.queue_name.is_empty(), &*song.album, &*app.queue_name);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
     down![0; panel_head(source, PLAYING_PANEL), scroll(body)].into()
 }
@@ -141,7 +141,11 @@ fn queue_menu(song: &Song, place: Option<usize>) -> Message {
         let remove = task(move |a| {
             let is_same = |&n: &usize| a.queue.get(a.real_at(n)).is_some_and(|s| s.id == id);
             let mut places = std::iter::once(place).chain(a.index + 1..a.queue.len());
-            iced::Task::batch(places.find(is_same).map(|n| a.update(Message::QDel(n))))
+            iced::Task::batch(
+                places
+                    .find(is_same)
+                    .map(|n| a.update(Message::RemoveFromQueue(n))),
+            )
         });
         let remove = (place != a.index).then_some(("Remove from queue", remove));
         a.update(open_menu(MenuKind::Song(vec![song], remove)))
@@ -166,13 +170,13 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let over = hot.then(|| shade(glyph, 48.0, 4.0, play.clone()));
     let art = stack![cover(app, &song.cover, 48.0, false), over];
     let remove = place.filter(|_| hot && !current);
-    let remove = remove.map(|n| icon_btn(icon::X, 14.0, Message::QDel(n)));
+    let remove = remove.map(|n| icon_btn(icon::X, 14.0, Message::RemoveFromQueue(n)));
     let title = ell(&*song.title, width - 100.0, 16.0, Medium);
     let title = title.color(either(current, ACCENT, TEXT));
     let lines = down![2; title, byline(song, width - 100.0, SUB)];
     let line = across![12; art, lines.width(Fill), remove];
     let movable = place.filter(|&n| n > app.index && app.panel == QUEUE_PANEL);
-    let target = app.qmove.filter(|&(_, to)| Some(to) == movable);
+    let target = app.queue_drag.filter(|&(_, to)| Some(to) == movable);
     let is_above = target.is_some_and(|(from, to)| to < from);
     let is_below = target.is_some_and(|(from, to)| to > from);
     let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
@@ -185,10 +189,11 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let line = track_hover(line, tag.clone(), None);
     let Some(n) = movable else { return line.into() };
     let enter = act(move |a| {
-        (a.hover, a.qmove) = (Some(tag.clone()), a.qmove.map(|(from, _)| (from, n)));
+        (a.hover, a.queue_drag) = (Some(tag.clone()), a.queue_drag.map(|(from, _)| (from, n)));
     });
     let line = line.on_enter(enter);
-    line.on_press(act(move |a| a.qmove = Some((n, n)))).into()
+    line.on_press(act(move |a| a.queue_drag = Some((n, n))))
+        .into()
 }
 
 pub fn device_panel(app: &App) -> El<'_> {
@@ -223,13 +228,16 @@ pub fn add_panel(app: &App) -> El<'_> {
     };
     let field = song_finder(app, "pladd", 500.0).size(16);
     let field = container(field.padding(Padding::new(12.0).left(16)));
-    let has_find = app.pl_more.as_ref().is_some_and(|q| !q.trim().is_empty());
+    let has_find = app
+        .song_finder
+        .as_ref()
+        .is_some_and(|q| !q.trim().is_empty());
     let label = (!has_find && add_songs(app).next().is_some())
         .then(|| container(sub("Recently played", 14.0)).padding(Padding::new(16.0).bottom(8)));
     let width = app.right_w() - 152.0;
     let rows = add_songs(app).map(|song| {
         let is_added = songs.iter().any(|s| s.id == song.id);
-        let add = || Message::PlAdd(playlist.id.clone(), vec![song.id.clone()]);
+        let add = || Message::AddToPlaylist(playlist.id.clone(), vec![song.id.clone()]);
         let glyph = theme::saved(is_added, 16.0).center();
         let add = square(glyph, 32.0, theme::link(SUB), (!is_added).then(add));
         let art = cover(app, &song.cover, 48.0, false);
@@ -308,9 +316,9 @@ fn queue_list(app: &App, width: f32) -> Column<'_, Message> {
         down![0; container(title).padding(above), queue_row(app, song, Some(app.index), width)]
     });
     let next = (count > 0).then(|| {
-        let title = match app.source.is_empty() {
+        let title = match app.queue_name.is_empty() {
             true => "Next in queue".into(),
-            false => format!("Next from: {}", app.source),
+            false => format!("Next from: {}", app.queue_name),
         };
         let title = ell(title, width - 116.0, 16.0, Bold).width(Fill);
         let clear = more_link("Clear queue", task(App::q_clear));

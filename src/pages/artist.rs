@@ -135,7 +135,7 @@ fn order_label(app: &App) -> &'static str {
 pub fn disc_x(app: &App) -> f32 {
     let group = Discography::of(app).map_or("all", |d| d.group);
     let width = |label| theme::width(label, 14.0, Normal);
-    let right = app.lib_w() + 16.0 + (app.pane_w() + app.main_w()) / 2.0 - PAD;
+    let right = app.library_width() + 16.0 + (app.pane_w() + app.main_w()) / 2.0 - PAD;
     let order = width(order_label(app)) + 24.0;
     right - order - 16.0 - width(group_label(group)) - 18.0 - 8.0
 }

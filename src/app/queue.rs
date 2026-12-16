@@ -186,7 +186,7 @@ impl App {
     }
 
     pub(super) fn toggle_shuffle(&mut self) -> Effect {
-        self.qmove = None;
+        self.queue_drag = None;
         let current = self.current_song().map_or(0, |_| self.real_at(self.index));
         (self.shuffle, self.index) = match self.shuffle {
             Some(_) => (None, current),
@@ -209,7 +209,7 @@ impl App {
     }
 
     pub(super) fn add_to_queue(&mut self, mut songs: Vec<Song>, next: bool) -> Effect {
-        (self.qmove, self.menu) = (None, None);
+        (self.queue_drag, self.menu) = (None, None);
         if songs.is_empty() {
             return None;
         }
@@ -239,7 +239,7 @@ impl App {
     }
 
     pub(super) fn remove_from_queue(&mut self, i: usize) -> Effect {
-        (self.qmove, self.menu) = (None, None);
+        (self.queue_drag, self.menu) = (None, None);
         if i >= self.queue.len() || i == self.index {
             return None;
         }
@@ -255,7 +255,7 @@ impl App {
     }
 
     pub fn q_drop(&mut self) -> Effect {
-        let (from, to) = self.qmove.take()?;
+        let (from, to) = self.queue_drag.take()?;
         let (first, last) = (from.min(to), from.max(to));
         if from == to || first <= self.index || last >= self.queue.len() {
             return None;
@@ -274,7 +274,7 @@ impl App {
         self.replace_play();
         let done = self.halt();
         (self.queue, self.index, self.position) = Default::default();
-        (self.ctx, self.source, self.qmove) = Default::default();
+        (self.queue_page, self.queue_name, self.queue_drag) = Default::default();
         self.queue_y = 0.0;
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
         batch![done, self.save_later()]

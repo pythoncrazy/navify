@@ -16,16 +16,16 @@ impl App {
         if route == self.route && !route.starts_with("search") {
             return None;
         }
-        self.history.truncate(self.hi + 1);
+        self.history.truncate(self.history_at + 1);
         self.history.push(route);
-        self.hi = self.history.len() - 1;
+        self.history_at = self.history.len() - 1;
         self.show()
     }
 
     pub(super) fn show(&mut self) -> Effect {
         self.search_stop = Default::default();
         self.recording = None;
-        let route = self.history[self.hi].clone();
+        let route = self.history[self.history_at].clone();
         self.warm.aim.take_if(|aim| *aim != route);
         if self.warm.timer.is_some() && self.warm.opened.as_ref() != Some(&route) {
             (self.warm.timer, self.warm.opened) = (None, None);
@@ -35,7 +35,7 @@ impl App {
             let scroll = (self.at.get(), height);
             self.scrolls.insert(self.route.clone(), scroll);
         }
-        (self.route, self.pl_find, self.pl_more) = (route.clone(), None, None);
+        (self.route, self.playlist_search, self.song_finder) = (route.clone(), None, None);
         self.covers.wait = false;
         if !self.covers.failed.is_empty() {
             self.covers.failed.clear();
@@ -57,8 +57,8 @@ impl App {
             self.search_tab = 0;
         }
         let query = route.strip_prefix("search:").unwrap_or("");
-        if self.search_q.trim() != query {
-            self.search_q = query.into();
+        if self.search_text.trim() != query {
+            self.search_text = query.into();
         }
         self.seeds.clear();
         let pages = self.request_all(self.page_keys());
@@ -93,8 +93,8 @@ impl App {
 
     pub(super) fn search(&mut self, text: String) -> Effect {
         self.search_stop[0] = None;
-        self.search_q = text;
-        let route = match self.search_q.trim() {
+        self.search_text = text;
+        let route = match self.search_text.trim() {
             "" => "search".into(),
             query => format!("search:{query}"),
         };
@@ -104,19 +104,19 @@ impl App {
         if !self.route.starts_with("search") {
             return self.nav(route);
         }
-        self.history.truncate(self.hi + 1);
-        self.history[self.hi] = route;
+        self.history.truncate(self.history_at + 1);
+        self.history[self.history_at] = route;
         self.show()
     }
 
     pub(crate) fn type_search(&mut self, text: String, i: usize, submit: bool) -> Effect {
         let field = match i {
-            0 => &mut self.search_q,
-            1 => self.pl_more.get_or_insert_default(),
-            _ => self.quick.get_or_insert_default(),
+            0 => &mut self.search_text,
+            1 => self.song_finder.get_or_insert_default(),
+            _ => self.quick_text.get_or_insert_default(),
         };
         field.clone_from(&text);
-        (self.search_stop[i], self.quick_at) = (None, 0);
+        (self.search_stop[i], self.quick_row) = (None, 0);
         let query = text.trim();
         if i > 0 && query.is_empty() {
             return None;
@@ -127,7 +127,11 @@ impl App {
             && self.catalog.is_none()
             && self.data::<Trio>(&key).is_none();
         let run = move |a: &mut App| {
-            let fields = [Some(&a.search_q), a.pl_more.as_ref(), a.quick.as_ref()];
+            let fields = [
+                Some(&a.search_text),
+                a.song_finder.as_ref(),
+                a.quick_text.as_ref(),
+            ];
             if fields[i] != Some(&text) {
                 return None;
             }

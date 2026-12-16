@@ -159,7 +159,7 @@ pub enum Message {
     Loaded(String, usize, Result<AnyData, String>),
     Nav(String),
     Back,
-    Fwd,
+    Forward,
     Scrolled(f32, f32, f32),
     Search(String),
     Play(Vec<Song>, usize, String),
@@ -169,25 +169,25 @@ pub enum Message {
     Next(bool),
     Seek(f32),
     Shuffle,
-    Vol(f32),
+    Volume(f32),
     Step(bool, f32),
     Star(usize, Vec<Id>, bool),
     Rate(Id, u8),
     Queue(Vec<Song>, bool),
-    QDel(usize),
+    RemoveFromQueue(usize),
     Menu(Box<MenuKind>),
     MenuBelow(Box<Message>, f32, f32),
     MenuClose,
-    PlAdd(Id, Vec<Id>),
-    AddCtx(String, Id),
-    LibMenu(String),
-    PlNew(String, Vec<Id>),
-    PlDel(Id),
-    PlRemove(Vec<(usize, Id)>),
+    AddToPlaylist(Id, Vec<Id>),
+    AddPage(String, Id),
+    LibraryMenu(String),
+    CreatePlaylist(String, Vec<Id>),
+    DeletePlaylist(Id),
+    RemoveFromPlaylist(Vec<(usize, Id)>),
     Radio(Id),
     Panel(u8),
     Drag(Option<u8>),
-    LSubmit,
+    SubmitLogin,
     LogOut,
     UseServer(String),
     DropServer(String),
@@ -195,9 +195,9 @@ pub enum Message {
     ClearCache,
     Close,
     Noop,
-    Edit(Id, String, String, bool),
+    EditPlaylist(Id, String, String, bool),
     Modal(Id, u8),
-    PlayCtx(String, u8),
+    PlayPage(String, u8),
     Warm(String),
     RowMenu(String, usize),
     PlayAt(String, usize),
@@ -221,7 +221,7 @@ pub struct App {
 
     pub route: String,
     pub history: Vec<String>,
-    pub hi: usize,
+    pub history_at: usize,
     pub scrolls: HashMap<String, (f32, f32)>,
     pub at: Cell<f32>,
     warm: Warm,
@@ -241,8 +241,8 @@ pub struct App {
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,
     pub repeat: u8,
-    pub source: String,
-    pub ctx: String,
+    pub queue_name: String,
+    pub queue_page: String,
     pub playing: bool,
     pub loaded: bool,
     pub position: f32,
@@ -274,42 +274,42 @@ pub struct App {
     busy: HashMap<(usize, Id), ItemEdit>,
     dirty: HashMap<String, PlaylistEdit>,
 
-    pub search_q: String,
+    pub search_text: String,
     pub search_tab: usize,
     search_stop: [Timer; 3],
-    pub quick: Option<String>,
-    pub quick_at: usize,
+    pub quick_text: Option<String>,
+    pub quick_row: usize,
 
     pub panel: u8,
     pub drag: Option<u8>,
-    pub qmove: Option<(usize, usize)>,
+    pub queue_drag: Option<(usize, usize)>,
     pub(crate) queue_y: f32,
     pub recent_tab: bool,
     pub lyric: bool,
     pub lib_filter: u8,
-    pub lib_find: Option<String>,
+    pub library_search: Option<String>,
     pub lib_scroll: (f32, f32),
     pub(crate) sidebar: PageIndex<Sidebar, Vec<usize>>,
 
     pub menu: Option<Menu>,
     pub modal: Option<(Id, u8)>,
-    pub held: Option<Message>,
+    pub held_message: Option<Message>,
     pub recording: Option<&'static str>,
     pub toast: Option<(u64, String)>,
     toast_seq: u64,
-    told: Option<String>,
-    pub new_pl: String,
-    pub new_pl_desc: Option<text_editor::Content>,
-    pub new_pl_public: bool,
+    last_warning: Option<String>,
+    pub playlist_name: String,
+    pub playlist_description: Option<text_editor::Content>,
+    pub playlist_public: bool,
 
-    pub sel: Option<(String, usize)>,
+    pub selection: Option<(String, usize)>,
     pub picked: BTreeSet<usize>,
     anchor: usize,
     pub hover: Option<String>,
-    pub pl_find: Option<String>,
-    pub pl_more: Option<String>,
-    pub pl_sort: u8,
-    pl_view: PlaylistView,
+    pub playlist_search: Option<String>,
+    pub song_finder: Option<String>,
+    pub playlist_sort: u8,
+    playlist_view: PlaylistView,
     headers: PageIndex<(), DiscHeaders>,
     pub popular_all: bool,
     pub disc_chip: u8,
@@ -401,10 +401,10 @@ impl App {
     }
 
     fn warn(&mut self, error: String, text: &str) -> Effect {
-        if self.told.as_ref() == Some(&error) {
+        if self.last_warning.as_ref() == Some(&error) {
             return None;
         }
-        self.told = Some(error);
+        self.last_warning = Some(error);
         Some(self.toast(text))
     }
 
@@ -463,7 +463,7 @@ impl App {
         self.queue_y = 0.0;
         self.panel = if self.panel == panel { 0 } else { panel };
         if self.panel != panel::ADD {
-            self.pl_more = None;
+            self.song_finder = None;
         }
         let devices = (self.panel == panel::DEVICES).then(scan_devices);
         let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
@@ -471,7 +471,7 @@ impl App {
     }
 
     pub(crate) fn history(&mut self) -> Effect {
-        self.qmove = None;
+        self.queue_drag = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
         let shown = native && self.panel == panel::QUEUE && self.recent_tab;
         self.request(shown.then_some("songs:recent")?, 0)
@@ -522,11 +522,11 @@ impl App {
             Message::PlayAt(key, row) => {
                 let songs = self.songs_of(key).map(|(songs, _)| songs);
                 let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);
-                st.play_mode < 2 && *key != self.ctx && songs.is_none_or(playable)
+                st.play_mode < 2 && *key != self.queue_page && songs.is_none_or(playable)
             }
-            Message::PlayCtx(key, 0) => st.play_mode < 2 && *key != self.ctx,
-            Message::PlayCtx(key, 1) => *key != self.ctx,
-            Message::PlAdd(id, ids) => {
+            Message::PlayPage(key, 0) => st.play_mode < 2 && *key != self.queue_page,
+            Message::PlayPage(key, 1) => *key != self.queue_page,
+            Message::AddToPlaylist(id, ids) => {
                 let (_, songs) = self.data::<PlaylistPage>(&format!("playlist:{id}"))?;
                 let ids: HashSet<_> = ids.iter().collect();
                 let duplicate = songs.iter().any(|s| ids.contains(&s.id));
@@ -542,7 +542,7 @@ impl App {
         if self.modal.is_none()
             && let Some(modal) = self.confirm_first(&m)
         {
-            (self.menu, self.modal, self.held) = (None, Some(modal), Some(m));
+            (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(m));
             return Some(focus_modal());
         }
         match m {
@@ -552,19 +552,22 @@ impl App {
             Message::Covers => self.show_covers(),
             Message::Loaded(key, offset, result) => self.page_loaded(key, offset, result),
             Message::Confirm => {
-                let held = self.held.take().map(|held| self.update(held));
+                let held = self.held_message.take().map(|held| self.update(held));
                 self.modal = None;
                 held
             }
 
             Message::Nav(route) => self.nav(route),
-            Message::Back | Message::Fwd => {
+            Message::Back | Message::Forward => {
                 let step = if matches!(m, Message::Back) { -1 } else { 1 };
-                let hi = self.hi.wrapping_add_signed(step);
-                if hi >= self.history.len() || self.session.is_none() || self.modal.is_some() {
+                let history_at = self.history_at.wrapping_add_signed(step);
+                if history_at >= self.history.len()
+                    || self.session.is_none()
+                    || self.modal.is_some()
+                {
                     return None;
                 }
-                self.hi = hi;
+                self.history_at = history_at;
                 self.show()
             }
             Message::Scrolled(offset, height, content) => self.scrolled(offset, height, content),
@@ -577,10 +580,10 @@ impl App {
             }
 
             Message::Play(songs, i, source) => {
-                self.ctx.clear();
+                self.queue_page.clear();
                 self.start(songs.into(), source, Some(i), self.shuffle.is_some())
             }
-            Message::PlayCtx(key, mode) => self.play_from(key, mode, None),
+            Message::PlayPage(key, mode) => self.play_from(key, mode, None),
             Message::PlayAt(key, row) => self.play_from(key, 0, Some(row)),
             Message::PlayQueue(i) => {
                 self.replace_play();
@@ -601,45 +604,47 @@ impl App {
             },
             Message::Seek(position) => self.seek(position),
             Message::Shuffle => self.toggle_shuffle(),
-            Message::Vol(volume) => {
+            Message::Volume(volume) => {
                 (self.volume, self.cfg.settings.volume, self.muted) = (volume, volume, false);
                 None
             }
             Message::Step(true, steps) => {
                 let volume = self.volume + steps * self.cfg.settings.vol_step / 100.0;
-                Some(self.update(Message::Vol(volume.clamp(0.0, 1.0))))
+                Some(self.update(Message::Volume(volume.clamp(0.0, 1.0))))
             }
             Message::Step(false, steps) => {
                 let position = self.pos() + steps * self.cfg.settings.seek_secs;
                 Some(self.update(Message::Seek(position.max(0.0))))
             }
             Message::Queue(songs, next) => self.add_to_queue(songs, next),
-            Message::QDel(i) => self.remove_from_queue(i),
+            Message::RemoveFromQueue(i) => self.remove_from_queue(i),
 
             Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
             Message::Rate(id, rating) => self.set_rating(id, rating),
-            Message::PlNew(name, ids) => self.create_playlist(name, ids),
-            Message::PlDel(id) => self.delete_playlist(id),
-            Message::PlAdd(id, ids) => {
+            Message::CreatePlaylist(name, ids) => self.create_playlist(name, ids),
+            Message::DeletePlaylist(id) => self.delete_playlist(id),
+            Message::AddToPlaylist(id, ids) => {
                 if matches!(self.modal, Some((_, modal::DUPLICATE))) {
-                    (self.modal, self.held) = (None, None);
+                    (self.modal, self.held_message) = (None, None);
                 }
                 self.change_rows(id, ids, Vec::new())
             }
-            Message::PlRemove(rows) => self.remove_rows(rows),
-            Message::AddCtx(route, id) => self.add_page(route, id),
-            Message::Edit(id, name, text, public) => self.edit_details(id, name, text, public),
+            Message::RemoveFromPlaylist(rows) => self.remove_rows(rows),
+            Message::AddPage(route, id) => self.add_page(route, id),
+            Message::EditPlaylist(id, name, text, public) => {
+                self.edit_details(id, name, text, public)
+            }
 
             Message::Menu(kind) => self.open_menu(*kind),
             Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
             Message::MenuClose => self.close_layer(),
-            Message::LibMenu(route) => self.open_item_menu(&route),
+            Message::LibraryMenu(route) => self.open_item_menu(&route),
             Message::RowMenu(key, row) => self.open_row_menu(key, row),
             Message::Modal(id, kind) => self.open_modal(id, kind),
             Message::Arrow(up, mods) => self.move_selection(up, mods),
             Message::Key(combo, repeat) => self.key_pressed(combo, repeat),
 
-            Message::LSubmit => self.submit_login(),
+            Message::SubmitLogin => self.submit_login(),
             Message::LogOut => self.log_out(),
             Message::UseServer(id) => self.use_server(id),
             Message::DropServer(id) => batch![self.drop_server(id), self.persist()],
@@ -696,7 +701,7 @@ impl App {
                 key_event(&key, latin, modifiers, repeat, status)
             }
             Event::Mouse(ButtonPressed(Button::Back)) => Some(Message::Back),
-            Event::Mouse(ButtonPressed(Button::Forward)) => Some(Message::Fwd),
+            Event::Mouse(ButtonPressed(Button::Forward)) => Some(Message::Forward),
             _ => None,
         });
         let messages = Subscription::run(|| {
@@ -713,7 +718,7 @@ impl App {
                 _ => None,
             })
         });
-        let queue_row = self.qmove.map(|_| {
+        let queue_row = self.queue_drag.map(|_| {
             listen_with(|event, _, _| {
                 matches!(event, Event::Mouse(ButtonReleased(_))).then(|| task(App::q_drop))
             })

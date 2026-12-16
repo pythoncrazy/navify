@@ -123,7 +123,11 @@ fn shortcut_btn<'a>(app: &App, id: &'static str) -> El<'a> {
 
 pub(super) fn settings(app: &App) -> El<'_> {
     let settings = &app.cfg.settings;
-    let find = app.pl_find.as_deref().unwrap_or_default().to_lowercase();
+    let find = app
+        .playlist_search
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
     let mut form = Form {
         find,
         section: None,
@@ -271,7 +275,7 @@ fn login_field<'a>(
     let shades = [theme::PANEL; 2];
     let field = text_input("", content).id(id);
     let field = field.on_input(move |text| act(move |a| change(&mut a.login, text.clone())));
-    let field = field.on_submit(Message::LSubmit);
+    let field = field.on_submit(Message::SubmitLogin);
     let field = field.secure(label == "Password");
     let field = field.style(theme::input(shades, [theme::FIELD, TEXT], [1.0, 2.0], 4.0));
     let field = field.padding(13).size(16);
@@ -303,7 +307,7 @@ pub fn login(app: &App) -> El<'_> {
     let switch = theme::switch(login.remember, flip());
     let remember = row![switch, txt("Remember password", 14.0)].spacing(12);
     let remember = btn(remember.align_y(Center), flip());
-    let submit = (!login.busy).then_some(Message::LSubmit);
+    let submit = (!login.busy).then_some(Message::SubmitLogin);
     let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
     let label = label.color(BG).center().width(Fill);
     let submit_btn = press(label, 14, theme::accent(), submit.clone()).width(Fill);

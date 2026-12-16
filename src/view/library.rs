@@ -108,7 +108,7 @@ fn art_size(app: &App) -> f32 {
 
 fn play_cover<'a>(app: &App, route: &str, plays: bool) -> El<'a> {
     let glyph = either(plays, icon::PAUSE, icon::PLAY);
-    let message = either(plays, Message::Toggle, Message::PlayCtx(route.into(), 0));
+    let message = either(plays, Message::Toggle, Message::PlayPage(route.into(), 0));
     if !matches!(app.lib_layout().0, SMALL_GRID | GRID) {
         let radius = either(route.starts_with("artist:"), 24.0, 4.0);
         return shade(icon(glyph, 20.0), 48.0, radius, message);
@@ -121,9 +121,13 @@ fn play_cover<'a>(app: &App, route: &str, plays: bool) -> El<'a> {
 }
 
 fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: String) -> El<'a> {
-    let (width, mini, view) = (app.lib_w(), app.lib_mini(), app.lib_layout().0);
+    let (width, mini, view) = (
+        app.library_width(),
+        app.library_is_narrow(),
+        app.lib_layout().0,
+    );
     let tag = format!("lib:{route}");
-    let is_current = app.current_song().is_some() && is_within(&app.ctx, &route);
+    let is_current = app.current_song().is_some() && is_within(&app.queue_page, &route);
     let color = either(is_current, ACCENT, TEXT);
     let plays = is_current && app.playing;
     let playable = !matches!(route.as_str(), "folders" | "radio");
@@ -159,7 +163,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let style = theme::btn(shades.map(tint), [TEXT; 3], 4.0);
     let open = Message::Nav(route.clone());
     let item = press(body.align_y(Center), padding, style, open);
-    let item = mouse_area(item.width(Fill)).on_right_press(Message::LibMenu(route));
+    let item = mouse_area(item.width(Fill)).on_right_press(Message::LibraryMenu(route));
     track_hover(item, tag, Some("lib")).into()
 }
 
@@ -169,7 +173,7 @@ fn lib_head(app: &App) -> El<'_> {
     let style = theme::btn([ELEVATED, CHIP, CHIP], [TEXT; 3], 500.0);
     let create = open_menu(MenuKind::Create);
     let collapse = act(App::lib_collapse);
-    if app.lib_mini() {
+    if app.library_is_narrow() {
         let expand = icon(icon::LIBRARY, 24.0).center();
         let expand = square(expand, 40.0, theme::link(SUB), collapse);
         let expand = tip(expand, "Expand Your Library", Right);
@@ -191,18 +195,18 @@ fn lib_head(app: &App) -> El<'_> {
 }
 
 fn lib_tools(app: &App) -> El<'_> {
-    let closed = app.lib_find.is_none();
+    let closed = app.library_search.is_none();
     let flip = task(move |a| {
-        a.lib_find = closed.then(String::new);
+        a.library_search = closed.then(String::new);
         iced::Task::batch(closed.then(|| iced::widget::operation::focus("libfind")))
     });
     let top = |a: &mut App, find| {
-        a.lib_find = Some(find);
+        a.library_search = Some(find);
         a.lib_top()
     };
     let set_find = move |find: String| task(move |a| top(a, find.clone()));
     let search = tool_btn(icon(icon::SEARCH, 20.0), flip.clone());
-    let find: El = match &app.lib_find {
+    let find: El = match &app.library_search {
         None => tip(search, "Search in Your Library", Bottom),
         Some(find) => {
             let style = theme::input([CHIP; 2], [CHIP; 2], [0.0; 2], 4.0);
@@ -227,7 +231,7 @@ fn lib_tools(app: &App) -> El<'_> {
 }
 
 fn lib_list(app: &App) -> El<'_> {
-    let find = app.lib_find.as_deref().unwrap_or("").to_lowercase();
+    let find = app.library_search.as_deref().unwrap_or("").to_lowercase();
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
     let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
@@ -282,7 +286,7 @@ fn lib_list(app: &App) -> El<'_> {
 }
 
 pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
-    let mini = app.lib_mini();
+    let mini = app.library_is_narrow();
     let full = |content: El<'a>| (!mini).then(|| container(content).padding([0, 8]));
     let chips = [(1, "Playlists"), (2, "Albums"), (3, "Artists")].map(|(filter, name)| {
         let flip = task(move |a| {
@@ -294,7 +298,7 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let chips = full(Row::with_children(chips).spacing(8).into());
     let head = container(lib_head(app)).padding(Padding::new(8.0).bottom(either(mini, 3, 4)));
     let body = down![12; head, chips, down![8; full(lib_tools(app)), lib_list(app)]].padding(8);
-    let body = container(body).width(app.lib_w()).height(Fill);
+    let body = container(body).width(app.library_width()).height(Fill);
     let enter = act(|a| {
         let inside = a.hover.take().filter(|h| h.starts_with("lib"));
         a.hover = inside.or(Some("lib".into()));

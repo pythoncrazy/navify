@@ -101,7 +101,7 @@ impl<'a> Found<'a> {
         } else {
             let route = format!("{}:{id}", ROUTES[kind]);
             let live = is_current(app, &route);
-            (live, Message::PlayCtx(route, 0), go(ROUTES[kind], id))
+            (live, Message::PlayPage(route, 0), go(ROUTES[kind], id))
         };
         Self {
             kind,
@@ -164,7 +164,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     let line = across![16; lead.width(FillPortion(30)), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));
     let is_song = found.kind == SONG;
-    let selected = app.sel.as_ref().is_some_and(|s| s.0 == app.route);
+    let selected = app.selection.as_ref().is_some_and(|s| s.0 == app.route);
     let has_menu = match is_song {
         true => app.menu.is_some() && selected && app.picked.contains(&found.row),
         false => app.menu_on(&format!("{}:{}", ROUTES[found.kind], found.id)),
@@ -179,6 +179,14 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     track_hover(line, tag_id, None).into()
 }
 
+pub fn no_results<'a>(find: &str) -> El<'a> {
+    let title = format!("No results found for \u{201c}{find}\u{201d}");
+    let hint = "Make sure that the spelling is correct. Use fewer words or different words.";
+    let none = down![16; bold(title, 24.0).align_x(Center), sub(hint, 16.0)];
+    let none = container(none.align_x(Center)).center_x(Fill);
+    none.padding(80).into()
+}
+
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     const TABS: [&str; 5] = ["All", "Songs", "Albums", "Artists", "Playlists"];
     if find.is_empty() {
@@ -188,15 +196,11 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let playlists = matching_playlists(app, find);
     let only_playlists = artists.is_empty() && albums.is_empty() && songs.is_empty();
     if only_playlists && playlists.is_empty() {
-        let title = format!("No results found for \u{201c}{find}\u{201d}");
-        let hint = "Make sure that the spelling is correct. Use fewer words or different words.";
-        let none = down![16; bold(title, 24.0), sub(hint, 16.0)];
-        let none = container(none.align_x(Center)).center_x(Fill);
-        return Some(none.padding(80).into());
+        return Some(no_results(find));
     }
     let chips = TABS.iter().enumerate().map(|(n, label)| {
         let select = task(move |a| {
-            (a.search_tab, a.sel, a.picked) = (n, None, Default::default());
+            (a.search_tab, a.selection, a.picked) = (n, None, Default::default());
             a.scrolls.remove(&a.route);
             a.scroll_to(0.0)
         });
@@ -246,7 +250,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
 }
 
 pub fn quick(app: &App) -> Vec<Found<'_>> {
-    let find = app.quick.as_deref().unwrap_or("").trim();
+    let find = app.quick_text.as_deref().unwrap_or("").trim();
     let key = format!("search:{find}");
     let mut lists: Lists = (&[], &[], &[]);
     let mut hits = Vec::new();

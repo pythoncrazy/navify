@@ -127,7 +127,7 @@ pub fn rule<'a>() -> El<'a> {
 }
 
 fn is_current(app: &App, route: &str) -> bool {
-    app.ctx == route && app.current_song().is_some()
+    app.queue_page == route && app.current_song().is_some()
 }
 
 fn play_icon(app: &App, current: bool) -> char {
@@ -135,7 +135,7 @@ fn play_icon(app: &App, current: bool) -> char {
 }
 
 fn play_message(app: &App, route: &str) -> Message {
-    let play = Message::PlayCtx(route.into(), 0);
+    let play = Message::PlayPage(route.into(), 0);
     either(is_current(app, route), Message::Toggle, play)
 }
 
@@ -225,7 +225,7 @@ fn card<'a>(
     let style = theme::btn([idle, ELEVATED, BG], [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
-    let card = stack![card, rise(app.playing && app.ctx == route, play)];
+    let card = stack![card, rise(app.playing && app.queue_page == route, play)];
     let menu = task(move |a| {
         a.hover = Some(tag.clone());
         a.update(open_menu(kind.clone()))
@@ -384,7 +384,7 @@ fn home_tile<'a>(app: &'a App, (name, id, route, menu): Tile<'a>, size: Size) ->
     let body = press(across![gap; art, name], 0, style, open);
     let body = body.width(size.width).height(height).clip(true);
     let tag = format!("tile:{route}");
-    let shown = app.playing && app.ctx == route;
+    let shown = app.playing && app.queue_page == route;
     let play = move |alpha| {
         let play = container(play_btn(app, play_size, &route, alpha));
         let play = play.align_right(Fill).center_y(height);

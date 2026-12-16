@@ -205,14 +205,23 @@ impl App {
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
-        clear!(queue, shuffle, index, position, ctx, source, qmove, queue_y);
+        clear!(
+            queue, shuffle, index, position, queue_page, queue_name, queue_drag, queue_y
+        );
         clear!(recent, sleep, starred, other_stars, ratings, plays);
         clear!(writes, busy, dirty, cache, seeds, stale, pending, asked);
         clear!(catalog, catalog_at, home_wait, renewal, covers);
         clear!(sidebar, disc_order, shelf, headers);
-        clear!(route, history, hi, scrolls, panel, full);
-        clear!(menu, modal, recording, hover, sel, picked);
-        clear!(search_q, search_stop, quick, pl_find, pl_more, lib_find);
+        clear!(route, history, history_at, scrolls, panel, full);
+        clear!(menu, modal, recording, hover, selection, picked);
+        clear!(
+            search_text,
+            search_stop,
+            quick_text,
+            playlist_search,
+            song_finder,
+            library_search
+        );
         (self.warm.aim, self.warm.opened, self.warm.timer) = Default::default();
         self.window.full_size = None;
         self.saving.cancel();

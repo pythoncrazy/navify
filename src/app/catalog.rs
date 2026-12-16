@@ -317,7 +317,7 @@ impl App {
         let key = self.key_of(&self.route);
         let artist = key.strip_prefix("artist:");
         let parts = artist.map(|id| ["top", "appears"].map(|kind| format!("{kind}:{id}")));
-        let query = self.pl_more.as_deref().map(str::trim);
+        let query = self.song_finder.as_deref().map(str::trim);
         let query = query.filter(|query| !query.is_empty());
         let query = query.map(|query| format!("search:{query}"));
         let keys = [key].into_iter().chain(parts.into_iter().flatten());
