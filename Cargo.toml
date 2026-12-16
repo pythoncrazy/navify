@@ -97,7 +97,7 @@ iced = { version = "0.14.0", default-features = false, features = [
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 navify-audio = { path = "crates/audio" }
 notify-rust = { version = "4.19.0", default-features = false, features = ["d"] }
-hashbrown = { version = "0.17.2", default-features = false, features = ["default-hasher", "inline-more", "raw-entry"] }
+hashbrown = { version = "0.17.2", default-features = false, features = ["default-hasher", "inline-more"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_dbus"] }

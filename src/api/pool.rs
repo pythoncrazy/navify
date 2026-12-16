@@ -36,22 +36,14 @@ pub(super) fn pooled<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Err
 
 pub(super) fn round_cover<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
     let Text(cover) = Text::deserialize(d)?;
-    Ok(if cover.is_empty() || cover.starts_with("o:") {
-        intern(&cover)
-    } else {
-        intern(&format!("o:{cover}"))
+    Ok(match cover.is_empty() || cover.starts_with("o:") {
+        true => intern(&cover),
+        false => intern(&format!("o:{cover}")),
     })
 }
 
 pub(super) fn shared_list<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
-    let list = Vec::<Artist>::deserialize(d)?;
-    let known = POOL.try_with(|pool| pool.borrow().lists.get(&list[..]).cloned());
-    let Ok(known) = known else {
-        return Ok(list.into());
-    };
-    Ok(known.unwrap_or_else(|| {
-        let list: Arc<[Artist]> = list.into();
-        POOL.with(|pool| pool.borrow_mut().lists.insert(list.clone()));
-        list
-    }))
+    let list: Arc<[Artist]> = Vec::deserialize(d)?.into();
+    let share = |pool: &RefCell<Pool>| pool.borrow_mut().lists.get_or_insert(list.clone()).clone();
+    Ok(POOL.try_with(share).unwrap_or(list))
 }

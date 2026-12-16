@@ -468,7 +468,15 @@ def case_cold():
     check_add_to_playlist()
     check_likes_after_errors()
     check_playlist_filter()
-    check_search()
+    xdo("key", "ctrl+l")
+    wait(None, "getGenres")
+    type_text("track", pause=0)
+    wait("track", "search3")
+    xdo("key", "ctrl+a", "type", "--delay", 5, "other")
+    xdo("key", "ctrl+a", "BackSpace", "sleep", 0.4)
+    assert keys_of("search3") == ["track"]
+    xdo("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
+    wait("recent1", "getAlbum")
     quit_app()
     assert not writes
 
@@ -563,23 +571,20 @@ def check_playlist_filter():
     xdo("key", "Escape", "sleep", 0.3)
 
 
-def check_search():
-    xdo("key", "ctrl+l")
-    wait(None, "getGenres")
-    type_text("track", pause=0)
-    wait("track", "search3")
-    xdo("key", "ctrl+a", "type", "--delay", 5, "other")
-    xdo("key", "ctrl+a", "BackSpace", "sleep", 0.4)
-    assert keys_of("search3") == ["track"]
-    xdo("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
-    wait("recent1", "getAlbum")
-
-
 def case_warm():
     extensions.append("formPost")
     yield
     open_liked_songs()
-    check_unlike_before_refresh()
+    last_row = "300x48+375+525"
+    reject.set()
+    toggle_like(549)
+    wait("fav2", "unstar")
+    assert not favorites
+    empty = pixels(last_row)
+    refresh.set()
+    wait(None, "getStarred2", 2)
+    assert requests.count(("getStarred2", None)) == 2
+    assert pixels(last_row) == empty, "A late refresh restored a removed song."
     check_narrow_window()
     check_play_all_songs()
     check_visible_covers()
@@ -592,19 +597,6 @@ def case_warm():
     wait("s0", "stream", streams + 1)
     quit_app()
     assert writes[-1][:4] == ("POST", "/rest/savePlayQueue", False, True), writes[-1]
-
-
-def check_unlike_before_refresh():
-    last_row = "300x48+375+525"
-    reject.set()
-    toggle_like(549)
-    wait("fav2", "unstar")
-    assert not favorites
-    empty = pixels(last_row)
-    refresh.set()
-    wait(None, "getStarred2", 2)
-    assert requests.count(("getStarred2", None)) == 2
-    assert pixels(last_row) == empty, "A late refresh restored a removed song."
 
 
 def check_narrow_window():
@@ -750,7 +742,14 @@ def case_keys():
     xdo(*PARK, "key", "ctrl+comma")
     wait(None, "getGenres")
     check_shortcut_settings()
-    check_shortcuts_dialog()
+    dialog = "450x390+410+144"
+    xdo("key", "ctrl+slash", "sleep", 0.35)
+    shown = pixels(dialog)
+    xdo("key", "ctrl+n", "key", "alt+Left", "sleep", 0.25)
+    assert pixels(dialog) == shown
+    assert not keys_of("createPlaylist")
+    xdo("key", "ctrl+slash", "sleep", 0.25)
+    assert pixels(dialog) != shown
     xdo("key", "ctrl+f", "key", "ctrl+a", "type", "{}")
     xdo("key", "ctrl+a", "key", "ctrl+c")
     type_text("clipboard", 35)
@@ -796,17 +795,6 @@ def check_shortcut_settings():
     wait_pixels(controls, normal)
     xdo("key", "ctrl+s", "sleep", 0.25)
     assert pixels(controls) == normal
-
-
-def check_shortcuts_dialog():
-    xdo("key", "ctrl+slash", "sleep", 0.35)
-    dialog = "450x390+410+144"
-    shown = pixels(dialog)
-    xdo("key", "ctrl+n", "key", "alt+Left", "sleep", 0.25)
-    assert pixels(dialog) == shown
-    assert not keys_of("createPlaylist")
-    xdo("key", "ctrl+slash", "sleep", 0.25)
-    assert pixels(dialog) != shown
 
 
 def check_clear_cache():
