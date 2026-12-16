@@ -60,11 +60,11 @@ impl Renderer {
 
         self.layers.flush();
 
-        let size = Size::new(pixels.width() as f32, pixels.height() as f32);
-        let full = [Rectangle::with_size(size)];
+        let (width, height) = (pixels.width() as f32, pixels.height() as f32);
         let damaged: f32 = damage.iter().map(Rectangle::area).sum();
-        let damage = match damaged > full[0].area() / 2.0 {
-            true => &full[..],
+        let around = damage.iter().copied().reduce(|a, b| a.union(&b));
+        let damage = match damaged > width * height / 2.0 {
+            true => around.as_slice(),
             false => damage,
         };
 
