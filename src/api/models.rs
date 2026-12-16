@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::pool::{pooled, round, text, tight};
+use super::pool::{pooled, round_cover, shared_list, text};
 
 pub type Id = Arc<str>;
 
@@ -40,7 +40,10 @@ pub struct Artist {
     pub id: Id,
     #[serde(deserialize_with = "pooled")]
     pub name: Arc<str>,
-    #[serde(deserialize_with = "round", skip_serializing_if = "str::is_empty")]
+    #[serde(
+        deserialize_with = "round_cover",
+        skip_serializing_if = "str::is_empty"
+    )]
     pub cover: Arc<str>,
     #[serde(skip_serializing_if = "is_default")]
     pub album_count: u32,
@@ -58,7 +61,7 @@ impl Artist {
     pub fn banner_key(&self) -> String {
         match self.music_brainz_id.as_str() {
             "" => format!("banner:{}", self.name),
-            m => format!("banner:mb:{m}"),
+            id => format!("banner:mb:{id}"),
         }
     }
 }
@@ -70,17 +73,11 @@ pub struct Album {
     pub id: Id,
     #[serde(deserialize_with = "pooled")]
     pub name: Arc<str>,
-    #[serde(
-        alias = "albumArtist",
-        deserialize_with = "pooled",
-        skip_serializing_if = "is_default"
-    )]
+    #[serde(alias = "albumArtist")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub artist: Arc<str>,
-    #[serde(
-        alias = "albumArtistId",
-        deserialize_with = "pooled",
-        skip_serializing_if = "is_default"
-    )]
+    #[serde(alias = "albumArtistId")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub artist_id: Id,
     #[serde(alias = "maxYear", skip_serializing_if = "is_default")]
     pub year: u32,
@@ -98,22 +95,26 @@ pub struct Album {
     pub compilation: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub release_types: Vec<String>,
-    #[serde(skip_serializing_if = "is_default")]
-    #[serde(deserialize_with = "pooled")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub release_date: Arc<str>,
-    #[serde(alias = "createdAt", skip_serializing_if = "is_default")]
-    #[serde(deserialize_with = "pooled")]
+    #[serde(alias = "createdAt")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub created: Arc<str>,
-    #[serde(skip_serializing_if = "is_default")]
-    #[serde(deserialize_with = "pooled")]
+    #[serde(deserialize_with = "pooled", skip_serializing_if = "str::is_empty")]
     pub genre: Arc<str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<Genre>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
+    #[serde(
+        deserialize_with = "shared_list",
+        skip_serializing_if = "<[_]>::is_empty"
+    )]
     pub artists: Arc<[Artist]>,
-    #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
+    #[serde(
+        deserialize_with = "shared_list",
+        skip_serializing_if = "<[_]>::is_empty"
+    )]
     pub album_artists: Arc<[Artist]>,
 }
 
@@ -174,7 +175,10 @@ pub struct Song {
     pub is_dir: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub explicit: bool,
-    #[serde(deserialize_with = "tight", skip_serializing_if = "<[_]>::is_empty")]
+    #[serde(
+        deserialize_with = "shared_list",
+        skip_serializing_if = "<[_]>::is_empty"
+    )]
     pub artists: Arc<[Artist]>,
     #[serde(alias = "streamUrl", skip_serializing_if = "str::is_empty")]
     pub url: Box<str>,

@@ -1,60 +1,57 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use hashbrown::HashSet;
+use serde::{Deserialize, Deserializer};
 
 use super::Artist;
 
-pub(super) type Pool = (
-    hashbrown::HashMap<Arc<str>, ()>,
-    hashbrown::HashSet<Arc<[Artist]>>,
-);
+#[derive(Default)]
+pub(crate) struct Pool {
+    strings: HashSet<Arc<str>>,
+    lists: HashSet<Arc<[Artist]>>,
+}
+
 tokio::task_local! { pub(crate) static POOL: RefCell<Pool>; }
 
 fn intern(s: &str) -> Arc<str> {
-    use hashbrown::hash_map::RawEntryMut;
-    POOL.try_with(|p| {
-        let pool = &mut p.borrow_mut().0;
-        let hash = pool.hasher().hash_one(s);
-        match pool.raw_entry_mut().from_hash(hash, |id| &**id == s) {
-            RawEntryMut::Occupied(entry) => entry.key().clone(),
-            RawEntryMut::Vacant(entry) => entry.insert_hashed_nocheck(hash, s.into(), ()).0.clone(),
-        }
-    })
-    .unwrap_or_else(|_| s.into())
-}
-
-pub(super) fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
-    let v = Vec::<Artist>::deserialize(d)?;
-    let old = POOL.try_with(|p| p.borrow().1.get(&v[..]).cloned());
-    let Ok(old) = old else { return Ok(v.into()) };
-    Ok(old.unwrap_or_else(|| {
-        let list: Arc<[Artist]> = v.into();
-        POOL.with(|p| p.borrow_mut().1.insert(list.clone()));
-        list
-    }))
+    let shared = |pool: &RefCell<Pool>| {
+        let strings = &mut pool.borrow_mut().strings;
+        strings.get_or_insert_with(s, |s| s.into()).clone()
+    };
+    POOL.try_with(shared).unwrap_or_else(|_| s.into())
 }
 
 #[derive(Deserialize)]
 struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
 
-pub(super) fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    Ok(intern(&Text::deserialize(d)?.0))
-}
-
-pub(super) fn text<'de, D: serde::Deserializer<'de>, T: From<Cow<'de, str>>>(
-    d: D,
-) -> Result<T, D::Error> {
+pub(super) fn text<'de, D: Deserializer<'de>, T: From<Cow<'de, str>>>(d: D) -> Result<T, D::Error> {
     Ok(Text::deserialize(d)?.0.into())
 }
 
-pub(super) fn round<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    let Text(s) = Text::deserialize(d)?;
-    Ok(if s.is_empty() || s.starts_with("o:") {
-        intern(&s)
+pub(super) fn pooled<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+    Ok(intern(&Text::deserialize(d)?.0))
+}
+
+pub(super) fn round_cover<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+    let Text(cover) = Text::deserialize(d)?;
+    Ok(if cover.is_empty() || cover.starts_with("o:") {
+        intern(&cover)
     } else {
-        intern(&format!("o:{s}"))
+        intern(&format!("o:{cover}"))
     })
+}
+
+pub(super) fn shared_list<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
+    let list = Vec::<Artist>::deserialize(d)?;
+    let known = POOL.try_with(|pool| pool.borrow().lists.get(&list[..]).cloned());
+    let Ok(known) = known else {
+        return Ok(list.into());
+    };
+    Ok(known.unwrap_or_else(|| {
+        let list: Arc<[Artist]> = list.into();
+        POOL.with(|pool| pool.borrow_mut().lists.insert(list.clone()));
+        list
+    }))
 }

@@ -1,8 +1,54 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use icu_normalizer::DecomposingNormalizerBorrowed;
+
 use super::Trio;
 
-type Index = (String, Vec<u32>);
+pub struct Index {
+    text: String,
+    ends: Vec<u32>,
+}
 
 pub type Hay = [Index; 3];
+
+impl Index {
+    fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
+        let mut ends = Vec::with_capacity(rows.size_hint().0);
+        let mut text = String::new();
+        for [name, artist, album] in rows {
+            append_folded(&mut text, name);
+            text.push('\n');
+            append_folded(&mut text, artist);
+            text.push(' ');
+            append_folded(&mut text, album);
+            ends.push(text.len() as u32);
+        }
+        text.shrink_to_fit();
+        Self { text, ends }
+    }
+
+    fn best<T: Clone>(
+        &self,
+        rows: &[T],
+        query: &str,
+        limit: usize,
+        plays: impl Fn(&T) -> u32,
+    ) -> Vec<T> {
+        let last_word = query.rsplit(' ').next().unwrap_or_default();
+        let ends = match self.text.contains(last_word) {
+            true => &self.ends[..],
+            false => &[],
+        };
+        let ranks = ends.iter().scan(0, |start, &end| {
+            let row = std::mem::replace(start, end) as usize..end as usize;
+            Some(rank(&self.text[row], query))
+        });
+        top(rows, limit, ranks, plays)
+            .map(|i| rows[i].clone())
+            .collect()
+    }
+}
 
 fn append_folded(out: &mut String, s: &str) {
     let start = out.len();
@@ -23,7 +69,7 @@ fn append_folded(out: &mut String, s: &str) {
     if s.is_ascii() {
         s.chars().for_each(|c| put(c.to_ascii_lowercase()));
     } else {
-        icu_normalizer::DecomposingNormalizerBorrowed::new_nfkd()
+        DecomposingNormalizerBorrowed::new_nfkd()
             .normalize_iter(s.chars())
             .flat_map(char::to_lowercase)
             .for_each(put);
@@ -43,91 +89,62 @@ pub fn fold(s: &str) -> String {
 }
 
 pub fn hay((artists, albums, songs): &Trio) -> Hay {
-    fn index<'a>(rows: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> Index {
-        let mut ends = Vec::with_capacity(rows.size_hint().0);
-        let mut text = String::new();
-        for (name, artist, album) in rows {
-            append_folded(&mut text, name);
-            text.push('\n');
-            append_folded(&mut text, artist);
-            text.push(' ');
-            append_folded(&mut text, album);
-            ends.push(text.len() as u32);
-        }
-        text.shrink_to_fit();
-        (text, ends)
-    }
     [
-        index(artists.iter().map(|a| (&*a.name, "", ""))),
-        index(albums.iter().map(|a| (&*a.name, &*a.artist, ""))),
-        index(songs.iter().map(|s| (&*s.title, &*s.artist, &*s.album))),
+        Index::new(artists.iter().map(|a| [&a.name, "", ""])),
+        Index::new(albums.iter().map(|a| [&*a.name, &a.artist, ""])),
+        Index::new(songs.iter().map(|s| [&*s.title, &s.artist, &s.album])),
     ]
 }
 
 pub(crate) fn top<T>(
     rows: &[T],
-    n: usize,
+    limit: usize,
     ranks: impl Iterator<Item = Option<u8>>,
     plays: impl Fn(&T) -> u32,
 ) -> impl Iterator<Item = usize> {
-    let mut hits = std::collections::BinaryHeap::new();
+    let mut hits = BinaryHeap::new();
     for (i, (row, rank)) in rows.iter().zip(ranks).enumerate() {
         let Some(rank) = rank else { continue };
-        let key = (rank, std::cmp::Reverse(plays(row)), i);
-        if hits.len() < n {
-            hits.push(key);
+        let hit = (rank, Reverse(plays(row)), i);
+        if hits.len() < limit {
+            hits.push(hit);
         } else if let Some(mut worst) = hits.peek_mut()
-            && key < *worst
+            && hit < *worst
         {
-            *worst = key;
+            *worst = hit;
         }
     }
     hits.into_sorted_vec().into_iter().map(|(_, _, i)| i)
 }
 
-pub fn rank(all: &str, q: &str) -> Option<u8> {
-    if let Some(rest) = all.strip_prefix(q) {
+pub fn rank(row: &str, query: &str) -> Option<u8> {
+    if let Some(rest) = row.strip_prefix(query) {
         return Some(u8::from(!(rest.is_empty() || rest.starts_with('\n'))));
     }
-    if !q.split(' ').all(|w| all.contains(w)) {
+    if !query.split(' ').all(|word| row.contains(word)) {
         return None;
     }
-    let name = all.split('\n').next().unwrap_or_default();
-    let starts = |w: &str| {
-        let mut at = name.match_indices(w).map(|m| m.0);
-        at.any(|i| i == 0 || name.as_bytes()[i - 1] == b' ')
+    let name = row.split('\n').next().unwrap_or_default();
+    let starts_a_word = |text: &str| {
+        let mut found = name.match_indices(text);
+        found.any(|(at, _)| at == 0 || name.as_bytes()[at - 1] == b' ')
     };
     Some(match () {
-        _ if starts(q) => 2,
-        _ if q.split(' ').all(starts) => 3,
-        _ => 4 + u8::from(!name.contains(q)),
+        _ if starts_a_word(query) => 2,
+        _ if query.split(' ').all(starts_a_word) => 3,
+        _ => 4 + u8::from(!name.contains(query)),
     })
 }
 
-pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, n: usize) -> Trio {
-    let q = fold(query);
-    if q.is_empty() || n == 0 {
+pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, limit: usize) -> Trio {
+    let query = &*fold(query);
+    if query.is_empty() || limit == 0 {
         return Trio::default();
     }
-    let (q, word) = (&*q, q.rsplit(' ').next().unwrap_or_default());
-    let ranks = |i: usize| {
-        let (text, ends) = &hay[i];
-        let ends = if text.contains(word) { &ends[..] } else { &[] };
-        ends.iter().scan(0u32, move |start, &end| {
-            let row = &text[*start as usize..end as usize];
-            *start = end;
-            Some(rank(row, q))
-        })
-    };
+    let [by_artist, by_album, by_song] = hay;
     (
-        top(artists, n, ranks(0), |a| a.album_count)
-            .map(|i| artists[i].clone())
-            .collect(),
-        top(albums, n, ranks(1), |a| a.play_count)
-            .map(|i| albums[i].clone())
-            .collect(),
-        top(songs, n, ranks(2), |s| s.play_count)
-            .map(|i| songs[i].clone())
-            .collect(),
+        by_artist.best(artists, query, limit, |a| a.album_count),
+        by_album.best(albums, query, limit, |a| a.play_count),
+        by_song.best(songs, query, limit, |s| s.play_count),
     )
 }
