@@ -22,7 +22,7 @@ impl App {
     pub(super) fn save_later(&mut self) -> Task<Message> {
         let art = self
             .current_song()
-            .map(|s| (self.cover_key(&s.cover).to_owned(), self.bucket(56.0)));
+            .map(|s| (self.cover_key(&s.cover).to_owned(), self.bucket(MEDIA_ART)));
         let covers = self.want_covers(art.as_slice());
         if !self.cfg.settings.queue_sync {
             return covers;
@@ -297,6 +297,19 @@ impl App {
             Some(p) => Box::new(p.clock()),
             None => Box::new(move || fixed),
         }
+    }
+
+    pub(super) fn about(&mut self) -> Task<Message> {
+        let panel = self.panel == 1 && !self.full;
+        let artist = self.lead_artist().filter(|_| panel);
+        let lyrics = panel || self.route == "lyrics";
+        let song = self.current_song();
+        let song = song.filter(|s| lyrics && s.url.is_empty());
+        let keys = [
+            artist.map(|id| format!("info:{id}")),
+            song.map(|s| format!("lyrics:{}", s.id)),
+        ];
+        Task::batch(keys.iter().flatten().map(|key| self.request(key, 0)))
     }
 
     pub(super) fn listen(&mut self, on: bool) -> Task<Message> {

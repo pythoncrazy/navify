@@ -25,6 +25,7 @@ mod covers;
 mod edits;
 mod keys;
 mod layout;
+mod palette;
 mod playback;
 mod queue;
 
@@ -960,25 +961,7 @@ impl App {
         }
         match m {
             Message::Covers if !self.hidden && self.session.is_some() => {
-                let c = &mut self.covers;
-                let mut ids = std::mem::take(&mut c.shown);
-                std::mem::swap(&mut ids, c.frame.get_mut());
-                {
-                    let mut visible = c.visible.lock().expect("cover set");
-                    visible.clear();
-                    for (id, _) in &ids {
-                        let key = visible
-                            .entry(bare(id).to_owned())
-                            .or_insert_with(|| id.clone());
-                        if !key.contains('#') && id.contains('#') {
-                            key.clone_from(id);
-                        }
-                    }
-                }
-                let load = self.want_covers(&ids);
-                self.covers.shown = ids;
-                self.covers.wait &= self.covers.disk > 0;
-                return load;
+                return self.show_covers();
             }
             Message::Covers => {}
             Message::Confirm => {
