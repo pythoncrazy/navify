@@ -1,7 +1,12 @@
-use super::*;
 use iced::widget::column;
 
-pub(super) const DISC_HEAD: f32 = 136.0 + 34.0 + HEAD;
+use super::*;
+
+const COVER: f32 = 136.0;
+const UNDER_COVER: f32 = 34.0;
+const RELEASE_HEAD: f32 = COVER + UNDER_COVER + HEAD;
+const RELEASE_GAP: f32 = 64.0;
+const ABOUT_HEIGHT: f32 = 516.0;
 pub(super) const GROUPS: [(&str, &str); 4] = [
     ("all", "Popular releases"),
     ("album", "Albums"),
@@ -9,350 +14,426 @@ pub(super) const GROUPS: [(&str, &str); 4] = [
     ("compilation", "Compilations"),
 ];
 
-pub(super) fn kind(a: &Album) -> (&'static str, &'static str) {
-    let t = |k: &str| a.release_types.iter().any(|x| x.eq_ignore_ascii_case(k));
+pub(super) fn release_kind(album: &Album) -> (&'static str, &'static str) {
+    let is = |kind: &str| {
+        album
+            .release_types
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(kind))
+    };
     match () {
-        _ if a.compilation || t("compilation") => ("Compilation", "compilation"),
-        _ if t("single") => ("Single", "single"),
-        _ if t("ep") => ("EP", "single"),
+        _ if album.compilation || is("compilation") => ("Compilation", "compilation"),
+        _ if is("single") => ("Single", "single"),
+        _ if is("ep") => ("EP", "single"),
         _ => ("Album", "album"),
     }
 }
 
-pub(super) fn year_kind(a: &Album) -> String {
-    match a.year {
-        0 => kind(a).0.into(),
-        y => format!("{y}{DOT}{}", kind(a).0),
+pub(super) fn has_group(albums: &[Album], group: &str) -> bool {
+    group == "all" || albums.iter().any(|a| release_kind(a).1 == group)
+}
+
+fn year_kind(album: &Album) -> String {
+    match album.year {
+        0 => release_kind(album).0.into(),
+        year => format!("{year}{DOT}{}", release_kind(album).0),
     }
 }
 
-pub(super) fn shelf_rows(albums: &[Album], n: usize, chip: u8) -> Vec<usize> {
+fn shelf_rows(albums: &[Album], count: usize, group: usize) -> Vec<usize> {
     let rows = 0..albums.len();
-    if chip == 0 {
+    if group == 0 {
         let ranks = rows.map(|i| Some(u8::from(i != 0)));
-        return crate::api::top(albums, n, ranks, |a| a.play_count).collect();
+        return crate::api::top(albums, count, ranks, |a| a.play_count).collect();
     }
-    let group = GROUPS[chip as usize].0;
-    rows.filter(|&i| kind(&albums[i]).1 == group)
-        .take(n)
-        .collect()
+    let in_group = |&i: &usize| release_kind(&albums[i]).1 == GROUPS[group].0;
+    rows.filter(in_group).take(count).collect()
 }
 
-pub(super) fn disc_args(app: &App) -> Option<(&str, &str, &Artist, &[Album])> {
-    let arg = app.route.strip_prefix("discography:")?;
-    let (id, f) = arg.split_once(':').unwrap_or((arg, "all"));
-    let (a, albums) = app.data::<(Artist, Vec<Album>)>(&format!("artist:{id}"))?;
-    Some((id, f, a, albums))
+struct Release<'a> {
+    album: &'a Album,
+    y: f32,
+    height: f32,
 }
 
-pub(super) fn disc_order(app: &App, albums: &[Album], f: &str) -> Arc<Vec<usize>> {
-    let key = app.key_of(&app.route);
-    let (name, old) = (app.disc_name, app.disc_old);
-    let page = app.page(&key).expect("artist page");
-    let same = |(g, n, o): &(String, bool, bool)| (g.as_str(), *n, *o) == (f, name, old);
-    App::page_index(page, &app.disc_order, same, || {
-        let mut idx: Vec<_> = (0..albums.len())
-            .filter(|&i| f == "all" || kind(&albums[i]).1 == f)
-            .collect();
-        if name {
-            idx.sort_by_cached_key(|&i| albums[i].name.to_lowercase());
-        }
-        if old {
-            idx.reverse();
-        }
-        ((f.into(), name, old), idx)
-    })
+pub(super) struct Discography<'a> {
+    pub(super) id: &'a str,
+    pub(super) group: &'a str,
+    pub(super) artist: &'a Artist,
+    pub(super) albums: &'a [Album],
 }
 
-pub(super) fn disc_rows<'a>(
-    app: &'a App,
-    albums: &'a [Album],
-    f: &str,
-) -> impl Iterator<Item = (f32, f32, &'a Album)> + 'a {
-    let idx = disc_order(app, albums, f);
-    let cache = app.cache.iter().map(|(k, v)| (k, &v.1)).chain(&app.seeds);
-    let lengths: HashMap<_, _> = cache
-        .filter_map(|(k, v)| {
-            let id = k.strip_prefix("album:")?;
-            let n = v.downcast_ref::<(Album, Vec<Song>)>()?.1.len();
-            (n > 0).then_some((id, n))
+impl<'a> Discography<'a> {
+    pub(super) fn of(app: &'a App) -> Option<Self> {
+        let arg = app.route.strip_prefix("discography:")?;
+        let (id, group) = arg.split_once(':').unwrap_or((arg, "all"));
+        let (artist, albums) = app.data::<ArtistPage>(&format!("artist:{id}"))?;
+        Some(Self {
+            id,
+            group,
+            artist,
+            albums,
         })
-        .collect();
-    let mut y = grid_y(app);
-    let rh = app.row_h();
-    (0..idx.len()).map(move |i| {
-        let a = &albums[idx[i]];
-        let n = lengths
-            .get(a.id.as_ref())
-            .copied()
-            .unwrap_or(a.song_count as usize);
-        let h = DISC_HEAD + n as f32 * rh + 64.0;
-        y += h;
-        (y - h, h, a)
-    })
+    }
+
+    fn order(&self, app: &App) -> Arc<Vec<usize>> {
+        let (group, albums) = (self.group, self.albums);
+        let (by_name, reverse) = (app.disc_name, app.disc_old);
+        let page = app.page(&app.key_of(&app.route)).expect("artist page");
+        let same = |(g, n, r): &(String, bool, bool)| (&**g, *n, *r) == (group, by_name, reverse);
+        App::page_index(page, &app.disc_order, same, || {
+            let in_group = |&i: &usize| group == "all" || release_kind(&albums[i]).1 == group;
+            let mut order: Vec<_> = (0..albums.len()).filter(in_group).collect();
+            if by_name {
+                order.sort_by_cached_key(|&i| albums[i].name.to_lowercase());
+            }
+            if reverse {
+                order.reverse();
+            }
+            ((group.into(), by_name, reverse), order)
+        })
+    }
+
+    fn releases(&self, app: &'a App) -> impl Iterator<Item = Release<'a>> + use<'a> {
+        let (albums, order) = (self.albums, self.order(app));
+        let pages = app.cache.iter().map(|(key, page)| (key, &page.1));
+        let lengths = pages.chain(&app.seeds).filter_map(|(key, page)| {
+            let (_, songs) = page.downcast_ref::<AlbumPage>()?;
+            let id = key.strip_prefix("album:")?;
+            (!songs.is_empty()).then_some((id, songs.len()))
+        });
+        let lengths: HashMap<_, _> = lengths.collect();
+        let (mut top, row_height) = (grid_y(app), app.row_h());
+        (0..order.len()).map(move |i| {
+            let album = &albums[order[i]];
+            let count = lengths.get(&*album.id).copied();
+            let count = count.unwrap_or(album.song_count as usize);
+            let height = RELEASE_HEAD + count as f32 * row_height + RELEASE_GAP;
+            top += height;
+            Release {
+                album,
+                y: top - height,
+                height,
+            }
+        })
+    }
+
+    fn tools(&self, app: &'a App) -> El<'a> {
+        let (caret, color) = match app.menu_is(&MenuKind::Disc) {
+            true => (theme::fill::CARET_UP, TEXT),
+            false => (theme::fill::CARET, SUB),
+        };
+        let group = txt(group_label(self.group), 14.0);
+        let group = row![group, theme::filled(caret, 14.0)].spacing(4);
+        let group = link_btn(group.align_y(Center), color, open_menu(MenuKind::Disc));
+        let view = match app.cfg.settings.disc_grid {
+            true => icon::GRID,
+            false => icon::LIST,
+        };
+        let width = app.main_w() - 2.0 * PAD - 280.0;
+        let open = go("artist", self.id);
+        let tools = row![
+            theme::ulink(&*self.artist.name, width, 24.0, Bold, TEXT, open),
+            Space::new().width(Fill),
+            group,
+            picker(app, MenuKind::View, order_label(app), view)
+        ];
+        tools.spacing(16).align_y(Center).into()
+    }
+
+    pub(super) fn sticky(&self, app: &'a App, offset: f32) -> Option<El<'a>> {
+        let tools = container(self.tools(app)).padding([0.0, PAD]);
+        let tools = container(centered(tools.center_y(56).width(Fill)));
+        let tools = tools.style(fill(theme::PANEL, 0.0));
+        if app.cfg.settings.disc_grid {
+            return Some(tools.into());
+        }
+        let mut releases = self.releases(app);
+        let album = releases.find(|r| r.y + r.height > offset + 120.0)?.album;
+        let (route, color) = (format!("album:{}", album.id), head_color(app, &album.cover));
+        let title = title_bar(app, &route, &album.name, color, true);
+        Some(column![title, tools].into())
+    }
 }
 
 pub(crate) fn disc_keys(app: &App) -> Vec<String> {
-    let Some((_, f, _, albums)) = disc_args(app).filter(|_| !app.cfg.settings.disc_grid) else {
-        return Vec::new();
-    };
-    let (off, view) = app.scroll();
-    disc_rows(app, albums, f)
-        .take_while(|(y, _, _)| *y < off + 2.0 * view)
-        .filter(|(y, h, _)| y + h > off - view)
-        .map(|(_, _, a)| format!("album:{}", a.id))
+    let discography = Discography::of(app).filter(|_| !app.cfg.settings.disc_grid);
+    let (offset, view) = app.scroll();
+    let releases = discography.into_iter().flat_map(|d| d.releases(app));
+    releases
+        .take_while(|r| r.y < offset + 2.0 * view)
+        .filter(|r| r.y + r.height > offset - view)
+        .map(|r| format!("album:{}", r.album.id))
         .collect()
 }
 
-pub(super) fn disc_label(f: &str) -> &'static str {
-    let g = GROUPS.iter().skip(1).find(|g| g.0 == f);
-    g.map_or("All", |g| g.1)
+fn group_label(group: &str) -> &'static str {
+    let group = GROUPS[1..].iter().find(|(id, _)| *id == group);
+    group.map_or("All", |(_, label)| label)
+}
+
+fn order_label(app: &App) -> &'static str {
+    if app.disc_name {
+        "Name"
+    } else {
+        "Release date"
+    }
 }
 
 pub fn disc_x(app: &App) -> f32 {
-    let f = disc_args(app).map_or("all", |d| d.1);
-    let order = ["Release date", "Name"][usize::from(app.disc_name)];
-    let w = |s| theme::width(s, 14.0, Normal);
-    app.lib_w() + 16.0 + (app.pane_w() + app.main_w()) / 2.0
-        - PAD
-        - w(order)
-        - 24.0
-        - 16.0
-        - w(disc_label(f))
-        - 18.0
-        - 8.0
-}
-
-pub(super) fn disc_tools<'a>(app: &'a App, a: &'a Artist, id: &str, f: &str) -> El<'a> {
-    let open = app.menu_is(&MenuKind::Disc);
-    let caret = [theme::fill::CARET, theme::fill::CARET_UP][usize::from(open)];
-    let filter = row![txt(disc_label(f), 14.0), theme::filled(caret, 14.0)].spacing(4);
-    let fg = [SUB, TEXT][usize::from(open)];
-    let menu = Message::Menu(Box::new(MenuKind::Disc));
-    let filter = link_btn(filter.align_y(Center), fg, menu);
-    let view = [i::LIST, i::GRID][usize::from(app.cfg.settings.disc_grid)];
-    let order = ["Release date", "Name"][usize::from(app.disc_name)];
-    let order = picker(app, MenuKind::View, order, view);
-    let w = app.main_w() - 2.0 * PAD - 280.0;
-    let name = theme::ulink(&*a.name, w, 24.0, Bold, TEXT, go("artist", id));
-    let r = row![name, Space::new().width(Fill), filter, order];
-    r.spacing(16).align_y(Center).into()
+    let group = Discography::of(app).map_or("all", |d| d.group);
+    let width = |label| theme::width(label, 14.0, Normal);
+    let right = app.lib_w() + 16.0 + (app.pane_w() + app.main_w()) / 2.0 - PAD;
+    let order = width(order_label(app)) + 24.0;
+    right - order - 16.0 - width(group_label(group)) - 18.0 - 8.0
 }
 
 pub(super) fn discography(app: &App) -> Option<El<'_>> {
-    let (id, f, a, albums) = disc_args(app)?;
-    let head = container(disc_tools(app, a, id, f));
+    let discography = Discography::of(app)?;
+    let head = container(discography.tools(app));
     let head = head.padding(Padding::new(PAD).top(68).bottom(0));
     let head = head.height(grid_y(app));
     if app.cfg.settings.disc_grid {
-        let idx = disc_order(app, albums, f);
-        let card = |n: usize| {
-            let a = &albums[idx[n]];
-            album_card(app, a, year_kind(a))
-        };
-        let (cols, cw) = app.grid();
-        let g = grid(app, idx.len(), cols, cw + 52.0, grid_y(app), card);
-        return Some(column![head, g].into());
+        let order = discography.order(app);
+        let cards = card_grid(app, order.len(), |n| {
+            let album = &discography.albums[order[n]];
+            album_card(app, album, year_kind(album))
+        });
+        return Some(column![head, cards].into());
     }
-    let (off, view) = app.scroll();
-    let (mut gap, mut col) = (0.0, Column::new().push(head));
-    for (y, h, al) in disc_rows(app, albums, f) {
-        if y + h < off - 200.0 || y > off + view + 200.0 {
-            gap += h;
-        } else {
-            col = col.push(Space::new().height(gap));
-            col = col.push(release(app, al, y));
-            gap = 0.0;
+    let (offset, view) = app.scroll();
+    let (mut gap, mut list) = (0.0, column![head]);
+    for release in discography.releases(app) {
+        if release.y + release.height < offset - 200.0 || release.y > offset + view + 200.0 {
+            gap += release.height;
+            continue;
         }
+        list = list.push(Space::new().height(gap));
+        list = list.push(release_section(app, release.album, release.y));
+        gap = 0.0;
     }
-    Some(col.push(Space::new().height(gap)).into())
+    Some(list.push(Space::new().height(gap)).into())
 }
 
-pub(super) fn release<'a>(app: &'a App, al: &'a Album, y: f32) -> El<'a> {
-    let key = format!("album:{}", al.id);
-    let songs = app.data::<(Album, Vec<Song>)>(&key).map(|x| &x.1[..]);
-    let songs = songs.filter(|s| !s.is_empty());
-    let n = songs.map_or(al.song_count as usize, <[Song]>::len);
-    let c = cols(app, true, false, n);
-    let ((off, view), top) = (app.scroll(), y + DISC_HEAD);
-    let (lo, hi) = span(off - top, off + view - top, app.row_h(), n, 6);
-    let year = (al.year > 0).then(|| al.year.to_string());
-    let count = Some(plural(al.song_count, "song"));
-    let meta = [Some(kind(al).0.to_string()), year, count];
+fn release_head<'a>(app: &'a App, album: &'a Album, key: &str) -> El<'a> {
+    let current = is_current(app, key);
+    let play = icon(play_icon(app, current), 14.0).color(BG).center();
+    let play = theme::square(play, 32.0)
+        .style(theme::btn([TEXT; 3], [BG; 3], 16.0))
+        .on_press(play_message(app, key));
+    let on = app.star_state(ALBUM, &album.id).unwrap_or(album.starred);
+    let tools = row![
+        play,
+        container(heart_btn(ALBUM, &album.id, on, 24.0)).width(24),
+        container(dots(album_menu(album))).width(24)
+    ];
+    let open = Message::Nav(key.into());
+    let width = app.main_w() - 3.0 * PAD - 168.0;
+    let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
+    let kind = Some(release_kind(album).0.to_string());
+    let year = (album.year > 0).then(|| album.year.to_string());
+    let meta = [kind, year, Some(plural(album.song_count, "song"))];
     let meta = meta.into_iter().flatten().collect::<Vec<_>>().join(DOT);
-    let nw = app.main_w() - 3.0 * PAD - 168.0;
-    let on = app.star_state(1, &al.id).unwrap_or(al.starred);
-    let open = Message::Nav(key.clone());
-    let art = link_btn(cover(app, &al.cover, 136.0, false), TEXT, open.clone());
-    let on_ctx = app.ctx == key && app.current_song().is_some();
-    let play = i(play_icon(app, on_ctx), 14.0).color(BG);
-    let play = theme::sq(play.center(), 32.0);
-    let play = play.style(theme::btn([TEXT; 3], [BG; 3], 16.0));
-    let play = play.on_press(match on_ctx {
-        true => Message::Toggle,
-        false => Message::PlayCtx(key.clone(), 0),
-    });
-    let menu = dots(MenuKind::Album(Box::new(al.clone())));
-    let heart = container(heart_btn(1, &al.id, on, 24.0)).width(24);
-    let acts = row![play, heart, container(menu).width(24)].spacing(16);
-    let name = theme::ulink(&*al.name, nw, 32.0, Bold, TEXT, open);
-    let info = column![name, sub(meta, 14.0), Space::new().height(Fill)];
-    let info = info.push(acts.align_y(Center)).spacing(8).height(136);
-    let info = info.padding(padding::bottom(8));
-    let head = row![art, info].spacing(PAD);
-    let tagged = songs.is_some_and(|v| v.iter().all(|s| s.track > 0));
-    let rows = (lo..hi).map(|k| -> El<'a> {
-        let Some(s) = songs else {
-            let r = row![blk(16.0, 14.0, 4.0), blk(240.0, 14.0, 4.0)].spacing(16);
-            let r = container(r.align_y(Center)).padding([0.0, PAD + 16.0]);
-            return r.center_y(app.row_h()).into();
+    let info = column![
+        name,
+        sub(meta, 14.0),
+        Space::new().height(Fill),
+        tools.spacing(16).align_y(Center)
+    ];
+    let info = info.spacing(8).height(COVER).padding(padding::bottom(8));
+    let art = btn(cover(app, &album.cover, COVER, false), open);
+    let head = row![art, info].spacing(PAD).height(COVER);
+    let around = Padding::from([0.0, PAD]).left(PAD + 32.0);
+    head.padding(around).into()
+}
+
+fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
+    let key = format!("album:{}", album.id);
+    let songs = app.data::<AlbumPage>(&key).map(|(_, songs)| &songs[..]);
+    let songs = songs.filter(|songs| !songs.is_empty());
+    let count = songs.map_or(album.song_count as usize, <[Song]>::len);
+    let columns = columns(app, true, false, count);
+    let has_numbers = songs.is_some_and(|songs| songs.iter().all(|s| s.track > 0));
+    let shown = visible(app, y + RELEASE_HEAD, app.row_h(), count, 6);
+    let rows = shown.clone().map(|n| -> El<'a> {
+        let Some(songs) = songs else {
+            let bones = row![bone(16.0, 14.0, 4.0), bone(240.0, 14.0, 4.0)].spacing(16);
+            let bones = container(bones.align_y(Center)).padding([0.0, PAD + 16.0]);
+            return bones.center_y(app.row_h()).into();
         };
-        let t = track(app, &s[k], k, &key, c, tagged);
-        container(t).padding([0.0, PAD]).into()
+        let row = track(app, &songs[n], n, &key, columns, has_numbers);
+        container(row).padding([0.0, PAD]).into()
     });
-    let head = head.padding(Padding::from([0.0, PAD]).left(PAD + 32.0));
-    let head = head.height(136);
-    let head = column![head, Space::new().height(34)];
-    let list = gaps(lo, hi, n, app.row_h(), rows);
-    let head = head.push(table_head(app, c, 16.0)).push(list);
-    head.push(Space::new().height(64)).into()
+    column![
+        release_head(app, album, &key),
+        Space::new().height(UNDER_COVER),
+        table_head(app, columns, 16.0),
+        gaps(shown, count, app.row_h(), rows),
+        Space::new().height(RELEASE_GAP)
+    ]
+    .into()
+}
+
+fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El<'a> {
+    let all = app.popular_all;
+    let width = app.main_w() - 2.0 * PAD;
+    let cut = latest.map_or(0.0, |_| 3.0 * (width + PAD) / latest_parts(app));
+    let room = width - cut;
+    let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
+    let columns = Columns {
+        title: plays_end - 186.0,
+        second: 120.0,
+        added: 0.0,
+        number: 18.0,
+    };
+    let right = if latest.is_some() { 0.0 } else { PAD };
+    let rows = songs.iter().take(if all { 10 } else { 5 }).enumerate();
+    let rows = rows.map(|(n, song)| {
+        let row = track(app, song, n, &app.route, columns, false);
+        container(row)
+            .padding(padding::left(PAD).right(right))
+            .into()
+    });
+    let more = (songs.len() > 5).then(|| {
+        let label = if all { "Show less" } else { "See more" };
+        let more = button(bold(label, 14.0)).padding(16);
+        let more = more.style(theme::link(SUB));
+        let more = more.on_press(act(|a| a.popular_all = !a.popular_all));
+        container(more).padding(Padding::from([0.0, PAD]).bottom(19))
+    });
+    let rows = Column::with_children(rows).push(more);
+    let popular = column![heading("Popular", None), rows].spacing(18);
+    let latest = latest.map(|album| {
+        let size = app.grid().1 - 24.0;
+        let name = ell(&*album.name, cut - size - 40.0, 16.0, Bold);
+        let lines = column![name, sub(year_kind(album), 14.0)].spacing(4);
+        let line = row![cover(app, &album.cover, size, false), lines].spacing(16);
+        let card = button(line.align_y(Center)).padding(12).width(Fill);
+        let card = card
+            .style(theme::track(0.0))
+            .on_press(go("album", &album.id));
+        let card = container(card).padding([0.0, PAD - 12.0]);
+        let latest = column![heading("Latest release", None), card];
+        latest.spacing(8).width(Fill)
+    });
+    let popular = popular.width(width + PAD + right - cut);
+    row![popular, latest].padding(padding::top(5)).into()
+}
+
+fn latest_parts(app: &App) -> f32 {
+    ((app.main_w() - PAD) / 204.0).floor()
+}
+
+fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
+    let data = app.page(&app.route).expect("artist page");
+    let columns = app.grid().0;
+    let selected = usize::from(app.disc_chip);
+    let options = (columns, app.disc_chip);
+    let same = |saved: &_| *saved == options;
+    let shown = App::page_index(data, &app.shelf, same, || {
+        let groups = GROUPS.map(|(group, _)| has_group(albums, group));
+        (options, (groups, shelf_rows(albums, columns, selected)))
+    });
+    let (groups, rows) = &*shown;
+    let chips = GROUPS.iter().enumerate().filter(|(n, _)| groups[*n]);
+    let chips = chips.map(|(n, (_, label))| {
+        let select = act(move |a| a.disc_chip = n as u8);
+        theme::chip_btn(label, selected == n, select)
+    });
+    let cards = rows.iter().enumerate().map(|(n, &row)| {
+        let album = &albums[row];
+        let line = match (n, selected) {
+            (0, 0) => format!("Latest Release{DOT}{}", release_kind(album).0),
+            _ => year_kind(album),
+        };
+        album_card(app, album, line)
+    });
+    let chips = container(Row::with_children(chips).spacing(8));
+    let cards = container(Row::with_children(cards));
+    let all = format!("discography:{id}:{}", GROUPS[selected].0);
+    let shelf = column![
+        heading("Discography", Some(all)),
+        chips.padding([0.0, PAD]),
+        cards.padding(Padding::from([0, 12]).top(4))
+    ];
+    shelf.spacing(14).into()
+}
+
+fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
+    let width = about_w(app);
+    let photo = app.image(&about_key(app, artist), 640).map(|handle| {
+        let photo = image(handle).width(width).height(ABOUT_HEIGHT);
+        photo.border_radius(8.0).content_fit(ContentFit::Fill)
+    });
+    let shadow = gradient::Linear::new(PI)
+        .add_stop(0.0, CLEAR)
+        .add_stop(1.0, BG.scale_alpha(0.7));
+    let shadow = container(Space::new()).style(fill(shadow, 8.0));
+    let plays = fmt_n(artist.play_count as usize);
+    let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
+    let biography = container(txt(plain(biography), 16.0)).max_height(63.0);
+    let lines = column![plays, biography.clip(true)].spacing(8);
+    let lines = container(container(lines).padding(40).max_width(672));
+    let card = stack![
+        theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0),
+        photo,
+        shadow.width(width).height(ABOUT_HEIGHT),
+        lines.width(width).align_bottom(ABOUT_HEIGHT)
+    ];
+    let card = btn(card, Message::Modal(artist.id.clone(), ARTIST_DETAILS));
+    let card = container(card).padding([0.0, PAD]);
+    column![heading("About", None), card].spacing(8).into()
 }
 
 pub(super) fn artist(app: &App) -> Option<El<'_>> {
-    let key = app.route.as_str();
-    let data = app.page(key)?;
-    let (a, albums) = data.downcast_ref::<(Artist, Vec<Album>)>()?;
-    let id = &key["artist:".len()..];
-    let top = app.data::<Vec<Song>>(&format!("top:{id}"));
-    let top = top.map_or(&[][..], |v| &v[..]);
+    let (artist, albums) = app.data::<ArtistPage>(&app.route)?;
+    let id = &app.route["artist:".len()..];
+    let songs = app.data::<Vec<Song>>(&format!("top:{id}"));
+    let songs = songs.map_or(&[][..], |songs| songs);
     let info = app.data::<Info>(&format!("info:{id}"));
-    let counts = [(a.album_count, "album"), (a.song_count, "song")];
-    let counts = counts.into_iter().filter(|x| x.0 > 0);
-    let counts = counts.map(|(n, w)| plural(n, w));
-    let counts = counts.collect::<Vec<_>>().join(DOT);
-    let on = app.star_state(0, &a.id).unwrap_or(a.starred);
-    let all = app.popular_all;
-    let n = if all { 10 } else { 5 }.min(top.len());
-    let w = app.main_w() - 2.0 * PAD;
-    let parts = ((w + PAD) / 204.0).floor();
-    let newest = albums.first().filter(|_| parts >= 6.0 && !top.is_empty());
-    let cut = newest.map_or(0.0, |_| 3.0 * (w + PAD) / parts);
-    let plays_end = (0.664 * (w - cut) + 21.5).min(0.577 * (w - cut) + 102.0);
-    let c3 = (plays_end - 186.0, 120.0, 0.0, 18.0);
-    let more = (top.len() > 5).then(|| {
-        let label = bold(if all { "Show less" } else { "See more" }, 14.0);
-        let b = button(label).padding(16).style(theme::link(SUB));
-        let b = b.on_press(act(|a| a.popular_all = !a.popular_all));
-        container(b).padding(Padding::from([0.0, PAD]).bottom(19))
-    });
-    let rows = top.iter().take(n).enumerate();
-    let rows = rows.map(|(k, s)| track(app, s, k, key, c3, false));
-    let edge = padding::left(PAD).right(if newest.is_some() { 0.0 } else { PAD });
-    let rows = rows.map(|t| container(t).padding(edge).into());
-    let rows = Column::with_children(rows).push(more);
-    let popular = column![heading("Popular", None), rows];
-    let k = app.grid().0;
-    let options = (k, app.disc_chip);
-    let choices = App::page_index(
-        data,
-        &app.shelf,
-        |o| *o == options,
-        || {
-            let groups = GROUPS.map(|(g, _)| g == "all" || albums.iter().any(|x| kind(x).1 == g));
-            (options, (groups, shelf_rows(albums, k, app.disc_chip)))
-        },
-    );
-    let chips = GROUPS.iter().enumerate().filter(|(i, _)| choices.0[*i]);
-    let chips = chips.map(|(n, (_, l))| {
-        let m = act(move |a| a.disc_chip = n as u8);
-        theme::chip_btn(l, app.disc_chip as usize == n, m)
-    });
-    let latest = |n: usize, x: &Album| match (n, app.disc_chip) {
-        (0, 0) => format!("Latest Release{DOT}{}", kind(x).0),
-        _ => year_kind(x),
-    };
-    let shelf_cards = choices.1.iter().map(|&i| &albums[i]).enumerate();
-    let shelf_cards = shelf_cards.map(|(n, x)| album_card(app, x, latest(n, x)));
-    let all = format!("discography:{id}:{}", GROUPS[app.disc_chip as usize].0);
-    let chips = container(Row::with_children(chips).spacing(8)).padding([0.0, PAD]);
-    let discog = column![heading("Discography", Some(all)), chips];
-    let discog = discog
-        .push(container(Row::with_children(shelf_cards)).padding(Padding::from([0, 12]).top(4)));
-    let similar = info.map_or(&[][..], |i| &i.similar[..]).iter().take(k);
-    let similar = similar.map(|x| artist_card(app, x));
-    let similar = shelf("Similar artists", None, similar);
+    let columns = app.grid().0;
+    let latest = albums.first().filter(|_| latest_parts(app) >= 6.0);
+    let popular = (!songs.is_empty()).then(|| popular(app, songs, latest));
+    let releases = (!albums.is_empty()).then(|| releases_shelf(app, id, albums));
+    let similar = info.into_iter().flat_map(|i| &i.similar).take(columns);
+    let similar = similar.map(|a| artist_card(app, a));
     let appears = app.data::<Vec<Album>>(&format!("appears:{id}"));
-    let appears = appears.into_iter().flatten().take(k);
-    let appears = appears.map(|x| album_card(app, x, year_kind(x)));
-    let about = info.filter(|i| !i.biography.is_empty()).map(|info| {
-        let w = about_w(app);
-        let pic = app.image(&about_key(app, a), 640).map(|h| {
-            let img = image(h).width(w).height(516).border_radius(8.0);
-            img.content_fit(iced::ContentFit::Fill)
-        });
-        let shade = container(Space::new()).width(w).height(516).style(|_| {
-            let g = iced::gradient::Linear::new(std::f32::consts::PI);
-            let g = g.add_stop(0.0, CLEAR).add_stop(1.0, BG.scale_alpha(0.7));
-            container::Style::default()
-                .background(g)
-                .border(iced::border::rounded(8.0))
-        });
-        let plays = (a.play_count > 0)
-            .then(|| bold(format!("{} plays", fmt_n(a.play_count as usize)), 16.0));
-        let bio = container(txt(plain(&info.biography), 16.0)).max_height(63.0);
-        let bio = bio.clip(true);
-        let text = container(column![plays, bio].spacing(8)).padding(40);
-        let text = text.max_width(672);
-        let text = container(text).width(w).height(516).align_bottom(516);
-        let base = theme::block(w, 516, theme::MENU, 8.0);
-        let card = btn(stack![base, pic, shade, text], Message::Modal(id.into(), 6));
-        column![heading("About", None), container(card).padding([0.0, PAD])].spacing(8)
-    });
-    let pick = newest.map(|x| {
-        let px = app.grid().1 - 24.0;
-        let tw = cut - px - 40.0;
-        let meta = column![ell(&*x.name, tw, 16.0, Bold), sub(year_kind(x), 14.0)].spacing(4);
-        let body = row![cover(app, &x.cover, px, false), meta].spacing(16);
-        let b = button(body.align_y(Center)).padding(12).width(Fill);
-        let b = b.style(theme::track(0.0)).on_press(go("album", &x.id));
-        let b = container(b).padding([0.0, PAD - 12.0]);
-        column![heading("Latest release", None), b]
-            .spacing(8)
-            .width(Fill)
-    });
-    let popular = (!top.is_empty()).then(|| {
-        let left = popular.spacing(18).width(w + PAD + edge.right - cut);
-        row![left].push(pick).padding(padding::top(5))
-    });
-    let discog = (!albums.is_empty()).then(|| discog.spacing(14));
-    let body = column![popular, discog, similar, shelf("Appears On", None, appears)];
-    let body = body.push(about).spacing(40);
-    let body = body.padding(padding::bottom(PAD * 2.0));
+    let appears = appears.into_iter().flatten().take(columns);
+    let appears = appears.map(|a| album_card(app, a, year_kind(a)));
+    let about = info.map(|i| &*i.biography).filter(|b| !b.is_empty());
+    let body = column![
+        popular,
+        releases,
+        shelf("Similar artists", None, similar),
+        shelf("Appears On", None, appears),
+        about.map(|biography| about_card(app, artist, biography))
+    ];
+    let body = body.spacing(40).padding(padding::bottom(PAD * 2.0));
+    let counts = [(artist.album_count, "album"), (artist.song_count, "song")];
+    let counts = counts.into_iter().filter(|(count, _)| *count > 0);
+    let counts: Vec<_> = counts.map(|(count, word)| plural(count, word)).collect();
     let banner = banner(app);
-    let follow = if on { "Following" } else { "Follow" };
-    let follow = pill(
-        bold(follow, 14.0),
-        Message::Star(0, vec![a.id.clone()], !on),
-    );
-    let p = Page {
-        art: if banner.is_some() {
-            Space::new().into()
-        } else {
-            cover(app, &a.cover, art_px(app), true)
+    let page = Page {
+        art: match banner {
+            Some(_) => Space::new().into(),
+            None => cover(app, &artist.cover, art_px(app), true),
         },
         kind: "",
-        title: &a.name,
-        meta: sub(counts, 14.0).color(TEXT).into(),
-        color: head_color(app, banner.as_deref().unwrap_or(&a.cover)),
-        extra: vec![follow, dots(MenuKind::Artist(a.clone()))],
+        title: &artist.name,
+        meta: sub(counts.join(DOT), 14.0).color(TEXT).into(),
+        color: head_color(app, banner.as_deref().unwrap_or(&artist.cover)),
+        tools: vec![
+            follow_btn(app, &artist.id, artist.starred),
+            dots(MenuKind::Artist(artist.clone())),
+        ],
     };
-    Some(page(app, p, body.into()))
+    Some(super::page(app, page, body.into()))
 }
 
-pub(super) fn about_w(app: &App) -> f32 {
+fn about_w(app: &App) -> f32 {
     ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0)
 }
 
-pub fn about_key(app: &App, a: &Artist) -> String {
-    format!("b{}:{}", (about_w(app) / 51.6).round(), a.cover)
+fn about_key(app: &App, artist: &Artist) -> String {
+    format!("b{}:{}", (about_w(app) / 51.6).round(), artist.cover)
 }
