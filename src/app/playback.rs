@@ -337,9 +337,8 @@ impl App {
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
     ) -> Effect {
-        let artist = route.strip_prefix("artist:");
-        let artist = artist.and_then(|id| self.find_artist(id));
-        let artist = artist.map(|a| a.name.clone());
+        let name = |id| Some(self.find_artist(id)?.name.clone());
+        let artist = route.strip_prefix("artist:").and_then(name);
         let artist = artist.filter(|name| !name.is_empty());
         let load = |s: Session| async move {
             let (kind, id) = route.split_once(':').unwrap_or((&route, ""));

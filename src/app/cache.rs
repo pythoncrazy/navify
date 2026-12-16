@@ -484,9 +484,8 @@ impl App {
             }),
             _ => None,
         };
-        let artist = key.strip_prefix("top:").filter(|_| !native);
-        let artist = artist.and_then(|id| self.find_artist(id));
-        let artist = artist.map(|a| a.name.clone());
+        let name = |id| Some(self.find_artist(id)?.name.clone());
+        let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
         let (wanted, key) = (key.to_string(), key.to_string());
         let load = move |s| fetch(s, wanted, offset, old, artist);
         self.ask(load, move |a, page| match page {
@@ -561,9 +560,8 @@ impl App {
             let ids = songs.iter().map(|s| s.id.clone()).collect();
             unique::<Lists>(lists).insert(playlist.id.clone(), (changed, ids));
         }
-        let artist = key.strip_prefix("artist:");
-        let artist = artist.and_then(|id| self.find_artist(id));
-        let music_brainz_id = artist.map(|a| a.music_brainz_id.clone());
+        let known = |id| Some(self.find_artist(id)?.music_brainz_id.clone());
+        let music_brainz_id = key.strip_prefix("artist:").and_then(known);
         let seeded = self.seeds.remove(&key).is_some();
         let old = self.cache.get_mut(&key).map(|(_, page)| page);
         let missing = old.is_none();

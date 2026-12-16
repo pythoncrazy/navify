@@ -134,8 +134,7 @@ impl App {
     }
 
     pub(super) fn log_out(&mut self) -> Effect {
-        let active = self.cfg.active.take();
-        let active = active.map(|id| self.drop_server(id));
+        let active = self.cfg.active.take().map(|id| self.drop_server(id));
         let reset = self.reset();
         self.session = None;
         batch![reset, self.persist(), self.nav("login".into()), active]

@@ -195,9 +195,8 @@ impl App {
             None => (Some(shuffle(0..self.queue.len(), current)), 0),
         };
         self.queue_next_refresh();
-        (!self.queue.is_empty())
-            .then(|| self.save_later())
-            .flatten()
+        let filled = !self.queue.is_empty();
+        filled.then(|| self.save_later()).flatten()
     }
 
     pub(super) fn kept(&self) -> impl FnMut(&Song) -> bool + use<> {

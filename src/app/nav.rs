@@ -32,8 +32,8 @@ impl App {
         }
         let (offset, height) = self.scroll();
         if offset != self.at.get() {
-            self.scrolls
-                .insert(self.route.clone(), (self.at.get(), height));
+            let scroll = (self.at.get(), height);
+            self.scrolls.insert(self.route.clone(), scroll);
         }
         (self.route, self.pl_find, self.pl_more) = (route.clone(), None, None);
         self.covers.wait = false;
@@ -69,10 +69,14 @@ impl App {
         self.lyric |= route == "lyrics";
         let offset = self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0);
         let scroll = (route != "lyrics").then(|| self.scroll_to(offset));
-        let settings = route == "settings";
-        let devices = settings.then(scan_devices);
-        let disk = settings.then(|| self.disk(None));
-        batch![pages, window, discs, scroll, devices, disk]
+        let system = || Task::batch([scan_devices(), self.disk(None)]);
+        batch![
+            pages,
+            window,
+            discs,
+            scroll,
+            (route == "settings").then(system)
+        ]
     }
 
     pub(super) fn scrolled(&mut self, offset: f32, height: f32, content: f32) -> Effect {
