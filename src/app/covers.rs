@@ -1,294 +1,332 @@
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use ::image::{ImageFormat, ImageReader, RgbaImage};
+use bytes::Bytes;
+use tokio::sync::Semaphore;
+
 use super::*;
 
 pub(super) const COVER_CAP: usize = 8 * 1024 * 1024;
 pub(super) const SIZES: [u32; 4] = [128, 192, 300, 640];
-pub(super) type Decoded = (Color, image::Handle, usize);
-pub(super) type Slot = Option<(u64, image::Handle, usize)>;
-pub(super) fn bare(id: &str) -> &str {
-    id.split_once('#').map_or(id, |x| x.0)
+const THUMB: u32 = 192;
+pub(super) const MEDIA_ART: f32 = 56.0;
+
+type Visible = Mutex<HashMap<String, String>>;
+type Decoded = (Color, image::Handle, usize);
+type CoverId = (String, u32);
+type Loaded<T> = (CoverId, Result<T, String>);
+
+struct Slot {
+    used: u64,
+    image: image::Handle,
+    bytes: usize,
 }
 
-pub(super) fn superseded(id: &str, current: Option<&String>) -> bool {
-    id.contains('#') && current.is_some_and(|k| k.contains('#') && *k != id)
+struct Entry {
+    hash: String,
+    slots: [Option<Slot>; 4],
+    color: Color,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Covers {
-    map: HashMap<String, (String, [Slot; 4], Color)>,
+    map: HashMap<String, Entry>,
     pub bytes: usize,
     tick: u64,
-    pub(super) want: HashSet<(String, u32)>,
+    pub(super) want: HashSet<CoverId>,
     pub(super) failed: HashSet<String>,
     pub wait: bool,
     pub(super) disk: usize,
-    pub(super) frame: RefCell<Vec<(String, u32)>>,
-    pub(super) shown: Vec<(String, u32)>,
-    pub(super) visible: Arc<Mutex<HashMap<String, String>>>,
+    pub(super) frame: RefCell<Vec<CoverId>>,
+    pub(super) shown: Vec<CoverId>,
+    visible: Arc<Visible>,
     pub(super) used: Cell<usize>,
 }
 
-pub(super) fn slot(size: u32) -> usize {
+fn bare(id: &str) -> &str {
+    id.split_once('#').map_or(id, |x| x.0)
+}
+
+fn is_blank(id: &str) -> bool {
+    bare(id).rsplit(':').next().is_none_or(str::is_empty)
+}
+
+fn superseded(id: &str, current: Option<&String>) -> bool {
+    id.contains('#') && current.is_some_and(|k| k.contains('#') && *k != id)
+}
+
+fn slot(size: u32) -> usize {
     let i = SIZES.iter().position(|s| *s == size);
     i.unwrap_or_else(|| panic!("cover size {size} is not a bucket"))
 }
 
-pub(super) fn cover_sizes(size: u32) -> impl Iterator<Item = u32> {
-    let i = slot(size);
-    SIZES[i..].iter().chain(SIZES[..i].iter().rev()).copied()
+pub(super) fn larger_first(size: u32) -> impl Iterator<Item = u32> {
+    let (smaller, larger) = SIZES.split_at(slot(size));
+    larger.iter().chain(smaller.iter().rev()).copied()
 }
 
 impl Covers {
     pub(crate) fn loading(&self) -> bool {
-        let missing = |(id, size): &(String, u32)| self.get(id, *size).is_none();
+        let missing = |(id, size): &CoverId| self.get(id, *size).is_none();
         self.disk > 0 || self.frame.borrow()[..self.used.get()].iter().any(missing)
     }
 
     pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
-        let (_, e, _) = self.map.get(bare(id))?;
-        e.iter()
-            .zip(SIZES)
-            .filter_map(|(slot, z)| Some((z.abs_diff(size), &slot.as_ref()?.1)))
+        let slots = self.map.get(bare(id))?.slots.iter().zip(SIZES);
+        slots
+            .filter_map(|(slot, bucket)| Some((bucket.abs_diff(size), &slot.as_ref()?.image)))
             .min_by_key(|x| x.0)
             .map(|x| x.1.clone())
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
-        self.map.get(bare(id)).map(|x| x.2)
+        self.map.get(bare(id)).map(|entry| entry.color)
     }
-    pub fn insert(&mut self, id: String, size: u32, (c, h, n): Decoded) {
+
+    pub fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         self.tick += 1;
-        let (old_hash, e, color) = self
-            .map
-            .entry(id.to_string())
-            .or_insert_with(|| (String::new(), Default::default(), c));
-        *color = c;
-        if !hash.is_empty() && old_hash != hash {
-            let freed = e.iter_mut().filter_map(Option::take);
-            self.bytes -= freed.map(|s| s.2).sum::<usize>();
-            *old_hash = hash.to_string();
+        let entry = self.map.entry(id.to_string()).or_insert_with(|| Entry {
+            hash: String::new(),
+            slots: Default::default(),
+            color,
+        });
+        entry.color = color;
+        if !hash.is_empty() && entry.hash != hash {
+            let freed = entry.slots.iter_mut().filter_map(Option::take);
+            self.bytes -= freed.map(|slot| slot.bytes).sum::<usize>();
+            entry.hash = hash.to_string();
         }
-        let old = e[slot(size)].replace((self.tick, h, n));
-        self.bytes = self.bytes + n - old.map_or(0, |o| o.2);
+        let used = self.tick;
+        let old = entry.slots[slot(size)].replace(Slot { used, image, bytes });
+        self.bytes = self.bytes + bytes - old.map_or(0, |slot| slot.bytes);
         while self.bytes > COVER_CAP {
-            let hidden = |id: &str| self.shown.iter().all(|(k, _)| bare(k) != id);
-            let all = self.map.iter().filter(|(id, _)| hidden(id));
-            let all =
-                all.flat_map(|(id, (_, e, _))| e.iter().enumerate().map(move |(j, s)| (s, id, j)));
-            let all = all.filter_map(|(s, id, j)| Some((s.as_ref()?.0, id, j)));
-            let Some((_, id, j)) = all.min() else {
+            let hidden = |id: &str| self.shown.iter().all(|(shown, _)| bare(shown) != id);
+            let entries = self.map.iter_mut().filter(|(id, _)| hidden(id));
+            let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
+            let full = slots.filter(|slot| slot.is_some());
+            let oldest = full.min_by_key(|slot| slot.as_ref().map(|slot| slot.used));
+            let Some(slot) = oldest.and_then(Option::take) else {
                 break;
             };
-            let id = id.clone();
-            let (_, e, _) = self.map.get_mut(&id).expect("the cover is cached");
-            self.bytes -= e[j].take().expect("the slot is full").2;
-            if e.iter().all(Option::is_none) {
-                self.map.remove(&id);
-            }
+            self.bytes -= slot.bytes;
         }
+        self.map
+            .retain(|_, entry| entry.slots.iter().any(Option::is_some));
     }
 }
 
+fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Vec<u8>> {
+    use ::image::{RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
+    let mut out = Cursor::new(Vec::new());
+    if img.pixels().all(|p| p[3] == 255) {
+        let jpeg = JpegEncoder::new_with_quality(&mut out, 90);
+        let rgb: RgbImage = img.convert();
+        rgb.write_with_encoder(jpeg).ok()?;
+    } else if limit.is_none() {
+        img.write_to(&mut out, ImageFormat::Png).ok()?;
+    } else {
+        return None;
+    }
+    let out = out.into_inner();
+    if limit.is_some_and(|limit| out.len() >= limit) {
+        return None;
+    }
+    config::write(file, &out, false).ok()?;
+    Some(out)
+}
+
 pub(super) fn decode(
-    raw: bytes::Bytes,
-    k: &str,
+    raw: Bytes,
+    key: &str,
     size: u32,
     color: Option<Color>,
-    file: &std::path::Path,
+    file: &Path,
 ) -> Result<Decoded, String> {
-    use {::image::GenericImageView, ::image::ImageReader, std::hash::BuildHasher};
-    let wide = k.strip_prefix('b').and_then(|r| r.split_once(':'));
-    let wide = wide.and_then(|(n, _)| n.parse::<f32>().ok());
-    let (size, round) = (wide.map_or(size, |_| 1280), k.starts_with("o:"));
-    let aspect = wide.map_or(5.0 / 3.0 * f32::from(k.starts_with("w:")), |n| n / 10.0);
-    let png = raw.starts_with(b"\x89PNG");
-    if aspect == 0.0
-        && !round
-        && let Some(c) = color
-        && let Some((w, h)) = ImageReader::new(std::io::Cursor::new(&raw))
-            .with_guessed_format()
-            .ok()
-            .and_then(|r| r.into_dimensions().ok())
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
+    let round = key.starts_with("o:");
+    let banner = key.strip_prefix('b').and_then(|key| key.split_once(':'));
+    let banner = banner.and_then(|(tenths, _)| tenths.parse::<f32>().ok());
+    let (size, aspect) = match banner {
+        Some(tenths) => (1280, Some(tenths / 10.0)),
+        None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
+    };
+    let plain = aspect.is_none() && !round;
+    let reader = || ImageReader::new(Cursor::new(&raw)).with_guessed_format();
+    if plain
+        && let Some(color) = color
+        && let Some((w, h)) = reader().ok().and_then(|r| r.into_dimensions().ok())
         && w <= size
         && h <= size
     {
-        return Ok((c, image::Handle::from_bytes(raw.clone()), raw.len()));
+        return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
-    static BIG: std::sync::Mutex<Vec<(u64, Decoded)>> = std::sync::Mutex::new(Vec::new());
-    let hash = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
-    let key = hash.hash_one((&raw[..], size, round, aspect.to_bits()));
-    let save = |img: &::image::RgbaImage, big: bool| {
-        use ::image::{RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
-        let mut out = std::io::Cursor::new(Vec::new());
-        match img.pixels().all(|p| p[3] == 255) {
-            true => ConvertBuffer::<RgbImage>::convert(img)
-                .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 90))
-                .ok()?,
-            false if big => img.write_to(&mut out, ::image::ImageFormat::Png).ok()?,
-            false => return None,
-        }
-        if !big && out.get_ref().len() >= raw.len() {
-            return None;
-        }
-        config::write(file, out.get_ref(), false).ok()?;
-        Some(bytes::Bytes::from(out.into_inner()))
-    };
-    let cached = BIG
-        .lock()
-        .expect("cover lock")
-        .iter()
-        .find(|e| e.0 == key)
-        .map(|e| e.1.clone());
-    if let Some(d) = cached {
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((
+        &raw[..],
+        size,
+        round,
+        aspect.map(f32::to_bits),
+    ));
+    let scaled = SCALED.lock().expect("cover lock");
+    let cached = scaled.iter().find(|e| e.0 == hash).map(|e| e.1.clone());
+    drop(scaled);
+    if let Some(cover) = cached {
         if !round
             && let image::Handle::Rgba {
                 width,
                 height,
                 pixels,
                 ..
-            } = &d.1
+            } = &cover.1
         {
-            let img = ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec());
-            save(&img.expect("the pixels fit the size"), true);
+            let img = RgbaImage::from_raw(*width, *height, pixels.to_vec());
+            write_scaled(&img.expect("the pixels fit the size"), file, None);
         }
-        return Ok(d);
+        return Ok(cover);
     }
     let mut img = ::image::load_from_memory(&raw).map_err(|e| e.to_string())?;
-    if aspect > 0.0 {
+    if let Some(aspect) = aspect {
         let h = ((img.width() as f32 / aspect) as u32).min(img.height());
         let w = ((h as f32 * aspect) as u32).min(img.width());
         img = img.crop_imm((img.width() - w) / 2, (img.height() - h) * 3 / 10, w, h);
     }
-    let big = img.width() > size || img.height() > size;
-    if big {
+    let large = img.width() > size || img.height() > size;
+    if large {
         img = img.thumbnail(size, size);
     }
-    let color = color.unwrap_or_else(|| {
-        let hsl = |[r, g, b]: [f32; 3]| {
-            let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-            let (d, l) = (mx - mn, (mx + mn) / 2.0);
-            let h = match () {
-                _ if d == 0.0 => 0.0,
-                _ if mx == r => ((g - b) / d).rem_euclid(6.0),
-                _ if mx == g => (b - r) / d + 2.0,
-                _ => (r - g) / d + 4.0,
-            };
-            (h * 60.0, d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6), l)
-        };
-        let ok = |c: [f32; 3]| {
-            let (h, s, l) = hsl(c);
-            l > 0.05 && l < 0.95 && !((10.0..=37.0).contains(&h) && s <= 0.82)
-        };
-        let rgb = |q: [u8; 3]| q.map(|c| f32::from(c << 3) / 255.0);
-        let mut samples = Vec::with_capacity(64 * 64);
-        let sample = |i: u32, n: u32| ((2 * i + 1) * n) / 128;
-        if img.width() > 0 && img.height() > 0 {
-            for y in 0..64 {
-                let y = sample(y, img.height());
-                for x in 0..64 {
-                    let [r, g, b, _] = img.get_pixel(sample(x, img.width()), y).0;
-                    samples.push([r >> 3, g >> 3, b >> 3]);
-                }
-            }
-        }
-        samples.sort_unstable();
-        let mut colors: Vec<_> = samples
-            .chunk_by(|a, b| a == b)
-            .map(|s| (s[0], s.len() as u32))
-            .filter(|x| ok(rgb(x.0)))
-            .collect();
-        fn group(b: &mut [([u8; 3], u32)]) -> (u32, usize, &mut [([u8; 3], u32)]) {
-            let span = [0, 1, 2].map(|i| {
-                let values = b.iter().map(|x| x.0[i]);
-                values.clone().max().unwrap_or(0) - values.min().unwrap_or(0)
-            });
-            let volume = span.map(|s| u32::from(s) + 1).into_iter().product::<u32>();
-            let axis = (0..3).max_by_key(|&i| span[i]).expect("three channels");
-            (volume, axis, b)
-        }
-        let mut boxes = vec![group(colors.as_mut_slice())];
-        while boxes.len() < 16 {
-            let k = (0..boxes.len()).max_by_key(|&i| boxes[i].0).expect("a box");
-            let (vol, axis, b) = boxes.swap_remove(k);
-            if b.len() < 2 {
-                boxes.push((vol, axis, b));
-                break;
-            }
-            b.sort_by_key(|x| x.0[axis]);
-            let mut left = b.iter().map(|x| x.1).sum::<u32>().div_ceil(2);
-            let at = b
-                .iter()
-                .position(|x| {
-                    left = left.saturating_sub(x.1);
-                    left == 0
-                })
-                .expect("a median");
-            let (a, b) = b.split_at_mut((at + 1).min(b.len() - 1));
-            boxes.extend([group(a), group(b)]);
-        }
-        let sw: Vec<([f32; 3], f32)> = boxes
-            .into_iter()
-            .map(|(_, _, b)| b)
-            .filter(|b| !b.is_empty())
-            .map(|b| {
-                let n = b.iter().map(|x| x.1).sum::<u32>();
-                let avg = [0, 1, 2].map(|i| {
-                    let t: u32 = b.iter().map(|x| u32::from(x.0[i]) * x.1).sum();
-                    ((t + n / 2) / n) as u8
-                });
-                (rgb(avg), n as f32)
-            })
-            .filter(|w| ok(w.0))
-            .collect();
-        let bright = |c| hsl(c).2 >= 0.8 && hsl(c).1 < 0.25;
-        let top = sw.iter().filter(|w| !bright(w.0));
-        let top = top.map(|w| w.1).fold(0.0, f32::max);
-        let pick = |good: &dyn Fn(&[f32; 3]) -> bool, l: [f32; 3], s: [f32; 3]| {
-            let fit = sw
-                .iter()
-                .filter(|w| w.1 >= top * 0.1 && good(&w.0))
-                .filter_map(|&(c, n)| {
-                    let (_, cs, cl) = hsl(c);
-                    let fit = (s[0]..=s[2]).contains(&cs) && (l[0]..=l[2]).contains(&cl);
-                    let score = (1.0 - (cs - s[1]).abs()) * 0.24 + (1.0 - (cl - l[1]).abs()) * 0.52;
-                    fit.then_some((score + (n / top).min(1.0) * 0.24, c))
-                });
-            fit.max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
-        };
-        let clear = |c: &[f32; 3]| Color::from(*c).relative_luminance() <= 0.31;
-        let yellow = |c: &[f32; 3]| (37.0..70.0).contains(&hsl(*c).0);
-        pick(&clear, [0.3, 0.5, 0.7], [0.35, 1.0, 1.0])
-            .or_else(|| pick(&clear, [0.0, 0.26, 0.45], [0.35, 1.0, 1.0]))
-            .or_else(|| pick(&|c| !yellow(c), [0.3, 0.74, 1.0], [0.35, 1.0, 1.0]))
-            .or_else(|| pick(&yellow, [0.3, 0.74, 1.0], [0.35, 1.0, 1.0]))
-            .or_else(|| pick(&|_| true, [0.15, 0.26, 0.45], [0.05, 0.3, 0.4]))
-            .map_or(Color::from_rgb8(83, 83, 83), Color::from)
-    });
-    if aspect == 0.0 && !big && !round {
-        let small = png.then(|| save(&img.into_rgba8(), false)).flatten();
-        let raw = small.unwrap_or(raw);
+    let color = color.unwrap_or_else(|| palette::accent(&img));
+    if plain && !large {
+        let png = raw.starts_with(b"\x89PNG");
+        let small = png.then(|| write_scaled(&img.into_rgba8(), file, Some(raw.len())));
+        let raw = small.flatten().map_or(raw, Bytes::from);
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
     let mut img = img.into_rgba8();
-    if big && aspect == 0.0 && !round {
-        save(&img, true);
+    if plain {
+        write_scaled(&img, file, None);
     }
     let (w, h) = img.dimensions();
-    let r = w.min(h) as f32 / 2.0;
     if round {
-        for (x, y, p) in img.enumerate_pixels_mut() {
-            let d = (x as f32 + 0.5 - w as f32 / 2.0).hypot(y as f32 + 0.5 - h as f32 / 2.0);
-            p.0[3] = (p.0[3] as f32 * (r - d + 0.5).clamp(0.0, 1.0)) as u8;
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+            let alpha = (cx.min(cy) - distance + 0.5).clamp(0.0, 1.0);
+            pixel[3] = (pixel[3] as f32 * alpha) as u8;
         }
     }
-    let n = (w * h * 4) as usize;
-    let d = (color, image::Handle::from_rgba(w, h, img.into_raw()), n);
-    if big && aspect == 0.0 && size <= 300 {
-        let mut all = BIG.lock().expect("cover lock");
-        all.truncate(3);
-        all.insert(0, (key, d.clone()));
+    let bytes = (w * h * 4) as usize;
+    let cover = (color, image::Handle::from_rgba(w, h, img.into_raw()), bytes);
+    if large && aspect.is_none() && size <= 300 {
+        let mut scaled = SCALED.lock().expect("cover lock");
+        scaled.truncate(3);
+        scaled.insert(0, (hash, cover.clone()));
     }
-    Ok(d)
+    Ok(cover)
+}
+
+fn read_colors(file: &Path) -> HashMap<String, Color> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    if text.len() > 1 << 20 {
+        let _ = std::fs::remove_file(file);
+    }
+    let parse = |line: &str| {
+        let (id, color) = line.rsplit_once(' ')?;
+        let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
+        Some((id.to_string(), Color::from_rgb8(r, g, b)))
+    };
+    text.lines().filter_map(parse).collect()
+}
+
+async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Vec<Loaded<Decoded>> {
+    static ONE: Semaphore = Semaphore::const_new(1);
+    static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> =
+        LazyLock::new(Default::default);
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let _one = ONE.acquire().await.expect("the decode semaphore is open");
+    let s = s.clone();
+    off(move || {
+        let file = s.cover_file("", 0).with_file_name("colors");
+        let mut colors = COLORS.lock().expect("color lock");
+        if colors.0 != file {
+            *colors = (file.clone(), read_colors(&file));
+        }
+        let mut added = String::new();
+        let decode = |(key, raw): Loaded<Bytes>| {
+            let (id, size) = &key;
+            let color = colors.1.get(id).copied();
+            let cover = raw.and_then(|raw| {
+                decode(raw, id, *size, color, &s.cover_file(id, *size)).inspect_err(|_| {
+                    for size in SIZES {
+                        let _ = std::fs::remove_file(s.cover_file(id, size));
+                    }
+                })
+            });
+            if let Ok((color, ..)) = &cover
+                && colors.1.insert(id.clone(), *color).is_none()
+            {
+                let [r, g, b, _] = color.into_rgba8();
+                added += &format!("{id} {r:02x}{g:02x}{b:02x}\n");
+            }
+            (key, cover)
+        };
+        let covers = files.into_iter().map(decode).collect();
+        if !added.is_empty() {
+            let mut options = std::fs::File::options();
+            let file = options.create(true).append(true).open(&file);
+            let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, added.as_bytes()));
+        }
+        covers
+    })
+    .await
+}
+
+async fn read_covers(
+    s: Session,
+    wanted: Vec<(CoverId, bool)>,
+) -> (Vec<Loaded<Decoded>>, Vec<(CoverId, bool)>) {
+    let (files, mut missing, s) = off(move || {
+        let (mut files, mut missing) = (Vec::new(), Vec::new());
+        for (key, visible) in wanted {
+            let file = larger_first(key.1).find_map(|size| {
+                let raw = std::fs::read(s.cover_file(&key.0, size)).ok()?;
+                (!raw.is_empty()).then_some((size, raw))
+            });
+            let found = file.as_ref().map_or(0, |file| file.0);
+            files
+                .extend(file.map(|(size, raw)| ((key.0.clone(), size.min(key.1)), Ok(raw.into()))));
+            if found < key.1 {
+                missing.push((key, visible));
+            }
+        }
+        (files, missing, s)
+    })
+    .await;
+    let mut covers = decode_all(&s, files).await;
+    let damaged = covers.extract_if(.., |cover| cover.1.is_err());
+    missing.extend(damaged.map(|(key, _)| (key, false)));
+    (covers, missing)
+}
+
+async fn download(
+    s: Session,
+    key: CoverId,
+    was_visible: bool,
+    visible: Arc<Visible>,
+) -> Vec<Loaded<Decoded>> {
+    static NET: Semaphore = Semaphore::const_new(16);
+    let net = NET.acquire().await.expect("the cover semaphore is open");
+    let name = bare(&key.0);
+    let gone = was_visible && !visible.lock().expect("cover set").contains_key(name);
+    let raw = match gone {
+        true => Err(String::new()),
+        false => s.cover(&key.0, key.1).await.map_err(|e| e.to_string()),
+    };
+    drop(net);
+    decode_all(&s, vec![(key, raw)]).await
 }
 
 impl App {
@@ -298,15 +336,13 @@ impl App {
     }
 
     pub fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
-        self.catalog
-            .as_ref()
-            .and_then(|c| c.album(id))
-            .map_or(id, |a| &*a.cover)
+        let album = self.catalog.as_ref().and_then(|c| c.album(id));
+        album.map_or(id, |a| &*a.cover)
     }
 
     pub(crate) fn image(&self, id: &str, size: u32) -> Option<image::Handle> {
         let id = self.cover_key(id);
-        if bare(id).rsplit(':').next().is_none_or(str::is_empty) {
+        if is_blank(id) {
             return None;
         }
         let n = self.covers.used.get();
@@ -323,37 +359,27 @@ impl App {
         self.covers.get(id, size)
     }
 
-    pub(super) fn prefetch(&self) -> Task<Message> {
-        let Some((s, t)) = self
-            .session
-            .clone()
-            .zip(self.catalog.as_ref().map(|c| c.data.clone()))
-        else {
-            return Task::none();
-        };
-        let run = async move {
-            let s2 = s.clone();
-            let miss = off(move || {
-                let keys =
-                    t.0.iter()
-                        .map(|a| &a.cover)
-                        .chain(t.1.iter().map(|a| &a.cover));
-                keys.filter(|c| !c.is_empty())
-                    .filter(|c| !s2.cover_file(c, 192).exists())
-                    .cloned()
-                    .collect::<Vec<_>>()
-            });
-            let miss = miss.await;
-            let each = async |k: Arc<str>| drop(s.cover(&k, 192).await);
-            iced::futures::StreamExt::for_each_concurrent(
-                iced::futures::stream::iter(miss),
-                6,
-                each,
-            )
-            .await;
+    pub(super) fn prefetch(&self) -> Effect {
+        use iced::futures::{StreamExt, stream};
+        let (s, catalog) = (self.session.clone()?, self.catalog.as_ref()?);
+        let (disk, data) = (s.clone(), catalog.data.clone());
+        let missing = off(move || {
+            let (artists, albums, _) = &*data;
+            let artists = artists.iter().map(|a| &a.cover);
+            artists
+                .chain(albums.iter().map(|a| &a.cover))
+                .filter(|id| !id.is_empty() && !disk.cover_file(id, THUMB).exists())
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let load = async move {
+            let download = async |id: Arc<str>| drop(s.cover(&id, THUMB).await);
+            stream::iter(missing.await)
+                .for_each_concurrent(6, download)
+                .await;
             crate::api::trim();
         };
-        Task::perform(run, |()| Message::Noop)
+        Some(Task::perform(load, |()| Message::Noop))
     }
 
     pub fn lead_artist(&self) -> Option<&str> {
@@ -367,219 +393,95 @@ impl App {
         cover.filter(|c| !c.is_empty()).unwrap_or(id)
     }
 
-    pub(super) fn about(&mut self) -> Task<Message> {
-        let go = self.panel == 1 && !self.full;
-        let id = self.lead_artist().filter(|_| go);
-        let id = id.map(|id| format!("info:{id}"));
-        let lyr = go || self.route == "lyrics";
-        let lyr = self.current_song().filter(|s| lyr && s.url.is_empty());
-        let lyr = lyr.map(|s| format!("lyrics:{}", s.id));
-        Task::batch([id, lyr].into_iter().flatten().map(|k| self.request(&k, 0)))
-    }
-
-    pub(super) fn media_art(&self) -> Task<Message> {
-        let Some((song, session)) = self.current_song().zip(self.session.as_ref()) else {
-            return Task::none();
-        };
-        let key = self.cover_key(&song.cover).to_owned();
-        if key.is_empty() {
-            return Task::none();
+    pub(super) fn show_covers(&mut self) -> Effect {
+        let covers = &mut self.covers;
+        let mut ids = std::mem::take(&mut covers.shown);
+        std::mem::swap(&mut ids, covers.frame.get_mut());
+        let mut visible = covers.visible.lock().expect("cover set");
+        visible.clear();
+        for (id, _) in &ids {
+            let key = visible.entry(bare(id).into());
+            let key = key.or_insert_with(|| id.clone());
+            if !key.contains('#') && id.contains('#') {
+                key.clone_from(id);
+            }
         }
-        let (s, size, id) = (session.clone(), self.bucket(56.0), key.clone());
-        let lookup = off(move || {
-            let file = cover_sizes(size)
-                .map(|z| s.cover_file(&id, z))
-                .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0));
-            #[cfg(target_os = "linux")]
-            let url = file
-                .and_then(|p| reqwest::Url::from_file_path(p).ok())
-                .map(String::from);
-            #[cfg(not(target_os = "linux"))]
-            let url = file.map(|p| format!("file://{}", p.display()));
-            url
-        });
-        self.ask(
-            |_| lookup,
-            move |a, url| {
-                let song = a.current_song();
-                let same = song.is_some_and(|s| a.cover_key(&s.cover) == key);
-                if same && a.os.2.is_none() {
-                    a.os.2 = url;
-                }
-                Task::none()
-            },
-        )
+        drop(visible);
+        let load = self.want_covers(&ids);
+        self.covers.shown = ids;
+        self.covers.wait &= self.covers.disk > 0;
+        load
     }
 
-    pub(super) fn want_covers(&mut self, ids: &[(String, u32)]) -> Task<Message> {
-        let Some(s) = self.session.clone() else {
-            return Task::none();
-        };
-        let visible = self.covers.visible.clone();
-        let set = visible.lock().expect("cover set");
-        let mut need = Vec::new();
-        for &(ref id, size) in ids {
-            self.covers.tick += 1;
-            let (b, hash) = id.split_once('#').unwrap_or((id.as_str(), ""));
-            let (t, e) = (self.covers.tick, self.covers.map.get_mut(b));
-            let e = e.filter(|(h, ..)| hash.is_empty() || h == hash);
-            let have = e.and_then(|(_, e, _)| e[slot(size)].as_mut());
-            let have = have.map(|s| s.0 = t).is_some();
-            let bad = self.covers.failed.contains(id);
-            let raw = b.rsplit(':').next().unwrap_or_default();
-            let current = set.get(b);
-            let clash = superseded(id, current);
-            if raw.is_empty()
-                || have
-                || bad
-                || clash
-                || !self.covers.want.insert((id.clone(), size))
-            {
+    pub(super) fn want_covers(&mut self, ids: &[CoverId]) -> Effect {
+        self.session.as_ref()?;
+        let covers = &mut self.covers;
+        let visible = covers.visible.lock().expect("cover set");
+        let mut wanted = Vec::new();
+        for key @ (id, size) in ids {
+            covers.tick += 1;
+            let (name, hash) = id.split_once('#').unwrap_or((id, ""));
+            let entry = covers.map.get_mut(name);
+            let entry = entry.filter(|entry| hash.is_empty() || entry.hash == hash);
+            if let Some(slot) = entry.and_then(|entry| entry.slots[slot(*size)].as_mut()) {
+                slot.used = covers.tick;
                 continue;
             }
-            need.push((id.clone(), size, current.is_some()));
-        }
-        drop(set);
-        if need.is_empty() {
-            return Task::none();
-        }
-        type Batch = Vec<(String, u32, Result<Decoded, String>)>;
-        static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-        static NET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
-        type Known = Option<(std::path::PathBuf, HashMap<String, Color>)>;
-        static KNOWN: Mutex<Known> = Mutex::new(None);
-        let dec = |items: Vec<(String, u32, Result<bytes::Bytes, String>)>, s: &Session| {
-            let (file, s) = (s.cover_file("", 0).with_file_name("colors"), s.clone());
-            async move {
-                if items.is_empty() {
-                    return Vec::new();
-                }
-                let _one = ONE.acquire().await.expect("the decode semaphore is open");
-                off(move || {
-                    let mut known = KNOWN.lock().expect("color lock");
-                    if known.as_ref().is_none_or(|k| k.0 != file) {
-                        let text = std::fs::read_to_string(&file).unwrap_or_default();
-                        if text.len() > 1 << 20 {
-                            let _ = std::fs::remove_file(&file);
-                        }
-                        let rgb = |l: &str| {
-                            let (k, c) = l.rsplit_once(' ')?;
-                            let [_, r, g, b] = u32::from_str_radix(c, 16).ok()?.to_be_bytes();
-                            Some((k.to_string(), Color::from_rgb8(r, g, b)))
-                        };
-                        *known = Some((file.clone(), text.lines().filter_map(rgb).collect()));
-                    }
-                    let known = &mut known.as_mut().expect("loaded colors").1;
-                    let mut add = String::new();
-                    let out = items.into_iter().map(|(k, sz, b)| {
-                        let c = known.get(&k).copied();
-                        let r = b.and_then(|b| {
-                            decode(b, &k, sz, c, &s.cover_file(&k, sz)).inspect_err(|_| {
-                                for z in SIZES {
-                                    let _ = std::fs::remove_file(s.cover_file(&k, z));
-                                }
-                            })
-                        });
-                        if let Ok((c, _, _)) = &r
-                            && known.insert(k.clone(), *c).is_none()
-                        {
-                            let [r, g, b, _] = c.into_rgba8();
-                            add += &format!("{k} {r:02x}{g:02x}{b:02x}\n");
-                        }
-                        (k, sz, r)
-                    });
-                    let out = out.collect::<Batch>();
-                    if !add.is_empty() {
-                        use std::io::Write;
-                        let f = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&file);
-                        let _ = f.and_then(|mut f| f.write_all(add.as_bytes()));
-                    }
-                    out
-                })
-                .await
+            let current = visible.get(name);
+            if !is_blank(id)
+                && !covers.failed.contains(id)
+                && !superseded(id, current)
+                && covers.want.insert(key.clone())
+            {
+                wanted.push((key.clone(), current.is_some()));
             }
-        };
-        let apply = |a: &mut App, out: Batch| {
-            let mut err = None;
-            let art = a.media.is_some()
-                && a.os.2.is_none()
-                && a.current_song().is_some_and(|song| {
-                    let key = a.cover_key(&song.cover);
-                    out.iter().any(|(k, _, result)| k == key && result.is_ok())
-                });
-            let visible = a.covers.visible.clone();
-            let visible = visible.lock().expect("cover set");
-            for (id, size, r) in out {
-                a.covers.want.remove(&(id.clone(), size));
-                if superseded(&id, visible.get(bare(&id))) {
-                    continue;
-                }
-                match r {
-                    Ok(d) => a.covers.insert(id, size, d),
-                    Err(e) if e.is_empty() => {
-                        a.covers.shown.retain(|(k, z)| k != &id || *z != size)
-                    }
-                    Err(e) => {
-                        a.covers.failed.insert(id.clone());
-                        err = Some(e);
-                    }
-                }
-            }
-            drop(visible);
-            let warning = err.map(|e| a.warn(e.clone(), &format!("Could not load a cover. {e}")));
-            Task::batch(warning.into_iter().chain(art.then(|| a.media_art())))
-        };
+        }
+        drop(visible);
+        if wanted.is_empty() {
+            return None;
+        }
         self.covers.disk += 1;
-        let load = async move {
-            let (hit, mut miss, s) = off(move || {
-                let (mut hit, mut miss) = (Vec::new(), Vec::new());
-                for (k, sz, seen) in need {
-                    let cached = cover_sizes(sz).find_map(|z| {
-                        let bytes = std::fs::read(s.cover_file(&k, z)).ok()?;
-                        (!bytes.is_empty()).then_some((z, bytes))
-                    });
-                    if let Some((z, bytes)) = cached {
-                        hit.push((k.clone(), z.min(sz), Ok(bytes.into())));
-                        if z >= sz {
-                            continue;
-                        }
-                    }
-                    miss.push((k, sz, seen));
-                }
-                (hit, miss, s)
-            })
-            .await;
-            let mut out = dec(hit, &s).await;
-            let bad = out.extract_if(.., |x| x.2.is_err());
-            miss.extend(bad.map(|(k, sz, _)| (k, sz, false)));
-            (out, miss)
-        };
+        let visible = self.covers.visible.clone();
         self.ask(
-            |_| load,
-            move |a, (out, miss)| {
+            |s| read_covers(s, wanted),
+            move |a, (covers, missing)| {
                 a.covers.disk = a.covers.disk.saturating_sub(1);
                 a.covers.wait &= a.covers.disk > 0;
-                let mut tasks = vec![apply(a, out)];
-                for (k, sz, seen) in miss {
+                let shown = a.add_covers(covers);
+                let load = missing.into_iter().filter_map(|(key, was_visible)| {
                     let visible = visible.clone();
-                    let net = move |s: Session| async move {
-                        let _net = NET.acquire().await.expect("the cover semaphore is open");
-                        let gone =
-                            seen && !visible.lock().expect("cover set").contains_key(bare(&k));
-                        let r = match gone {
-                            true => Err(String::new()),
-                            false => s.cover(&k, sz).await.map_err(|e| e.to_string()),
-                        };
-                        drop(_net);
-                        dec(vec![(k, sz, r)], &s).await
-                    };
-                    tasks.push(a.ask(net, apply));
-                }
-                Task::batch(tasks)
+                    a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
+                });
+                batch![shown, Task::batch(load)]
             },
         )
+    }
+
+    fn add_covers(&mut self, covers: Vec<Loaded<Decoded>>) -> Effect {
+        let song = self.current_song().map(|s| self.cover_key(&s.cover));
+        let playing = |(key, cover): &Loaded<Decoded>| Some(&*key.0) == song && cover.is_ok();
+        let art = self.media.is_some() && self.os.art.is_none() && covers.iter().any(playing);
+        let mut error = None;
+        let visible = self.covers.visible.clone();
+        let visible = visible.lock().expect("cover set");
+        for (key, cover) in covers {
+            self.covers.want.remove(&key);
+            if superseded(&key.0, visible.get(bare(&key.0))) {
+                continue;
+            }
+            match cover {
+                Ok(cover) => self.covers.insert(key.0, key.1, cover),
+                Err(e) if e.is_empty() => self.covers.shown.retain(|shown| *shown != key),
+                Err(e) => {
+                    self.covers.failed.insert(key.0);
+                    error = Some(e);
+                }
+            }
+        }
+        let warning = error.and_then(|e| {
+            let note = format!("Could not load a cover. {e}");
+            self.warn(e, &note)
+        });
+        batch![warning, art.then(|| self.media_art()).flatten()]
     }
 }
