@@ -1,6 +1,6 @@
 use super::*;
 
-struct Opening {
+pub struct Opening {
     worker: Option<JoinHandle<()>>,
     result: oneshot::Receiver<Result<Source, String>>,
     stop: watch::Sender<Turn>,
@@ -43,19 +43,16 @@ impl Drop for Opening {
     }
 }
 
-#[derive(Default)]
 pub struct Preload {
     pub track: Track,
     pub at: f32,
-    opening: Option<Opening>,
+    pub opening: Option<Opening>,
 }
 
 impl Preload {
-    pub fn new(track: Track) -> Preload {
-        Preload {
-            track,
-            ..Preload::default()
-        }
+    pub fn new(track: Track, at: f32) -> Preload {
+        let opening = None;
+        Preload { track, at, opening }
     }
 
     pub fn rewind(source: Source, io: &Io) -> Preload {

@@ -37,16 +37,10 @@ impl Output {
             .ok_or("The audio output device does not support 32-bit float stereo output.")?;
         let rate = supported.sample_rate();
         shared.rate.store(rate, Relaxed);
-        let config = cpal::StreamConfig {
-            channels: 2,
-            sample_rate: rate,
-            buffer_size: match *supported.buffer_size() {
-                SupportedBufferSize::Range { min, max } => {
-                    BufferSize::Fixed((rate / 20).clamp(min, max))
-                }
-                SupportedBufferSize::Unknown => BufferSize::Default,
-            },
-        };
+        let mut config = supported.config();
+        if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
+            config.buffer_size = BufferSize::Fixed((rate / 20).clamp(min, max));
+        }
         let (ring, samples) = RingBuffer::new(rate as usize * 2);
         let mut speaker = Speaker {
             shared: shared.clone(),

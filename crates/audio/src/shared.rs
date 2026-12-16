@@ -30,7 +30,6 @@ pub struct Shared {
     pub lag: AtomicU64,
     pub flush_to: AtomicU64,
     pub next_event: AtomicU64,
-    pub plays: AtomicU64,
     pub handled_play: AtomicU64,
 }
 

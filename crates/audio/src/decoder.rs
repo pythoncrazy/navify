@@ -7,13 +7,22 @@ use symphonia::core::codecs::audio::{AudioDecoder, well_known::*};
 use symphonia::core::errors::{Error, Result};
 use symphonia::core::formats::TrackType;
 use symphonia::core::packet::Packet;
+use symphonia::core::units::Timestamp;
 
 const OPUS_RATE: i32 = 48_000;
 const OPUS_MAX_FRAMES: usize = 5760;
 
-pub trait Decode: Send {
-    fn reset(&mut self) -> Result<()>;
-    fn decode(&mut self, packet: Packet, pcm: &mut Vec<f32>) -> Result<usize>;
+pub enum Decoder {
+    Opus {
+        decoder: Box<OpusDecoder>,
+        gain: f32,
+    },
+    Other {
+        decoder: Box<dyn AudioDecoder>,
+        vorbis: bool,
+        max_trim_end: u64,
+        weights: Vec<[f32; 2]>,
+    },
 }
 
 pub struct Codec {
@@ -23,7 +32,8 @@ pub struct Codec {
     pub rate: f64,
     pub preroll: f64,
     pub delay: u16,
-    pub decoder: Box<dyn Decode>,
+    pub decoder: Decoder,
+    pub samples: Vec<f32>,
 }
 
 impl Codec {
@@ -33,122 +43,105 @@ impl Codec {
             .and_then(|t| Some((t, t.codec_params.as_ref()?.audio()?)))
             .ok_or("The stream has no audio.")?;
         let rate = params.sample_rate.ok_or("unknown sample rate")?;
-        let time_base = track
-            .time_base
-            .or(TimeBase::try_from_recip(rate))
-            .ok_or("no time base")?;
+        let time_base = track.time_base.or(TimeBase::try_from_recip(rate));
         let rate = f64::from(rate);
-        let (preroll, delay, decoder): (_, _, Box<dyn Decode>) = if params.codec == CODEC_ID_OPUS {
+        let (preroll, max_trim_end) = match params.codec {
+            CODEC_ID_OPUS => (0.08, u64::MAX),
+            CODEC_ID_MP3 => (4608.0 / rate, track.padding.unwrap_or(0).into()),
+            CODEC_ID_AAC => (4608.0 / rate, u64::MAX),
+            _ => (0.0, u64::MAX),
+        };
+        let (delay, decoder) = if params.codec == CODEC_ID_OPUS {
             let head = params.extra_data.as_deref().unwrap_or_default();
             if head.len() < 19 || head[9] > 2 {
                 Err("The Opus stream has more than two channels or a bad header.")?
             }
             let gain = i16::from_le_bytes([head[16], head[17]]);
-            let decoder = Opus {
-                decoder: OpusDecoder::new(OPUS_RATE, 2)?,
+            let decoder = Decoder::Opus {
+                decoder: Box::new(OpusDecoder::new(OPUS_RATE, 2)?),
                 gain: 10f32.powf(f32::from(gain) / 5120.0),
-                samples: vec![0.0; OPUS_MAX_FRAMES * 2],
             };
-            let delay = u16::from_le_bytes([head[10], head[11]]);
-            (0.08, delay, Box::new(decoder))
+            (u16::from_le_bytes([head[10], head[11]]), decoder)
         } else {
             let codecs = symphonia::default::get_codecs();
-            let decoder = Other {
+            let decoder = Decoder::Other {
                 decoder: codecs.make_audio_decoder(params, &Default::default())?,
                 vorbis: params.codec == CODEC_ID_VORBIS,
-                mp3_padding: (params.codec == CODEC_ID_MP3).then(|| track.padding.unwrap_or(0)),
-                time_base,
-                rate,
+                max_trim_end,
                 weights: Vec::new(),
-                samples: Vec::new(),
             };
-            let preroll = match params.codec {
-                CODEC_ID_MP3 | CODEC_ID_AAC => 4608.0 / rate,
-                _ => 0.0,
-            };
-            (preroll, 0, Box::new(decoder))
+            (0, decoder)
         };
         Ok(Codec {
             track_id: track.id,
-            time_base,
+            time_base: time_base.ok_or("no time base")?,
             frames: track.num_frames,
             rate,
             preroll,
             delay,
             decoder,
+            samples: Vec::new(),
         })
     }
-}
 
-struct Opus {
-    decoder: OpusDecoder,
-    gain: f32,
-    samples: Vec<f32>,
-}
-
-impl Decode for Opus {
-    fn reset(&mut self) -> Result<()> {
-        self.decoder = OpusDecoder::new(OPUS_RATE, 2).map_err(|_| Error::DecodeError("opus"))?;
+    pub fn reset(&mut self) -> Result<()> {
+        match &mut self.decoder {
+            Decoder::Opus { decoder, .. } => {
+                let new = OpusDecoder::new(OPUS_RATE, 2);
+                **decoder = new.map_err(|_| Error::DecodeError("opus"))?;
+            }
+            Decoder::Other { decoder, .. } => decoder.reset(),
+        }
         Ok(())
     }
 
-    fn decode(&mut self, packet: Packet, pcm: &mut Vec<f32>) -> Result<usize> {
-        let frames = self
-            .decoder
-            .decode(&packet.data, OPUS_MAX_FRAMES, &mut self.samples)
-            .map_err(|_| Error::DecodeError("opus"))?;
-        let end = frames.saturating_sub(packet.trim_end.get() as usize);
-        let start = end.min(packet.trim_start.get() as usize);
-        let samples = &self.samples[start * 2..end * 2];
-        pcm.extend(samples.iter().map(|s| s * self.gain));
-        Ok(0)
-    }
-}
-
-struct Other {
-    decoder: Box<dyn AudioDecoder>,
-    vorbis: bool,
-    mp3_padding: Option<u32>,
-    time_base: TimeBase,
-    rate: f64,
-    weights: Vec<[f32; 2]>,
-    samples: Vec<f32>,
-}
-
-impl Decode for Other {
-    fn reset(&mut self) -> Result<()> {
-        self.decoder.reset();
-        Ok(())
+    pub fn secs(&self, ts: Timestamp) -> f64 {
+        self.time_base.calc_time_saturating(ts).as_secs_f64()
     }
 
-    fn decode(&mut self, mut packet: Packet, pcm: &mut Vec<f32>) -> Result<usize> {
-        if self
-            .mp3_padding
-            .is_some_and(|n| packet.trim_end.get() > n.into())
-        {
-            packet.trim_end = Default::default();
+    pub fn decode(&mut self, mut packet: Packet, pcm: &mut Vec<f32>) -> Result<usize> {
+        match &mut self.decoder {
+            Decoder::Opus { decoder, gain } => {
+                self.samples.resize(OPUS_MAX_FRAMES * 2, 0.0);
+                let frames = decoder
+                    .decode(&packet.data, OPUS_MAX_FRAMES, &mut self.samples)
+                    .map_err(|_| Error::DecodeError("opus"))?;
+                let end = frames.saturating_sub(packet.trim_end.get() as usize);
+                let start = end.min(packet.trim_start.get() as usize);
+                pcm.extend(self.samples[start * 2..end * 2].iter().map(|s| s * *gain));
+            }
+            Decoder::Other {
+                decoder,
+                vorbis,
+                max_trim_end,
+                weights,
+            } => {
+                if packet.trim_end.get() > *max_trim_end {
+                    packet.trim_end = Default::default();
+                }
+                let audio = decoder.decode(&packet)?;
+                if *vorbis && audio.frames() == 0 {
+                    let end = packet.pts.saturating_add(packet.block_dur());
+                    let [start, end] = [packet.pts, end].map(|ts| {
+                        let time = self.time_base.calc_time_saturating(ts);
+                        time.as_secs_f64().max(0.0)
+                    });
+                    return Ok(((end - start) * self.rate).round() as usize);
+                }
+                let channels = audio.spec().channels();
+                let count = channels.count().max(1);
+                if weights.len() != count {
+                    *weights = stereo_weights(channels);
+                }
+                audio.copy_to_vec_interleaved(&mut self.samples);
+                pcm.extend(self.samples.chunks_exact(count).flat_map(|frame| {
+                    [0, 1].map(|side| {
+                        let parts = frame.iter().zip(&*weights);
+                        parts.map(|(s, weight)| s * weight[side]).sum::<f32>()
+                    })
+                }));
+            }
         }
-        let audio = self.decoder.decode(&packet)?;
-        if self.vorbis && audio.frames() == 0 {
-            let end = packet.pts.saturating_add(packet.block_dur());
-            let [start, end] = [packet.pts, end].map(|ts| {
-                let time = self.time_base.calc_time_saturating(ts);
-                time.as_secs_f64().max(0.0)
-            });
-            return Ok(((end - start) * self.rate).round() as usize);
-        }
-        let channels = audio.spec().channels();
-        let count = channels.count().max(1);
-        if self.weights.len() != count {
-            self.weights = stereo_weights(channels);
-        }
-        audio.copy_to_vec_interleaved(&mut self.samples);
-        pcm.extend(self.samples.chunks_exact(count).flat_map(|frame| {
-            [0, 1].map(|side| {
-                let parts = frame.iter().zip(&self.weights);
-                parts.map(|(s, weight)| s * weight[side]).sum::<f32>()
-            })
-        }));
         Ok(0)
     }
 }

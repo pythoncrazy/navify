@@ -103,8 +103,13 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
         assert_eq!(content_range(&r), Some((0..4, 4)));
         let net = Net::new(AHEAD);
         net.buffer().len = Some(4);
+        let remote = Remote {
+            net: net.clone(),
+            http: http.clone(),
+            url: url.clone(),
+        };
         if i == 6 {
-            let h = tokio::spawn(fetch(net.clone(), http.clone(), url.clone(), r));
+            let h = tokio::spawn(remote.fetch(r));
             tokio::time::timeout(Duration::from_secs(2), async {
                 while net.buffer().end() != 4 {
                     tokio::task::yield_now().await;
@@ -115,12 +120,8 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             h.abort();
             assert_eq!(net.buffer().data, b"abcd");
         } else {
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                fetch(net.clone(), http.clone(), url.clone(), r),
-            )
-            .await
-            .expect("bad range stops");
+            let fetch = tokio::time::timeout(Duration::from_secs(2), remote.fetch(r));
+            fetch.await.expect("bad range stops");
             assert!(net.buffer().error.is_some());
             assert!(net.buffer().end() <= 4);
         }

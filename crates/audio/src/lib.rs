@@ -79,14 +79,11 @@ pub struct Player {
     shared: Arc<Shared>,
     engine: Thread,
     turns: watch::Sender<Turn>,
-    done: Option<oneshot::Receiver<()>>,
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.next_play();
-        let _ = self.commands.send(Command::Quit);
-        self.engine.unpark();
+        self.quit();
     }
 }
 
@@ -95,31 +92,32 @@ impl Player {
         let (commands, command_receiver) = channel();
         let (events, event_receiver) = unbounded_channel();
         let (turns, turn_receiver) = watch::channel(Turn::default());
-        let (finished, done) = oneshot::channel();
         let shared = Arc::new(Shared::default());
         shared.volume.set(1.0);
         shared.next_event.store(NEVER, Relaxed);
-        let engine_shared = shared.clone();
+        let (io, engine_shared) = ((rt, http), shared.clone());
         let engine = thread::spawn(move || {
-            let io = (rt, http);
             Engine::run(command_receiver, events, engine_shared, io, turn_receiver);
-            let _ = finished.send(());
         });
         let player = Player {
             commands,
             shared,
             engine: engine.thread().clone(),
             turns,
-            done: Some(done),
         };
         (player, event_receiver)
     }
 
     fn next_play(&self) -> Turn {
-        let play = self.shared.plays.fetch_add(1, Relaxed) + 1;
-        let turn = Turn { play, seek: 0 };
-        self.turns.send_replace(turn);
-        turn
+        let play = self.plays() + 1;
+        self.turns.send_replace(Turn { play, seek: 0 });
+        Turn { play, seek: 0 }
+    }
+
+    fn quit(&self) {
+        self.next_play();
+        let _ = self.commands.send(Command::Quit);
+        self.engine.unpark();
     }
 
     fn send(&self, command: Command) {
@@ -137,14 +135,13 @@ impl Player {
         self.send(Command::Play { track, at, turn });
     }
 
-    pub async fn shutdown(mut self) {
-        let done = self.done.take().expect("one shutdown");
-        drop(self);
-        done.await.expect("the audio engine stops");
+    pub async fn shutdown(self) {
+        self.quit();
+        self.turns.closed().await;
     }
 
     pub fn plays(&self) -> u64 {
-        self.shared.plays.load(Relaxed)
+        self.turns.borrow().play
     }
 
     pub fn warm(&self, track: Track, at: f32) {
