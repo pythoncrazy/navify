@@ -68,12 +68,13 @@ type Timer = Option<iced::task::Handle>;
 type Effect = Option<Task<Message>>;
 type Action = dyn Fn(&mut App) -> Effect + Send + Sync;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub enum MenuKind {
     Song(Vec<Song>, Option<(&'static str, Message)>),
     Album(Box<Album>),
     Artist(Artist),
     Playlist(Playlist),
+    #[default]
     User,
     Create,
     View,
@@ -82,7 +83,7 @@ pub enum MenuKind {
     LibSort,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Menu {
     pub x: f32,
     pub y: f32,
@@ -199,8 +200,6 @@ pub enum Message {
     PlayCtx(String, u8),
     Warm(String),
     RowMenu(String, usize),
-    SelectAll,
-    DeleteSel,
     PlayAt(String, usize),
     Arrow(bool),
     Resize(f32, f32),
@@ -333,9 +332,6 @@ impl App {
             Some(s) if shot.is_none() => load_pages(&s.server.id),
             _ => Cache::new(),
         };
-        let home = if session.is_some() { "home" } else { "login" };
-        let route = shot_key(shot.as_deref()).unwrap_or_else(|| home.into());
-        let first = if route == "login" { "login" } else { "home" };
         let runtime = tokio::runtime::Handle::try_current().ok();
         let player = runtime.map(|runtime| {
             let (player, mut events) =
@@ -349,18 +345,24 @@ impl App {
             });
             player
         });
-        Self {
+        let mut app = Self {
             stale: cache.keys().cloned().collect(),
             cache,
             session,
-            route,
-            history: vec![first.into()],
             player,
             shot,
             volume: cfg.settings.volume,
             cfg,
             ..Self::default()
-        }
+        };
+        app.route = app.first_route();
+        app.history.push(app.route.clone());
+        app
+    }
+
+    fn first_route(&self) -> String {
+        let home = self.session.as_ref().map_or("login", |_| "home");
+        shot_key(self.shot.as_deref()).unwrap_or_else(|| home.into())
     }
 
     pub fn boot() -> (Self, Task<Message>) {
@@ -435,7 +437,9 @@ impl App {
         let scrobble = changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
         let (grid, zoom) = (changed!(disc_grid), changed!(zoom));
         let gain = changed!(replaygain, preamp_db, fallback_db, rg_clip);
-        let stop_sync = old.queue_sync && !new.queue_sync;
+        if old.queue_sync && !new.queue_sync {
+            self.saving.cancel();
+        }
         if let Some(player) = &self.player {
             if changed!(device) {
                 player.set_device(&new.device);
@@ -451,9 +455,6 @@ impl App {
         let (width, height) = self.view_size();
         let zoom = zoom.then(|| self.update(Message::Resize(width, height)));
         let listen = (self.loaded && scrobble).then(|| self.listen(self.playing));
-        if stop_sync {
-            self.saving.cancel();
-        }
         let tasks = [grid, zoom, listen.flatten(), Some(self.persist())];
         Task::batch(tasks.into_iter().flatten())
     }
@@ -480,22 +481,14 @@ impl App {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
         let wanted = std::mem::take(&mut self.covers.want);
         (self.covers, self.covers.want) = (Covers::default(), wanted);
-        let remove = async {
-            loop {
-                match tokio::fs::remove_dir_all(crate::api::cache_dir("")).await {
-                    Err(e) if e.kind() == DirectoryNotEmpty => {}
-                    result => return result,
-                }
+        let remove = || loop {
+            match std::fs::remove_dir_all(crate::api::cache_dir("")) {
+                Err(e) if e.kind() == DirectoryNotEmpty => {}
+                Err(e) if e.kind() != NotFound => return Err(e),
+                _ => return Ok(()),
             }
         };
-        let done = |result: std::io::Result<()>| match result {
-            Err(e) if e.kind() != NotFound => {
-                let note = format!("Could not clear the cache. {e}");
-                task(move |a| a.toast(&note))
-            }
-            _ => Message::Noop,
-        };
-        Task::perform(remove, done).chain(self.disk(None))
+        blocking("Could not clear the cache. ", remove).chain(self.disk(None))
     }
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
@@ -566,10 +559,8 @@ impl App {
 
             Message::Nav(route) => self.nav(route),
             Message::Back | Message::Fwd => {
-                let hi = match m {
-                    Message::Back => self.hi.wrapping_sub(1),
-                    _ => self.hi + 1,
-                };
+                let step = if matches!(m, Message::Back) { -1 } else { 1 };
+                let hi = self.hi.wrapping_add_signed(step);
                 if hi >= self.history.len() || self.session.is_none() || self.modal.is_some() {
                     return None;
                 }
@@ -645,8 +636,6 @@ impl App {
             Message::LibMenu(route) => self.open_item_menu(&route),
             Message::RowMenu(key, row) => self.open_row_menu(key, row),
             Message::Modal(id, kind) => self.open_modal(id, kind),
-            Message::SelectAll => self.select_all(),
-            Message::DeleteSel => self.delete_selected(),
             Message::Arrow(up) => self.move_selection(up),
             Message::Key(combo, repeat) => self.key_pressed(combo, repeat),
 
@@ -711,13 +700,9 @@ impl App {
             _ => None,
         });
         let messages = Subscription::run(|| {
-            iced::stream::channel(8, async |mut tx| {
-                let rx = CH.1.lock().expect("event channel").take();
-                let mut rx = rx.expect("one listener");
-                while let Some(m) = rx.recv().await {
-                    let _ = iced::futures::SinkExt::send(&mut tx, m).await;
-                }
-            })
+            let rx = CH.1.lock().expect("event channel").take();
+            let mut rx = rx.expect("one listener");
+            iced::futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
         });
         let divider = self.drag.map(|_| {
             listen_with(|event, _, _| match event {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::Server;
 
 #[derive(Default)]
 pub struct Login {
@@ -106,10 +107,10 @@ impl App {
                 return None;
             }
         };
-        let saved = self.cfg.servers.iter();
-        let mut same = saved.filter(|x| (&x.url, &x.user) == (&s.server.url, &s.server.user));
-        if let Some(old) = same.next() {
-            s.server.id.clone_from(&old.id);
+        let server = &mut s.server;
+        let same = |old: &&Server| (&old.url, &old.user) == (&server.url, &server.user);
+        if let Some(old) = self.cfg.servers.iter().find(same) {
+            server.id.clone_from(&old.id);
         }
         let login = std::mem::take(&mut self.login);
         let id = s.server.id.clone();
@@ -124,8 +125,8 @@ impl App {
         self.session = Some(s);
         self.route.clear();
         self.history.clear();
-        let route = shot_key(self.shot.as_deref()).unwrap_or_else(|| "home".into());
-        batch![reset, self.persist(), self.open_session(route), password]
+        let open = self.open_session(self.first_route());
+        batch![reset, self.persist(), open, password]
     }
 
     pub(super) fn open_session(&mut self, route: String) -> Effect {
@@ -161,7 +162,7 @@ impl App {
         if self.renewal.keys.len() > 1 {
             return None;
         }
-        let crate::api::Server { id, url, user, .. } = s.server.clone();
+        let Server { id, url, user, .. } = s.server.clone();
         let wait = self.renewal.last.is_some_and(|t| t.elapsed() <= STALE);
         let server = id.clone();
         let login = async move {

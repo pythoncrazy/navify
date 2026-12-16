@@ -45,31 +45,29 @@ impl App {
         self.picked.iter().filter_map(song).collect()
     }
 
+    fn remove_picked(&self, key: &str) -> Option<Message> {
+        let rows = self.picked_songs(key).into_iter();
+        let rows = rows.map(|(i, s)| (self.server_row(key, i), s.id.clone()));
+        self.mine_pl(key).then(|| Message::PlRemove(rows.collect()))
+    }
+
     pub(super) fn delete_selected(&mut self) -> Effect {
-        if !self.selected(&self.route) || !self.mine_pl(&self.route) {
-            return None;
-        }
-        let rows = self.picked_songs(&self.route).into_iter();
-        let rows = rows.map(|(i, s)| (self.server_row(&self.route, i), s.id.clone()));
-        let rows = rows.collect();
-        Some(self.update(Message::PlRemove(rows)))
+        let remove = self.remove_picked(&self.route);
+        let remove = remove.filter(|_| self.selected(&self.route))?;
+        Some(self.update(remove))
     }
 
     pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
         if !self.selected(&key) || !self.picked.contains(&n) {
             (self.sel, self.picked, self.anchor) = (Some((key.clone(), n)), [n].into(), n);
         }
-        let mut rows = self.picked_songs(&key);
-        rows.retain(|(_, s)| !s.is_dir);
-        if rows.is_empty() {
+        let songs = self.picked_songs(&key).into_iter().map(|(_, s)| s);
+        let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
+        if songs.is_empty() {
             return None;
         }
-        let remove = self.mine_pl(&key).then(|| {
-            let on_server = |(i, s): &(usize, &Song)| (self.server_row(&key, *i), s.id.clone());
-            let rows = rows.iter().map(on_server).collect();
-            ("Remove from this playlist", Message::PlRemove(rows))
-        });
-        let songs = rows.into_iter().map(|(_, s)| s.clone()).collect();
+        let remove = self.remove_picked(&key);
+        let remove = remove.map(|remove| ("Remove from this playlist", remove));
         self.open_menu(MenuKind::Song(songs, remove));
         self.menu.as_mut()?.row = format!("{key}#{n}");
         None

@@ -33,19 +33,21 @@ fn star_rows<T>(
     items: &mut Vec<(usize, T)>,
     ids: &[Id],
     on: bool,
-    id: fn(&T) -> &str,
-) -> Vec<bool> {
-    let selected: HashSet<&str> = ids.iter().map(|id| &**id).collect();
-    let present: HashSet<&str> = rows.iter().map(id).collect();
-    let changed = ids.iter().map(|id| present.contains(&**id) != on).collect();
+    id: fn(&T) -> &Id,
+) {
+    let selected: HashSet<&Id> = ids.iter().collect();
     if !on {
-        let taken = |row: &T| selected.contains(id(row));
-        let positions = rows.iter().enumerate().filter(|(_, row)| taken(row));
+        let selected = |row: &T| selected.contains(id(row));
+        let positions = (0..).zip(rows.iter()).filter(|(_, row)| selected(row));
         let positions: Vec<usize> = positions.map(|(at, _)| at).collect();
-        let removed = rows.extract_if(.., |row| taken(row));
-        items.extend(positions.into_iter().zip(removed));
-        return changed;
+        items.extend(
+            positions
+                .into_iter()
+                .zip(rows.extract_if(.., |row| selected(row))),
+        );
+        return;
     }
+    let present: HashSet<&Id> = rows.iter().map(id).collect();
     items.retain(|(_, item)| selected.contains(id(item)) && !present.contains(id(item)));
     let mut kept = std::mem::take(rows).into_iter();
     rows.reserve_exact(kept.len() + items.len());
@@ -54,7 +56,6 @@ fn star_rows<T>(
         rows.push(item);
     }
     rows.extend(kept);
-    changed
 }
 
 impl App {
@@ -192,27 +193,16 @@ impl App {
     }
 
     pub(super) fn add_page(&mut self, route: String, id: Id) -> Effect {
-        const EMPTY: &str = "Nothing to add.";
         self.menu = None;
-        let add = move |a: &mut App, songs: Vec<Id>, name| {
-            Some(match id.is_empty() {
-                _ if songs.is_empty() => a.toast(EMPTY),
-                true => a.update(Message::PlNew(name, songs)),
-                false => a.update(Message::PlAdd(id, songs)),
-            })
+        let add = move |a: &mut App, songs: Vec<Song>, name| {
+            let songs = songs.into_iter().map(|s| s.id).collect();
+            Some(a.update(match id.is_empty() {
+                true => Message::PlNew(name, songs),
+                false => Message::PlAdd(id, songs),
+            }))
         };
-        if let Some((songs, name)) = self.songs_of(&route)
-            && !songs.0.is_empty()
-            && !self.partial(&route)
-        {
-            let songs = songs.iter().filter(|s| !s.is_dir);
-            let (ids, name) = (songs.map(|s| s.id.clone()).collect(), name.to_owned());
-            return add(self, ids, name);
-        }
         let fail = "Could not add the songs.";
-        self.load_songs(route, false, EMPTY, fail, move |a, songs, name| {
-            add(a, songs.into_iter().map(|s| s.id).collect(), name)
-        })
+        self.load_songs(route, false, "Nothing to add.", fail, add)
     }
 
     pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {
@@ -289,12 +279,9 @@ impl App {
         self.menu = None;
         let undo = self.undo_playlist(&id);
         let key = format!("playlist:{id}");
-        let found: Vec<&Song> = self.find_songs(&add).flatten().collect();
-        let count = found.len();
-        let duration: f32 = found.iter().map(|s| s.duration).sum();
-        let cached = self.cache.get(&key);
-        let cached = cached.is_some_and(|(_, page)| page.is::<PlaylistPage>());
-        let songs: Vec<Song> = found.into_iter().filter(|_| cached).cloned().collect();
+        let songs: Vec<Song> = self.find_songs(&add).flatten().cloned().collect();
+        let (count, missing) = (songs.len() as u32, songs.len() < add.len());
+        let duration: f32 = songs.iter().map(|s| s.duration).sum();
         let old = self.stale.contains(&key) || self.pending.contains(&format!("{key}#0"));
         let page = self.data::<PlaylistPage>(&key);
         let page = page.filter(|_| old && !rm.is_empty());
@@ -310,13 +297,13 @@ impl App {
         });
         self.edit_playlist(&id, |p| {
             (p.song_count, p.duration) =
-                total.unwrap_or((p.song_count + count as u32, p.duration + duration));
+                total.unwrap_or((p.song_count + count, p.duration + duration));
         });
         self.edit::<Lists>("lists", |l| drop(l.remove(&id)));
         let verb = ["Removed from", "Added to"][usize::from(rm.is_empty())];
         let name = self.playlist(&id).map_or("", |p| &p.name);
         let note = format!("{verb} {name}.");
-        let (pid, missing) = (id.clone(), count < add.len());
+        let pid = id.clone();
         let send = |s: Session| async move {
             if let Some(expected) = expected {
                 let (_, songs) = s.playlist(&pid).await?;
@@ -359,36 +346,37 @@ impl App {
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
         let mut items = StarItems::default();
-        let artist = |id: &Id| {
-            let mut artist = self.find_artist(id)?.clone();
-            let was = std::mem::replace(&mut artist.starred, true);
-            items.0.extend(on.then_some((usize::MAX, artist)));
-            Some(was)
+        macro_rules! add_to {
+            ($items:expr, $at:expr) => {
+                |item| {
+                    let mut item = item?.clone();
+                    let was = std::mem::replace(&mut item.starred, true);
+                    $items.extend(on.then_some(($at, item)));
+                    Some(was)
+                }
+            };
+        }
+        let flags: Vec<Option<bool>> = match kind {
+            ARTISTS => {
+                let artists = ids.iter().map(|id| self.find_artist(id));
+                artists.map(add_to!(items.0, usize::MAX)).collect()
+            }
+            ALBUMS => {
+                let albums = ids.iter().map(|id| self.find_album(id));
+                albums.map(add_to!(items.1, usize::MAX)).collect()
+            }
+            _ => self.find_songs(&ids).map(add_to!(items.2, 0)).collect(),
         };
-        let album = |id: &Id| {
-            let mut album = self.find_album(id)?;
-            let was = std::mem::replace(&mut album.starred, true);
-            items.1.extend(on.then_some((usize::MAX, album)));
-            Some(was)
-        };
-        let song = |song: Option<&Song>| {
-            let mut song = song?.clone();
-            let was = std::mem::replace(&mut song.starred, true);
-            items.2.extend(on.then_some((0, song)));
-            Some(was)
-        };
-        let was: Vec<_> = match kind {
-            ARTISTS => ids.iter().map(artist).collect(),
-            ALBUMS => ids.iter().map(album).collect(),
-            _ => self.find_songs(&ids).map(song).collect(),
-        };
-        let was = ids.iter().zip(was);
-        let changed = was.map(|(id, was)| self.star_state(kind, id).or(was) != Some(on));
-        let changed: Vec<_> = changed.collect();
         items.2.reverse();
-        let changed = self.star(kind, &ids, on, &mut items).unwrap_or(changed);
-        let was = changed.iter().map(|changed| Some(u8::from(on != *changed)));
-        let edited = ids.iter().map(|id| (kind, id.clone())).zip(was).collect();
+        let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));
+        let was = |id, flag| match &liked {
+            Some(liked) => liked.contains(id),
+            None => self.star_state(kind, id).or(flag).unwrap_or(!on),
+        };
+        let edited = ids.iter().zip(flags);
+        let edited = edited.map(|(id, flag)| ((kind, id.clone()), Some(was(id, flag).into())));
+        let edited = edited.collect();
+        self.star(kind, &ids, on, &mut items);
         let mut kinds: [Vec<Id>; 3] = Default::default();
         kinds[SONGS - kind] = ids;
         let send = |s: Session| async move { s.star(&kinds, on).await };
@@ -399,22 +387,15 @@ impl App {
         })
     }
 
-    fn star(
-        &mut self,
-        kind: usize,
-        ids: &[Id],
-        on: bool,
-        items: &mut StarItems,
-    ) -> Option<Vec<bool>> {
+    fn star(&mut self, kind: usize, ids: &[Id], on: bool, items: &mut StarItems) {
         if ids.is_empty() {
-            return None;
+            return;
         }
         let stars = self.other_stars.get_mut(kind).unwrap_or(&mut self.starred);
         stars.extend(ids.iter().map(|id| (id.clone(), on)));
-        let mut changed = None;
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
-            changed = Some(match kind {
+            match kind {
                 ARTISTS => star_rows(&mut l.artists, &mut items.0, ids, on, |a| &a.id),
                 ALBUMS => star_rows(&mut l.albums, &mut items.1, ids, on, |a| &a.id),
                 _ => {
@@ -422,9 +403,8 @@ impl App {
                     let songs = Arc::make_mut(&mut l.songs);
                     star_rows(songs, &mut items.2, ids, on, |s| &s.id)
                 }
-            });
+            }
         });
-        changed
     }
 
     pub(super) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {

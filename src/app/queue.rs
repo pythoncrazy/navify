@@ -112,15 +112,13 @@ impl Queue {
     pub(super) fn remove(&mut self, at: usize) {
         let base = self.base().len();
         let row = self.order().remove(at) as usize;
-        if row < base {
-            return;
-        }
-        let added = Arc::make_mut(&mut self.added);
-        added.swap_remove(row - base);
-        let old = base + added.len();
-        if row != old {
-            let mut order = self.order().iter_mut();
-            *order.find(|i| **i == row32(old)).expect("moved song") = row32(row);
+        if row >= base {
+            Arc::make_mut(&mut self.added).swap_remove(row - base);
+            let (row, last) = (row32(row), row32(base + self.added.len()));
+            if row != last {
+                let moved = self.order().iter_mut().find(|i| **i == last);
+                *moved.expect("moved song") = row;
+            }
         }
     }
     pub(crate) fn is_row(&self, at: usize, rows: &Rows<'_, Song>, n: usize) -> bool {
@@ -199,26 +197,14 @@ impl App {
         filled.then(|| self.save_later()).flatten()
     }
 
-    pub(super) fn kept(&self) -> impl FnMut(&Song) -> bool + use<> {
+    pub(super) fn kept(&self) -> impl Fn(&Song) -> bool + use<> {
         let words = self.cfg.settings.queue_skip.to_lowercase();
         let words = words.split(',').map(str::trim).filter(|w| !w.is_empty());
         let words: Vec<String> = words.map(String::from).collect();
-        let mut lower = String::new();
         move |s| {
-            let skipped = |text: &str| {
-                lower.clear();
-                if text.is_ascii() {
-                    lower.push_str(text);
-                    lower.make_ascii_lowercase();
-                } else {
-                    lower = text.to_lowercase();
-                }
-                words.iter().any(|word| lower.contains(word))
-            };
-            words.is_empty()
-                || ![&*s.title, &s.artist, &s.album, &s.genre]
-                    .into_iter()
-                    .any(skipped)
+            let texts = [&*s.title, &s.artist, &s.album, &s.genre];
+            let skipped = |word: &String| texts.iter().any(|text| contains(text, word));
+            !words.iter().any(skipped)
         }
     }
 
@@ -227,9 +213,7 @@ impl App {
         if songs.is_empty() {
             return None;
         }
-        if !self.cfg.settings.queue_skip.is_empty() {
-            songs.retain(self.kept());
-        }
+        songs.retain(self.kept());
         if songs.is_empty() {
             return Some(self.toast("The queue filter removed all the songs."));
         }

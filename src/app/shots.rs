@@ -8,14 +8,10 @@ pub(super) fn shot_key(shot: Option<&str>) -> Option<String> {
 impl App {
     pub(super) fn apply_shot_setup(&mut self) -> Effect {
         let mut lists = self.cache.values().filter_map(|(_, page)| song_list(page));
-        let songs: Vec<Song> = match self.songs_of(&self.route) {
-            Some((songs, _)) => songs.iter().take(20).cloned().collect(),
-            None => {
-                let songs = lists.find(|(songs, _)| !songs.is_empty());
-                let songs = songs.map_or(&[][..], |(songs, _)| songs);
-                songs.iter().take(20).cloned().collect()
-            }
-        };
+        let rows = self.songs_of(&self.route).map(|(rows, _)| rows);
+        let rows = rows.or_else(|| Some(Rows(lists.find(|(songs, _)| !songs.is_empty())?.0, None)));
+        let songs = rows.iter().flat_map(|rows| rows.iter());
+        let songs: Vec<Song> = songs.take(20).cloned().collect();
         let shot = self.shot.take().unwrap_or_default();
         let setups = shot.split_once('|').map_or("", |x| x.1);
         let mut task = None;

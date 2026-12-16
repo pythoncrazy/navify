@@ -79,7 +79,9 @@ impl App {
                 let (key, row) = self.sel.clone()?;
                 Message::PlayAt(key, row)
             }
-            (_, "Delete" | "Backspace") if open && self.menu.is_none() => Message::DeleteSel,
+            (_, "Delete" | "Backspace") if open && self.menu.is_none() => {
+                task(App::delete_selected)
+            }
             _ => return None,
         };
         let repeats = matches!(
@@ -170,7 +172,7 @@ keys! {
     "new_playlist", "Create new playlist", "C+N" => Message::PlNew(String::new(), Vec::new());
     "quick", "Quick search", "C+K" => task(App::open_quick_search);
     "search", "Search", "C+L" => task(App::focus_search);
-    "select_all", "Select all", "C+A" => Message::SelectAll;
+    "select_all", "Select all", "C+A" => task(App::select_all);
     "filter", "Filter", "C+F" => task(App::focus_filter);
     "lib_find", "Search in Your Library", "C+Alt+F" => task(App::focus_library);
     "settings", "Settings", "C+," => Message::Nav("settings".into());

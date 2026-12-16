@@ -1,3 +1,6 @@
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::operation::{Focusable, Outcome};
+
 use super::*;
 
 impl App {
@@ -18,13 +21,9 @@ impl App {
         self.menu = Some(Menu {
             x,
             y,
-            dx: 0.0,
             dy: y - cursor_y,
             kind,
-            sub: 0,
-            sub_y: 0.0,
-            find: String::new(),
-            row: String::new(),
+            ..Default::default()
         });
         None
     }
@@ -42,7 +41,10 @@ impl App {
     pub(super) fn open_item_menu(&mut self, route: &str) -> Effect {
         let kind = match route.split_once(':') {
             Some(("playlist", id)) => self.playlist(id).cloned().map(MenuKind::Playlist),
-            Some(("album", id)) => self.find_album(id).map(|a| MenuKind::Album(Box::new(a))),
+            Some(("album", id)) => self
+                .find_album(id)
+                .cloned()
+                .map(|a| MenuKind::Album(a.into())),
             Some(("artist", id)) => self.find_artist(id).cloned().map(MenuKind::Artist),
             _ => None,
         };
@@ -64,28 +66,23 @@ impl App {
 
     pub(super) fn open_modal(&mut self, id: Id, kind: u8) -> Effect {
         self.menu = None;
-        let page = match kind {
-            modal::SONG => "song",
-            modal::ARTIST => "artist",
-            _ => return self.open_playlist_modal(id, kind),
+        let task = match kind {
+            modal::SONG => self.request(&format!("song:{id}"), 0),
+            modal::ARTIST => self.request(&format!("artist:{id}"), 0),
+            _ => {
+                let Some(p) = self.playlist(&id) else {
+                    return Some(self.toast("The playlist is not available."));
+                };
+                if kind == modal::EDIT {
+                    let comment = text_editor::Content::with_text(&p.comment);
+                    (self.new_pl, self.new_pl_desc, self.new_pl_public) =
+                        (p.name.clone(), Some(comment), p.public);
+                }
+                Some(focus_modal().chain(op::select_all("layer")))
+            }
         };
-        let load = self.request(&format!("{page}:{id}"), 0);
         self.modal = Some((id, kind));
-        load
-    }
-
-    fn open_playlist_modal(&mut self, id: Id, kind: u8) -> Effect {
-        let Some(p) = self.playlist(&id) else {
-            return Some(self.toast("The playlist is not available."));
-        };
-        if kind == modal::EDIT {
-            let comment = text_editor::Content::with_text(&p.comment);
-            (self.new_pl, self.new_pl_desc, self.new_pl_public) =
-                (p.name.clone(), Some(comment), p.public);
-        }
-        self.modal = Some((id, kind));
-        let select = op::select_all(iced::widget::Id::new("layer"));
-        Some(focus_modal().chain(select))
+        task
     }
 
     pub fn menu_is(&self, kind: &MenuKind) -> bool {
@@ -105,63 +102,65 @@ impl App {
 
     pub(super) fn focus_move(&self, back: bool) -> Task<Message> {
         let layer = self.modal.is_some() || self.menu.is_some();
-        layer_focus(layer, move |current, count| match current {
-            Some(i) => (i + if back { count - 1 } else { 1 }) % count,
-            None if back => count - 1,
-            None => 0,
-        })
+        match back {
+            true => focus_by(layer, |at, count| (at.unwrap_or(0) + count - 1) % count),
+            false => focus_by(layer, |at, count| at.map_or(0, |i| (i + 1) % count)),
+        }
+    }
+}
+
+type Pick = fn(Option<usize>, usize) -> usize;
+
+struct Focus {
+    layer: bool,
+    pick: Option<Pick>,
+    count: usize,
+    target: Option<usize>,
+}
+
+impl Operation<Message> for Focus {
+    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+        f(self);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _: iced::Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        let included = !self.layer || id == Some(&"layer".into());
+        let target = included && self.target == Some(self.count);
+        match self.pick {
+            Some(_) if included && state.is_focused() => self.target = Some(self.count),
+            Some(_) => {}
+            None if target => state.focus(),
+            None => state.unfocus(),
+        }
+        self.count += usize::from(included);
+    }
+
+    fn finish(&self) -> Outcome<Message> {
+        match self.pick {
+            Some(pick) if self.count > 0 => Outcome::Chain(Box::new(Focus {
+                layer: self.layer,
+                pick: None,
+                count: 0,
+                target: Some(pick(self.target, self.count)),
+            })),
+            _ => Outcome::None,
+        }
     }
 }
 
 pub(super) fn focus_modal() -> Task<Message> {
-    layer_focus(true, |_, count| count.min(2) - 1)
+    focus_by(true, |_, count| count.min(2) - 1)
 }
 
-fn layer_focus(
-    layer: bool,
-    pick: impl Fn(Option<usize>, usize) -> usize + Send + 'static,
-) -> Task<Message> {
-    use iced::advanced::widget::operation::{Focusable, Outcome};
-    use iced::advanced::widget::{Id, Operation};
-    type Pick = Box<dyn Fn(Option<usize>, usize) -> usize + Send>;
-    struct Focus {
-        layer: bool,
-        pick: Option<Pick>,
-        count: usize,
-        target: Option<usize>,
-    }
-    impl Operation<Message> for Focus {
-        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
-            f(self);
-        }
-        fn focusable(&mut self, id: Option<&Id>, _: iced::Rectangle, s: &mut dyn Focusable) {
-            let included = !self.layer || id == Some(&Id::from("layer"));
-            let i = included.then_some(self.count);
-            self.count += usize::from(included);
-            if self.pick.is_none() {
-                match i.is_some() && i == self.target {
-                    true => s.focus(),
-                    false => s.unfocus(),
-                }
-            } else if included && s.is_focused() {
-                self.target = i;
-            }
-        }
-        fn finish(&self) -> Outcome<Message> {
-            match &self.pick {
-                Some(pick) if self.count > 0 => Outcome::Chain(Box::new(Focus {
-                    layer: self.layer,
-                    pick: None,
-                    count: 0,
-                    target: Some(pick(self.target, self.count)),
-                })),
-                _ => Outcome::None,
-            }
-        }
-    }
+fn focus_by(layer: bool, pick: Pick) -> Task<Message> {
     iced::advanced::widget::operate(Focus {
         layer,
-        pick: Some(Box::new(pick)),
+        pick: Some(pick),
         count: 0,
         target: None,
     })

@@ -94,9 +94,9 @@ macro_rules! stored {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Snapshot<T> {
-    pub(super) server: String,
+    server: String,
     #[serde(default)]
-    pub(super) v: u32,
+    v: u32,
     #[serde(default)]
     pub(super) scan: String,
     pub(super) data: T,
@@ -105,42 +105,14 @@ pub(super) struct Snapshot<T> {
 pub(super) fn read_snapshot<T: serde::de::DeserializeOwned>(
     name: &str,
     server: &str,
+    version: u32,
 ) -> Option<Snapshot<T>> {
     let file = std::fs::File::open(crate::api::cache_dir(name)).ok()?;
     let mut file = flate2::read::DeflateDecoder::new(file);
     let mut raw = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut raw).ok()?;
     let saved: Snapshot<T> = serde_json::from_slice(&raw).ok()?;
-    (saved.server == server).then_some(saved)
-}
-
-pub(super) fn write_snapshot<T: serde::Serialize + Send + 'static>(
-    name: &'static str,
-    last: &'static Mutex<u64>,
-    snapshot: Snapshot<T>,
-) -> Task<Message> {
-    use flate2::{Compression, write::DeflateEncoder};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let n = NEXT.fetch_add(1, Relaxed);
-    let save = move || {
-        let mut deflate = DeflateEncoder::new(Vec::new(), Compression::default());
-        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut deflate);
-        serde_json::to_writer(&mut writer, &snapshot)?;
-        drop(snapshot);
-        std::io::Write::flush(&mut writer)?;
-        drop(writer);
-        let bytes = deflate.finish()?;
-        if name == "index" {
-            crate::api::trim();
-        }
-        let mut last = last.lock().expect("cache save lock");
-        if n > *last {
-            config::write(&crate::api::cache_dir(name), &bytes, false)?;
-            *last = n;
-        }
-        anyhow::Ok(())
-    };
-    blocking("Could not save the cache. ", save)
+    (saved.server == server && saved.v == version).then_some(saved)
 }
 
 struct Pages(Cache);
@@ -175,7 +147,7 @@ impl serde::Serialize for Pages {
 }
 
 pub(super) fn load_pages(server: &str) -> Cache {
-    let Some(saved) = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server) else {
+    let Some(saved) = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 0) else {
         return Cache::new();
     };
     let now = Instant::now();
@@ -234,24 +206,21 @@ async fn fetch(
             };
             let (playlists, seen) = tokio::try_join!(s.playlists(), seen)?;
             let old = old.as_ref().and_then(|old| old.downcast_ref::<Lib>());
-            let (artists, albums, songs) = match old {
-                Some(old) if !seen.is_empty() && old.seen == seen => {
-                    (old.artists.clone(), old.albums.clone(), old.songs.clone())
-                }
+            let mut lib = match old {
+                Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
                 _ => {
                     let (artists, albums, mut songs) = s.starred().await?;
                     songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
-                    (artists, albums, Arc::new(songs))
+                    Lib {
+                        artists,
+                        albums,
+                        songs: Arc::new(songs),
+                        ..Default::default()
+                    }
                 }
             };
-            Arc::new(Lib {
-                playlists,
-                artists,
-                albums,
-                songs,
-                duration: OnceLock::new(),
-                seen,
-            })
+            (lib.playlists, lib.seen) = (playlists, seen);
+            Arc::new(lib)
         }
         "album" => Arc::new(s.album(arg).await?),
         "artist" => {
@@ -355,9 +324,6 @@ impl App {
     }
 
     pub(crate) fn disc_headers(&self, key: &str) -> Option<Arc<DiscHeaders>> {
-        if !key.starts_with("album:") {
-            return None;
-        }
         let page = self.page(key)?;
         let songs = &page.downcast_ref::<AlbumPage>()?.1;
         let build = || {
@@ -400,11 +366,6 @@ impl App {
             Some(order) => Some(Rows(all(&self.catalog.as_ref()?.data), Some(order))),
             None => Some(Rows(&self.data::<Page<T>>(key)?.0, None)),
         }
-    }
-
-    pub(super) fn partial(&self, key: &str) -> bool {
-        let page = self.data::<Page<Song>>(key);
-        page.is_some_and(|(songs, total)| songs.len() < *total)
     }
 
     pub(super) fn next_offset(&self, key: &str) -> Option<usize> {
@@ -567,11 +528,10 @@ impl App {
         let missing = old.is_none();
         let merged =
             old.and_then(|old| pager!(page, new => merge(old, new, offset, |(a, b)| a.id == b.id)));
-        let mut page = match merged {
-            Some(page) => page,
-            None if offset == 0 => page,
-            None => return None,
-        };
+        if merged.is_none() && offset > 0 {
+            return None;
+        }
+        let mut page = merged.unwrap_or(page);
         if let Some(id) = music_brainz_id
             && let Some(data) = Arc::get_mut(&mut page)
             && let Some((artist, _)) = data.downcast_mut::<ArtistPage>()
@@ -579,10 +539,6 @@ impl App {
         {
             artist.music_brainz_id = id;
         }
-        let artist = page.downcast_ref::<ArtistPage>();
-        let banner = artist
-            .filter(|_| key.starts_with("artist:") && self.cfg.settings.banners)
-            .map(|(artist, _)| artist.banner_key());
         self.cache.insert(key.clone(), (Instant::now(), page));
         let (mut index, mut pages) = (None, None);
         if key == "lib" {
@@ -594,6 +550,7 @@ impl App {
             index = old.then(|| self.check_index()).flatten();
             pages = Some(self.refresh_pages(false));
         }
+        let banner = self.banner_of(&key);
         let banner = banner.and_then(|banner| self.request(&banner, 0));
         let shot = shot_key(self.shot.as_deref());
         let shot = shot.is_some_and(|shot| shot == key || shot == "liked" && key == "lib");
@@ -627,15 +584,47 @@ impl App {
     }
 
     pub(super) fn save_pages(&self) -> Effect {
-        let s = self.session.as_ref()?;
-        static LAST: Mutex<u64> = Mutex::new(0);
-        let pages = Snapshot {
-            server: s.server.id.clone(),
-            v: 0,
-            scan: String::new(),
-            data: Pages(self.cache.clone()),
+        self.save_snapshot("data", 0, String::new(), Pages(self.cache.clone()))
+    }
+
+    pub(super) fn save_snapshot<T: serde::Serialize + Send + 'static>(
+        &self,
+        name: &'static str,
+        v: u32,
+        scan: String,
+        data: T,
+    ) -> Effect {
+        use flate2::{Compression, write::DeflateEncoder};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        static SAVED: [Mutex<u64>; 2] = [const { Mutex::new(0) }; 2];
+        let server = self.session.as_ref()?.server.id.clone();
+        let index = name == "index";
+        let n = NEXT.fetch_add(1, Relaxed);
+        let save = move || {
+            let mut deflate = DeflateEncoder::new(Vec::new(), Compression::default());
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut deflate);
+            let snapshot = Snapshot {
+                server,
+                v,
+                scan,
+                data,
+            };
+            serde_json::to_writer(&mut writer, &snapshot)?;
+            drop(snapshot);
+            std::io::Write::flush(&mut writer)?;
+            drop(writer);
+            let bytes = deflate.finish()?;
+            if index {
+                crate::api::trim();
+            }
+            let mut saved = SAVED[usize::from(index)].lock().expect("cache save lock");
+            if n > *saved {
+                config::write(&crate::api::cache_dir(name), &bytes, false)?;
+                *saved = n;
+            }
+            anyhow::Ok(())
         };
-        Some(write_snapshot("data", &LAST, pages))
+        Some(blocking("Could not save the cache. ", save))
     }
 
     pub(super) fn disk(&self, cover_limit: Option<u64>) -> Task<Message> {
@@ -679,6 +668,11 @@ impl App {
             keys.extend(artist.map(Artist::banner_key));
         }
         keys
+    }
+
+    pub(super) fn banner_of(&self, route: &str) -> Option<String> {
+        let (artist, _) = self.data::<ArtistPage>(route)?;
+        self.cfg.settings.banners.then(|| artist.banner_key())
     }
 
     pub fn retry(&mut self) -> Effect {
@@ -726,16 +720,11 @@ impl App {
         }
         let songs = &self.data::<PlaylistPage>(&self.route)?.1;
         let song = |i: u32| &songs[i as usize];
+        let texts = |i| [&*song(i).title, &song(i).artist, &song(i).album];
         let mut rows = range(songs.len());
-        rows.retain(|&i| {
-            let s = song(i);
-            let mut texts = [&*s.title, &s.artist, &s.album].into_iter();
-            texts.any(|text| contains(text, &query))
-        });
-        match self.pl_sort & 15 {
-            1 => rows.sort_by_cached_key(|&i| song(i).title.to_lowercase()),
-            2 => rows.sort_by_cached_key(|&i| song(i).artist.to_lowercase()),
-            3 => rows.sort_by_cached_key(|&i| song(i).album.to_lowercase()),
+        rows.retain(|&i| texts(i).iter().any(|text| contains(text, &query)));
+        match usize::from(self.pl_sort & 15) {
+            n @ 1..=3 => rows.sort_by_cached_key(|&i| texts(i)[n - 1].to_lowercase()),
             4 => rows.sort_by_key(|&i| &song(i).created),
             5 => rows.sort_by_key(|&i| song(i).year),
             6 => rows.sort_by_key(|&i| (song(i).duration * 1000.0) as u32),

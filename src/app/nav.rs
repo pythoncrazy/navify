@@ -110,16 +110,13 @@ impl App {
     }
 
     pub(crate) fn type_search(&mut self, text: String, i: usize, submit: bool) -> Effect {
-        fn input(a: &mut App, i: usize) -> &mut String {
-            match i {
-                0 => &mut a.search_q,
-                1 => a.pl_more.get_or_insert_default(),
-                _ => a.quick.get_or_insert_default(),
-            }
-        }
-        self.search_stop[i] = None;
-        input(self, i).clone_from(&text);
-        self.quick_at = 0;
+        let field = match i {
+            0 => &mut self.search_q,
+            1 => self.pl_more.get_or_insert_default(),
+            _ => self.quick.get_or_insert_default(),
+        };
+        field.clone_from(&text);
+        (self.search_stop[i], self.quick_at) = (None, 0);
         let query = text.trim();
         if i > 0 && query.is_empty() {
             return None;
@@ -130,8 +127,8 @@ impl App {
             && self.catalog.is_none()
             && self.data::<Trio>(&key).is_none();
         let run = move |a: &mut App| {
-            let open = [true, a.pl_more.is_some(), a.quick.is_some()][i];
-            if !open || *input(a, i) != text {
+            let fields = [Some(&a.search_q), a.pl_more.as_ref(), a.quick.as_ref()];
+            if fields[i] != Some(&text) {
                 return None;
             }
             a.search_stop[i] = None;
@@ -154,7 +151,7 @@ impl App {
         let album = self.catalog.as_ref().and_then(|c| c.album(id));
         let in_index = kind == "album" && album.is_some();
         let cover = match kind {
-            "album" => self.find_album(id).map(|a| a.cover),
+            "album" => self.find_album(id).map(|a| a.cover.clone()),
             "playlist" => self.playlist(id).map(|p| p.cover.clone()),
             "artist" => self.find_artist(id).map(|a| a.cover.clone()),
             _ => None,
@@ -164,9 +161,7 @@ impl App {
         let parts = parts.into_iter().filter(|_| kind == "artist");
         let page = (!in_index).then(|| key.clone());
         let now = self.request_all(page.into_iter().chain(parts));
-        let artist = self.data::<ArtistPage>(&route);
-        let artist = artist.filter(|_| kind == "artist" && self.cfg.settings.banners);
-        let banner = artist.map(|(artist, _)| artist.banner_key());
+        let banner = self.banner_of(&route);
         let rest = move |a: &mut App| {
             if a.warm.aim.as_ref() != Some(&route) {
                 return None;

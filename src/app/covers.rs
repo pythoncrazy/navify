@@ -13,7 +13,7 @@ const THUMB: u32 = 192;
 pub(super) const MEDIA_ART: f32 = 56.0;
 
 type Visible = Mutex<HashMap<String, String>>;
-type Decoded = (Color, image::Handle, usize);
+pub(super) type Decoded = (Color, image::Handle, usize);
 type CoverId = (String, u32);
 type Loaded<T> = (CoverId, Result<T, String>);
 

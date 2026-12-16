@@ -16,7 +16,7 @@ pub struct Config {
 }
 
 macro_rules! settings {
-    ($($field:ident: $ty:ty = $value:expr),+ $(,)?) => {
+    ($($field:ident: $ty:ty = $value:expr $(=> $allowed:expr)?),+ $(,)?) => {
         #[derive(Clone, Debug, Serialize, Deserialize)]
         #[serde(default)]
         pub struct Settings { $(pub $field: $ty,)+ }
@@ -26,21 +26,33 @@ macro_rules! settings {
                 Self { $($field: $value,)+ }
             }
         }
+
+        impl Settings {
+            pub(crate) const ZOOMS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+
+            pub fn check(&self) -> Result<(), &'static str> {
+                let ok = ["off", "track", "album"].contains(&self.replaygain.as_str())
+                    && (280.0..=480.0).contains(&self.panels.0)
+                    && (280.0..=420.0).contains(&self.panels.1)
+                    $($(&& ($allowed).contains(&self.$field))?)+;
+                ok.then_some(()).ok_or("A value in the settings is out of range.")
+            }
+        }
     };
 }
 
 settings! {
     replaygain: String = "track".into(),
-    preamp_db: f32 = 0.0,
-    crossfade_secs: f32 = 0.0,
-    volume: f32 = 0.8,
+    preamp_db: f32 = 0.0 => -15.0..=15.0,
+    crossfade_secs: f32 = 0.0 => 0.0..=12.0,
+    volume: f32 = 0.8 => 0.0..=1.0,
     transcode_format: String = String::new(),
     transcode_max_bitrate: u32 = 0,
     queue_sync: bool = true,
     scrobble: bool = true,
-    fallback_db: f32 = 0.0,
+    fallback_db: f32 = 0.0 => -15.0..=15.0,
     device: String = String::new(),
-    zoom: f32 = 1.0,
+    zoom: f32 = 1.0 => Self::ZOOMS,
     window: (f32, f32) = (1280.0, 800.0),
     remaining: bool = false,
     disc_grid: bool = false,
@@ -48,17 +60,17 @@ settings! {
     panels: (f32, f32) = (300.0, 320.0),
     lib_collapsed: bool = false,
     banners: bool = true,
-    lib_sort: u8 = 0,
-    scrobble_pct: f32 = 50.0,
-    seek_secs: f32 = 5.0,
+    lib_sort: u8 = 0 => 0..=2,
+    scrobble_pct: f32 = 50.0 => 10.0..=100.0,
+    seek_secs: f32 = 5.0 => 1.0..=30.0,
     rg_clip: bool = true,
-    lyrics_offset: f32 = 0.0,
-    lyrics_size: f32 = 32.0,
+    lyrics_offset: f32 = 0.0 => -5.0..=5.0,
+    lyrics_size: f32 = 32.0 => 20.0..=48.0,
     compact: bool = false,
     scrobble_by_time: bool = false,
-    scrobble_secs: f32 = 240.0,
+    scrobble_secs: f32 = 240.0 => 10.0..=600.0,
     lyrics_follow: bool = true,
-    play_mode: u8 = 0,
+    play_mode: u8 = 0 => 0..=3,
     ratings: bool = false,
     plays: bool = false,
     start_min: bool = false,
@@ -68,43 +80,15 @@ settings! {
     keys: std::collections::BTreeMap<String, String> = Default::default(),
     notify: bool = false,
     awake: bool = false,
-    vol_step: f32 = 10.0,
-    lyrics_align: u8 = 0,
+    vol_step: f32 = 10.0 => 1.0..=25.0,
+    lyrics_align: u8 = 0 => 0..=2,
     smooth: bool = true,
     hide_album: bool = false,
     hide_added: bool = false,
     hide_plays: bool = false,
     hide_duration: bool = false,
-    lib_view: u8 = 1,
+    lib_view: u8 = 1 => 0..=3,
     pins: Vec<String> = Vec::new(),
-}
-
-impl Settings {
-    pub(crate) const ZOOMS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
-
-    pub fn check(&self) -> Result<(), &'static str> {
-        let within = |v: f32, lo: f32, hi: f32| (lo..=hi).contains(&v);
-        let ok = Self::ZOOMS.contains(&self.zoom)
-            && ["off", "track", "album"].contains(&self.replaygain.as_str())
-            && self.lib_sort < 3
-            && self.lib_view < 4
-            && self.play_mode < 4
-            && self.lyrics_align < 3
-            && within(self.volume, 0.0, 1.0)
-            && within(self.crossfade_secs, 0.0, 12.0)
-            && within(self.preamp_db, -15.0, 15.0)
-            && within(self.fallback_db, -15.0, 15.0)
-            && within(self.seek_secs, 1.0, 30.0)
-            && within(self.vol_step, 1.0, 25.0)
-            && within(self.lyrics_offset, -5.0, 5.0)
-            && within(self.lyrics_size, 20.0, 48.0)
-            && within(self.scrobble_pct, 10.0, 100.0)
-            && within(self.scrobble_secs, 10.0, 600.0)
-            && within(self.panels.0, 280.0, 480.0)
-            && within(self.panels.1, 280.0, 420.0);
-        ok.then_some(())
-            .ok_or("A value in the settings is out of range.")
-    }
 }
 
 pub fn dir(kind: &str) -> PathBuf {

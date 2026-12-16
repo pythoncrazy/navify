@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::api::{Server, parse};
+use crate::pages::banner;
 
 const MIX: &str = "playlist:p";
 
@@ -15,6 +16,10 @@ fn song(id: &str) -> Song {
         duration: 60.0,
         ..Default::default()
     }
+}
+
+fn item<T: crate::api::Data>(value: serde_json::Value) -> T {
+    parse(value).expect("an item")
 }
 
 fn songs(ids: &str) -> Vec<Song> {
@@ -42,12 +47,24 @@ fn lib(playlists: Vec<Playlist>, songs: Vec<Song>) -> Lib {
     }
 }
 
+fn albums(ids: std::ops::Range<usize>) -> Vec<Album> {
+    item(ids.map(|id| json!({"id": id.to_string()})).collect())
+}
+
 fn catalog(albums: Vec<Album>, songs: Vec<Song>) -> Option<Catalog> {
     Some(Catalog::new("scan".into(), (vec![], albums, songs)))
 }
 
 fn test_app() -> App {
     server_app("http://127.0.0.1:9".into(), false)
+}
+
+fn player_app() -> App {
+    App {
+        session: test_app().session,
+        cfg: Config::default(),
+        ..App::new()
+    }
 }
 
 fn server_app(url: String, native: bool) -> App {
@@ -68,19 +85,41 @@ fn put(a: &mut App, key: &str, page: impl Any + Send + Sync) {
 }
 
 fn loaded(a: &mut App, key: &str, page: impl Any + Send + Sync) {
-    drop(a.update(Message::Loaded(key.into(), 0, Ok(Arc::new(page)))));
+    loaded_at(a, key, 0, page);
 }
 
-fn send<const N: usize>(a: &mut App, messages: [Message; N]) {
+fn loaded_at(a: &mut App, key: &str, offset: usize, page: impl Any + Send + Sync) {
+    drop(a.update(Message::Loaded(key.into(), offset, Ok(Arc::new(page)))));
+}
+
+fn send<const N: usize>(a: &mut App, messages: [Message; N]) -> &App {
     messages.into_iter().for_each(|m| drop(a.update(m)));
+    a
+}
+
+fn star(kind: usize, ids: &[&str], on: bool) -> Message {
+    Message::Star(kind, ids.iter().map(|&id| id.into()).collect(), on)
+}
+
+fn key(combo: &str) -> Message {
+    Message::Key(combo.into(), false)
 }
 
 fn playing(a: &App) -> &str {
     &a.current_song().expect("playing").id
 }
 
+fn queue(a: &App) -> String {
+    ids(a.queue.iter())
+}
+
 fn rows(a: &App, key: &str) -> String {
     ids(a.songs_of(key).expect("a song list").0.iter())
+}
+
+fn cover(bytes: usize) -> Decoded {
+    let image = image::Handle::from_rgba(1, 1, vec![0; 4]);
+    (Color::BLACK, image, bytes)
 }
 
 fn is_empty(task: Effect) -> bool {
@@ -237,14 +276,13 @@ fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
 #[test]
 fn visible_covers_stay_in_memory_over_the_limit() {
     let mut c = Covers::default();
-    let image = || image::Handle::from_rgba(1, 1, vec![0; 4]);
     c.shown = (0..5).map(|n| (format!("c{n}#x"), 300)).collect();
     for (id, size) in c.shown.clone() {
-        c.insert(id, size, (Color::BLACK, image(), 3 << 20));
+        c.insert(id, size, cover(3 << 20));
     }
     assert!((0..5).all(|n| c.get(&format!("c{n}"), 300).is_some()));
     c.shown.clear();
-    c.insert("next".into(), 300, (Color::BLACK, image(), 1));
+    c.insert("next".into(), 300, cover(1));
     assert!(c.bytes <= COVER_CAP && c.get("next", 300).is_some());
 }
 
@@ -259,12 +297,8 @@ fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
         track: 1,
         ..song(&format!("{i} "))
     });
-    let album = Album {
-        id: "z".into(),
-        cover: "z#art".into(),
-        ..Default::default()
-    };
-    a.catalog = catalog(vec![album], songs.collect());
+    let album = json!([{"id": "z", "coverArt": "z#art"}]);
+    a.catalog = catalog(item(album), songs.collect());
     assert_eq!(a.cover_key("z"), "z#art");
     let page = a.seed("album:z").expect("preview");
     let (_, tracks) = page.downcast_ref::<AlbumPage>().expect("album");
@@ -353,10 +387,12 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         liked(a).duration.get().copied()
     };
     assert_eq!(duration(&a), Some(30.0));
-    let _ = a.update(Message::Star(SONGS, vec!["a".into()], false));
-    assert_eq!(rows(&a, "liked").len(), 1);
+    assert_eq!(
+        rows(send(&mut a, [star(SONGS, &["a"], false)]), "liked").len(),
+        1
+    );
     assert_eq!(duration(&a), Some(15.0));
-    let _ = a.update(Message::Star(ALBUMS, vec!["a".into()], true));
+    let _ = a.update(star(ALBUMS, &["a"], true));
     assert_eq!(a.star_state(ALBUMS, "a"), Some(true));
     assert_eq!(a.star_state(SONGS, "a"), Some(false));
     assert_eq!(a.star_state(ARTISTS, "a"), None);
@@ -370,12 +406,17 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     assert!(std::ptr::eq(&a.queue[2], list.at(2)));
     assert!(a.queue.is_row(2, &list, 2) && !a.queue.is_row(2, &list, 1));
     assert_eq!((a.index, a.source.as_str()), (2, "Mix"));
-    let _ = a.update(Message::PlRemove(vec![(0, "b".into())]));
-    assert_eq!(rows(&a, MIX).len(), 2);
-    assert_eq!(ids(a.queue.iter()), "abb");
+    assert_eq!(
+        rows(
+            send(&mut a, [Message::PlRemove(vec![(0, "b".into())])]),
+            MIX
+        )
+        .len(),
+        2
+    );
+    assert_eq!(queue(&a), "abb");
     let add = Message::Queue(vec![song("x")], false);
-    send(&mut a, [add, Message::QDel(1)]);
-    assert_eq!(ids(a.queue.iter()), "abx");
+    assert_eq!(queue(send(&mut a, [add, Message::QDel(1)])), "abx");
     assert_eq!(playing(&a), "b");
     send(&mut a, [Message::PlayAt(MIX.into(), 1), Message::QDel(0)]);
     let list = a.songs_of(MIX).expect("playlist").0;
@@ -414,33 +455,45 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let first = a.songs_of("songs").expect("songs").0.at(0);
     assert!(std::ptr::eq(first, indexed_song(&a, 1)));
     loaded(&mut a, "songs", (Vec::<Song>::new(), 0usize));
-    let _ = a.update(Message::PlayAt("songs".into(), 1));
-    assert_eq!(ids(a.queue.iter()), "bca");
+    assert_eq!(
+        queue(send(&mut a, [Message::PlayAt("songs".into(), 1)])),
+        "bca"
+    );
     assert_eq!(playing(&a), "c");
     assert!(std::ptr::eq(&a.queue[1], indexed_song(&a, 2)));
     let saved = a.queue.clone();
     let add = Message::Queue(songs("de"), true);
-    send(&mut a, [add, Message::QDel(2)]);
-    assert_eq!(ids(a.queue.iter()), "bcea");
+    assert_eq!(queue(send(&mut a, [add, Message::QDel(2)])), "bcea");
     assert_eq!(ids(saved.iter()), "bca");
     a.qmove = Some((3, 2));
     let _ = a.q_drop();
     assert_eq!(&*a.queue[2].id, "a");
-    let _ = a.update(Message::QDel(0));
-    assert_eq!(playing(&a), "c");
+    assert_eq!(playing(send(&mut a, [Message::QDel(0)])), "c");
     a.cfg.settings.queue_skip = "A".into();
-    let _ = a.update(Message::PlayAt("songs".into(), 2));
-    assert_eq!(ids(a.queue.iter()), "a");
+    assert_eq!(
+        queue(send(&mut a, [Message::PlayAt("songs".into(), 2)])),
+        "a"
+    );
     a.cfg.settings.queue_skip.clear();
     let _ = a.update(Message::PlayCtx("songs".into(), 0));
     assert_eq!(a.queue.len(), 3);
 }
 
 #[tokio::test]
+async fn a_loaded_list_goes_to_the_queue_without_a_request() {
+    let mut a = player_app();
+    let found: Trio = (Vec::new(), Vec::new(), songs("abc"));
+    loaded_at(&mut a, "search:x", 0, found);
+    send(&mut a, [Message::PlayCtx("search:x".into(), 2)]);
+    assert_eq!(queue(&a), "abc");
+    let _ = a.update(Message::AddCtx("search:x".into(), "p1".into()));
+    assert!(a.dirty.contains_key("playlist:p1"));
+}
+
+#[tokio::test]
 async fn library_loads_keep_the_playlists_that_did_not_change() {
     let mut a = index_app();
-    let _ = a.update(Message::Nav(MIX.into()));
-    assert_eq!(rows(&a, MIX), "bab");
+    assert_eq!(rows(send(&mut a, [Message::Nav(MIX.into())]), MIX), "bab");
     let old = a.cache[MIX].1.clone();
     a.sel = Some((MIX.into(), 2));
     a.picked.insert(2);
@@ -463,8 +516,7 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
     let key = "playlist:dest";
     assert!(!a.cache.contains_key(key) && !a.dirty[key].reload);
     put(&mut a, key, (dest, Vec::<Song>::new()));
-    let _ = a.update(copy());
-    assert_eq!(rows(&a, key), "bab");
+    assert_eq!(rows(send(&mut a, [copy()]), key), "bab");
     let old = a.cache[MIX].1.clone();
     drop(a.refresh_pages(true));
     assert!(!Arc::ptr_eq(&old, &a.cache[MIX].1));
@@ -506,10 +558,6 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     let lib: Lib = serde_json::from_value(lib).expect("liked items");
     put(&mut a, "lib", lib);
     put(&mut a, "songs", (songs("bd"), 2usize));
-    let star = |kind, ids: &[&str], on| {
-        let ids = ids.iter().map(|&id| id.into()).collect();
-        Message::Star(kind, ids, on)
-    };
     for m in [
         star(SONGS, &["b", "d", "b"], true),
         star(SONGS, &["b"], false),
@@ -555,7 +603,7 @@ async fn smart_playlists_keep_their_songs() {
         let _ = a.update(Message::RowMenu(MIX.into(), 0));
         let kind = &a.menu.as_ref().expect("a menu").kind;
         assert_eq!(matches!(kind, MenuKind::Song(_, Some(_))), left.is_empty());
-        let remove = [Message::MenuClose, Message::SelectAll, Message::DeleteSel];
+        let remove = [Message::MenuClose, key("C+A"), key("Delete")];
         send(&mut a, remove);
         assert_eq!(rows(&a, MIX), left);
     }
@@ -566,8 +614,7 @@ async fn smart_playlists_keep_their_songs() {
     let MenuKind::Song(_, Some((_, remove))) = menu else {
         panic!("no remove item");
     };
-    let _ = a.update(remove);
-    assert_eq!(rows(&a, MIX), "bc");
+    assert_eq!(rows(send(&mut a, [remove]), MIX), "bc");
 }
 
 #[tokio::test]
@@ -595,8 +642,7 @@ async fn stations_have_no_restart_and_no_place_in_playlists() {
     v[1].url = "http://127.0.0.1:9/radio".into();
     let _ = a.update(Message::Play(v, 1, String::new()));
     a.position = 9.0;
-    let _ = a.update(Message::Prev);
-    assert_eq!(playing(&a), "a");
+    assert_eq!(playing(send(&mut a, [Message::Prev])), "a");
     assert_eq!(ids(crate::pages::add_songs(&a)), "a");
 }
 
@@ -658,9 +704,8 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
 #[tokio::test]
 async fn an_album_from_the_index_stays_after_a_failed_load() {
     let mut a = test_app();
-    let albums = parse(json!([{"id": "x", "name": "X"}])).expect("albums");
-    let songs = parse(json!([{"id": "s", "albumId": "x"}])).expect("songs");
-    a.catalog = catalog(albums, songs);
+    let (album, song) = (json!([{"id": "x"}]), json!([{"id": "s", "albumId": "x"}]));
+    a.catalog = catalog(item(album), item(song));
     let _ = a.nav("album:x".into());
     let _ = a.update(Message::Loaded("album:x".into(), 0, Err("down".into())));
     let page = a.data::<AlbumPage>("album:x");
@@ -698,4 +743,442 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     let t = a.load_songs(a.route.clone(), true, "", "Could not play.", then);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.renewal.keys, ["songs:frequent"]);
+}
+
+#[test]
+fn page_navigation_keeps_rows_and_artist_data() {
+    let mut a = test_app();
+    for rows in [0..100, 100..150] {
+        loaded_at(&mut a, "albums", rows.start, (albums(rows), 150usize));
+    }
+    let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
+    assert!(rows.len() == 150 && &*rows[120].id == "120");
+    let _ = a.update(Message::Nav("album:120".into()));
+    assert!(a.seeds.contains_key("album:120"));
+    let _ = a.update(Message::Nav("search:long".into()));
+    assert!(a.seeds.is_empty());
+    assert_eq!(a.search_q, "long");
+    let _ = a.update(Message::Search(String::new()));
+    assert_eq!(a.route, "search");
+    let _ = a.update(Message::Back);
+    assert!(a.search_q.is_empty());
+    let artist = |mbid| item::<Artist>(json!({"id": "ar1", "mbzArtistId": mbid}));
+    loaded(&mut a, "artists", (vec![artist("m1")], 1usize));
+    let _ = a.update(Message::Nav("artist:ar1".into()));
+    assert!(a.pending.contains("banner:mb:m1#0") && banner(&a) == Some(String::new()));
+    loaded(&mut a, "artist:ar1", (artist(""), Vec::<Album>::new()));
+    let known = a.find_artist("ar1").expect("the artist");
+    assert_eq!(known.music_brainz_id, "m1");
+    loaded(&mut a, "banner:mb:m1", String::new());
+    assert!(banner(&a).is_none());
+    send(
+        &mut a,
+        ["home", "artist:ar1"].map(|route| Message::Nav(route.into())),
+    );
+    assert!(!a.pending.contains("banner:mb:m1#0"));
+}
+
+#[tokio::test]
+async fn shuffle_keeps_the_current_song() {
+    let mut a = player_app();
+    let play = |ids, i| Message::Play(songs(ids), i, "t".into());
+    assert_eq!(playing(send(&mut a, [play("abcdef", 3)])), "d");
+    assert_eq!(playing(send(&mut a, [Message::Shuffle])), "d");
+    assert_eq!(playing(send(&mut a, [play("abcdef", 2)])), "c");
+    let _ = a.update(Message::Queue(songs("z"), false));
+    let order = a.shuffle.clone().expect("shuffle is on");
+    let last = *order.last().expect("order") as usize;
+    assert_eq!(&*a.queue[last].id, "z");
+    let _ = a.update(Message::PlayQueue(2));
+    let current = playing(&a).to_owned();
+    assert_eq!(playing(send(&mut a, [Message::QDel(0)])), current);
+    let _ = a.update(Message::QDel(99));
+    assert!(a.real_at(99) == 99 && playing(&a) == current);
+    assert!(playing(send(&mut a, [Message::Shuffle])) == current && a.shuffle.is_none());
+    assert!(playing(send(&mut a, [play("ab", 0), Message::Prev])) == "a" && a.playing);
+    send(&mut a, [Message::Next(true), Message::Next(false)]);
+    assert!(playing(&a) == "a" && !a.playing && a.position == 0.0);
+    assert_eq!(a.title(), "Navify");
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing && a.title().starts_with("a "));
+    let _ = a.update(play("abcd", 0));
+    a.qmove = Some((1, 3));
+    let _ = a.q_drop();
+    assert!(queue(&a) == "acdb" && a.qmove.is_none());
+    a.qmove = Some((0, 2));
+    let _ = a.q_drop();
+    assert_eq!(&*a.queue[0].id, "a");
+}
+
+#[tokio::test]
+async fn play_button_keeps_shuffle_and_shuffle_starts_anywhere() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abcdef")));
+    let play = |mode| Message::PlayCtx("album:a1".into(), mode);
+    let _ = a.update(play(0));
+    assert!(a.shuffle.is_none());
+    send(&mut a, [Message::Shuffle, play(0)]);
+    assert!(a.shuffle.is_some());
+    let _ = a.update(Message::Shuffle);
+    let first = (0..30).map(|_| {
+        let _ = a.update(play(1));
+        playing(&a).to_owned()
+    });
+    assert!(first.collect::<HashSet<_>>().len() > 1);
+}
+
+#[test]
+fn long_durations_show_hours() {
+    use crate::view::{fmt_dur, fmt_long};
+    assert_eq!(fmt_dur(3725.0), "1:02:05");
+    let long = [36.0, 96.0, 3725.0].map(fmt_long);
+    assert_eq!(long, ["36 sec", "1 min 36 sec", "1 hr 2 min"]);
+}
+
+#[test]
+fn gain_follows_the_replaygain_settings() {
+    let mut a = test_app();
+    let song = |gains| item::<Song>(json!({"id": "s", "replayGain": gains}));
+    let near = |a: &App, song: &Song, db: f32| (20.0 * a.gain(song).log10() - db).abs() < 0.01;
+    let track = song(json!({"trackGain": 6.0, "trackPeak": 1.5}));
+    assert!(near(&a, &track, -20.0 * 1.5f32.log10()));
+    a.cfg.settings.rg_clip = false;
+    assert!(near(&a, &track, 6.0));
+    a.cfg.settings.preamp_db = -2.0;
+    assert!(near(&a, &track, 4.0));
+    a.cfg.settings.replaygain = "off".into();
+    assert_eq!(a.gain(&track), 1.0);
+    let album = song(json!({"albumGain": 6.0, "albumPeak": 2.0, "trackPeak": 1.0}));
+    (a.cfg.settings.replaygain, a.cfg.settings.rg_clip) = ("album".into(), true);
+    a.cfg.settings.preamp_db = 0.0;
+    assert!(near(&a, &album, -20.0 * 2.0f32.log10()));
+}
+
+#[tokio::test]
+async fn log_out_clears_the_play_state() {
+    let mut a = player_app();
+    let mut songs = songs("abc");
+    for song in &mut songs {
+        (song.duration, song.play_count) = (0.5, 4);
+    }
+    for _ in 0..2 {
+        let _ = a.update(Message::Play(songs.clone(), 1, "t".into()));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = a.update(Message::Toggle);
+    }
+    assert!(!a.pending.contains("lyrics:b#0"));
+    let _ = a.update(Message::Panel(panel::PLAYING));
+    assert!(a.pending.contains("lyrics:b#0"));
+    assert_eq!(a.plays.get("b"), Some(&6));
+    (a.ctx, a.qmove) = ("album:a1".into(), Some((1, 2)));
+    let _ = a.q_clear();
+    assert!(a.ctx.is_empty() && a.source.is_empty() && a.qmove.is_none());
+    let _ = a.update(Message::Shuffle);
+    a.starred.insert("a".into(), true);
+    let _ = a.update(Message::LogOut);
+    assert!(a.queue.is_empty() && a.shuffle.is_none() && a.starred.is_empty());
+    assert!(a.plays.is_empty());
+    assert!(a.current_song().is_none() && a.route == "login");
+    let _ = a.update(key("C+,"));
+    assert_eq!(a.route, "login");
+}
+
+#[tokio::test]
+async fn playlist_search_and_sort_keep_the_server_order() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    loaded(&mut a, MIX, (playlist("p", ""), songs("cab")));
+    let _ = a.update(Message::PlAdd("p".into(), vec!["a".into()]));
+    assert!(matches!(a.modal, Some((_, modal::DUPLICATE))) && a.held.is_some());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.modal.is_none() && a.held.is_none());
+    let play = |row| Message::PlayAt(MIX.into(), row);
+    assert_eq!(
+        queue(send(&mut a, [act(|a| a.pl_sort = 1), play(0)])),
+        "abc"
+    );
+    a.cfg.settings.play_mode = 3;
+    assert_eq!(queue(send(&mut a, [play(2)])), "acbc");
+    let find = act(|a| a.pl_find = Some("B".into()));
+    send(&mut a, [find, key("C+A"), key("Delete")]);
+    let (p, left) = a.data::<PlaylistPage>(MIX).expect("playlist");
+    assert_eq!(ids(left), "ca");
+    assert_eq!((p.song_count, p.duration), (2, 120.0));
+    a.lib_find = Some("P".into());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.pl_find.is_none() && a.lib_find.is_none());
+}
+
+#[tokio::test]
+async fn queue_filter_skips_songs_and_replace_asks_first() {
+    let mut a = player_app();
+    let mut songs = songs("abc");
+    songs.iter_mut().for_each(|s| s.duration = 0.0);
+    songs[1].title = "b (Live)".into();
+    a.cfg.settings.queue_skip = " live ,".into();
+    let _ = a.update(Message::Play(songs.clone(), 2, "t".into()));
+    assert_eq!(a.queue.len(), 2);
+    assert_eq!(playing(&a), "c");
+    a.cfg.settings.confirm_queue = true;
+    let _ = a.update(Message::Play(songs, 0, "u".into()));
+    assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))) && playing(&a) == "c");
+    let _ = a.update(Message::Confirm);
+    assert!(a.modal.is_none() && playing(&a) == "a");
+    a.sel = Some(("album:gone".into(), 3));
+    let queue = Message::Queue(Vec::new(), false);
+    send(&mut a, [Message::Arrow(false), queue]);
+    assert!(a.toast.is_none());
+    let folder = Song {
+        is_dir: true,
+        ..song("d1")
+    };
+    loaded(
+        &mut a,
+        "folder:f1",
+        ("F".to_string(), vec![folder, song("s1")]),
+    );
+    a.sel = Some(("folder:f1".into(), 1));
+    let _ = a.update(Message::Arrow(true));
+    assert_eq!(a.sel.as_ref().map(|s| s.1), Some(1));
+    let _ = a.update(Message::PlayAt("folder:f1".into(), 0));
+    assert!(a.modal.is_none() && a.toast.is_none() && playing(&a) == "a");
+    let _ = a.update(Message::Seek(99.0));
+    assert_eq!(a.position, 0.0);
+}
+
+#[tokio::test]
+async fn queue_and_pages_stay_in_order() {
+    let mut a = player_app();
+    let play = Message::Play(songs("abcdef"), 1, "t".into());
+    let next = Message::Queue(songs("xy"), true);
+    assert_eq!(
+        queue(send(
+            &mut a,
+            [play, Message::Shuffle, next, Message::Shuffle]
+        )),
+        "abxycdef"
+    );
+    assert_eq!(playing(send(&mut a, [Message::Next(true)])), "x");
+    a.cfg.settings.queue_skip = "a,b,c,d,e,f".into();
+    let play = Message::Play(songs("abc"), 0, "t".into());
+    let last = Message::Queue(songs("z"), false);
+    send(&mut a, [Message::Shuffle, play, last]);
+    assert!(queue(&a) == "z" && a.shuffle.as_ref().is_some_and(|o| o.len() == 1));
+    let _ = a.update(Message::Nav("albums".into()));
+    let page = |rows| (albums(rows), 300usize);
+    loaded(&mut a, "albums", page(0..100));
+    a.sel = Some(("albums".into(), 5));
+    let old = a.cache["albums"].1.clone();
+    loaded_at(&mut a, "albums", 100, page(100..200));
+    loaded_at(&mut a, "albums", 100, page(100..200));
+    let rows = |a: &App| a.data::<Page<Album>>("albums").expect("pages").0.clone();
+    assert!(rows(&a).len() == 200 && &*rows(&a)[150].id == "150");
+    assert_eq!(a.sel, Some(("albums".into(), 5)));
+    let (old, _) = old.downcast_ref::<Page<Album>>().expect("old page");
+    assert_eq!(old.len(), 100);
+    let mut first = page(0..100);
+    first.0[0].name = "New".into();
+    loaded(&mut a, "albums", first);
+    let new = rows(&a);
+    assert!(new.len() == 200 && &*new[0].name == "New" && &*new[150].id == "150");
+    let mut first = page(0..100);
+    first.0[0].id = "changed".into();
+    loaded(&mut a, "albums", first);
+    assert_eq!(rows(&a).len(), 100);
+}
+
+#[tokio::test]
+async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
+    let mut a = player_app();
+    let nav = |route: &str| Message::Nav(route.into());
+    send(&mut a, [nav("settings"), Message::LibMenu("liked".into())]);
+    assert!(a.menu.is_none());
+    a.pl_more = Some("x".into());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.pl_more.is_none());
+    let _ = a.update(Message::Panel(panel::ADD));
+    a.pl_more = Some("y".into());
+    let _ = a.update(Message::Panel(panel::ADD));
+    assert!(a.panel == 0 && a.pl_more.is_none());
+    a.sel = Some(("settings".into(), 1));
+    let _ = a.update(star(SONGS, &["a"], true));
+    assert_eq!(a.sel, Some(("settings".into(), 1)));
+    a.full = true;
+    let _ = a.update(nav("liked"));
+    assert!(!a.full && a.route == "liked");
+    a.sel = Some(("liked".into(), 0));
+    let _ = a.update(star(SONGS, &["a"], false));
+    assert!(a.sel.is_none());
+    assert!(matches!(crate::view::go("album", ""), Message::Noop));
+    put(&mut a, MIX, "Failed".to_string());
+    put(&mut a, "lib", lib(vec![playlist("p", "")], vec![]));
+    a.hover = Some("lib:playlist:p".into());
+    let _ = a.update(nav(MIX));
+    assert!(a.seeds.contains_key(MIX));
+    assert_eq!(a.hover.as_deref(), Some("lib:playlist:p"));
+    a.hover = Some("playlist:p#0".into());
+    let _ = a.update(nav("liked"));
+    assert!(a.hover.is_none());
+    (a.full, a.panel, a.lib_find) = (true, panel::QUEUE, Some("a".into()));
+    let _ = a.update(Message::LogOut);
+    assert!(!a.full && a.panel == 0 && a.lib_find.is_none());
+}
+
+#[test]
+fn cover_cache_drops_large_covers_over_the_limit() {
+    let mut covers = Covers::default();
+    for k in 0..4 {
+        covers.insert(format!("c{k}"), 640, cover(3 << 20));
+    }
+    assert!(covers.bytes <= 8 << 20 && covers.get("c3", 640).is_some());
+    covers.insert("p#a".into(), 640, cover(100));
+    covers.insert("p".into(), 128, cover(10));
+    let before = covers.bytes;
+    covers.insert("p#b".into(), 128, cover(20));
+    assert_eq!(covers.bytes, before - 110 + 20);
+}
+
+#[test]
+fn settings_check_rejects_values_out_of_range() {
+    let read = |saved| -> config::Settings { serde_json::from_value(saved).expect("settings") };
+    let saved = read(json!({"system_frame": true, "tray": true, "zoom": 1.25}));
+    assert!(saved.tray && saved.zoom == 1.25 && saved.window == (1280.0, 800.0));
+    assert!(config::Settings::default().check().is_ok());
+    for wrong in [json!({"crossfade_secs": 60.0}), json!({"zoom": 3.0})] {
+        assert!(read(wrong).check().is_err());
+    }
+}
+
+#[test]
+fn lyrics_follow_the_position() {
+    use crate::pages::{lyric_line, lyric_wait};
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lines = [(1000, "a"), (1600, "b"), (4000, "c")];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.map(|(ms, text)| (Some(ms), text.into())).into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    let state = |a: &App| (lyric_line(a), lyric_wait(a));
+    assert_eq!(state(&a), (0, Some(1008)));
+    a.position = 1.0;
+    assert_eq!(state(&a), (0, Some(609)));
+    a.lyric = false;
+    assert_eq!(lyric_line(&a), usize::MAX - 1);
+    let _ = a.update(Message::Seek(1.6));
+    assert_eq!(state(&a), (1, Some(1000)));
+    a.position = 5.0;
+    assert_eq!(state(&a), (2, None));
+}
+
+#[test]
+fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
+    let mut a = App::default();
+    a.cfg.settings.zoom = 1.25;
+    let sizes = [(960.0, 640.0), (1.0, 480.0)];
+    send(&mut a, sizes.map(|(w, h)| Message::Resize(w, h)));
+    assert_eq!(a.view_size(), (960.0, 640.0));
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Resize(1600.0, 900.0));
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+    assert_eq!(a.cfg.settings.window, (1200.0, 800.0));
+    let _ = a.set_full(false);
+    assert_eq!(a.view_size(), (960.0, 640.0));
+}
+
+#[test]
+fn a_late_window_event_cannot_change_a_new_window() {
+    let mut a = App::default();
+    let old = window::Id::unique();
+    let _ = a.update(Message::ShowWindow);
+    let size = a.view_size();
+    let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
+    send(
+        &mut a,
+        [Message::Window(old, resize), Message::Minimized(old)],
+    );
+    assert_eq!(a.view_size(), size);
+    assert!(!a.hidden);
+}
+
+#[test]
+fn search_prefers_exact_names_and_shows_the_top_hit_once() {
+    let artist = |name| item::<Vec<Artist>>(json!([{"name": name}]));
+    let album = |name| item::<Vec<Album>>(json!([{"name": name}]));
+    let on = |title, album| item::<Song>(json!({"title": title, "album": album}));
+    let hits =
+        |(artists, albums, songs): &Trio, q| crate::pages::search_hits((artists, albums, songs), q);
+    let data = (artist("Another"), album("An"), vec![on("An", "")]);
+    assert_eq!(hits(&data, "AN"), (Some((1, 0)), vec![(2, 0), (0, 0)]));
+    assert_eq!(hits(&data, "a").0, Some((0, 0)));
+    assert_eq!(hits(&data, "other").0, Some((2, 0)));
+    let data = (artist("Beyoncé"), vec![], vec![on("An", "")]);
+    for q in ["beyonce", "Bey"] {
+        assert_eq!(hits(&data, q).0, Some((0, 0)));
+    }
+    let pepper = "Sgt. Pepper's Lonely Hearts Club Band (Super Deluxe Edition)";
+    let songs = ["Strawberry Fields Forever", "Beatles Interview"].map(|t| on(t, pepper));
+    let data = (artist("The Beatles"), album(pepper), songs.into());
+    let (top, rest) = hits(&data, "sgt pepper super deluxe");
+    assert_eq!((top, rest[0]), (Some((1, 0)), (2, 0)));
+    assert_eq!(hits(&data, "beatles").0, Some((0, 0)));
+}
+
+#[test]
+fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
+    let mut a = test_app();
+    loaded(&mut a, "songs:recent", (songs("a"), 1usize));
+    loaded(&mut a, "lib", Lib::default());
+    let _ = a.update(Message::Nav("album:a".into()));
+    loaded(&mut a, "album:a", AlbumPage::default());
+    for n in 0..100 {
+        loaded(&mut a, &format!("search:{n:02}"), Trio::default());
+    }
+    assert_eq!(a.cache.len(), KEEP);
+    for key in ["lib", "album:a", "songs:recent", "search:99"] {
+        assert!(a.cache.contains_key(key));
+    }
+    assert!(!a.cache.contains_key("search:00"));
+}
+
+#[tokio::test]
+async fn playback_does_not_count_a_track_before_it_starts() {
+    let mut a = test_app();
+    a.cfg.settings.crossfade_secs = 12.0;
+    let short = item(json!({"id": "short", "duration": 3}));
+    let _ = a.update(Message::Play(vec![short], 0, String::new()));
+    assert!(!a.plays.contains_key("short"));
+    let _ = a.q_clear();
+    assert!(a.plays.is_empty());
+}
+
+#[test]
+fn batch_likes_keep_order_counts_and_shared_snapshots() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    loaded(&mut a, "lib", Lib::default());
+    assert!(a.cache.contains_key("songs"));
+    let _ = a.update(Message::Nav("liked".into()));
+    let old = a.cache["lib"].1.clone();
+    let likes = [(&["a", "b", "a", "c"][..], true), (&["b"], false)];
+    send(&mut a, likes.map(|(ids, on)| star(SONGS, ids, on)));
+    let old = old.downcast_ref::<Lib>().expect("snapshot");
+    assert!(old.songs.is_empty());
+    assert_eq!(rows(&a, "liked"), "ca");
+}
+
+#[test]
+fn a_genre_tile_uses_the_cover_of_an_album_with_several_genres() {
+    let mut a = test_app();
+    let album = json!({"id": "a", "genre": "Rock", "genres": [{"name": "Rock"}, {"name": "Jazz"}]});
+    let lib = Lib {
+        albums: vec![item(album)],
+        ..Default::default()
+    };
+    loaded(&mut a, "lib", lib);
+    let cover = |name| crate::pages::genre_cover(&a, name);
+    assert_eq!((cover("Jazz"), cover("Folk")), (Some("a"), None));
 }
