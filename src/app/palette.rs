@@ -1,12 +1,11 @@
 use iced::Color;
-use image::{DynamicImage, imageops::FilterType};
+use image::DynamicImage;
 
-const SIDE: u32 = 112;
 const SWATCHES: usize = 20;
 
 struct Group<'a> {
     count: u32,
-    size: u32,
+    size: u64,
     axis: usize,
     colors: &'a mut [([u8; 3], u32)],
 }
@@ -17,10 +16,10 @@ impl<'a> Group<'a> {
             let values = colors.iter().map(|c| c.0[i]);
             values.clone().max().unwrap_or(0) - values.min().unwrap_or(0)
         });
-        let count = colors.iter().map(|c| c.1).sum();
+        let count = colors.iter().map(|c| c.1).sum::<u32>();
         Self {
             count,
-            size: count * span.iter().map(|&s| u32::from(s) + 1).product::<u32>(),
+            size: span.iter().map(|&s| u64::from(s) + 1).product::<u64>() * u64::from(count),
             axis: (0..3).max_by_key(|&i| span[i]).expect("three channels"),
             colors,
         }
@@ -63,17 +62,16 @@ fn usable(color: [f32; 3]) -> bool {
 }
 
 pub(super) fn accent(img: &DynamicImage) -> Color {
-    let small = img
-        .resize_exact(SIDE, SIDE, FilterType::Triangle)
-        .into_rgb8();
-    let mut samples: Vec<_> = small
-        .pixels()
-        .map(|pixel| pixel.0.map(|c| c >> 3))
-        .collect();
-    samples.sort_unstable();
-    let mut colors: Vec<_> = samples
-        .chunk_by(|a, b| a == b)
-        .map(|same| (same[0], same.len() as u32))
+    let pixels = img.to_rgb8();
+    let area = (pixels.width() * pixels.height()) as f32;
+    let mut counts = vec![0; 1 << 15];
+    for pixel in pixels.pixels() {
+        let [r, g, b] = pixel.0.map(|c| usize::from(c >> 3));
+        counts[r << 10 | g << 5 | b] += 1;
+    }
+    let colors = counts.into_iter().enumerate().filter(|c| c.1 > 0);
+    let mut colors: Vec<_> = colors
+        .map(|(i, count)| ([i >> 10, i >> 5, i].map(|c| c as u8 & 31), count))
         .filter(|c| usable(rgb(c.0)))
         .collect();
 
@@ -99,7 +97,7 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     let swatches: Vec<_> = swatches.filter(|swatch| usable(swatch.0)).collect();
     let score = |&(color, count): &([f32; 3], f32)| {
         let (hue, saturation, light) = hsl(color);
-        let share = count / (SIDE * SIDE) as f32;
+        let share = count / area;
         if !(0.2..=0.8).contains(&light) {
             return share - 10.0;
         }
