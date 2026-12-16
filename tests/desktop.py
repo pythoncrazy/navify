@@ -105,9 +105,6 @@ class Library(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def do_POST(self):
-        self.do_GET()
-
     def do_GET(self):
         if self.server.case == "sound" and "/stream" in self.path:
             return self.sound()
@@ -128,18 +125,19 @@ class Library(BaseHTTPRequestHandler):
         if answer is not None:
             self.send_answer(answer)
 
+    do_POST = do_GET
+
     def send_answer(self, answer):
-        headers = {"Content-Type": "application/json"}
-        if isinstance(answer, bytes):
-            headers["Content-Type"] = "image/png"
-            body = answer
-        elif isinstance(answer, list):
-            headers.update({"X-Total-Count": len(answer), "x-nd-authorization": "new"})
-            body = json.dumps(answer).encode()
-        else:
-            body = json.dumps({"subsonic-response": {"status": "ok", **answer}}).encode()
+        headers = {}
+        if isinstance(answer, list):
+            headers = {"X-Total-Count": len(answer), "x-nd-authorization": "new"}
+        elif isinstance(answer, dict):
+            answer = {"subsonic-response": {"status": "ok", **answer}}
+        image = isinstance(answer, bytes)
+        body = answer if image else json.dumps(answer).encode()
+        kind = "image/png" if image else "application/json"
         try:
-            self.start(200, {**headers, "Content-Length": len(body)})
+            self.start(200, {**headers, "Content-Type": kind, "Content-Length": len(body)})
             self.wfile.write(body)
         except DISCONNECTED:
             quiet = self.server.case in ("expired", "native")
@@ -426,6 +424,11 @@ def media_property(player, name):
     return player.Get(PLAYER, name, dbus_interface=PROPERTIES)
 
 
+def set_position(player, second):
+    track = dbus.ObjectPath(str(media_property(player, "Metadata")["mpris:trackid"]))
+    player.SetPosition(track, dbus.Int64(second * 1e6), dbus_interface=PLAYER)
+
+
 def restored_songs():
     return [dict(id=k, title=k, duration=60) for k in RESTORED]
 
@@ -461,27 +464,7 @@ def case_cold():
     open_liked_songs()
     refresh.set()
     wait("fav2")
-    check_home_and_albums()
-    check_artists()
-    xdo("key", "alt+shift+s")
-    wait("fav2")
-    check_add_to_playlist()
-    check_likes_after_errors()
-    check_playlist_filter()
-    xdo("key", "ctrl+l")
-    wait(None, "getGenres")
-    type_text("track", pause=0)
-    wait("track", "search3")
-    xdo("key", "ctrl+a", "type", "--delay", 5, "other")
-    xdo("key", "ctrl+a", "BackSpace", "sleep", 0.4)
-    assert keys_of("search3") == ["track"]
-    xdo("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
-    wait("recent1", "getAlbum")
-    quit_app()
-    assert not writes
 
-
-def check_home_and_albums():
     xdo("key", "alt+Left", "sleep", 0.5)
     wait("recent0")
     assert ("getCoverArt", "random0") not in requests
@@ -507,8 +490,6 @@ def check_home_and_albums():
     scroll(18)
     wait("grid30")
 
-
-def check_artists():
     click(214, 146)
     click(140, 244)
     wait("a0")
@@ -519,8 +500,9 @@ def check_artists():
     wait("a129")
     assert requests.count(("getArtists", None)) == 1
 
+    xdo("key", "alt+shift+s")
+    wait("fav2")
 
-def check_add_to_playlist():
     unselected = pixels(LIKED_ROWS)
     xdo("key", "ctrl+a", "sleep", 0.3)
     right_click(480, 549)
@@ -531,8 +513,6 @@ def check_add_to_playlist():
     xdo("key", "Escape")
     wait_pixels(LIKED_ROWS, unselected)
 
-
-def check_likes_after_errors():
     for song, top in [("fav1", 605), ("fav2", 549)]:
         reject.clear()
         liked = pixels(LIKED_ROWS)
@@ -547,8 +527,6 @@ def check_likes_after_errors():
                 time.sleep(0.25)
             assert keys_of("unstar") == ["fav1", "fav0", "fav1"]
 
-
-def check_playlist_filter():
     xdo("key", "alt+shift+h", "sleep", 0.6)
     scroll(-40)
     time.sleep(0.4)
@@ -561,14 +539,25 @@ def check_playlist_filter():
     time.sleep(0.5)
     assert requests.count(("getPlaylist", "mix")) == 1, requests[-8:]
     assert not any(m == "stream" for m, _ in requests[before:]), requests[before:]
-    xdo("key", "ctrl+f", "sleep", 0.2)
-    xdo("key", "ctrl+a")
+    xdo("key", "ctrl+f", "sleep", 0.2, "key", "ctrl+a")
     type_text("favorite 1")
     right_click(480, 599)
     xdo("mousemove", 600, 287, "click", 1, *PARK)
     wait(None, "updatePlaylist", 2)
     assert removals == ["1"], removals
     xdo("key", "Escape", "sleep", 0.3)
+
+    xdo("key", "ctrl+l")
+    wait(None, "getGenres")
+    type_text("track", pause=0)
+    wait("track", "search3")
+    xdo("key", "ctrl+a", "type", "--delay", 5, "other")
+    xdo("key", "ctrl+a", "BackSpace", "sleep", 0.4)
+    assert keys_of("search3") == ["track"]
+    xdo("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
+    wait("recent1", "getAlbum")
+    quit_app()
+    assert not writes
 
 
 def case_warm():
@@ -585,21 +574,7 @@ def case_warm():
     wait(None, "getStarred2", 2)
     assert requests.count(("getStarred2", None)) == 2
     assert pixels(last_row) == empty, "A late refresh restored a removed song."
-    check_narrow_window()
-    check_play_all_songs()
-    check_visible_covers()
-    check_queue_panel()
-    check_lyrics_page()
-    click(*SONGS)
-    wait("s1")
-    streams = requests.count(("stream", "s0"))
-    double_click(*FIRST_ROW)
-    wait("s0", "stream", streams + 1)
-    quit_app()
-    assert writes[-1][:4] == ("POST", "/rest/savePlayQueue", False, True), writes[-1]
 
-
-def check_narrow_window():
     xdo("windowsize", "--sync", win, 1000, 800, "sleep", 0.4)
     assert is_gap(308)
     assert not is_gap(80)
@@ -610,8 +585,6 @@ def check_narrow_window():
     xdo("key", "alt+shift+q")
     xdo("windowsize", "--sync", win, 1280, 800, "sleep", 0.4)
 
-
-def check_play_all_songs():
     click(*SONGS)
     wait("s1")
     wait("s0")
@@ -632,8 +605,6 @@ def check_play_all_songs():
     assert saves[-1] == ("s1", expected), saves[-1]
     xdo("key", "Escape", "sleep", 0.2)
 
-
-def check_visible_covers():
     for _ in range(22):
         if ("getCoverArt", "s70") in requests:
             break
@@ -647,8 +618,6 @@ def check_visible_covers():
     time.sleep(0.4)
     assert ("getCoverArt", "s99") not in requests
 
-
-def check_queue_panel():
     xdo("key", "alt+shift+q", "sleep", 0.4)
     assert ("getCoverArt", "s99") not in requests
     panel = "270x440+970+194"
@@ -666,8 +635,6 @@ def check_queue_panel():
     wait_pixels(panel, bottom)
     xdo("key", "alt+shift+q", "sleep", 0.3)
 
-
-def check_lyrics_page():
     xdo("key", "alt+shift+j")
     wait("s1", "getLyricsBySongId")
     xdo("key", "alt+shift+j", "sleep", 0.3)
@@ -685,13 +652,22 @@ def check_lyrics_page():
     assert keys_of("getLyricsBySongId") == ["s1"]
     xdo("key", "alt+shift+j", "sleep", 0.3)
 
+    click(*SONGS)
+    wait("s1")
+    streams = requests.count(("stream", "s0"))
+    double_click(*FIRST_ROW)
+    wait("s0", "stream", streams + 1)
+    quit_app()
+    assert writes[-1][:4] == ("POST", "/rest/savePlayQueue", False, True), writes[-1]
 
-def restore_queue(position):
+
+def case_restore():
+    post = server.case == "restore POST"
+    extensions.extend(["formPost"] if post else [])
     restore.clear()
+    position = 6233 if post else 6234
     server.queue = dict(entry=restored_songs(), current=RESTORED[1], position=position)
-
-
-def check_restored_queue(method, position):
+    yield
     wait(None, "getOpenSubsonicExtensions")
     wait(None, "getPlayQueue")
     dot = "6x6+549+756"
@@ -705,22 +681,8 @@ def check_restored_queue(method, position):
     assert not writes
     xdo("key", "shift+Left")
     quit_app()
-    post = method == "POST"
-    assert writes == [(method, "/rest/savePlayQueue", not post, post,
-                       ["test user"], ["c &d"], [position], RESTORED)], writes
-
-
-def case_get():
-    restore_queue(6234)
-    yield
-    check_restored_queue("GET", "1234")
-
-
-def case_post():
-    extensions.append("formPost")
-    restore_queue(6233)
-    yield
-    check_restored_queue("POST", "1233")
+    assert writes == [("POST" if post else "GET", "/rest/savePlayQueue", not post, post,
+                       ["test user"], ["c &d"], [str(position - 5000)], RESTORED)], writes
 
 
 def case_index():
@@ -741,40 +703,7 @@ def case_keys():
     bus.release_name(MPRIS)
     xdo(*PARK, "key", "ctrl+comma")
     wait(None, "getGenres")
-    check_shortcut_settings()
-    dialog = "450x390+410+144"
-    xdo("key", "ctrl+slash", "sleep", 0.35)
-    shown = pixels(dialog)
-    xdo("key", "ctrl+n", "key", "alt+Left", "sleep", 0.25)
-    assert pixels(dialog) == shown
-    assert not keys_of("createPlaylist")
-    xdo("key", "ctrl+slash", "sleep", 0.25)
-    assert pixels(dialog) != shown
-    xdo("key", "ctrl+f", "key", "ctrl+a", "type", "{}")
-    xdo("key", "ctrl+a", "key", "ctrl+c")
-    type_text("clipboard", 35)
-    click(*FIRST_SWITCH)
-    check_clear_cache()
-    find_setting("shuffle")
-    click(*FIRST_SWITCH)
-    click(399, 31)
-    sp.check_call(["setxkbmap", "ru"])
-    xdo("sleep", 0.3, "key", "ctrl+45", "sleep", 0.35)
-    sp.check_call(["setxkbmap", "us"])
-    xdo("sleep", 0.3, "type", "--delay", 20, "needle")
-    wait("needle", "search3")
-    quit_app()
-    rules = saved_pages()["lib"]["playlists"][0]["rules"]
-    assert rules == SMART_RULES, rules
-    assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
 
-
-def find_setting(text):
-    xdo("key", "ctrl+f", "key", "ctrl+a")
-    type_text(text, 35)
-
-
-def check_shortcut_settings():
     find_setting("shuffle")
     area = "840x130+350+162"
     controls = "198x40+541+722"
@@ -796,8 +725,19 @@ def check_shortcut_settings():
     xdo("key", "ctrl+s", "sleep", 0.25)
     assert pixels(controls) == normal
 
+    dialog = "450x390+410+144"
+    xdo("key", "ctrl+slash", "sleep", 0.35)
+    shown = pixels(dialog)
+    xdo("key", "ctrl+n", "key", "alt+Left", "sleep", 0.25)
+    assert pixels(dialog) == shown
+    assert not keys_of("createPlaylist")
+    xdo("key", "ctrl+slash", "sleep", 0.25)
+    assert pixels(dialog) != shown
+    xdo("key", "ctrl+f", "key", "ctrl+a", "type", "{}")
+    xdo("key", "ctrl+a", "key", "ctrl+c")
+    type_text("clipboard", 35)
+    click(*FIRST_SWITCH)
 
-def check_clear_cache():
     files = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local"
 
     def write():
@@ -812,6 +752,24 @@ def check_clear_cache():
     click(*FIRST_SWITCH)
     download.join(5)
     assert not files.exists(), "The app did not clear the cover cache."
+
+    find_setting("shuffle")
+    click(*FIRST_SWITCH)
+    click(399, 31)
+    sp.check_call(["setxkbmap", "ru"])
+    xdo("sleep", 0.3, "key", "ctrl+45", "sleep", 0.35)
+    sp.check_call(["setxkbmap", "us"])
+    xdo("sleep", 0.3, "type", "--delay", 20, "needle")
+    wait("needle", "search3")
+    quit_app()
+    rules = saved_pages()["lib"]["playlists"][0]["rules"]
+    assert rules == SMART_RULES, rules
+    assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
+
+
+def find_setting(text):
+    xdo("key", "ctrl+f", "key", "ctrl+a")
+    type_text(text, 35)
 
 
 def open_partial_queue():
@@ -911,8 +869,7 @@ def case_hover():
     env["DBUS_SESSION_BUS_ADDRESS"] = private_bus.stdout.readline().strip()
     yield
     wait("recent0")
-    xdo(*PARK, "sleep", 0.25)
-    xdo("mousemove", 872, 109, "sleep", 0.04, *PARK, "sleep", 0.35)
+    xdo(*PARK, "sleep", 0.25, "mousemove", 872, 109, "sleep", 0.04, *PARK, "sleep", 0.35)
     assert ("getAlbum", "recent0") not in requests, requests
     xdo("mousemove", 872, 109)
     wait("recent0", "getAlbum")
@@ -950,21 +907,7 @@ def case_library():
     yield
     wait(None, "getStarred2")
     wait("mix")
-    check_playlist_finder()
-    check_scroll_bar()
-    check_selected_row()
-    click(640, 37)
-    type_text("Track")
-    click(392, 100)
-    check_selected_row()
-    xdo("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 17")
-    wait("list 17", "search3")
-    assert ("getPlaylist", "p17") not in requests
-    xdo("key", "Return")
-    wait("p17", "getPlaylist")
 
-
-def check_playlist_finder():
     rows = "180x400+84+230"
     title = "300x60+320+60"
     finder = (40, 190)
@@ -988,8 +931,6 @@ def check_playlist_finder():
     click(*finder)
     xdo("key", "ctrl+a", "BackSpace", "Escape", "sleep", 0.4)
 
-
-def check_scroll_bar():
     known = requests.count(("search3", None))
     click(*SONGS)
     wait(None, "search3", known + 1)
@@ -1007,6 +948,16 @@ def check_scroll_bar():
     assert old != top, "The list moved after the release of the scroll bar."
     xdo("key", "alt+shift+h", "sleep", 0.5, "key", "alt+Left")
     wait_pixels(PAGE, old)
+    check_selected_row()
+    click(640, 37)
+    type_text("Track")
+    click(392, 100)
+    check_selected_row()
+    xdo("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 17")
+    wait("list 17", "search3")
+    assert ("getPlaylist", "p17") not in requests
+    xdo("key", "Return")
+    wait("p17", "getPlaylist")
 
 
 def check_selected_row():
@@ -1055,8 +1006,7 @@ def case_redraw():
         for left, top in ((565, 88), (356, 299)):
             corner, edge = pixels(f"1x1+{left}+{top}"), pixels(f"1x1+{left + 20}+{top}")
             assert corner != edge, f"The cover at {left}, {top} has no round corner."
-    size = xdo("getwindowgeometry", "--shell", win).split("WIDTH=")[1]
-    width, height = map(int, size.replace("HEIGHT=", "").split()[:2])
+    window = "1280x800+0+0"
     for step, args in enumerate([
         ("mousemove", 700, 300), ("mousemove", 400, 120), ("click", "--repeat", 3, 5), ("click", 3),
         ("mousemove", 450, 200), ("key", "Escape"), ("key", "ctrl+slash"), ("click", "--repeat", 2, 5),
@@ -1068,27 +1018,20 @@ def case_redraw():
         ("mousemove", 640, 330), ("key", "Escape"),
     ]):
         xdo(*args, "sleep", 0.45)
-        check_full_redraw(f"{server.case} step {step} {args}", width, height,
-                          blinks=12 if {"ctrl+k", "Down", 330} & set(args) else 0)
-    check_card_hover(f"{width - 330}x{height - 250}+320+110")
-
-
-def check_full_redraw(step, width, height, blinks):
-    window = f"{width}x{height}+0+0"
-    partial = pixels(window)
-    xdo("windowsize", "--sync", win, width, height - 1, "sleep", 0.15,
-        "windowsize", "--sync", win, width, height, "sleep", 0.45)
-    full = pixels(window)
-    while full != partial and blinks:
-        blinks -= 1
-        time.sleep(0.1)
+        partial = pixels(window)
+        xdo("windowsize", "--sync", win, 1280, 799, "sleep", 0.15,
+            "windowsize", "--sync", win, 1280, 800, "sleep", 0.45)
         full = pixels(window)
-    if full != partial:
+        blinks = 12 if {"ctrl+k", "Down", 330} & set(args) else 0
+        while full != partial and blinks:
+            blinks -= 1
+            time.sleep(0.1)
+            full = pixels(window)
         bad = [i // 3 for i in range(0, len(full), 3) if full[i:i + 3] != partial[i:i + 3]]
-        assert not bad, f"{step}: {len(bad)} pixels are old, first {divmod(bad[0], width)}"
+        assert not bad, f"{step}. {args}: {len(bad)} pixels are old, first {divmod(bad[0], 1280)}"
 
+    card = "950x550+320+110"
 
-def check_card_hover(card):
     def cpu_ticks():
         return sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
 
@@ -1225,8 +1168,7 @@ def case_tray():
     toggle(lambda: icon.SecondaryActivate(1, 1, dbus_interface=TRAY_ICON), "Playing")
     toggle(lambda: select(2), "Paused")
 
-    track = dbus.ObjectPath(str(metadata()["mpris:trackid"]))
-    player.SetPosition(track, dbus.Int64(30_000_000), dbus_interface=PLAYER)
+    set_position(player, 30)
     wait_for(lambda: position() >= 29_000_000, "SetPosition did not change the position")
     player.SetPosition(dbus.ObjectPath("/stale"), dbus.Int64(60_000_000), dbus_interface=PLAYER)
     player.Seek(dbus.Int64(5_000_000), dbus_interface=PLAYER)
@@ -1360,10 +1302,6 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
         wait_for(reached, lambda: (song, second, heard()), 15, 0.02)
         return heard()
 
-    def seek(second):
-        track = dbus.ObjectPath(str(media_property(player, "Metadata")["mpris:trackid"]))
-        player.SetPosition(track, dbus.Int64(second * 1e6), dbus_interface=PLAYER)
-
     xdo("key", "space")
     song, start, _ = wait_heard("x", 1)[0][1][0]
     assert song == "x" and start < 0.02
@@ -1373,7 +1311,7 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
     wait_heard("y", 1)
     for _ in range(2):
         xdo("key", "space", "sleep", 0.3, "key", "space", "sleep", 0.8)
-    seek(11.2)
+    set_position(player, 11.2)
     xdo("sleep", 0.4, "key", "space", "sleep", 0.3, "key", "space")
     spans = [span for _, file in wait_heard("z", 1) for span in file]
     (*_, end), (song, start, _) = spans[-2:]
@@ -1382,23 +1320,23 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
 
     wait_heard("z", 5)
     xdo("key", "ctrl+r")
-    seek(18.5)
+    set_position(player, 18.5)
     wait_heard("z", 19.2)
     xdo("key", "ctrl+r", "sleep", 1.5)
     (*_, end), (song, start, _) = heard()[-1][1][-2:]
     assert song == "z" and start < 0.02 and end > 19.98, f"The old next song plays: {heard()}"
     faults["stall", "z"] = 17 * 352800
-    seek(18)
+    set_position(player, 18)
     time.sleep(0.5)
-    seek(2)
+    set_position(player, 2)
     wait_heard("z", 3)
 
     faults["plain"] = True
     xdo("key", "ctrl+Left", "sleep", 0.5, "key", "ctrl+Left", "sleep", 0.8, "key", "ctrl+Left")
     wait_heard("x", 0.5)
-    seek(4)
+    set_position(player, 4)
     time.sleep(0.1)
-    seek(8)
+    set_position(player, 8)
     wait_heard("x", 8.5)
     opens.clear()
     xdo("key", "space", "sleep", 0.5, "key", "space")
@@ -1463,9 +1401,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         bus = dbus.SessionBus()
-        for case in ("cold", "warm", "get", "post", "index", "keys", "clear", "move", "shuffle", "stale",
-                     "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native", "expired",
-                     "tray", "show", "sound"):
+        for case in ("cold", "warm", "restore GET", "restore POST", "index", "keys", "clear", "move", "shuffle",
+                     "stale", "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native",
+                     "expired", "tray", "show", "sound"):
             steps = prepare(case)
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:
