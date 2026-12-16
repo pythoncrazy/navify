@@ -11,12 +11,8 @@ async fn session(prefix: &str, keys: [&str; 3]) -> Session {
     let [url, username, password] = keys.map(|key| {
         let name = format!("{prefix}{key}");
         let saved = || {
-            let value = |line: &str| {
-                line.strip_prefix(&name)?
-                    .strip_prefix('=')
-                    .map(str::to_owned)
-            };
-            let value = file.lines().find_map(value)?;
+            let start = format!("{name}=");
+            let value = file.lines().find_map(|line| line.strip_prefix(&start))?;
             Some(value.trim().trim_matches('"').to_owned())
         };
         let value = std::env::var(&name).ok().or_else(saved);

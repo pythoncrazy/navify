@@ -96,14 +96,10 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
         if limit.is_some() {
             page.truncate(wanted);
         }
-        let end = at + page.len();
-        if rows.is_empty() {
-            rows = page;
-        } else {
-            rows.extend(page);
-        }
+        rows.extend(page);
         if done {
-            return Ok((rows, if total > 0 { total } else { end + 1 }));
+            let next = start + rows.len() + 1;
+            return Ok((rows, if total > 0 { total } else { next }));
         }
     }
 }

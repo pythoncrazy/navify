@@ -144,7 +144,7 @@ pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) ->
     let _runtime = io.0.enter();
     let mut tracks = tracks.into_iter();
     let first = tracks.next().ok_or("no tracks")?;
-    let mut upcoming = tracks.map(Preload::new);
+    let mut upcoming = tracks.map(|track| Preload::new(track, 0.0));
     let mut mixer = Mixer {
         rate,
         current: Some(Source::open(first, &io, at, Net::new(AHEAD))?),

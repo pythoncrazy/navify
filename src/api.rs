@@ -91,15 +91,8 @@ fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
 }
 
 fn is_bulk(method: &str) -> bool {
-    [
-        "savePlayQueue",
-        "savePlayQueueByIndex",
-        "createPlaylist",
-        "updatePlaylist",
-        "star",
-        "unstar",
-    ]
-    .contains(&method)
+    let edits = ["createPlaylist", "updatePlaylist", "star", "unstar"];
+    edits.contains(&method) || method.starts_with("savePlayQueue")
 }
 
 fn server_address(input: &str) -> Result<(String, String)> {
