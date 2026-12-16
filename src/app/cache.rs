@@ -469,9 +469,8 @@ impl App {
         if self.data::<Vec<u32>>(&key).is_some() {
             return None;
         }
-        if let Some(query) = key.strip_prefix("search:") {
-            let mut finders = self.song_finder.iter().chain(&self.quick_text);
-            let shown = self.route == key || finders.any(|text| text.trim() == query);
+        if key.starts_with("search:") {
+            let shown = self.route == key || self.finder_keys().any(|finder| finder == key);
             if self.catalog.is_some() || !shown && result.is_err() {
                 return None;
             }
@@ -569,8 +568,7 @@ impl App {
         keep.extend(crate::pages::disc_keys(self));
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
-        let finders = self.song_finder.iter().chain(&self.quick_text);
-        keep.extend(finders.map(|text| format!("search:{}", text.trim())));
+        keep.extend(self.finder_keys());
         while self.cache.len() > KEEP {
             let free = |key| !keep.contains(key) && !self.dirty.contains_key(key);
             let unused = self.cache.iter().filter(|(key, _)| free(key));
@@ -655,6 +653,14 @@ impl App {
             ("lyrics" | "liked", _) => "lib".into(),
             _ => route.into(),
         }
+    }
+
+    pub(super) fn finder_keys(&self) -> impl Iterator<Item = String> {
+        let finders = self.song_finder.iter().chain(&self.quick_text);
+        let finders = finders
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty());
+        finders.map(|text| format!("search:{text}"))
     }
 
     pub(super) fn page_keys(&self) -> Vec<String> {

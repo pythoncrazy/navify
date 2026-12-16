@@ -266,7 +266,7 @@ class Library(BaseHTTPRequestHandler):
     def getLyricsBySongId(self):
         if self.server.case != "lyrics":
             return {}
-        lines = [dict(value="\u05e9\u05dc\u05d5\u05dd"), dict(value="Hello")]
+        lines = [dict(value="\u05e9\u05dc\u05d5\u05dd"), *[dict(value="Hello")] * 40]
         return {"lyricsList": {"structuredLyrics": [dict(synced=False, lang="he", line=lines)]}}
 
     def getArtists(self):
@@ -922,6 +922,10 @@ def case_library():
     wait("p39")
     low = pixels(rows)
     assert low != top
+    click(72, 97)
+    assert pixels(rows) != low, "The library did not collapse."
+    click(40, 97)
+    wait_pixels(rows, low)
     click(*finder)
     assert pixels(rows) == low, "The search field moved the library list."
     type_text("List")
@@ -959,9 +963,17 @@ def case_library():
     type_text("Track")
     click(392, 100)
     check_selected_row()
-    xdo("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 17")
+    xdo("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 1")
+    wait("list 1", "search3")
+    xdo("key", "7")
     wait("list 17", "search3")
     assert ("getPlaylist", "p17") not in requests
+    results = "600x500+300+160"
+    first = pixels(results)
+    xdo("key", *["Down"] * 10, "sleep", 0.4)
+    assert pixels(results) != first
+    xdo("key", "BackSpace", "7")
+    wait_pixels(results, first)
     xdo("key", "Return")
     wait("p17", "getPlaylist")
 
@@ -989,6 +1001,7 @@ def case_lyrics():
     for top in (112, 170):
         line = pixels(f"60x40+1108+{top}")
         assert line.count(line[:3]) * 3 < len(line), f"The line at {top} is not at the right edge."
+    lyrics = pixels(PAGE)
     click(*SONGS)
     wait("s3")
     time.sleep(0.5)
@@ -999,6 +1012,9 @@ def case_lyrics():
     app.send_signal(signal.SIGCONT)
     time.sleep(1)
     assert pixels(PAGE) == old, "The wheel scroll continued on the next page."
+    scroll(20)
+    click(1027, 756)
+    wait_pixels(PAGE, lyrics)
 
 
 def case_redraw():
@@ -1225,6 +1241,10 @@ def case_show():
     wait("random0")
     wait("s20")
     shown = pixels(page)
+    click(1252, 756)
+    assert pixels(page) != shown, "The full screen view did not open."
+    xdo("key", "Escape")
+    wait_pixels(page, shown)
     x11 = ctypes.CDLL("libX11.so.6")
     x11.XOpenDisplay.restype = ctypes.c_void_p
     display = ctypes.c_void_p(x11.XOpenDisplay(None))

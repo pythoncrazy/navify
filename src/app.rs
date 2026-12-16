@@ -45,6 +45,11 @@ use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*, shots::*, 
 
 pub const ICON: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/navify.png");
 
+pub const ARTIST: usize = 0;
+pub const ALBUM: usize = 1;
+pub const SONG: usize = 2;
+pub const PLAYLIST: usize = 3;
+
 pub mod panel {
     pub const PLAYING: u8 = 1;
     pub const QUEUE: u8 = 2;

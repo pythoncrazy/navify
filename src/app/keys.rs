@@ -73,7 +73,7 @@ impl App {
                 let step = if key == "ArrowUp" { count - 1 } else { 1 };
                 self.quick_row = (self.quick_row + step) % count;
                 let y = (self.quick_row as f32 * 64.0 - 200.0).max(0.0);
-                return Some(op::scroll_to("quick list", AbsoluteOffset { x: 0.0, y }));
+                return Some(scroll_list("quick list", y));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
             (_, "ArrowUp" | "ArrowDown") if open => {
@@ -155,7 +155,7 @@ impl App {
     fn like_current(&mut self) -> Effect {
         let song = self.current_song().filter(|s| s.url.is_empty())?;
         let like = !self.is_starred(&song.id, song.starred);
-        let message = Message::Star(SONGS, vec![song.id.clone()], like);
+        let message = Message::Star(SONG, vec![song.id.clone()], like);
         Some(self.update(message))
     }
 }

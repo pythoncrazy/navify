@@ -19,8 +19,8 @@ pub struct Lib {
 impl Lib {
     pub(super) fn ids(&self, kind: usize) -> HashSet<Id> {
         match kind {
-            ARTISTS => self.artists.iter().map(|a| a.id.clone()).collect(),
-            ALBUMS => self.albums.iter().map(|a| a.id.clone()).collect(),
+            ARTIST => self.artists.iter().map(|a| a.id.clone()).collect(),
+            ALBUM => self.albums.iter().map(|a| a.id.clone()).collect(),
             _ => self.songs.iter().map(|s| s.id.clone()).collect(),
         }
     }
@@ -296,7 +296,7 @@ impl App {
         let page = self.cache.get("lib").map(|(_, page)| page.clone());
         let lib = page.as_ref().and_then(|page| page.downcast_ref::<Lib>());
         if let (Some(lib), Some(catalog)) = (lib, &mut self.catalog) {
-            catalog.likes = Some([ARTISTS, ALBUMS, SONGS].map(|kind| lib.ids(kind)));
+            catalog.likes = Some([ARTIST, ALBUM, SONG].map(|kind| lib.ids(kind)));
         }
         self.cache.retain(|key, (_, page)| {
             if self.dirty.contains_key(key) {
@@ -317,11 +317,9 @@ impl App {
         let key = self.key_of(&self.route);
         let artist = key.strip_prefix("artist:");
         let parts = artist.map(|id| ["top", "appears"].map(|kind| format!("{kind}:{id}")));
-        let query = self.song_finder.as_deref().map(str::trim);
-        let query = query.filter(|query| !query.is_empty());
-        let query = query.map(|query| format!("search:{query}"));
         let keys = [key].into_iter().chain(parts.into_iter().flatten());
-        self.request_all(keys.chain(query))
+        let keys: Vec<_> = keys.chain(self.finder_keys()).collect();
+        self.request_all(keys)
     }
 
     pub(super) fn local(&self, key: &str) -> Option<AnyData> {

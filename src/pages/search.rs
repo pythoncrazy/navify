@@ -226,8 +226,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         }
         2 => cards(albums.len(), &|n| {
             let album = &albums[n];
-            let year = (album.year > 0).then(|| format!("{}{DOT}", album.year));
-            album_card(app, album, year.unwrap_or_default() + &album.artist)
+            album_card(app, album, year(album) + &album.artist)
         }),
         3 => cards(artists.len(), &|n| artist_card(app, &artists[n])),
         tab if tab == 4 || only_playlists => {

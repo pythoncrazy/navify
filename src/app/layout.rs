@@ -2,6 +2,10 @@ use super::*;
 
 pub(super) const BARS: f32 = 152.0;
 
+pub(super) fn scroll_list(list: &'static str, y: f32) -> Task<Message> {
+    op::scroll_to(list, AbsoluteOffset { x: 0.0, y })
+}
+
 impl App {
     pub fn scroll(&self) -> (f32, f32) {
         let height = self.view_size().1 - BARS;
@@ -57,7 +61,7 @@ impl App {
 
     pub fn lib_top(&mut self) -> Task<Message> {
         self.lib_scroll.0 = 0.0;
-        op::scroll_to("library", AbsoluteOffset { x: 0.0, y: 0.0 })
+        scroll_list("library", 0.0)
     }
 
     pub fn lib_collapse(&mut self) {
@@ -112,6 +116,17 @@ impl App {
     pub(crate) fn scroll_to(&self, y: f32) -> Task<Message> {
         self.at.set(y);
         STILL.store(true, Relaxed);
-        op::scroll_to(crate::view::SCROLL, AbsoluteOffset { x: 0.0, y })
+        match crate::pages::lyric_line(self) {
+            crate::pages::LYRIC_OFF => scroll_list(crate::view::SCROLL, y),
+            _ => Task::none(),
+        }
+    }
+
+    pub(super) fn keep_scrolls(&self) -> Task<Message> {
+        Task::batch([
+            self.scroll_to(self.at.get()),
+            scroll_list("library", self.lib_scroll.0),
+            scroll_list("queue", self.queue_y),
+        ])
     }
 }

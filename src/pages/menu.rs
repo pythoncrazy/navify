@@ -328,7 +328,7 @@ fn song_items(app: &App, songs: &[Song], remove_label: Option<&str>) -> Items {
             items.push(item(glyph, format!("Go to {kind}"), go(kind, id)));
         }
     }
-    let details = Message::Modal(song.id.clone(), SONG_DETAILS);
+    let details = Message::Modal(song.id.clone(), modal::SONG);
     items.extend([item(icon::INFO, "Show song details", details), None]);
     items.push(submenu(icon::STAR, "Rate", RATE));
     items
@@ -375,8 +375,8 @@ fn own_playlist_items(app: &App, playlist: &Playlist) -> Items {
         let flip = Message::EditPlaylist(playlist.id.clone(), name, comment, !playlist.public);
         let create = Message::CreatePlaylist(String::new(), Vec::new());
         items.extend([
-            item(icon::PENCIL, "Edit details", dialog(EDIT_PLAYLIST)),
-            item(icon::MINUS, "Delete", dialog(DELETE_PLAYLIST)),
+            item(icon::PENCIL, "Edit details", dialog(modal::EDIT)),
+            item(icon::MINUS, "Delete", dialog(modal::DELETE)),
             None,
             item(icon::MUSIC, "Create playlist", create),
             None,

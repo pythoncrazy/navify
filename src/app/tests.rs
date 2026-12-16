@@ -408,14 +408,14 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     };
     assert_eq!(duration(&a), Some(30.0));
     assert_eq!(
-        rows(send(&mut a, [star(SONGS, &["a"], false)]), "liked").len(),
+        rows(send(&mut a, [star(SONG, &["a"], false)]), "liked").len(),
         1
     );
     assert_eq!(duration(&a), Some(15.0));
-    let _ = a.update(star(ALBUMS, &["a"], true));
-    assert_eq!(a.star_state(ALBUMS, "a"), Some(true));
-    assert_eq!(a.star_state(SONGS, "a"), Some(false));
-    assert_eq!(a.star_state(ARTISTS, "a"), None);
+    let _ = a.update(star(ALBUM, &["a"], true));
+    assert_eq!(a.star_state(ALBUM, "a"), Some(true));
+    assert_eq!(a.star_state(SONG, "a"), Some(false));
+    assert_eq!(a.star_state(ARTIST, "a"), None);
     assert_eq!(playing(&a), "a");
     let page = (playlist("p", ""), vec![song("b"), song("a"), song("b")]);
     put(&mut a, MIX, page);
@@ -565,13 +565,16 @@ async fn the_index_answers_searches_and_keeps_likes() {
     loaded(&mut a, "search:Z", Trio::default());
     let kept = a.data::<Trio>("search:Z").expect("local match kept");
     assert_eq!(&*kept.2.first().expect("a song").id, "a");
+    let _ = a.type_search("z".into(), 2, false);
+    drop(a.refresh_pages(true));
+    assert!(a.data::<Trio>("search:z").is_some(), "quick search");
     let current = a.current_song().expect("playing").clone();
     let id = current.id.clone();
     a.starred.insert(id.clone(), false);
     loaded(&mut a, "lib", lib(vec![], vec![current]));
     let track = a.current_song().expect("playing");
     assert!(a.is_starred(&id, track.starred));
-    assert_eq!(a.star_state(ALBUMS, &id), Some(false));
+    assert_eq!(a.star_state(ALBUM, &id), Some(false));
     let indexed = a.catalog.as_ref().expect("catalog").song(&id);
     assert!(std::ptr::eq(track, indexed.expect("song")));
     loaded(&mut a, "lib", Lib::default());
@@ -588,12 +591,12 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     put(&mut a, "lib", lib);
     put(&mut a, "songs", (songs("bd"), 2usize));
     for m in [
-        star(SONGS, &["b", "d", "b"], true),
-        star(SONGS, &["b"], false),
-        star(ALBUMS, &["b"], false),
-        star(ARTISTS, &["b"], false),
-        star(SONGS, &["a", "c"], false),
-        star(SONGS, &ids, false),
+        star(SONG, &["b", "d", "b"], true),
+        star(SONG, &["b"], false),
+        star(ALBUM, &["b"], false),
+        star(ARTIST, &["b"], false),
+        star(SONG, &["a", "c"], false),
+        star(SONG, &ids, false),
     ] {
         a.toast = None;
         let t = a.update(m);
@@ -606,7 +609,7 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
         assert!(a.is_starred("b", true) && !a.is_starred("d", false));
     }
     for (id, on) in [("d", true), ("b", false)] {
-        let toggles = [on, !on].map(|on| a.update(star(SONGS, &[id], on)));
+        let toggles = [on, !on].map(|on| a.update(star(SONG, &[id], on)));
         let rates = [3, 5].map(|n| a.update(Message::Rate(id.into(), n)));
         let all = Task::batch(toggles.into_iter().chain(rates));
         drain(&mut a, all, |_| false).await;
@@ -1036,13 +1039,13 @@ async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     let _ = a.update(Message::Panel(panel::ADD));
     assert!(a.panel == 0 && a.song_finder.is_none());
     a.selection = Some(("settings".into(), 1));
-    let _ = a.update(star(SONGS, &["a"], true));
+    let _ = a.update(star(SONG, &["a"], true));
     assert_eq!(a.selection, Some(("settings".into(), 1)));
     a.full = true;
     let _ = a.update(nav("liked"));
     assert!(!a.full && a.route == "liked");
     a.selection = Some(("liked".into(), 0));
-    let _ = a.update(star(SONGS, &["a"], false));
+    let _ = a.update(star(SONG, &["a"], false));
     assert!(a.selection.is_none());
     assert!(matches!(crate::view::go("album", ""), Message::Noop));
     put(&mut a, MIX, "Failed".to_string());
@@ -1199,7 +1202,7 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     let _ = a.update(Message::Nav("liked".into()));
     let old = a.cache["lib"].1.clone();
     let likes = [(&["a", "b", "a", "c"][..], true), (&["b"], false)];
-    send(&mut a, likes.map(|(ids, on)| star(SONGS, ids, on)));
+    send(&mut a, likes.map(|(ids, on)| star(SONG, ids, on)));
     let old = old.downcast_ref::<Lib>().expect("snapshot");
     assert!(old.songs.is_empty());
     assert_eq!(rows(&a, "liked"), "ca");
@@ -1216,4 +1219,14 @@ fn a_genre_tile_uses_the_cover_of_an_album_with_several_genres() {
     loaded(&mut a, "lib", lib);
     let cover = |name| crate::pages::genre_cover(&a, name);
     assert_eq!((cover("Jazz"), cover("Folk")), (Some("a"), None));
+}
+
+#[tokio::test]
+async fn the_queue_panel_counts_the_hidden_songs() {
+    let mut a = player_app();
+    for (count, text) in [(102, "1 more song"), (103, "2 more songs")] {
+        a.queue = vec![song("a"); count].into();
+        let mut panel = iced_test::simulator(crate::pages::queue_panel(&a));
+        panel.find(text).expect(text);
+    }
 }

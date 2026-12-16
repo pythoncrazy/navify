@@ -2,9 +2,6 @@ use tokio::sync::{oneshot, watch};
 
 use super::*;
 
-pub(super) const ARTISTS: usize = 0;
-pub(super) const ALBUMS: usize = 1;
-pub(super) const SONGS: usize = 2;
 const RATINGS: usize = 3;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
@@ -86,7 +83,7 @@ impl App {
     }
 
     pub fn is_starred(&self, id: &str, server: bool) -> bool {
-        self.star_state(SONGS, id).unwrap_or(server)
+        self.star_state(SONG, id).unwrap_or(server)
     }
 
     fn edit_playlist(&mut self, id: &str, edit: impl Fn(&mut Playlist)) {
@@ -342,7 +339,7 @@ impl App {
 
     pub(super) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Effect {
         self.menu = None;
-        if self.route == "liked" && !on && kind == SONGS {
+        if self.route == "liked" && !on && kind == SONG {
             self.deselect();
             self.hover.take_if(|h| h.starts_with("liked#"));
         }
@@ -360,11 +357,11 @@ impl App {
             };
         }
         let flags: Vec<Option<bool>> = match kind {
-            ARTISTS => {
+            ARTIST => {
                 let artists = ids.iter().map(|id| self.find_artist(id));
                 artists.map(add_to!(items.0, usize::MAX)).collect()
             }
-            ALBUMS => {
+            ALBUM => {
                 let albums = ids.iter().map(|id| self.find_album(id));
                 albums.map(add_to!(items.1, usize::MAX)).collect()
             }
@@ -381,7 +378,7 @@ impl App {
         let edited = edited.collect();
         self.star(kind, &ids, on, &mut items);
         let mut kinds: [Vec<Id>; 3] = Default::default();
-        kinds[SONGS - kind] = ids;
+        kinds[SONG - kind] = ids;
         let send = |s: Session| async move { s.star(&kinds, on).await };
         let fail = "Could not update Your Library.";
         self.change_items(edited, on.into(), send, fail, move |a, back| {
@@ -399,8 +396,8 @@ impl App {
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
             match kind {
-                ARTISTS => star_rows(&mut l.artists, &mut items.0, ids, on, |a| &a.id),
-                ALBUMS => star_rows(&mut l.albums, &mut items.1, ids, on, |a| &a.id),
+                ARTIST => star_rows(&mut l.artists, &mut items.0, ids, on, |a| &a.id),
+                ALBUM => star_rows(&mut l.albums, &mut items.1, ids, on, |a| &a.id),
                 _ => {
                     l.duration.take();
                     let songs = Arc::make_mut(&mut l.songs);

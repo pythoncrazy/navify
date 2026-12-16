@@ -1,9 +1,5 @@
 use super::*;
 
-pub const PLAYING_PANEL: u8 = 1;
-pub const QUEUE_PANEL: u8 = 2;
-pub const DEVICE_PANEL: u8 = 3;
-pub const ADD_PANEL: u8 = 4;
 const QUEUE_ROW: f32 = 64.0;
 
 fn panel_head<'a>(title: impl Into<El<'a>>, panel: u8) -> El<'a> {
@@ -49,11 +45,11 @@ fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'
     });
     let body = down![8; face, name, counts, biography].width(Fill);
     let card = container(down![0; top, body.padding(around)]).style(fill(ELEVATED, 8.0));
-    btn(card, Message::Modal(id.into(), ARTIST_DETAILS)).into()
+    btn(card, Message::Modal(id.into(), modal::ARTIST)).into()
 }
 
 fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
-    let all = more_link("Show all", Message::Modal(song.id.clone(), SONG_DETAILS));
+    let all = more_link("Show all", Message::Modal(song.id.clone(), modal::SONG));
     let main = song.artists.first().map(|a| &a.id);
     let rows = song.artists.iter().take(5).map(|a| {
         let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
@@ -102,7 +98,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         about_artist(app, id, name.into(), width)
     });
     let next = app.queue.get(app.real_at(app.index + 1)).map(|next| {
-        let open = more_link("Open queue", Message::Panel(QUEUE_PANEL));
+        let open = more_link("Open queue", Message::Panel(panel::QUEUE));
         let row = queue_row(app, next, Some(app.index + 1), width - 32.0);
         panel_card(down![12; row![bold("Next in queue", 16.0).width(Fill), open], row])
     });
@@ -114,7 +110,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let body = body.padding(Padding::new(16.0).top(0));
     let source = either(app.queue_name.is_empty(), &*song.album, &*app.queue_name);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
-    down![0; panel_head(source, PLAYING_PANEL), scroll(body)].into()
+    down![0; panel_head(source, panel::PLAYING), scroll(body)].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -175,7 +171,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let title = title.color(either(current, ACCENT, TEXT));
     let lines = down![2; title, byline(song, width - 100.0, SUB)];
     let line = across![12; art, lines.width(Fill), remove];
-    let movable = place.filter(|&n| n > app.index && app.panel == QUEUE_PANEL);
+    let movable = place.filter(|&n| n > app.index && app.panel == panel::QUEUE);
     let target = app.queue_drag.filter(|&(_, to)| Some(to) == movable);
     let is_above = target.is_some_and(|(from, to)| to < from);
     let is_below = target.is_some_and(|(from, to)| to > from);
@@ -217,22 +213,18 @@ pub fn device_panel(app: &App) -> El<'_> {
     });
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
-    let head = panel_head(bold("Connect", 16.0), DEVICE_PANEL);
+    let head = panel_head(bold("Connect", 16.0), panel::DEVICES);
     down![0; head, scroll(body.padding(padding::bottom(16)))].into()
 }
 
 pub fn add_panel(app: &App) -> El<'_> {
-    let head = panel_head(bold("Add to playlist", 16.0), ADD_PANEL);
+    let head = panel_head(bold("Add to playlist", 16.0), panel::ADD);
     let Some((playlist, songs)) = own_playlist(app) else {
         return head;
     };
     let field = song_finder(app, "pladd", 500.0).size(16);
     let field = container(field.padding(Padding::new(12.0).left(16)));
-    let has_find = app
-        .song_finder
-        .as_ref()
-        .is_some_and(|q| !q.trim().is_empty());
-    let label = (!has_find && add_songs(app).next().is_some())
+    let label = (finder_text(app).is_empty() && add_songs(app).next().is_some())
         .then(|| container(sub("Recently played", 14.0)).padding(Padding::new(16.0).bottom(8)));
     let width = app.right_w() - 152.0;
     let rows = add_songs(app).map(|song| {
@@ -262,7 +254,7 @@ pub fn queue_panel(app: &App) -> El<'_> {
         link_btn(tab.padding(padding::top(8)).width(Shrink), color, show).into()
     });
     let tabs = Row::with_children(tabs).spacing(24);
-    let head = container(panel_head(tabs, QUEUE_PANEL)).padding(padding::left(3));
+    let head = container(panel_head(tabs, panel::QUEUE)).padding(padding::left(3));
     if !app.recent_tab && app.queue.is_empty() {
         let hint = "Click \"Add to queue\" in the menu of a song to show it here.";
         let glyph = Some(icon(icon::LINES, 32.0).into());
@@ -324,6 +316,6 @@ fn queue_list(app: &App, width: f32) -> Column<'_, Message> {
         let clear = more_link("Clear queue", task(App::q_clear));
         container(across![0; title, clear]).padding(above)
     });
-    let more = (left > count).then(|| note(format!("{} more songs", left - count)));
+    let more = (left > count).then(|| note(plural((left - count) as u32, "more song")));
     down![0; current, next, list, more]
 }

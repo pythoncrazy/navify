@@ -39,8 +39,12 @@ pub(super) fn own_playlist(app: &App) -> Option<&PlaylistPage> {
     page.filter(|(playlist, _)| app.owns(playlist))
 }
 
+pub(super) fn finder_text(app: &App) -> &str {
+    app.song_finder.as_deref().unwrap_or("").trim()
+}
+
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
-    let find = app.song_finder.as_deref().unwrap_or("").trim();
+    let find = finder_text(app);
     let found = app.data::<Trio>(&format!("search:{find}"));
     let found = found.map_or(&[][..], |(_, _, songs)| songs);
     let songs = either(find.is_empty(), &app.recent[..], found);
@@ -48,8 +52,7 @@ pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
 }
 
 pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
-    let find = app.song_finder.as_deref().unwrap_or("").trim();
-    add_songs(app).take(if find.is_empty() { 0 } else { 10 })
+    add_songs(app).take(either(finder_text(app).is_empty(), 0, 10))
 }
 
 pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
@@ -111,7 +114,7 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
     let id = id.filter(|id| app.playlist(id).is_some_and(|p| app.owns(p)));
     let edit = |content: El<'a>| {
         let Some(id) = id else { return content };
-        let edit = mouse_area(content).on_press(Message::Modal(id.into(), EDIT_PLAYLIST));
+        let edit = mouse_area(content).on_press(Message::Modal(id.into(), modal::EDIT));
         edit.interaction(iced::mouse::Interaction::Pointer).into()
     };
     let kind = || container(txt(page.kind, 14.0)).padding(padding::left(2).bottom(6));
@@ -190,9 +193,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     });
     let links = Row::with_children(links).height(24).align_y(Center);
     let count = plural(album.song_count, "song");
-    let year = (album.year > 0).then(|| format!("{DOT}{}", album.year));
-    let year = year.unwrap_or_default();
-    let rest = format!("{year}{DOT}{count}, {}", fmt_long(album.duration));
+    let rest = format!("{DOT}{}{count}, {}", year(album), fmt_long(album.duration));
     let lead = across![8; face, links];
     let liked = app.star_state(ALBUM, &album.id).unwrap_or(album.starred);
     let heart = heart_btn(ALBUM, &album.id, liked, 32.0);
@@ -314,9 +315,9 @@ pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
 }
 
 fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
-    let in_panel = app.panel == ADD_PANEL;
+    let in_panel = app.panel == panel::ADD;
     if !required && (in_panel || app.song_finder.is_none()) {
-        let open = (!in_panel).then_some(Message::Panel(ADD_PANEL));
+        let open = (!in_panel).then_some(Message::Panel(panel::ADD));
         let more = press(bold("Find more", 14.0), 0, theme::link(TEXT), open);
         return container(more).padding([16.0, PAD]).into();
     }
@@ -371,10 +372,10 @@ fn playlist_tools<'a>(app: &App, playlist: &Playlist) -> El<'a> {
         let style = theme::solid(shades, either(on, BG, TEXT));
         press(label, Padding::new(6.0).left(12).right(16), style, message)
     };
-    let adds = app.panel == ADD_PANEL;
+    let adds = app.panel == panel::ADD;
     let add = app.owns_playlist(&app.route);
-    let add = add.then(|| tool(icon::PLUS, "Add", adds, Message::Panel(ADD_PANEL)));
-    let edit = Message::Modal(playlist.id.clone(), EDIT_PLAYLIST);
+    let add = add.then(|| tool(icon::PLUS, "Add", adds, Message::Panel(panel::ADD)));
+    let edit = Message::Modal(playlist.id.clone(), modal::EDIT);
     let edit = tool(icon::PENCIL, "Name & details", false, edit);
     let tools = container(row![add, edit].spacing(8));
     tools.padding(Padding::new(PAD).top(6).bottom(6)).into()

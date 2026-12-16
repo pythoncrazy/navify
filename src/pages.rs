@@ -8,13 +8,12 @@ use iced::{border, color, gradient, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
-    App, Home, LARGE, Lib, Login, Menu, MenuKind, Message, Rows, act, contains, pressed_mods, set,
-    task,
+    ALBUM, ARTIST, App, Home, LARGE, Lib, Login, Menu, MenuKind, Message, PLAYLIST, Rows, SONG,
+    act, contains, modal, panel, pressed_mods, set, task,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
 use crate::theme::{across, down, fill, icon, link_btn, pairs, press, square, sub, tint, txt};
-use crate::view::dialog::{ARTIST_DETAILS, DELETE_PLAYLIST, EDIT_PLAYLIST, SONG_DETAILS};
 use crate::view::{El, Input, Mode, SONGS_BG, album_of, art, artists_line, back, bands, btn};
 use crate::view::{
     byline, cover, fmt_dur, fmt_long, fmt_n, focus_btn, go, grow, hovered, icon_btn, large_cover,
@@ -39,11 +38,6 @@ type AlbumPage = (Album, Vec<Song>);
 type ArtistPage = (Artist, Vec<Album>);
 type PlaylistPage = (Playlist, Vec<Song>);
 type SongsPage = (Vec<Song>, usize);
-
-pub const ARTIST: usize = 0;
-pub const ALBUM: usize = 1;
-pub const SONG: usize = 2;
-pub const PLAYLIST: usize = 3;
 
 pub const PAD: f32 = 24.0;
 pub const PAGE: f32 = 1955.0;

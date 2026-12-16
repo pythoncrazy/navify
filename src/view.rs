@@ -13,9 +13,10 @@ use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Info, Playlist, Song};
 use crate::app::{
-    App, DOWN, LARGE, Lib, Menu, MenuKind, Message, act, contains, key_label, pressed_mods, set,
+    ARTIST, App, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, contains, key_label, modal,
+    panel, pressed_mods, set,
 };
-use crate::pages::{self, ADD_PANEL, ARTIST, DEVICE_PANEL, DOT, PLAYING_PANEL, QUEUE_PANEL, SONG};
+use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
 use crate::theme::{across, bold, down, either, ell, fill, icon, link_btn, square, sub, tint, txt};
 use crate::{app::task, theme::fill::HEART};
@@ -394,7 +395,7 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
 
 fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
     let modal = app.modal.as_ref().map(|(id, kind)| {
-        let asks = matches!(*kind, dialog::DELETE_PLAYLIST | dialog::REPLACE_QUEUE);
+        let asks = matches!(*kind, modal::DELETE | modal::REPLACE_QUEUE);
         let dim = either(asks, 0.5, 0.7);
         let card = shield(dialog::modal(app, id, *kind), Message::Noop);
         stack![scrim(BG.scale_alpha(dim)), container(card).center(Fill)].into()
@@ -462,12 +463,12 @@ fn panels(app: &App) -> Row<'_, Message> {
     };
     let panels = row![gap(), library::lib_panel(app), grip(0), main_page(app)];
     let panel = match app.panel {
-        PLAYING_PANEL => pages::now_playing(app),
-        QUEUE_PANEL => pages::queue_panel(app),
-        DEVICE_PANEL => pages::device_panel(app),
-        ADD_PANEL => pages::add_panel(app),
+        panel::PLAYING => pages::now_playing(app),
+        panel::QUEUE => pages::queue_panel(app),
+        panel::DEVICES => pages::device_panel(app),
+        panel::ADD => pages::add_panel(app),
         _ => {
-            let show = icon_btn(icon::LEFT, 16.0, Message::Panel(PLAYING_PANEL));
+            let show = icon_btn(icon::LEFT, 16.0, Message::Panel(panel::PLAYING));
             let show = container(tip(show, "Show Now Playing view", Left));
             return panels.push(gap()).push(show.center_x(40).center_y(Fill));
         }

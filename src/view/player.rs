@@ -17,7 +17,7 @@ fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
     let art = cover(app, &song.cover, 56.0, false);
     let title = theme::ulink(&*song.title, width, 14.0, Medium, TEXT, album_of(song));
     let lines = across![12; down![2; title, artists_line(&song.artists, 12.0, width, SUB)], like];
-    across![16; btn(art, Message::Panel(PLAYING_PANEL)), lines].into()
+    across![16; btn(art, Message::Panel(panel::PLAYING)), lines].into()
 }
 
 fn progress(app: &App, duration: f32) -> El<'_> {
@@ -104,8 +104,8 @@ fn tools(app: &App, room: f32) -> El<'_> {
         true => Message::Nav("home".into()),
     };
     let idle = either(hovered(app, "queue"), TEXT, SUB);
-    let queue = glyph(icon::LINES).color(either(app.panel == QUEUE_PANEL, ACCENT, idle));
-    let queue = mouse_area(panel(queue, QUEUE_PANEL, "Queue"));
+    let queue = glyph(icon::LINES).color(either(app.panel == panel::QUEUE, ACCENT, idle));
+    let queue = mouse_area(panel(queue, panel::QUEUE, "Queue"));
     let pages = (!app.full).then(|| {
         let lyrics = song.map(|_| toggle(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
         row![lyrics, track_hover(queue, "queue".into(), None)]
@@ -114,7 +114,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let has_device = free >= 56.0;
     let free = either(has_device, free, free + 36.0);
     let device = glyph(icon::DEVICE);
-    let device = has_device.then(|| panel(device, DEVICE_PANEL, "Connect to a device"));
+    let device = has_device.then(|| panel(device, panel::DEVICES, "Connect to a device"));
     let volume = either(app.muted, 0.0, app.volume);
     let speaker = match volume {
         0.5.. => icon::VOL2,

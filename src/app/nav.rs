@@ -64,11 +64,11 @@ impl App {
         let pages = self.request_all(self.page_keys());
         let key = self.key_of(&route);
         self.seeds.extend(self.seed(&key).map(|page| (key, page)));
-        let window = self.full.then(|| self.set_full(false)).flatten();
-        let discs = self.disc_load();
         self.lyric |= route == "lyrics";
         let offset = self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0);
-        let scroll = (route != "lyrics").then(|| self.scroll_to(offset));
+        let scroll = self.scroll_to(offset);
+        let window = self.full.then(|| self.set_full(false)).flatten();
+        let discs = self.disc_load();
         let system = || Task::batch([scan_devices(), self.disk(None)]);
         batch![
             pages,
@@ -117,9 +117,10 @@ impl App {
         };
         field.clone_from(&text);
         (self.search_stop[i], self.quick_row) = (None, 0);
+        let top = (i == 2).then(|| scroll_list("quick list", 0.0));
         let query = text.trim();
         if i > 0 && query.is_empty() {
-            return None;
+            return top;
         }
         let key = format!("search:{query}");
         let wait = !submit
@@ -142,10 +143,10 @@ impl App {
             }
         };
         let Some(session) = self.session.clone().filter(|_| wait) else {
-            return run(self);
+            return batch![top, run(self)];
         };
         let delay = later(SEARCH_DELAY, reply(session, run));
-        Some(stoppable(delay, &mut self.search_stop[i]))
+        batch![top, stoppable(delay, &mut self.search_stop[i])]
     }
 
     pub(super) fn warm_page(&mut self, route: String) -> Effect {

@@ -2,22 +2,13 @@ use super::*;
 use crate::pages::Found;
 use iced::widget::text::{Rich, Span};
 
-pub const EDIT_PLAYLIST: u8 = 1;
-pub const DELETE_PLAYLIST: u8 = 2;
-pub const SHORTCUTS: u8 = 3;
-pub const REPLACE_QUEUE: u8 = 4;
-pub const SONG_DETAILS: u8 = 5;
-pub const ARTIST_DETAILS: u8 = 6;
-pub const ADD_DUPLICATES: u8 = 7;
-pub const QUICK_SEARCH: u8 = 8;
-
 pub(super) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     match kind {
-        SHORTCUTS => shortcuts(app),
-        SONG_DETAILS => song_details(app, id),
-        ARTIST_DETAILS => artist_details(app, id),
-        QUICK_SEARCH => quick_search(app),
-        DELETE_PLAYLIST | REPLACE_QUEUE | ADD_DUPLICATES => confirm(app, id, kind),
+        modal::SHORTCUTS => shortcuts(app),
+        modal::SONG => song_details(app, id),
+        modal::ARTIST => artist_details(app, id),
+        modal::QUICK => quick_search(app),
+        modal::DELETE | modal::REPLACE_QUEUE | modal::DUPLICATE => confirm(app, id, kind),
         _ => edit_playlist(app, id),
     }
 }
@@ -224,7 +215,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let name = strong(app.playlist(id).map_or("", |p| p.name.as_str()));
     let cancel = ("Cancel", Message::MenuClose);
     let (title, message, cancel, accept) = match (kind, &app.held_message) {
-        (ADD_DUPLICATES, Some(Message::AddToPlaylist(playlist, ids))) => {
+        (modal::DUPLICATE, Some(Message::AddToPlaylist(playlist, ids))) => {
             let saved = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{playlist}"));
             let songs = saved.map_or(&[][..], |(_, songs)| songs);
             let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
@@ -240,22 +231,22 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             let message = vec![what, name, Span::new(".")];
             ("Already added", message, (all, Message::Confirm), accept)
         }
-        (DELETE_PLAYLIST, _) => {
+        (modal::DELETE, _) => {
             let (start, middle) = (Span::new("This will delete "), Span::new(" from "));
             let message = vec![start, name, middle, strong("Your Library.")];
             let delete = ("Delete", Message::DeletePlaylist(id.into()));
             ("Delete from Your Library?", message, cancel, delete)
         }
         _ => {
-            let count = app.queue.len();
-            let message = format!("This removes the {count} songs that are in the queue now.");
+            let count = pages::plural(app.queue.len() as u32, "song");
+            let message = format!("This removes {count} from the queue.");
             let replace = ("Replace", Message::Confirm);
             let message = vec![Span::new(message)];
             ("Replace the queue?", message, cancel, replace)
         }
     };
     let (shades, color) = match kind {
-        DELETE_PLAYLIST => ([color!(0xe91429), color!(0xd81326), color!(0xa60e1d)], TEXT),
+        modal::DELETE => ([color!(0xe91429), color!(0xd81326), color!(0xa60e1d)], TEXT),
         _ => ([ACCENT, theme::ACCENT_HOVER, theme::ACCENT_DARK], BG),
     };
     let cancel = answer(cancel.0, [CLEAR; 3], BG, 0, cancel.1);

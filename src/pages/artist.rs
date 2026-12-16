@@ -24,9 +24,13 @@ pub(super) fn has_group(albums: &[Album], group: &str) -> bool {
     group == "all" || albums.iter().any(|a| release_kind(a).1 == group)
 }
 
-fn year_kind(album: &Album) -> String {
+pub(super) fn year(album: &Album) -> String {
     let year = (album.year > 0).then(|| format!("{}{DOT}", album.year));
-    year.unwrap_or_default() + release_kind(album).0
+    year.unwrap_or_default()
+}
+
+fn year_kind(album: &Album) -> String {
+    year(album) + release_kind(album).0
 }
 
 type Release<'a> = (&'a Album, f32, f32);
@@ -176,9 +180,8 @@ fn release_head<'a>(app: &'a App, album: &'a Album, key: &str) -> El<'a> {
     let open = Message::Nav(key.into());
     let width = app.main_w() - 3.0 * PAD - 168.0;
     let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
-    let year = (album.year > 0).then(|| format!("{DOT}{}", album.year));
-    let (year, count) = (year.unwrap_or_default(), plural(album.song_count, "song"));
-    let meta = format!("{}{year}{DOT}{count}", release_kind(album).0);
+    let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
+    let meta = format!("{kind}{DOT}{}{count}", year(album));
     let info = down![8; name, sub(meta, 14.0), Space::new().height(Fill), tools];
     let info = info.height(COVER).padding(padding::bottom(8));
     let art = btn(cover(app, &album.cover, COVER, false), open);
@@ -312,7 +315,7 @@ fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
     let shadow = shadow.width(width).height(ABOUT_HEIGHT);
     let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);
     let card = stack![back, photo, shadow, lines];
-    let card = btn(card, Message::Modal(artist.id.clone(), ARTIST_DETAILS));
+    let card = btn(card, Message::Modal(artist.id.clone(), modal::ARTIST));
     down![8; heading("About", None), container(card).padding([0.0, PAD])].into()
 }
 

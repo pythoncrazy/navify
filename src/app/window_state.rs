@@ -34,17 +34,18 @@ impl App {
             ..Default::default()
         });
         self.window.id = Some(id);
-        let scrolls = [self.at.get(), self.lib_scroll.0, self.queue_y];
+        let scrolls = self.keep_scrolls();
         let handle = open.then(|id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
                 _ => 0,
             })
         });
-        handle.map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize, scrolls)))
+        let opened = handle.map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize)));
+        opened.chain(scrolls)
     }
 
-    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool, scrolls: [f32; 3]) -> Effect {
+    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool) -> Effect {
         if self.window.id != Some(id) {
             return None;
         }
@@ -54,9 +55,6 @@ impl App {
                 Err(e) => eprintln!("The tray icon is not available. {e}"),
             }
         }
-        let lists = [crate::view::SCROLL, "library", "queue"].into_iter();
-        let lists = lists.zip(scrolls);
-        let scroll = lists.map(|(list, y)| op::scroll_to(list, AbsoluteOffset { x: 0.0, y }));
         let no_media = self.media.is_none();
         let media = no_media.then(|| self.media_init(hwnd)).flatten();
         let st = &self.cfg.settings;
@@ -69,7 +67,7 @@ impl App {
             Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
         });
         let maximize = self.window.maximized.then(|| window::maximize(id, true));
-        batch![Task::batch(scroll), minimize.flatten(), media, maximize]
+        batch![minimize.flatten(), media, maximize]
     }
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
@@ -169,6 +167,7 @@ impl App {
         self.full = on;
         self.window.full_size.take_if(|_| !on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
-        self.window.id.map(|id| set_mode(id, mode))
+        let lists = (!on).then(|| self.keep_scrolls());
+        batch![self.window.id.map(|id| set_mode(id, mode)), lists]
     }
 }

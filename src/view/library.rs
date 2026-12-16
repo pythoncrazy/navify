@@ -296,8 +296,9 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
         theme::chip_btn(name, app.lib_filter == filter, flip)
     });
     let chips = full(Row::with_children(chips).spacing(8).into());
-    let head = container(lib_head(app)).padding(Padding::new(8.0).bottom(either(mini, 3, 4)));
-    let body = down![12; head, chips, down![8; full(lib_tools(app)), lib_list(app)]].padding(8);
+    let head = container(lib_head(app)).padding(Padding::new(8.0).bottom(either(mini, 7, 4)));
+    let head = down![12; head, chips, full(lib_tools(app))];
+    let body = down![8; head, lib_list(app)].padding(8);
     let body = container(body).width(app.library_width()).height(Fill);
     let enter = act(|a| {
         let inside = a.hover.take().filter(|h| h.starts_with("lib"));
