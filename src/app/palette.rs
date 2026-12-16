@@ -1,9 +1,8 @@
 use iced::Color;
 use image::{DynamicImage, GenericImageView};
 
-const SIDE: u32 = 64;
+const SIDE: u32 = 112;
 const SWATCHES: usize = 16;
-const STRONG: [f32; 3] = [0.35, 1.0, 1.0];
 
 struct Group<'a> {
     volume: u32,
@@ -64,10 +63,6 @@ fn usable(color: [f32; 3]) -> bool {
     light > 0.05 && light < 0.95 && !((10.0..=37.0).contains(&hue) && saturation <= 0.82)
 }
 
-fn yellow(color: [f32; 3]) -> bool {
-    (37.0..70.0).contains(&hsl(color).0)
-}
-
 pub(super) fn accent(img: &DynamicImage) -> Color {
     let mut samples = Vec::with_capacity((SIDE * SIDE) as usize);
     if img.width() > 0 && img.height() > 0 {
@@ -96,46 +91,33 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
         }
         groups.extend(group.split());
     }
-    let swatches: Vec<([f32; 3], f32)> = groups
-        .iter()
-        .filter(|group| !group.colors.is_empty())
-        .map(|group| {
-            let count = group.count();
-            let mean = [0, 1, 2].map(|i| {
-                let total: u32 = group.colors.iter().map(|c| u32::from(c.0[i]) * c.1).sum();
-                ((total + count / 2) / count) as u8
-            });
-            (rgb(mean), count as f32)
-        })
-        .filter(|swatch| usable(swatch.0))
-        .collect();
-
-    let colorful = swatches.iter().filter(|swatch| {
-        let (_, saturation, light) = hsl(swatch.0);
-        light < 0.8 || saturation >= 0.25
+    let swatches = groups.iter().filter(|group| !group.colors.is_empty());
+    let swatches = swatches.map(|group| {
+        let count = group.count();
+        let mean = [0, 1, 2].map(|i| {
+            let total: u32 = group.colors.iter().map(|c| u32::from(c.0[i]) * c.1).sum();
+            ((total + count / 2) / count) as u8
+        });
+        (rgb(mean), count as f32)
     });
-    let top = colorful.map(|swatch| swatch.1).fold(0.0, f32::max);
-    let pick = |allowed: fn([f32; 3]) -> bool, light: [f32; 3], saturation: [f32; 3]| {
-        swatches
-            .iter()
-            .filter(|&&(color, count)| count >= top * 0.1 && allowed(color))
-            .filter_map(|&(color, count)| {
-                let (_, s, l) = hsl(color);
-                let fits = (saturation[0]..=saturation[2]).contains(&s)
-                    && (light[0]..=light[2]).contains(&l);
-                let score = (1.0 - (s - saturation[1]).abs()) * 0.24
-                    + (1.0 - (l - light[1]).abs()) * 0.52
-                    + (count / top).min(1.0) * 0.24;
-                fits.then_some((score, color))
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|best| best.1)
+    let swatches: Vec<_> = swatches.filter(|swatch| usable(swatch.0)).collect();
+    let top = swatches.iter().map(|swatch| swatch.1).fold(0.0, f32::max);
+    let score = |&(color, count): &([f32; 3], f32)| {
+        let (hue, saturation, light) = hsl(color);
+        let share = count / top;
+        if !(0.2..=0.8).contains(&light) {
+            return share - 10.0;
+        }
+        let warm = if (25.0..=65.0).contains(&hue) {
+            0.2
+        } else {
+            0.0
+        };
+        0.2 * (share / 0.3).min(1.0)
+            - 0.3 * (saturation - 0.9).abs()
+            - 0.5 * (light - 0.45).abs()
+            - warm
     };
-    let dark = |c| Color::from(c).relative_luminance() <= 0.31;
-    pick(dark, [0.3, 0.5, 0.7], STRONG)
-        .or_else(|| pick(dark, [0.0, 0.26, 0.45], STRONG))
-        .or_else(|| pick(|c| !yellow(c), [0.3, 0.74, 1.0], STRONG))
-        .or_else(|| pick(yellow, [0.3, 0.74, 1.0], STRONG))
-        .or_else(|| pick(|_| true, [0.15, 0.26, 0.45], [0.05, 0.3, 0.4]))
-        .map_or(Color::from_rgb8(83, 83, 83), Color::from)
+    let best = swatches.iter().max_by(|a, b| score(a).total_cmp(&score(b)));
+    best.map_or(Color::from_rgb8(83, 83, 83), |swatch| swatch.0.into())
 }

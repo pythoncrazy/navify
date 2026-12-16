@@ -1245,7 +1245,7 @@ def prepare_tray():
     cover = playing_cover()
     cover.parent.mkdir(parents=True, exist_ok=True)
     cover.write_bytes(icon_png)
-    (cover.parent / "colors").write_text("s1 ff0000\n")
+    (cover.parent / "accents").write_text("s1 ff0000\n")
     settings.update(tray=True, notify=True)
 
 

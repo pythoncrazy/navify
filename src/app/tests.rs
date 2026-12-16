@@ -197,6 +197,12 @@ fn the_header_color_keeps_white_text_readable() {
     assert_eq!(color(&[(48, yellow), (64, red)]), [216, 48, 56, 255]);
     assert_eq!(color(&[(36, yellow), (64, sky)]), [136, 200, 232, 255]);
     assert_eq!(color(&[(64, yellow)]), [240, 184, 24, 255]);
+    let (pink, orange, blue) = ([224, 112, 120], [240, 168, 96], [8, 120, 176]);
+    assert_eq!(
+        color(&[(26, pink), (52, orange), (64, blue)]),
+        [8, 120, 176, 255]
+    );
+    assert_eq!(color(&[(64, [0; 3])]), [83, 83, 83, 255]);
     let near = |c: Color, want: [u8; 3]| {
         let c = c.into_rgba8();
         let off = (0..3).map(|i| c[i].abs_diff(want[i])).max();

@@ -249,7 +249,7 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Vec<Loaded<Decode
     let _one = ONE.acquire().await.expect("the decode semaphore is open");
     let s = s.clone();
     off(move || {
-        let file = s.cover_file("", 0).with_file_name("colors");
+        let file = s.cover_file("", 0).with_file_name("accents");
         let mut colors = COLORS.lock().expect("color lock");
         if colors.0 != file {
             *colors = (file.clone(), read_colors(&file));
