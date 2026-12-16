@@ -154,15 +154,8 @@ const AGE: u64 = 30;
 
 #[derive(Debug, Default)]
 struct Cache {
-    entries: FxHashMap<raster::Id, Slot>,
+    entries: FxHashMap<raster::Id, (u64, Option<Entry>)>,
     frame: u64,
-}
-
-// An image that does not decode has no entry.
-#[derive(Debug)]
-struct Slot {
-    last_use: u64,
-    entry: Option<Entry>,
 }
 
 impl Cache {
@@ -170,10 +163,9 @@ impl Cache {
         &mut self,
         handle: &raster::Handle,
     ) -> Result<&mut Entry, raster::Error> {
-        let last_use = self.frame;
-        let slot = match self.entries.entry(handle.id()) {
-            hash_map::Entry::Occupied(slot) => slot.into_mut(),
-            hash_map::Entry::Vacant(slot) => {
+        let (seen, entry) = match self.entries.entry(handle.id()) {
+            hash_map::Entry::Occupied(e) => e.into_mut(),
+            hash_map::Entry::Vacant(e) => {
                 let entry = match decode(handle) {
                     Ok(pixels) => Entry {
                         size: Size::new(pixels.width(), pixels.height()),
@@ -182,29 +174,23 @@ impl Cache {
                     },
                     Err(err) => {
                         if !matches!(err, raster::Error::Empty) {
-                            let _ = slot.insert(Slot {
-                                last_use,
-                                entry: None,
-                            });
+                            let _ = e.insert((self.frame, None));
                         }
                         return Err(err);
                     }
                 };
-                slot.insert(Slot {
-                    last_use,
-                    entry: Some(entry),
-                })
+                e.insert((self.frame, Some(entry)))
             }
         };
-        slot.last_use = last_use;
-        slot.entry.as_mut().ok_or(raster::Error::Empty)
+        *seen = self.frame;
+        entry.as_mut().ok_or(raster::Error::Empty)
     }
 
     fn trim(&mut self) {
         let frame = self.frame;
 
-        self.entries.retain(|_, slot| {
-            if let Some(entry) = &mut slot.entry {
+        self.entries.retain(|_, (seen, entry)| {
+            if let Some(entry) = entry {
                 entry.scaled.retain(|copy| copy.last_use + AGE > frame);
 
                 if !std::mem::take(&mut entry.keep) {
@@ -212,7 +198,7 @@ impl Cache {
                 }
             }
 
-            slot.last_use + AGE > frame
+            *seen + AGE > frame
         });
 
         self.frame += 1;
