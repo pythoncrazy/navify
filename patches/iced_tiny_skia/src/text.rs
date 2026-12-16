@@ -1,7 +1,7 @@
 use crate::core::alignment;
 use crate::core::text::Alignment;
 use crate::core::{Color, Point, Rectangle, Size, Transformation};
-use crate::engine::{Area, meet, touches};
+use crate::engine::Area;
 use crate::graphics::text::{Text, cache, cosmic_text, font_system};
 use rustc_hash::FxHashMap;
 
@@ -89,10 +89,10 @@ impl Pipeline {
         pixels: &mut tiny_skia::PixmapMut<'_>,
         area: Area,
     ) {
-        let Some(clip) = ink(text).map(|ink| meet(area, ink * scale)) else {
+        let Some(clip) = ink(text).map(|ink| area.meet(ink * scale)) else {
             return;
         };
-        if !touches(clip, area) {
+        if !clip.touches(area) {
             return;
         }
         let mut fonts = font_system().write().expect("Write font system");
@@ -209,10 +209,7 @@ fn draw(
                 .expect("Create glyph pixel map");
 
                 let opacity = color.a
-                    * glyph
-                        .color_opt
-                        .map(|c| c.a() as f32 / 255.0)
-                        .unwrap_or(1.0);
+                    * glyph.color_opt.map_or(1.0, |c| c.a() as f32 / 255.0);
 
                 let x = physical_glyph.x + placement.left;
                 let y = physical_glyph.y - placement.top
@@ -318,12 +315,12 @@ pub(crate) fn blit(
     y: i32,
     glyph: tiny_skia::PixmapRef<'_>,
     opacity: f32,
-    [cx0, cy0, cx1, cy1]: Area,
+    clip: Area,
 ) {
     let (w, h) = (pixels.width() as i32, pixels.height() as i32);
     let (gw, gh) = (glyph.width() as i32, glyph.height() as i32);
-    let (x0, x1) = (x.max(0).max(cx0), (x + gw).min(w).min(cx1));
-    let (y0, y1) = (y.max(0).max(cy0), (y + gh).min(h).min(cy1));
+    let (x0, x1) = (x.max(0).max(clip.left), (x + gw).min(w).min(clip.right));
+    let (y0, y1) = (y.max(0).max(clip.top), (y + gh).min(h).min(clip.bottom));
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -374,7 +371,8 @@ fn partial_redraw_does_not_darken_the_first_letter() {
         clip_bounds: Rectangle::INFINITE,
         transformation: Transformation::IDENTITY,
     };
-    Pipeline::default().draw(&paragraph, Transformation::IDENTITY, &mut frame.as_mut(), [21, 8, 181, 40]);
+    let clip = Area { left: 21, top: 8, right: 181, bottom: 40 };
+    Pipeline::default().draw(&paragraph, Transformation::IDENTITY, &mut frame.as_mut(), clip);
     assert!(frame.pixels().iter().any(|p| p.alpha() > 0));
     assert!(frame.pixels().chunks_exact(200).all(|row| row[..21].iter().all(|p| p.alpha() == 0)));
 }

@@ -114,23 +114,37 @@ impl RenderedShadow {
     }
 }
 
+/// The shadow pixels of one decoration part.
+#[derive(Debug)]
+struct PartShadow {
+    scale: u32,
+    active: bool,
+    pixels: Pixmap,
+}
+
 #[derive(Default, Debug)]
 pub struct Shadow {
-    parts: [Option<(u32, bool, Pixmap)>; 5],
+    parts: [Option<PartShadow>; 5],
     rendered: BTreeMap<(u32, bool), RenderedShadow>,
 }
 
 impl Shadow {
     pub fn draw(&mut self, dst: &mut PixmapMut, scale: u32, active: bool, part: usize) {
-        let cache = &mut self.parts[part];
         let (w, h) = (dst.width(), dst.height());
-        if cache.as_ref().is_none_or(|(s, a, p)| (*s, *a, p.width(), p.height()) != (scale, active, w, h)) {
-            let shadow = self.rendered.entry((scale, active)).or_insert_with(|| RenderedShadow::new(scale, active));
-            let mut pixels = Pixmap::new(w, h).expect("valid destination size");
-            shadow.draw(&mut pixels.as_mut(), scale, part);
-            *cache = Some((scale, active, pixels));
-        }
-        let (_, _, pixels) = cache.as_ref().expect("cached shadow");
-        dst.data_mut().copy_from_slice(pixels.data());
+        let fits = |cached: &PartShadow| {
+            let size = (cached.pixels.width(), cached.pixels.height());
+            (cached.scale, cached.active, size) == (scale, active, (w, h))
+        };
+        let cached = match self.parts[part].take().filter(fits) {
+            Some(cached) => cached,
+            None => {
+                let shadow = self.rendered.entry((scale, active)).or_insert_with(|| RenderedShadow::new(scale, active));
+                let mut pixels = Pixmap::new(w, h).expect("valid destination size");
+                shadow.draw(&mut pixels.as_mut(), scale, part);
+                PartShadow { scale, active, pixels }
+            }
+        };
+        dst.data_mut().copy_from_slice(cached.pixels.data());
+        self.parts[part] = Some(cached);
     }
 }

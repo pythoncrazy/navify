@@ -39,7 +39,6 @@ use crate::theme::{
 use buttons::{ButtonKind, Buttons};
 use config::get_button_layout_config;
 use parts::DecorationParts;
-use parts::DecorationParts as P;
 use pointer::{Location, MouseState};
 use shadow::Shadow;
 use title::TitleText;
@@ -186,14 +185,13 @@ where
             rect.width *= scale;
             rect.height *= scale;
 
-            let (buffer, canvas) = match self.pool.create_buffer(
+            let Ok((buffer, canvas)) = self.pool.create_buffer(
                 rect.width as i32,
                 rect.height as i32,
                 rect.width as i32 * 4,
                 wl_shm::Format::Argb8888,
-            ) {
-                Ok((buffer, canvas)) => (buffer, canvas),
-                Err(_) => continue,
+            ) else {
+                continue;
             };
 
             if gtk {
@@ -210,7 +208,7 @@ where
                     let buttons = self.buttons.visible(0., w).map(|b| {
                         let kind = b.kind();
                         let hover = location == Location::Button(kind) && (resizable || kind != ButtonKind::Maximize);
-                        (kind, b.x(), hover, hover && pressed == Some(kind))
+                        gtk::HeaderButton { kind, x: b.x(), hover, pressed: hover && pressed == Some(kind) }
                     });
                     gtk::draw_header(canvas, self.state, &self.title, (start, end), window_height, buttons);
                 } else {
@@ -247,28 +245,8 @@ where
                         );
                     }
                     border => {
-                        // The visible border is one pt.
-                        let b = VISIBLE_BORDER_SIZE * scale;
-
-                        // XXX we do all the match using integral types and then convert to f32 in the
-                        // end to ensure that result is finite.
-                        let x = (rect.x.unsigned_abs() * scale).saturating_sub(b);
-                        let y = rect.y.unsigned_abs() * scale;
-                        let border_rect = match border {
-                            P::LEFT | P::RIGHT => Rect::from_xywh(
-                                if border == P::LEFT { x as f32 } else { 0. },
-                                y as f32,
-                                b as f32,
-                                rect.height.saturating_sub(y) as f32,
-                            ),
-                            // We draw small visible border only bellow the window surface, no need to
-                            // handle `TOP`.
-                            P::BOTTOM => Rect::from_xywh(x as f32, 0., rect.width.saturating_sub(2 * x) as f32, b as f32),
-                            _ => None,
-                        };
-
                         // Fill the visible border, if present.
-                        if let Some(border_rect) = border_rect {
+                        if let Some(border_rect) = visible_border(border, rect, scale) {
                             pixmap.fill_rect(border_rect, &border_paint, Transform::identity(), None);
                         }
                     }
@@ -436,11 +414,11 @@ where
         };
         let x0 = x - BORDER_SIZE as f64;
         let location = match idx {
-            P::HEADER => self.buttons.find_button(x, y, w),
-            P::TOP => edge(x0, w, Edge::TopLeft, Edge::Top, Edge::TopRight),
-            P::BOTTOM => edge(x0, w, Edge::BottomLeft, Edge::Bottom, Edge::BottomRight),
-            P::LEFT => edge(y, h, Edge::TopLeft, Edge::Left, Edge::BottomLeft),
-            P::RIGHT => edge(y, h, Edge::TopRight, Edge::Right, Edge::BottomRight),
+            DecorationParts::HEADER => self.buttons.find_button(x, y, w),
+            DecorationParts::TOP => edge(x0, w, Edge::TopLeft, Edge::Top, Edge::TopRight),
+            DecorationParts::BOTTOM => edge(x0, w, Edge::BottomLeft, Edge::Bottom, Edge::BottomRight),
+            DecorationParts::LEFT => edge(y, h, Edge::TopLeft, Edge::Left, Edge::BottomLeft),
+            DecorationParts::RIGHT => edge(y, h, Edge::TopRight, Edge::Right, Edge::BottomRight),
             _ => unreachable!(),
         };
         let new_cursor = self.mouse.moved(location, x, y, self.resizable);
@@ -556,6 +534,28 @@ fn draw_headerbar(
     // Draw the buttons.
     for b in buttons.visible(margin_h, header_w) {
         let _ = b.draw(scale, colors, mouse, pixmap, resizable, state);
+    }
+}
+
+/// The visible border inside the buffer of a border part, whose `rect` has a size in pixels.
+fn visible_border(border: usize, rect: surface::Rect, scale: u32) -> Option<Rect> {
+    // The visible border is one pt.
+    let b = VISIBLE_BORDER_SIZE * scale;
+
+    // XXX we do all the match using integral types and then convert to f32 in the
+    // end to ensure that result is finite.
+    let x = (rect.x.unsigned_abs() * scale).saturating_sub(b);
+    let y = rect.y.unsigned_abs() * scale;
+    let height = rect.height.saturating_sub(y) as f32;
+    match border {
+        DecorationParts::LEFT => Rect::from_xywh(x as f32, y as f32, b as f32, height),
+        DecorationParts::RIGHT => Rect::from_xywh(0., y as f32, b as f32, height),
+        // We draw small visible border only bellow the window surface, no need to
+        // handle `TOP`.
+        DecorationParts::BOTTOM => {
+            Rect::from_xywh(x as f32, 0., rect.width.saturating_sub(2 * x) as f32, b as f32)
+        }
+        _ => None,
     }
 }
 

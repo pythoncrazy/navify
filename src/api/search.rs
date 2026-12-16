@@ -1,0 +1,150 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use icu_normalizer::DecomposingNormalizerBorrowed;
+
+use super::Trio;
+
+pub struct Index {
+    text: String,
+    ends: Vec<u32>,
+}
+
+pub type Hay = [Index; 3];
+
+impl Index {
+    fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
+        let mut ends = Vec::with_capacity(rows.size_hint().0);
+        let mut text = String::new();
+        for [name, artist, album] in rows {
+            append_folded(&mut text, name);
+            text.push('\n');
+            append_folded(&mut text, artist);
+            text.push(' ');
+            append_folded(&mut text, album);
+            ends.push(text.len() as u32);
+        }
+        text.shrink_to_fit();
+        Self { text, ends }
+    }
+
+    fn best<T: Clone>(
+        &self,
+        rows: &[T],
+        query: &str,
+        limit: usize,
+        plays: impl Fn(&T) -> u32,
+    ) -> Vec<T> {
+        let last_word = query.rsplit(' ').next().unwrap_or_default();
+        let ends = match self.text.contains(last_word) {
+            true => &self.ends[..],
+            false => &[],
+        };
+        let ranks = ends.iter().scan(0, |start, &end| {
+            let row = std::mem::replace(start, end) as usize..end as usize;
+            Some(rank(&self.text[row], query))
+        });
+        top(rows, limit, ranks, plays)
+            .map(|i| rows[i].clone())
+            .collect()
+    }
+}
+
+fn append_folded(out: &mut String, s: &str) {
+    let start = out.len();
+    let mut put = |c: char| match c {
+        'ß' => out.push_str("ss"),
+        'æ' => out.push_str("ae"),
+        'œ' => out.push_str("oe"),
+        'þ' => out.push_str("th"),
+        'ø' => out.push('o'),
+        'đ' | 'ð' => out.push('d'),
+        'ł' => out.push('l'),
+        'ı' => out.push('i'),
+        'ς' => out.push('σ'),
+        _ if c.is_alphanumeric() || matches!(c, '\u{3099}' | '\u{309a}') => out.push(c),
+        _ if c.is_whitespace() && out.len() > start && !out.ends_with(' ') => out.push(' '),
+        _ => {}
+    };
+    if s.is_ascii() {
+        s.chars().for_each(|c| put(c.to_ascii_lowercase()));
+    } else {
+        DecomposingNormalizerBorrowed::new_nfkd()
+            .normalize_iter(s.chars())
+            .flat_map(char::to_lowercase)
+            .for_each(put);
+    }
+    if out.len() == start {
+        out.extend(s.split_whitespace().flat_map(|w| [w, " "]));
+    }
+    if out.len() > start && out.ends_with(' ') {
+        out.pop();
+    }
+}
+
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    append_folded(&mut out, s);
+    out
+}
+
+pub fn hay((artists, albums, songs): &Trio) -> Hay {
+    [
+        Index::new(artists.iter().map(|a| [&a.name, "", ""])),
+        Index::new(albums.iter().map(|a| [&*a.name, &a.artist, ""])),
+        Index::new(songs.iter().map(|s| [&*s.title, &s.artist, &s.album])),
+    ]
+}
+
+pub(crate) fn top<T>(
+    rows: &[T],
+    limit: usize,
+    ranks: impl Iterator<Item = Option<u8>>,
+    plays: impl Fn(&T) -> u32,
+) -> impl Iterator<Item = usize> {
+    let mut hits = BinaryHeap::new();
+    for (i, (row, rank)) in rows.iter().zip(ranks).enumerate() {
+        let Some(rank) = rank else { continue };
+        let hit = (rank, Reverse(plays(row)), i);
+        if hits.len() < limit {
+            hits.push(hit);
+        } else if let Some(mut worst) = hits.peek_mut()
+            && hit < *worst
+        {
+            *worst = hit;
+        }
+    }
+    hits.into_sorted_vec().into_iter().map(|(_, _, i)| i)
+}
+
+pub fn rank(row: &str, query: &str) -> Option<u8> {
+    if let Some(rest) = row.strip_prefix(query) {
+        return Some(u8::from(!(rest.is_empty() || rest.starts_with('\n'))));
+    }
+    if !query.split(' ').all(|word| row.contains(word)) {
+        return None;
+    }
+    let name = row.split('\n').next().unwrap_or_default();
+    let starts_a_word = |text: &str| {
+        let mut found = name.match_indices(text);
+        found.any(|(at, _)| at == 0 || name.as_bytes()[at - 1] == b' ')
+    };
+    Some(match () {
+        _ if starts_a_word(query) => 2,
+        _ if query.split(' ').all(starts_a_word) => 3,
+        _ => 4 + u8::from(!name.contains(query)),
+    })
+}
+
+pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, limit: usize) -> Trio {
+    let query = &*fold(query);
+    if query.is_empty() || limit == 0 {
+        return Trio::default();
+    }
+    let [by_artist, by_album, by_song] = hay;
+    (
+        by_artist.best(artists, query, limit, |a| a.album_count),
+        by_album.best(albums, query, limit, |a| a.play_count),
+        by_song.best(songs, query, limit, |s| s.play_count),
+    )
+}
