@@ -1,30 +1,21 @@
 mod common;
 
-use common::{encode, part, proxy};
+use common::{client, encode, part, proxy};
 use navify_audio::{Track, render};
 
 const RATE: usize = 48_000;
 
 fn play(data: &[u8], at: f32) -> Vec<f32> {
-    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let data = data.to_vec();
     let url = format!("http://{}/", proxy(move |req| part(&data, req)));
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client");
-    let (gain, track) = (1.0, Track::default());
-    let track = Track { url, gain, ..track };
-    render(
-        (rt.handle().clone(), http),
-        vec![track],
-        RATE as u32,
-        at,
-        0.0,
-    )
-    .expect("render")
+    let io = (rt.handle().clone(), client().build().expect("client"));
+    let track = Track {
+        url,
+        gain: 1.0,
+        ..Track::default()
+    };
+    render(io, vec![track], RATE as u32, at, 0.0).expect("render")
 }
 
 fn assert_seek(data: &[u8], full: &[f32], frame: usize) {

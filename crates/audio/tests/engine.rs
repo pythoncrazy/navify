@@ -1,9 +1,9 @@
 mod common;
 
-use common::{encode, part, proxy};
+use common::{client, encode, part, proxy};
 use navify_audio::{Track, render};
 use std::sync::OnceLock;
-use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
+use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, probe::Hint};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::units::Timestamp;
 use tokio::runtime::{Handle, Runtime};
@@ -12,8 +12,7 @@ const RATE: u32 = 48_000;
 
 fn setup(titles: &str, format: Option<&str>) -> ((Handle, reqwest::Client), Vec<Track>) {
     static RT: OnceLock<Runtime> = OnceLock::new();
-    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let http = client().build().expect("client");
     let [host, user, pass] = ["URL", "USERNAME", "PASSWORD"].map(|k| {
         let k = format!("NAVIFY_TEST_LOCAL_{k}");
         std::env::var(&k).unwrap_or_else(|_| panic!("{k} is not set"))
@@ -44,7 +43,7 @@ fn setup(titles: &str, format: Option<&str>) -> ((Handle, reqwest::Client), Vec<
     };
     let rt = RT.get_or_init(|| Runtime::new().expect("runtime"));
     let tracks = titles.split(' ').map(track).collect();
-    ((rt.handle().clone(), reqwest::Client::new()), tracks)
+    ((rt.handle().clone(), http), tracks)
 }
 
 #[test]
@@ -160,8 +159,6 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let comment = "a".repeat(96 * 1024);
     let data = encode(
         "anoisesrc=d=360:r=48000:a=0.05:seed=123",
@@ -186,8 +183,7 @@ fn seeking_in_a_long_vorbis_stream_preserves_the_last_samples() {
     };
     let io = (
         rt.handle().clone(),
-        reqwest::Client::builder()
-            .no_proxy()
+        client()
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .expect("client"),
@@ -220,9 +216,7 @@ fn rewind_returns_the_original_flac_frames() {
             .expect("FLAC")
     };
     let mut f = open("", false, false);
-    let read = |f: &mut dyn symphonia::core::formats::FormatReader| {
-        f.next_packet().expect("read").expect("packet").data
-    };
+    let read = |f: &mut dyn FormatReader| f.next_packet().expect("read").expect("packet").data;
     let first = read(&mut *f);
     for _ in 1..10 {
         drop(read(&mut *f));

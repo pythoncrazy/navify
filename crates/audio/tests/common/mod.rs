@@ -1,6 +1,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
 
+pub fn client() -> reqwest::ClientBuilder {
+    #[expect(deprecated, reason = "Use ring without a second TLS provider")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder().no_proxy()
+}
+
 pub fn encode(source: &str, args: &str) -> Vec<u8> {
     let id = (std::process::id(), std::thread::current().id());
     let path = std::env::temp_dir().join(format!("navify-decode-{id:?}"));
