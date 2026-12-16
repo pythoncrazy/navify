@@ -182,9 +182,7 @@ pub(super) fn load_pages(server: &str) -> Cache {
     let pages = saved.data.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
             ($t:ty) => {
-                serde_json::from_str::<$t>(raw.get())
-                    .ok()
-                    .map(|page| Arc::new(page) as AnyData)
+                Some(Arc::new(serde_json::from_str::<$t>(raw.get()).ok()?) as AnyData)
             };
         }
         let mut page = stored!(key, read)?;

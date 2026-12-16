@@ -135,9 +135,7 @@ fn by_text<T, K: Ord>(
     ends.push(0u32);
     for field in rows.iter().map(field) {
         if field.is_ascii() {
-            let start = text.len();
-            text.extend_from_slice(field.as_bytes());
-            text[start..].make_ascii_lowercase();
+            text.extend(field.bytes().map(|byte| byte.to_ascii_lowercase()));
         } else {
             text.extend_from_slice(field.to_lowercase().as_bytes());
         }
@@ -193,9 +191,9 @@ impl App {
         &'a self,
         ids: &'a [Id],
     ) -> impl Iterator<Item = Option<&'a Song>> + 'a {
-        let mut found: HashMap<&str, Option<&Song>> = ids.iter().map(|id| (&**id, None)).collect();
-        let mut missing = found.len();
-        let single = ids.first().filter(|_| missing == 1);
+        let wanted: HashSet<&str> = ids.iter().map(|id| &**id).collect();
+        let single = ids.first().filter(|_| wanted.len() == 1);
+        let has = |s: &Song| single.map_or_else(|| wanted.contains(&*s.id), |id| *id == s.id);
         let pages = self.cache.values().filter_map(|(_, page)| song_list(page));
         let liked = self.data::<Lib>("lib").into_iter();
         let mut songs = pages
@@ -203,19 +201,16 @@ impl App {
             .chain(self.queue.iter())
             .chain(&self.recent)
             .chain(liked.flat_map(|l| l.songs.iter()))
-            .filter(|s| single.is_none_or(|id| **id == *s.id));
-        while missing > 0
+            .filter(|s| has(s));
+        let mut found = HashMap::with_capacity(wanted.len());
+        while found.len() < wanted.len()
             && let Some(song) = songs.next()
         {
-            if let Some(slot) = found.get_mut(&*song.id)
-                && slot.is_none()
-            {
-                *slot = Some(song);
-                missing -= 1;
-            }
+            found.entry(&*song.id).or_insert(song);
         }
+        let song = move |id: &'a Id| found.get(&**id).copied();
         ids.iter()
-            .map(move |id| found[&**id].or_else(|| self.catalog.as_ref()?.song(id)))
+            .map(move |id| song(id).or_else(|| self.catalog.as_ref()?.song(id)))
     }
 
     pub(super) fn find_album(&self, id: &str) -> Option<Album> {
@@ -231,11 +226,9 @@ impl App {
     }
 
     pub fn find_artist(&self, id: &str) -> Option<&Artist> {
-        let pages = self
-            .cache
-            .values()
-            .filter_map(|(_, page)| artist_list(page));
-        let mut same = pages.flatten().filter(|a| *a.id == *id);
+        let pages = self.cache.values().map(|(_, page)| page);
+        let artists = pages.filter_map(artist_list).flatten();
+        let mut same = artists.filter(|a| *a.id == *id);
         same.clone()
             .find(|a| !a.music_brainz_id.is_empty())
             .or_else(|| same.next())

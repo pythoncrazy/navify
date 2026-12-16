@@ -42,11 +42,8 @@ fn star_rows<T>(
         let taken = |row: &T| selected.contains(id(row));
         let positions = rows.iter().enumerate().filter(|(_, row)| taken(row));
         let positions: Vec<usize> = positions.map(|(at, _)| at).collect();
-        items.extend(
-            positions
-                .into_iter()
-                .zip(rows.extract_if(.., |row| taken(row))),
-        );
+        let removed = rows.extract_if(.., |row| taken(row));
+        items.extend(positions.into_iter().zip(removed));
         return changed;
     }
     items.retain(|(_, item)| selected.contains(id(item)) && !present.contains(id(item)));
@@ -188,8 +185,8 @@ impl App {
         let pid = id.clone();
         let send = |s: Session| async move {
             let (name, comment) = (Some(name.as_str()), Some(comment.as_str()));
-            s.playlist_update(&pid, name, comment, Some(public), &[], &[])
-                .await
+            let update = s.playlist_update(&pid, name, comment, Some(public), &[], &[]);
+            update.await
         };
         self.change_playlist(id, undo, false, 0, send)
     }
@@ -273,10 +270,7 @@ impl App {
             }
         };
         self.write(send, move |a, _| {
-            let last = a.dirty.get_mut(&key).map(|edit| edit.result.try_recv());
-            let Some(Ok(result)) = last else {
-                return None;
-            };
+            let result = a.dirty.get_mut(&key)?.result.try_recv().ok()?;
             let edit = a.dirty.remove(&key).expect("the edit is pending");
             if let Err(e) = result {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
@@ -425,9 +419,8 @@ impl App {
                 ALBUMS => star_rows(&mut l.albums, &mut items.1, ids, on, |a| &a.id),
                 _ => {
                     l.duration.take();
-                    star_rows(Arc::make_mut(&mut l.songs), &mut items.2, ids, on, |s| {
-                        &s.id
-                    })
+                    let songs = Arc::make_mut(&mut l.songs);
+                    star_rows(songs, &mut items.2, ids, on, |s| &s.id)
                 }
             });
         });

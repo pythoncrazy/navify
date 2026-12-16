@@ -57,7 +57,6 @@ impl App {
         let lists = [crate::view::SCROLL, "library", "queue"].into_iter();
         let lists = lists.zip(scrolls);
         let scroll = lists.map(|(list, y)| op::scroll_to(list, AbsoluteOffset { x: 0.0, y }));
-        let scroll = Task::batch(scroll);
         let no_media = self.media.is_none();
         let media = no_media.then(|| self.media_init(hwnd)).flatten();
         let st = &self.cfg.settings;
@@ -70,7 +69,7 @@ impl App {
             Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
         });
         let maximize = self.window.maximized.then(|| window::maximize(id, true));
-        batch![scroll, minimize.flatten(), media, maximize]
+        batch![Task::batch(scroll), minimize.flatten(), media, maximize]
     }
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {

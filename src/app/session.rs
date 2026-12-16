@@ -213,10 +213,7 @@ impl App {
         clear!(route, history, hi, scrolls, panel, full);
         clear!(menu, modal, recording, hover, sel, picked);
         clear!(search_q, search_stop, quick, pl_find, pl_more, lib_find);
-        self.warm = Warm {
-            cursor: self.warm.cursor,
-            ..Default::default()
-        };
+        (self.warm.aim, self.warm.opened, self.warm.timer) = Default::default();
         self.window.full_size = None;
         self.saving.cancel();
         self.replace_play();

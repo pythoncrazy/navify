@@ -16,10 +16,8 @@ pub(super) struct Listening {
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (st, rg) = (&self.cfg.settings, &song.rg);
-        let (track, album) = (
-            (rg.track_gain, rg.track_peak),
-            (rg.album_gain, rg.album_peak),
-        );
+        let track = (rg.track_gain, rg.track_peak);
+        let album = (rg.album_gain, rg.album_peak);
         let (first, other) = match st.replaygain.as_str() {
             "track" => (track, album),
             "album" => (album, track),
@@ -55,12 +53,10 @@ impl App {
     }
 
     pub fn clock(&self, preview: Option<f32>) -> Box<dyn Fn() -> f32 + Send> {
+        let fixed = preview.unwrap_or(self.position);
         match &self.player {
             Some(player) if self.loaded && preview.is_none() => Box::new(player.clock()),
-            _ => {
-                let fixed = preview.unwrap_or(self.position);
-                Box::new(move || fixed)
-            }
+            _ => Box::new(move || fixed),
         }
     }
 
@@ -343,9 +339,8 @@ impl App {
     ) -> Effect {
         let artist = route.strip_prefix("artist:");
         let artist = artist.and_then(|id| self.find_artist(id));
-        let artist = artist
-            .map(|a| a.name.clone())
-            .filter(|name| !name.is_empty());
+        let artist = artist.map(|a| a.name.clone());
+        let artist = artist.filter(|name| !name.is_empty());
         let load = |s: Session| async move {
             let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
             let sort = if id.is_empty() { "name" } else { id };

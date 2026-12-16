@@ -32,8 +32,8 @@ impl App {
         }
         let (offset, height) = self.scroll();
         if offset != self.at.get() {
-            let scroll = (self.at.get(), height);
-            self.scrolls.insert(self.route.clone(), scroll);
+            self.scrolls
+                .insert(self.route.clone(), (self.at.get(), height));
         }
         (self.route, self.pl_find, self.pl_more) = (route.clone(), None, None);
         self.covers.wait = false;

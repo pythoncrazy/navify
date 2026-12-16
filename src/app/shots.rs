@@ -12,12 +12,8 @@ impl App {
             Some((songs, _)) => songs.iter().take(20).cloned().collect(),
             None => {
                 let songs = lists.find(|(songs, _)| !songs.is_empty());
-                songs
-                    .map_or(&[][..], |x| x.0)
-                    .iter()
-                    .take(20)
-                    .cloned()
-                    .collect()
+                let songs = songs.map_or(&[][..], |(songs, _)| songs);
+                songs.iter().take(20).cloned().collect()
             }
         };
         let shot = self.shot.take().unwrap_or_default();

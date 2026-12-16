@@ -95,11 +95,8 @@ pub struct Menu {
     pub row: String,
 }
 
-#[derive(Clone)]
-pub struct Act(Arc<Action>);
-
 pub fn task<T: Into<Effect>>(f: impl Fn(&mut App) -> T + Send + Sync + 'static) -> Message {
-    Message::Do(Act(Arc::new(move |a| f(a).into())))
+    Message::Do(Arc::new(move |a| f(a).into()))
 }
 
 pub fn act(f: impl Fn(&mut App) + Send + Sync + 'static) -> Message {
@@ -193,7 +190,7 @@ pub enum Message {
     LogOut,
     UseServer(String),
     DropServer(String),
-    Do(Act),
+    Do(Arc<Action>),
     ClearCache,
     Close,
     Noop,
@@ -556,7 +553,7 @@ impl App {
             return Some(focus_modal());
         }
         match m {
-            Message::Do(Act(f)) => f(self),
+            Message::Do(f) => f(self),
             Message::Noop => None,
             Message::Covers if self.hidden || self.session.is_none() => None,
             Message::Covers => self.show_covers(),
@@ -640,9 +637,7 @@ impl App {
             }
             Message::PlRemove(rows) => self.remove_rows(rows),
             Message::AddCtx(route, id) => self.add_page(route, id),
-            Message::Edit(id, name, comment, public) => {
-                self.edit_details(id, name, comment, public)
-            }
+            Message::Edit(id, name, text, public) => self.edit_details(id, name, text, public),
 
             Message::Menu(kind) => self.open_menu(*kind),
             Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
