@@ -1,10 +1,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
 
-pub fn client() -> reqwest::ClientBuilder {
+pub fn client() -> reqwest::Client {
     #[expect(deprecated, reason = "Use ring without a second TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder().no_proxy()
+    let client = reqwest::Client::builder().no_proxy();
+    let client = client.timeout(std::time::Duration::from_secs(20));
+    client.build().expect("client")
 }
 
 pub fn encode(source: &str, args: &str) -> Vec<u8> {
@@ -23,9 +25,9 @@ pub fn encode(source: &str, args: &str) -> Vec<u8> {
     data
 }
 
-pub fn proxy(body: impl Fn(&str) -> (String, Vec<u8>) + Send + 'static) -> std::net::SocketAddr {
+pub fn proxy(mut body: impl FnMut(&str) -> (String, Vec<u8>) + Send + 'static) -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let at = l.local_addr().expect("address");
+    let url = format!("http://{}/", l.local_addr().expect("address"));
     std::thread::spawn(move || {
         for mut c in l.incoming().map(|c| c.expect("accept")) {
             let mut req = String::new();
@@ -34,31 +36,26 @@ pub fn proxy(body: impl Fn(&str) -> (String, Vec<u8>) + Send + 'static) -> std::
             if req.is_empty() {
                 continue;
             }
-            let (status, body) = body(&req);
-            let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n");
-            let _ = c
-                .write_all(head.as_bytes())
-                .and_then(|_| c.write_all(&body));
+            let (head, body) = body(&req);
+            let _ = write!(c, "HTTP/1.1 {head}\r\n\r\n").and_then(|()| c.write_all(&body));
         }
     });
-    at
+    url
 }
 
 pub fn part(data: &[u8], request: &str) -> (String, Vec<u8>) {
     let request = request.to_ascii_lowercase();
-    let range = request.split("range: bytes=").nth(1).expect("range");
-    let (lo, hi) = range
-        .lines()
-        .next()
-        .and_then(|r| r.split_once('-'))
-        .expect("byte bounds");
+    let mut lines = request.lines();
+    let range = lines.find_map(|line| line.strip_prefix("range: bytes="));
+    let (lo, hi) = range.and_then(|r| r.split_once('-')).expect("byte bounds");
     let (end, hi) = (data.len() - 1, hi.parse().expect("end"));
     let (lo, hi) = match lo.parse::<usize>() {
         Ok(lo) => (lo, end.min(hi)),
         Err(_) => ((end + 1).saturating_sub(hi), end),
     };
     let head = format!(
-        "206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {lo}-{hi}/{}",
+        "206 Partial Content\r\nConnection: close\r\nContent-Length: {}\r\n\
+         Content-Range: bytes {lo}-{hi}/{}",
         hi + 1 - lo,
         end + 1
     );

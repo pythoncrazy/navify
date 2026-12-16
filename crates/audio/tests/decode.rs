@@ -4,12 +4,14 @@ use common::{client, encode, part, proxy};
 use navify_audio::{Track, render};
 
 const RATE: usize = 48_000;
+const NOISE: &str = "anoisesrc=d=8:r=48000:a=0.2:seed=1";
+const LARGE_FLAC: &str = "-ac 2 -sample_fmt s32 -frame_size 32768 -c:a flac -f ogg";
 
 fn play(data: &[u8], at: f32) -> Vec<f32> {
     let data = data.to_vec();
-    let url = format!("http://{}/", proxy(move |req| part(&data, req)));
+    let url = proxy(move |req| part(&data, req));
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let io = (rt.handle().clone(), client().build().expect("client"));
+    let io = (rt.handle().clone(), client());
     let track = Track {
         url,
         gain: 1.0,
@@ -21,21 +23,15 @@ fn play(data: &[u8], at: f32) -> Vec<f32> {
 fn assert_seek(data: &[u8], full: &[f32], frame: usize) {
     let tail = play(data, frame as f32 / RATE as f32);
     assert_eq!(tail.len(), full.len() - frame * 2, "length from {frame}");
-    let error = tail
-        .iter()
-        .zip(&full[frame * 2..])
-        .map(|(a, b)| (a - b).abs());
-    let error = error.fold(0.0, f32::max);
+    let pairs = tail.iter().zip(&full[frame * 2..]);
+    let error = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(error < 1e-4, "error {error} from {frame}");
 }
 
 #[test]
 #[ignore = "needs FFmpeg"]
 fn ogg_seek_finds_packets_that_span_pages() {
-    let data = encode(
-        "anoisesrc=d=8:r=48000:a=0.2:seed=1",
-        "-ac 2 -sample_fmt s32 -frame_size 32768 -c:a flac -f ogg",
-    );
+    let data = encode(NOISE, LARGE_FLAC);
     let full = play(&data, 0.0);
     assert_eq!(full.len(), 8 * RATE * 2);
     for frame in [RATE, 3 * RATE, 7 * RATE] {
@@ -58,10 +54,7 @@ fn vorbis_seek_keeps_the_last_samples() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn ogg_time_starts_at_the_first_granule_position() {
-    let data = encode(
-        "anoisesrc=d=8:r=48000:a=0.2:seed=1",
-        "-output_ts_offset 5 -c:a flac -f ogg",
-    );
+    let data = encode(NOISE, "-output_ts_offset 5 -c:a flac -f ogg");
     let full = play(&data, 0.0);
     assert_eq!(full.len(), 8 * RATE * 2);
     assert_seek(&data, &full, 2 * RATE);
@@ -70,10 +63,7 @@ fn ogg_time_starts_at_the_first_granule_position() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn a_truncated_ogg_file_plays_to_its_end() {
-    let data = encode(
-        "anoisesrc=d=8:r=48000:a=0.2:seed=1",
-        "-ac 2 -sample_fmt s32 -frame_size 32768 -c:a flac -f ogg",
-    );
+    let data = encode(NOISE, LARGE_FLAC);
     let data = &data[..data.len() / 2];
     let full = play(data, 0.0);
     assert!(full.len() > 3 * RATE * 2);
@@ -117,7 +107,7 @@ fn mp3_without_a_length_header_plays_to_its_end() {
 #[ignore = "needs FFmpeg"]
 fn mp3_and_aac_seeks_give_the_samples_of_the_full_decode() {
     for args in ["-b:a 128k -f mp3", "-b:a 128k -aac_pns 0 -f adts"] {
-        let data = encode("anoisesrc=d=8:r=48000:a=0.2:seed=1", args);
+        let data = encode(NOISE, args);
         let full = play(&data, 0.0);
         for frame in [RATE, 3 * RATE + 100, 6 * RATE + 777] {
             assert_seek(&data, &full, frame);
@@ -139,7 +129,7 @@ fn mp3_seek_uses_the_time_table() {
 #[test]
 #[ignore = "needs FFmpeg"]
 fn a_damaged_aac_packet_does_not_stop_the_song() {
-    let mut data = encode("anoisesrc=d=8:r=48000:a=0.2:seed=1", "-b:a 128k -f adts");
+    let mut data = encode(NOISE, "-b:a 128k -f adts");
     let full = play(&data, 0.0).len();
     let frames = std::iter::successors(Some(0), |&at| {
         let head = data.get(at + 3..at + 6)?;
