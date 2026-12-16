@@ -1,23 +1,23 @@
-use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
-
+use super::{Message, PLAYER_BAR, SCROLL};
+use crate::app::{CURSOR, DOWN, MODS, STILL, act, bits};
+use crate::pages::LYRIC_FREE;
+use crate::theme::either;
 use iced::advanced::widget::operation::Scrollable;
 use iced::advanced::widget::{Id, Operation, Tree, Widget};
-use iced::advanced::{Clipboard, Layout, Shell};
+use iced::advanced::{self, Clipboard, Layout};
 use iced::keyboard::{Event::KeyPressed, Event::ModifiersChanged, Key};
 use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved, WheelScrolled};
 use iced::mouse::{Button, Cursor, ScrollDelta};
 use iced::widget::operation::AbsoluteOffset;
 use iced::window::Event::{RedrawRequested, Resized};
 use iced::{Event, Point, Rectangle, Renderer, Theme, Vector};
-
-use super::{Message, PLAYER_BAR, SCROLL};
-use crate::app::{CURSOR, DOWN, MODS, STILL, act, bits, cursor};
-use crate::pages::LYRIC_FREE;
-use crate::theme::either;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant};
 
 pub(super) const FRAME: Duration = Duration::from_millis(16);
 const NOTCH: f32 = 120.0;
+
+pub(super) type Shell<'a> = advanced::Shell<'a, Message>;
 
 pub(super) struct Child<'a> {
     pub(super) widget: &'a mut dyn Widget<Message, Theme, Renderer>,
@@ -29,24 +29,20 @@ pub(super) struct Child<'a> {
 }
 
 impl Child<'_> {
-    pub(super) fn update(&mut self, event: &Event, cursor: Cursor, shell: &mut Shell<Message>) {
-        self.widget.update(
-            self.tree,
-            event,
-            self.layout,
-            cursor,
-            self.renderer,
-            self.clipboard,
-            shell,
-            self.view,
-        );
+    pub(super) fn update(&mut self, event: &Event, cursor: Cursor, shell: &mut Shell) {
+        let (tree, layout, r) = (&mut *self.tree, self.layout, self.renderer);
+        let (clipboard, view) = (&mut *self.clipboard, self.view);
+        self.widget
+            .update(tree, event, layout, cursor, r, clipboard, shell, view);
     }
-
-    fn send(&mut self, event: &Event, at: Cursor, shell: &mut Shell<Message>, glide: bool) -> bool {
+    fn send(&mut self, event: &Event, at: Cursor, shell: &mut Shell, glide: bool) -> bool {
         let mut messages = Vec::new();
         let mut inner = Shell::new(&mut messages);
         self.update(event, at, &mut inner);
         let captured = inner.is_event_captured();
+        if captured && !glide {
+            shell.capture_event();
+        }
         if inner.is_layout_invalid() {
             shell.invalidate_layout();
         }
@@ -54,9 +50,6 @@ impl Child<'_> {
             shell.invalidate_widgets();
         }
         if !glide {
-            if captured {
-                shell.capture_event();
-            }
             shell.request_redraw_at(inner.redraw_request());
         }
         shell.request_input_method(inner.input_method());
@@ -64,39 +57,23 @@ impl Child<'_> {
         messages.into_iter().for_each(|m| shell.publish(m));
         captured
     }
-
-    fn wheel(&mut self, y: f32, at: Cursor, shell: &mut Shell<Message>, glide: bool) -> bool {
+    fn wheel(&mut self, y: f32, at: Cursor, shell: &mut Shell, glide: bool) -> bool {
         let delta = ScrollDelta::Pixels { x: 0.0, y };
         self.send(&Event::Mouse(WheelScrolled { delta }), at, shell, glide)
     }
-
-    fn find(&mut self, lyric: bool, target: Option<f32>) -> Find {
-        let mut find = Find {
-            wants_lyric: lyric,
-            target,
-            ..Find::default()
-        };
+    fn find(&mut self, wants_lyric: bool, target: Option<f32>) -> Find {
+        let mut find = Find::default();
+        (find.wants_lyric, find.target) = (wants_lyric, target);
         let widget = &mut self.widget;
         widget.operate(self.tree, self.layout, self.renderer, &mut find);
         find
     }
-
     fn page(&mut self) -> Option<Page> {
         self.find(false, None).page
     }
 }
 
-struct Page {
-    bounds: Rectangle,
-    content: Rectangle,
-    offset: f32,
-}
-
-impl Page {
-    fn end(&self) -> f32 {
-        (self.content.height - self.bounds.height).max(0.0)
-    }
-}
+type Page = (Rectangle, Rectangle, f32);
 
 #[derive(Default)]
 struct Find {
@@ -112,7 +89,6 @@ impl Operation for Find {
             visit(self);
         }
     }
-
     fn scrollable(
         &mut self,
         id: Option<&Id>,
@@ -121,22 +97,14 @@ impl Operation for Find {
         translation: Vector,
         state: &mut dyn Scrollable,
     ) {
-        if id != Some(&Id::from(SCROLL)) {
-            return;
-        }
-        self.page = Some(Page {
-            bounds,
-            content,
-            offset: translation.y,
-        });
-        if self.target.is_some() {
-            state.scroll_to(AbsoluteOffset {
-                x: Some(0.0),
-                y: self.target,
-            });
+        if id == Some(&Id::from(SCROLL)) {
+            self.page = Some((bounds, content, translation.y));
+            let (x, y) = (Some(0.0), self.target);
+            if y.is_some() {
+                state.scroll_to(AbsoluteOffset { x, y });
+            }
         }
     }
-
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
         if id == Some(&Id::from("lyric")) {
             self.lyric = Some(bounds);
@@ -144,89 +112,71 @@ impl Operation for Find {
     }
 }
 
-struct Goal {
-    target: f32,
-    stepped: Option<Instant>,
-    offset: f32,
-}
-
 #[derive(Default)]
 pub(super) struct Glide {
+    pub(super) smooth: bool,
+    pub(super) wanted: usize,
     rest: f32,
     stepped: Option<Instant>,
     pointer: Point,
     modified: bool,
     line: Option<usize>,
-    goal: Option<Goal>,
+    goal: Option<f32>,
+    followed: Option<Instant>,
+    offset: f32,
 }
 
 impl Glide {
-    pub(super) fn update(
-        &mut self,
-        mut child: Child,
-        event: &Event,
-        cursor: Cursor,
-        shell: &mut Shell<Message>,
-        smooth: bool,
-        line: usize,
-    ) {
+    pub fn update(&mut self, mut child: Child, event: &Event, at: Cursor, shell: &mut Shell) {
         if STILL.swap(false, Relaxed) {
             self.stop();
         }
         self.track(event);
-        let cursor = exact(event, cursor);
-        let follows = line < LYRIC_FREE;
-        match event {
-            _ if !follows => (self.line, self.goal) = ((line == LYRIC_FREE).then_some(line), None),
-            Event::Window(RedrawRequested(now)) => {
-                self.goal = self.goal_at(&mut child, smooth, line);
-                self.follow(&mut child, *now, shell);
-            }
-            Event::Mouse(WheelScrolled { .. })
-                if child.page().is_some_and(|p| cursor.is_over(p.bounds)) =>
-            {
-                self.release(shell);
-            }
-            _ => {}
+        let is_mouse = matches!(event, Event::Mouse(_)) && at.position().is_some();
+        let cursor = either(is_mouse, Cursor::Available(crate::app::cursor().into()), at);
+        let wheels = matches!(event, Event::Mouse(WheelScrolled { .. }));
+        let follows = self.wanted < LYRIC_FREE;
+        let page = (follows && wheels).then(|| child.page()).flatten();
+        if !follows {
+            self.line = (self.wanted == LYRIC_FREE).then_some(LYRIC_FREE);
+            self.goal = None;
+        } else if let Event::Window(RedrawRequested(now)) = event {
+            self.aim(&mut child);
+            self.follow(&mut child, *now, shell);
+        } else if page.is_some_and(|(view, ..)| cursor.is_over(view)) {
+            self.release(shell);
         }
         let limit = child.layout.bounds().height - PLAYER_BAR;
-        if let Event::Mouse(WheelScrolled {
-            delta: ScrollDelta::Lines { x: 0.0, y },
-        }) = event
+        if let Event::Mouse(WheelScrolled { delta }) = event
+            && let ScrollDelta::Lines { x: 0.0, y } = delta
             && !self.modified
             && let Some(at) = cursor.position().filter(|p| p.y < limit)
         {
-            if smooth {
+            if self.smooth {
                 self.start(&mut child, at, y * NOTCH, shell);
             } else {
                 child.wheel(y * NOTCH, cursor, shell, false);
             }
             return;
         }
-        if let Event::Window(RedrawRequested(now)) = event
-            && self.rest != 0.0
-        {
+        if let Event::Window(RedrawRequested(now)) = event {
             self.step(&mut child, *now, shell);
         }
         let drags = matches!(event, Event::Mouse(CursorMoved { .. } | ButtonPressed(_)));
         let old = (follows && drags).then(|| child.page()).flatten();
         child.send(event, cursor, shell, false);
-        if let Some(old) = old
-            && let Some(new) = child.page()
-            && (new.offset - old.offset).abs() > 0.5
-        {
+        let new = old.and_then(|_| child.page());
+        let moved = |(old, new): (Page, Page)| (new.2 - old.2).abs() > 0.5;
+        if old.zip(new).is_some_and(moved) {
             self.release(shell);
         }
     }
-
     fn track(&mut self, event: &Event) {
         match event {
             Event::Mouse(CursorMoved { position: p }) => CURSOR.store(bits(p.x, p.y), Relaxed),
             Event::Mouse(ButtonPressed(button)) => {
                 self.stop();
-                if *button == Button::Left {
-                    DOWN.store(true, Relaxed);
-                }
+                DOWN.fetch_or(*button == Button::Left, Relaxed);
             }
             Event::Mouse(ButtonReleased(Button::Left)) => DOWN.store(false, Relaxed),
             Event::Keyboard(ModifiersChanged(keys)) => {
@@ -237,12 +187,10 @@ impl Glide {
             _ => {}
         }
     }
-
     fn stop(&mut self) {
         (self.rest, self.stepped) = (0.0, None);
     }
-
-    fn start(&mut self, child: &mut Child, at: Point, distance: f32, shell: &mut Shell<Message>) {
+    fn start(&mut self, child: &mut Child, at: Point, distance: f32, shell: &mut Shell) {
         self.pointer = at;
         if self.rest * distance < 0.0 {
             self.stop();
@@ -257,9 +205,10 @@ impl Glide {
             self.stop();
         }
     }
-
-    fn step(&mut self, child: &mut Child, now: Instant, shell: &mut Shell<Message>) {
-        let Some(elapsed) = elapsed(self.stepped, now, shell) else {
+    fn step(&mut self, child: &mut Child, now: Instant, shell: &mut Shell) {
+        let moves = self.rest != 0.0;
+        let elapsed = moves.then(|| elapsed(self.stepped, now, shell));
+        let Some(elapsed) = elapsed.flatten() else {
             return;
         };
         let part = self.rest * (1.0 - (-elapsed / 0.04).exp());
@@ -271,91 +220,70 @@ impl Glide {
             true => self.stepped = None,
         }
     }
-
-    fn goal_at(&mut self, child: &mut Child, smooth: bool, line: usize) -> Option<Goal> {
-        let goal = self.goal.take();
-        if self.line == Some(line) {
-            return goal;
+    fn aim(&mut self, child: &mut Child) {
+        if self.line == Some(self.wanted) {
+            return;
         }
-        let found = child.find(true, None);
-        let (Some(page), Some(lyric)) = (found.page, found.lyric) else {
-            return goal;
-        };
-        let old = self.line.replace(line);
-        let top = lyric.y - page.content.y;
-        let target = top + lyric.height * 0.5 - page.bounds.height * 0.45;
-        let target = target.clamp(0.0, page.end());
-        let distance = (target - page.offset).abs();
-        let near = old == Some(LYRIC_FREE) || distance < page.bounds.height;
-        if smooth && old.is_some() && near && distance >= 1.0 {
-            let stepped = goal.and_then(|g| g.stepped);
-            let offset = f32::NAN;
-            return Some(Goal {
-                target,
-                stepped,
-                offset,
-            });
-        }
-        child.find(false, Some(target));
-        None
-    }
-
-    fn follow(&mut self, child: &mut Child, now: Instant, shell: &mut Shell<Message>) {
-        let Some(goal) = &mut self.goal else {
+        let Find { page, lyric, .. } = child.find(true, None);
+        let Some(((view, content, offset), lyric)) = page.zip(lyric) else {
             return;
         };
-        let Some(elapsed) = elapsed(goal.stepped, now, shell) else {
-            return;
-        };
-        let page = child.page();
-        goal.target = page
-            .as_ref()
-            .map_or(goal.target, |p| goal.target.min(p.end()));
-        let (target, offset) = (goal.target, page.map_or(goal.target, |p| p.offset));
-        let rest = target - offset;
-        if rest.abs() < 1.0 || (offset - goal.offset).abs() < 0.25 {
+        let old = self.line.replace(self.wanted);
+        let target = lyric.y - content.y + lyric.height * 0.5 - view.height * 0.45;
+        let target = target.clamp(0.0, (content.height - view.height).max(0.0));
+        let distance = (target - offset).abs();
+        let near = old == Some(LYRIC_FREE) || distance < view.height;
+        if self.smooth && old.is_some() && near && distance >= 1.0 {
+            self.followed = self.goal.and(self.followed);
+            (self.goal, self.offset) = (Some(target), f32::NAN);
+        } else {
             self.goal = None;
             child.find(false, Some(target));
+        }
+    }
+    fn follow(&mut self, child: &mut Child, now: Instant, shell: &mut Shell) {
+        let Some(goal) = self.goal else { return };
+        let elapsed = elapsed(self.followed, now, shell);
+        let Some(elapsed) = elapsed else { return };
+        let (goal, offset) = child
+            .page()
+            .map_or((goal, goal), |(view, content, offset)| {
+                (goal.min((content.height - view.height).max(0.0)), offset)
+            });
+        let rest = goal - offset;
+        if rest.abs() < 1.0 || (offset - self.offset).abs() < 0.25 {
+            self.goal = None;
+            child.find(false, Some(goal));
             return;
         }
-        (goal.stepped, goal.offset) = (Some(now), offset);
+        (self.goal, self.followed, self.offset) = (Some(goal), Some(now), offset);
         shell.request_redraw_at(now + FRAME);
-        let next = offset + rest * (1.0 - (-elapsed / 0.08).exp());
-        child.find(false, Some(next));
+        child.find(false, Some(offset + rest * (1.0 - (-elapsed / 0.08).exp())));
     }
-
-    fn release(&mut self, shell: &mut Shell<Message>) {
+    fn release(&mut self, shell: &mut Shell) {
         (self.line, self.goal) = (Some(LYRIC_FREE), None);
         shell.publish(act(|a| a.lyric = false));
     }
 }
 
-fn elapsed(stepped: Option<Instant>, now: Instant, shell: &mut Shell<Message>) -> Option<f32> {
+fn elapsed(stepped: Option<Instant>, now: Instant, shell: &mut Shell) -> Option<f32> {
     let due = stepped.map(|t| t + FRAME).filter(|due| *due > now);
-    if let Some(due) = due {
-        shell.request_redraw_at(due);
-        return None;
-    }
-    Some(stepped.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32()))
-}
-
-fn exact(event: &Event, at: Cursor) -> Cursor {
-    match (event, at) {
-        (Event::Mouse(_), Cursor::Available(_)) => Cursor::Available(cursor().into()),
-        _ => at,
-    }
+    due.into_iter().for_each(|due| shell.request_redraw_at(due));
+    let elapsed = stepped.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32());
+    due.is_none().then_some(elapsed)
 }
 
 pub(super) fn without_shortcut_text(event: &Event) -> Event {
     let mut event = event.clone();
     if let Event::Keyboard(KeyPressed {
-        key: Key::Character(_),
-        modifiers,
+        key,
+        modifiers: keys,
         text,
         ..
     }) = &mut event
-        && modifiers.command() != modifiers.alt()
-        && !(cfg!(target_os = "macos") && modifiers.alt())
+        && matches!(key, Key::Character(_))
+        && keys.command() != keys.alt()
+        && !(cfg!(target_os = "macos") && keys.alt())
     {
         *text = None;
     }

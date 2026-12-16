@@ -1,5 +1,3 @@
-use iced::widget::column;
-
 use super::*;
 
 const COMPACT: u8 = 0;
@@ -15,12 +13,7 @@ struct LibRow<'a> {
     owner: &'a str,
 }
 
-#[derive(Default)]
-struct Visible<'a> {
-    rows: Vec<LibRow<'a>>,
-    total: usize,
-    range: std::ops::Range<usize>,
-}
+type Visible<'a> = (Vec<LibRow<'a>>, usize, std::ops::Range<usize>);
 
 fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a>> {
     let (_, data) = app.cache.get("lib")?;
@@ -71,12 +64,12 @@ fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a
             }),
             _ => {}
         }
+        let pin = |&i: &usize| {
+            let row = Some((row(i).kind, row(i).id));
+            pins.iter().position(|p| p.split_once(':') == row)
+        };
         if !pins.is_empty() {
-            order.sort_by_cached_key(|&i| {
-                let row = Some((row(i).kind, row(i).id));
-                let pin = pins.iter().position(|p| p.split_once(':') == row);
-                pin.unwrap_or(usize::MAX)
-            });
+            order.sort_by_cached_key(|i| pin(i).unwrap_or(usize::MAX));
         }
         ((filter, sort, find.into(), pins.clone()), order)
     });
@@ -87,11 +80,8 @@ fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a
     let first = ((offset / height) as usize).min(last);
     let at = |line: usize| (line * columns).saturating_sub(pin_count).min(total);
     let range = at(first.saturating_sub(4))..at(first + shown + 8);
-    Some(Visible {
-        rows: order[range.clone()].iter().copied().map(row).collect(),
-        total,
-        range,
-    })
+    let rows = order[range.clone()].iter().copied().map(row).collect();
+    Some((rows, total, range))
 }
 
 const PINS: [(&[u8], char, &str, &str); 6] = [
@@ -120,12 +110,12 @@ fn play_cover<'a>(app: &App, route: &str, plays: bool) -> El<'a> {
     let glyph = either(plays, icon::PAUSE, icon::PLAY);
     let message = either(plays, Message::Toggle, Message::PlayCtx(route.into(), 0));
     if !matches!(app.lib_layout().0, SMALL_GRID | GRID) {
-        let is_round = route.starts_with("artist:");
-        return shade(glyph, either(is_round, 24.0, 4.0), message);
+        let radius = either(route.starts_with("artist:"), 24.0, 4.0);
+        return shade(icon(glyph, 20.0), 48.0, radius, message);
     }
     let size = art_size(app);
-    let play = theme::square(icon(glyph, 16.0).color(BG).center(), 40.0);
-    let play = grow(play.style(theme::accent).on_press(message), 1.0);
+    let glyph = icon(glyph, 16.0).color(BG).center();
+    let play = grow(square(glyph, 40.0, theme::accent(), message), 1.0);
     let play = container(play).align_right(size).align_bottom(size);
     play.padding(8).into()
 }
@@ -145,37 +135,31 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let lines = |width: f32, line: String| {
         let pin = pinned.then(|| theme::filled(theme::fill::PIN, 12.0).color(ACCENT));
         let room = width - either(pinned, 16.0, 0.0);
-        let line = row![pin, ell(line, room, 14.0, Normal).color(SUB)];
-        column![name(width, 16.0), line.spacing(4).align_y(Center)].spacing(2)
+        down![2; name(width, 16.0), across![4; pin, ell(line, room, 14.0, Normal).color(SUB)]]
     };
-    let body = match view {
-        _ if mini => row![art],
-        SMALL_GRID => row![art],
+    let (body, padding) = match view {
+        _ if mini => (row![art], Padding::from([8, 4])),
+        SMALL_GRID => (row![art], 4.into()),
         COMPACT => {
             let kind = line.split(DOT).next().unwrap_or_default();
             let kind = sub(format!("{DOT}{kind}"), 14.0).width(Fill);
-            row![name(width - 160.0, 14.0), kind, speaker]
+            (row![name(width - 160.0, 14.0), kind, speaker], 8.into())
         }
-        GRID => row![column![art, lines(art_size(app), line)].spacing(8)],
-        _ => row![art, lines(width - 112.0, line).width(Fill), speaker].spacing(12),
+        GRID => (row![down![8; art, lines(art_size(app), line)]], 12.into()),
+        _ => {
+            let body = row![art, lines(width - 112.0, line).width(Fill), speaker];
+            (body.spacing(12), 8.into())
+        }
     };
-    let padding = match view {
-        _ if mini => Padding::from([8, 4]),
-        SMALL_GRID => 4.into(),
-        GRID => 12.into(),
-        _ => 8.into(),
+    let shades = match is_within(&app.route, &route) {
+        true => [0.1, 0.22, 0.3],
+        false if app.menu_on(&route) => [0.1, 0.1, 0.3],
+        false => [0.0, 0.05, 0.3],
     };
-    let shades = if is_within(&app.route, &route) {
-        [0.1, 0.22, 0.3]
-    } else {
-        either(app.menu_on(&route), [0.1, 0.1, 0.3], [0.0, 0.05, 0.3])
-    };
-    let item = button(body.align_y(Center))
-        .padding(padding)
-        .width(Fill)
-        .style(theme::btn(shades.map(tint), [TEXT; 3], 4.0))
-        .on_press(Message::Nav(route.clone()));
-    let item = mouse_area(item).on_right_press(Message::LibMenu(route));
+    let style = theme::btn(shades.map(tint), [TEXT; 3], 4.0);
+    let open = Message::Nav(route.clone());
+    let item = press(body.align_y(Center), padding, style, open);
+    let item = mouse_area(item.width(Fill)).on_right_press(Message::LibMenu(route));
     track_hover(item, tag, Some("lib")).into()
 }
 
@@ -186,15 +170,12 @@ fn lib_head(app: &App) -> El<'_> {
     let create = open_menu(MenuKind::Create);
     let collapse = act(App::lib_collapse);
     if app.lib_mini() {
-        let expand = theme::square(icon(icon::LIBRARY, 24.0).center(), 40.0);
-        let expand = expand.style(theme::link(SUB)).on_press(collapse);
-        let plus = theme::square(plus.center(), 36.0).style(style);
-        let head = column![
-            tip(expand, "Expand Your Library", Right),
-            tip(plus.on_press(create), "Create a playlist", Right)
-        ];
-        let head = head.spacing(8).align_x(Center);
-        return container(head).center_x(Fill).into();
+        let expand = icon(icon::LIBRARY, 24.0).center();
+        let expand = square(expand, 40.0, theme::link(SUB), collapse);
+        let expand = tip(expand, "Expand Your Library", Right);
+        let plus = square(plus.center(), 36.0, style, create);
+        let head = down![8; expand, tip(plus, "Create a playlist", Right)];
+        return container(head.align_x(Center)).center_x(Fill).into();
     }
     let hot = app.hover.as_ref().is_some_and(|h| h.starts_with("lib"));
     let side = hot.then(|| icon(icon::SIDE, 16.0));
@@ -202,13 +183,11 @@ fn lib_head(app: &App) -> El<'_> {
     let title = btn(title.align_y(Center), collapse);
     let plus = row![plus, bold("Create", 14.0)].spacing(8);
     let plus = container(plus.align_y(Center)).center_y(36);
-    let plus = button(plus).padding([0, 16]).style(style);
-    let head = row![
-        tip(title, "Collapse Your Library", Bottom),
-        pages::spring(),
-        tip(plus.on_press(create), "Create a playlist", Bottom)
+    let head = across![0;
+        tip(title, "Collapse Your Library", Bottom), pages::spring(),
+        tip(press(plus, [0, 16], style, create), "Create a playlist", Bottom)
     ];
-    head.align_y(Center).into()
+    head.into()
 }
 
 fn lib_tools(app: &App) -> El<'_> {
@@ -217,25 +196,21 @@ fn lib_tools(app: &App) -> El<'_> {
         a.lib_find = closed.then(String::new);
         iced::Task::batch(closed.then(|| iced::widget::operation::focus("libfind")))
     });
-    let set_find = |find: String| {
-        task(move |a| {
-            a.lib_find = Some(find.clone());
-            a.lib_top()
-        })
+    let top = |a: &mut App, find| {
+        a.lib_find = Some(find);
+        a.lib_top()
     };
+    let set_find = move |find: String| task(move |a| top(a, find.clone()));
     let search = tool_btn(icon(icon::SEARCH, 20.0), flip.clone());
     let find: El = match &app.lib_find {
         None => tip(search, "Search in Your Library", Bottom),
         Some(find) => {
-            let field = text_input("Search in Your Library", find)
-                .id("libfind")
-                .on_input(set_find)
-                .on_submit(Message::Noop)
-                .style(theme::input([CHIP; 2], [CHIP; 2], [0.0; 2], 4.0))
-                .size(14)
-                .line_height(theme::line_height(18.0))
-                .padding(Padding::new(7.0).left(32).right(28))
-                .width(Fill);
+            let style = theme::input([CHIP; 2], [CHIP; 2], [0.0; 2], 4.0);
+            let field = text_input("Search in Your Library", find).id("libfind");
+            let field = field.on_input(set_find).on_submit(Message::Noop);
+            let field = field.style(style).size(14).width(Fill);
+            let field = field.line_height(theme::line_height(18.0));
+            let field = field.padding(Padding::new(7.0).left(32).right(28));
             let close = container(icon_btn(icon::X, 14.0, flip)).align_right(Fill);
             let field = stack![field, search, close.center_y(Fill)];
             container(field).max_width(188).into()
@@ -245,38 +220,34 @@ fn lib_tools(app: &App) -> El<'_> {
     let glyph = pages::LIB_VIEWS[usize::from(app.lib_layout().0)];
     let label = pages::LIB_SORTS[usize::from(settings.lib_sort)];
     let order = picker(app, MenuKind::LibSort, label, glyph).padding([4, 8]);
-    let tools = row![
-        find,
-        closed.then(pages::spring),
-        tip(order, "Change the sort order", Bottom)
-    ];
-    tools.spacing(8).align_y(Center).width(Fill).into()
+    let order = tip(order, "Change the sort order", Bottom);
+    across![8; find, closed.then(pages::spring), order]
+        .width(Fill)
+        .into()
 }
 
 fn lib_list(app: &App) -> El<'_> {
     let find = app.lib_find.as_deref().unwrap_or("").to_lowercase();
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
+    let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
     let pins = PINS
         .iter()
-        .filter(|(filters, _, name, _)| filters.contains(&app.lib_filter) && contains(name, &find));
+        .filter(|(filters, _, name, _)| fits(filters, name));
     let pin_count = pins.clone().count();
-    let visible = lib_rows(app, &find, pin_count).unwrap_or_default();
-    let at_top = visible.range.start == 0;
+    let (rows, total, range) = lib_rows(app, &find, pin_count).unwrap_or_default();
+    let at_top = range.start == 0;
     let pins = pins.filter(|_| at_top).map(|&(_, glyph, name, route)| {
-        let glyph = icon(glyph, 0.0);
-        let (art, line) = match route {
-            "liked" => {
-                let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
-                let count = pages::plural(count, "song");
-                (liked_art(size), format!("Playlist{DOT}{count}"))
-            }
-            "songs" => (art(size, glyph.color(ACCENT), SONGS_BG), "Library".into()),
-            _ => (art(size, glyph.color(SUB), ELEVATED), "Library".into()),
-        };
-        lib_item(app, art, name, line, route.into())
+        if route == "liked" {
+            let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
+            let line = format!("Playlist{DOT}{}", pages::plural(count, "song"));
+            return lib_item(app, liked_art(size), name, line, route.into());
+        }
+        let (color, back) = either(route == "songs", (ACCENT, SONGS_BG), (SUB, ELEVATED));
+        let art = art(size, icon(glyph, 0.0).color(color), back);
+        lib_item(app, art, name, "Library".into(), route.into())
     });
-    let rows = visible.rows.into_iter().map(|row| {
+    let rows = rows.into_iter().map(|row| {
         let line = match row.kind {
             "artist" => "Artist".into(),
             "album" => format!("Album{DOT}{}", row.owner),
@@ -288,28 +259,26 @@ fn lib_list(app: &App) -> El<'_> {
         };
         lib_item(app, art, row.name, line, format!("{}:{}", row.kind, row.id))
     });
-    let first = either(at_top, 0, visible.range.start + pin_count);
-    let above = first / columns;
-    let lines = (visible.total + pin_count).div_ceil(columns);
-    let below = lines - (visible.range.end + pin_count).div_ceil(columns);
+    let above = either(at_top, 0, range.start + pin_count) / columns;
+    let lines = (total + pin_count).div_ceil(columns);
+    let below = lines - (range.end + pin_count).div_ceil(columns);
     let gap = |lines: usize| Space::new().height(lines as f32 * height);
-    let mut list = column![gap(above)];
+    let mut list = down![0; gap(above)];
     let mut items = pins.chain(rows).peekable();
     while items.peek().is_some() {
         let cells = (0..columns).map(|_| container(items.next()).width(Fill).into());
         list = list.push(Row::with_children(cells));
     }
-    let list = virtual_rows(list.push(gap(below)), above);
+    let list = wrap(list.push(gap(below)), Mode::Rows(above));
     let (old_y, old_view) = app.lib_scroll;
     let line = move |y: f32| (y / height) as usize;
-    let list = scroll(list).id("library").height(Fill).on_scroll(move |v| {
+    let on_scroll = move |v: iced::widget::scrollable::Viewport| {
         let (y, view) = (v.absolute_offset().y, v.bounds().height);
-        match line(y) != line(old_y) || (view - old_view).abs() > 0.5 {
-            true => act(move |a| a.lib_scroll = (y, view)),
-            false => Message::Noop,
-        }
-    });
-    list.into()
+        let moved = line(y) != line(old_y) || (view - old_view).abs() > 0.5;
+        either(moved, act(move |a| a.lib_scroll = (y, view)), Message::Noop)
+    };
+    let list = scroll(list).id("library").height(Fill);
+    list.on_scroll(on_scroll).into()
 }
 
 pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
@@ -323,10 +292,8 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
         theme::chip_btn(name, app.lib_filter == filter, flip)
     });
     let chips = full(Row::with_children(chips).spacing(8).into());
-    let head = container(lib_head(app));
-    let head = head.padding(Padding::new(8.0).bottom(either(mini, 3, 4)));
-    let list = column![full(lib_tools(app)), lib_list(app)].spacing(8);
-    let body = column![head, chips, list].spacing(12).padding(8);
+    let head = container(lib_head(app)).padding(Padding::new(8.0).bottom(either(mini, 3, 4)));
+    let body = down![12; head, chips, down![8; full(lib_tools(app)), lib_list(app)]].padding(8);
     let body = container(body).width(app.lib_w()).height(Fill);
     let enter = act(|a| {
         let inside = a.hover.take().filter(|h| h.starts_with("lib"));
@@ -341,9 +308,8 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
 fn sidebar_caches_sorted_filtered_rows() {
     let mut app = App::default();
     let put = |app: &mut App, lib: Lib| {
-        let now = std::time::Instant::now();
-        app.cache
-            .insert("lib".into(), (now, std::sync::Arc::new(lib)));
+        let page = (std::time::Instant::now(), std::sync::Arc::new(lib) as _);
+        app.cache.insert("lib".into(), page);
     };
     let albums = ["z", "a"].map(|name| Album {
         id: name.into(),
@@ -355,7 +321,7 @@ fn sidebar_caches_sorted_filtered_rows() {
         ..Default::default()
     };
     put(&mut app, lib);
-    let first = |app: &App, find: &str| lib_rows(app, find, 0).unwrap().rows[0].name.to_string();
+    let first = |app: &App, find: &str| lib_rows(app, find, 0).unwrap().0[0].name.to_string();
     assert_eq!(first(&app, ""), "z");
     app.cfg.settings.lib_sort = 1;
     assert_eq!(first(&app, ""), "a");
@@ -363,8 +329,8 @@ fn sidebar_caches_sorted_filtered_rows() {
     assert_eq!(first(&app, ""), "z");
     assert_eq!(first(&app, "a"), "a");
     app.lib_filter = 3;
-    assert!(lib_rows(&app, "", 0).unwrap().rows.is_empty());
+    assert!(lib_rows(&app, "", 0).unwrap().0.is_empty());
     app.lib_filter = 0;
     put(&mut app, Lib::default());
-    assert!(lib_rows(&app, "", 0).unwrap().rows.is_empty());
+    assert!(lib_rows(&app, "", 0).unwrap().0.is_empty());
 }

@@ -3,11 +3,28 @@ use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
 use iced::font::Weight;
 use iced::overlay::menu;
 use iced::widget::button::Status;
-use iced::widget::{
-    Button, Container, Space, Text, button, container, pick_list, scrollable, slider, text,
-    text_input,
-};
-use iced::{Background, Border, Color, Element, Font, Length, Shadow, Theme, color};
+use iced::widget::{Button, Container, Space, Text, button, container, text};
+use iced::widget::{pick_list, scrollable, slider, text_input};
+use iced::{Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme, color};
+
+use crate::app::Message;
+
+macro_rules! across {
+    ($gap:expr; $($child:expr),*) => {
+        iced::widget::row![$($child),*].spacing($gap).align_y(iced::Center)
+    };
+}
+macro_rules! down {
+    ($gap:expr; $($child:expr),*) => { iced::widget::column![$($child),*].spacing($gap) };
+}
+macro_rules! pairs {
+    ($($id:expr => $label:expr),*) => { [$(($id, $label)),*] };
+}
+pub(crate) use {across, down, pairs};
+
+pub type El<'a> = Element<'a, Message>;
+pub type Btn<'a> = Button<'a, Message>;
+pub type Input<'a> = text_input::TextInput<'a, Message>;
 
 pub const BG: Color = color!(0x000000);
 pub const PANEL: Color = color!(0x121212);
@@ -99,10 +116,9 @@ pub fn pale(c: Color) -> Color {
 }
 
 pub fn figtree(weight: Weight) -> Font {
-    Font {
-        weight,
-        ..Font::with_name("Figtree")
-    }
+    let mut font = Font::with_name("Figtree");
+    font.weight = weight;
+    font
 }
 
 pub fn txt<'a>(t: impl text::IntoFragment<'a>, size: f32) -> Text<'a> {
@@ -126,11 +142,9 @@ pub fn filled<'a>(c: char, size: f32) -> Text<'a> {
 }
 
 pub fn saved<'a>(on: bool, size: f32) -> Text<'a> {
-    let is_big = size > 16.0;
-    match on {
-        true => icon(either(is_big, icon::SAVED_BIG, icon::SAVED), size).color(ACCENT),
-        false => icon(either(is_big, icon::SAVE_BIG, icon::SAVE), size),
-    }
+    let save = either(on, icon::SAVED, icon::SAVE);
+    let big = either(on, icon::SAVED_BIG, icon::SAVE_BIG);
+    icon(either(size > 16.0, big, save), size).color_maybe(on.then_some(ACCENT))
 }
 
 pub mod fill {
@@ -140,67 +154,28 @@ pub mod fill {
     pub const PIN: char = '\u{e3e2}';
 }
 
+macro_rules! icons {
+    ($($name:ident $glyph:literal)*) => { $(pub const $name: char = $glyph;)* };
+}
+
 pub mod icon {
-    pub const SHUFFLE: char = '\u{f000}';
-    pub const REPEAT: char = '\u{f003}';
-    pub const REPEAT1: char = '\u{f004}';
-    pub const SAVE: char = '\u{f017}';
-    pub const SAVED: char = '\u{f01f}';
-    pub const HOME: char = '\u{f00e}';
-    pub const SEARCH: char = '\u{f010}';
-    pub const FULL: char = '\u{f00c}';
-    pub const DEVICE: char = '\u{f007}';
-    pub const LAPTOP: char = '\u{e1d8}';
-    pub const WINDOW: char = '\u{f00d}';
-    pub const LIBRARY: char = '\u{f015}';
-    pub const SIDE: char = '\u{e12a}';
-    pub const EXTERNAL: char = '\u{e5a4}';
-    pub const PIN: char = '\u{e259}';
-    pub const QUEUE: char = '\u{e2e0}';
-    pub const EQ: char = '\u{e55a}';
-    pub const LYRICS: char = '\u{f005}';
-    pub const VOL2: char = '\u{f008}';
-    pub const VOL1: char = '\u{f009}';
-    pub const MUTE: char = '\u{f00a}';
-    pub const PLAY: char = '\u{f01d}';
-    pub const PLUS: char = '\u{f016}';
-    pub const SETTINGS: char = '\u{e154}';
-    pub const MUSIC: char = '\u{e122}';
-    pub const ALBUM: char = '\u{e494}';
-    pub const RADIO: char = '\u{e142}';
-    pub const LEFT: char = '\u{f013}';
-    pub const RIGHT: char = '\u{f014}';
-    pub const X: char = '\u{e1b2}';
-    pub const CHECK: char = '\u{e06c}';
-    pub const DOTS: char = '\u{f01c}';
-    pub const CLOCK: char = '\u{f01b}';
-    pub const LISTPLUS: char = '\u{e23f}';
-    pub const USER: char = '\u{e19f}';
-    pub const USERPLUS: char = '\u{e1a2}';
-    pub const STAR: char = '\u{e176}';
-    pub const FOLDER: char = '\u{e0d7}';
-    pub const PENCIL: char = '\u{e1f9}';
-    pub const LIST: char = '\u{f01a}';
-    pub const GRID: char = '\u{e0ff}';
-    pub const GRID9: char = '\u{e3b1}';
-    pub const DOWN: char = '\u{e06d}';
-    pub const INFO: char = '\u{e0f9}';
-    pub const GLOBE: char = '\u{e0e8}';
-    pub const LOCK: char = '\u{e10b}';
-    pub const MINUS: char = '\u{e07e}';
-    pub const COMPACT: char = '\u{e115}';
-    pub const ARROW_DOWN: char = '\u{e042}';
-    pub const ARROW_UP: char = '\u{e04a}';
-    pub const BROWSE: char = '\u{f011}';
-    pub const PAUSE: char = '\u{f01e}';
-    pub const PREV: char = '\u{f001}';
-    pub const NEXT: char = '\u{f002}';
-    pub const HOME_ON: char = '\u{f00f}';
-    pub const BROWSE_ON: char = '\u{f012}';
-    pub const SAVE_BIG: char = '\u{f018}';
-    pub const SAVED_BIG: char = '\u{f020}';
-    pub const SHUFFLE_BIG: char = '\u{f019}';
-    pub const LINES: char = '\u{f006}';
+    icons! {
+        SHUFFLE '\u{f000}'  REPEAT '\u{f003}'  REPEAT1 '\u{f004}'  SAVE '\u{f017}'
+        SAVED '\u{f01f}'  HOME '\u{f00e}'  SEARCH '\u{f010}'  FULL '\u{f00c}'
+        DEVICE '\u{f007}'  LAPTOP '\u{e1d8}'  WINDOW '\u{f00d}'  LIBRARY '\u{f015}'
+        SIDE '\u{e12a}'  EXTERNAL '\u{e5a4}'  PIN '\u{e259}'  QUEUE '\u{e2e0}'
+        EQ '\u{e55a}'  LYRICS '\u{f005}'  VOL2 '\u{f008}'  VOL1 '\u{f009}'  MUTE '\u{f00a}'
+        PLAY '\u{f01d}'  PLUS '\u{f016}'  SETTINGS '\u{e154}'  MUSIC '\u{e122}'
+        ALBUM '\u{e494}'  RADIO '\u{e142}'  LEFT '\u{f013}'  RIGHT '\u{f014}'  X '\u{e1b2}'
+        CHECK '\u{e06c}'  DOTS '\u{f01c}'  CLOCK '\u{f01b}'  LISTPLUS '\u{e23f}'
+        USER '\u{e19f}'  USERPLUS '\u{e1a2}'  STAR '\u{e176}'  FOLDER '\u{e0d7}'
+        PENCIL '\u{e1f9}'  LIST '\u{f01a}'  GRID '\u{e0ff}'  GRID9 '\u{e3b1}'
+        DOWN '\u{e06d}'  INFO '\u{e0f9}'  GLOBE '\u{e0e8}'  LOCK '\u{e10b}'
+        MINUS '\u{e07e}'  COMPACT '\u{e115}'  ARROW_DOWN '\u{e042}'  ARROW_UP '\u{e04a}'
+        BROWSE '\u{f011}'  PAUSE '\u{f01e}'  PREV '\u{f001}'  NEXT '\u{f002}'
+        HOME_ON '\u{f00f}'  BROWSE_ON '\u{f012}'  SAVE_BIG '\u{f018}'  SAVED_BIG '\u{f020}'
+        SHUFFLE_BIG '\u{f019}'  LINES '\u{f006}'
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -288,22 +263,15 @@ pub fn line_height(px: f32) -> text::LineHeight {
     text::LineHeight::Absolute(px.into())
 }
 
-pub fn btn(
-    [idle, hovered, pressed]: [Color; 3],
-    [text, hovered_text, pressed_text]: [Color; 3],
-    radius: f32,
-) -> impl Fn(&Theme, Status) -> button::Style {
+type Shades = [Color; 3];
+
+pub fn btn(shades: Shades, text: Shades, radius: f32) -> impl Fn(&Theme, Status) -> button::Style {
     move |_, status| {
-        let (background, text_color) = match status {
-            Status::Hovered => (hovered, hovered_text),
-            Status::Pressed => (pressed, pressed_text),
-            _ => (idle, text),
-        };
-        button::Style {
-            text_color,
-            border: Border::default().rounded(radius),
-            ..button::Style::default().with_background(background)
-        }
+        let is = |other| usize::from(status == other);
+        let n = is(Status::Hovered) + 2 * is(Status::Pressed);
+        let mut style = button::Style::default().with_background(shades[n]);
+        (style.text_color, style.border) = (text[n], Border::default().rounded(radius));
+        style
     }
 }
 
@@ -313,85 +281,82 @@ pub fn link(color: Color) -> impl Fn(&Theme, Status) -> button::Style {
 }
 
 pub fn track(alpha: f32) -> impl Fn(&Theme, Status) -> button::Style {
-    let shades = [alpha, alpha.max(0.1), 0.3];
-    btn(shades.map(tint), [TEXT; 3], 4.0)
+    btn([alpha, alpha.max(0.1), 0.3].map(tint), [TEXT; 3], 4.0)
 }
 
-pub fn solid(background: [Color; 3], text: Color) -> impl Fn(&Theme, Status) -> button::Style {
-    btn(background, [text; 3], 500.0)
+pub fn solid(shades: Shades, text: Color) -> impl Fn(&Theme, Status) -> button::Style {
+    btn(shades, [text; 3], 500.0)
 }
 
-pub fn accent(theme: &Theme, status: Status) -> button::Style {
-    solid([ACCENT, ACCENT_LIGHT, ACCENT_DARK], BG)(theme, status)
+pub fn accent() -> impl Fn(&Theme, Status) -> button::Style {
+    solid([ACCENT, ACCENT_LIGHT, ACCENT_DARK], BG)
 }
 
-pub fn round(color: Color) -> impl Fn(&Theme, Status) -> button::Style {
-    btn([color, CHIP, CHIP], [SUB, TEXT, TEXT], 500.0)
-}
-
-pub fn block<'a, M: 'a>(
+pub fn block<'a>(
     width: impl Into<Length>,
     height: impl Into<Length>,
     color: Color,
     radius: f32,
-) -> Container<'a, M> {
+) -> Container<'a, Message> {
     container(Space::new().width(width).height(height)).style(fill(color, radius))
 }
 
-pub fn square<'a, M>(content: impl Into<Element<'a, M>>, size: f32) -> Button<'a, M> {
-    button(content).width(size).height(size).padding(0)
+pub fn press<'a>(
+    content: impl Into<El<'a>>,
+    padding: impl Into<Padding>,
+    style: impl Fn(&Theme, Status) -> button::Style + 'a,
+    message: impl Into<Option<Message>>,
+) -> Btn<'a> {
+    let button = button(content).padding(padding).style(style);
+    button.on_press_maybe(message.into())
 }
 
-pub fn link_btn<'a, M: Clone + 'a>(
-    content: impl Into<Element<'a, M>>,
-    color: Color,
-    message: M,
-) -> Button<'a, M> {
-    let button = button(content).padding(0);
-    button.style(link(color)).on_press(message)
-}
-
-pub fn underline<'a, M: 'a>(
-    content: impl Into<Element<'a, M>>,
-    left: f32,
-    width: f32,
+pub fn square<'a>(
+    content: impl Into<El<'a>>,
     size: f32,
-) -> Element<'a, M> {
+    style: impl Fn(&Theme, Status) -> button::Style + 'a,
+    message: impl Into<Option<Message>>,
+) -> Btn<'a> {
+    press(content, 0, style, message).width(size).height(size)
+}
+
+pub fn link_btn<'a>(content: impl Into<El<'a>>, color: Color, message: Message) -> Btn<'a> {
+    press(content, 0, link(color), message)
+}
+
+pub fn underline<'a>(content: impl Into<El<'a>>, left: f32, width: f32, size: f32) -> El<'a> {
     let at = iced::padding::top((size * 1.12).round()).left(left);
     iced::widget::hover(content, container(block(width, 1, TEXT, 0.0)).padding(at))
 }
 
-pub fn ulink<'a, M: Clone + 'a>(
+pub fn ulink<'a>(
     content: impl Into<Cow<'a, str>>,
     max_width: f32,
     size: f32,
     weight: Weight,
     color: Color,
-    message: M,
-) -> Element<'a, M> {
+    message: Message,
+) -> El<'a> {
     let content = content.into();
     let line = width(&content, size, weight).min(max_width);
     let label = ell(content, max_width, size, weight);
     underline(link_btn(label, color, message), 0.0, line, size)
 }
 
-pub fn pill_btn<'a, M: Clone + 'a>(label: impl Into<Element<'a, M>>, message: M) -> Button<'a, M> {
+pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: Message) -> Btn<'a> {
     let style = |theme: &Theme, status| {
         let edge = either(status == Status::Active, FIELD, TEXT);
-        button::Style {
-            border: Border::default().color(edge).width(1).rounded(500),
-            ..link(TEXT)(theme, status)
-        }
+        let mut style = link(TEXT)(theme, status);
+        style.border = Border::default().color(edge).width(1).rounded(500);
+        style
     };
-    let pill = button(label).padding([7, 15]);
-    pill.style(style).on_press(message)
+    press(label, [7, 15], style, message)
 }
 
-pub fn chip_btn<'a, M: Clone + 'a>(label: &'a str, on: bool, message: M) -> Element<'a, M> {
+pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
     let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);
     let style = solid(shades, either(on, BG, TEXT));
-    let chip = button(txt(label, 14.0)).padding([6, 12]);
-    chip.style(style).on_press(message).into()
+    press(txt(label, 14.0), [6, 12], style, message).into()
 }
 
 pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -> container::Style {
@@ -400,11 +365,9 @@ pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -
 }
 
 pub fn wash(alpha: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: (alpha > 0.0).then(|| tint(alpha).into()),
-        border: Border::default().rounded(4),
-        ..Default::default()
-    }
+    let mut style = container::Style::default().border(Border::default().rounded(4));
+    style.background = (alpha > 0.0).then(|| tint(alpha).into());
+    move |_| style
 }
 
 pub fn hue(n: usize) -> Color {
@@ -422,18 +385,15 @@ pub fn input(
     edge_width: [f32; 2],
     radius: f32,
 ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
-    move |_, status| {
+    move |theme, status| {
         let focused = matches!(status, text_input::Status::Focused { .. });
         let lit = usize::from(focused || status == text_input::Status::Hovered);
         let border = Border::default().color(edge[lit]).rounded(radius);
-        text_input::Style {
-            background: background[lit].into(),
-            border: border.width(edge_width[usize::from(focused)]),
-            icon: SUB,
-            placeholder: SUB,
-            value: TEXT,
-            selection: tint(0.3),
-        }
+        let mut style = text_input::default(theme, status);
+        style.border = border.width(edge_width[usize::from(focused)]);
+        (style.background, style.selection) = (background[lit].into(), tint(0.3));
+        (style.icon, style.placeholder, style.value) = (SUB, SUB, TEXT);
+        style
     }
 }
 
@@ -448,53 +408,45 @@ pub fn glass(size: f32, spacing: f32) -> text_input::Icon<Font> {
 }
 
 pub fn seek(theme: &Theme, status: slider::Status) -> slider::Style {
-    let (rail, handle) = match status {
-        slider::Status::Active => (TEXT, CLEAR),
-        _ => (GREEN, TEXT),
-    };
+    let idle = status == slider::Status::Active;
     let mut style = slider::default(theme, status);
-    style.rail.backgrounds = (rail.into(), TRACK.into());
+    style.rail.backgrounds = (either(idle, TEXT, GREEN).into(), TRACK.into());
     style.handle.shape = slider::HandleShape::Circle { radius: 6.0 };
-    style.handle.background = handle.into();
+    style.handle.background = either(idle, CLEAR, TEXT).into();
     style
 }
 
-pub fn switch<'a, M: Clone + 'a>(on: bool, message: M) -> Button<'a, M> {
+pub fn switch<'a>(on: bool, message: Message) -> Btn<'a> {
     let side = either(on, iced::Alignment::End, iced::Alignment::Start);
     let (idle, hover) = either(on, (GREEN, ACCENT), (GREY, SUB));
     let knob = container(block(20, 20, TEXT, 10.0)).padding(2);
     let style = btn([idle, hover, hover], [TEXT; 3], 12.0);
-    let switch = button(knob.width(42).align_x(side)).padding(0);
-    switch.style(style).on_press(message)
+    press(knob.width(42).align_x(side), 0, style, message)
 }
 
 pub fn pick(flat: bool) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
-    move |_, status| {
+    move |theme, status| {
         let hot = status != pick_list::Status::Active;
         let color = either(hot, TEXT, SUB);
-        let background = match flat {
-            true => either(hot, tint(0.0), CLEAR),
-            false => either(hot, CHIP, ELEVATED),
-        };
-        pick_list::Style {
-            text_color: color,
-            placeholder_color: SUB,
-            handle_color: color,
-            background: background.into(),
-            border: Border::default().rounded(either(flat, 0, 4)),
-        }
+        let [idle, hover] = either(flat, [CLEAR, tint(0.0)], [ELEVATED, CHIP]);
+        let mut style = pick_list::default(theme, status);
+        (
+            style.text_color,
+            style.handle_color,
+            style.placeholder_color,
+        ) = (color, color, SUB);
+        style.background = either(hot, hover, idle).into();
+        style.border = Border::default().rounded(either(flat, 0, 4));
+        style
     }
 }
 
-pub fn pick_menu(_: &Theme) -> menu::Style {
-    menu::Style {
-        background: MENU.into(),
-        border: Border::default().rounded(4),
-        text_color: TEXT,
-        selected_text_color: TEXT,
-        selected_background: MENU_HOVER.into(),
-        shadow: Shadow::default(),
-    }
+pub fn pick_menu(theme: &Theme) -> menu::Style {
+    let mut style = menu::default(theme);
+    (style.background, style.border) = (MENU.into(), Border::default().rounded(4));
+    (style.text_color, style.selected_text_color) = (TEXT, TEXT);
+    style.selected_background = MENU_HOVER.into();
+    style
 }
 
 pub fn scroll(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
@@ -506,23 +458,13 @@ pub fn scroll(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
         } => 0.3,
         _ => 0.5,
     };
-    let rail = scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            background: tint(alpha).into(),
-            border: Border::default(),
-        },
-    };
-    scrollable::Style {
-        vertical_rail: rail,
-        horizontal_rail: rail,
-        auto_scroll: scrollable::AutoScroll {
-            background: CLEAR.into(),
-            border: Border::default(),
-            shadow: Shadow::default(),
-            icon: CLEAR,
-        },
-        ..scrollable::default(theme, status)
+    let mut style = scrollable::default(theme, status);
+    for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
+        (rail.background, rail.border) = (None, Border::default());
+        (rail.scroller.background, rail.scroller.border) = (tint(alpha).into(), Border::default());
     }
+    let auto = &mut style.auto_scroll;
+    (auto.background, auto.border) = (CLEAR.into(), Border::default());
+    (auto.icon, auto.shadow) = (CLEAR, Shadow::default());
+    style
 }
