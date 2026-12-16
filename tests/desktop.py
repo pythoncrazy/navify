@@ -292,7 +292,7 @@ class Library(BaseHTTPRequestHandler):
     def getLyricsBySongId(self):
         if self.server.case != "lyrics":
             return {}
-        lines = [dict(value="שלום"), dict(value="Hello")]
+        lines = [dict(value="\u05e9\u05dc\u05d5\u05dd"), dict(value="Hello")]
         return {"lyricsList": {"structuredLyrics": [dict(synced=False, lang="he", line=lines)]}}
 
     def getArtists(self):
