@@ -461,8 +461,9 @@ def case_cold():
     xdo("key", "alt+Left", "sleep", 0.5)
     wait("recent0")
     assert ("getCoverArt", "random0") not in requests
-    assert pixels("6x9+349+390") == pixels("6x9+339+390"), "A small cover is left of its card."
-    assert pixels("3x9+361+390") == pixels("3x9+1006+390"), "The last card is not full."
+    same = lambda a, b: lambda: pixels(a) == pixels(b)
+    wait_for(same("6x9+349+390", "6x9+339+390"), "A small cover is left of its card.", step=0.1)
+    wait_for(same("3x9+361+390", "3x9+1006+390"), "The last card is not full.", step=0.1)
     scroll(14)
     wait("random0")
     click(140, 146)
