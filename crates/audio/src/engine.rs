@@ -25,10 +25,10 @@ struct Batch {
     warm_rate: u32,
 }
 
-struct Mark {
-    at: u64,
-    pos: Option<f32>,
-    event: Option<Event>,
+pub(super) struct Mark {
+    pub(super) at: u64,
+    pub(super) pos: Option<f32>,
+    pub(super) event: Option<Event>,
 }
 
 #[derive(Default)]
@@ -64,20 +64,18 @@ pub struct Engine {
     device: Device,
     mixer: Mixer,
     paused: bool,
-    marks: VecDeque<Mark>,
+    pub(super) marks: VecDeque<Mark>,
 }
 
 impl Engine {
-    pub fn run(
+    pub(super) fn new(
         commands: Receiver<Command>,
         events: Events,
         shared: Arc<Shared>,
         io: Io,
         turns: watch::Receiver<Turn>,
-    ) {
-        let rt = io.0.clone();
-        let _runtime = rt.enter();
-        let mut engine = Engine {
+    ) -> Self {
+        Engine {
             commands,
             events,
             shared,
@@ -88,10 +86,15 @@ impl Engine {
             mixer: Mixer::default(),
             paused: false,
             marks: VecDeque::new(),
-        };
-        while let Some(batch) = engine.read_commands() {
-            engine.handle(batch);
-            engine.wait_for_work();
+        }
+    }
+
+    pub fn run(mut self) {
+        let rt = self.io.0.clone();
+        let _runtime = rt.enter();
+        while let Some(batch) = self.read_commands() {
+            self.handle(batch);
+            self.wait_for_work();
         }
     }
 
@@ -390,14 +393,16 @@ impl Engine {
         }
     }
 
-    fn report(&mut self) {
+    pub(super) fn report(&mut self) {
         let heard = self.shared.heard.load(Relaxed);
         while self.marks.front().is_some_and(|mark| mark.at <= heard)
             && let Some(mark) = self.marks.pop_front()
         {
-            if let Some(pos) = mark.pos {
+            let turns = self.turns.borrow();
+            if let Some(pos) = mark.pos.filter(|_| *turns == self.turn) {
                 self.shared.set_pos(pos, mark.at);
             }
+            drop(turns);
             if let Some(event) = mark.event {
                 self.emit(event);
             }

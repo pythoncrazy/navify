@@ -103,7 +103,7 @@ impl Player {
         shared.next_event.store(NEVER, Relaxed);
         let (io, engine_shared) = ((rt, http), shared.clone());
         let engine = thread::spawn(move || {
-            Engine::run(command_receiver, events, engine_shared, io, turn_receiver);
+            Engine::new(command_receiver, events, engine_shared, io, turn_receiver).run();
         });
         let player = Player {
             commands,
@@ -129,9 +129,9 @@ impl Player {
 
     pub fn play(&self, track: Track, at: f32) {
         let at = at.max(0.0);
+        let turn = self.next_play();
         self.shared.hold_pos(at);
         self.shared.paused.store(false, Relaxed);
-        let turn = self.next_play();
         self.send(Command::Play { track, at, turn });
     }
 
@@ -160,8 +160,8 @@ impl Player {
 
     pub fn seek(&self, secs: f32) {
         let secs = secs.max(0.0);
-        self.shared.hold_pos(secs);
         self.turns.send_modify(|turn| turn.seek += 1);
+        self.shared.hold_pos(secs);
         let turn = *self.turns.borrow();
         self.send(Command::Seek(secs, turn));
     }

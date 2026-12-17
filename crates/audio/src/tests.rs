@@ -223,3 +223,30 @@ fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     assert_eq!(late.pos(), 0.0);
     assert_eq!(read(&mut late), first);
 }
+
+#[tokio::test]
+async fn old_audio_does_not_undo_a_new_seek() {
+    let (_commands, receiver) = std::sync::mpsc::channel();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (turns, turn_receiver) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let mut engine = engine::Engine::new(
+        receiver,
+        events,
+        shared.clone(),
+        (Handle::current(), common::client()),
+        turn_receiver,
+    );
+    let mark = engine::Mark {
+        at: 4_000,
+        pos: Some(2.997),
+        event: None,
+    };
+    engine.marks.push_back(mark);
+    shared.rate.store(48_000, Relaxed);
+    shared.heard.store(4_000, Relaxed);
+    shared.hold_pos(7.997);
+    turns.send_modify(|turn| turn.seek += 1);
+    engine.report();
+    assert_eq!(shared.now(), 7.997);
+}
