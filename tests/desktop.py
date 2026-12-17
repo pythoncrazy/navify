@@ -1287,6 +1287,10 @@ def case_show():
         x11.XNextEvent(display, event)
         messages.append((event[0] & 0xFFFFFFFF, event[5], event[7], *event[8:10]))
     assert messages.count((33, state, 1, *maximized)) == 2, f"The window is not maximized again. {messages}"
+    for left in (312, 948):
+        xdo("mousemove", left, 400, "mousedown", 1, "sleep", 0.1, "mousemove", left + 1, 400, "sleep", 0.1,
+            "mousemove", left, 400, "sleep", 0.1, "mouseup", 1, *PARK)
+        wait_pixels(page, shown)
     xdo("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
         "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
     bus.release_name(TRAY_WATCHER)

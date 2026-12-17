@@ -71,10 +71,10 @@ impl App {
             Some(0) => {
                 st.lib_collapsed = x < 208.0;
                 if !st.lib_collapsed {
-                    st.panels.0 = (x - 8.0).clamp(280.0, 480.0);
+                    st.panels.0 = (x - 12.0).clamp(280.0, 480.0);
                 }
             }
-            Some(_) => st.panels.1 = (width - 8.0 - x).clamp(280.0, 420.0),
+            Some(_) => st.panels.1 = (width - 12.0 - x).clamp(280.0, 420.0),
             None => {}
         }
     }
