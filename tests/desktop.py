@@ -1229,7 +1229,8 @@ def case_tray():
 
 def case_show():
     global win
-    server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120) for i in range(60)]
+    artists = [dict(id="ar1", name="Artist")]
+    server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120, artists=artists) for i in range(60)]
     lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40)})
     settings.update(notify=False, smooth=True)
     yield
@@ -1243,6 +1244,15 @@ def case_show():
     assert pixels(queue) != top, "The queue did not scroll."
     xdo("key", "alt+shift+j", "sleep", 0.5, "key", "alt+shift+q")
     wait_pixels(queue, top)
+    xdo("key", "alt+shift+j", "sleep", 0.5)
+    playing = pixels(queue)
+    xdo("mousemove", 1100, 540, "click", 5, *PARK, "sleep", 0.5)
+    assert pixels(queue) != playing, "The Now playing panel did not scroll."
+    playing = pixels(queue)
+    click(1252, 756)
+    xdo("sleep", 0.5, "key", "Escape")
+    wait_pixels(queue, playing)
+    xdo("key", "alt+shift+q", "sleep", 0.5)
     xdo("key", "ctrl+comma", "sleep", 1, "mousemove", 600, 540, "click", "--repeat", 10, "--delay", 55, 5,
         *PARK, "sleep", 0.5)
     form = pixels(page)

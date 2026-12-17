@@ -1,4 +1,5 @@
 use super::*;
+use iced::widget::Scrollable;
 
 const QUEUE_ROW: f32 = 64.0;
 
@@ -105,7 +106,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let body = body.padding(Padding::new(16.0).top(0));
     let source = either(app.queue_name.is_empty(), &*song.album, &*app.queue_name);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
-    down![0; panel_head(source, panel::PLAYING), scroll(body).id(SIDE)].into()
+    down![0; panel_head(source, panel::PLAYING), side(app, body)].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -193,7 +194,7 @@ pub fn device_panel(app: &App) -> El<'_> {
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
     let head = panel_head(bold("Connect", 16.0), panel::DEVICES);
-    down![0; head, scroll(body.padding(padding::bottom(16))).id(SIDE)].into()
+    down![0; head, side(app, body.padding(padding::bottom(16)))].into()
 }
 
 pub fn add_panel(app: &App) -> El<'_> {
@@ -216,8 +217,8 @@ pub fn add_panel(app: &App) -> El<'_> {
         let line = hot_row(app, format!("add:{}", song.id), line.padding(8));
         container(line).padding([0, 8]).into()
     });
-    let list = scroll(down![0; label, Column::with_children(rows)].padding(padding::bottom(16)));
-    down![0; head, field.padding([8, 16]), list.id(SIDE)].into()
+    let list = down![0; label, Column::with_children(rows)].padding(padding::bottom(16));
+    down![0; head, field.padding([8, 16]), side(app, list)].into()
 }
 
 pub fn queue_panel(app: &App) -> El<'_> {
@@ -251,13 +252,19 @@ pub fn queue_panel(app: &App) -> El<'_> {
     };
     let row = |y: f32| (y / QUEUE_ROW) as usize;
     let shown = row(app.side_at().get());
-    let list = scroll(list.padding(Padding::new(8.0).top(0)));
-    let list = list.id(SIDE).on_scroll(move |v| {
+    let list = side(app, list.padding(Padding::new(8.0).top(0))).on_scroll(move |v| {
         let offset = v.absolute_offset().y;
         app.side_at().set(offset);
         either(row(offset) == shown, Message::Noop, act(|_| {}))
     });
     down![0; head, list].into()
+}
+
+fn side<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
+    scroll(content).id(SIDE).on_scroll(|v| {
+        app.side_at().set(v.absolute_offset().y);
+        Message::Noop
+    })
 }
 
 fn queue_rows<'a>(app: &App, above: f32, count: usize, row: impl Fn(usize) -> El<'a>) -> El<'a> {
