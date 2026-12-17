@@ -11,40 +11,39 @@ use super::Data;
 type Object = Map<String, Value>;
 
 fn normalize(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(normalize),
-        Value::Object(map) => {
-            map.retain(|_, v| !v.is_null());
-            normalize_artists(map);
-            if let Some(Value::String(status)) = map.remove("explicitStatus") {
-                map.insert("explicit".into(), status.starts_with('e').into());
-            }
-            if let Some(Value::Object(gain)) = map.remove("replayGain") {
-                map.extend(gain);
-            }
-            normalize_release(map);
-            if let Some(starred) = map.get_mut("starred").filter(|s| !s.is_boolean()) {
-                let on = starred.as_str().is_some_and(|at| !at.is_empty());
-                let at = replace(starred, on.into());
-                map.entry("starredAt").or_insert(at);
-            }
-            if let Some(Value::Array(lines)) = map.get_mut("line") {
-                for line in lines.iter_mut().filter(|l| l.is_object()) {
-                    *line = json!([line["start"], line["value"].as_str().unwrap_or_default()]);
-                }
-            }
-            if map.contains_key("streamUrl")
-                && let Some(name) = map.remove("name")
-            {
-                map.extend([("title".into(), name), ("cover".into(), "".into())]);
-            }
-            normalize_cover(map);
-            map.iter_mut()
-                .filter(|(key, _)| *key != "rules")
-                .for_each(|(_, child)| normalize(child));
-        }
-        _ => {}
+    let map = match value {
+        Value::Array(items) => return items.iter_mut().for_each(normalize),
+        Value::Object(map) => map,
+        _ => return,
+    };
+    map.retain(|_, v| !v.is_null());
+    normalize_artists(map);
+    if let Some(Value::String(status)) = map.remove("explicitStatus") {
+        map.insert("explicit".into(), status.starts_with('e').into());
     }
+    if let Some(Value::Object(gain)) = map.remove("replayGain") {
+        map.extend(gain);
+    }
+    normalize_release(map);
+    if let Some(starred) = map.get_mut("starred").filter(|s| !s.is_boolean()) {
+        let on = starred.as_str().is_some_and(|at| !at.is_empty());
+        let at = replace(starred, on.into());
+        map.entry("starredAt").or_insert(at);
+    }
+    if let Some(Value::Array(lines)) = map.get_mut("line") {
+        for line in lines.iter_mut().filter(|l| l.is_object()) {
+            *line = json!([line["start"], line["value"].as_str().unwrap_or_default()]);
+        }
+    }
+    if map.contains_key("streamUrl")
+        && let Some(name) = map.remove("name")
+    {
+        map.extend([("title".into(), name), ("cover".into(), "".into())]);
+    }
+    normalize_cover(map);
+    map.iter_mut()
+        .filter(|(key, _)| *key != "rules")
+        .for_each(|(_, child)| normalize(child));
 }
 
 fn normalize_artists(map: &mut Object) {
@@ -53,22 +52,18 @@ fn normalize_artists(map: &mut Object) {
             map.extend(roles.remove(role).map(|list| (key.to_string(), list)));
         }
     }
-    if !map.contains_key("artists")
-        && let (Some(id), Some(name)) = (map.get("artistId"), map.get("artist"))
-        && id.is_string()
-        && name.is_string()
-    {
-        map.insert("artists".into(), json!([{"id": id, "name": name}]));
-    }
-    if let (Some(Value::Array(all)), Some(Value::String(text))) =
-        (map.get("artists"), map.get("artist"))
-        && all.len() > 1
-    {
-        let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
-        let separators = ["/", " / ", "; ", ";", " \u{2022} "];
-        if separators.iter().any(|s| names.join(s) == *text) {
-            map.insert("artist".into(), names.join(", ").into());
+    match ["artists", "artistId", "artist"].map(|key| map.get(key)) {
+        [None, Some(Value::String(id)), Some(Value::String(name))] => {
+            map.insert("artists".into(), json!([{"id": id, "name": name}]));
         }
+        [Some(Value::Array(all)), _, Some(Value::String(text))] if all.len() > 1 => {
+            let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
+            let separators = ["/", " / ", "; ", ";", " \u{2022} "];
+            if separators.iter().any(|s| names.join(s) == *text) {
+                map.insert("artist".into(), names.join(", ").into());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -183,8 +178,8 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
                 if replace(&mut found, true) {
                     return Err(A::Error::custom("The server repeated a field."));
                 }
-                let (path, out) = (rest, &mut *self.out);
-                map.next_value_seed(Rows { path, out })?;
+                let out = &mut *self.out;
+                map.next_value_seed(Rows { path: rest, out })?;
             } else if rest.is_empty() {
                 self.out.0[key] = map.next_value()?;
             } else if rest.len() == 1 && matches!(key.as_str(), "status" | "error") {
@@ -211,10 +206,10 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
         if !self.path.is_empty() {
             return Err(A::Error::custom("Expected an object."));
         }
-        while let Some(mut row) = seq.next_element::<Value>()? {
+        while let Some(mut row) = seq.next_element()? {
             normalize(&mut row);
-            let row = serde_json::from_value(row).map_err(A::Error::custom)?;
-            self.out.1.push(row);
+            let row = serde_json::from_value(row);
+            self.out.1.push(row.map_err(A::Error::custom)?);
         }
         Ok(())
     }

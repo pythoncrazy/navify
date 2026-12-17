@@ -1,10 +1,12 @@
-use std::io::{self, ErrorKind::WouldBlock, Write};
+use std::io::ErrorKind::{Interrupted, WouldBlock};
+use std::io::{self, Write};
+use std::mem::take;
 use std::os::unix::{io::AsRawFd, net::UnixStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use dbus::arg::{PropMap, RefArg, Variant};
+use dbus::arg::{PropMap, RefArg, Variant, prop_cast};
 use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::PropertiesPropertiesChanged;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply::PrimaryOwner;
@@ -79,77 +81,63 @@ pub struct MediaControls {
 struct Service {
     wake: UnixStream,
     state: Shared,
-    thread: JoinHandle<Result<(), Error>>,
+    thread: JoinHandle<Option<()>>,
 }
 
 type Clock = Box<dyn Fn() -> f32 + Send>;
 type Shared = Arc<Mutex<State>>;
 type Value = Box<dyn RefArg>;
 
-struct Metadata {
-    id: dbus::Path<'static>,
-    duration: Option<i64>,
-    artist: Option<Vec<String>>,
-    title: Option<String>,
-    album: Option<String>,
-    cover_url: Option<String>,
-}
-
 struct State {
     handler: Box<dyn Fn(MediaControlEvent) + Send>,
-    metadata: Metadata,
+    metadata: PropMap,
     status: &'static str,
     clock: Clock,
     volume: f64,
     can: [bool; 3],
-    changed: Vec<&'static str>,
+    changed: PropMap,
     seeked: bool,
     stop: bool,
-}
-
-impl From<MediaMetadata<'_>> for Metadata {
-    fn from(value: MediaMetadata<'_>) -> Self {
-        let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-        let path = value.id.map_or_else(
-            || "/org/mpris/MediaPlayer2/TrackList/NoTrack".into(),
-            |id| format!("/org/navify/track/{}", hex(id)),
-        );
-        let micros = |d: Duration| d.as_micros().min(i64::MAX as u128) as i64;
-        Self {
-            id: path.into(),
-            duration: value.duration.map(micros),
-            artist: value.artist.map(|artist| vec![artist.to_owned()]),
-            title: value.title.map(str::to_owned),
-            album: value.album.map(str::to_owned),
-            cover_url: value.cover_url.map(str::to_owned),
-        }
-    }
-}
-
-impl Metadata {
-    fn properties(&self) -> PropMap {
-        fn known<T: RefArg + Clone + 'static>(value: &Option<T>) -> Option<Value> {
-            Some(Box::new(value.clone()?))
-        }
-        let properties = [
-            ("mpris:trackid", known(&Some(self.id.clone()))),
-            ("mpris:length", known(&self.duration)),
-            ("mpris:artUrl", known(&self.cover_url)),
-            ("xesam:title", known(&self.title)),
-            ("xesam:album", known(&self.album)),
-            ("xesam:artist", known(&self.artist)),
-        ];
-        let properties = properties.into_iter();
-        properties
-            .filter_map(|(key, value)| Some((key.to_owned(), Variant(value?))))
-            .collect()
-    }
 }
 
 impl State {
     fn position(&self) -> i64 {
         Duration::from_secs_f32((self.clock)().max(0.0)).as_micros() as i64
     }
+
+    fn metadata(&self) -> PropMap {
+        let all = self.metadata.iter();
+        all.map(|(key, value)| (key.clone(), Variant(value.0.box_clone())))
+            .collect()
+    }
+
+    fn change(&mut self, name: &str, value: impl RefArg + 'static) {
+        let value = Variant(Box::new(value) as Value);
+        self.changed.insert(name.to_owned(), value);
+    }
+}
+
+fn properties(metadata: MediaMetadata) -> PropMap {
+    let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let track = match metadata.id {
+        Some(id) => dbus::Path::from(format!("/org/navify/track/{}", hex(id))),
+        None => "/org/mpris/MediaPlayer2/TrackList/NoTrack".into(),
+    };
+    let text = |text: Option<&str>| Some(Box::new(text?.to_owned()) as Value);
+    let micros = |d: Duration| Box::new(d.as_micros().min(i64::MAX as u128) as i64) as Value;
+    let names = |name: &str| Box::new(vec![name.to_owned()]) as Value;
+    let properties = [
+        ("mpris:trackid", Some(Box::new(track) as Value)),
+        ("mpris:length", metadata.duration.map(micros)),
+        ("mpris:artUrl", text(metadata.cover_url)),
+        ("xesam:title", text(metadata.title)),
+        ("xesam:album", text(metadata.album)),
+        ("xesam:artist", metadata.artist.map(names)),
+    ];
+    let properties = properties.into_iter();
+    properties
+        .filter_map(|(key, value)| Some((key.to_owned(), Variant(value?))))
+        .collect()
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -168,7 +156,6 @@ impl MediaControls {
         &mut self,
         handler: impl Fn(MediaControlEvent) + Send + 'static,
     ) -> Result<(), Error> {
-        self.detach();
         let mut channel = Channel::get_private(BusType::Session)?;
         channel.set_watch_enabled(true);
         let conn = Connection::from(channel);
@@ -181,12 +168,12 @@ impl MediaControls {
         woken.set_nonblocking(true).map_err(io_error)?;
         let state = Arc::new(Mutex::new(State {
             handler: Box::new(handler),
-            metadata: MediaMetadata::default().into(),
+            metadata: properties(MediaMetadata::default()),
             status: "Stopped",
             clock: Box::new(|| 0.0),
             volume: 1.0,
             can: [false; 3],
-            changed: Vec::new(),
+            changed: PropMap::new(),
             seeked: false,
             stop: false,
         }));
@@ -205,19 +192,19 @@ impl MediaControls {
 
     pub fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), Error> {
         self.update(|state| {
-            state.changed.push("PlaybackStatus");
             state.status = match playback {
                 MediaPlayback::Playing { .. } => "Playing",
                 MediaPlayback::Paused { .. } => "Paused",
                 MediaPlayback::Stopped => "Stopped",
             };
+            state.change("PlaybackStatus", state.status.to_owned());
         })
     }
 
     pub fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), Error> {
         self.update(|state| {
-            state.changed.push("Metadata");
-            state.metadata = metadata.into();
+            state.metadata = properties(metadata);
+            state.change("Metadata", state.metadata());
         })
     }
 
@@ -231,36 +218,33 @@ impl MediaControls {
     pub fn set_controls(&mut self, volume: f64, can: [bool; 3]) -> Result<(), Error> {
         self.update(|state| {
             if state.volume != volume {
-                state.changed.push("Volume");
+                state.change("Volume", volume);
             }
-            let changed = CAN.into_iter().filter(|&(_, i)| state.can[i] != can[i]);
-            state.changed.extend(changed.map(|(name, _)| name));
+            for (name, i) in CAN {
+                if state.can[i] != can[i] {
+                    state.change(name, can[i]);
+                }
+            }
             (state.volume, state.can) = (volume, can);
         })
     }
 
     fn update(&mut self, change: impl FnOnce(&mut State)) -> Result<(), Error> {
-        let Some(service) = &mut self.service else {
-            return Err(Error::new_failed("The media controls are not attached"));
-        };
-        if service.thread.is_finished() {
+        let service = self.service.as_mut();
+        let Some(service) = service.filter(|service| !service.thread.is_finished()) else {
             return Err(Error::new_failed("The media controls stopped"));
-        }
+        };
         change(&mut lock(&service.state));
         unless_blocked(service.wake.write(&[1]))
-    }
-
-    fn detach(&mut self) {
-        drop(self.update(|state| state.stop = true));
-        if let Some(service) = self.service.take() {
-            drop(service.thread.join());
-        }
     }
 }
 
 impl Drop for MediaControls {
     fn drop(&mut self) {
-        self.detach();
+        drop(self.update(|state| state.stop = true));
+        if let Some(service) = self.service.take() {
+            drop(service.thread.join());
+        }
     }
 }
 
@@ -275,37 +259,8 @@ fn unless_blocked<T>(result: io::Result<T>) -> Result<(), Error> {
     }
 }
 
-fn send_changes(state: &mut State, conn: &Connection) -> Result<(), ()> {
+fn run_service(conn: &Connection, state: &Shared, mut woken: UnixStream) -> Option<()> {
     let path = PATH.into();
-    let mut changed_properties = PropMap::new();
-    for name in state.changed.drain(..) {
-        let value: Value = match name {
-            "Metadata" => Box::new(state.metadata.properties()),
-            "PlaybackStatus" => Box::new(state.status.to_owned()),
-            "Volume" => Box::new(state.volume),
-            _ => {
-                let can = CAN.into_iter().find(|(can, _)| *can == name);
-                Box::new(state.can[can.expect("a known property").1])
-            }
-        };
-        changed_properties.insert(name.to_owned(), Variant(value));
-    }
-    if !changed_properties.is_empty() {
-        let signal = PropertiesPropertiesChanged {
-            interface_name: PLAYER.into(),
-            changed_properties,
-            invalidated_properties: Vec::new(),
-        };
-        conn.send(signal.to_emit_message(&path))?;
-    }
-    if std::mem::take(&mut state.seeked) {
-        let signal = dbus::Message::signal(&path, &PLAYER.into(), &"Seeked".into());
-        conn.send(signal.append1(state.position()))?;
-    }
-    Ok(())
-}
-
-fn run_service(conn: &Connection, state: &Shared, mut woken: UnixStream) -> Result<(), Error> {
     let mut crossroads = register(state.clone());
     conn.start_receive(
         MatchRule::new_method_call(),
@@ -315,84 +270,76 @@ fn run_service(conn: &Connection, state: &Shared, mut woken: UnixStream) -> Resu
         }),
     );
     loop {
-        while conn.process(Duration::ZERO)? {}
+        while conn.process(Duration::ZERO).ok()? {}
         {
             let mut state = lock(state);
-            let sent = send_changes(&mut state, conn);
-            sent.map_err(|()| Error::new_failed("Could not send the media properties"))?;
+            if !state.changed.is_empty() {
+                let signal = PropertiesPropertiesChanged {
+                    interface_name: PLAYER.into(),
+                    changed_properties: take(&mut state.changed),
+                    invalidated_properties: Vec::new(),
+                };
+                conn.send(signal.to_emit_message(&path)).ok()?;
+            }
+            if take(&mut state.seeked) {
+                let signal = dbus::Message::signal(&path, &PLAYER.into(), &"Seeked".into());
+                conn.send(signal.append1(state.position())).ok()?;
+            }
             if state.stop {
-                return Ok(());
+                return Some(());
             }
         }
         let watch = conn.channel().watch();
         let poll = |fd, read, write| libc::pollfd {
             fd,
-            events: libc::POLLERR
-                | libc::POLLHUP
-                | if read { libc::POLLIN } else { 0 }
-                | if write { libc::POLLOUT } else { 0 },
+            events: (i16::from(read) * libc::POLLIN) | (i16::from(write) * libc::POLLOUT),
             revents: 0,
         };
         let mut fds = [
             poll(woken.as_raw_fd(), true, false),
             poll(watch.fd, watch.read, watch.write),
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(io_error(e));
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if ready < 0 && io::Error::last_os_error().kind() != Interrupted {
+            return None;
         }
         if fds[0].revents != 0 {
-            unless_blocked(io::copy(&mut woken, &mut io::sink()))?;
+            unless_blocked(io::copy(&mut woken, &mut io::sink())).ok()?;
         }
         if fds[1].revents != 0 {
-            let read = conn.channel().read_write(Some(Duration::ZERO));
-            read.map_err(|()| Error::new_failed("The D-Bus connection closed"))?;
+            conn.channel().read_write(Some(Duration::ZERO)).ok()?;
         }
     }
 }
 
+fn add_method(b: &mut IfaceBuilder<Shared>, name: &'static str, event: MediaControlEvent) {
+    b.method(name, (), (), move |_, state, _: ()| {
+        (lock(state).handler)(event.clone());
+        Ok(())
+    });
+}
+
 fn register(state: Shared) -> Crossroads {
-    let add_methods = |b: &mut IfaceBuilder<Shared>, methods: &[(&'static str, _)]| {
-        for (name, event) in methods {
-            let event: MediaControlEvent = Clone::clone(event);
-            b.method(*name, (), (), move |_, state, _: ()| {
-                (lock(state).handler)(event.clone());
-                Ok(())
-            });
-        }
-    };
     let mut crossroads = Crossroads::new();
     let root = crossroads.register("org.mpris.MediaPlayer2", |b: &mut IfaceBuilder<Shared>| {
         b.property("Identity").get(|_, _| Ok("navify".to_owned()));
-        for (name, value) in [
-            ("CanQuit", true),
-            ("CanRaise", true),
-            ("HasTracklist", false),
-        ] {
-            b.property(name).get(move |_, _| Ok(value));
+        b.property("HasTracklist").get(|_, _| Ok(false));
+        for name in ["CanQuit", "CanRaise"] {
+            b.property(name).get(|_, _| Ok(true));
         }
         for name in ["SupportedUriSchemes", "SupportedMimeTypes"] {
             b.property(name).get(|_, _| Ok(Vec::<String>::new()));
         }
-        let methods = [
-            ("Raise", MediaControlEvent::Raise),
-            ("Quit", MediaControlEvent::Quit),
-        ];
-        add_methods(b, &methods);
+        add_method(b, "Raise", MediaControlEvent::Raise);
+        add_method(b, "Quit", MediaControlEvent::Quit);
     });
     let player = crossroads.register(PLAYER, |b: &mut IfaceBuilder<Shared>| {
-        let methods = [
-            ("Next", MediaControlEvent::Next),
-            ("Previous", MediaControlEvent::Previous),
-            ("Pause", MediaControlEvent::Pause),
-            ("PlayPause", MediaControlEvent::Toggle),
-            ("Stop", MediaControlEvent::Stop),
-            ("Play", MediaControlEvent::Play),
-        ];
-        add_methods(b, &methods);
+        add_method(b, "Next", MediaControlEvent::Next);
+        add_method(b, "Previous", MediaControlEvent::Previous);
+        add_method(b, "Pause", MediaControlEvent::Pause);
+        add_method(b, "PlayPause", MediaControlEvent::Toggle);
+        add_method(b, "Stop", MediaControlEvent::Stop);
+        add_method(b, "Play", MediaControlEvent::Play);
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, state, (offset,): (i64,)| {
             let direction = match offset > 0 {
@@ -405,8 +352,9 @@ fn register(state: Shared) -> Crossroads {
         });
         let set_position = |_: &mut _, state: &mut Shared, (track, at): (dbus::Path, i64)| {
             let state = lock(state);
-            let end = state.metadata.duration.unwrap_or(i64::MAX);
-            if track == state.metadata.id && (0..=end).contains(&at) {
+            let end = prop_cast(&state.metadata, "mpris:length").copied();
+            let same = prop_cast(&state.metadata, "mpris:trackid") == Some(&track);
+            if same && (0..=end.unwrap_or(i64::MAX)).contains(&at) {
                 let at = MediaPosition(Duration::from_micros(at as u64));
                 (state.handler)(MediaControlEvent::SetPosition(at));
             }
@@ -427,7 +375,7 @@ fn register(state: Shared) -> Crossroads {
             .get(|_, state| Ok(lock(state).status.to_owned()))
             .emits_changed_true();
         b.property("Metadata")
-            .get(|_, state| Ok(lock(state).metadata.properties()))
+            .get(|_, state| Ok(lock(state).metadata()))
             .emits_changed_true();
         b.property("Volume")
             .get(|_, state| Ok(lock(state).volume))

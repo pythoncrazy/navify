@@ -5,7 +5,4 @@ mod linux;
 pub use linux::*;
 
 #[cfg(not(target_os = "linux"))]
-pub use souvlaki::{
-    Error, MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
-    PlatformConfig, SeekDirection,
-};
+pub use souvlaki::*;

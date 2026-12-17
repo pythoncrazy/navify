@@ -28,9 +28,8 @@ fn progress(app: &App, duration: f32) -> El<'_> {
         let now = either(known, position.min(length), position);
         let position = either(known, now, 0.0);
         let (sign, total) = either(remaining && known, ("-", length - position), ("", duration));
-        let total = format!("{sign}{}", fmt_dur(total));
         let flip = set(|s, v| s.remaining = v, !remaining);
-        let total = link_btn(txt(total, 12.0), SUB, flip);
+        let total = link_btn(txt(format!("{sign}{}", fmt_dur(total)), 12.0), SUB, flip);
         let drag = move |to| {
             task(move |a| {
                 let seeks = a.seek_preview.is_none() && !DOWN.load(Relaxed);
@@ -108,7 +107,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let queue = mouse_area(panel(queue, panel::QUEUE, "Queue"));
     let pages = (!app.full).then(|| {
         let lyrics = song.map(|_| toggle(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
-        row![lyrics, track_hover(queue, "queue".into(), None)]
+        row![lyrics, track_hover(queue, "queue".into())]
     });
     let free = room - either(app.full, 108.0, 184.0);
     let has_device = free >= 56.0;
@@ -129,11 +128,11 @@ fn tools(app: &App, room: f32) -> El<'_> {
         ScrollDelta::Lines { y, .. } => Message::Step(true, y.clamp(-1.0, 1.0)),
         ScrollDelta::Pixels { y, .. } => Message::Step(true, y.clamp(-60.0, 60.0) / 60.0),
     });
-    let flip_full = |glyph, label| toggle(glyph, false, label, task(|a| a.set_full(!a.full)));
-    let full = match (app.full, song) {
-        (true, _) => flip_full(glyph(icon::WINDOW), "Exit full screen"),
-        (_, Some(_)) => flip_full(glyph(icon::FULL), "Full screen"),
-        _ => container(glyph(icon::FULL).color(SUB.scale_alpha(0.3)))
+    let label = either(app.full, "Exit full screen", "Full screen");
+    let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
+    let full = match app.full || song.is_some() {
+        true => toggle(full, false, label, task(|a| a.set_full(!a.full))),
+        false => container(full.color(SUB.scale_alpha(0.3)))
             .center(32)
             .into(),
     };

@@ -92,16 +92,14 @@ impl<'a> Discography<'a> {
     fn tools(&self, app: &'a App) -> El<'a> {
         let is_open = app.menu_is(&MenuKind::Disc);
         let caret = either(is_open, theme::fill::CARET_UP, theme::fill::CARET);
-        let color = either(is_open, TEXT, SUB);
-        let group = txt(group_label(self.group), 14.0);
-        let group = row![group, theme::filled(caret, 14.0)].spacing(4);
-        let group = link_btn(group.align_y(Center), color, open_menu(MenuKind::Disc));
+        let group = across![4; txt(group_label(self.group), 14.0), theme::filled(caret, 14.0)];
+        let group = link_btn(group, either(is_open, TEXT, SUB), open_menu(MenuKind::Disc));
         let view = either(app.cfg.settings.disc_grid, icon::GRID, icon::LIST);
         let width = app.main_w() - 2.0 * PAD - 280.0;
         let open = go("artist", self.id);
         let artist = theme::ulink(&*self.artist.name, width, 24.0, Bold, TEXT, open);
         let order = picker(app, MenuKind::View, order_label(app), view);
-        across![16; artist, spring(), group, order].into()
+        across![16; artist, horizontal(), group, order].into()
     }
     pub(super) fn sticky(&self, app: &'a App, offset: f32) -> Option<El<'a>> {
         let tools = container(self.tools(app)).padding([0.0, PAD]);
@@ -174,20 +172,17 @@ fn release_head<'a>(app: &'a App, album: &'a Album, key: &str) -> El<'a> {
     let play = icon(play_icon(app, is_current(app, key)), 14.0);
     let style = theme::btn([TEXT; 3], [BG; 3], 16.0);
     let play = square(play.color(BG).center(), 32.0, style, play_message(app, key));
-    let on = app.star_state(ALBUM, &album.id).unwrap_or(album.starred);
-    let heart = container(heart_btn(ALBUM, &album.id, on, 24.0)).width(24);
+    let heart = container(heart_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
     let tools = across![16; play, heart, container(dots(album_menu(album))).width(24)];
     let open = Message::Nav(key.into());
     let width = app.main_w() - 3.0 * PAD - 168.0;
     let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
     let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
     let meta = format!("{kind}{DOT}{}{count}", year(album));
-    let info = down![8; name, sub(meta, 14.0), Space::new().height(Fill), tools];
-    let info = info.height(COVER).padding(padding::bottom(8));
+    let info = down![8; name, sub(meta, 14.0), vertical(), tools].padding(padding::bottom(8));
     let art = btn(cover(app, &album.cover, COVER, false), open);
     let head = row![art, info].spacing(PAD).height(COVER);
-    let around = Padding::from([0.0, PAD]).left(PAD + 32.0);
-    head.padding(around).into()
+    head.padding(padding::left(PAD + 32.0).right(PAD)).into()
 }
 
 fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
@@ -200,9 +195,8 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let (top, (offset, view)) = (y + RELEASE_HEAD, app.scroll());
     let rows = long_list((offset - top, view), app.row_h(), count, 6, |n| {
         let Some(songs) = songs else {
-            let bones = row![bone(16.0, 14.0, 4.0), bone(240.0, 14.0, 4.0)].spacing(16);
-            let bones = container(bones.align_y(Center)).padding([0.0, PAD + 16.0]);
-            return bones.center_y(app.row_h()).into();
+            let bones = across![16; bone(16.0, 14.0, 4.0), bone(240.0, 14.0, 4.0)];
+            return bones.padding([0.0, PAD + 16.0]).height(app.row_h()).into();
         };
         let row = track(app, &songs[n], n, &key, columns);
         container(row).padding([0.0, PAD]).into()
@@ -228,19 +222,15 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
         has_numbers: false,
     };
     let right = either(latest.is_some(), 0.0, PAD);
-    let rows = songs.iter().take(either(all, 10, 5)).enumerate();
-    let rows = rows.map(|(n, song)| {
-        let row = track(app, song, n, &app.route, columns);
-        let around = padding::left(PAD).right(right);
-        container(row).padding(around).into()
-    });
+    let shown = &songs[..songs.len().min(either(all, 10, 5))];
+    let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
     let more = (songs.len() > 5).then(|| {
         let label = bold(either(all, "Show less", "See more"), 14.0);
         let flip = act(|a| a.popular_all = !a.popular_all);
         let more = press(label, 16, theme::link(SUB), flip);
         container(more).padding(Padding::from([0.0, PAD]).bottom(19))
     });
-    let popular = down![18; heading("Popular", None), Column::with_children(rows).push(more)];
+    let popular = down![18; heading("Popular", None), down![0; rows, more]];
     let latest = latest.map(|album| {
         let size = app.grid().1 - 24.0;
         let name = ell(&*album.name, cut - size - 40.0, 16.0, Bold);
@@ -289,32 +279,25 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
         };
         album_card(app, album, line)
     });
-    let chips = container(Row::with_children(chips).spacing(8));
-    let cards = container(Row::with_children(cards));
+    let chips = Row::with_children(chips).spacing(8);
     let all = format!("discography:{id}:{}", GROUPS[selected].0);
-    let cards = cards.padding(Padding::from([0, 12]).top(4));
+    let cards = Row::with_children(cards).padding(Padding::from([0, 12]).top(4));
     down![14; heading("Discography", Some(all)), chips.padding([0.0, PAD]), cards].into()
 }
 
 fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
     let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
     let key = format!("b{}:{}", (width / 51.6).round(), artist.cover);
-    let photo = app.image(&key, LARGE).map(|handle| {
-        let photo = image(handle).width(width).height(ABOUT_HEIGHT);
-        photo.border_radius(8.0).content_fit(ContentFit::Fill)
-    });
-    let shadow = gradient::Linear::new(PI).add_stop(0.0, CLEAR);
-    let shadow = shadow.add_stop(1.0, BG.scale_alpha(0.7));
-    let shadow = container(Space::new()).style(fill(shadow, 8.0));
+    let photo = app.image(&key, LARGE);
+    let photo = photo.map(|handle| wide_photo(handle, ABOUT_HEIGHT, 8.0));
+    let shadow = theme::gradient(PI, CLEAR, BG.scale_alpha(0.7));
     let plays = fmt_n(artist.play_count as usize);
     let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
-    let biography = container(txt(plain(biography), 16.0)).max_height(63.0);
-    let lines = down![8; plays, biography.clip(true)];
+    let lines = down![8; plays, container(txt(plain(biography), 16.0)).max_height(63.0).clip(true)];
     let lines = container(container(lines).padding(40).max_width(672));
-    let lines = lines.width(width).align_bottom(ABOUT_HEIGHT);
-    let shadow = shadow.width(width).height(ABOUT_HEIGHT);
+    let lines = lines.align_bottom(Fill).width(Fill);
     let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);
-    let card = stack![back, photo, shadow, lines];
+    let card = stack![back, photo, container(lines).style(fill(shadow, 8.0))];
     let card = btn(card, Message::Modal(artist.id.clone(), modal::ARTIST));
     down![8; heading("About", None), container(card).padding([0.0, PAD])].into()
 }

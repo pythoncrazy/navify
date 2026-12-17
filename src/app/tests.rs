@@ -777,6 +777,26 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     assert_eq!(a.renewal.keys, ["songs:frequent"]);
 }
 
+#[tokio::test]
+async fn a_late_expired_reply_after_a_failed_login_causes_no_new_login() {
+    let mut a = server_app(serve(|_| ("200 OK", String::new())), false);
+    assert!(a.renew_session("songs:frequent".into()).is_some());
+    assert!(a.renewal.keys.is_empty() && a.pending.contains("songs:frequent#0"));
+}
+
+#[tokio::test]
+async fn the_active_server_keeps_its_new_token() {
+    let mut a = server_app(String::new(), true);
+    let session = a.session.as_mut().expect("a session");
+    a.cfg.servers = vec![session.server.clone()];
+    session.renew(Server {
+        jwt: "new".into(),
+        ..session.server.clone()
+    });
+    let _ = a.update(Message::UseServer("x".into()));
+    assert_eq!(a.session.expect("a session").jwt(), "new");
+}
+
 #[test]
 fn page_navigation_keeps_rows_and_artist_data() {
     let mut a = test_app();

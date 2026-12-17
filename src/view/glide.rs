@@ -245,11 +245,10 @@ impl Glide {
         let Some(goal) = self.goal else { return };
         let elapsed = elapsed(self.followed, now, shell);
         let Some(elapsed) = elapsed else { return };
-        let (goal, offset) = child
-            .page()
-            .map_or((goal, goal), |(view, content, offset)| {
-                (goal.min((content.height - view.height).max(0.0)), offset)
-            });
+        let page = child.page();
+        let (goal, offset) = page.map_or((goal, goal), |(view, content, offset)| {
+            (goal.min((content.height - view.height).max(0.0)), offset)
+        });
         let rest = goal - offset;
         if rest.abs() < 1.0 || (offset - self.offset).abs() < 0.25 {
             self.goal = None;

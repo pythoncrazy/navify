@@ -93,30 +93,24 @@ settings! {
 
 pub fn dir(kind: &str) -> PathBuf {
     let env = |name: &str| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
+        let path = PathBuf::from(std::env::var_os(name)?);
+        path.is_absolute().then_some(path)
     };
     let home = || std::env::home_dir().expect("The system has no home directory.");
-    let cache = kind == "cache";
+    let support = "Library/Application Support";
+    let (app_data, library, xdg, folder) = match kind {
+        "cache" => ("LOCALAPPDATA", "Library/Caches", "XDG_CACHE_HOME", ".cache"),
+        "config" => ("APPDATA", support, "XDG_CONFIG_HOME", ".config"),
+        _ => ("APPDATA", support, "XDG_DATA_HOME", ".local/share"),
+    };
     if cfg!(test) {
         std::env::temp_dir().join(format!("navify-test-{}", std::process::id()))
     } else if cfg!(windows) {
-        let name = if cache { "LOCALAPPDATA" } else { "APPDATA" };
-        env(name).expect("The system has no application data directory.")
+        env(app_data).expect("The system has no application data directory.")
     } else if cfg!(target_os = "macos") {
-        home().join(if cache {
-            "Library/Caches"
-        } else {
-            "Library/Application Support"
-        })
+        home().join(library)
     } else {
-        let (variable, folder) = match kind {
-            "config" => ("XDG_CONFIG_HOME", ".config"),
-            "cache" => ("XDG_CACHE_HOME", ".cache"),
-            _ => ("XDG_DATA_HOME", ".local/share"),
-        };
-        env(variable).unwrap_or_else(|| home().join(folder))
+        env(xdg).unwrap_or_else(|| home().join(folder))
     }
 }
 
@@ -148,24 +142,18 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
         .and_then(|()| if private { file.sync_all() } else { Ok(()) });
     drop(file);
     let result = result.and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
-    }
-    result
+    result.inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
 impl Config {
     pub fn load() -> Self {
         let path = path();
-        let text = match std::fs::read_to_string(&path) {
+        let config = match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),
-            text => text.map_err(anyhow::Error::from),
+            text => text.and_then(|text| Ok(serde_json::from_str(&text)?)),
         };
-        text.and_then(|text| Ok(serde_json::from_str(&text)?))
-            .unwrap_or_else(|e| {
-                let path = path.display();
-                panic!("Cannot read the configuration file {path}: {e}")
-            })
+        let path = path.display();
+        config.unwrap_or_else(|e| panic!("Cannot read the configuration file {path}: {e}"))
     }
 
     pub fn save(&self) -> Result<()> {

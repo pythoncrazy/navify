@@ -162,6 +162,13 @@ models! {
         #[serde(rename = "similarArtist")]
         pub similar: Vec<Artist>,
     }
+
+    pub struct Lyrics {
+        pub synced: bool,
+        pub offset: i64,
+        #[serde(rename = "line")]
+        pub lines: Vec<(Option<u64>, String)>,
+    }
 }
 
 impl Artist {
@@ -181,13 +188,4 @@ impl Album {
     pub(crate) fn genre_names(&self) -> impl Iterator<Item = &str> {
         self.genres.iter().map(|g| &*g.name).chain([&*self.genre])
     }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Lyrics {
-    pub synced: bool,
-    pub offset: i64,
-    #[serde(rename = "line")]
-    pub lines: Vec<(Option<u64>, String)>,
 }

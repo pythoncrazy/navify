@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
+use iced::futures::future::try_join_all;
 use serde_json::{Value, json};
 
 use super::json::{parse, take};
@@ -72,9 +73,6 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
     loop {
         let at = start + rows.len();
         let wanted = limit.map_or(ALL_ROWS_PAGE, |limit| limit - rows.len());
-        if wanted == 0 {
-            return Ok((rows, at));
-        }
         let (mut page, total) = load(at, wanted).await?;
         if total > 0 {
             expected = total;
@@ -296,10 +294,10 @@ impl Session {
             let at = rows.first().and_then(|row| row["starredAt"].as_str());
             Ok::<_, anyhow::Error>((total, at.unwrap_or_default().into()))
         };
-        let (songs, albums, artists) =
-            tokio::try_join!(newest("song"), newest("album"), newest("artist"))?;
+        let mut seen = try_join_all(["song", "album", "artist"].map(newest)).await?;
         let day = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86400;
-        Ok(vec![songs, albums, artists, (day as usize, "".into())])
+        seen.push((day as usize, "".into()));
+        Ok(seen)
     }
 
     pub async fn genres(&self) -> Result<Vec<Genre>> {
@@ -335,11 +333,9 @@ impl Session {
     }
 
     pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
-        let path = ["directory", "child"];
-        let load = self.list("getMusicDirectory", json!({"id": id}), path);
-        let (folder, songs) = load.await?;
-        let name = folder["name"].as_str().unwrap_or_default();
-        Ok((name.to_owned(), songs))
+        let (query, path) = (json!({"id": id}), ["directory", "child"]);
+        let (folder, songs) = self.list("getMusicDirectory", query, path).await?;
+        Ok((folder["name"].as_str().unwrap_or_default().into(), songs))
     }
 
     pub async fn similar_songs(&self, id: &str, count: usize) -> Result<Vec<Song>> {

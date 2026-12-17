@@ -16,10 +16,7 @@ fn arrow(size: f32) -> [(f32, f32); 4] {
 fn png(size: u32) -> Vec<u8> {
     let (width, identity) = (size as f32, Transform::identity());
     let mut pixmap = Pixmap::new(size, size).expect("the size is not zero");
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
+    let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8(0x1e, 0xd7, 0x60, 0xff));
     let center = width / 2.0;
     let circle = PathBuilder::from_circle(center, center, center).expect("a circle");
@@ -40,14 +37,10 @@ fn png(size: u32) -> Vec<u8> {
         ..Stroke::default()
     };
     pixmap.stroke_path(&path, &paint, &stroke, identity, None);
-    let colors = pixmap.pixels().iter().map(|pixel| pixel.demultiply());
-    let rgba: Vec<u8> = colors
-        .flat_map(|c| [c.red(), c.green(), c.blue(), c.alpha()])
-        .collect();
+    let rgba = pixmap.take_demultiplied();
     let mut png = Vec::new();
-    PngEncoder::new(&mut png)
-        .write_image(&rgba, size, size, Rgba8)
-        .expect("the PNG encodes");
+    let written = PngEncoder::new(&mut png).write_image(&rgba, size, size, Rgba8);
+    written.expect("the PNG encodes");
     png
 }
 

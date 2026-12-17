@@ -103,11 +103,7 @@ impl Queue {
             let rows = row32(start)..row32(start + songs.len());
             self.order().splice(at..at, rows);
         }
-        if self.added.is_empty() {
-            self.added = Arc::new(songs);
-        } else {
-            Arc::make_mut(&mut self.added).extend(songs);
-        }
+        Arc::make_mut(&mut self.added).extend(songs);
     }
     pub(super) fn remove(&mut self, at: usize) {
         let base = self.base().len();
@@ -160,12 +156,10 @@ impl App {
     }
 
     pub(super) fn next_index(&self, manual: bool) -> Option<usize> {
-        let (i, len) = (self.index, self.queue.len());
-        if self.repeat == 2 && !manual {
-            return (i < len).then_some(i);
-        }
-        let wrap = (self.repeat >= 1 && len > 0).then_some(0);
-        (i + 1 < len).then_some(i + 1).or(wrap)
+        let next = self.index + usize::from(manual || self.repeat < 2);
+        let wrap = (self.repeat > 0).then_some(0);
+        let in_queue = |i: &usize| *i < self.queue.len();
+        Some(next).filter(in_queue).or(wrap.filter(in_queue))
     }
 
     pub(super) fn queue_next_refresh(&self) {
@@ -204,7 +198,7 @@ impl App {
         move |s| {
             let texts = [&*s.title, &s.artist, &s.album, &s.genre];
             let skipped = |word: &String| texts.iter().any(|text| contains(text, word));
-            !words.iter().any(skipped)
+            !s.is_dir && !words.iter().any(skipped)
         }
     }
 
@@ -228,7 +222,7 @@ impl App {
                 *row += row32(added);
             }
             let end = order.len();
-            let position = if next { end.min(self.index + 1) } else { end };
+            let position = either(next, end.min(self.index + 1), end);
             let rows = match next {
                 true => (at..at + added).map(row32).collect(),
                 false => shuffle(at..at + added, usize::MAX),
@@ -289,9 +283,8 @@ impl App {
     }
 
     pub(super) fn save_later(&mut self) -> Effect {
-        let art = self
-            .current_song()
-            .map(|s| (self.cover_key(&s.cover).to_owned(), self.bucket(MEDIA_ART)));
+        let song = self.current_song();
+        let art = song.map(|s| (self.cover_key(&s.cover).to_owned(), self.bucket(MEDIA_ART)));
         let covers = self.want_covers(art.as_slice());
         if !self.cfg.settings.queue_sync {
             return covers;
@@ -320,11 +313,9 @@ impl App {
         let position = (self.pos() * 1000.0).round() as u64;
         let save = move |s: Session| async move {
             let mut last = lock.lock().await;
-            if seq <= *last {
-                return Ok(());
-            }
-            *last = seq;
-            if queue.iter().any(|s| !s.url.is_empty()) {
+            let old = seq <= *last;
+            *last = seq.max(*last);
+            if old || queue.iter().any(|s| !s.url.is_empty()) {
                 return Ok(());
             }
             let ids = queue.iter().map(|s| &*s.id);
@@ -337,7 +328,7 @@ impl App {
     }
 
     pub(super) fn restore(&mut self) -> Effect {
-        if !self.cfg.settings.queue_sync || self.shot.is_some() {
+        if !self.cfg.settings.queue_sync {
             return None;
         }
         let (seq, lock) = (self.play_seq, self.save_lock());

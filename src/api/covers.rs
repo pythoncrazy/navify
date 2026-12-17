@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use bytes::Bytes;
 use reqwest::{Url, header};
 use serde_json::{Value, json};
@@ -29,7 +29,8 @@ impl Session {
             id.to_string()
         } else {
             let id = id.split('#').next();
-            self.url("getCoverArt", &json!({"id": id, "size": size}))
+            let query = json!({"id": id, "size": size});
+            self.api_url("getCoverArt", &query).into()
         };
         let response = send(self.http.get(url)).await?;
         let status = response.status().as_u16();
@@ -58,13 +59,8 @@ impl Session {
             Some(id) => Url::parse_with_params(&format!("{base}/artist-mb.php"), [("i", id)]),
             None => Url::parse_with_params(&format!("{base}/search.php"), [("s", artist)]),
         }?;
-        let response = send(self.http.get(url)).await;
-        let response = response.map_err(|e| anyhow!("TheAudioDB: {e}"))?;
-        let status = response.status().as_u16();
-        ensure!(status < 300, "TheAudioDB returned HTTP {status}.");
-        let body = response.bytes().await;
-        let body = body.map_err(|e| anyhow!("TheAudioDB: {}", net_err(e)))?;
-        let body: Value = serde_json::from_slice(&body)?;
+        let response = send(self.http.get(url)).await?.error_for_status()?;
+        let body: Value = response.json().await?;
         let wanted = Some(artist.to_lowercase());
         let found = body["artists"].as_array().into_iter().flatten().find(|a| {
             let name = a["strArtist"].as_str().map(str::to_lowercase);
@@ -80,21 +76,16 @@ pub fn cache_dir(kind: &str) -> PathBuf {
 }
 
 pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
-    let (mut files, mut dirs) = (Vec::new(), vec![dir.to_path_buf()]);
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let (path, Ok(meta)) = (entry.path(), entry.metadata()) else {
-                continue;
-            };
-            if meta.is_dir() {
-                dirs.push(path);
-            } else {
-                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                files.push((path, modified, meta.len()));
-            }
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let files = entries.flat_map(|entry| match (entry.path(), entry.metadata()) {
+        (path, Ok(meta)) if meta.is_dir() => cache_files(&path),
+        (path, Ok(meta)) => {
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            vec![(path, modified, meta.len())]
         }
-    }
-    files
+        _ => Vec::new(),
+    });
+    files.collect()
 }
 
 pub fn prune(dir: &Path, max_bytes: u64) {

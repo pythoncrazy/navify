@@ -15,6 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use crate::api::{Album, Artist, Id, Info, Playlist, Session, Song, Trio, off};
 use crate::config::{self, Config};
 use crate::media;
+use crate::theme::either;
 
 macro_rules! batch {
     ($($task:expr),+ $(,)?) => {
@@ -37,11 +38,10 @@ mod playback;
 mod queue;
 mod select;
 mod session;
-mod shots;
 mod window_state;
 
 pub use {cache::*, catalog::*, covers::*, keys::*, queue::*, session::*};
-use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*, shots::*, window_state::*};
+use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*, window_state::*};
 
 pub const ICON: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/navify.png");
 
@@ -140,6 +140,18 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
     })
 }
 
+static SAVES: AtomicU64 = AtomicU64::new(1);
+
+fn save_newest<E>(file: usize, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    static SAVED: [Mutex<u64>; 3] = [const { Mutex::new(0) }; 3];
+    let mut saved = SAVED[file].lock().expect("save lock");
+    if n > *saved {
+        save()?;
+        *saved = n;
+    }
+    Ok(())
+}
+
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
     let wait = async move { tokio::time::sleep(Duration::from_secs_f32(secs)).await };
     Task::perform(wait, move |()| m)
@@ -161,7 +173,7 @@ static CH: LazyLock<(UnboundedSender<Message>, Receiver)> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub enum Message {
-    Loaded(String, usize, Result<AnyData, String>),
+    Loaded(String, usize, PageResult),
     Nav(String),
     Back,
     Forward,
@@ -322,21 +334,17 @@ pub struct App {
     pub disc_name: bool,
     pub(crate) disc_order: PageIndex<(String, bool, bool), Vec<usize>>,
     pub(crate) shelf: PageIndex<(usize, u8), ([bool; 4], Vec<usize>)>,
-
-    pub shot: Option<String>,
 }
 
 impl App {
     pub fn new() -> Self {
         let cfg = Config::load();
-        let shot = std::env::var("NAVIFY_SHOT").ok().filter(|s| !s.is_empty());
         let mut servers = cfg.servers.iter();
         let active = servers.find(|s| cfg.active.as_ref() == Some(&s.id));
-        let session = active.map(|s| Session::new(s.clone()));
-        let cache = match &session {
-            Some(s) if shot.is_none() => load_pages(&s.server.id),
-            _ => Cache::new(),
-        };
+        let session = active.cloned().map(Session::new);
+        let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
+        let cache = cache.unwrap_or_default();
+        let route = session.as_ref().map_or("login", |_| "home").to_string();
         let runtime = tokio::runtime::Handle::try_current().ok();
         let player = runtime.map(|runtime| {
             let (player, mut events) =
@@ -350,51 +358,36 @@ impl App {
             });
             player
         });
-        let mut app = Self {
+        Self {
             stale: cache.keys().cloned().collect(),
             cache,
             session,
             player,
-            shot,
             volume: cfg.settings.volume,
             cfg,
+            history: vec![route.clone()],
+            route,
             ..Self::default()
-        };
-        app.route = app.first_route();
-        app.history.push(app.route.clone());
-        app
-    }
-
-    fn first_route(&self) -> String {
-        let home = self.session.as_ref().map_or("login", |_| "home");
-        shot_key(self.shot.as_deref()).unwrap_or_else(|| home.into())
+        }
     }
 
     pub fn boot() -> (Self, Task<Message>) {
         let mut app = Self::new();
         let env = |key| std::env::var(key).ok();
-        let login_shot = app.shot.as_deref().is_some_and(|s| s.starts_with("login"));
-        let minimize = app.cfg.settings.start_min;
-        let open = app.shot.is_none().then(|| app.open(minimize));
-        let start = if app.session.is_none()
-            && !login_shot
-            && let Some(url) = env("NAVIFY_URL")
+        let open = app.open(app.cfg.settings.start_min);
+        let start = if app.session.is_some() {
+            batch![app.open_session(), app.load_extensions()]
+        } else if let Some(url) = env("NAVIFY_URL")
             && let Some(user) = env("NAVIFY_USER")
             && let Some(pass) = env("NAVIFY_PASS")
         {
             app.login.busy = true;
             Some(login(url, user, pass))
-        } else if app.session.is_some() || app.route != "login" {
-            let route = std::mem::take(&mut app.route);
-            app.history.clear();
-            let extensions = app.shot.is_none().then(|| app.load_extensions());
-            batch![app.open_session(route), extensions.flatten()]
         } else {
             app.show()
         };
         app.covers.wait = !app.stale.is_empty();
-        let prune = app.disk(Some(300 << 20));
-        let tasks = [Some(prune), open, start].into_iter().flatten();
+        let tasks = [app.disk(Some(300 << 20)), open].into_iter().chain(start);
         (app, Task::batch(tasks))
     }
 
@@ -414,23 +407,16 @@ impl App {
     }
 
     fn persist(&mut self) -> Task<Message> {
-        static LAST: Mutex<u64> = Mutex::new(0);
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         if let Some(s) = &self.session
             && let Some(saved) = self.cfg.servers.iter_mut().find(|v| v.id == s.server.id)
         {
-            saved.jwt = s.jwt();
+            let (jwt, native) = (s.jwt(), saved.native);
+            saved.clone_from(&s.server);
+            (saved.jwt, saved.native) = (jwt, native);
         }
-        let cfg = self.cfg.clone();
-        let n = NEXT.fetch_add(1, Relaxed);
-        blocking("Could not save the settings. ", move || {
-            let mut last = LAST.lock().expect("save lock");
-            if n < *last {
-                return Ok(());
-            }
-            *last = n;
-            cfg.save()
-        })
+        let (cfg, n) = (self.cfg.clone(), SAVES.fetch_add(1, Relaxed));
+        let save = move || save_newest(0, n, || cfg.save());
+        blocking("Could not save the settings. ", save)
     }
 
     pub(crate) fn settings(&mut self, old: config::Settings) -> Task<Message> {
@@ -440,7 +426,7 @@ impl App {
             ($($field:ident),+) => { $(old.$field != new.$field)||+ };
         }
         let scrobble = changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
-        let (grid, zoom) = (changed!(disc_grid), changed!(zoom));
+        let layout = changed!(disc_grid, zoom);
         let gain = changed!(replaygain, preamp_db, fallback_db, rg_clip);
         if old.queue_sync && !new.queue_sync {
             self.saving.cancel();
@@ -456,11 +442,10 @@ impl App {
                 self.queue_next_refresh();
             }
         }
-        let grid = grid.then(|| self.disc_load());
         let (width, height) = self.view_size();
-        let zoom = zoom.then(|| self.update(Message::Resize(width, height)));
-        let listen = (self.loaded && scrobble).then(|| self.listen(self.playing));
-        let tasks = [grid, zoom, listen.flatten(), Some(self.persist())];
+        let layout = layout.then(|| self.resized(width, height));
+        let listen = scrobble.then(|| self.listen(self.playing));
+        let tasks = [layout.flatten(), listen.flatten(), Some(self.persist())];
         Task::batch(tasks.into_iter().flatten())
     }
 
@@ -566,10 +551,7 @@ impl App {
             Message::Back | Message::Forward => {
                 let step = if matches!(m, Message::Back) { -1 } else { 1 };
                 let history_at = self.history_at.wrapping_add_signed(step);
-                if history_at >= self.history.len()
-                    || self.session.is_none()
-                    || self.modal.is_some()
-                {
+                if history_at >= self.history.len() || self.modal.is_some() {
                     return None;
                 }
                 self.history_at = history_at;
@@ -600,7 +582,7 @@ impl App {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
                 match self.index.checked_sub(1) {
                     Some(previous) if !track || self.pos() <= 3.0 => self.play_index(previous, 0.0),
-                    _ => Some(self.update(Message::Seek(0.0))),
+                    _ => self.seek(0.0),
                 }
             }
             Message::Next(manual) => match self.next_index(manual) {
@@ -615,12 +597,9 @@ impl App {
             }
             Message::Step(true, steps) => {
                 let volume = self.volume + steps * self.cfg.settings.vol_step / 100.0;
-                Some(self.update(Message::Volume(volume.clamp(0.0, 1.0))))
+                self.handle(Message::Volume(volume.clamp(0.0, 1.0)))
             }
-            Message::Step(false, steps) => {
-                let position = self.pos() + steps * self.cfg.settings.seek_secs;
-                Some(self.update(Message::Seek(position.max(0.0))))
-            }
+            Message::Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
             Message::Queue(songs, next) => self.add_to_queue(songs, next),
             Message::RemoveFromQueue(i) => self.remove_from_queue(i),
 
@@ -636,14 +615,20 @@ impl App {
             }
             Message::RemoveFromPlaylist(rows) => self.remove_rows(rows),
             Message::AddPage(route, id) => self.add_page(route, id),
-            Message::EditPlaylist(id, name, text, public) => {
-                self.edit_details(id, name, text, public)
-            }
+            Message::EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
             Message::Menu(kind) => self.open_menu(*kind),
             Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
             Message::MenuClose => self.close_layer(),
-            Message::LibraryMenu(route) => self.open_item_menu(&route),
+            Message::LibraryMenu(route) => {
+                let kind = match route.split_once(':')? {
+                    ("playlist", id) => MenuKind::Playlist(self.playlist(id)?.clone()),
+                    ("album", id) => MenuKind::Album(self.find_album(id)?.clone().into()),
+                    ("artist", id) => MenuKind::Artist(self.find_artist(id)?.clone()),
+                    _ => return None,
+                };
+                self.open_menu(kind)
+            }
             Message::RowMenu(key, row) => self.open_row_menu(key, row),
             Message::Modal(id, kind) => self.open_modal(id, kind),
             Message::Arrow(up, mods) => self.move_selection(up, mods),
@@ -658,7 +643,11 @@ impl App {
             Message::Window(id, _) | Message::Minimized(id) if self.window.id != Some(id) => None,
             Message::Window(id, event) => self.window_event(id, event),
             Message::Resize(width, height) => self.resized(width, height),
-            Message::Minimized(_) => self.minimized(),
+            Message::Minimized(_) => {
+                self.hidden = true;
+                let to_tray = self.cfg.settings.min_tray && self.tray_host;
+                to_tray.then(|| self.hide()).flatten()
+            }
             Message::ShowWindow => Some(self.show_window()),
             Message::CloseWindow => self.close_window(),
             Message::Close => self.quit(),
@@ -666,11 +655,10 @@ impl App {
     }
 
     pub fn view(&self) -> iced::Element<'_, Message> {
-        self.covers.used.set(0);
+        self.covers.frame.borrow_mut().clear();
         let body = crate::view::view(self);
-        let mut frame = self.covers.frame.borrow_mut();
-        frame.truncate(self.covers.used.get());
-        let changed = *frame != self.covers.shown || (self.covers.wait && self.covers.disk == 0);
+        let new_covers = *self.covers.frame.borrow() != self.covers.shown;
+        let changed = new_covers || (self.covers.wait && self.covers.disk == 0);
         let load = !self.hidden && self.session.is_some() && changed;
         let line = crate::pages::lyric_line(self);
         crate::view::smooth(body, self.cfg.settings.smooth, line, load)
@@ -730,8 +718,8 @@ impl App {
         });
         let lyrics = self.route == "lyrics" || self.panel == panel::PLAYING;
         let visible = self.playing && !self.hidden && lyrics;
-        let wait = visible.then(|| crate::pages::lyric_wait(self)).flatten();
-        let tick = wait.map(|ms| {
+        let wait = || crate::pages::lyric_wait(self);
+        let tick = visible.then(wait).flatten().map(|ms| {
             let tick = iced::time::every(Duration::from_millis(ms));
             tick.map(|_| act(|a| a.position = a.pos()))
         });

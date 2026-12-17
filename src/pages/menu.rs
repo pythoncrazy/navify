@@ -21,15 +21,13 @@ fn panel<'a>(content: impl Into<El<'a>>, radius: f32, width: f32, height: f32) -
 
 fn entry<'a>(content: Row<'a, Message>, message: Message, height: f32) -> El<'a> {
     let shades = [CLEAR, theme::MENU_HOVER, theme::MENU_HOVER];
-    let content = container(content.spacing(12).align_y(Center));
-    let entry = button(content.center_y(Fill)).padding([0, 12]);
-    let entry = entry.style(theme::btn(shades, [tint(0.9); 3], 2.0));
-    layer_btn(entry.width(Fill).height(height), message, 2.0)
+    let style = theme::btn(shades, [tint(0.9); 3], 2.0);
+    let entry = press(content.height(height).width(Fill), [0, 12], style, None);
+    layer_btn(entry, message, 2.0)
 }
 
 fn section_label<'a>(label: &'a str) -> El<'a> {
-    let label = container(bold(label, 12.0).color(tint(0.7)));
-    let label = label.padding(Padding::new(12.0).top(13));
+    let label = container(bold(label, 12.0).color(tint(0.7))).padding(Padding::new(12.0).top(13));
     label.height(LABEL).into()
 }
 
@@ -38,7 +36,7 @@ fn choice<'a>(label: &'a str, glyph: Option<char>, on: bool, mark: char, pick: M
     let glyph = glyph.map(|glyph| icon(glyph, 16.0).color(color));
     let mark = on.then(|| icon(mark, 16.0).color(color));
     let label = txt(label, 14.0).color(color).width(Fill);
-    entry(row![glyph, label, mark], pick, ROW)
+    entry(across![12; glyph, label, mark], pick, ROW)
 }
 
 fn choices<'a, const N: usize>(groups: [(&'a str, Vec<El<'a>>); N], row: f32) -> MenuPanel<'a> {
@@ -55,8 +53,8 @@ fn create_menu<'a>() -> MenuPanel<'a> {
     let glyph = container(icon(icon::MUSIC, 24.0)).center(48);
     let label = down![2; bold("Playlist", 16.0), sub("Create a playlist with songs", 14.0)];
     let content = across![12; glyph.style(fill(tint(0.1), 24.0)), label];
-    let entry = button(content).padding(8).width(Fill);
-    let entry = entry.style(theme::btn([0.0, 0.1, 0.1].map(tint), [TEXT; 3], 6.0));
+    let style = theme::btn([0.0, 0.1, 0.1].map(tint), [TEXT; 3], 6.0);
+    let entry = press(content.width(Fill), 8, style, None);
     let create = Message::CreatePlaylist(String::new(), Vec::new());
     panel(layer_btn(entry, create, 6.0), 8.0, 367.0, 72.0)
 }
@@ -124,7 +122,7 @@ fn library_menu<'a>(app: &App) -> MenuPanel<'a> {
         let view = square(icon(glyph, 16.0).color(color).center(), 32.0, style, select);
         view.width(48).into()
     });
-    let views = container(Row::with_children(views)).padding(4);
+    let views = container(Row::with_children(views).padding(4));
     let content = down![0; section_label("Sort by")].extend(sorts).extend([
         container(rule()).padding(padding::top(2).bottom(3)).into(),
         section_label("View as"),
@@ -136,8 +134,7 @@ fn library_menu<'a>(app: &App) -> MenuPanel<'a> {
 
 fn release_menu<'a>(shown: Discography) -> MenuPanel<'a> {
     let has_albums = |(group, _): &&(&str, &str)| has_group(shown.albums, group);
-    let groups = GROUPS.iter().filter(has_albums);
-    let rows = groups.map(|(group, label)| {
+    let rows = GROUPS.iter().filter(has_albums).map(|(group, label)| {
         let label = either(*group == "all", "All", label);
         let open = go("discography", &format!("{}:{group}", shown.id));
         choice(label, None, *group == shown.group, icon::CHECK, open)
@@ -155,7 +152,7 @@ fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
         let style = container::Style::default().background(background);
         let mark = mark.style(move |_| style.border(edge));
         let label = txt(label, 14.0).color(color).width(Fill);
-        entry(row![label, mark], set(change, !on), 48.0)
+        entry(across![12; label, mark], set(change, !on), 48.0)
     };
     let album: Change = |s, on| s.hide_album = !on;
     let added: Change = |s, on| s.hide_added = !on;
@@ -181,8 +178,7 @@ fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
         let star = square(star, 36.0, theme::link(color), rate.clone());
         layer_btn(star, rate, 18.0)
     });
-    let stars = container(Row::with_children(stars)).padding(2);
-    panel(stars, 4.0, 192.0, 48.0)
+    panel(Row::with_children(stars).padding(2), 4.0, 192.0, 48.0)
 }
 
 fn item(icon: impl Into<Option<char>>, label: impl Into<String>, message: Message) -> Option<Item> {
@@ -203,27 +199,25 @@ fn submenu(glyph: char, label: &str, level: u8) -> Option<Item> {
 
 fn pin_item(app: &App, kind: &str, id: &str) -> Option<Item> {
     let route = format!("{kind}:{id}");
-    let is_pinned = app.cfg.settings.pins.contains(&route);
     let flip = |s: &mut Settings, route: String| match s.pins.contains(&route) {
         true => s.pins.retain(|pin| *pin != route),
         false => s.pins.push(route),
     };
-    let verb = either(is_pinned, "Unpin", "Pin");
+    let verb = either(app.cfg.settings.pins.contains(&route), "Unpin", "Pin");
     item(icon::PIN, format!("{verb} {kind}"), set(flip, route))
 }
 
 fn user_items(app: &App) -> Items {
-    let url = app.session.as_ref().map(|s| s.server.url.clone());
-    let url = url.unwrap_or_default();
-    let account = task(move |a| {
+    let account = task(|a| {
         a.menu = None;
+        let url = a.session.as_ref().map_or("", |s| &s.server.url);
         let (command, args): (&str, &[&str]) = match std::env::consts::OS {
             "windows" => ("cmd", &["/c", "start", ""]),
             "macos" => ("open", &[]),
             _ => ("xdg-open", &[]),
         };
         let mut command = std::process::Command::new(command);
-        match command.args(args).arg(&url).spawn() {
+        match command.args(args).arg(url).spawn() {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => return a.toast(&format!("Could not open the browser. {error}")),
         }
@@ -400,11 +394,8 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
         let set_find = move |find: String| {
             act(move |a| a.menu.iter_mut().for_each(|m| m.find.clone_from(&find)))
         };
-        let shades = [theme::MENU_HOVER; 2];
-        let field = text_input("Find a playlist", &menu.find).on_submit(Message::Noop);
-        let field = field.on_input(set_find).icon(theme::glass(16.0, 8.0));
-        let field = field.style(theme::input(shades, shades, [0.0; 2], 4.0));
-        container(field.size(14).padding([6, 8])).center_y(ROW)
+        let field = find_field("Find a playlist", &menu.find, theme::MENU_HOVER, 4.0);
+        container(field.on_input(set_find).padding([6, 8])).center_y(ROW)
     });
     let lines = items.iter().filter(|item| item.is_none()).count();
     let rows = items.len() - lines + usize::from(find.is_some());
@@ -423,7 +414,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
         let (first, last) = if is_user { (None, sign) } else { (sign, None) };
         let arrow = opens.then(|| icon(icon::PLAY, 12.0));
         let enter = either(opens, message.clone(), opener(MAIN));
-        let entry = entry(row![first, label, last, arrow], message, ROW);
+        let entry = entry(across![12; first, label, last, arrow], message, ROW);
         match level {
             MAIN => mouse_area(entry).on_enter(enter).into(),
             _ => entry,

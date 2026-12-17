@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use symphonia::core::checksum::Crc32;
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, well_known::*};
+use symphonia::core::codecs::audio::{AudioCodecParameters, well_known::*};
 use symphonia::core::errors::{
     Error, Result, SeekErrorKind, decode_error, reset_error, seek_error, unsupported_error,
 };
@@ -48,9 +48,7 @@ impl Page {
         loop {
             self.ends.clear();
             let (start, mut head) = next_head(reader)?;
-            let mut laces = [0; 255];
-            let laces = &mut laces[..usize::from(head[26])];
-            reader.read_buf_exact(laces)?;
+            let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
             let len = laces.iter().map(|&n| usize::from(n)).sum();
             self.data.resize(len, 0);
             reader.read_buf_exact(&mut self.data)?;
@@ -92,11 +90,7 @@ impl Page {
 enum Timing {
     Flac,
     Opus,
-    Vorbis {
-        sizes: [i64; 2],
-        modes: u32,
-        long: u64,
-    },
+    Vorbis([i64; 2], (u32, u64)),
 }
 
 impl Timing {
@@ -104,7 +98,7 @@ impl Timing {
         match self {
             Timing::Flac => packet.first() != Some(&0xff),
             Timing::Opus => packet.starts_with(b"OpusTags"),
-            Timing::Vorbis { .. } => packet.first().is_none_or(|b| b & 1 != 0),
+            Timing::Vorbis(..) => packet.first().is_none_or(|b| b & 1 != 0),
         }
     }
 
@@ -112,7 +106,7 @@ impl Timing {
         match *self {
             Timing::Flac => (frame_samples(packet).map_or(0, |(n, _)| n as i64), 0),
             Timing::Opus => (opus_samples(packet).unwrap_or(0), 0),
-            Timing::Vorbis { sizes, modes, long } => {
+            Timing::Vorbis(sizes, (modes, long)) => {
                 let mask = modes.next_power_of_two() - 1;
                 let mode = packet.first().map_or(0, |&b| u32::from(b >> 1) & mask);
                 if mode >= modes {
@@ -144,11 +138,9 @@ pub struct Ogg<'s> {
 impl<'s> Ogg<'s> {
     pub fn new(mut reader: MediaSourceStream<'s>) -> Result<Ogg<'s>> {
         reader.ensure_seekback_buffer(MAX_PAGE as usize);
-        let mut page = Page::default();
-        page.read(&mut reader)?;
         let mut ogg = Ogg {
             reader,
-            page,
+            page: Page::default(),
             info: Default::default(),
             metadata: Default::default(),
             track: [formats::Track::new(0)],
@@ -160,6 +152,7 @@ impl<'s> Ogg<'s> {
             zero: None,
             bytes: 0..0,
         };
+        ogg.page.read(&mut ogg.reader)?;
         ogg.open_stream()?;
         Ok(ogg)
     }
@@ -206,13 +199,13 @@ impl<'s> Ogg<'s> {
 
     fn find_end(&mut self, start: u64, serials: &[u32]) -> Result<()> {
         let (reader, mut page) = (&mut self.reader, Page::default());
-        let Some(len) = reader.byte_len().filter(|_| reader.is_seekable()) else {
+        let Some(len) = reader.byte_len() else {
             return Ok(());
         };
         let back = reader.pos();
         let (span, id) = (serials.len() as u64 * MAX_PAGE, self.track[0].id);
-        let (mut low, mut high) = (start, len);
-        go_to(reader, len.saturating_sub(span).max(start))?;
+        let (mut low, mut high) = (len.saturating_sub(span).max(start), len);
+        go_to(reader, low)?;
         let mut read = |reader: &mut MediaSourceStream<'_>| {
             page.read(reader).ok()?;
             serials.contains(&page.serial).then(|| {
@@ -220,8 +213,8 @@ impl<'s> Ogg<'s> {
                 (ends && page.serial == id).then_some(page.granule)
             })
         };
-        let mut end = read(reader);
-        if end.is_none() {
+        if read(reader).is_none() {
+            low = start;
             while high - low >= span {
                 let middle = low + (high - low) / 2;
                 go_to(reader, middle)?;
@@ -230,16 +223,14 @@ impl<'s> Ogg<'s> {
                     None => high = middle,
                 }
             }
-            go_to(reader, low)?;
-            end = read(reader);
         }
-        while let Some(granule) = end {
+        go_to(reader, low)?;
+        while let Some(granule) = read(reader) {
             let frames = granule.zip(self.zero).map(|(granule, zero)| granule - zero);
             if let Some(Ok(frames)) = frames.map(u64::try_from) {
                 self.track[0].num_frames = Some(frames);
             }
             self.bytes.end = reader.pos();
-            end = read(reader);
         }
         Ok(go_to(reader, back)?)
     }
@@ -251,34 +242,34 @@ impl<'s> Ogg<'s> {
     }
 
     fn read_packets(&mut self) -> Result<()> {
-        let page = &self.page;
-        let next = self.last_page.map(|(n, _)| n.wrapping_add(1));
-        let gap = next.is_some_and(|n| n != page.sequence);
-        if gap {
-            self.last_size = None;
+        let (sequence, last) = (self.page.sequence, self.last_page);
+        let last = last.filter(|(n, _)| n.wrapping_add(1) == sequence);
+        if last.is_none() {
+            self.reset();
         }
-        if gap || !page.has(CONTINUED) {
+        let page = &self.page;
+        if !page.has(CONTINUED) {
             self.part.clear();
         }
-        let last_end = self.last_page.filter(|_| !gap).and_then(|(_, end)| end);
-        self.last_page = Some((page.sequence, last_end));
+        let last_end = last.and_then(|(_, end)| end);
+        self.last_page = Some((sequence, last_end));
         let no_start = page.has(CONTINUED) && self.part.is_empty();
         if no_start && page.ends.is_empty() {
             return Ok(());
         }
-        let (mut total, mut early, queued) = (0, 0, self.packets.len());
+        let (mut total, mut early) = (0, 0);
         for packet in page.packets().skip(usize::from(no_start)) {
             self.part.extend_from_slice(packet);
             let data = std::mem::take(&mut self.part);
             if self.timing.is_header(&data) {
-                if let Timing::Vorbis { modes, long, .. } = &mut self.timing
+                if let Timing::Vorbis(_, modes) = &mut self.timing
                     && data.starts_with(b"\x05vorbis")
                 {
                     let params = self.track[0].codec_params.as_mut();
                     let params = params.and_then(CodecParameters::audio_mut);
                     let head = &mut params.expect("Vorbis parameters").extra_data;
                     *head = Some([&head.take().unwrap_or_default(), &*data].concat().into());
-                    (*modes, *long) = vorbis_modes(&data).unwrap_or_default();
+                    *modes = vorbis_modes(&data).unwrap_or_default();
                 }
                 continue;
             }
@@ -294,7 +285,7 @@ impl<'s> Ogg<'s> {
         if self.part.len() > MAX_PACKET {
             return decode_error("ogg: a packet is too large");
         }
-        if self.packets.len() == queued {
+        if self.packets.is_empty() {
             return Ok(());
         }
         let zero = *self.zero.get_or_insert_with(|| {
@@ -302,10 +293,10 @@ impl<'s> Ogg<'s> {
             if page.has(LAST) { start.max(0) } else { start }
         });
         let end = Timestamp::new(page.granule.saturating_sub(zero));
-        self.last_page = Some((page.sequence, Some(end.get())));
+        self.last_page = Some((sequence, Some(end.get())));
         let start = last_end.unwrap_or(end.get().saturating_sub(total).max(-early));
         let mut pts = Timestamp::new(start);
-        for packet in self.packets.iter_mut().skip(queued) {
+        for packet in &mut self.packets {
             packet.pts = pts;
             pts = pts.saturating_add(packet.dur);
             packet.dur = packet.dur.saturating_sub(packet.trim_start);
@@ -379,7 +370,7 @@ impl FormatReader for Ogg<'_> {
             return seek_error(SeekErrorKind::OutOfRange);
         }
         let target = match self.timing {
-            Timing::Vorbis { sizes, .. } => ts.get() - sizes[1] / 2,
+            Timing::Vorbis(sizes, _) => ts.get() - sizes[1] / 2,
             _ => ts.get(),
         };
         let (mut low, mut high) = (self.bytes.start, self.bytes.end);
@@ -467,37 +458,29 @@ fn next_head(reader: &mut impl ReadBytes) -> io::Result<(u64, [u8; 27])> {
 
 fn identify(serial: u32, head: &[u8]) -> Option<(Timing, formats::Track)> {
     let mut track = formats::Track::new(serial);
-    let mut add = |codec: AudioCodecId, rate, extra: &[u8]| {
-        let mut params = AudioCodecParameters::new();
-        params
-            .for_codec(codec)
-            .with_sample_rate(rate)
-            .with_extra_data(extra.into());
-        track.with_codec_params(CodecParameters::Audio(params));
-    };
-    let timing = if head.len() >= 19 && head.starts_with(b"OpusHead") {
-        add(CODEC_ID_OPUS, 48_000, head);
-        Timing::Opus
+    let (timing, codec, rate, extra) = if head.len() >= 19 && head.starts_with(b"OpusHead") {
+        (Timing::Opus, CODEC_ID_OPUS, 48_000, head)
     } else if head.len() == 30 && head.starts_with(b"\x01vorbis\0\0\0\0") {
-        let sizes = [head[28] & 15, head[28] >> 4];
-        if sizes[0] < 6 || sizes[1] > 13 || sizes[0] > sizes[1] || number(head, 12) == 0 {
+        let (short, long, rate) = (head[28] & 15, head[28] >> 4, number(head, 12));
+        if short < 6 || long > 13 || short > long || rate == 0 {
             return None;
         }
-        add(CODEC_ID_VORBIS, number(head, 12), head);
-        Timing::Vorbis {
-            sizes: sizes.map(|n| 1 << n),
-            modes: 0,
-            long: 0,
-        }
+        let timing = Timing::Vorbis([1 << short, 1 << long], (0, 0));
+        (timing, CODEC_ID_VORBIS, rate, head)
     } else if head.len() == 51 && head.starts_with(b"\x7fFLAC\x01") && &head[9..13] == b"fLaC" {
         let info = &head[17..];
         let facts = u64::from_be_bytes(info[10..18].try_into().expect("eight bytes"));
-        add(CODEC_ID_FLAC, (facts >> 44) as u32, info);
         track.num_frames = Some(facts << 28 >> 28).filter(|&n| n > 0);
-        Timing::Flac
+        (Timing::Flac, CODEC_ID_FLAC, (facts >> 44) as u32, info)
     } else {
         return None;
     };
+    let mut params = AudioCodecParameters::new();
+    params
+        .for_codec(codec)
+        .with_sample_rate(rate)
+        .with_extra_data(extra.into());
+    track.with_codec_params(CodecParameters::Audio(params));
     Some((timing, track))
 }
 
@@ -542,31 +525,27 @@ pub fn skip_tags(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<
 
 fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Option<u64>> {
     let start = reader.pos();
-    let len = reader.byte_len().filter(|_| reader.is_seekable());
-    let left = len.unwrap_or(0).saturating_sub(start);
+    let left = reader.byte_len().unwrap_or(0).saturating_sub(start);
     if left < MIN_TAGS_TO_SKIP {
         return Ok(None);
     }
     let matches = |head: &[u8]| head[4] == 0 && number(head, 14) == serial;
     let (at, head) = next_head(reader)?;
-    let mut laces = [0; 255];
-    let laces = &mut laces[..usize::from(head[26])];
-    reader.read_buf_exact(laces)?;
+    let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
     let full = !laces.is_empty() && laces.iter().all(|&n| n == 255);
     if at != start || !matches(&head) || head[5] != 0 || !full {
         return Ok(None);
     }
-    if reader.read_quad_bytes()? != *b"Opus" || reader.read_quad_bytes()? != *b"Tags" {
+    if reader.read_u64()? != u64::from_le_bytes(*b"OpusTags") {
         return Ok(None);
     }
     let page_len = laces.len() as u64 * 255;
-    let mut next = u64::from(reader.read_u32()?);
-    let mut tags_len = 16 + next;
+    let vendor_len = u64::from(reader.read_u32()?);
+    let (mut tags_len, mut next) = (16 + vendor_len, 0);
     if tags_len > page_len {
         return Ok(None);
     }
-    reader.ignore_bytes(next)?;
-    next = 0;
+    reader.ignore_bytes(vendor_len)?;
     for _ in 0..reader.read_u32()? {
         if tags_len + 4 > page_len {
             break;

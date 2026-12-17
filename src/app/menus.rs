@@ -38,19 +38,6 @@ impl App {
         task
     }
 
-    pub(super) fn open_item_menu(&mut self, route: &str) -> Effect {
-        let kind = match route.split_once(':') {
-            Some(("playlist", id)) => self.playlist(id).cloned().map(MenuKind::Playlist),
-            Some(("album", id)) => self
-                .find_album(id)
-                .cloned()
-                .map(|a| MenuKind::Album(a.into())),
-            Some(("artist", id)) => self.find_artist(id).cloned().map(MenuKind::Artist),
-            _ => None,
-        };
-        self.open_menu(kind?)
-    }
-
     pub(super) fn close_layer(&mut self) -> Effect {
         if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
             if self.full {
@@ -59,8 +46,8 @@ impl App {
             self.deselect();
             (self.playlist_search, self.library_search, self.song_finder) = (None, None, None);
         }
-        (self.menu, self.modal, self.recording, self.held_message) = (None, None, None, None);
-        self.quick_text = None;
+        (self.menu, self.modal, self.recording) = (None, None, None);
+        (self.held_message, self.quick_text) = (None, None);
         None
     }
 
@@ -75,11 +62,8 @@ impl App {
                 };
                 if kind == modal::EDIT {
                     let comment = text_editor::Content::with_text(&p.comment);
-                    (
-                        self.playlist_name,
-                        self.playlist_description,
-                        self.playlist_public,
-                    ) = (p.name.clone(), Some(comment), p.public);
+                    (self.playlist_name, self.playlist_public) = (p.name.clone(), p.public);
+                    self.playlist_description = Some(comment);
                 }
                 Some(focus_modal().chain(op::select_all("layer")))
             }

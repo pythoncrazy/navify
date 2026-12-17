@@ -18,7 +18,7 @@ impl Opening {
         let (stop, turns) = watch::channel(turn);
         let worker = thread::spawn(move || {
             let _runtime = io.0.enter();
-            INTERRUPT.set(Some(Interrupt { turns, turn }));
+            INTERRUPT.set(Some((turns, turn)));
             let _ = sender.send(open(&io));
         });
         Opening {
@@ -82,10 +82,6 @@ impl Preload {
         opening.is_some_and(|o| o.worker().is_finished())
     }
 
-    pub fn is_opening(&self) -> bool {
-        self.opening.is_some() && !self.is_open()
-    }
-
     pub fn load_full(&self) {
         if let Some(opening) = &self.opening {
             opening.net.load_full();
@@ -99,7 +95,7 @@ impl Preload {
             None => Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD)),
             Some(opening) => {
                 opening.worker().thread().unpark();
-                match wait(&io.0, &mut opening.result) {
+                match wait(&mut opening.result) {
                     Ok(result) => {
                         result.unwrap_or_else(|_| Err("The audio worker stopped.".into()))
                     }

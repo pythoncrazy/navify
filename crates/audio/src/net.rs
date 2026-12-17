@@ -21,22 +21,19 @@ pub struct Turn {
     pub seek: u64,
 }
 
-#[derive(Clone)]
-pub struct Interrupt {
-    pub turns: watch::Receiver<Turn>,
-    pub turn: Turn,
-}
+type Interrupt = Option<(watch::Receiver<Turn>, Turn)>;
 
 thread_local! {
-    pub static INTERRUPT: RefCell<Option<Interrupt>> = const { RefCell::new(None) };
+    pub static INTERRUPT: RefCell<Interrupt> = const { RefCell::new(None) };
 }
 
 pub fn stopped() -> bool {
-    INTERRUPT.with_borrow(|i| i.as_ref().is_some_and(|i| *i.turns.borrow() > i.turn))
+    INTERRUPT.with_borrow(|i| matches!(i, Some((turns, turn)) if *turns.borrow() > *turn))
 }
 
-pub fn wait<T>(rt: &Handle, work: impl Future<Output = T>) -> std::io::Result<T> {
-    let Some(Interrupt { mut turns, turn }) = INTERRUPT.with_borrow(Clone::clone) else {
+pub fn wait<T>(work: impl Future<Output = T>) -> std::io::Result<T> {
+    let rt = Handle::current();
+    let Some((mut turns, turn)) = INTERRUPT.with_borrow(Clone::clone) else {
         return Ok(rt.block_on(work));
     };
     rt.block_on(async {
@@ -80,15 +77,11 @@ pub struct Net {
 
 impl Net {
     pub fn new(ahead: u64) -> Arc<Net> {
-        let buffer = Buffer {
-            ahead,
-            refill_below: AHEAD,
-            ..Buffer::default()
-        };
-        Arc::new(Net {
-            buffer: Mutex::new(buffer),
-            ..Net::default()
-        })
+        let net = Arc::<Net>::default();
+        let mut buffer = net.buffer();
+        (buffer.ahead, buffer.refill_below) = (ahead, AHEAD);
+        drop(buffer);
+        net
     }
 
     pub fn buffer(&self) -> MutexGuard<'_, Buffer> {
@@ -131,12 +124,10 @@ pub fn content_range(response: &Response) -> Option<(Range<u64>, u64)> {
 }
 
 pub fn reusable(response: &Response) -> bool {
-    let mut options = response.headers().get_all(CONNECTION).iter();
+    let values = response.headers().get_all(CONNECTION).iter();
+    let mut options = values.flat_map(|value| value.to_str().unwrap_or_default().split(','));
     response.version() == Version::HTTP_11
-        && !options.any(|value| {
-            let mut options = value.to_str().unwrap_or_default().split(',');
-            options.any(|option| option.trim().eq_ignore_ascii_case("close"))
-        })
+        && !options.any(|option| option.trim().eq_ignore_ascii_case("close"))
 }
 
 #[derive(Clone)]
@@ -170,17 +161,15 @@ impl Remote {
         let (started, ahead) = (Instant::now(), self.net.buffer().ahead);
         let range = ranged.then(|| format!("0-{}", ahead - 1));
         let response = self.get(range).await?;
-        let (end, len) = match content_range(&response) {
-            _ if !ranged => return Ok(response),
-            Some((bytes, len)) if bytes.start == 0 && bytes.end <= ahead => (bytes.end, len),
-            _ if response.status() == StatusCode::PARTIAL_CONTENT => {
-                return Err("The server sent an invalid audio range.".into());
-            }
-            _ => return Ok(response),
-        };
+        if !ranged || response.status() != StatusCode::PARTIAL_CONTENT {
+            return Ok(response);
+        }
+        let (bytes, len) = content_range(&response)
+            .filter(|(bytes, _)| bytes.start == 0 && bytes.end <= ahead)
+            .ok_or("The server sent an invalid audio range.")?;
         let mut buffer = self.net.buffer();
         (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
-        if end < len {
+        if bytes.end < len {
             buffer.tail = Some(Vec::new());
             tasks.spawn(self.clone().fetch_tail(len));
             if reusable(&response) {
@@ -195,8 +184,9 @@ impl Remote {
         if let Ok(response) = self.get(Some(format!("-{TAIL}"))).await
             && content_range(&response) == Some((start..len, len))
             && let Ok(body) = response.bytes().await
+            && body.len() as u64 == len - start
         {
-            tail = Some(body.to_vec()).filter(|body| body.len() as u64 == len - start);
+            tail = Some(body.to_vec());
         }
         self.net.buffer().tail = tail;
         self.net.arrived.notify_one();
@@ -220,7 +210,20 @@ impl Remote {
         if let Some(response) = first {
             self.receive(response).await?;
         }
-        while let Some((from, to)) = self.next_range().await {
+        let next_range = |buffer: &mut Buffer| {
+            let Some(len) = buffer.len else {
+                return Some(None);
+            };
+            if std::mem::take(&mut buffer.jump) {
+                (buffer.start, buffer.data) = (buffer.wanted, Vec::new());
+            }
+            let (from, wanted) = (buffer.end(), buffer.wanted);
+            let refill_below = buffer.refill_below.min(buffer.ahead / 2);
+            let ahead = if wanted >= from { AHEAD } else { buffer.ahead };
+            (from < len && from < wanted.saturating_add(refill_below))
+                .then(|| Some((from, len.min(wanted.saturating_add(ahead)) - 1)))
+        };
+        while let Some((from, to)) = self.net.wait_until(next_range).await {
             let started = Instant::now();
             let response = tokio::select! {
                 response = self.get(Some(format!("{from}-{to}"))) => response,
@@ -237,23 +240,6 @@ impl Remote {
             self.receive(response).await?;
         }
         Ok(())
-    }
-
-    async fn next_range(&self) -> Option<(u64, u64)> {
-        let range = |buffer: &mut Buffer| {
-            let Some(len) = buffer.len else {
-                return Some(None);
-            };
-            if std::mem::take(&mut buffer.jump) {
-                (buffer.start, buffer.data) = (buffer.wanted, Vec::new());
-            }
-            let (from, wanted) = (buffer.end(), buffer.wanted);
-            let refill_below = buffer.refill_below.min(buffer.ahead / 2);
-            let ahead = if wanted >= from { AHEAD } else { buffer.ahead };
-            (from < len && from < wanted.saturating_add(refill_below))
-                .then(|| Some((from, len.min(wanted.saturating_add(ahead)) - 1)))
-        };
-        self.net.wait_until(range).await
     }
 
     async fn receive(&self, mut response: Response) -> Result<(), String> {
@@ -301,8 +287,7 @@ impl Remote {
             };
             self.net.wait_until(live_audio_needed).await;
         }
-        let stopped_early = size.is_some_and(|size| received < size);
-        let keep = stopped_early && reusable(&response);
+        let keep = reusable(&response) && size.is_some_and(|size| received < size);
         drop(response);
         if keep {
             tokio::spawn(self.clone().keep_spare_connection());
@@ -339,11 +324,8 @@ impl Read for Http {
                 Some(tail) if in_tail => (tail_start, tail),
                 _ => (buffer.start, &buffer.data),
             };
-            let ready = pos
-                .checked_sub(start)
-                .and_then(|skip| data.get(skip as usize..))
-                .filter(|data| !data.is_empty());
-            if let Some(ready) = ready {
+            let ready = data.get(pos.wrapping_sub(start) as usize..);
+            if let Some(ready) = ready.filter(|data| !data.is_empty()) {
                 let n = out.len().min(ready.len());
                 out[..n].copy_from_slice(&ready[..n]);
                 let end = buffer.end();
@@ -381,7 +363,7 @@ impl Read for Http {
                 self.net.moved.notify_one();
             }
             drop(buffer);
-            wait(&Handle::current(), self.net.arrived.notified())?;
+            wait(self.net.arrived.notified())?;
             buffer = self.net.buffer();
         }
     }

@@ -33,7 +33,6 @@ pub struct Source {
     skip_until: Option<f64>,
     eof: bool,
     pcm: Vec<f32>,
-    pcm_start: usize,
     converted: Vec<f32>,
 }
 
@@ -47,7 +46,6 @@ impl Source {
     }
 
     fn try_open(mut track: Track, io: &Io, mut at: f32, net: Arc<Net>) -> Res<Source> {
-        let (rt, http) = io;
         if track.transcoded && track.duration <= 0.0 {
             at = 0.0;
         }
@@ -59,10 +57,10 @@ impl Source {
         let mut tasks = JoinSet::new();
         let remote = Remote {
             net: net.clone(),
-            http: http.clone(),
+            http: io.1.clone(),
             url,
         };
-        let response = wait(rt, remote.connect(!track.transcoded, &mut tasks))??;
+        let response = wait(remote.connect(!track.transcoded, &mut tasks))??;
         let no_ranges = net.buffer().len.is_none();
         if no_ranges && !track.transcoded && at >= 1.0 {
             drop(response);
@@ -71,13 +69,13 @@ impl Source {
         }
         track.transcoded = no_ranges;
         net.buffer().probed = Some(Vec::new());
-        tasks.spawn_on(remote.fetch(response), rt);
+        tasks.spawn(remote.fetch(response));
         let http = Http {
             net: net.clone(),
             pos: 0,
             _tasks: Arc::new(tasks),
         };
-        let demux = open_format(http.clone())?;
+        let mut demux = open_format(http.clone())?;
         let codec = Codec::new(&*demux)?;
         let rate = codec.rate;
         let base = if track.transcoded { f64::from(at) } else { 0.0 };
@@ -90,24 +88,20 @@ impl Source {
             .and_then(|head| mp4_edit(&head, rate))
             .zip(codec.frames)
             .filter(|((delay, len), frames)| *len > 0 && delay < frames)
-            .map(|((delay, len), frames)| (delay, frames.min(delay + len)));
-        let (delay, frames) = match edit {
-            Some((delay, end)) => (delay, Some(end)),
-            None => (codec.delay.into(), codec.frames),
-        };
+            .map(|((delay, len), frames)| (delay, Some(frames.min(delay + len))));
+        let has_end_trim = edit.is_some();
+        let (delay, frames) = edit.unwrap_or((codec.delay.into(), codec.frames));
         let duration = match frames {
             Some(n) => base.trunc() + n.saturating_sub(delay) as f64 / rate,
             None => f64::from(track.duration),
         };
         let toc = (format == "mp3" && duration > 0.0).then(|| xing_toc(&net.buffer().data));
-        let (flac, demux) = match format {
-            "flac" if !no_ranges => {
-                let flac = Flac::new(http, demux).ok_or("The FLAC file has a bad header.")?;
-                let demux = flac.open(flac.start())?;
-                (Some(flac), demux)
-            }
-            _ => (None, demux),
-        };
+        let mut flac = None;
+        if format == "flac" && !no_ranges {
+            let seeker = Flac::new(http, demux).ok_or("The FLAC file has a bad header.")?;
+            demux = seeker.open(seeker.start())?;
+            flac = Some(seeker);
+        }
         let mut source = Source {
             track,
             net,
@@ -117,7 +111,7 @@ impl Source {
             duration,
             converter: None,
             delay: if matroska { 0.0 } else { delay as f64 / rate },
-            has_end_trim: edit.is_some(),
+            has_end_trim,
             toc: toc.flatten().unwrap_or_default(),
             base,
             played: 0,
@@ -125,7 +119,6 @@ impl Source {
             skip_until: (matroska && delay == 0).then(|| base.fract()),
             eof: false,
             pcm: Vec::new(),
-            pcm_start: 0,
             converted: Vec::new(),
         };
         if !source.track.transcoded && at > 0.0 {
@@ -163,10 +156,8 @@ impl Source {
             let ts = time
                 .and_then(|time| codec.time_base.calc_timestamp(time))
                 .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
-            let to = SeekTo::Timestamp {
-                ts: ts.max(first),
-                track_id: codec.track_id,
-            };
+            let (ts, track_id) = (ts.max(first), codec.track_id);
+            let to = SeekTo::Timestamp { ts, track_id };
             Ok(codec.secs(self.demux.seek(mode, to)?.actual_ts))
         };
         let mut base = secs;
@@ -189,9 +180,9 @@ impl Source {
                 Err(e) => Err(e)?,
             }
         }
-        self.codec.reset()?;
+        self.codec.reset();
         (self.base, self.played, self.eof) = (base, 0, past_end);
-        (self.converter, self.pcm_start) = (None, 0);
+        self.converter = None;
         self.pcm.clear();
         self.converted.clear();
         Ok(())
@@ -201,10 +192,10 @@ impl Source {
         if self.toc.is_empty() {
             return 0.0;
         }
-        let half_step = |i: usize| if i == 0 { 0.0 } else { 0.5 };
-        let part_of_file = |i: usize| {
-            let byte = self.toc.get(i);
-            byte.map_or(256.0, |b| f64::from(*b) + half_step(i)) / 256.0
+        let part_of_file = |i: usize| match self.toc.get(i) {
+            Some(&byte) if i == 0 => f64::from(byte) / 256.0,
+            Some(&byte) => (f64::from(byte) + 0.5) / 256.0,
+            None => 1.0,
         };
         let percent = (target / self.duration * 100.0).clamp(0.0, 99.99);
         let (i, part) = (percent as usize, percent.fract());
@@ -221,14 +212,10 @@ impl Source {
         if !live && (self.seek(secs).is_ok() || stopped()) {
             return Ok(self);
         }
-        let track = Track {
-            transcoded: live,
-            ..self.track.clone()
-        };
-        Source::open(track, io, secs, Net::new(AHEAD)).or_else(|e| match stopped() {
-            true => Ok(self),
-            false => Err(e),
-        })
+        let mut track = self.track.clone();
+        track.transcoded = live;
+        let source = Source::open(track, io, secs, Net::new(AHEAD));
+        source.or_else(|e| if stopped() { Ok(self) } else { Err(e) })
     }
 
     pub fn with_track(self, track: Track) -> Source {
@@ -240,40 +227,6 @@ impl Source {
     }
 
     pub fn fill(&mut self, out: &mut [f32], out_rate: u32) -> Res<usize> {
-        self.set_out_rate(out_rate)?;
-        let mut filled = 0;
-        while filled < out.len() {
-            if self.converted.is_empty() {
-                let converter = self.converter.as_ref();
-                let need = converter.map_or(CHUNK, |c| c.resampler.input_frames_next());
-                self.decode(need * 2)?;
-                if self.converter.is_some() && self.convert(need)? {
-                    continue;
-                }
-            }
-            let samples = match self.converted.is_empty() {
-                true => &self.pcm[self.pcm_start..],
-                false => &self.converted,
-            };
-            let n = samples.len().min(out.len() - filled);
-            if n == 0 {
-                break;
-            }
-            for (out, sample) in out[filled..].iter_mut().zip(&samples[..n]) {
-                *out = sample * self.track.gain;
-            }
-            filled += n;
-            if self.converted.is_empty() {
-                self.pcm_start += n;
-                self.played += n as u64 / 2;
-            } else {
-                self.converted.drain(..n);
-            }
-        }
-        Ok(filled / 2)
-    }
-
-    fn set_out_rate(&mut self, out_rate: u32) -> Res<()> {
         let ratio = f64::from(out_rate) / self.codec.rate;
         let converter = self.converter.as_ref();
         if ratio == 1.0 {
@@ -288,15 +241,37 @@ impl Source {
                 resampler,
             });
         }
-        Ok(())
+        let mut filled = 0;
+        while filled < out.len() {
+            if self.converted.is_empty() {
+                let converter = self.converter.as_ref();
+                let need = converter.map_or(CHUNK, |c| c.resampler.input_frames_next());
+                self.decode(need * 2)?;
+                if self.converter.is_some() && self.convert(need)? {
+                    continue;
+                }
+            }
+            let is_converted = !self.converted.is_empty();
+            let samples = match is_converted {
+                true => &mut self.converted,
+                false => &mut self.pcm,
+            };
+            let n = samples.len().min(out.len() - filled);
+            if n == 0 {
+                break;
+            }
+            for (out, sample) in out[filled..].iter_mut().zip(samples.drain(..n)) {
+                *out = sample * self.track.gain;
+            }
+            filled += n;
+            if !is_converted {
+                self.played += n as u64 / 2;
+            }
+        }
+        Ok(filled / 2)
     }
 
     fn decode(&mut self, need: usize) -> Res<()> {
-        if self.pcm.len() - self.pcm_start >= need {
-            return Ok(());
-        }
-        self.pcm.drain(..self.pcm_start);
-        self.pcm_start = 0;
         while !self.eof && self.pcm.len() < need {
             let packet = match self.demux.next_packet() {
                 Ok(Some(packet)) if packet.track_id == self.codec.track_id => packet,
@@ -304,13 +279,13 @@ impl Source {
                 Ok(None) => break,
                 Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
                 Err(Error::ResetRequired) => {
-                    let codec = Codec::new(&*self.demux)?;
+                    let mut codec = Codec::new(&*self.demux)?;
                     if codec.rate != self.codec.rate {
                         Err("The stream changed its sample rate.")?
                     }
                     self.skip = codec.delay.into();
-                    let preroll = self.codec.preroll;
-                    self.codec = Codec { preroll, ..codec };
+                    codec.preroll = self.codec.preroll;
+                    self.codec = codec;
                     continue;
                 }
                 Err(e) => Err(e)?,
@@ -349,8 +324,7 @@ impl Source {
 
     fn convert(&mut self, need: usize) -> Res<bool> {
         let converter = self.converter.as_mut().expect("a sample rate converter");
-        let samples = &self.pcm[self.pcm_start..];
-        let frames = samples.len() / 2;
+        let frames = self.pcm.len() / 2;
         if self.eof && frames == 0 && converter.owed < 1.0 {
             return Ok(false);
         }
@@ -358,12 +332,12 @@ impl Source {
         let indexing = last.then(|| Indexing::new().partial_len(frames));
         self.converted.resize(CHUNK * 2, 0.0);
         let (used, made) = converter.resampler.process_into_buffer(
-            &InterleavedSlice::new(samples, 2, frames)?,
+            &InterleavedSlice::new(&self.pcm, 2, frames)?,
             &mut InterleavedSlice::new_mut(&mut self.converted, 2, CHUNK)?,
             indexing.as_ref(),
         )?;
         let used = used.min(frames);
-        self.pcm_start += used * 2;
+        self.pcm.drain(..used * 2);
         self.played += used as u64;
         converter.owed += used as f64 * converter.resampler.resample_ratio();
         let drop = converter.delay.min(made);
@@ -393,10 +367,9 @@ fn open_format(http: Http) -> Res<Box<dyn FormatReader>> {
 fn mp4_edit(head: &[u8], rate: f64) -> Option<(u64, u64)> {
     let find = |tag: &[u8], len| head.windows(len).find(|w| w.starts_with(tag));
     if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
-        let text = itunes.iter().position(|&c| c == b' ')?;
-        let mut words = std::str::from_utf8(&itunes[text..])
-            .ok()?
-            .split_whitespace();
+        let start = itunes.iter().position(|&c| c == b' ')?;
+        let text = std::str::from_utf8(&itunes[start..]).ok()?;
+        let mut words = text.split_whitespace();
         let mut hex = |skip| u64::from_str_radix(words.nth(skip)?, 16).ok();
         return hex(1).zip(hex(1));
     }

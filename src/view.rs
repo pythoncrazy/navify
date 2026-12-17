@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::mouse::{Interaction, ScrollDelta};
+use iced::widget::space::{horizontal, vertical};
 use iced::widget::tooltip::Position::{self, Bottom, Left, Right, Top};
-use iced::widget::{Column, Container, MouseArea, Row, Scrollable, Space, Text};
-use iced::widget::{container, hover, image, mouse_area, row, scrollable, slider};
-use iced::widget::{stack, text, text_editor, text_input, tooltip};
+use iced::widget::{Column, Container, Image, MouseArea, Row, Scrollable, Space, Text};
+use iced::widget::{container, hover, image, mouse_area, right_center, row, scrollable};
+use iced::widget::{slider, stack, text, text_editor, text_input, tooltip};
 use iced::{Background, Center, Color, ContentFit, Element, Fill, FillPortion, Padding, Size};
-use iced::{border, color, padding};
+use iced::{border, border::Radius, color, padding};
 
 use crate::api::{Album, Artist, Info, Playlist, Song};
 use crate::app::{
@@ -124,15 +125,11 @@ pub fn scroll<'a>(content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
     scrollable(wrap(content, Mode::Pane)).style(theme::scroll)
 }
 
-pub fn track_hover<'a>(
-    area: MouseArea<'a, Message>,
-    tag: String,
-    outer: Option<&'static str>,
-) -> MouseArea<'a, Message> {
+pub fn track_hover<'a>(area: MouseArea<'a, Message>, tag: String) -> MouseArea<'a, Message> {
     let left = tag.clone();
     let exit = act(move |a| {
         let other = a.hover.take().filter(|h| *h != left);
-        a.hover = other.or(outer.map(Into::into));
+        a.hover = other.or_else(|| left.starts_with("lib:").then(|| "lib".into()));
     });
     area.on_enter(act(move |a| a.hover = Some(tag.clone())))
         .on_exit(exit)
@@ -169,13 +166,12 @@ pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {
 }
 
 fn corner_radius(size: f32) -> f32 {
-    if size < 100.0 { 4.0 } else { 6.0 }
+    either(size < 100.0, 4.0, 6.0)
 }
 
-pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background>) -> El<'a> {
+pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background> + 'a) -> El<'a> {
     let glyph = container(glyph.size(size * 0.38).center()).center(size);
-    let style = fill(background.into(), corner_radius(size));
-    glyph.style(style).into()
+    glyph.style(fill(background, corner_radius(size))).into()
 }
 
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
@@ -192,15 +188,18 @@ fn framed(photo: Option<image::Handle>, size: f32, round: bool) -> El<'static> {
         let image = image(handle).width(size).height(size).border_radius(radius);
         return image.content_fit(ContentFit::Cover).into();
     }
-    let glyph = either(round, icon::USER, icon::MUSIC);
-    let blank = container(icon(glyph, size * 0.38).color(SUB).center());
-    blank.center(size).style(fill(ELEVATED, radius)).into()
+    let glyph = icon(either(round, icon::USER, icon::MUSIC), size * 0.38);
+    let blank = container(glyph.color(SUB)).center(size);
+    blank.style(fill(ELEVATED, radius)).into()
+}
+
+pub fn wide_photo(handle: image::Handle, height: f32, radius: impl Into<Radius>) -> Image {
+    let photo = image(handle).width(Fill).height(height);
+    photo.border_radius(radius).content_fit(ContentFit::Fill)
 }
 
 pub fn liked_art<'a>(size: f32) -> El<'a> {
-    let (top, low) = (color!(0x450af5), color!(0xc4efd9));
-    let colors = iced::gradient::Linear::new(2.4).add_stop(0.0, top);
-    let colors = colors.add_stop(1.0, low);
+    let colors = theme::gradient(2.4, color!(0x450af5), color!(0xc4efd9));
     art(size, theme::filled(HEART, 0.0).color(TEXT), colors)
 }
 
@@ -247,8 +246,8 @@ pub fn byline<'a>(song: &'a Song, width: f32, color: Color) -> El<'a> {
     across![4; explicit, artists_line(&song.artists, 14.0, width, color)].into()
 }
 
-pub fn tag<'a>(label: Text<'a>, padding: [u16; 2]) -> Container<'a, Message> {
-    let label = container(label.color(SUB)).padding(padding);
+pub fn tag<'a>(label: Text<'a>, space: [u16; 2]) -> Container<'a, Message> {
+    let label = container(label.color(SUB)).padding(space);
     label.style(fill(tint(0.1), 4.0))
 }
 
@@ -276,8 +275,7 @@ pub fn fmt_long(seconds: f32) -> String {
 }
 
 fn keycaps<'a>(combo: &str, size: f32, color: Color) -> Row<'a, Message> {
-    let edge = border::rounded(4).color(theme::DIM).width(1);
-    let style = container::Style::default().border(edge);
+    let style = container::Style::default().border(border::rounded(4).color(theme::DIM).width(1));
     let keycap = |key: &str| {
         let key = container(txt(key.to_string(), size).color(color));
         let key = key.padding([0, 6]).center_y(size * 1.75);
@@ -322,15 +320,14 @@ fn search_bar(app: &App) -> El<'_> {
     let (glyph, color) = either(on, (icon::BROWSE_ON, TEXT), (icon::BROWSE, SUB));
     let browse = link_btn(icon(glyph, 24.0), color, if is_open { clear } else { open });
     let divider = theme::block(1, 25, theme::DIM, 0.0);
-    let tools = row![clear_btn, divider, tip(browse, "Browse", Bottom)].spacing(12);
-    let tools = container(tools.align_y(Center)).padding(padding::right(16));
-    let tools = tools.align_right(474).center_y(48);
+    let tools = across![12; clear_btn, divider, tip(browse, "Browse", Bottom)];
+    let tools = right_center(tools.padding(padding::right(16)));
     let field = stack![mouse_area(field).on_release(click), tools].clip(true);
     let keys = app.binding("search");
     let keys = (empty && !keys.is_empty()).then(|| keycaps(&key_label(keys), 14.0, SUB));
-    let keys = container(keys).padding(padding::left(62.0 + theme::width(HINT, 16.0, Medium)));
-    let keys = keys.center_y(48);
-    track_hover(mouse_area(hover(field, keys)), "search".into(), None).into()
+    let left = 62.0 + theme::width(HINT, 16.0, Medium);
+    let keys = container(keys).padding(padding::left(left)).center_y(48);
+    track_hover(mouse_area(hover(field, keys)), "search".into()).into()
 }
 
 fn top_bar(app: &App) -> El<'_> {
@@ -346,10 +343,10 @@ fn top_bar(app: &App) -> El<'_> {
         arrow(icon::RIGHT, newer, "Go forward", Message::Forward)
     ];
     let on = app.route == "home";
-    let home = icon(either(on, icon::HOME_ON, icon::HOME), 24.0);
+    let home = icon(either(on, icon::HOME_ON, icon::HOME), 24.0).center();
     let home = home.color_maybe(on.then_some(TEXT));
     let style = || theme::btn([ELEVATED, CHIP, CHIP], [SUB, TEXT, TEXT], 500.0);
-    let home = square(home.center(), 48.0, style(), Message::Nav("home".into()));
+    let home = square(home, 48.0, style(), Message::Nav("home".into()));
     let user = pages::user(app);
     let avatar = pages::avatar(user, 32.0);
     let avatar = press(avatar, 8, style(), open_menu(MenuKind::User));
@@ -413,20 +410,16 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
 fn full_screen(app: &App) -> El<'_> {
     let song = app.current_song();
     let color = song.and_then(|s| app.covers.color(&s.cover));
-    let source = || down![0; txt("Playing from", 12.0), bold(&app.queue_name, 14.0)];
-    let source = song.map(|_| source().spacing(4));
+    let source = song.map(|_| down![4; txt("Playing from", 12.0), bold(&app.queue_name, 14.0)]);
     let info = song.map(|s| {
         let width = app.view_size().0 - 428.0;
-        let title = ell(&*s.title, width, 64.0, Black);
         let artists = artists_line(&s.artists, 24.0, width, TEXT);
-        let info = row![
-            large_cover(app, &s.cover, 300.0, false),
-            down![8; title, artists]
-        ];
-        info.spacing(32).align_y(iced::Bottom)
+        let lines = down![8; ell(&*s.title, width, 64.0, Black), artists];
+        let cover = large_cover(app, &s.cover, 300.0, false);
+        row![cover, lines].spacing(32).align_y(iced::Bottom)
     });
-    let body = down![0; source, Space::new().height(Fill), info];
-    let body = down![0; body.padding(48).height(Fill), player::player_bar(app)];
+    let body = down![0; source, vertical(), info].padding(48);
+    let body = down![0; body.height(Fill), player::player_bar(app)];
     back(&[(0.0, color.unwrap_or(ELEVATED)), (1.0, BG)], None, body)
 }
 
@@ -445,10 +438,9 @@ fn main_page(app: &App) -> El<'_> {
         page = page.on_scroll(move |v| {
             let (y, height) = (v.absolute_offset().y, v.bounds().height);
             app.at.set(y);
-            match state(y) != state(old_y) || (height - old_height).abs() > 0.5 {
-                true => Message::Scrolled(y, height, v.content_bounds().height),
-                false => Message::Noop,
-            }
+            let moved = state(y) != state(old_y) || (height - old_height).abs() > 0.5;
+            let scrolled = Message::Scrolled(y, height, v.content_bounds().height);
+            either(moved, scrolled, Message::Noop)
         });
     }
     let page = container(stack![page].extend(sticky));
@@ -480,8 +472,8 @@ fn panels(app: &App) -> Row<'_, Message> {
 fn corners(app: &App) -> El<'_> {
     let corners = |width: f32| {
         let corner = |n: usize| image(CORNERS[n].clone()).width(8).height(8);
-        let pair = |left, right| row![corner(left), Space::new().width(Fill), corner(right)];
-        down![0; pair(0, 1), Space::new().height(Fill), pair(2, 3)].width(width)
+        let pair = |left, right| row![corner(left), horizontal(), corner(right)];
+        down![0; pair(0, 1), vertical(), pair(2, 3)].width(width)
     };
     let gap = || Space::new().width(GAP);
     let right = match app.panel {
@@ -510,8 +502,7 @@ pub fn view(app: &App) -> El<'_> {
     let tag = app.hover.as_deref().unwrap_or_default();
     let window = iced::widget::sensor(window).key_ref(tag);
     let target = tag.strip_prefix("tile:").or(tag.strip_prefix("lib:"));
-    let target = target.filter(|r| r.contains(':') && *r != app.route && !app.hidden);
-    let Some(route) = target else {
+    let Some(route) = target.filter(|r| r.contains(':') && *r != app.route && !app.hidden) else {
         return window.into();
     };
     let window = window.delay(Duration::from_millis(150));

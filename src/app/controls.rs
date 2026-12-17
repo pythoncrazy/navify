@@ -44,19 +44,14 @@ impl App {
             E::Next => Message::Next(true),
             E::Previous => Message::Prev,
             E::Seek(direction) => Message::Step(false, sign(direction)),
-            E::SeekBy(direction, time) => {
-                let position = self.pos() + sign(direction) * time.as_secs_f32();
-                Message::Seek(position.max(0.0))
-            }
+            E::SeekBy(way, time) => Message::Seek(self.pos() + sign(way) * time.as_secs_f32()),
             E::SetPosition(position) => Message::Seek(position.0.as_secs_f32()),
-            E::SetVolume(volume) if volume.is_finite() => {
-                Message::Volume(volume.clamp(0.0, 1.0) as f32)
-            }
+            E::SetVolume(v) if v.is_finite() => Message::Volume(v.clamp(0.0, 1.0) as f32),
             E::Quit => Message::Close,
             E::Raise => Message::ShowWindow,
             _ => return None,
         };
-        Some(self.update(message))
+        self.handle(message)
     }
 
     pub(super) fn update_media(&mut self, had_art: bool) -> Effect {
@@ -173,10 +168,8 @@ impl App {
             lines.retain(|text| !text.is_empty());
             let body = lines.join(crate::pages::DOT);
             let mut note = notify_rust::Notification::new();
-            note.appname("Navify")
-                .summary(&song.title)
-                .body(&body)
-                .icon("navify");
+            note.appname("Navify").icon("navify");
+            note.summary(&song.title).body(&body);
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 static ID: AtomicU32 = AtomicU32::new(0);

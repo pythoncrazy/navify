@@ -21,16 +21,12 @@ mod platform {
         request: Path<'static>,
     }
 
-    pub fn hold() -> Result<Hold, String> {
-        let conn = Connection::new_session().map_err(|e| e.to_string())?;
+    pub fn hold() -> anyhow::Result<Hold> {
+        let conn = Connection::new_session()?;
         let portal = conn.with_proxy(PORTAL, "/org/freedesktop/portal/desktop", TIMEOUT);
-        let mut options = PropMap::new();
         let reason = Variant(Box::new("Navify plays music".to_string()) as _);
-        options.insert("reason".to_string(), reason);
-        let args = ("", 4u32, options);
-        let (request,) = portal
-            .method_call("org.freedesktop.portal.Inhibit", "Inhibit", args)
-            .map_err(|e| e.to_string())?;
+        let args = ("", 4u32, PropMap::from([("reason".to_string(), reason)]));
+        let (request,) = portal.method_call("org.freedesktop.portal.Inhibit", "Inhibit", args)?;
         Ok(Hold { conn, request })
     }
 
@@ -55,9 +51,9 @@ mod platform {
 
     pub struct Hold;
 
-    pub fn hold() -> Result<Hold, String> {
+    pub fn hold() -> anyhow::Result<Hold> {
         match unsafe { SetThreadExecutionState(CONTINUOUS | SYSTEM_REQUIRED) } {
-            0 => Err(std::io::Error::last_os_error().to_string()),
+            0 => Err(std::io::Error::last_os_error().into()),
             _ => Ok(Hold),
         }
     }
@@ -75,12 +71,9 @@ mod platform {
 
     pub struct Hold(Child);
 
-    pub fn hold() -> Result<Hold, String> {
-        Command::new("caffeinate")
-            .args(["-i", "-w", &id().to_string()])
-            .spawn()
-            .map(Hold)
-            .map_err(|e| e.to_string())
+    pub fn hold() -> anyhow::Result<Hold> {
+        let mut command = Command::new("caffeinate");
+        Ok(Hold(command.args(["-i", "-w", &id().to_string()]).spawn()?))
     }
 
     impl Drop for Hold {

@@ -7,7 +7,6 @@ const SILENT: f32 = 1e-4;
 pub struct Output {
     pub stream: cpal::Stream,
     pub ring: Producer<f32>,
-    pub rate: u32,
     pub running: bool,
 }
 
@@ -74,7 +73,6 @@ impl Output {
         Ok(Output {
             stream,
             ring,
-            rate,
             running: true,
         })
     }

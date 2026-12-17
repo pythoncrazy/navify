@@ -1,6 +1,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::io::{Error, ErrorKind};
+use std::slice;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -84,9 +85,13 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
     let set = query.as_object().into_iter().flatten();
-    set.filter(|(_, v)| !v.is_null()).map(|(key, value)| {
-        let text = value.as_str().map(str::to_string);
-        (key.as_str(), text.unwrap_or_else(|| value.to_string()))
+    set.flat_map(|(key, value)| {
+        let values = value.as_array().map_or(slice::from_ref(value), |all| all);
+        let known = values.iter().filter(|value| !value.is_null());
+        known.map(move |value| {
+            let text = value.as_str().map(str::to_string);
+            (key.as_str(), text.unwrap_or_else(|| value.to_string()))
+        })
     })
 }
 
@@ -123,18 +128,12 @@ async fn read_response(response: Response) -> Result<Value> {
         true => anyhow!("The server returned an invalid response."),
         false => anyhow!("The server returned HTTP {status}."),
     };
-    let mut body: Value = response.json().await.map_err(|_| invalid())?;
-    let mut body = take(&mut body, "subsonic-response");
+    let body = response.json().await;
+    let mut body = take(&mut body.map_err(|_| invalid())?, "subsonic-response");
     ensure!(body.is_object(), invalid());
     check_status(&mut body)?;
     ensure!(status < 300, invalid());
     Ok(body)
-}
-
-impl std::fmt::Debug for Session {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Session({})", self.server.id)
-    }
 }
 
 impl Session {
@@ -254,11 +253,8 @@ impl Session {
         }
         let body: Value = response.json().await.unwrap_or_default();
         let refused = "The server refused the login. Check the username and password.";
-        ensure!(
-            status != 401,
-            "{}",
-            body["message"].as_str().unwrap_or(refused)
-        );
+        let message = body["message"].as_str().unwrap_or(refused);
+        ensure!(status != 401, "{message}");
         Ok(body)
     }
 
@@ -276,10 +272,6 @@ impl Session {
         let mut url = Url::parse_with_params(&url, auth).expect("the server URL is valid");
         url.query_pairs_mut().extend_pairs(query_pairs(query));
         url
-    }
-
-    pub fn url(&self, method: &str, query: &Value) -> String {
-        self.api_url(method, query).into()
     }
 
     async fn call(&self, method: &str, url: Url) -> Result<Value> {
@@ -318,8 +310,7 @@ impl Session {
     ) -> Result<(Value, Vec<T>)> {
         let response = send(self.http.get(self.api_url(method, &query))).await?;
         if !response.status().is_success() {
-            let meta = read_response(response).await?;
-            return Ok((meta, Vec::new()));
+            return Ok((read_response(response).await?, Vec::new()));
         }
         let body = response.bytes().await.map_err(net_err)?;
         let (meta, mut items) = rows(&body, &["subsonic-response", kind, key])?;
@@ -374,6 +365,6 @@ impl Session {
         let query = json!({"id": song.id, "format": format, "maxBitRate": limit});
         let same = format.is_none_or(|f| f == "raw" || f == &*song.suffix);
         let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
-        (self.url("stream", &query), !same || lower)
+        (self.api_url("stream", &query).into(), !same || lower)
     }
 }

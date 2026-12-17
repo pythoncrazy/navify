@@ -13,17 +13,9 @@ const OPUS_RATE: i32 = 48_000;
 const OPUS_MAX_FRAMES: usize = 5760;
 
 pub enum Decoder {
-    Opus {
-        decoder: Box<OpusDecoder>,
-        gain: f32,
-    },
-    Other {
-        decoder: Box<dyn AudioDecoder>,
-        vorbis: bool,
-        max_trim_end: u64,
-        weights: Vec<[f32; 2]>,
-    },
+    Opus(Box<OpusDecoder>, f32),
     WideFlac,
+    Other(Box<dyn AudioDecoder>),
 }
 
 pub struct Codec {
@@ -33,8 +25,10 @@ pub struct Codec {
     pub rate: f64,
     pub preroll: f64,
     pub delay: u16,
-    pub decoder: Decoder,
-    pub samples: Vec<f32>,
+    decoder: Decoder,
+    max_trim_end: u64,
+    samples: Vec<f32>,
+    weights: Vec<[f32; 2]>,
 }
 
 impl Codec {
@@ -52,31 +46,24 @@ impl Codec {
             CODEC_ID_AAC => (4608.0 / rate, u64::MAX),
             _ => (0.0, u64::MAX),
         };
-        let (delay, decoder) = if params.codec == CODEC_ID_OPUS {
+        let mut delay = 0;
+        let decoder = if params.codec == CODEC_ID_OPUS {
             let head = params.extra_data.as_deref().unwrap_or_default();
             if head.len() < 19 || head[9] > 2 {
                 Err("The Opus stream has more than two channels or a bad header.")?
             }
+            delay = u16::from_le_bytes([head[10], head[11]]);
             let gain = i16::from_le_bytes([head[16], head[17]]);
-            let decoder = Decoder::Opus {
-                decoder: Box::new(OpusDecoder::new(OPUS_RATE, 2)?),
-                gain: 10f32.powf(f32::from(gain) / 5120.0),
-            };
-            (u16::from_le_bytes([head[10], head[11]]), decoder)
+            let gain = 10f32.powf(f32::from(gain) / 5120.0);
+            Decoder::Opus(Box::new(OpusDecoder::new(OPUS_RATE, 2)?), gain)
         } else if params.codec == CODEC_ID_FLAC
             && let Some([a, b, ..]) = params.extra_data.as_deref().and_then(|info| info.get(12..))
             && (a & 15, b >> 4) == (3, 15)
         {
-            (0, Decoder::WideFlac)
+            Decoder::WideFlac
         } else {
             let codecs = symphonia::default::get_codecs();
-            let decoder = Decoder::Other {
-                decoder: codecs.make_audio_decoder(params, &Default::default())?,
-                vorbis: params.codec == CODEC_ID_VORBIS,
-                max_trim_end,
-                weights: Vec::new(),
-            };
-            (0, decoder)
+            Decoder::Other(codecs.make_audio_decoder(params, &Default::default())?)
         };
         Ok(Codec {
             track_id: track.id,
@@ -86,20 +73,20 @@ impl Codec {
             preroll,
             delay,
             decoder,
+            max_trim_end,
             samples: Vec::new(),
+            weights: Vec::new(),
         })
     }
 
-    pub fn reset(&mut self) -> Result<()> {
+    pub fn reset(&mut self) {
         match &mut self.decoder {
-            Decoder::Opus { decoder, .. } => {
-                let new = OpusDecoder::new(OPUS_RATE, 2);
-                **decoder = new.map_err(|_| Error::DecodeError("opus"))?;
+            Decoder::Opus(decoder, _) => {
+                **decoder = OpusDecoder::new(OPUS_RATE, 2).expect("a valid Opus format");
             }
-            Decoder::Other { decoder, .. } => decoder.reset(),
             Decoder::WideFlac => {}
+            Decoder::Other(decoder) => decoder.reset(),
         }
-        Ok(())
     }
 
     pub fn secs(&self, ts: Timestamp) -> f64 {
@@ -108,7 +95,7 @@ impl Codec {
 
     pub fn decode(&mut self, mut packet: Packet, pcm: &mut Vec<f32>) -> Result<usize> {
         match &mut self.decoder {
-            Decoder::Opus { decoder, gain } => {
+            Decoder::Opus(decoder, gain) => {
                 self.samples.resize(OPUS_MAX_FRAMES * 2, 0.0);
                 let frames = decoder
                     .decode(&packet.data, OPUS_MAX_FRAMES, &mut self.samples)
@@ -121,33 +108,26 @@ impl Codec {
                 let frames = decode_wide(&packet.data).ok_or(Error::DecodeError("flac"))?;
                 pcm.extend(frames.as_flattened());
             }
-            Decoder::Other {
-                decoder,
-                vorbis,
-                max_trim_end,
-                weights,
-            } => {
-                if packet.trim_end.get() > *max_trim_end {
+            Decoder::Other(decoder) => {
+                if packet.trim_end.get() > self.max_trim_end {
                     packet.trim_end = Default::default();
                 }
+                let vorbis = decoder.codec_params().codec == CODEC_ID_VORBIS;
                 let audio = decoder.decode(&packet)?;
-                if *vorbis && audio.frames() == 0 {
+                if vorbis && audio.frames() == 0 {
                     let end = packet.pts.saturating_add(packet.block_dur());
-                    let [start, end] = [packet.pts, end].map(|ts| {
-                        let time = self.time_base.calc_time_saturating(ts);
-                        time.as_secs_f64().max(0.0)
-                    });
+                    let [start, end] = [packet.pts, end].map(|ts| self.secs(ts).max(0.0));
                     return Ok(((end - start) * self.rate).round() as usize);
                 }
                 let channels = audio.spec().channels();
                 let count = channels.count().max(1);
-                if weights.len() != count {
-                    *weights = stereo_weights(channels);
+                if self.weights.len() != count {
+                    self.weights = stereo_weights(channels);
                 }
                 audio.copy_to_vec_interleaved(&mut self.samples);
                 pcm.extend(self.samples.chunks_exact(count).flat_map(|frame| {
                     [0, 1].map(|side| {
-                        let parts = frame.iter().zip(&*weights);
+                        let parts = frame.iter().zip(&self.weights);
                         parts.map(|(s, weight)| s * weight[side]).sum::<f32>()
                     })
                 }));
@@ -163,16 +143,13 @@ fn stereo_weights(channels: &Channels) -> Vec<[f32; 2]> {
         (Channels::Positioned(positions), 3..) => positions
             .iter_names()
             .map(|(name, position)| {
-                let front = Position::FRONT_LEFT | Position::FRONT_RIGHT;
                 let weight = match position {
                     Position::LFE1 | Position::LFE2 => 0.0,
-                    p if front.contains(p) => 1.0,
+                    Position::FRONT_LEFT | Position::FRONT_RIGHT => 1.0,
                     _ => FRAC_1_SQRT_2,
                 };
-                ["RIGHT", "LEFT"].map(|other| match name.contains(other) {
-                    true => 0.0,
-                    false => weight,
-                })
+                let one_side = |other| if name.contains(other) { 0.0 } else { weight };
+                ["RIGHT", "LEFT"].map(one_side)
             })
             .collect(),
         (_, count) => (0..count)

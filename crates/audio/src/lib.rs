@@ -61,9 +61,8 @@ pub fn devices() -> Result<Vec<(String, String)>, String> {
         .map(|device| {
             let id = device.id().map_err(|e| e.to_string())?;
             let name = device.to_string();
-            let count = counts.entry(name.clone()).or_insert(0);
-            *count += 1;
-            let name = match *count {
+            let count = counts.entry(name.clone());
+            let name = match count.and_modify(|n| *n += 1).or_insert(1) {
                 1 => name,
                 n => format!("{name} ({n})"),
             };
@@ -88,7 +87,9 @@ pub struct Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.quit();
+        self.next_play();
+        let _ = self.commands.send(Command::Quit);
+        self.engine.unpark();
     }
 }
 
@@ -119,12 +120,6 @@ impl Player {
         Turn { play, seek: 0 }
     }
 
-    fn quit(&self) {
-        self.next_play();
-        let _ = self.commands.send(Command::Quit);
-        self.engine.unpark();
-    }
-
     fn send(&self, command: Command) {
         self.commands
             .send(command)
@@ -141,8 +136,9 @@ impl Player {
     }
 
     pub async fn shutdown(self) {
-        self.quit();
-        self.turns.closed().await;
+        let turns = self.turns.clone();
+        drop(self);
+        turns.closed().await;
     }
 
     pub fn plays(&self) -> u64 {

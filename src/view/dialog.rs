@@ -37,8 +37,7 @@ fn answer<'a>(
 
 fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool) -> El<'a> {
     const WIDTH: f32 = 675.0 - 17.0 - 40.0 - 16.0 - 100.0;
-    let color = either(found.live, ACCENT, TEXT);
-    let name = ell(found.name, WIDTH, 16.0, Medium).color(color);
+    let name = ell(found.name, WIDTH, 16.0, Medium).color(either(found.live, ACCENT, TEXT));
     let by = (!found.by.is_empty()).then(|| ell(found.by, WIDTH, 14.0, Normal).color(SUB));
     let kind = ["Artist", "Album", "Track", "Playlist"][found.kind];
     let line = across![16;
@@ -135,11 +134,8 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let info = app.data::<Info>(&format!("info:{id}"));
     let biography = info.map_or(String::new(), |i| pages::plain(&i.biography));
     let photo = format!("b18:{}", app.artist_cover(id));
-    let photo = app.covers.get(&photo, 640).map(|handle| {
-        let photo = image(handle).width(Fill).height(PHOTO_HEIGHT);
-        let photo = photo.border_radius(border::Radius::new(8.0).bottom(0.0));
-        photo.content_fit(ContentFit::Fill)
-    });
+    let photo = app.covers.get(&photo, LARGE);
+    let photo = photo.map(|handle| wide_photo(handle, PHOTO_HEIGHT, border::top(8)));
     let style = theme::solid([0.7, 0.8, 0.7].map(|alpha| BG.scale_alpha(alpha)), TEXT);
     let x = square(icon(icon::X, 16.0).center(), 32.0, style, None);
     let x = container(layer_btn(x, Message::MenuClose, 16.0)).align_right(Fill);
@@ -192,8 +188,7 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
         let mut fields = fields.split(',').filter_map(|field| {
             let (label, key) = field.rsplit_once(' ').expect("label and key");
             let content = txt(song_field(app, id, song?, key)?, 16.0);
-            let content = content.wrapping(text::Wrapping::WordOrGlyph);
-            Some(down![2; content, sub(label, 14.0)].into())
+            Some(down![2; content.wrapping(text::Wrapping::WordOrGlyph), sub(label, 14.0)].into())
         });
         let fields = Column::with_children([fields.next()?]).extend(fields);
         Some(down![16; bold(name, 20.0), fields.spacing(16)].into())
@@ -239,9 +234,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         }
         _ => {
             let count = pages::plural(app.queue.len() as u32, "song");
-            let message = format!("This removes {count} from the queue.");
             let replace = ("Replace", Message::Confirm);
-            let message = vec![Span::new(message)];
+            let message = vec![Span::new(format!("This removes {count} from the queue."))];
             ("Replace the queue?", message, cancel, replace)
         }
     };
@@ -250,11 +244,9 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         _ => ([ACCENT, theme::ACCENT_HOVER, theme::ACCENT_DARK], BG),
     };
     let cancel = answer(cancel.0, [CLEAR; 3], BG, 0, cancel.1);
-    let accept = answer(accept.0, shades, color, 32, accept.1);
-    let buttons = across![16; pages::spring(), cancel, accept];
+    let buttons = across![16; horizontal(), cancel, answer(accept.0, shades, color, 32, accept.1)];
     let message = Rich::<(), Message>::with_spans(message).size(14).color(BG);
-    let title = bold(title, 24.0).color(BG);
-    let body = down![0; title, message, buttons.padding(padding::top(24))];
+    let body = down![0; bold(title, 24.0).color(BG), message, buttons.padding(padding::top(24))];
     let body = container(body.spacing(8).width(420).padding(32));
     body.style(fill(TEXT, 8.0)).into()
 }
@@ -297,17 +289,15 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let fields = down![16; down![6; name, error], description];
     let art = app.playlist(id).map_or("", |p| &*p.cover);
     let art = cover(app, art, 180.0, false);
-    let fields = row![art, fields].spacing(16).padding(padding::right(9));
     let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
-    let top = down![24; head, fields];
+    let top = down![24; head, row![art, fields].spacing(16).padding(padding::right(9))];
     let glyph = either(public, icon::LOCK, icon::GLOBE);
     let label = either(public, "Make private", "Make public");
     let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
     let flip = theme::pill_btn(label, act(|a| a.playlist_public ^= true));
     let flip = flip.padding(Padding::new(6.0).left(11).right(15));
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
-    let save = answer("Save", white, BG, 32, save);
-    let buttons = across![0; grow(flip, 0.0), pages::spring(), save];
+    let buttons = across![0; grow(flip, 0.0), horizontal(), answer("Save", white, BG, 32, save)];
     let body = down![8; top, buttons.padding(padding::right(9))].width(524);
     let body = body.padding(Padding::new(24.0).top(22).right(15));
     container(body).style(fill(MENU, 8.0)).into()

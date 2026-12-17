@@ -73,10 +73,7 @@ impl App {
         let load = |s: Session| async move { s.extensions().await };
         self.ask(load, |a, extensions| {
             let server = &mut a.session.as_mut().expect("a session").server;
-            let ext = extensions.ok().filter(|ext| server.ext != *ext)?;
-            server.ext.clone_from(&ext);
-            let saved = a.cfg.servers.iter_mut().filter(|s| s.id == server.id);
-            saved.for_each(|s| s.ext.clone_from(&ext));
+            server.ext = extensions.ok().filter(|ext| server.ext != *ext)?;
             a.cache.retain(|key, _| !key.starts_with("lyrics:"));
             batch![a.persist(), a.about()]
         })
@@ -123,15 +120,13 @@ impl App {
         self.cfg.servers.push(s.server.clone());
         self.cfg.active = Some(s.server.id.clone());
         self.session = Some(s);
-        self.route.clear();
-        self.history.clear();
-        let open = self.open_session(self.first_route());
-        batch![reset, self.persist(), open, password]
+        batch![reset, self.persist(), self.open_session(), password]
     }
 
-    pub(super) fn open_session(&mut self, route: String) -> Effect {
+    pub(super) fn open_session(&mut self) -> Effect {
         let index = self.load_index();
-        batch![self.nav(route), self.restore(), index]
+        (self.history, self.history_at) = (vec!["home".into()], 0);
+        batch![self.show(), self.restore(), index]
     }
 
     pub(super) fn log_out(&mut self) -> Effect {
@@ -142,11 +137,12 @@ impl App {
     }
 
     pub(super) fn use_server(&mut self, id: String) -> Effect {
+        self.cfg.active = Some(id.clone());
+        let saved = self.persist();
         let server = self.cfg.servers.iter().find(|s| s.id == id).cloned()?;
-        self.cfg.active = Some(id);
-        let (saved, reset) = (self.persist(), self.reset());
+        let reset = self.reset();
         (self.session, self.login.busy) = (Some(Session::new(server)), false);
-        batch![reset, saved, self.open_session("home".into())]
+        batch![reset, saved, self.open_session()]
     }
 
     pub(super) fn drop_server(&mut self, id: String) -> Task<Message> {
@@ -158,16 +154,18 @@ impl App {
         let page = format!("{key}#");
         self.pending.retain(|pending| !pending.starts_with(&page));
         let s = self.session.as_ref()?;
+        if !s.server.native {
+            return self.request(&key, 0);
+        }
         self.renewal.keys.push(key);
         if self.renewal.keys.len() > 1 {
             return None;
         }
         let Server { id, url, user, .. } = s.server.clone();
         let wait = self.renewal.last.is_some_and(|t| t.elapsed() <= STALE);
-        let server = id.clone();
         let login = async move {
             anyhow::ensure!(!wait, "The server refused the new session.");
-            match off(move || config::recall(&server)).await? {
+            match off(move || config::recall(&id)).await? {
                 Some(pass) => Session::login(&url, &user, &pass).await.map(Some),
                 None => Ok(None),
             }
@@ -178,9 +176,6 @@ impl App {
             let error = match session {
                 Ok(Some(new)) => {
                     s.renew(new.server);
-                    if let Some(saved) = a.cfg.servers.iter_mut().find(|s| s.id == id) {
-                        saved.clone_from(&s.server);
-                    }
                     a.renewal.last = Some(Instant::now());
                     None
                 }
@@ -205,24 +200,16 @@ impl App {
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
-        clear!(
-            queue, shuffle, index, position, queue_page, queue_name, queue_drag, queue_y
-        );
-        clear!(recent, sleep, starred, other_stars, ratings, plays);
-        clear!(writes, busy, dirty, cache, seeds, stale, pending, asked);
-        clear!(catalog, catalog_at, home_wait, renewal, covers);
+        clear!(queue, queue_page, queue_name, queue_drag, queue_y);
+        clear!(shuffle, index, position, recent, sleep, plays);
+        clear!(starred, other_stars, ratings, writes, busy, dirty);
+        clear!(cache, seeds, stale, pending, asked, covers, warm);
+        clear!(catalog, catalog_at, home_wait, renewal);
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);
         clear!(menu, modal, recording, hover, selection, picked);
-        clear!(
-            search_text,
-            search_stop,
-            quick_text,
-            playlist_search,
-            song_finder,
-            library_search
-        );
-        (self.warm.aim, self.warm.opened, self.warm.timer) = Default::default();
+        clear!(search_text, search_stop, quick_text);
+        clear!(playlist_search, song_finder, library_search);
         self.window.full_size = None;
         self.saving.cancel();
         self.replace_play();

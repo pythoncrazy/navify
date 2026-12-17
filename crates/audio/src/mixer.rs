@@ -30,18 +30,9 @@ impl Mixer {
         (self.current, self.incoming) = (None, None);
     }
 
-    pub fn seek(&mut self, io: &Io, secs: f32) -> Result<(), String> {
-        let source = self.incoming.take().or(self.current.take());
-        self.current = source.map(|source| source.moved_to(io, secs)).transpose()?;
-        Ok(())
-    }
-
     pub fn undo_transition(&mut self, io: &Io) {
-        let mut next = self.incoming.take();
-        if next.is_none() {
-            next = std::mem::replace(&mut self.current, self.previous.take());
-        }
-        if let Some(next) = next {
+        let current = || std::mem::replace(&mut self.current, self.previous.take());
+        if let Some(next) = self.incoming.take().or_else(current) {
             self.next = Some(Preload::rewind(next, io));
         }
     }
@@ -59,7 +50,6 @@ impl Mixer {
         let crossfade = f64::from(crossfade);
         let left = current.duration - f64::from(current.pos());
         let mut fade = crossfade.min(current.duration / 2.0);
-        let mut next_is_open = false;
         if let Some(next) = &mut self.next {
             let near_end = left <= LOAD_FULL_SECS + crossfade;
             if near_end || !next.track.transcoded {
@@ -68,13 +58,13 @@ impl Mixer {
             if near_end {
                 next.load_full();
             }
-            next_is_open = next.is_open();
             if next.track.duration > 0.0 {
                 fade = fade.min(f64::from(next.track.duration) / 2.0);
             }
         }
         let mut event = None;
         let in_fade = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
+        let next_is_open = self.next.as_ref().is_some_and(Preload::is_open);
         if in_fade && self.incoming.is_none() && next_is_open {
             match Preload::take(&mut self.next, io) {
                 Some(Ok(source)) => {
@@ -156,7 +146,8 @@ pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) ->
     };
     let (mut pcm, mut chunk) = (Vec::new(), vec![0.0; CHUNK * 2]);
     while mixer.current.is_some() {
-        while mixer.next.as_ref().is_some_and(Preload::is_opening) {
+        let is_opening = |next: &Preload| next.opening.is_some() && !next.is_open();
+        while mixer.next.as_ref().is_some_and(is_opening) {
             thread::sleep(Duration::from_millis(1));
         }
         let (frames, event) = mixer.step(&io, &mut chunk, crossfade)?;

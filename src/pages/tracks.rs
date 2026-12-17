@@ -81,7 +81,7 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
     let head = head.padding(padding::left(16).right(18).top(2)).height(37);
     let head = mouse_area(head).on_right_press(open_menu(MenuKind::Columns));
     let around = Padding::new(PAD).top(0).bottom(below);
-    container(down![0; head, rule()]).padding(around).into()
+    down![0; head, rule()].padding(around).into()
 }
 
 pub fn date(day: &str, full: bool) -> String {
@@ -139,9 +139,9 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     let room = either(is_compact, room / 2.0 - 8.0, room);
     let name = ell(&*song.title, room, 16.0, Medium).color(either(current, ACCENT, TEXT));
     let artists = (!is_popular).then(|| byline(song, room, dim));
-    let title = match is_compact {
-        true => container(across![16; name.width(room), artists]),
-        false => container(down![0; name, artists].padding(padding::top(2))),
+    let title: El = match is_compact {
+        true => across![16; name.width(room), artists].into(),
+        false => down![0; name, artists].padding(padding::top(2)).into(),
     };
     let title = across![12; art, title];
     let plays = |width: f32| {
@@ -175,29 +175,25 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     });
     let count = (settings.plays && !is_popular && !is_album).then(|| plays(64.0));
     let heart = hot || starred && key != "liked";
-    let heart = heart.then(|| heart_btn(SONG, &song.id, starred, 16.0));
+    let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = || sub(fmt_dur(song.duration), 14.0).width(46).align_x(Right);
     let length = (!settings.hide_duration).then(length);
     let more = hot.then(|| {
         let dot = || theme::block(3, 3, TEXT, 1.5);
         let open = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), n)), 0.0, 8.0);
-        let dots = container(row![dot(), dot(), dot()].spacing(3.5)).center_y(32);
+        let dots = across![3.5; dot(), dot(), dot()].height(32);
         focus_btn(btn(dots, open.clone()), open, 4.0)
     });
     let tail = across![12; container(heart).width(16), length, container(more).width(16)];
     let tail = container(tail).align_right(either(is_popular, Fill, Shrink));
-    let title = title.width(columns.title);
-    let line = across![16; number, title, second, added, ratings, count, tail];
-    let line = line
-        .height(app.row_h())
-        .padding(padding::left(16).right(18.0));
-    let wash = either(selected, 0.3, either(hot, 0.1, 0.0));
+    let line = across![16; number, title.width(columns.title), second, added, ratings, count, tail];
+    let line = line.padding(padding::left(16).right(18));
+    let wash = theme::wash(either(selected, 0.3, either(hot, 0.1, 0.0)));
+    let line = mouse_area(container(line.height(app.row_h())).style(wash));
+    let line = line.on_right_press(Message::RowMenu(key.into(), n));
     let list = key.to_string();
-    let line = mouse_area(container(line).style(theme::wash(wash)))
-        .on_press(act(move |a| a.pick(list.clone(), n, pressed_mods())))
-        .on_double_click(play)
-        .on_right_press(Message::RowMenu(key.into(), n));
-    track_hover(line, tag, None).into()
+    let pick = act(move |a| a.pick(list.clone(), n, pressed_mods()));
+    track_hover(line.on_press(pick).on_double_click(play), tag).into()
 }
 
 pub(super) fn long_list<'a>(
@@ -217,9 +213,14 @@ pub(super) fn long_list<'a>(
     wrap(rows.push(gap(count - end)), Mode::Rows(first))
 }
 
-pub(super) fn hot_row<'a>(app: &App, tag: String, line: Container<'a, Message>) -> El<'a> {
+pub(super) fn hot_row<'a>(app: &App, tag: String, line: impl Into<El<'a>>) -> El<'a> {
     let wash = theme::wash(either(hovered(app, &tag), 0.1, 0.0));
-    track_hover(mouse_area(line.style(wash)), tag, None).into()
+    track_hover(mouse_area(container(line).style(wash)), tag).into()
+}
+
+pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Column<'a, Message> {
+    let rows = songs.iter().enumerate();
+    Column::with_children(rows.map(|(n, song)| track(app, song, n, &app.route, columns)))
 }
 
 pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: Columns) -> El<'a> {
@@ -229,12 +230,9 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: 
     columns.has_numbers = has_numbers;
     let (count, (offset, view)) = (songs.len() + discs.len(), app.scroll());
     let list = long_list((offset - top, view), app.row_h(), count, 6, |line| {
-        let first = match discs.binary_search_by_key(&line, |(line, _)| *line) {
-            Err(before) => {
-                let n = line - before;
-                return track(app, songs.at(n), n, key, columns);
-            }
-            Ok(at) => discs[at].1,
+        let before = discs.partition_point(|(at, _)| *at < line);
+        let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
+            return track(app, songs.at(line - before), line - before, key, columns);
         };
         let disc = songs.at(first).disc;
         let tag = format!("{key}#d{disc}");
@@ -245,9 +243,8 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: 
             icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()
         };
         let label = bold(format!("Disc {disc}"), 16.0).color(SUB);
-        let head = row![glyph, label].spacing(16).padding([0, 16]);
-        let head = head.height(app.row_h()).align_y(Center);
-        hot_row(app, tag, container(head).width(Fill))
+        let head = across![16; glyph, label].padding([0, 16]).width(Fill);
+        hot_row(app, tag, head.height(app.row_h()))
     });
     container(list).padding(Padding::new(PAD).top(0)).into()
 }

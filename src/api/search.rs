@@ -36,11 +36,10 @@ impl Index {
         plays: impl Fn(&T) -> u32,
     ) -> Vec<T> {
         let last_word = query.rsplit(' ').next().unwrap_or_default();
-        let ends = match self.text.contains(last_word) {
-            true => &self.ends[..],
-            false => &[],
-        };
-        let ranks = ends.iter().scan(0, |start, &end| {
+        if !self.text.contains(last_word) {
+            return Vec::new();
+        }
+        let ranks = self.ends.iter().scan(0, |start, &end| {
             let row = std::mem::replace(start, end) as usize..end as usize;
             Some(rank(&self.text[row], query))
         });

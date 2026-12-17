@@ -23,10 +23,7 @@ impl<'a> Group<'a> {
         Self {
             count: colors.iter().map(|c| c.1).sum(),
             size: span.iter().map(|&s| u64::from(s) + 1).product(),
-            axis: (0..3)
-                .rev()
-                .max_by_key(|&i| span[i])
-                .expect("three channels"),
+            axis: (0..3).rev().max_by_key(|&i| span[i]).expect("an axis"),
             colors,
         }
     }
@@ -82,10 +79,8 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
         counts[r << 10 | g << 5 | b] += 1;
     }
     let colors = counts.into_iter().enumerate().filter(|c| c.1 > 0);
-    let mut colors: Vec<_> = colors
-        .map(|(i, count)| ([i >> 10, i >> 5, i].map(|c| c as u8 & 31), count))
-        .filter(|c| usable(c.0))
-        .collect();
+    let colors = colors.map(|(i, count)| ([i >> 10, i >> 5, i].map(|c| c as u8 & 31), count));
+    let mut colors: Vec<_> = colors.filter(|c| usable(c.0)).collect();
     let vivid = colors.iter().filter(|(color, _)| {
         let max = color.iter().max().expect("a color");
         u32::from(chroma(*color)) * 20 > u32::from(*max) * 3
@@ -114,9 +109,8 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     });
     let mut swatches: Vec<_> = swatches.filter(|swatch| usable(swatch.0)).collect();
     let most = swatches.iter().map(|swatch| swatch.1).fold(1.0, f32::max);
-    let targets = SATURATIONS
-        .iter()
-        .flat_map(|s| LIGHTS.iter().map(move |l| (s, l)));
+    let pairs = |s| LIGHTS.iter().map(move |l| (s, l));
+    let targets = SATURATIONS.iter().flat_map(pairs);
     let picks = targets.filter_map(|(saturations, lights)| {
         let fit = |color| {
             let (_, s, l) = hsl(color);
@@ -129,9 +123,8 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
         let best = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1))?.0;
         Some(swatches.remove(best))
     });
-    let picks: Vec<_> = picks
-        .map(|(color, count)| (color, hsl(color).0, count / area))
-        .collect();
+    let picks = picks.map(|(color, count)| (color, hsl(color).0, count / area));
+    let picks: Vec<_> = picks.collect();
     let score = |&(color, hue, share): &([u8; 3], f32, f32)| {
         let near = picks.iter().filter(|pick| {
             let distance = (pick.1 - hue).abs();
@@ -144,12 +137,10 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
             - f32::from(family < 0.0225) * 5.0
             - f32::from(share < 0.0017) * 9.0
     };
-    let best = picks
-        .iter()
-        .rev()
-        .max_by(|a, b| score(a).total_cmp(&score(b)));
+    let scores = picks.iter().rev().map(|pick| (score(pick), pick.0));
+    let best = scores.max_by(|a, b| a.0.total_cmp(&b.0));
     best.map_or(GRAY, |pick| {
-        let [r, g, b] = pick.0.map(|c| c << 3);
+        let [r, g, b] = pick.1.map(|c| c << 3);
         Color::from_rgb8(r, g, b)
     })
 }

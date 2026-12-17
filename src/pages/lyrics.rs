@@ -30,8 +30,8 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
 
 pub(super) fn lyrics(app: &App) -> El<'_> {
     let Some(song) = app.current_song() else {
-        let hint = sub("Play a song to see its lyrics.", 16.0);
-        return container(hint).center_x(Fill).padding(80).into();
+        let hint = note("Play a song to see its lyrics.", 16.0, 80);
+        return hint.center_x(Fill).into();
     };
     if song.url.is_empty()
         && let Some(state) = state(app, &format!("lyrics:{}", song.id))

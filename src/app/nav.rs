@@ -70,13 +70,8 @@ impl App {
         let window = self.full.then(|| self.set_full(false)).flatten();
         let discs = self.disc_load();
         let system = || Task::batch([scan_devices(), self.disk(None)]);
-        batch![
-            pages,
-            window,
-            discs,
-            scroll,
-            (route == "settings").then(system)
-        ]
+        let system = (route == "settings").then(system);
+        batch![pages, window, discs, scroll, system]
     }
 
     pub(super) fn scrolled(&mut self, offset: f32, height: f32, content: f32) -> Effect {
@@ -123,17 +118,11 @@ impl App {
             return top;
         }
         let key = format!("search:{query}");
-        let wait = !submit
-            && !query.is_empty()
-            && self.catalog.is_none()
-            && self.data::<Trio>(&key).is_none();
+        let known = self.catalog.is_some() || self.data::<Trio>(&key).is_some();
+        let wait = !submit && !query.is_empty() && !known;
         let run = move |a: &mut App| {
-            let fields = [
-                Some(&a.search_text),
-                a.song_finder.as_ref(),
-                a.quick_text.as_ref(),
-            ];
-            if fields[i] != Some(&text) {
+            let (finder, quick) = (a.song_finder.as_ref(), a.quick_text.as_ref());
+            if [Some(&a.search_text), finder, quick][i] != Some(&text) {
                 return None;
             }
             a.search_stop[i] = None;

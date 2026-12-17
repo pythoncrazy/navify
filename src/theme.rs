@@ -1,11 +1,12 @@
 use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
 
 use iced::font::Weight;
+use iced::gradient::Linear;
 use iced::overlay::menu;
 use iced::widget::button::Status;
 use iced::widget::{Button, Container, Space, Text, button, container, text};
 use iced::widget::{pick_list, scrollable, slider, text_input};
-use iced::{Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme, color};
+use iced::{Background, Border, Color, Element, Font, Length, Padding, Theme, color};
 
 use crate::app::Message;
 
@@ -64,17 +65,19 @@ pub const HEAD: f32 = 0.2927;
 pub const BASE: f32 = 0.068;
 pub const DEEP: f32 = 0.0232;
 
-const RGB_TO_LMS: [[f32; 3]; 3] = [
+type Matrix = [[f32; 3]; 3];
+
+const RGB_TO_LMS: Matrix = [
     [0.41222146, 0.53633255, 0.051445995],
     [0.2119035, 0.6806995, 0.10739696],
     [0.08830246, 0.28171884, 0.6299787],
 ];
-const LMS_TO_LAB: [[f32; 3]; 3] = [
+const LMS_TO_LAB: Matrix = [
     [0.21045426, 0.7936178, -0.004072047],
     [1.9779985, -2.4285922, 0.4505937],
     [0.025904037, 0.78277177, -0.80867577],
 ];
-const LMS_TO_RGB: [[f32; 3]; 3] = [
+const LMS_TO_RGB: Matrix = [
     [4.0767417, -3.3077116, 0.23096993],
     [-1.268438, 2.6097574, -0.34131938],
     [-0.0041960863, -0.7034186, 1.7076147],
@@ -88,7 +91,7 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
     if chroma == 1.0 && luma(color) <= max_luma {
         return color;
     }
-    let mul = |m: [[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+    let mul = |m: Matrix, v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
     let lab = |rgb| mul(LMS_TO_LAB, mul(RGB_TO_LMS, rgb).map(f32::cbrt));
     let [r, g, b, _] = color.into_linear();
     let [_, a, b] = lab([r, g, b]).map(|v| v * chroma);
@@ -110,10 +113,9 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
             k if scaled(k).1 => (k, high),
             k => (low, k),
         };
-        let whole = scaled(1.0);
-        let [r, g, b] = match whole.1 {
-            true => whole.0,
-            false => scaled((0..12).fold((0.0, 1.0), fit).0).0,
+        let [r, g, b] = match scaled(1.0) {
+            (whole, true) => whole,
+            _ => scaled((0..12).fold((0.0, 1.0), fit).0).0,
         };
         Color::from_linear_rgba(r, g, b, 1.0)
     };
@@ -309,8 +311,9 @@ pub fn solid(shades: Shades, text: Color) -> impl Fn(&Theme, Status) -> button::
     btn(shades, [text; 3], 500.0)
 }
 
-pub fn accent() -> impl Fn(&Theme, Status) -> button::Style {
-    solid([ACCENT, ACCENT_LIGHT, ACCENT_DARK], BG)
+pub fn accent(alpha: f32) -> impl Fn(&Theme, Status) -> button::Style {
+    let shades = [ACCENT, ACCENT_LIGHT, ACCENT_DARK];
+    solid(shades.map(|c| c.scale_alpha(alpha)), BG)
 }
 
 pub fn block<'a>(
@@ -385,6 +388,10 @@ pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -
     move |_| style.border(Border::default().rounded(radius))
 }
 
+pub fn gradient(angle: f32, start: Color, end: Color) -> Linear {
+    Linear::new(angle).add_stop(0.0, start).add_stop(1.0, end)
+}
+
 pub fn wash(alpha: f32) -> impl Fn(&Theme) -> container::Style {
     let mut style = container::Style::default().border(Border::default().rounded(4));
     style.background = (alpha > 0.0).then(|| tint(alpha).into());
@@ -451,11 +458,8 @@ pub fn pick(flat: bool) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Styl
         let color = either(hot, TEXT, SUB);
         let [idle, hover] = either(flat, [CLEAR, tint(0.0)], [ELEVATED, CHIP]);
         let mut style = pick_list::default(theme, status);
-        (
-            style.text_color,
-            style.handle_color,
-            style.placeholder_color,
-        ) = (color, color, SUB);
+        (style.text_color, style.handle_color) = (color, color);
+        style.placeholder_color = SUB;
         style.background = either(hot, hover, idle).into();
         style.border = Border::default().rounded(either(flat, 0, 4));
         style
@@ -471,21 +475,18 @@ pub fn pick_menu(theme: &Theme) -> menu::Style {
 }
 
 pub fn scroll(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    use scrollable::Status::{Active, Hovered};
     let alpha = match status {
-        scrollable::Status::Active { .. } => 0.0,
-        scrollable::Status::Hovered {
+        Active { .. } => 0.0,
+        Hovered {
             is_vertical_scrollbar_hovered: false,
             ..
         } => 0.3,
         _ => 0.5,
     };
     let mut style = scrollable::default(theme, status);
-    for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
-        (rail.background, rail.border) = (None, Border::default());
-        (rail.scroller.background, rail.scroller.border) = (tint(alpha).into(), Border::default());
-    }
-    let auto = &mut style.auto_scroll;
-    (auto.background, auto.border) = (CLEAR.into(), Border::default());
-    (auto.icon, auto.shadow) = (CLEAR, Shadow::default());
+    let rail = &mut style.vertical_rail;
+    (rail.background, rail.border) = (None, Border::default());
+    (rail.scroller.background, rail.scroller.border) = (tint(alpha).into(), Border::default());
     style
 }

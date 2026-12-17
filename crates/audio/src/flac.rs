@@ -18,12 +18,8 @@ pub struct Flac {
 impl Flac {
     pub fn new(http: Http, demux: Box<dyn FormatReader>) -> Option<Flac> {
         let track = demux.tracks().first()?;
-        let info = track
-            .codec_params
-            .as_ref()?
-            .audio()?
-            .extra_data
-            .as_deref()?;
+        let params = track.codec_params.as_ref()?.audio()?;
+        let info = params.extra_data.as_deref()?;
         let head = [b"fLaC\x80\0\0\x22".as_slice(), info].concat();
         let frames = track.num_frames.unwrap_or(0) as f64;
         let start = demux.into_inner().pos();
@@ -36,9 +32,8 @@ impl Flac {
             let (block, blocks) = blocks.split_at_checked(size).unwrap_or_default();
             if kind & 127 == 3 {
                 for point in block.as_chunks::<18>().0 {
-                    let [sample, offset] = [0, 8].map(|at| {
-                        u64::from_be_bytes(point[at..at + 8].try_into().expect("eight bytes"))
-                    });
+                    let numbers = point.as_chunks::<8>().0;
+                    let [sample, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
                     let (pos, last) = (start.saturating_add(offset), points[points.len() - 1]);
                     if pos > last.0 && pos < end && sample as f64 > last.1 {
                         points.push((pos, sample as f64));
@@ -53,10 +48,8 @@ impl Flac {
     }
 
     pub fn open(&self, pos: u64) -> Result<Box<dyn FormatReader>, Error> {
-        let http = Http {
-            pos,
-            ..self.http.clone()
-        };
+        let mut http = self.http.clone();
+        http.pos = pos;
         let source = ReadOnlySource::new(Cursor::new(self.head.clone()).chain(http));
         let stream = MediaSourceStream::new(Box::new(source), Default::default());
         Ok(Box::new(FlacReader::try_new(stream, Default::default())?))
@@ -107,17 +100,13 @@ pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
         _ => 0,
     };
     let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
-    let first = wide_channel(&mut bits, 32 + u32::from(sides == 9), frames).ok()??;
-    let second =
-        wide_channel(&mut bits, 32 + u32::from(matches!(sides, 8 | 10)), frames).ok()??;
+    let mut channel = |is_side| wide_channel(&mut bits, 32 + u32::from(is_side), frames).ok();
+    let (first, second) = (channel(sides == 9)?, channel(matches!(sides, 8 | 10))?);
     let stereo = first.into_iter().zip(second).map(|(a, b)| {
         let pair = match sides {
             8 => [a, a - b],
             9 => [a + b, b],
-            10 => {
-                let sum = a << 1 | b & 1;
-                [(sum + b) >> 1, (sum - b) >> 1]
-            }
+            10 => [a - (b >> 1) + b, a - (b >> 1)],
             _ => [a, b],
         };
         pair.map(|v| (v as f64 / f64::from(1u32 << 31)) as f32)
@@ -141,30 +130,23 @@ fn wide_channel(
     bits: &mut BitReaderLtr<'_>,
     width: u32,
     frames: usize,
-) -> std::io::Result<Option<Vec<i64>>> {
+) -> std::io::Result<Vec<i64>> {
     let kind = bits.read_bits_leq32(7)?;
     let wasted = if bits.read_bool()? {
         bits.read_unary_zeros()? + 1
     } else {
         0
     };
-    let Some(width) = width.checked_sub(wasted) else {
-        return Ok(None);
-    };
+    let width = width.checked_sub(wasted).ok_or(ErrorKind::InvalidData)?;
     let order = match kind {
-        0 => {
-            return Ok(Some(vec![
-                bits.read_bits_leq64_signed(width)? << wasted;
-                frames
-            ]));
-        }
+        0 => 1,
         1 => frames,
         8..=12 => kind as usize - 8,
         32..=63 => kind as usize - 31,
-        _ => return Ok(None),
+        _ => return Err(ErrorKind::InvalidData.into()),
     };
     if order > frames {
-        return Ok(None);
+        return Err(ErrorKind::InvalidData.into());
     }
     let mut out = Vec::with_capacity(frames);
     for _ in 0..order {
@@ -174,14 +156,15 @@ fn wide_channel(
     if kind >= 32 {
         let precision = bits.read_bits_leq32(4)? + 1;
         shift = bits.read_bits_leq32(5)?;
-        for _ in 0..order {
-            weights.push(bits.read_bits_leq64_signed(precision)?);
-        }
+        let read = |_| bits.read_bits_leq64_signed(precision);
+        weights = (0..order).map(read).collect::<std::io::Result<_>>()?;
     } else if kind >= 8 {
         let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
         weights = fixed[order].to_vec();
     }
-    if kind > 1 {
+    if kind == 0 {
+        out.resize(frames, out[0]);
+    } else if kind > 1 {
         let parameter = 4 + bits.read_bits_leq32(2)?;
         let parts = 1 << bits.read_bits_leq32(4)?;
         for part in 1..=parts {
@@ -205,6 +188,9 @@ fn wide_channel(
             }
         }
     }
+    if out.len() != frames {
+        return Err(ErrorKind::InvalidData.into());
+    }
     out.iter_mut().for_each(|sample| *sample <<= wasted);
-    Ok((out.len() == frames).then_some(out))
+    Ok(out)
 }

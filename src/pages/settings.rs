@@ -1,4 +1,5 @@
 use super::*;
+use iced::widget::tooltip;
 use std::ops::RangeInclusive;
 
 pub(super) fn devices(app: &App) -> Vec<(String, String)> {
@@ -123,13 +124,9 @@ fn shortcut_btn<'a>(app: &App, id: &'static str) -> El<'a> {
 
 pub(super) fn settings(app: &App) -> El<'_> {
     let settings = &app.cfg.settings;
-    let find = app
-        .playlist_search
-        .as_deref()
-        .unwrap_or_default()
-        .to_lowercase();
+    let find = app.playlist_search.as_deref().unwrap_or_default();
     let mut form = Form {
-        find,
+        find: find.to_lowercase(),
         section: None,
         rows: Vec::new(),
     };
@@ -234,8 +231,8 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let disk = megabytes(app.data::<u64>("disk").copied().unwrap_or(0));
     let memory = megabytes(app.covers.bytes as u64);
     let cache = format!("{disk:.1} MB on disk, {memory:.1} MB in memory");
-    let cache = row![sub(cache, 14.0), pill("Clear", Message::ClearCache)];
-    form.line("Cover cache", cache.spacing(16).align_y(Center));
+    let cache = across![16; sub(cache, 14.0), pill("Clear", Message::ClearCache)];
+    form.line("Cover cache", cache);
     let copy = task(|a| {
         let settings = serde_json::to_string_pretty(&a.cfg.settings);
         let copy = iced::clipboard::write(settings.expect("settings are JSON"));
@@ -244,8 +241,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let apply = |text: Option<String>| task(move |a| apply_settings(a, text.clone()));
     let paste = task(move |_| iced::clipboard::read().map(apply));
     let label = "Copy the settings to the clipboard, or paste them";
-    let share = row![pill("Copy", copy), pill("Paste", paste)];
-    form.line(label, share.spacing(8));
+    form.line(label, across![8; pill("Copy", copy), pill("Paste", paste)]);
 
     form.section = Some("About");
     form.line("Version", sub(env!("CARGO_PKG_VERSION"), 14.0));
@@ -254,11 +250,10 @@ pub(super) fn settings(app: &App) -> El<'_> {
         tip(open, "Search settings", tooltip::Position::Bottom)
     };
     let search = find_box(app, "Search settings", "setfind", 240.0, search);
-    let title = row![bold("Settings", 32.0), spring(), search];
-    let title = container(title.height(55)).padding(padding::bottom(4));
+    let title = row![bold("Settings", 32.0), horizontal(), search].height(59);
     let none = form.rows.is_empty().then(|| {
-        let none = sub(format!("No settings match \"{}\"", form.find), 16.0);
-        container(none).padding(padding::top(PAD))
+        let none = format!("No settings match \"{}\"", form.find);
+        note(none, 16.0, padding::top(PAD))
     });
     let body = down![0; title].extend(form.rows).push(none).max_width(836);
     container(body).padding(32).center_x(Fill).into()
@@ -299,18 +294,18 @@ fn saved_servers(app: &App) -> Column<'_, Message> {
 pub fn login(app: &App) -> El<'_> {
     let login = &app.login;
     let error = (!login.error.is_empty()).then(|| {
-        let error = row![icon(icon::X, 16.0), txt(&login.error, 14.0)].spacing(12);
-        let error = container(error.align_y(Center)).padding(12);
-        error.width(Fill).style(fill(theme::RED, 4.0))
+        let error = across![12; icon(icon::X, 16.0), txt(&login.error, 14.0)];
+        let error = container(error).padding(12).width(Fill);
+        error.style(fill(theme::RED, 4.0))
     });
     let flip = || act(|a| a.login.remember = !a.login.remember);
     let switch = theme::switch(login.remember, flip());
-    let remember = row![switch, txt("Remember password", 14.0)].spacing(12);
-    let remember = btn(remember.align_y(Center), flip());
+    let remember = across![12; switch, txt("Remember password", 14.0)];
+    let remember = btn(remember, flip());
     let submit = (!login.busy).then_some(Message::SubmitLogin);
     let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
     let label = label.color(BG).center().width(Fill);
-    let submit_btn = press(label, 14, theme::accent(), submit.clone()).width(Fill);
+    let submit_btn = press(label, 14, theme::accent(1.0), submit.clone()).width(Fill);
     let form = down![16;
         login_field("Server address", &login.url, "login0", |l, v| l.url = v),
         login_field("Username", &login.user, "login1", |l, v| l.user = v),

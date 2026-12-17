@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 const CLOSE_AFTER: Duration = Duration::from_secs(30);
 const KEEP_AWAKE: Duration = Duration::from_secs(3);
@@ -35,6 +35,9 @@ struct Mark {
 struct Device {
     id: String,
     output: Option<Output>,
+    written: u64,
+    rebase_pos: bool,
+    resync_source: bool,
     wanted_rate: u32,
     warm_failed: bool,
     cleanup_due: bool,
@@ -61,10 +64,7 @@ pub struct Engine {
     device: Device,
     mixer: Mixer,
     paused: bool,
-    written: u64,
     marks: VecDeque<Mark>,
-    rebase_pos: bool,
-    resync_source: bool,
 }
 
 impl Engine {
@@ -87,10 +87,7 @@ impl Engine {
             device: Device::default(),
             mixer: Mixer::default(),
             paused: false,
-            written: 0,
             marks: VecDeque::new(),
-            rebase_pos: false,
-            resync_source: false,
         };
         while let Some(batch) = engine.read_commands() {
             engine.handle(batch);
@@ -121,11 +118,11 @@ impl Engine {
             self.open_output(&mut batch, new_play);
         }
         if !self.paused {
-            if std::mem::take(&mut self.resync_source) {
-                let pos = self.shared.pos.get();
-                if self.mixer.latest().is_some_and(|s| s.pos() != pos) {
-                    self.seek(pos);
-                }
+            let pos = self.shared.pos.get();
+            if std::mem::take(&mut self.device.resync_source)
+                && self.mixer.latest().is_some_and(|s| s.pos() != pos)
+            {
+                self.seek(pos);
             }
             self.write();
         }
@@ -148,14 +145,13 @@ impl Engine {
     }
 
     fn interrupt_after(&self, turn: Turn) {
-        let turns = self.turns.clone();
-        INTERRUPT.set(Some(Interrupt { turns, turn }));
+        INTERRUPT.set(Some((self.turns.clone(), turn)));
     }
 
     fn seek(&mut self, secs: f32) {
-        if let Err(e) = self.mixer.seek(&self.io, secs) {
-            self.fail(e);
-        }
+        let source = self.mixer.incoming.take().or(self.mixer.current.take());
+        let moved = source.map(|source| source.moved_to(&self.io, secs));
+        self.mixer.current = moved.and_then(|source| source.map_err(|e| self.fail(e)).ok());
     }
 
     fn read_commands(&mut self) -> Option<Batch> {
@@ -164,12 +160,14 @@ impl Engine {
         let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
         let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
         loop {
-            let mut command = match queued.take().map_or_else(|| self.commands.try_recv(), Ok) {
-                Ok(command) => command,
-                Err(TryRecvError::Empty) => return Some(batch),
-                Err(TryRecvError::Disconnected) => return None,
+            let next = queued.take().or_else(|| self.commands.try_recv().ok());
+            let Some(mut command) = next else {
+                return Some(batch);
             };
-            let previous_is_audible = self.previous_is_audible();
+            let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
+            let change = matches!(events.next(), Some(Event::Started(_) | Event::Ended));
+            let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
+            let previous_is_audible = kept && change && events.next().is_none();
             if previous_is_audible
                 && let Command::Next(next) = &command
                 && (next.is_some() || self.mixer.latest().is_some())
@@ -205,12 +203,13 @@ impl Engine {
                     if previous_is_audible {
                         self.mixer.undo_transition(&self.io);
                     } else {
-                        let events = std::mem::take(&mut self.marks);
-                        let events: Vec<_> = events.into_iter().filter_map(|m| m.event).collect();
-                        if events.iter().any(|e| matches!(e, Event::Started(_))) {
-                            secs = 0.0;
+                        let marks = std::mem::take(&mut self.marks);
+                        for event in marks.into_iter().filter_map(|mark| mark.event) {
+                            if matches!(event, Event::Started(_)) {
+                                secs = 0.0;
+                            }
+                            self.emit(event);
                         }
-                        events.into_iter().for_each(|e| self.emit(e));
                     }
                     self.flush();
                     self.turn = turn;
@@ -246,18 +245,11 @@ impl Engine {
         }
     }
 
-    fn previous_is_audible(&self) -> bool {
-        let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
-        let change = matches!(events.next(), Some(Event::Started(_) | Event::Ended));
-        let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
-        kept && change && events.next().is_none()
-    }
-
     fn flush(&mut self) {
         self.shared.next_event.store(NEVER, Relaxed);
-        self.shared.flush_to.store(self.written, Relaxed);
+        self.shared.flush_to.store(self.device.written, Relaxed);
         self.marks.clear();
-        (self.rebase_pos, self.resync_source) = (true, false);
+        (self.device.rebase_pos, self.device.resync_source) = (true, false);
     }
 
     fn plan_play(&mut self, batch: &mut Batch, track: Track, at: f32) {
@@ -291,10 +283,10 @@ impl Engine {
 
     fn warm(&mut self, track: Track, at: f32) {
         let mixer = &mut self.mixer;
-        let preloads = [&mixer.next, &mixer.warm].into_iter().flatten();
-        let current = mixer.current.as_ref().map(|source| &source.track);
-        let tracks: Vec<&Track> = preloads.map(|p| &p.track).chain(current).collect();
-        let known = tracks.iter().any(|t| t.url == track.url);
+        let same = |t: &Track| t.url == track.url;
+        let preloads = [&mixer.next, &mixer.warm];
+        let known = mixer.current.as_ref().is_some_and(|s| same(&s.track))
+            || preloads.into_iter().flatten().any(|p| same(&p.track));
         if track.transcoded || track.url.is_empty() || known {
             return;
         }
@@ -323,14 +315,14 @@ impl Engine {
                 if ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
                     self.device.waking_since.get_or_insert_with(Instant::now);
                 }
-                self.mixer.rate = output.rate;
+                self.mixer.rate = self.shared.rate.load(Relaxed);
                 self.device.output = Some(output);
                 self.device.idle_since = None;
                 self.device.cleanup_due = true;
-                self.written = 0;
+                self.device.written = 0;
                 self.shared.heard.store(0, Relaxed);
                 self.shared.flush_to.store(0, Relaxed);
-                (self.rebase_pos, self.resync_source) = (true, !new_play);
+                (self.device.rebase_pos, self.device.resync_source) = (true, !new_play);
             }
             Err(_) if !new_play && (self.paused || self.mixer.current.is_none()) => {
                 self.device.warm_failed = true;
@@ -344,10 +336,8 @@ impl Engine {
     }
 
     fn start(&mut self, target: Preload, open_source: Option<Source>) {
-        self.interrupt_after(Turn {
-            seek: NEVER,
-            ..self.turn
-        });
+        let play = self.turn.play;
+        self.interrupt_after(Turn { play, seek: NEVER });
         let source = match open_source {
             Some(source) => source
                 .with_track(target.track)
@@ -374,11 +364,11 @@ impl Engine {
                 let secs = (WAKE_SECS - since.elapsed().as_secs_f64()).max(0.0);
                 let silence = ring.write_chunk((secs * f64::from(self.mixer.rate)) as usize * 2);
                 let silence = silence.expect("ring buffer has room");
-                self.written += silence.len() as u64;
+                self.device.written += silence.len() as u64;
                 silence.commit_all();
             }
-            if std::mem::take(&mut self.rebase_pos) {
-                self.shared.set_pos(source.pos(), self.written);
+            if std::mem::take(&mut self.device.rebase_pos) {
+                self.shared.set_pos(source.pos(), self.device.written);
             }
         }
         let mut chunk = [0.0; CHUNK * 2];
@@ -394,12 +384,9 @@ impl Engine {
             };
             ring.push_entire_slice(&chunk[..frames * 2])
                 .expect("ring buffer has room");
-            self.written += frames as u64 * 2;
-            self.marks.push_back(Mark {
-                at: self.written,
-                pos: self.mixer.latest().map(Source::pos),
-                event,
-            });
+            self.device.written += frames as u64 * 2;
+            let (at, pos) = (self.device.written, self.mixer.latest().map(Source::pos));
+            self.marks.push_back(Mark { at, pos, event });
         }
     }
 
@@ -425,17 +412,11 @@ impl Engine {
         let lag = self.shared.lag.load(Relaxed) as f64;
         let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + 0.06;
         let device = &mut self.device;
-        if playing {
-            device.quiet_at = None;
-        } else {
-            let quiet_at = || Instant::now() + Duration::from_secs_f64(lag);
-            device.quiet_at.get_or_insert_with(quiet_at);
-        }
-        let waking = device.waking_since;
-        let waking = waking.and_then(|since| KEEP_AWAKE.checked_sub(since.elapsed()));
-        let fading = device.quiet_at;
-        let fading = fading.and_then(|at| at.checked_duration_since(Instant::now()));
-        let needed_for = waking.max(fading);
+        let quiet_at = || Instant::now() + Duration::from_secs_f64(lag);
+        device.quiet_at = (!playing).then(|| device.quiet_at.unwrap_or_else(quiet_at));
+        let awake_until = device.waking_since.map(|since| since + KEEP_AWAKE);
+        let needed_until = awake_until.max(device.quiet_at);
+        let needed_for = needed_until.and_then(|at| at.checked_duration_since(Instant::now()));
         let needed = playing || needed_for.is_some();
         if let Some(output) = &mut device.output
             && output.running != needed

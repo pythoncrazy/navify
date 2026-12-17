@@ -1,13 +1,20 @@
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
+use iced::futures::future::try_join_all;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::json::{parse, take};
 use super::library::all_songs_query;
 use super::pool::POOL;
 use super::{Album, Artist, Data, Session, Song, Trio};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Group {
+    artist: Vec<Artist>,
+}
 
 impl Session {
     pub async fn scanned(&self) -> Result<Option<String>> {
@@ -53,7 +60,7 @@ impl Session {
         loop {
             let pages =
                 (0..batch).map(|i| self.list::<T>(method, query(all.len() + i * size, size), path));
-            let pages = iced::futures::future::try_join_all(pages).await?;
+            let pages = try_join_all(pages).await?;
             batch = 4;
             for (_, rows) in pages {
                 let Some(first) = rows.first() else {
@@ -75,15 +82,7 @@ impl Session {
     }
 
     pub(super) async fn grouped_artists(&self, method: &str, ptr: &str) -> Result<Vec<Artist>> {
-        let groups = match self.raw(method, Value::Null, ptr).await? {
-            Value::Array(groups) => groups,
-            Value::Null => return Ok(Vec::new()),
-            _ => bail!("The server returned an unexpected response."),
-        };
-        let mut artists = Vec::new();
-        for mut group in groups {
-            artists.extend(parse::<Vec<Artist>>(take(&mut group, "artist"))?);
-        }
-        Ok(artists)
+        let groups: Vec<Group> = self.get(method, (), ptr).await?;
+        Ok(groups.into_iter().flat_map(|group| group.artist).collect())
     }
 }

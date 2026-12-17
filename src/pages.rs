@@ -1,10 +1,11 @@
 use std::{borrow::Cow, collections::HashMap, f32::consts::PI, sync::Arc};
 
 use iced::font::Weight::{Black, Bold, Medium, Normal};
-use iced::widget::{Column, Container, Row, Space, Text, button, container, image};
-use iced::widget::{mouse_area, pick_list, row, slider, stack, text, text_input, tooltip};
+use iced::widget::space::{horizontal, vertical};
+use iced::widget::{Column, Container, Row, Space, Text, container};
+use iced::widget::{mouse_area, pick_list, right_center, row, slider, stack, text, text_input};
 use iced::{Center, Color, ContentFit, Fill, FillPortion, Padding, Right, Shrink, Size};
-use iced::{border, color, gradient, padding};
+use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
@@ -14,12 +15,7 @@ use crate::app::{
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
 use crate::theme::{across, down, fill, icon, link_btn, pairs, press, square, sub, tint, txt};
-use crate::view::{El, Input, Mode, SONGS_BG, album_of, art, artists_line, back, bands, btn};
-use crate::view::{
-    byline, cover, fmt_dur, fmt_long, fmt_n, focus_btn, go, grow, hovered, icon_btn, large_cover,
-};
-use crate::view::{layer_btn, liked_art, media, open_menu, picker, pill, rise, scroll, shade, tag};
-use crate::view::{tip, tool_btn, track_hover, wrap};
+use crate::view::*;
 
 mod artist;
 mod detail;
@@ -118,6 +114,14 @@ fn centered<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content).center_x(Fill).into()
 }
 
+fn note<'a>(
+    label: impl text::IntoFragment<'a>,
+    size: f32,
+    around: impl Into<Padding>,
+) -> Container<'a, Message> {
+    container(sub(label, size)).padding(around)
+}
+
 pub fn rule<'a>() -> El<'a> {
     theme::block(Fill, 1, tint(0.1), 0.0).into()
 }
@@ -139,19 +143,18 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     let current = is_current(app, route);
     let glyph = icon(play_icon(app, current), size * 0.4);
     let glyph = glyph.color(BG.scale_alpha(alpha)).center();
-    let shades = [ACCENT, theme::ACCENT_LIGHT, theme::ACCENT_DARK];
-    let style = theme::solid(shades.map(|c| c.scale_alpha(alpha)), BG);
-    let play = square(glyph, size, style, play_message(app, route));
+    let play = square(glyph, size, theme::accent(alpha), play_message(app, route));
     let play = grow(play, either(size < 56.0, alpha, 0.0));
-    let warm = Message::Warm(route.into());
     if current {
-        play
-    } else {
-        mouse_area(play).on_enter(warm).into()
+        return play;
     }
+    mouse_area(play)
+        .on_enter(Message::Warm(route.into()))
+        .into()
 }
 
-fn heart_btn<'a>(kind: usize, id: &str, on: bool, size: f32) -> El<'a> {
+fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
+    let on = app.star_state(kind, id).unwrap_or(starred);
     let flip = Message::Star(kind, vec![id.into()], !on);
     tool_btn(theme::saved(on, size), flip).into()
 }
@@ -177,7 +180,7 @@ fn heading<'a>(title: impl text::IntoFragment<'a>, all: Option<String>) -> El<'a
         let label = either(discography, "See discography", "Show all");
         more_link(label, Message::Nav(route))
     });
-    let head = container(across![0; bold(title, 24.0).width(Fill), all]);
+    let head = across![0; bold(title, 24.0).width(Fill), all];
     head.padding([0.0, PAD]).into()
 }
 
@@ -194,7 +197,7 @@ fn shelf<'a>(
     if cards.peek().is_none() {
         return Space::new().height(0).into();
     }
-    down![8; heading(title, all), container(Row::with_children(cards)).padding([0, 12])].into()
+    down![8; heading(title, all), Row::with_children(cards).padding([0, 12])].into()
 }
 
 fn card<'a>(
@@ -215,8 +218,7 @@ fn card<'a>(
     };
     let tag = format!("card:{:p}", title.as_ptr());
     let idle = either(app.menu_on(&route) && hovered(app, &tag), ELEVATED, CLEAR);
-    let title = ell(title, size, 16.0, Medium);
-    let lines = down![4; title, ell(line, size, 14.0, Normal).color(SUB)];
+    let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, matches!(kind, MenuKind::Artist(_)));
     let style = theme::btn([idle, ELEVATED, BG], [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
@@ -288,20 +290,18 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
     let bar = |width, height| bone(width, height, 4.0);
     if key == "home" {
         let ((tiles, tile, gap), (columns, width)) = (home_tiles(app), app.grid());
-        let line =
-            || Row::with_children((0..tiles).map(|_| bar(tile.width, tile.height))).spacing(gap);
-        let card = || {
+        let tile = |_| bar(tile.width, tile.height);
+        let line = || Row::with_children((0..tiles).map(tile)).spacing(gap);
+        let card = |_| {
             let lines = down![8; bar(width * 0.7, 14.0), bar(width * 0.5, 12.0)];
             let card = down![12; bone(width - 24.0, width - 24.0, 6.0), lines];
-            container(card).padding(12).width(width).into()
+            card.padding(12).width(width).into()
         };
         let shelf = || {
             let head = container(bar(180.0, 22.0)).padding([0.0, PAD]);
-            let cards = container(Row::with_children((0..columns).map(|_| card())));
-            down![12; head, cards.padding([0, 12])]
+            down![12; head, Row::with_children((0..columns).map(card)).padding([0, 12])]
         };
-        let tiles = container(down![gap; line(), line()]);
-        let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
+        let tiles = down![gap; line(), line()].padding(Padding::from([0.0, PAD]).bottom(16));
         let body = down![40; tiles, shelf(), shelf()];
         return body.padding([PAD, 16.0]).width(Fill).into();
     }
@@ -326,7 +326,6 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
         return (state, None);
     }
     let mut header = None;
-    let missing = || container(sub("This page does not exist.", 14.0)).padding(40);
     let page = match kind {
         "home" => home(app),
         "album" | "playlist" | "liked" | "songs" => track_list(app).map(|list| {
@@ -344,7 +343,7 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
         "lyrics" => Some(lyrics(app)),
         "settings" => Some(settings(app)),
         "profile" => profile(app),
-        _ => Some(missing().into()),
+        _ => Some(note("This page does not exist.", 14.0, 40).into()),
     };
     if page.is_some() && app.covers.wait && !is_plain && app.covers.loading() {
         return (skeleton(app, route), None);
@@ -379,15 +378,15 @@ fn home_tile<'a>(app: &'a App, (name, id, route, menu): Tile<'a>, size: Size) ->
     let open = Message::Nav(route.clone());
     let body = press(across![gap; art, name], 0, style, open);
     let body = body.width(size.width).height(height).clip(true);
-    let tag = format!("tile:{route}");
     let shown = app.playing && app.queue_page == route;
+    let tag = format!("tile:{route}");
     let play = move |alpha| {
         let play = container(play_btn(app, play_size, &route, alpha));
         let play = play.align_right(Fill).center_y(height);
         play.padding([0, 8]).into()
     };
     let body = mouse_area(stack![body, rise(shown, play)]).on_right_press(menu);
-    track_hover(body, tag, None).into()
+    track_hover(body, tag).into()
 }
 
 fn home<'a>(app: &'a App) -> Option<El<'a>> {
@@ -423,7 +422,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         line.spacing(gap).into()
     });
     let mut y = PAD + lines.len() as f32 * (size.height + gap) - gap + 16.0 + SPACING;
-    let tiles = container(Column::with_children(lines).spacing(gap));
+    let tiles = Column::with_children(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
     let (columns, width) = app.grid();
     let full_height = width + CARD_TEXT + 8.0 + 24.0 * 1.3;
@@ -446,7 +445,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
             false => Space::new().height(height).into(),
         }
     });
-    let body = down![0; tiles].extend(shelves).spacing(SPACING);
+    let body = down![SPACING; tiles].extend(shelves);
     let top = theme::dim(theme::limit(color, theme::HEAD), 0.4);
     Some(fade(top, 256.0, body.padding([PAD, 16.0])))
 }

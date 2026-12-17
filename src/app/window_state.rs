@@ -99,12 +99,6 @@ impl App {
         None
     }
 
-    pub(super) fn minimized(&mut self) -> Effect {
-        self.hidden = true;
-        let to_tray = self.cfg.settings.min_tray && self.tray_host;
-        to_tray.then(|| self.hide()).flatten()
-    }
-
     pub(super) fn resized(&mut self, width: f32, height: f32) -> Effect {
         if width <= 100.0 || height <= 100.0 {
             return None;
@@ -121,7 +115,7 @@ impl App {
         Some(self.disc_load())
     }
 
-    fn hide(&mut self) -> Effect {
+    pub(super) fn hide(&mut self) -> Effect {
         let id = self.window.id?;
         (self.hidden, self.full, self.window.full_size) = (true, false, None);
         (self.recording, self.hover) = (None, None);
@@ -130,9 +124,8 @@ impl App {
             false => window::close(id),
         };
         self.window.id.take_if(|_| !self.window.stays);
-        let hide = window::is_maximized(id)
-            .map(|maximized| act(move |a| a.window.maximized = maximized))
-            .chain(hide);
+        let keep = |maximized| act(move |a| a.window.maximized = maximized);
+        let hide = window::is_maximized(id).map(keep).chain(hide);
         batch![hide, self.keep_scrolls(), self.save()]
     }
 
@@ -171,7 +164,9 @@ impl App {
 
     fn save(&mut self) -> Effect {
         let queue = self.save_queue();
-        batch![queue, self.persist(), self.save_pages()]
+        let cache = self.cache.clone();
+        let pages = self.save_snapshot("data", 0, String::new(), || saved_pages(cache));
+        batch![queue, self.persist(), pages]
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {

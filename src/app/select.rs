@@ -54,13 +54,12 @@ impl App {
 
     pub(super) fn delete_selected(&mut self) -> Effect {
         let remove = self.remove_picked(&self.route);
-        let remove = remove.filter(|_| self.selected(&self.route))?;
-        Some(self.update(remove))
+        self.handle(remove.filter(|_| self.selected(&self.route))?)
     }
 
     pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
         if !self.selected(&key) || !self.picked.contains(&n) {
-            (self.selection, self.picked, self.anchor) = (Some((key.clone(), n)), [n].into(), n);
+            self.pick(key.clone(), n, Modifiers::empty());
         }
         let songs = self.picked_songs(&key).into_iter().map(|(_, s)| s);
         let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
@@ -81,11 +80,9 @@ impl App {
         let (key, row) = self.selection.clone().filter(|_| self.modal.is_none())?;
         let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
         let kind = key.split(':').next().unwrap_or_default();
-        let len = match (kind, self.popular_all) {
-            ("artist", true) => songs.len().min(10),
-            ("artist", false) => songs.len().min(5),
-            _ => songs.len(),
-        };
+        let popular = either(self.popular_all, 10, 5);
+        let limit = either(kind == "artist", popular, usize::MAX);
+        let len = songs.len().min(limit);
         let (playable, row) = (|&i: &usize| !songs.at(i).is_dir, row.min(len - 1));
         let next = match up {
             true => (0..row).rev().find(playable),

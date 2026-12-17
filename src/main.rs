@@ -21,11 +21,11 @@ mod linux {
             }
             unsafe { env::remove_var("WAYLAND_DISPLAY") };
         }
-        let no_dri3 = || {
-            x11rb::connect(None)
-                .is_ok_and(|(conn, _)| matches!(conn.extension_information("DRI3"), Ok(None)))
-        };
-        if !set("ICED_BACKEND") && !set("WGPU_BACKEND") && no_dri3() {
+        if !set("ICED_BACKEND")
+            && !set("WGPU_BACKEND")
+            && let Ok((conn, _)) = x11rb::connect(None)
+            && let Ok(None) = conn.extension_information("DRI3")
+        {
             unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
         }
     }
@@ -33,15 +33,11 @@ mod linux {
     pub fn install() -> std::io::Result<()> {
         let data = navify::config::dir("data");
         let exe = env::var_os("APPIMAGE").map_or_else(env::current_exe, |path| Ok(path.into()))?;
-        let exe = exe
-            .display()
-            .to_string()
-            .replace('\\', r"\\")
-            .replace('"', r#"\""#)
-            .replace('`', r"\`")
-            .replace('$', r"\$")
-            .replace('\\', r"\\")
-            .replace('%', "%%");
+        let mut exe = exe.display().to_string();
+        for special in ['\\', '"', '`', '$'] {
+            exe = exe.replace(special, &format!("\\{special}"));
+        }
+        let exe = exe.replace('\\', r"\\").replace('%', "%%");
         let desktop = include_str!("../assets/navify.desktop")
             .replace("Exec=navify", &format!("Exec=\"{exe}\""));
         let svg = include_bytes!("../assets/navify.svg");

@@ -8,9 +8,8 @@ pub(super) fn scroll_list(list: &'static str, y: f32) -> Task<Message> {
 
 impl App {
     pub fn scroll(&self) -> (f32, f32) {
-        let height = self.view_size().1 - BARS;
         let scroll = self.scrolls.get(&self.route).copied();
-        scroll.unwrap_or((0.0, height))
+        scroll.unwrap_or((0.0, self.view_size().1 - BARS))
     }
 
     pub fn scale(&self) -> f32 {
@@ -53,10 +52,7 @@ impl App {
     }
 
     pub fn library_width(&self) -> f32 {
-        match self.library_is_narrow() {
-            true => 72.0,
-            false => self.cfg.settings.panels.0,
-        }
+        either(self.library_is_narrow(), 72.0, self.cfg.settings.panels.0)
     }
 
     pub fn lib_top(&mut self) -> Task<Message> {
@@ -88,10 +84,7 @@ impl App {
     }
 
     fn panel_space(&self) -> f32 {
-        match self.panel > 0 {
-            true => self.right_w() + 8.0,
-            false => 40.0,
-        }
+        either(self.panel > 0, self.right_w() + 8.0, 40.0)
     }
 
     pub fn main_w(&self) -> f32 {
@@ -123,10 +116,8 @@ impl App {
     }
 
     pub(super) fn keep_scrolls(&self) -> Task<Message> {
-        Task::batch([
-            self.scroll_to(self.at.get()),
-            scroll_list("library", self.lib_scroll.0),
-            scroll_list("queue", self.queue_y),
-        ])
+        let library = scroll_list("library", self.lib_scroll.0);
+        let queue = scroll_list("queue", self.queue_y);
+        Task::batch([self.scroll_to(self.at.get()), library, queue])
     }
 }

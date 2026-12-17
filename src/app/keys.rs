@@ -17,12 +17,9 @@ pub(super) fn key_event(
         Key::Named(n) => format!("{n:?}"),
         Key::Character(c) => latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect()),
     };
-    let held = [
-        (mods.command(), "C+"),
-        (mods.alt(), "Alt+"),
-        (mods.shift(), "Shift+"),
-    ];
-    let held = held.iter().filter(|x| x.0).map(|x| x.1);
+    let on = [mods.command(), mods.alt(), mods.shift()];
+    let held = ["C+", "Alt+", "Shift+"].into_iter().zip(on);
+    let held = held.filter(|x| x.1).map(|x| x.0);
     let combo = held.chain([&*name]).collect::<String>();
     let alt = mods.alt() && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
     match status {
@@ -33,10 +30,7 @@ pub(super) fn key_event(
 }
 
 pub fn key_label(combo: &str) -> String {
-    let command = match cfg!(target_os = "macos") {
-        true => "Cmd+",
-        false => "Ctrl+",
-    };
+    let command = either(cfg!(target_os = "macos"), "Cmd+", "Ctrl+");
     combo
         .replace("C+", command)
         .replace("ArrowLeft", "\u{2190}")
@@ -53,24 +47,34 @@ impl App {
     }
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
-        if let Some(action) = self.recording {
-            return self.record_key(action, combo);
+        if let Some(action) = self.recording.take() {
+            let fixed = ["Tab", "Shift+Tab", "Enter", "Delete", "Backspace"];
+            if combo.starts_with("Arrow") || fixed.contains(&&*combo) {
+                return None;
+            }
+            for (other, ..) in &KEYS {
+                if self.binding(other) == combo {
+                    let keys = &mut self.cfg.settings.keys;
+                    keys.insert((*other).into(), String::new());
+                }
+            }
+            self.cfg.settings.keys.insert(action.into(), combo);
+            return Some(self.persist());
         }
         let open = self.session.is_some() && self.modal.is_none();
+        let no_layer = open && self.menu.is_none();
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
         let action = KEYS.iter().find(|(id, ..)| {
             let allowed = open || matches!(*id, "close" | "quit") || help && *id == "shortcuts";
             allowed && self.binding(id) == combo
         });
-        let key = match combo.starts_with("C+") {
-            true => "",
-            false => combo.rsplit('+').next().unwrap_or_default(),
-        };
+        let last = combo.rsplit('+').next().unwrap_or_default();
+        let key = either(combo.starts_with("C+"), "", last);
         let message = match (action, key) {
             (Some((.., message)), _) => message(),
             (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
                 let count = crate::pages::quick(self).len().max(1);
-                let step = if key == "ArrowUp" { count - 1 } else { 1 };
+                let step = either(key == "ArrowUp", count - 1, 1);
                 self.quick_row = (self.quick_row + step) % count;
                 let y = (self.quick_row as f32 * 64.0 - 200.0).max(0.0);
                 return Some(scroll_list("quick list", y));
@@ -81,42 +85,25 @@ impl App {
                 mods.set(Modifiers::SHIFT, combo.contains("Shift+"));
                 Message::Arrow(key == "ArrowUp", mods)
             }
-            (_, "Enter") if open && self.menu.is_none() => {
+            (_, "Enter") if no_layer => {
                 let (key, row) = self.selection.clone()?;
                 Message::PlayAt(key, row)
             }
-            (_, "Delete" | "Backspace") if open && self.menu.is_none() => {
-                task(App::delete_selected)
-            }
+            (_, "Delete" | "Backspace") if no_layer => task(App::delete_selected),
             _ => return None,
         };
+        use Message as M;
         let repeats = matches!(
             message,
-            Message::Step(..)
-                | Message::Arrow(..)
-                | Message::Prev
-                | Message::Next(_)
-                | Message::Back
-                | Message::Forward
-                | Message::CloseWindow
+            M::Step(..)
+                | M::Arrow(..)
+                | M::Prev
+                | M::Next(_)
+                | M::Back
+                | M::Forward
+                | M::CloseWindow
         );
-        (repeats || !repeat).then(|| self.update(message))
-    }
-
-    fn record_key(&mut self, action: &'static str, combo: String) -> Effect {
-        self.recording = None;
-        let fixed = ["Tab", "Shift+Tab", "Enter", "Delete", "Backspace"];
-        if combo.starts_with("Arrow") || fixed.contains(&&*combo) {
-            return None;
-        }
-        for (other, ..) in &KEYS {
-            if *other != action && self.binding(other) == combo {
-                let keys = &mut self.cfg.settings.keys;
-                keys.insert((*other).into(), String::new());
-            }
-        }
-        self.cfg.settings.keys.insert(action.into(), combo);
-        Some(self.persist())
+        (repeats || !repeat).then(|| self.handle(message)).flatten()
     }
 
     fn open_quick_search(&mut self) -> Task<Message> {
@@ -127,7 +114,7 @@ impl App {
 
     fn focus_search(&mut self) -> Effect {
         let open = !self.route.starts_with("search");
-        let open = open.then(|| self.update(Message::Nav("search".into())));
+        let open = open.then(|| self.nav("search".into())).flatten();
         batch![open, op::focus("search")]
     }
 
@@ -155,8 +142,7 @@ impl App {
     fn like_current(&mut self) -> Effect {
         let song = self.current_song().filter(|s| s.url.is_empty())?;
         let like = !self.is_starred(&song.id, song.starred);
-        let message = Message::Star(SONG, vec![song.id.clone()], like);
-        Some(self.update(message))
+        self.set_starred(SONG, vec![song.id.clone()], like)
     }
 }
 

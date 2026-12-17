@@ -115,17 +115,13 @@ fn play_cover<'a>(app: &App, route: &str, plays: bool) -> El<'a> {
     }
     let size = art_size(app);
     let glyph = icon(glyph, 16.0).color(BG).center();
-    let play = grow(square(glyph, 40.0, theme::accent(), message), 1.0);
+    let play = grow(square(glyph, 40.0, theme::accent(1.0), message), 1.0);
     let play = container(play).align_right(size).align_bottom(size);
     play.padding(8).into()
 }
 
 fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: String) -> El<'a> {
-    let (width, mini, view) = (
-        app.library_width(),
-        app.library_is_narrow(),
-        app.lib_layout().0,
-    );
+    let (width, view) = (app.library_width(), app.lib_layout().0);
     let tag = format!("lib:{route}");
     let is_current = app.current_song().is_some() && is_within(&app.queue_page, &route);
     let color = either(is_current, ACCENT, TEXT);
@@ -142,7 +138,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
         down![2; name(width, 16.0), across![4; pin, ell(line, room, 14.0, Normal).color(SUB)]]
     };
     let (body, padding) = match view {
-        _ if mini => (row![art], Padding::from([8, 4])),
+        _ if app.library_is_narrow() => (row![art], Padding::from([8, 4])),
         SMALL_GRID => (row![art], 4.into()),
         COMPACT => {
             let kind = line.split(DOT).next().unwrap_or_default();
@@ -164,7 +160,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let open = Message::Nav(route.clone());
     let item = press(body.align_y(Center), padding, style, open);
     let item = mouse_area(item.width(Fill)).on_right_press(Message::LibraryMenu(route));
-    track_hover(item, tag, Some("lib")).into()
+    track_hover(item, tag).into()
 }
 
 fn lib_head(app: &App) -> El<'_> {
@@ -188,7 +184,7 @@ fn lib_head(app: &App) -> El<'_> {
     let plus = row![plus, bold("Create", 14.0)].spacing(8);
     let plus = container(plus.align_y(Center)).center_y(36);
     let head = across![0;
-        tip(title, "Collapse Your Library", Bottom), pages::spring(),
+        tip(title, "Collapse Your Library", Bottom), horizontal(),
         tip(press(plus, [0, 16], style, create), "Create a playlist", Bottom)
     ];
     head.into()
@@ -224,8 +220,7 @@ fn lib_tools(app: &App) -> El<'_> {
     let glyph = pages::LIB_VIEWS[usize::from(app.lib_layout().0)];
     let label = pages::LIB_SORTS[usize::from(settings.lib_sort)];
     let order = picker(app, MenuKind::LibSort, label, glyph).padding([4, 8]);
-    let order = tip(order, "Change the sort order", Bottom);
-    across![8; find, closed.then(pages::spring), order]
+    across![8; find, closed.then(horizontal), tip(order, "Change the sort order", Bottom)]
         .width(Fill)
         .into()
 }
@@ -235,9 +230,7 @@ fn lib_list(app: &App) -> El<'_> {
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
     let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
-    let pins = PINS
-        .iter()
-        .filter(|(filters, _, name, _)| fits(filters, name));
+    let pins = PINS.iter().filter(|pin| fits(pin.0, pin.2));
     let pin_count = pins.clone().count();
     let (rows, total, range) = lib_rows(app, &find, pin_count).unwrap_or_default();
     let at_top = range.start == 0;
@@ -297,8 +290,7 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
     });
     let chips = full(Row::with_children(chips).spacing(8).into());
     let head = container(lib_head(app)).padding(Padding::new(8.0).bottom(either(mini, 7, 4)));
-    let head = down![12; head, chips, full(lib_tools(app))];
-    let body = down![8; head, lib_list(app)].padding(8);
+    let body = down![8; down![12; head, chips, full(lib_tools(app))], lib_list(app)].padding(8);
     let body = container(body).width(app.library_width()).height(Fill);
     let enter = act(|a| {
         let inside = a.hover.take().filter(|h| h.starts_with("lib"));
@@ -309,33 +301,4 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
 }
 
 #[cfg(test)]
-#[test]
-fn sidebar_caches_sorted_filtered_rows() {
-    let mut app = App::default();
-    let put = |app: &mut App, lib: Lib| {
-        let page = (std::time::Instant::now(), std::sync::Arc::new(lib) as _);
-        app.cache.insert("lib".into(), page);
-    };
-    let albums = ["z", "a"].map(|name| Album {
-        id: name.into(),
-        name: name.into(),
-        ..Default::default()
-    });
-    let lib = Lib {
-        albums: albums.into(),
-        ..Default::default()
-    };
-    put(&mut app, lib);
-    let first = |app: &App, find: &str| lib_rows(app, find, 0).unwrap().0[0].name.to_string();
-    assert_eq!(first(&app, ""), "z");
-    app.cfg.settings.lib_sort = 1;
-    assert_eq!(first(&app, ""), "a");
-    app.cfg.settings.pins.push("album:z".into());
-    assert_eq!(first(&app, ""), "z");
-    assert_eq!(first(&app, "a"), "a");
-    app.lib_filter = 3;
-    assert!(lib_rows(&app, "", 0).unwrap().0.is_empty());
-    app.lib_filter = 0;
-    put(&mut app, Lib::default());
-    assert!(lib_rows(&app, "", 0).unwrap().0.is_empty());
-}
+mod tests;

@@ -50,8 +50,7 @@ fn browse(app: &App) -> Option<El<'_>> {
     let tiles = grid(app, genres.len(), columns, height + 24.0, 104.0, |n| {
         genre_tile(app, n, &genres[n].name, width, height)
     });
-    let title = container(bold("Browse all", 24.0));
-    let title = title.padding(Padding::new(PAD).top(67).bottom(8));
+    let title = container(bold("Browse all", 24.0)).padding(Padding::new(PAD).top(67).bottom(8));
     let body = container(down![0; title, tiles].width(room + 24.0));
     Some(body.center_x(Fill).into())
 }
@@ -125,15 +124,14 @@ impl<'a> Found<'a> {
         if self.kind == ARTIST {
             return follow_btn(app, self.id, self.starred);
         }
-        let on = app.star_state(self.kind, self.id).unwrap_or(self.starred);
-        heart_btn(self.kind, self.id, on, 16.0)
+        heart_btn(app, self.kind, self.id, self.starred, 16.0)
     }
 }
 
 fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let lines = down![2; ell(found.name, width - 324.0, 24.0, Bold), sub(found.line(), 14.0)];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
-    let play = square(glyph, 48.0, theme::accent(), found.play.clone());
+    let play = square(glyph, 48.0, theme::accent(1.0), found.play.clone());
     let tools = across![16; found.save_btn(app), grow(play, 1.0)];
     let art = cover(app, found.cover, 72.0, found.kind == ARTIST);
     let line = across![24; art, lines.width(Fill), tools];
@@ -150,17 +148,15 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     let glyph = icon(play_icon(app, found.live), 24.0);
     let radius = either(is_artist, 32.0, 4.0);
     let over = hot.then(|| shade(glyph, 64.0, radius, found.play.clone()));
-    let art = stack![cover(app, found.cover, 64.0, is_artist), over];
     let name = ell(found.name, text_width, 16.0, Medium);
     let lines = down![2; name, ell(found.line(), text_width, 14.0, Normal).color(SUB)];
-    let lead = across![12; art, lines];
+    let lead = across![12; stack![cover(app, found.cover, 64.0, is_artist), over], lines];
     let dots = hot.then(|| {
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
         focus_btn(icon_btn(icon::DOTS, 16.0, open.clone()), open, 16.0)
     });
-    let tools = row![dots, found.save_btn(app)].spacing(8);
+    let tools = container(across![8; dots, found.save_btn(app)]).align_right(80);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(FillPortion(7));
-    let tools = container(tools.align_y(Center)).align_right(80);
     let line = across![16; lead.width(FillPortion(30)), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));
     let is_song = found.kind == SONG;
@@ -170,13 +166,11 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
         false => app.menu_on(&format!("{}:{}", ROUTES[found.kind], found.id)),
     };
     let line = container(line).style(theme::wash(either(hot || has_menu, 0.1, 0.0)));
-    let line = mouse_area(line).on_right_press(found.menu);
-    let line = line.on_double_click(found.play);
-    let line = match is_song {
-        true => line,
-        false => line.on_press(found.open),
-    };
-    track_hover(line, tag_id, None).into()
+    let mut line = mouse_area(line).on_right_press(found.menu);
+    if !is_song {
+        line = line.on_press(found.open);
+    }
+    track_hover(line.on_double_click(found.play), tag_id).into()
 }
 
 pub fn no_results<'a>(find: &str) -> El<'a> {
@@ -207,22 +201,21 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         theme::chip_btn(label, app.search_tab == n, select)
     });
     let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
-    let chips = container(Row::with_children(chips).spacing(8));
+    let chips = Row::with_children(chips).spacing(8);
     let chips = chips.padding(Padding::new(16.0).left(left).right(PAD));
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
         let cards = container(card_grid(app, count, card));
         cards.padding(Padding::from([0, 12]).top(27)).into()
     };
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
-    let none = || container(sub("There are no results to show.", 16.0));
     let body: El = match app.search_tab {
-        tab if counts[tab.min(4)] == 0 => none().padding([0.0, PAD]).into(),
+        tab if counts[tab.min(4)] == 0 => {
+            note("There are no results to show.", 16.0, [0.0, PAD]).into()
+        }
         1 => {
             let columns = columns(app, true, false, songs.len());
-            let rows = songs.iter().enumerate();
-            let rows = rows.map(|(n, s)| track(app, s, n, &app.route, columns));
-            let rows = container(Column::with_children(rows));
-            down![0; table_head(app, columns, 16.0), rows.padding([0.0, PAD])].into()
+            let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
+            down![0; table_head(app, columns, 16.0), rows].into()
         }
         2 => cards(albums.len(), &|n| {
             let album = &albums[n];
@@ -240,9 +233,9 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let top = top.map(|hit| top_result(app, found(hit), width));
             let rows = mix.into_iter().enumerate();
             let rows = rows.map(|(n, hit)| found_row(app, n, found(hit), width));
-            let body = down![16; top, Column::with_children(rows)];
-            let around = Padding::new(PAD).top(0).left(left);
-            container(body.width(width)).padding(around).into()
+            container(container(down![16; top, Column::with_children(rows)]).width(width))
+                .padding(Padding::new(PAD).top(0).left(left))
+                .into()
         }
     };
     Some(down![0; chips, body].width(Fill).into())

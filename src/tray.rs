@@ -11,7 +11,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::spawn;
 
-pub type Tray = Result<(Box<dyn Any>, bool), String>;
+pub type Tray = anyhow::Result<(Box<dyn Any>, bool)>;
 
 const MENU: [(&str, Message); 5] = [
     ("Show Navify", Message::ShowWindow),
@@ -36,7 +36,7 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Tray {
     let entries = MENU.map(|(label, _)| MenuItem::new(label, true, None));
     let [show, toggle, next, previous, quit] = &entries;
     let items: [&dyn IsMenuItem; 6] = [show, toggle, next, previous, &separator, quit];
-    menu.append_items(&items).map_err(|e| e.to_string())?;
+    menu.append_items(&items)?;
     let (ids, menu_tx) = (entries.map(|entry| entry.id().clone()), tx.clone());
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if let Some(i) = ids.iter().position(|id| *id == event.id) {
@@ -55,18 +55,17 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Tray {
     }));
     let image = icon();
     let (width, height) = image.dimensions();
-    let icon = Icon::from_rgba(image.into_raw(), width, height).map_err(|e| e.to_string())?;
-    TrayIconBuilder::new()
+    let icon = Icon::from_rgba(image.into_raw(), width, height)?;
+    let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("Navify")
         .with_icon(icon)
         .with_menu_on_left_click(cfg!(target_os = "macos"))
-        .build()
-        .map(|tray| (Box::new(tray) as Box<dyn Any>, true))
-        .map_err(|e| e.to_string())
+        .build()?;
+    Ok((Box::new(tray), true))
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn spawn(_: UnboundedSender<Message>) -> Tray {
-    Err("This system has no tray support.".into())
+    anyhow::bail!("This system has no tray support.")
 }

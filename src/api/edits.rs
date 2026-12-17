@@ -1,7 +1,6 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::json::{parse, take};
 use super::pool::POOL;
 use super::{Id, Playlist, Session, Song};
 
@@ -13,12 +12,8 @@ impl Session {
 
     pub async fn star(&self, [songs, albums, artists]: &[Vec<Id>; 3], on: bool) -> Result<()> {
         let method = if on { "star" } else { "unstar" };
-        let mut url = self.api_url(method, &Value::Null);
-        for (key, ids) in [("albumId", albums), ("artistId", artists), ("id", songs)] {
-            let pairs = ids.iter().map(|id| (key, id));
-            url.query_pairs_mut().extend_pairs(pairs);
-        }
-        self.call(method, url).await.map(drop)
+        let query = json!({"id": songs, "albumId": albums, "artistId": artists});
+        self.act(method, query).await
     }
 
     pub async fn rate(&self, id: &str, rating: u8) -> Result<()> {
@@ -27,11 +22,8 @@ impl Session {
     }
 
     pub async fn playlist_create(&self, name: &str, ids: &[Id]) -> Result<Playlist> {
-        let method = "createPlaylist";
-        let mut url = self.api_url(method, &json!({"name": name}));
-        let songs = ids.iter().map(|id| ("songId", id));
-        url.query_pairs_mut().extend_pairs(songs);
-        parse(take(&mut self.call(method, url).await?, "playlist"))
+        let query = json!({"name": name, "songId": ids});
+        self.get("createPlaylist", query, "/playlist").await
     }
 
     pub async fn playlist_update(
@@ -43,13 +35,9 @@ impl Session {
         add: &[Id],
         remove: &[usize],
     ) -> Result<()> {
-        let method = "updatePlaylist";
-        let query = json!({"playlistId": id, "name": name, "comment": comment, "public": public});
-        let mut url = self.api_url(method, &query);
-        url.query_pairs_mut()
-            .extend_pairs(add.iter().map(|id| ("songIdToAdd", id)))
-            .extend_pairs(remove.iter().map(|i| ("songIndexToRemove", i.to_string())));
-        self.call(method, url).await.map(drop)
+        let query = json!({"playlistId": id, "name": name, "comment": comment, "public": public,
+            "songIdToAdd": add, "songIndexToRemove": remove});
+        self.act("updatePlaylist", query).await
     }
 
     pub async fn playlist_delete(&self, id: &str) -> Result<()> {
@@ -73,21 +61,18 @@ impl Session {
 
     pub async fn save_queue_ids<'a>(
         &self,
-        mut ids: impl Iterator<Item = &'a str> + Clone + Send,
+        ids: impl Iterator<Item = &'a str> + Clone + Send,
         index: usize,
         position: u64,
     ) -> Result<()> {
-        let all = ids.clone().map(|id| ("id", id));
+        let id = ids.clone().nth(index).unwrap_or_default();
         let (method, key, current) = match self.server.supports("indexBasedQueue") {
             true => ("savePlayQueueByIndex", "currentIndex", &*index.to_string()),
-            false => {
-                let current = ids.nth(index).unwrap_or_default();
-                ("savePlayQueue", "current", current)
-            }
+            false => ("savePlayQueue", "current", id),
         };
         let mut url = self.api_url(method, &Value::Null);
         url.query_pairs_mut()
-            .extend_pairs(all)
+            .extend_pairs(ids.map(|id| ("id", id)))
             .append_pair(key, current)
             .append_pair("position", &position.to_string());
         self.call(method, url).await.map(drop)

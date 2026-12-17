@@ -15,21 +15,14 @@ pub fn public(app: &App) -> impl Iterator<Item = &Playlist> {
 
 pub(super) fn profile(app: &App) -> Option<El<'_>> {
     let (artists, songs) = app.data::<(Vec<Artist>, Vec<Song>)>("profile")?;
-    let head = |title, all| {
-        let hint = container(sub("Only visible to you", 14.0));
-        down![4; heading(title, all), hint.padding([0.0, PAD])]
-    };
+    let head =
+        |title, all| down![4; heading(title, all), note("Only visible to you", 14.0, [0.0, PAD])];
     let count = app.grid().0;
     let cards = artists.iter().take(count).map(|a| artist_card(app, a));
-    let cards = container(Row::with_children(cards)).padding([0, 12]);
+    let cards = Row::with_children(cards).padding([0, 12]);
     let top_artists = down![8; head("Top artists", None), cards];
-    let columns = columns(app, true, false, songs.len());
-    let rows = songs.iter().enumerate().map(|(n, song)| {
-        let row = track(app, song, n, "profile", columns);
-        container(row).padding([0.0, PAD]).into()
-    });
-    let all = Some("songs:frequent".into());
-    let top_tracks = down![17; head("Top tracks", all), Column::with_children(rows)];
+    let rows = song_rows(app, songs, columns(app, true, false, songs.len())).padding([0.0, PAD]);
+    let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
     let cards = public(app).take(count).map(|p| playlist_card(app, p));
     let body = down![0;
         (!artists.is_empty()).then_some(top_artists), (!songs.is_empty()).then_some(top_tracks),
@@ -71,22 +64,18 @@ pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
         let chips = Row::with_children(SORTS.map(chip)).spacing(8);
         (down![16; bold("Albums", 32.0), chips], album_grid(app))
     };
-    let head = container(head).padding(Padding::new(PAD).top(72).bottom(0));
-    down![0; head.height(grid_y(app)), cards].into()
+    down![0; head.padding(Padding::new(PAD).top(72).bottom(0)).height(grid_y(app)), cards].into()
 }
 
 pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
     let genres = app.data::<Vec<Genre>>("genres");
     let place = genres.and_then(|genres| genres.iter().position(|g| g.name == name));
     let color = theme::hue(place.unwrap_or_else(|| name.bytes().map(usize::from).sum()));
-    let height = grid_y(app) - PAD - 40.0;
     let title = container(huge(name, app.main_w() - 2.0 * PAD)).padding(PAD);
-    let title = title.width(Fill).height(height).align_bottom(height);
+    let title = title.width(Fill).align_bottom(grid_y(app) - PAD - 40.0);
     let stops = [(0.0, color), (1.0, theme::deep(color))];
-    let body = down![0;
-        Space::new().height(PAD), container(heading("Albums", None)).height(32),
-        Space::new().height(8), album_grid(app)
-    ];
+    let head = container(heading("Albums", None)).height(32);
+    let body = down![8; head, album_grid(app)].padding(padding::top(PAD));
     let body = fade(theme::dim(color, 0.4), 232.0, body.width(Fill));
     down![0; back(&stops, None, title), body].into()
 }
@@ -95,10 +84,9 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let (width, row_height) = (app.main_w() - 2.0 * PAD, app.row_h());
     let line = |glyph: char, name, url, open: Message| -> El<'_> {
         let is_current = |s: &Song| !str::is_empty(url) && *s.url == *url;
-        let current = app.current_song().is_some_and(is_current);
         let glyph = container(icon(glyph, 20.0).color(SUB).center()).center(row_height - 16.0);
         let glyph = glyph.style(fill(ELEVATED, 4.0)).into();
-        let color = either(current, ACCENT, TEXT);
+        let color = either(app.current_song().is_some_and(is_current), ACCENT, TEXT);
         let content = media(glyph, name, url, width - 80.0, color);
         let line = press(content, [8, 16], theme::track(0.0), open);
         line.width(Fill).height(row_height).into()
