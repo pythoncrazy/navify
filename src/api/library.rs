@@ -189,11 +189,7 @@ impl Session {
         Ok(albums)
     }
 
-    pub async fn top_songs(&self, id: &str) -> Result<Vec<Song>> {
-        self.artist_top(id, None).await
-    }
-
-    pub(crate) async fn artist_top(&self, id: &str, name: Option<&str>) -> Result<Vec<Song>> {
+    pub async fn top_songs(&self, id: &str, name: Option<&str>) -> Result<Vec<Song>> {
         if self.server.native {
             let mut query = native_query("song", "frequent", 0, 10);
             query["artists_id"] = id.into();
@@ -288,6 +284,9 @@ impl Session {
     }
 
     pub async fn stars(&self) -> Result<Vec<(usize, Box<str>)>> {
+        if !self.server.native {
+            return Ok(Vec::new());
+        }
         let newest = async |kind| {
             let query = native_query(kind, "starred", 0, 1);
             let (rows, total) = self.nd::<Value>(kind, query).await?;

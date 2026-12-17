@@ -73,11 +73,11 @@ fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a
         }
         ((filter, sort, find.into(), pins.clone()), order)
     });
-    let ((offset, view), (_, columns, _, height)) = (app.lib_scroll, app.lib_layout());
+    let ((offset, view), (_, columns, _, height)) = (&app.lib_scroll, app.lib_layout());
     let total = order.len();
     let shown = (view.max(600.0) / height) as usize;
     let last = (total + pin_count).div_ceil(columns).saturating_sub(shown);
-    let first = ((offset / height) as usize).min(last);
+    let first = ((offset.get() / height) as usize).min(last);
     let at = |line: usize| (line * columns).saturating_sub(pin_count).min(total);
     let range = at(first.saturating_sub(4))..at(first + shown + 8);
     let rows = order[range.clone()].iter().copied().map(row).collect();
@@ -267,12 +267,13 @@ fn lib_list(app: &App) -> El<'_> {
         list = list.push(Row::with_children(cells));
     }
     let list = wrap(list.push(gap(below)), Mode::Rows(above));
-    let (old_y, old_view) = app.lib_scroll;
+    let (old_y, old_view) = (app.lib_scroll.0.get(), app.lib_scroll.1);
     let line = move |y: f32| (y / height) as usize;
     let on_scroll = move |v: iced::widget::scrollable::Viewport| {
         let (y, view) = (v.absolute_offset().y, v.bounds().height);
+        app.lib_scroll.0.set(y);
         let moved = line(y) != line(old_y) || (view - old_view).abs() > 0.5;
-        either(moved, act(move |a| a.lib_scroll = (y, view)), Message::Noop)
+        either(moved, act(move |a| a.lib_scroll.1 = view), Message::Noop)
     };
     let list = scroll(list).id("library").height(Fill);
     list.on_scroll(on_scroll).into()

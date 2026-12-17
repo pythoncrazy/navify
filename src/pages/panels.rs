@@ -105,7 +105,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let body = body.padding(Padding::new(16.0).top(0));
     let source = either(app.queue_name.is_empty(), &*song.album, &*app.queue_name);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
-    down![0; panel_head(source, panel::PLAYING), scroll(body)].into()
+    down![0; panel_head(source, panel::PLAYING), scroll(body).id(SIDE)].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -193,7 +193,7 @@ pub fn device_panel(app: &App) -> El<'_> {
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
     let head = panel_head(bold("Connect", 16.0), panel::DEVICES);
-    down![0; head, scroll(body.padding(padding::bottom(16)))].into()
+    down![0; head, scroll(body.padding(padding::bottom(16))).id(SIDE)].into()
 }
 
 pub fn add_panel(app: &App) -> El<'_> {
@@ -217,7 +217,7 @@ pub fn add_panel(app: &App) -> El<'_> {
         container(line).padding([0, 8]).into()
     });
     let list = scroll(down![0; label, Column::with_children(rows)].padding(padding::bottom(16)));
-    down![0; head, field.padding([8, 16]), list].into()
+    down![0; head, field.padding([8, 16]), list.id(SIDE)].into()
 }
 
 pub fn queue_panel(app: &App) -> El<'_> {
@@ -227,7 +227,7 @@ pub fn queue_panel(app: &App) -> El<'_> {
         let tab = down![6; label, theme::block(Fill, 2, line, 1.0)];
         let show = task(move |a| {
             a.recent_tab = recent;
-            a.history()
+            a.panel_changed()
         });
         link_btn(tab.padding(padding::top(8)).width(Shrink), color, show).into()
     });
@@ -249,19 +249,20 @@ pub fn queue_panel(app: &App) -> El<'_> {
     } else {
         queue_list(app, width)
     };
-    let shown = (app.queue_y / QUEUE_ROW) as usize;
+    let row = |y: f32| (y / QUEUE_ROW) as usize;
+    let shown = row(app.side_at().get());
     let list = scroll(list.padding(Padding::new(8.0).top(0)));
-    let list = list.id("queue").on_scroll(move |v| {
+    let list = list.id(SIDE).on_scroll(move |v| {
         let offset = v.absolute_offset().y;
-        let same = (offset / QUEUE_ROW) as usize == shown;
-        either(same, Message::Noop, act(move |a| a.queue_y = offset))
+        app.side_at().set(offset);
+        either(row(offset) == shown, Message::Noop, act(|_| {}))
     });
     down![0; head, list].into()
 }
 
 fn queue_rows<'a>(app: &App, above: f32, count: usize, row: impl Fn(usize) -> El<'a>) -> El<'a> {
     let height = (app.view_size().1 - 208.0).max(64.0);
-    let top = (app.queue_y - above).min((count as f32 * QUEUE_ROW - height).max(0.0));
+    let top = (app.side_at().get() - above).min((count as f32 * QUEUE_ROW - height).max(0.0));
     long_list((top, height), QUEUE_ROW, count, 6, row)
 }
 

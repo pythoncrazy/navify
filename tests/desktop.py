@@ -1230,12 +1230,27 @@ def case_tray():
 def case_show():
     global win
     server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120) for i in range(60)]
-    settings["notify"] = False
+    lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40)})
+    settings.update(notify=False, smooth=True)
     yield
-    page = "1272x640+8+64"
+    page, queue = "1272x640+8+64", "300x560+952+140"
     wait("newest0")
-    xdo("key", "alt+shift+q", "sleep", 0.5)
-    for left, steps in [(700, 14), (1100, 16)]:
+    xdo("key", "alt+shift+q")
+    wait("s8")
+    time.sleep(1)
+    top = pixels(queue)
+    xdo("mousemove", 1100, 540, "click", "--repeat", 6, "--delay", 55, 5, *PARK, "sleep", 0.5)
+    assert pixels(queue) != top, "The queue did not scroll."
+    xdo("key", "alt+shift+j", "sleep", 0.5, "key", "alt+shift+q")
+    wait_pixels(queue, top)
+    xdo("key", "ctrl+comma", "sleep", 1, "mousemove", 600, 540, "click", "--repeat", 10, "--delay", 55, 5,
+        *PARK, "sleep", 0.5)
+    form = pixels(page)
+    click(1252, 756)
+    xdo("sleep", 0.5, "key", "Escape")
+    wait_pixels(page, form)
+    xdo("key", "alt+Left", "sleep", 0.5)
+    for left, steps in [(140, 1), (700, 14), (1100, 16)]:
         xdo("mousemove", left, 540, "click", "--repeat", steps, "--delay", 55, 5)
     xdo(*PARK)
     wait("random0")

@@ -330,7 +330,7 @@ impl App {
                 "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
                 "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
                 "artist" if artist.is_none() && by_id => {
-                    let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id))?;
+                    let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
                     (top, page.0.name.to_string())
                 }
                 "artist" => {
@@ -338,7 +338,7 @@ impl App {
                         Some(name) => name,
                         None => s.artist(id).await?.0.name,
                     };
-                    (s.artist_top(id, Some(&name)).await?, name.to_string())
+                    (s.top_songs(id, Some(&name)).await?, name.to_string())
                 }
                 "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
                 "songs" => (s.all_songs(sort).await?, "Songs".into()),

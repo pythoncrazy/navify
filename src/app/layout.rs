@@ -55,8 +55,8 @@ impl App {
         either(self.library_is_narrow(), 72.0, self.cfg.settings.panels.0)
     }
 
-    pub fn lib_top(&mut self) -> Task<Message> {
-        self.lib_scroll.0 = 0.0;
+    pub fn lib_top(&self) -> Task<Message> {
+        self.lib_scroll.0.set(0.0);
         scroll_list("library", 0.0)
     }
 
@@ -116,8 +116,15 @@ impl App {
     }
 
     pub(super) fn keep_scrolls(&self) -> Task<Message> {
-        let library = scroll_list("library", self.lib_scroll.0);
-        let queue = scroll_list("queue", self.queue_y);
-        Task::batch([self.scroll_to(self.at.get()), library, queue])
+        let library = scroll_list("library", self.lib_scroll.0.get());
+        Task::batch([self.scroll_to(self.at.get()), library, self.scroll_side()])
+    }
+
+    pub(super) fn scroll_side(&self) -> Task<Message> {
+        scroll_list(crate::view::SIDE, self.side_at().get())
+    }
+
+    pub fn side_at(&self) -> &Cell<f32> {
+        &self.queue_y[usize::from(self.recent_tab)]
     }
 }

@@ -215,7 +215,9 @@ fn compact_rows_and_recent_covers_follow_the_view() {
     let past = (1..50).map(|n| song(&format!("past{n}")));
     app.recent.extend(past);
     assert!(!has(&app, "past49"));
-    app.queue_y = 2600.0;
+    app.queue_y[0].set(2600.0);
+    assert!(has(&app, "recent#2"));
+    app.queue_y[1].set(2600.0);
     assert!(has(&app, "past49") && !has(&app, "recent#2"));
 }
 

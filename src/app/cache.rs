@@ -181,13 +181,7 @@ async fn fetch(
             Arc::new(Home::from(home))
         }
         "lib" => {
-            let seen = async {
-                match s.server.native {
-                    true => s.stars().await,
-                    false => Ok(Vec::new()),
-                }
-            };
-            let (playlists, seen) = tokio::try_join!(s.playlists(), seen)?;
+            let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
             let old = old.as_ref().and_then(|old| old.downcast_ref::<Lib>());
             let mut lib = match old {
                 Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
@@ -211,7 +205,7 @@ async fn fetch(
             sort_releases(&mut albums);
             Arc::new((artist, albums))
         }
-        "top" => Arc::new(s.artist_top(arg, artist.as_deref()).await?),
+        "top" => Arc::new(s.top_songs(arg, artist.as_deref()).await?),
         "info" => Arc::new(s.artist_info(arg).await?),
         "appears" => Arc::new(s.appears(arg).await?),
         "banner" => {

@@ -102,7 +102,7 @@ async fn read_suite(s: &Session) -> Result<()> {
     assert!(n >= artists.len() && !artists.is_empty());
     let id = &album.artist_id;
     let ((artist, discs), top, info) =
-        tokio::try_join!(s.artist(id), s.top_songs(id), s.artist_info(id))?;
+        tokio::try_join!(s.artist(id), s.top_songs(id, None), s.artist_info(id))?;
     assert!(*artist.id == **id && discs.iter().any(|a| a.id == album.id));
     assert!(top.is_empty() != s.server.native);
     assert!(info.similar.iter().all(|a| a.album_count > 0));

@@ -34,6 +34,7 @@ pub use self::wrap::Mode;
 use self::wrap::Wrap;
 
 pub const SCROLL: &str = "main-scroll";
+pub const SIDE: &str = "side-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
 pub const PLAYER_BAR: f32 = 88.0;
 const TOP_BAR: f32 = 64.0;
@@ -425,24 +426,22 @@ fn full_screen(app: &App) -> El<'_> {
 
 fn main_page(app: &App) -> El<'_> {
     let (page, sticky) = pages::route(app);
-    let mut page = scroll(page).id(SCROLL).height(Fill);
-    if !matches!(app.route.as_str(), "lyrics" | "settings") {
-        let ((old_y, old_height), row_height) = (app.scroll(), app.row_h());
-        let steps = [
-            pages::grid_y(app) - 120.0,
-            pages::hero_h(app) - 24.0,
-            pages::banner_h(app) - 24.0,
-            pages::list_y(app) - pages::HEAD - 64.0,
-        ];
-        let state = move |y: f32| ((y / row_height) as usize, steps.map(|step| y > step));
-        page = page.on_scroll(move |v| {
-            let (y, height) = (v.absolute_offset().y, v.bounds().height);
-            app.at.set(y);
-            let moved = state(y) != state(old_y) || (height - old_height).abs() > 0.5;
-            let scrolled = Message::Scrolled(y, height, v.content_bounds().height);
-            either(moved, scrolled, Message::Noop)
-        });
-    }
+    let ((old_y, old_height), row_height) = (app.scroll(), app.row_h());
+    let steps = [
+        pages::grid_y(app) - 120.0,
+        pages::hero_h(app) - 24.0,
+        pages::banner_h(app) - 24.0,
+        pages::list_y(app) - pages::HEAD - 64.0,
+    ];
+    let state = move |y: f32| ((y / row_height) as usize, steps.map(|step| y > step));
+    let fixed = matches!(app.route.as_str(), "lyrics" | "settings");
+    let page = scroll(page).id(SCROLL).height(Fill).on_scroll(move |v| {
+        let (y, height) = (v.absolute_offset().y, v.bounds().height);
+        app.at.set(y);
+        let moved = state(y) != state(old_y) || (height - old_height).abs() > 0.5;
+        let scrolled = Message::Scrolled(y, height, v.content_bounds().height);
+        either(moved && !fixed, scrolled, Message::Noop)
+    });
     let page = container(stack![page].extend(sticky));
     page.width(Fill).height(Fill).clip(true).into()
 }

@@ -31,7 +31,7 @@ impl App {
             (self.warm.timer, self.warm.opened) = (None, None);
         }
         let (offset, height) = self.scroll();
-        if offset != self.at.get() {
+        if offset != self.at.get() && self.route != "lyrics" {
             let scroll = (self.at.get(), height);
             self.scrolls.insert(self.route.clone(), scroll);
         }
