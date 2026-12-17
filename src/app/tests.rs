@@ -63,6 +63,8 @@ fn player_app() -> App {
     App {
         session: test_app().session,
         cfg: Config::default(),
+        shuffle: None,
+        repeat: 0,
         ..App::new()
     }
 }
@@ -799,6 +801,16 @@ async fn the_active_server_keeps_its_new_token() {
     assert_eq!(a.session.expect("a session").jwt(), "new");
 }
 
+#[tokio::test]
+async fn a_server_change_keeps_shuffle_and_repeat() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    (a.queue, a.shuffle, a.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
+    let _ = a.update(Message::UseServer("x".into()));
+    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.repeat == 1);
+    assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
+}
+
 #[test]
 fn page_navigation_keeps_rows_and_artist_data() {
     let mut a = test_app();
@@ -933,7 +945,7 @@ async fn log_out_clears_the_play_state() {
     let _ = a.update(Message::Shuffle);
     a.starred.insert("a".into(), true);
     let _ = a.update(Message::LogOut);
-    assert!(a.queue.is_empty() && a.shuffle.is_none() && a.starred.is_empty());
+    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.starred.is_empty());
     assert!(a.plays.is_empty());
     assert!(a.current_song().is_none() && a.route == "login");
     let _ = a.update(key("C+,"));
