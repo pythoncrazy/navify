@@ -1294,10 +1294,11 @@ def case_show():
     xdo("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
         "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
     bus.release_name(TRAY_WATCHER)
-    xdo("sleep", 0.3)
+    xdo("key", "ctrl+s", "key", "ctrl+r", "sleep", 0.3)
     quit_app()
-    panels = json.loads(config.read_text())["settings"]["panels"]
-    assert panels[0] > 300 and panels[1] == 320, panels
+    saved = json.loads(config.read_text())["settings"]
+    assert saved["panels"][0] > 300 and saved["panels"][1] == 320, saved["panels"]
+    assert saved["shuffle"] and saved["repeat"] == 1, "The app did not keep shuffle and repeat."
 
 
 def heard():

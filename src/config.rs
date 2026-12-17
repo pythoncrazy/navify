@@ -89,6 +89,8 @@ settings! {
     hide_duration: bool = false,
     lib_view: u8 = 1 => 0..=3,
     pins: Vec<String> = Vec::new(),
+    shuffle: bool = false,
+    repeat: u8 = 0 => 0..=2,
 }
 
 pub fn dir(kind: &str) -> PathBuf {

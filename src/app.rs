@@ -364,6 +364,8 @@ impl App {
             session,
             player,
             volume: cfg.settings.volume,
+            shuffle: cfg.settings.shuffle.then(Vec::new),
+            repeat: cfg.settings.repeat,
             cfg,
             history: vec![route.clone()],
             route,
@@ -407,6 +409,8 @@ impl App {
     }
 
     fn persist(&mut self) -> Task<Message> {
+        (self.cfg.settings.shuffle, self.cfg.settings.repeat) =
+            (self.shuffle.is_some(), self.repeat);
         if let Some(s) = &self.session
             && let Some(saved) = self.cfg.servers.iter_mut().find(|v| v.id == s.server.id)
         {
