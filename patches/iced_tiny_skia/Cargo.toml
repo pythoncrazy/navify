@@ -14,7 +14,6 @@ x11 = ["softbuffer/x11", "softbuffer/x11-dlopen"]
 [dependencies]
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 iced_graphics = { version = "0.14", features = ["image"] }
-kurbo = "0.13.1"
 rustc-hash = "2"
 softbuffer = { version = "0.4", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }

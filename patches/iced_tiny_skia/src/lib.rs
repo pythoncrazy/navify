@@ -3,6 +3,8 @@ pub mod window;
 mod engine;
 mod layer;
 mod raster;
+#[cfg(test)]
+mod tests;
 mod text;
 
 pub use iced_graphics as graphics;
@@ -52,14 +54,12 @@ impl Renderer {
         let scale = Transformation::scale(scale_factor);
         self.layers.flush();
 
-        let (width, height) = (pixels.width() as f32, pixels.height() as f32);
-        let damaged: f32 = damage.iter().map(Rectangle::area).sum();
+        let half = (pixels.width() * pixels.height()) as f32 / 2.0;
         let around = damage.iter().copied().reduce(|a, b| a.union(&b));
-        let damage = match damaged > width * height / 2.0 {
+        let damage = match damage.iter().map(Rectangle::area).sum::<f32>() > half {
             true => around.as_slice(),
             false => damage,
         };
-
         let paint = tiny_skia::Paint {
             shader: tiny_skia::Shader::SolidColor(engine::into_color(background_color)),
             anti_alias: false,
@@ -70,14 +70,13 @@ impl Renderer {
             let rect = tiny_skia::Rect::from_xywh(damage.x, damage.y, damage.width, damage.height)
                 .expect("Create damage rectangle");
             pixels.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
-            let damage = engine::Area::round_out(damage);
             for layer in self.layers.iter() {
-                let clip = damage.meet(layer.bounds * scale_factor);
-                if !clip.touches(damage) {
+                let bounds = engine::round(layer.bounds * scale_factor);
+                let Some(clip) = bounds.intersection(&damage) else {
                     continue;
-                }
+                };
                 for (quad, background) in &layer.quads {
-                    Self::draw_quad(quad, background, scale, pixels, clip);
+                    engine::draw_quad(quad, background, scale, pixels, clip);
                 }
                 for image in &layer.images {
                     self.raster_pipeline.draw(image, scale, pixels, clip);
@@ -87,7 +86,6 @@ impl Renderer {
                 }
             }
         }
-
         self.text_pipeline.trim_cache();
         self.raster_pipeline.trim_cache();
     }

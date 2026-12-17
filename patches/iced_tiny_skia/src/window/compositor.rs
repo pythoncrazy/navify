@@ -1,5 +1,5 @@
 use crate::core::{Color, Rectangle, Size};
-use crate::engine::Area;
+use crate::engine::round_out;
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
@@ -139,10 +139,7 @@ impl crate::graphics::Compositor for Compositor {
             layers,
         });
         if !damage.is_empty() {
-            let damage = damage
-                .into_iter()
-                .filter_map(|b| b.intersection(&bounds))
-                .map(|b| Area::round_out(b * scale).rectangle());
+            let damage = damage.into_iter().map(|b| round_out(b * scale));
             let damage = damage::group(damage.collect(), whole(physical_size));
 
             let mut frame = tiny_skia::PixmapMut::from_bytes(

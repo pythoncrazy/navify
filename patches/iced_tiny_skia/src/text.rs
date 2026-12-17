@@ -1,13 +1,16 @@
-use crate::core::alignment;
+use crate::core::alignment::Vertical;
 use crate::core::text::Alignment;
-use crate::core::{Color, Point, Rectangle, Size, Transformation};
-use crate::engine::Area;
-use crate::graphics::text::{Text, cache, cosmic_text, font_system};
+use crate::core::{Point, Rectangle, Size, Transformation};
+use crate::engine::{into_pixel, round};
+use crate::graphics::text::cosmic_text::{CacheKey, FontSystem, SwashCache, SwashContent};
+use crate::graphics::text::{Text, cache, font_system};
+
 use rustc_hash::FxHashMap;
+use tiny_skia::{IntSize, Pixmap, PixmapMut};
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
-    glyph_cache: GlyphCache,
+    glyphs: Glyphs,
     cache: cache::Cache,
 }
 
@@ -15,7 +18,7 @@ pub struct Pipeline {
 // by one line. The damage and the clip use the same area, so a partial
 // redraw removes and paints the full glyphs.
 pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
-    let (bounds, clip, transformation) = match text {
+    let (position, size, clip, transformation) = match text {
         Text::Paragraph {
             paragraph,
             position,
@@ -23,7 +26,8 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
             transformation,
             ..
         } => (
-            Rectangle::new(*position, paragraph.min_bounds),
+            *position,
+            paragraph.min_bounds,
             clip_bounds,
             *transformation,
         ),
@@ -33,11 +37,7 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
             clip_bounds,
             transformation,
             ..
-        } => (
-            Rectangle::new(*position, editor.bounds),
-            clip_bounds,
-            *transformation,
-        ),
+        } => (*position, editor.bounds, clip_bounds, *transformation),
         Text::Cached {
             bounds,
             align_x,
@@ -45,16 +45,18 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
             clip_bounds,
             ..
         } => {
-            let size = bounds.size();
+            let position = origin(bounds, bounds.size(), *align_x, *align_y);
             (
-                Rectangle::new(origin(bounds, size, *align_x, *align_y), size),
+                position,
+                bounds.size(),
                 clip_bounds,
                 Transformation::IDENTITY,
             )
         }
         Text::Raw { .. } => unreachable!("Navify draws no raw text"),
     };
-    let ink = bounds.expand(bounds.height.min(32.0));
+    let bounds = Rectangle::new(position, size);
+    let ink = bounds.expand(size.height.min(32.0));
     let ink = match bounds.is_within(clip) {
         true => Some(ink),
         false => ink.intersection(clip),
@@ -62,16 +64,16 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
     ink.map(|ink| ink * transformation)
 }
 
-fn origin(at: &Rectangle, size: Size, align_x: Alignment, align_y: alignment::Vertical) -> Point {
+fn origin(at: &Rectangle, size: Size, align_x: Alignment, align_y: Vertical) -> Point {
     let x = match align_x {
         Alignment::Center => at.x - size.width / 2.0,
         Alignment::Right => at.x - size.width,
         Alignment::Default | Alignment::Left | Alignment::Justified => at.x,
     };
     let y = match align_y {
-        alignment::Vertical::Top => at.y,
-        alignment::Vertical::Center => at.y - size.height / 2.0,
-        alignment::Vertical::Bottom => at.y - size.height,
+        Vertical::Top => at.y,
+        Vertical::Center => at.y - size.height / 2.0,
+        Vertical::Bottom => at.y - size.height,
     };
     Point::new(x, y)
 }
@@ -81,19 +83,15 @@ impl Pipeline {
         &mut self,
         text: &Text,
         scale: Transformation,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        area: Area,
+        pixels: &mut PixmapMut<'_>,
+        clip: Rectangle,
     ) {
-        let Some(clip) = ink(text).map(|ink| area.meet(ink * scale)) else {
-            return;
-        };
-        if !clip.touches(area) {
-            return;
-        }
+        let clip = ink(text).and_then(|ink| round(ink * scale).intersection(&clip));
+        let Some(clip) = clip else { return };
         let mut fonts = font_system().write().expect("Write font system");
         let fonts = fonts.raw();
-        let glyphs = &mut self.glyph_cache;
-        match text {
+        let (shown_paragraph, shown_editor);
+        let (buffer, position, color, scale) = match text {
             Text::Paragraph {
                 paragraph,
                 position,
@@ -101,19 +99,11 @@ impl Pipeline {
                 transformation,
                 ..
             } => {
-                if let Some(p) = paragraph.upgrade() {
-                    let to = scale * *transformation;
-                    draw(
-                        fonts,
-                        glyphs,
-                        p.buffer(),
-                        *position,
-                        *color,
-                        pixels,
-                        clip,
-                        to,
-                    );
-                }
+                shown_paragraph = paragraph.upgrade();
+                let Some(shown) = &shown_paragraph else {
+                    return;
+                };
+                (shown.buffer(), *position, color, scale * *transformation)
             }
             Text::Editor {
                 editor,
@@ -122,19 +112,9 @@ impl Pipeline {
                 transformation,
                 ..
             } => {
-                if let Some(e) = editor.upgrade() {
-                    let to = scale * *transformation;
-                    draw(
-                        fonts,
-                        glyphs,
-                        e.buffer(),
-                        *position,
-                        *color,
-                        pixels,
-                        clip,
-                        to,
-                    );
-                }
+                shown_editor = editor.upgrade();
+                let Some(shown) = &shown_editor else { return };
+                (shown.buffer(), *position, color, scale * *transformation)
             }
             Text::Raw { .. } => unreachable!("Navify draws no raw text"),
             Text::Cached {
@@ -159,160 +139,112 @@ impl Pipeline {
                     align_x: *align_x,
                 };
                 let (_, entry) = self.cache.allocate(fonts, key);
-                let at = origin(bounds, entry.min_bounds, *align_x, *align_y);
-                draw(
-                    fonts,
-                    glyphs,
-                    &entry.buffer,
-                    at,
-                    *color,
-                    pixels,
-                    clip,
-                    scale,
-                );
+                let position = origin(bounds, entry.min_bounds, *align_x, *align_y);
+                (&entry.buffer, position, color, scale)
+            }
+        };
+        let (position, scale) = (position * scale, scale.scale_factor());
+        for run in buffer.layout_runs() {
+            let line = (run.line_y * scale).round() as i32;
+            for glyph in run.glyphs {
+                let at = glyph.physical((position.x, position.y), scale);
+                let own = glyph.color_opt.map(|color| color.as_rgba());
+                let [r, g, b, _] = color.into_rgba8();
+                let [r, g, b, a] = own.unwrap_or([r, g, b, 255]);
+                let drawn = self.glyphs.allocate(at.cache_key, [r, g, b], fonts);
+                if let Some((left, top, glyph)) = drawn {
+                    let (x, y) = (at.x + left, at.y - top + line);
+                    let opacity = color.a * f32::from(a) / 255.0;
+                    blit(pixels, x, y, glyph, opacity, clip);
+                }
             }
         }
     }
 
     pub fn trim_cache(&mut self) {
         self.cache.trim();
-        self.glyph_cache.trim();
+        self.glyphs.trim();
     }
-}
-
-fn draw(
-    font_system: &mut cosmic_text::FontSystem,
-    glyph_cache: &mut GlyphCache,
-    buffer: &cosmic_text::Buffer,
-    position: Point,
-    color: Color,
-    pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip: Area,
-    transformation: Transformation,
-) {
-    let position = position * transformation;
-    let scale = transformation.scale_factor();
-    for run in buffer.layout_runs() {
-        for glyph in run.glyphs {
-            let physical_glyph = glyph.physical((position.x, position.y), scale);
-            if let Some((buffer, placement)) = glyph_cache.allocate(
-                physical_glyph.cache_key,
-                glyph.color_opt.map(from_color).unwrap_or(color),
-                font_system,
-            ) {
-                let pixmap =
-                    tiny_skia::PixmapRef::from_bytes(buffer, placement.width, placement.height)
-                        .expect("Create glyph pixel map");
-                let opacity = color.a * glyph.color_opt.map_or(1.0, |c| c.a() as f32 / 255.0);
-                let x = physical_glyph.x + placement.left;
-                let y = physical_glyph.y - placement.top + (run.line_y * scale).round() as i32;
-                blit(pixels, x, y, pixmap, opacity, clip);
-            }
-        }
-    }
-}
-
-fn from_color(color: cosmic_text::Color) -> Color {
-    let [r, g, b, a] = color.as_rgba();
-    Color::from_rgba8(r, g, b, a as f32 / 255.0)
 }
 
 #[derive(Debug, Default)]
-struct GlyphCache {
-    entries: FxHashMap<
-        (cosmic_text::CacheKey, [u8; 3]),
-        (usize, Option<(Vec<u32>, cosmic_text::Placement)>),
-    >,
-    swash: Option<cosmic_text::SwashCache>,
-    trim_count: usize,
+struct Glyphs {
+    entries: FxHashMap<(CacheKey, [u8; 3]), (usize, Option<(i32, i32, Pixmap)>)>,
+    swash: Option<SwashCache>,
+    frame: usize,
 }
 
-impl GlyphCache {
-    const TRIM_INTERVAL: usize = 300;
-    const CAPACITY_LIMIT: usize = 16 * 1024;
-
+impl Glyphs {
     fn allocate(
         &mut self,
-        cache_key: cosmic_text::CacheKey,
-        color: Color,
-        font_system: &mut cosmic_text::FontSystem,
-    ) -> Option<(&[u8], cosmic_text::Placement)> {
-        let [r, g, b, _a] = color.into_rgba8();
-        let key = (cache_key, [r, g, b]);
-        let Self {
-            entries,
-            swash,
-            trim_count,
-        } = self;
-        let (seen, value) = entries.entry(key).or_insert_with(|| {
-            let mut render = || {
-                let swash = swash.get_or_insert_with(cosmic_text::SwashCache::new);
-                let image = swash.get_image_uncached(font_system, cache_key)?;
-                let glyph_size = image.placement.width as usize * image.placement.height as usize;
-                if glyph_size == 0 {
-                    return None;
+        key: CacheKey,
+        [r, g, b]: [u8; 3],
+        fonts: &mut FontSystem,
+    ) -> Option<&(i32, i32, Pixmap)> {
+        let mut render = || {
+            let swash = self.swash.get_or_insert_with(SwashCache::new);
+            let image = swash.get_image_uncached(fonts, key)?;
+            let size = IntSize::from_wh(image.placement.width, image.placement.height)?;
+            let data = match image.content {
+                SwashContent::Mask => {
+                    let pixels = image.data.iter().map(|&a| into_pixel([r, g, b, a]));
+                    pixels.flatten().collect()
                 }
-                let pixel = |r, g, b, a| {
-                    bytemuck::cast::<_, u32>(
-                        tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
-                    )
-                };
-                let buffer = match image.content {
-                    cosmic_text::SwashContent::Mask => {
-                        image.data.iter().map(|&a| pixel(r, g, b, a)).collect()
-                    }
-                    cosmic_text::SwashContent::Color => image
-                        .data
-                        .chunks_exact(4)
-                        .map(|c| pixel(c[0], c[1], c[2], c[3]))
-                        .collect(),
-                    cosmic_text::SwashContent::SubpixelMask => {
-                        vec![0; glyph_size]
-                    }
-                };
-                Some((buffer, image.placement))
+                SwashContent::Color => {
+                    let pixels = image.data.as_chunks().0.iter();
+                    pixels.flat_map(|&pixel| into_pixel(pixel)).collect()
+                }
+                SwashContent::SubpixelMask => return None,
             };
-            (*trim_count, render())
-        });
-        *seen = *trim_count;
-        let (buffer, placement) = value.as_ref()?;
-        Some((bytemuck::cast_slice(buffer), *placement))
+            let glyph = Pixmap::from_vec(data, size)?;
+            Some((image.placement.left, image.placement.top, glyph))
+        };
+        let entry = self.entries.entry((key, [r, g, b]));
+        let (seen, glyph) = entry.or_insert_with(|| (0, render()));
+        *seen = self.frame;
+        glyph.as_ref()
     }
 
-    pub fn trim(&mut self) {
-        self.trim_count += 1;
-        let age = if self.entries.len() >= Self::CAPACITY_LIMIT {
-            30
-        } else {
-            Self::TRIM_INTERVAL
+    fn trim(&mut self) {
+        self.frame += 1;
+        let age = match self.entries.len() {
+            0..16_384 => 300,
+            _ => 30,
         };
-        if self.trim_count.is_multiple_of(age) {
+        if self.frame.is_multiple_of(age) {
             self.entries
-                .retain(|_, (last, _)| self.trim_count - *last <= age);
+                .retain(|_, (seen, _)| self.frame - *seen <= age);
         }
     }
 }
 
 pub(crate) fn blit(
-    pixels: &mut tiny_skia::PixmapMut<'_>,
+    pixels: &mut PixmapMut<'_>,
     x: i32,
     y: i32,
-    glyph: tiny_skia::PixmapRef<'_>,
+    image: &Pixmap,
     opacity: f32,
-    clip: Area,
+    clip: Rectangle,
 ) {
     let (w, h) = (pixels.width() as i32, pixels.height() as i32);
-    let (gw, gh) = (glyph.width() as i32, glyph.height() as i32);
-    let (x0, x1) = (x.max(0).max(clip.left), (x + gw).min(w).min(clip.right));
-    let (y0, y1) = (y.max(0).max(clip.top), (y + gh).min(h).min(clip.bottom));
+    let (iw, ih) = (image.width() as i32, image.height() as i32);
+    let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
+    let (x0, x1) = (
+        x.max(0).max(clip.x as i32),
+        (x + iw).min(w).min(right as i32),
+    );
+    let (y0, y1) = (
+        y.max(0).max(clip.y as i32),
+        (y + ih).min(h).min(bottom as i32),
+    );
     if x0 >= x1 || y0 >= y1 {
         return;
     }
     let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
     let n = (x1 - x0) as usize * 4;
-    let (src, dst) = (glyph.data(), pixels.data_mut());
+    let (src, dst) = (image.data(), pixels.data_mut());
     for row in y0..y1 {
-        let s = ((row - y) * gw + x0 - x) as usize * 4;
+        let s = ((row - y) * iw + x0 - x) as usize * 4;
         let d = (row * w + x0) as usize * 4;
         let pairs = src[s..s + n]
             .chunks_exact(4)
@@ -325,56 +257,4 @@ pub(crate) fn blit(
             }
         }
     }
-}
-
-#[test]
-fn partial_redraw_does_not_darken_the_first_letter() {
-    use crate::core::text::Paragraph as _;
-    use crate::core::{Font, Pixels, Text as CoreText};
-    use crate::graphics::text::Paragraph;
-
-    let bytes = include_bytes!("../../../assets/fonts/Figtree-Regular.ttf");
-    font_system()
-        .write()
-        .expect("font system")
-        .load_font(bytes.as_slice().into());
-    let text = Paragraph::with_text(CoreText {
-        content: "Jan 1, 2025",
-        bounds: Size::new(160., 32.),
-        size: Pixels(14.),
-        font: Font::with_name("Figtree"),
-        line_height: Default::default(),
-        align_x: Alignment::Left,
-        align_y: alignment::Vertical::Top,
-        shaping: Default::default(),
-        wrapping: Default::default(),
-    });
-    let mut frame = tiny_skia::Pixmap::new(200, 48).expect("frame");
-    let pos = Point::new(20.75, 8.);
-    let paragraph = crate::graphics::Text::Paragraph {
-        paragraph: text.downgrade(),
-        position: pos,
-        color: Color::WHITE,
-        clip_bounds: Rectangle::INFINITE,
-        transformation: Transformation::IDENTITY,
-    };
-    let clip = Area {
-        left: 21,
-        top: 8,
-        right: 181,
-        bottom: 40,
-    };
-    Pipeline::default().draw(
-        &paragraph,
-        Transformation::IDENTITY,
-        &mut frame.as_mut(),
-        clip,
-    );
-    assert!(frame.pixels().iter().any(|p| p.alpha() > 0));
-    assert!(
-        frame
-            .pixels()
-            .chunks_exact(200)
-            .all(|row| row[..21].iter().all(|p| p.alpha() == 0))
-    );
 }
