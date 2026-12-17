@@ -1258,9 +1258,10 @@ def case_show():
     threads = []
     for _ in range(2):
         xdo("mousemove", 1100, 400, "sleep", 0.2, "key", "ctrl+w", "sleep", 0.5, *PARK)
+        assert sp.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)],
+                      stdout=sp.DEVNULL).returncode, "The window did not close."
         icon.Activate(1, 1, dbus_interface=TRAY_ICON)
-        old, win = win, find_window(app)
-        assert win != old, "The window did not close."
+        win = find_window(app)
         xdo("windowfocus", "--sync", win)
         wait_pixels(page, shown)
         names = [p.read_text() for p in Path(f"/proc/{app.pid}/task").glob("*/comm")]
@@ -1270,7 +1271,7 @@ def case_show():
     while x11.XPending(display):
         x11.XNextEvent(display, event)
         messages.append((event[0] & 0xFFFFFFFF, event[5], event[7], *event[8:10]))
-    assert messages.count((33, state, 1, *maximized)) == 1, "The window is not maximized again."
+    assert messages.count((33, state, 1, *maximized)) == 2, f"The window is not maximized again. {messages}"
     xdo("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
         "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
     bus.release_name(TRAY_WATCHER)

@@ -31,7 +31,7 @@ If you select **Remember password**, Navify stores the password in your system k
 
 ### Linux
 
-Navify needs ALSA and D-Bus. It uses Wayland when available and GTK 3 for client-side title bars when installed.
+Navify needs ALSA and D-Bus. It uses Wayland when available.
 On X11 without DRI3, Navify selects software rendering unless you specify a renderer.
 
 For background playback, enable the system tray in **Settings**. GNOME needs the AppIndicator extension.

@@ -8,6 +8,7 @@ const MIN_SIZE: Size = Size::new(800.0, 600.0);
 #[derive(Default)]
 pub(super) struct Window {
     pub(super) id: Option<window::Id>,
+    stays: bool,
     maximized: bool,
     pub(super) full_size: Option<(f32, f32)>,
 }
@@ -37,11 +38,17 @@ impl App {
         let scrolls = self.keep_scrolls();
         let handle = open.then(|id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
-                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-                _ => 0,
+                Ok(RawWindowHandle::Win32(h)) => (h.hwnd.get(), true),
+                Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => (0, true),
+                _ => (0, false),
             })
         });
-        let opened = handle.map(move |hwnd| task(move |a| a.opened(id, hwnd, minimize)));
+        let opened = handle.map(move |(hwnd, stays)| {
+            task(move |a| {
+                a.window.stays = stays;
+                a.opened(id, hwnd, minimize)
+            })
+        });
         opened.chain(scrolls)
     }
 
@@ -66,8 +73,7 @@ impl App {
             self.hidden = true;
             Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
         });
-        let maximize = self.window.maximized.then(|| window::maximize(id, true));
-        batch![minimize.flatten(), media, maximize]
+        batch![minimize.flatten(), media, self.maximize(id)]
     }
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
@@ -119,15 +125,15 @@ impl App {
         let id = self.window.id?;
         (self.hidden, self.full, self.window.full_size) = (true, false, None);
         (self.recording, self.hover) = (None, None);
-        let hide = if cfg!(windows) {
-            set_mode(id, Mode::Hidden)
-        } else {
-            self.window.id = None;
-            window::is_maximized(id).then(move |maximized| {
-                Task::done(act(move |a| a.window.maximized = maximized)).chain(window::close(id))
-            })
+        let hide = match self.window.stays {
+            true => set_mode(id, Mode::Hidden),
+            false => window::close(id),
         };
-        batch![hide, self.save()]
+        self.window.id.take_if(|_| !self.window.stays);
+        let hide = window::is_maximized(id)
+            .map(|maximized| act(move |a| a.window.maximized = maximized))
+            .chain(hide);
+        batch![hide, self.keep_scrolls(), self.save()]
     }
 
     pub(super) fn show_window(&mut self) -> Task<Message> {
@@ -135,10 +141,15 @@ impl App {
         let Some(id) = self.window.id else {
             return self.open(false);
         };
-        let show = cfg!(windows) && !self.full;
+        let show = self.window.stays && !self.full;
         Task::batch(show.then(|| set_mode(id, Mode::Windowed)))
             .chain(window::minimize(id, false))
+            .chain(Task::batch(self.maximize(id)))
             .chain(window::gain_focus(id))
+    }
+
+    fn maximize(&mut self, id: window::Id) -> Effect {
+        std::mem::take(&mut self.window.maximized).then(|| window::maximize(id, true))
     }
 
     pub(super) fn close_window(&mut self) -> Effect {
