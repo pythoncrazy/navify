@@ -78,7 +78,7 @@ impl App {
             Some(_) if self.playing => MediaPlayback::Playing { progress },
             Some(_) => MediaPlayback::Paused { progress },
         };
-        let metadata = !LINUX || new_song || new_art;
+        let metadata = new_song || new_art;
         let song = song.filter(|_| metadata).cloned();
         if new_song {
             (self.os.song, self.os.art) = (id.to_string(), None);
@@ -96,12 +96,13 @@ impl App {
             if metadata {
                 let song = song.as_ref();
                 let duration = song.map(|s| s.duration).filter(|&secs| secs > 0.0);
+                let text = |field: fn(&Song) -> &str| song.map(field).or((!LINUX).then_some(""));
                 media.set_metadata(media::MediaMetadata {
                     #[cfg(target_os = "linux")]
                     id: song.map(|s| &*s.id),
-                    title: song.map(|s| &*s.title),
-                    album: song.map(|s| &*s.album),
-                    artist: song.map(|s| &*s.artist),
+                    title: text(|s| &s.title),
+                    album: text(|s| &s.album),
+                    artist: text(|s| &s.artist),
                     cover_url: self.os.art.as_deref(),
                     duration: duration.map(Duration::from_secs_f32),
                 })?;
