@@ -113,7 +113,7 @@ impl State {
 
 fn properties(metadata: MediaMetadata) -> PropMap {
     let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-    let track = match metadata.id {
+    let track = match metadata.id.filter(|id| !id.is_empty()) {
         Some(id) => dbus::Path::from(format!("/org/navify/track/{}", hex(id))),
         None => "/org/mpris/MediaPlayer2/TrackList/NoTrack".into(),
     };
@@ -383,4 +383,19 @@ fn register(state: Shared) -> Crossroads {
     });
     crossroads.insert(PATH, &[root, player], state);
     crossroads
+}
+
+#[test]
+fn a_song_with_no_id_is_no_track() {
+    let metadata = MediaMetadata {
+        id: Some(""),
+        ..Default::default()
+    };
+    let track = properties(metadata)
+        .remove("mpris:trackid")
+        .expect("a track id");
+    assert_eq!(
+        track.0.as_str(),
+        Some("/org/mpris/MediaPlayer2/TrackList/NoTrack")
+    );
 }
