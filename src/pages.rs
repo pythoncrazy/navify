@@ -112,12 +112,8 @@ fn centered<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content).center_x(Fill).into()
 }
 
-fn note<'a>(
-    label: impl text::IntoFragment<'a>,
-    size: f32,
-    around: impl Into<Padding>,
-) -> Container<'a, Message> {
-    container(sub(label, size)).padding(around)
+fn note<'a>(label: impl text::IntoFragment<'a>, size: f32, around: impl Into<Padding>) -> El<'a> {
+    container(sub(label, size)).padding(around).into()
 }
 
 pub fn rule<'a>() -> El<'a> {
@@ -336,7 +332,7 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
         "lyrics" => Some(lyrics(app)),
         "settings" => Some(settings(app)),
         "profile" => profile(app),
-        _ => Some(note("This page does not exist.", 14.0, 40).into()),
+        _ => Some(note("This page does not exist.", 14.0, 40)),
     };
     if page.is_some() && app.covers.wait && !is_plain && app.covers.loading() {
         return (skeleton(app, route), None);

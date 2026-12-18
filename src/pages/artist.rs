@@ -166,13 +166,14 @@ pub(super) fn discography(app: &App) -> Option<El<'_>> {
     Some(list.push(Space::new().height(gap)).into())
 }
 
-fn release_head<'a>(app: &'a App, album: &'a Album, key: &str) -> El<'a> {
+fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
+    let key = &format!("album:{}", album.id);
     let play = icon(play_icon(app, is_current(app, key)), 14.0);
     let style = theme::btn([TEXT; 3], [BG; 3], 16.0);
     let play = square(play.color(BG).center(), 32.0, style, play_message(app, key));
     let heart = container(heart_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
     let tools = across![16; play, heart, container(dots(album_menu(album))).width(24)];
-    let open = Message::Nav(key.into());
+    let open = Message::Nav(key.clone());
     let width = app.main_w() - 3.0 * PAD - 168.0;
     let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
     let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
@@ -180,12 +181,7 @@ fn release_head<'a>(app: &'a App, album: &'a Album, key: &str) -> El<'a> {
     let info = down![8; name, sub(meta, 14.0), vertical(), tools].padding(padding::bottom(8));
     let art = btn(cover(app, &album.cover, COVER, false), open);
     let head = row![art, info].spacing(PAD).height(COVER);
-    head.padding(padding::left(PAD + 32.0).right(PAD)).into()
-}
-
-fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
-    let key = format!("album:{}", album.id);
-    let songs = app.data::<AlbumPage>(&key).map(|(_, songs)| &songs[..]);
+    let songs = app.data::<AlbumPage>(key).map(|(_, songs)| &songs[..]);
     let songs = songs.filter(|songs| !songs.is_empty());
     let count = songs.map_or(album.song_count as usize, <[Song]>::len);
     let mut columns = columns(app, true, false, count);
@@ -196,11 +192,11 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
             let bones = across![16; bone(16.0, 14.0, 4.0), bone(240.0, 14.0, 4.0)];
             return bones.padding([0.0, PAD + 16.0]).height(app.row_h()).into();
         };
-        let row = track(app, &songs[n], n, &key, columns);
+        let row = track(app, &songs[n], n, key, columns);
         container(row).padding([0.0, PAD]).into()
     });
     down![0;
-        release_head(app, album, &key), Space::new().height(UNDER_COVER),
+        head.padding(padding::left(PAD + 32.0).right(PAD)), Space::new().height(UNDER_COVER),
         table_head(app, columns, 16.0), rows, Space::new().height(RELEASE_GAP)
     ]
     .into()
@@ -215,9 +211,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let columns = Columns {
         title: plays_end - 186.0,
         second: 120.0,
-        added: 0.0,
-        number: 18.0,
-        has_numbers: false,
+        ..columns(app, false, false, 0)
     };
     let right = either(latest.is_some(), 0.0, PAD);
     let shown = &songs[..songs.len().min(either(all, 10, 5))];

@@ -357,7 +357,7 @@ pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> 
     let rows = track_rows(app, &songs, columns);
     let none = (loaded && songs.is_empty() && !is_new).then(|| -> El<'a> {
         if !liked {
-            return note("There are no songs to show.", 16.0, PAD).into();
+            return note("There are no songs to show.", 16.0, PAD);
         }
         let title = bold("Songs that you like show here", 32.0);
         let hint = txt("To save a song, click the plus icon.", 16.0);

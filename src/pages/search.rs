@@ -120,16 +120,14 @@ impl<'a> Found<'a> {
         let dot = either(self.by.is_empty(), "", DOT);
         format!("{}{dot}{}", KINDS[self.kind], self.by)
     }
-    fn save_btn(&self, app: &App) -> El<'a> {
-        heart_btn(app, self.kind, self.id, self.starred, 16.0)
-    }
 }
 
 fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let lines = down![2; ell(found.name, width - 324.0, 24.0, Bold), sub(found.line(), 14.0)];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
     let play = square(glyph, 48.0, theme::accent(1.0), found.play.clone());
-    let tools = across![16; found.save_btn(app), grow(play, 1.0)];
+    let heart = heart_btn(app, found.kind, found.id, found.starred, 16.0);
+    let tools = across![16; heart, grow(play, 1.0)];
     let art = cover(app, found.cover, 72.0, found.kind == ARTIST);
     let line = across![24; art, lines.width(Fill), tools];
     let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);
@@ -152,7 +150,8 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
         focus_btn(icon_btn(icon::DOTS, 16.0, open.clone()), open, 16.0)
     });
-    let tools = container(across![8; dots, found.save_btn(app)]).align_right(80);
+    let heart = heart_btn(app, found.kind, found.id, found.starred, 16.0);
+    let tools = container(across![8; dots, heart]).align_right(80);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(FillPortion(7));
     let line = across![16; lead.width(FillPortion(30)), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));
@@ -230,11 +229,11 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 let rows = Column::with_children(rows).padding([0.0, PAD]);
                 down![0; table_head(app, columns, 16.0), rows].into()
             }
-            Some(_) => none("No lyrics contain these words.").into(),
-            None => none(&app.lyrics.0).into(),
+            Some(_) => none("No lyrics contain these words."),
+            None => none(&app.lyrics.0),
         },
         0 if nothing => no_results(find),
-        tab if counts[tab.min(4)] == 0 => none("There are no results to show.").into(),
+        tab if counts[tab.min(4)] == 0 => none("There are no results to show."),
         1 => {
             let columns = columns(app, true, false, songs.len());
             let rows = song_rows(app, songs, columns).padding([0.0, PAD]);

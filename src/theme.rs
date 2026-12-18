@@ -170,15 +170,12 @@ pub fn saved<'a>(on: bool, size: f32) -> Text<'a> {
     icon(either(size > 16.0, big, save), size).color_maybe(on.then_some(ACCENT))
 }
 
-pub mod fill {
-    pub const HEART: char = '\u{e2a8}';
-    pub const CARET: char = '\u{e136}';
-    pub const CARET_UP: char = '\u{e13c}';
-    pub const PIN: char = '\u{e3e2}';
-}
-
 macro_rules! icons {
     ($($name:ident $glyph:literal)*) => { $(pub const $name: char = $glyph;)* };
+}
+
+pub mod fill {
+    icons! { HEART '\u{e2a8}'  CARET '\u{e136}'  CARET_UP '\u{e13c}'  PIN '\u{e3e2}' }
 }
 
 pub mod icon {
