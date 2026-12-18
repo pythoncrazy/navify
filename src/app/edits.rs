@@ -264,10 +264,7 @@ impl App {
         let songs: Vec<Song> = songs.cloned().collect();
         let (count, missing) = (add.len() as u32, songs.len() < add.len());
         let duration: f32 = songs.iter().map(|s| s.duration).sum();
-        let (songs, unknown) = match missing {
-            true => (Vec::new(), (count, duration)),
-            false => (songs, (0, 0.0)),
-        };
+        let (songs, unknown) = either(missing, (Vec::new(), (count, duration)), (songs, (0, 0.0)));
         let old = self.stale.contains(&key) || self.pending.contains(&format!("{key}#0"));
         let page = self.data::<PlaylistPage>(&key);
         let page = page.filter(|_| old && !rm.is_empty());
