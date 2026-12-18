@@ -113,7 +113,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
         if song.url.is_empty() {
             return track(app, song, n, key, columns);
         }
-        let play = Message::Play(vec![song.clone()], 0, song.title.to_string());
+        let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
         line(icon::RADIO, &song.title, &song.url, play)
     });
     let title = container(ell(name, width, 32.0, Bold)).height(DIR_Y);

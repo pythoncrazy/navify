@@ -179,7 +179,7 @@ pub enum Message {
     Forward,
     Scrolled(f32, f32, f32),
     Search(String),
-    Play(Vec<Song>, usize, String),
+    Play(Vec<Song>, usize, String, f32),
     PlayQueue(usize),
     Toggle,
     Prev,
@@ -572,9 +572,9 @@ impl App {
                 divider.is_none().then(|| self.persist())
             }
 
-            Message::Play(songs, i, source) => {
+            Message::Play(songs, i, source, at) => {
                 self.queue_page.clear();
-                self.start(songs.into(), source, Some(i), self.shuffle.is_some())
+                self.start(songs.into(), source, Some(i), self.shuffle.is_some(), at)
             }
             Message::PlayPage(key, mode) => self.play_from(key, mode, None),
             Message::PlayAt(key, row) => self.play_from(key, 0, Some(row)),

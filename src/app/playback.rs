@@ -1,3 +1,4 @@
+use crate::api::Lyrics;
 use navify_audio::{Event, Player, Track};
 
 use super::*;
@@ -89,6 +90,7 @@ impl App {
         source: String,
         row: Option<usize>,
         shuffled: bool,
+        at: f32,
     ) -> Effect {
         let done = self.listen(false);
         let filtered = !queue.is_empty();
@@ -110,7 +112,7 @@ impl App {
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
-        batch![done, self.play_index(either(shuffled, 0, first), 0.0)]
+        batch![done, self.play_index(either(shuffled, 0, first), at)]
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
@@ -223,24 +225,52 @@ impl App {
         batch![listen, self.save_queue()]
     }
 
-    pub(crate) fn play_line(&mut self, key: &str, row: usize, at: Option<f32>) -> Effect {
-        let (songs, source) = self.songs_of(key)?;
-        let id = songs.get(row)?.id.clone();
-        let playing = |a: &App| a.loaded && a.current_song().is_some_and(|s| s.id == id);
-        let play = match playing(self) {
-            true => (!self.playing)
-                .then(|| self.handle(Message::Toggle))
-                .flatten(),
-            false => {
-                let list = songs.iter().cloned().collect();
-                self.handle(Message::Play(list, row, source.to_owned()))
-            }
-        };
-        if !playing(self) {
-            return play;
+    pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
+        let (source, songs, shown) = self.data::<LyricHits>(key)?.clone();
+        let (song, (at, words)) = (songs.get(row)?.clone(), shown.get(row)?);
+        let mut at = *at;
+        let words = words.iter().map(|(word, _)| word.as_str());
+        let text = words.collect::<Vec<_>>().join(" ");
+        let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
+        let lyrics = format!("lyrics:{}", song.id);
+        let all = self.data::<Vec<Lyrics>>(&lyrics);
+        let pane = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
+        let lag = self.cfg.settings.lyrics_offset;
+        if let Some(pane) = pane {
+            let shared = |line: &str| {
+                let line = crate::api::fold(line);
+                let words = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
+                (line == want, words.count())
+            };
+            let lines = pane.lines.iter().enumerate();
+            let lines = lines.filter_map(|(n, (time, line))| Some((n, (*time)?, shared(line))));
+            let best = lines.max_by_key(|&(n, _, score)| (score, std::cmp::Reverse(n)));
+            let best = best.filter(|(_, _, (_, words))| *words > 0);
+            at = best.map(|(_, time, _)| (time as i64 - pane.offset) as f32 / 1000.0 + lag);
+        } else if all.is_none() && at.is_none() && wait {
+            let (key, id) = (key.to_owned(), song.id.clone());
+            let load = |s: Session| async move { s.lyrics(&id).await };
+            return self.ask(load, move |a, all| {
+                let all = all.map(|all| Arc::new(all) as AnyData);
+                let put = a.page_loaded(lyrics, 0, all.map_err(|e| e.to_string()));
+                batch![put, a.play_line(&key, row, false)]
+            });
+        } else {
+            at = at.map(|at| at + lag);
         }
-        let seek = at.and_then(|at| self.seek(at));
-        batch![play, seek, self.handle(Message::Nav("lyrics".into()))]
+        let at = at.map(|at| at.max(0.0));
+        let play = match self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
+            true => {
+                let seek = at.and_then(|at| self.seek(at));
+                batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
+            }
+            false => self.handle(Message::Play(songs, row, source, at.unwrap_or(0.0))),
+        };
+        let nav = self
+            .modal
+            .is_none()
+            .then(|| self.handle(Message::Nav("lyrics".into())));
+        batch![play, nav.flatten()]
     }
 
     pub(super) fn seek(&mut self, position: f32) -> Effect {
@@ -422,7 +452,7 @@ impl App {
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
                 let source = source.to_owned();
                 self.queue_page.clone_from(&key);
-                let now = self.start(queue, source, row, shuffled);
+                let now = self.start(queue, source, row, shuffled, 0.0);
                 if !partial {
                     return now;
                 }
@@ -440,7 +470,13 @@ impl App {
                 return a.add_to_queue(songs, next);
             }
             a.queue_page = queue_page;
-            a.start(songs.into(), source, row, mode == 1 || a.shuffle.is_some())
+            a.start(
+                songs.into(),
+                source,
+                row,
+                mode == 1 || a.shuffle.is_some(),
+                0.0,
+            )
         };
         self.load_songs(key, !add, false, NOTHING_TO_PLAY, "Could not play.", play)
     }
@@ -483,7 +519,7 @@ impl App {
         let play = move |a: &mut App, songs: Vec<Song>| match songs.is_empty() {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),
-            false => a.handle(Message::Play(songs, 0, "Radio".into())),
+            false => a.handle(Message::Play(songs, 0, "Radio".into(), 0.0)),
         };
         self.call(load, "Could not start the radio.", play)
     }

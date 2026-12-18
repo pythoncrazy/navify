@@ -106,6 +106,7 @@ macro_rules! stored {
             "top" => $m!(Vec<Song>),
             "info" => $m!(Info),
             "lists" => $m!(Lists),
+            "lyrics" => $m!(Vec<crate::api::Lyrics>),
             _ => None,
         }
     };

@@ -495,7 +495,7 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
 #[tokio::test]
 async fn failed_scrobbles_do_not_count() {
     let mut a = test_app();
-    let _ = a.update(Message::Play(songs("a"), 0, "t".into()));
+    let _ = a.update(Message::Play(songs("a"), 0, "t".into(), 0.0));
     a.listening.heard = 60.0;
     let sent = a.listen(false);
     assert_eq!(a.plays["a"], 1);
@@ -804,7 +804,7 @@ async fn stations_have_no_restart_and_no_place_in_playlists() {
     let mut a = test_app();
     let mut v = songs("ab");
     v[1].url = "http://127.0.0.1:9/radio".into();
-    let _ = a.update(Message::Play(v, 1, String::new()));
+    let _ = a.update(Message::Play(v, 1, String::new(), 0.0));
     a.position = 9.0;
     assert_eq!(playing(send(&mut a, [Message::Prev])), "a");
     assert_eq!(ids(crate::pages::add_songs(&a)), "a");
@@ -838,7 +838,7 @@ fn blocking_work_at_quit_does_not_panic() {
 #[tokio::test]
 async fn the_sleep_timer_stops_playback() {
     let mut a = test_app();
-    let _ = a.update(Message::Play(songs("abc"), 0, String::new()));
+    let _ = a.update(Message::Play(songs("abc"), 0, String::new(), 0.0));
     let old = a.sleep(Some(1));
     let stop = a.sleep(Some(2));
     drain(&mut a, old, |_| false).await;
@@ -863,7 +863,7 @@ async fn a_resume_after_a_playback_error_keeps_the_listened_time() {
         duration: 600.0,
         ..song("a")
     };
-    let _ = a.update(Message::Play(vec![long], 0, String::new()));
+    let _ = a.update(Message::Play(vec![long], 0, String::new(), 0.0));
     a.listening.heard = 250.0;
     drop(a.listen(true));
     assert!(a.listening.sent);
@@ -882,7 +882,12 @@ async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
         duration: 600.0,
         ..song(id)
     };
-    let _ = a.update(Message::Play(vec![long("a"), long("b")], 0, String::new()));
+    let _ = a.update(Message::Play(
+        vec![long("a"), long("b")],
+        0,
+        String::new(),
+        0.0,
+    ));
     a.listening.heard = 250.0;
     drop(a.listen(true));
     drop(a.halt());
@@ -891,7 +896,7 @@ async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
     drop(a.halt());
     a.position = 95.0;
     a.cfg.settings.queue_skip = "B".into();
-    let _ = a.update(Message::Play(vec![long("b")], 0, String::new()));
+    let _ = a.update(Message::Play(vec![long("b")], 0, String::new(), 0.0));
     assert!(a.queue.is_empty() && a.position == 0.0);
     a.queue = vec![Song {
         duration: 0.0,
@@ -907,12 +912,12 @@ async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
 #[tokio::test]
 async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let mut a = test_app();
-    let play = Message::Play(songs("abc"), 0, String::new());
+    let play = Message::Play(songs("abc"), 0, String::new(), 0.0);
     send(&mut a, [play, Message::RemoveFromQueue(1)]);
     let n = a.player.as_ref().map_or(0, |p| p.plays());
     let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
     assert_eq!(playing(&a), "c");
-    let play = Message::Play(songs("abcb"), 0, String::new());
+    let play = Message::Play(songs("abcb"), 0, String::new(), 0.0);
     send(&mut a, [play, Message::RemoveFromQueue(1)]);
     let n = a.player.as_ref().map_or(0, |p| p.plays());
     let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
@@ -1055,6 +1060,30 @@ async fn a_restart_keeps_the_shuffle_order() {
 }
 
 #[tokio::test]
+async fn the_lyrics_stay_on_disk_after_a_restart() {
+    let mut a = test_app();
+    let lines = vec![(Some(9000), "Hold on".to_string()), (None, String::new())];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 500,
+        lines,
+    };
+    put(&mut a, "lyrics:e", vec![lyrics]);
+    let save = a.save();
+    drain(&mut a, save, |_| false).await;
+    let pages = super::cache::load_pages("x").expect("saved pages");
+    let (_, page) = &pages["lyrics:e"];
+    let saved = page
+        .downcast_ref::<Vec<crate::api::Lyrics>>()
+        .expect("lyrics");
+    assert_eq!((saved[0].synced, saved[0].offset), (true, 500));
+    assert_eq!(
+        saved[0].lines,
+        [(Some(9000), "Hold on".into()), (None, String::new())]
+    );
+}
+
+#[tokio::test]
 async fn a_server_change_keeps_shuffle_and_repeat() {
     let mut a = test_app();
     a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
@@ -1164,7 +1193,7 @@ fn page_navigation_keeps_rows_and_artist_data() {
 #[tokio::test]
 async fn shuffle_keeps_the_current_song() {
     let mut a = player_app();
-    let play = |ids, i| Message::Play(songs(ids), i, "t".into());
+    let play = |ids, i| Message::Play(songs(ids), i, "t".into(), 0.0);
     assert_eq!(playing(send(&mut a, [play("abcdef", 3)])), "d");
     assert_eq!(playing(send(&mut a, [Message::Shuffle])), "d");
     assert_eq!(playing(send(&mut a, [play("abcdef", 2)])), "c");
@@ -1248,7 +1277,7 @@ async fn log_out_clears_the_play_state() {
         (song.duration, song.play_count) = (0.5, 4);
     }
     for _ in 0..2 {
-        let _ = a.update(Message::Play(songs.clone(), 1, "t".into()));
+        let _ = a.update(Message::Play(songs.clone(), 1, "t".into(), 0.0));
         tokio::time::sleep(Duration::from_millis(300)).await;
         let _ = a.update(Message::Toggle);
     }
@@ -1302,11 +1331,11 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
     songs.iter_mut().for_each(|s| s.duration = 0.0);
     songs[1].title = "b (Live)".into();
     a.cfg.settings.queue_skip = " live ,".into();
-    let _ = a.update(Message::Play(songs.clone(), 2, "t".into()));
+    let _ = a.update(Message::Play(songs.clone(), 2, "t".into(), 0.0));
     assert_eq!(a.queue.len(), 2);
     assert_eq!(playing(&a), "c");
     a.cfg.settings.confirm_queue = true;
-    let _ = a.update(Message::Play(songs, 0, "u".into()));
+    let _ = a.update(Message::Play(songs, 0, "u".into(), 0.0));
     assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))) && playing(&a) == "c");
     let _ = a.update(Message::Confirm);
     assert!(a.modal.is_none() && playing(&a) == "a");
@@ -1335,7 +1364,7 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
 #[tokio::test]
 async fn queue_and_pages_stay_in_order() {
     let mut a = player_app();
-    let play = Message::Play(songs("abcdef"), 1, "t".into());
+    let play = Message::Play(songs("abcdef"), 1, "t".into(), 0.0);
     let next = Message::Queue(songs("xy"), true);
     assert_eq!(
         queue(send(
@@ -1346,7 +1375,7 @@ async fn queue_and_pages_stay_in_order() {
     );
     assert_eq!(playing(send(&mut a, [Message::Next(true)])), "x");
     a.cfg.settings.queue_skip = "a,b,c,d,e,f".into();
-    let play = Message::Play(songs("abc"), 0, "t".into());
+    let play = Message::Play(songs("abc"), 0, "t".into(), 0.0);
     let last = Message::Queue(songs("z"), false);
     send(&mut a, [Message::Shuffle, play, last]);
     assert!(queue(&a) == "z" && a.shuffle.as_ref().is_some_and(|o| o.len() == 1));
@@ -1585,7 +1614,7 @@ async fn playback_does_not_count_a_track_before_it_starts() {
     let mut a = test_app();
     a.cfg.settings.crossfade_secs = 12.0;
     let short = item(json!({"id": "short", "duration": 3}));
-    let _ = a.update(Message::Play(vec![short], 0, String::new()));
+    let _ = a.update(Message::Play(vec![short], 0, String::new(), 0.0));
     assert!(!a.plays.contains_key("short"));
     let _ = a.q_clear();
     assert!(a.plays.is_empty());
@@ -1805,12 +1834,22 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
                 .collect();
             json!([{"line": lines}]).to_string()
         };
+        let plain = |text: &str| json!([{"line": [{"value": text}]}]).to_string();
+        let pane = [
+            (2000, "Wait"),
+            (9000, "I told him, hold on and passed my phone to my son"),
+        ];
+        let pane = pane.map(|(start, value)| json!({"start": start, "value": value}));
+        let pane = json!({"structuredLyrics": [{"synced": true, "offset": 500, "line": pane}]});
         let rows = match head.contains("_start=0") {
+            _ if head.contains("getLyricsBySongId") && head.contains("id=e") => {
+                json!({"subsonic-response": {"status": "ok", "lyricsList": pane}})
+            }
             true => json!([
                 {"id": "a", "lyrics": lyric("Hello darkness,|my old friend|I've come")},
                 {"id": "b", "lyrics": lyric("My dark friend\nLight")},
                 {"id": "d", "lyrics": lyric("Friend, you are old|An old friend")},
-                {"id": "e", "lyrics": lyric("I told him, \"Hold on,\" and passed my phone to my son")},
+                {"id": "e", "lyrics": plain("Wait\nI told him, \"Hold on,\" and passed my phone to my son")},
                 {"id": "c"}
             ]),
             false => json!([]),
@@ -1865,8 +1904,16 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     let key = "words:old friend";
     let (_, found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
     assert_eq!((&*found[1].id, shown[1].0), ("d", Some(1.0)));
-    let _ = a.update(task(move |a| a.play_line(key, 1, Some(1.0))));
-    assert!(playing(&a) == "d" && a.position == 1.0 && a.route == "lyrics");
+    a.cfg.settings.lyrics_offset = 0.25;
+    let _ = a.update(task(move |a| a.play_line(key, 1, true)));
+    assert!(playing(&a) == "d" && a.position == 1.25 && a.route == "lyrics");
+    let _ = a.update(Message::Nav("home".into()));
+    let session = a.session.as_mut().expect("a session");
+    session.server.ext = vec!["songLyrics".into()];
+    let t = a.update(task(|a| a.play_line("words:hold on", 0, true)));
+    drain(&mut a, Some(t), |a| a.route == "lyrics").await;
+    assert!(playing(&a) == "e" && a.position == 8.75, "{}", a.position);
+    assert!(a.cache.contains_key("lyrics:e"));
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
     let t = a.request("words:my", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:my")).await;

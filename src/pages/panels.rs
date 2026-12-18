@@ -146,7 +146,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let is_playing = || app.current_song().is_some_and(|s| s.id == song.id);
     let current = place.map_or_else(is_playing, |n| n == app.index);
     let tag = place.map_or_else(|| format!("q:{song:p}"), |n| format!("q{}", n - app.index));
-    let again = || Message::Play(vec![song.clone()], 0, "Recently played".into());
+    let again = || Message::Play(vec![song.clone()], 0, "Recently played".into(), 0.0);
     let play = place.map_or_else(again, Message::PlayQueue);
     let play = either(current, Message::Toggle, play);
     let hot = hovered(app, &tag);
