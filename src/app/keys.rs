@@ -137,12 +137,8 @@ impl App {
 }
 
 pub type KeyAction = (&'static str, &'static str, &'static str, fn() -> Message);
-pub const KEY_GROUPS: [(&str, usize); 4] = [
-    ("Basic", 11),
-    ("Playback", 10),
-    ("Navigation", 4),
-    ("Layout", 3),
-];
+pub const KEY_GROUPS: [(&str, usize); 4] =
+    crate::theme::pairs! { "Basic" => 11, "Playback" => 10, "Navigation" => 4, "Layout" => 3 };
 
 macro_rules! keys {
     ($($id:literal, $label:literal, $combo:literal => $message:expr;)+) => {

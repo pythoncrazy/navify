@@ -23,20 +23,15 @@ impl App {
         };
         let controls = media::MediaControls::new(config);
         match controls.and_then(|mut c| c.attach(send).map(|()| c)) {
-            Ok(controls) => {
-                (self.media, self.os) = (Some(controls), Default::default());
-                None
-            }
-            Err(e) => Some(self.toast(&format!("Media controls are not available. {e:?}"))),
+            Ok(controls) => (self.media, self.os) = (Some(controls), Default::default()),
+            Err(e) => return Some(self.toast(&format!("Media controls are not available. {e:?}"))),
         }
+        None
     }
 
     fn media_event(&mut self, event: MediaControlEvent) -> Effect {
         use media::{MediaControlEvent as E, SeekDirection};
-        let sign = |direction| match direction {
-            SeekDirection::Forward => 1.0,
-            SeekDirection::Backward => -1.0,
-        };
+        let sign = |direction| either(matches!(direction, SeekDirection::Forward), 1.0, -1.0);
         let message = match event {
             E::Toggle => Message::Toggle,
             E::Play if !self.playing => Message::Toggle,
