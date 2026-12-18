@@ -563,7 +563,12 @@ impl App {
                 crate::api::trim();
             }
             let write = || config::write(&crate::api::cache_dir(name), &bytes, false);
-            anyhow::Ok(save_newest(either(index, 1, 2), n, write)?)
+            let file = match name {
+                "index" => 1,
+                "data" => 2,
+                _ => 3,
+            };
+            anyhow::Ok(save_newest(file, n, write)?)
         };
         Some(blocking("Could not save the cache. ", save))
     }

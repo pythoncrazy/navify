@@ -162,11 +162,18 @@ impl App {
         batch![done.then(|_| iced::exit()), late]
     }
 
-    fn save(&mut self) -> Effect {
+    pub(super) fn save(&mut self) -> Effect {
         let queue = self.save_queue();
         let cache = self.cache.clone();
         let pages = self.save_snapshot("data", 0, String::new(), || saved_pages(cache));
-        batch![queue, self.persist(), pages]
+        let hash = queue_hash(&self.queue);
+        let order = self
+            .shuffle
+            .clone()
+            .filter(|o| self.cfg.settings.queue_sync && !o.is_empty());
+        let order =
+            order.and_then(|o| self.save_snapshot("order", 0, String::new(), move || (hash, o)));
+        batch![queue, self.persist(), pages, order]
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {

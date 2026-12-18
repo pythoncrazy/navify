@@ -143,7 +143,7 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
 static SAVES: AtomicU64 = AtomicU64::new(1);
 
 fn save_newest<E>(file: usize, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
-    static SAVED: [Mutex<u64>; 3] = [const { Mutex::new(0) }; 3];
+    static SAVED: [Mutex<u64>; 4] = [const { Mutex::new(0) }; 4];
     let mut saved = SAVED[file].lock().expect("save lock");
     if n > *saved {
         save()?;

@@ -134,6 +134,12 @@ pub(super) fn row32(i: usize) -> u32 {
     u32::try_from(i).expect("queue size")
 }
 
+pub(super) fn queue_hash(queue: &Queue) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let ids: Vec<&str> = queue.iter().map(|s| &*s.id).collect();
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(ids)
+}
+
 pub(super) fn shuffle(rows: std::ops::Range<usize>, first: usize) -> Vec<u32> {
     let mut order: Vec<u32> = rows.map(row32).collect();
     fastrand::shuffle(&mut order);
@@ -334,19 +340,26 @@ impl App {
         let (seq, lock) = (self.play_seq, self.save_lock());
         let load = |s: Session| async move {
             let _saved = lock.lock().await;
-            s.play_queue().await
+            let id = s.server.id.clone();
+            let order = off(move || read_snapshot::<(u64, Vec<u32>)>("order", &id, 0)).await;
+            Ok((s.play_queue().await?, order.map(|saved| saved.data)))
         };
-        let set = move |a: &mut App, (songs, index, position): (Vec<Song>, usize, u64)| {
+        type Saved = ((Vec<Song>, usize, u64), Option<(u64, Vec<u32>)>);
+        let set = move |a: &mut App, ((songs, index, position), order): Saved| {
             if seq != a.play_seq || !a.cfg.settings.queue_sync {
                 return None;
             }
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
                 (a.index, a.position) = (index, position as f32 / 1000.0);
-                if let Some(order) = &mut a.shuffle {
-                    *order = shuffle(0..songs.len(), index);
-                    a.index = 0;
-                }
                 a.queue = songs.into();
+                if a.shuffle.is_some() {
+                    let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
+                    let order = order.filter(|(saved, order)| *saved == hash && order.len() == n);
+                    let at = |order: &Vec<u32>| order.iter().position(|&row| row as usize == index);
+                    let order = order.and_then(|(_, order)| Some((at(&order)?, order)));
+                    let order = order.unwrap_or_else(|| (0, shuffle(0..n, index)));
+                    (a.index, a.shuffle) = (order.0, Some(order.1));
+                }
                 a.ready(false);
             }
             Some(a.about())

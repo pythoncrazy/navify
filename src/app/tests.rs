@@ -802,6 +802,29 @@ async fn the_active_server_keeps_its_new_token() {
 }
 
 #[tokio::test]
+async fn a_restart_keeps_the_shuffle_order() {
+    let url = serve(|_| {
+        let entry: Vec<_> = "abcde"
+            .chars()
+            .map(|id| json!({"id": id.to_string()}))
+            .collect();
+        let queue = json!({"entry": entry, "current": "c"});
+        let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.queue_sync = true;
+    (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
+    let save = a.save();
+    drain(&mut a, save, |_| false).await;
+    (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
+    let restore = a.restore();
+    drain(&mut a, restore, |a| !a.queue.is_empty()).await;
+    assert_eq!(a.shuffle, Some(vec![2, 4, 0, 1, 3]));
+    assert_eq!((a.index, playing(&a)), (0, "c"));
+}
+
+#[tokio::test]
 async fn a_server_change_keeps_shuffle_and_repeat() {
     let mut a = test_app();
     a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
