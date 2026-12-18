@@ -106,9 +106,7 @@ impl App {
             return None;
         }
         let size = (width * self.scale(), height * self.scale());
-        if !self.full {
-            self.cfg.settings.maximized = maximized;
-        }
+        self.cfg.settings.maximized = either(self.full, self.cfg.settings.maximized, maximized);
         if self.full || maximized {
             self.window.size = Some(size);
         } else {

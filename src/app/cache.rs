@@ -450,9 +450,7 @@ impl App {
     }
 
     pub(super) fn edit<T: Shared>(&mut self, key: &str, edit: impl FnOnce(&mut T)) {
-        if key == "lib" {
-            self.sidebar.take();
-        }
+        self.sidebar.borrow_mut().take_if(|_| key == "lib");
         if self.playlist_view.route == key {
             self.playlist_view.page = 0;
         }
@@ -652,7 +650,6 @@ impl App {
     ) -> Effect {
         use flate2::{Compression, write::DeflateEncoder};
         let server = self.session.as_ref()?.server.id.clone();
-        let index = name == "index";
         let n = SAVES.fetch_add(1, Relaxed);
         let save = move || {
             let deflate = DeflateEncoder::new(Vec::new(), Compression::default());
@@ -667,7 +664,7 @@ impl App {
             serde_json::to_writer(&mut writer, &snapshot)?;
             drop(snapshot);
             let bytes = writer.into_inner()?.finish()?;
-            if index {
+            if name == "index" {
                 crate::api::trim();
             }
             let write = || config::write(&crate::api::cache_dir(name), &bytes, false);

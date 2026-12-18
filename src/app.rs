@@ -452,9 +452,7 @@ impl App {
     fn open_panel(&mut self, panel: u8) -> Effect {
         self.queue_y = Default::default();
         self.panel = if self.panel == panel { 0 } else { panel };
-        if self.panel != panel::ADD {
-            self.song_finder = None;
-        }
+        self.song_finder.take_if(|_| self.panel != panel::ADD);
         let devices = (self.panel == panel::DEVICES).then(scan_devices);
         let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
         batch![self.about(), self.panel_changed(), devices, find]

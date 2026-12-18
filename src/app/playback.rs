@@ -424,9 +424,7 @@ impl App {
     pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
         let mode = either(mode > 0, mode, self.cfg.settings.play_mode);
         let (shuffled, add, next) = (mode == 1 || self.shuffle.is_some(), mode >= 2, mode == 3);
-        if row.is_none() {
-            self.menu = None;
-        }
+        self.menu.take_if(|_| row.is_none());
         if let Some((list, source)) = self.songs_of(&key) {
             if let Some(row) = row {
                 let song = list.get(row).filter(|s| !s.is_dir)?;
@@ -524,9 +522,7 @@ impl App {
         let (songs, _) = self.songs_of(artist.as_deref().unwrap_or(key))?;
         let song = songs.get(row).filter(|s| s.url.is_empty())?;
         let (track, target) = (self.track(song), Some(target.clone()));
-        if on_row {
-            self.warm.aim = None;
-        }
+        self.warm.aim.take_if(|_| on_row);
         self.warm.opened.clone_from(&target);
         let open = move |a: &mut App| {
             if a.warm.opened == target {

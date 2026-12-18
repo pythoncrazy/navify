@@ -115,9 +115,7 @@ impl App {
             Ok::<_, media::Error>(())
         };
         let Err(e) = send() else { return art };
-        if LINUX {
-            self.media = None;
-        }
+        self.media.take_if(|_| LINUX);
         let note = format!("Could not update the media controls. {e:?}");
         batch![art, self.toast(&note)]
     }
