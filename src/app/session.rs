@@ -208,6 +208,7 @@ impl App {
         clear!(starred, other_stars, ratings, writes, busy, dirty);
         clear!(cache, seeds, stale, pending, asked, covers, warm);
         clear!(catalog, catalog_at, home_wait, renewal);
+        self.lyrics.0.clear();
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);
         clear!(menu, modal, recording, hover, selection, picked);

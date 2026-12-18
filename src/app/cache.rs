@@ -235,13 +235,17 @@ async fn fetch(
         "song" => Arc::new(s.song(arg).await?),
         "search" => Arc::new(s.search(arg, 20).await?),
         "words" => {
-            let data = old.and_then(|old| old.downcast::<Trio>().ok());
-            let data = data.context("The library index did not load.")?;
+            let old = old.and_then(|old| old.downcast::<(Arc<Trio>, String)>().ok());
+            let (data, head) =
+                Arc::unwrap_or_clone(old.context("The library index did not load.")?);
             let (path, query) = (crate::api::cache_dir("lyrics"), crate::api::fold(arg));
             let find = move || -> anyhow::Result<HashMap<String, bool>> {
-                let file = std::fs::File::open(path).context("The lyrics did not load.")?;
+                let file = std::fs::File::open(path).context("The lyrics are not ready.")?;
+                let mut lines = std::io::BufRead::lines(std::io::BufReader::new(file));
+                let first = lines.next().transpose()?;
+                anyhow::ensure!(first == Some(head), "The lyrics are not ready.");
                 let mut hits = HashMap::new();
-                for line in std::io::BufRead::lines(std::io::BufReader::new(file)).skip(1) {
+                for line in lines {
                     let line = line?;
                     let (id, text) = line.split_once('\t').context("A bad lyrics file")?;
                     if query.split(' ').all(|word| text.contains(word)) {
@@ -440,7 +444,9 @@ impl App {
                 Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
             }),
             _ if key.starts_with("words:") => {
-                self.catalog.as_ref().map(|c| c.data.clone() as AnyData)
+                let data = self.catalog.as_ref().map(|c| c.data.clone());
+                data.zip(self.lyrics_head())
+                    .map(|page| Arc::new(page) as AnyData)
             }
             _ => None,
         };

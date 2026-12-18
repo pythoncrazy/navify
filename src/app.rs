@@ -286,6 +286,7 @@ pub struct App {
 
     pub search_text: String,
     pub search_tab: usize,
+    pub lyrics: (String, u64),
     search_stop: [Timer; 3],
     pub quick_text: Option<String>,
     pub quick_row: usize,

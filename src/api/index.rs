@@ -50,9 +50,13 @@ impl Session {
         Ok((mark.into(), rows))
     }
 
-    pub async fn lyrics_page(&self, start: usize, count: usize) -> Result<(Vec<String>, usize)> {
+    pub async fn lyrics_page(
+        &self,
+        start: usize,
+        count: usize,
+    ) -> Result<(Vec<String>, usize, usize)> {
         let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + count});
-        let (rows, _) = self.nd::<Value>("song", query).await?;
+        let (rows, total) = self.nd::<Value>("song", query).await?;
         let lines = rows.iter().filter_map(|row| {
             let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;
             let lines = all
@@ -62,7 +66,7 @@ impl Session {
             let text = super::fold(&words.join(" "));
             (!text.is_empty()).then(|| Some(format!("{}\t{text}", row["id"].as_str()?)))?
         });
-        Ok((lines.collect(), rows.len()))
+        Ok((lines.collect(), rows.len(), total))
     }
 
     pub async fn everything(&self) -> Result<Trio> {

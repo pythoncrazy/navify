@@ -146,6 +146,25 @@ async fn drain(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> bool
     tokio::time::timeout(limit, run).await.expect("a reply");
 }
 
+async fn drain_all(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> bool) {
+    use iced::futures::{StreamExt, stream::SelectAll};
+    use iced_test::runtime::{Action, task::into_stream};
+    let mut actions = SelectAll::new();
+    actions.extend(into_stream(task.into().expect("a task")));
+    let run = async {
+        while let Some(action) = actions.next().await {
+            if let Action::Output(m) = action {
+                actions.extend(a.handle(m).and_then(into_stream));
+                if done(a) {
+                    break;
+                }
+            }
+        }
+    };
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, run).await.expect("a reply");
+}
+
 fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static) -> String {
     let server = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", server.local_addr().expect("address"));
@@ -1633,8 +1652,9 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let file = crate::api::cache_dir("lyrics");
     let t = a.load_lyrics();
-    drain(&mut a, t, |a| a.toast.is_some()).await;
-    assert!(a.toast.is_none() && file.exists(), "{:?}", a.toast);
+    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    assert_eq!(a.lyrics.0, "The lyrics of 2 songs are ready.");
+    assert!(file.exists());
     for (words, found) in [("dark", "ba"), ("hello darkness", "a"), ("light", "")] {
         let key = format!("words:{words}");
         let t = a.request(&key, 0);
@@ -1642,6 +1662,14 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         let (_, songs) = a.data::<(String, Vec<Song>)>(&key).expect("lyrics hits");
         assert_eq!(ids(songs), found);
     }
+    a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
+    let t = a.request("words:my", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:my")).await;
+    assert!(a.data::<(String, Vec<Song>)>("words:my").is_none());
+    a.cfg.settings.lyrics_search = false;
+    let t = a.load_lyrics();
+    drain(&mut a, t, |_| false).await;
+    assert!(!file.exists() && a.lyrics.0.is_empty());
 }
 
 #[test]

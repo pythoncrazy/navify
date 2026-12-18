@@ -215,7 +215,11 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 down![0; table_head(app, columns, 16.0), rows].into()
             }
             found => {
-                let text = either(found.is_some(), "No lyrics contain these words.", "");
+                let text = either(
+                    found.is_some(),
+                    "No lyrics contain these words.",
+                    &app.lyrics.0,
+                );
                 note(text, 16.0, [0.0, PAD]).into()
             }
         },

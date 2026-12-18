@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
@@ -254,55 +255,105 @@ impl App {
         self.ask(|_| off(read), set)
     }
 
-    pub(super) fn load_lyrics(&mut self) -> Effect {
-        let path = crate::api::cache_dir("lyrics");
+    pub(super) fn lyrics_head(&self) -> Option<String> {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
+        let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
+        Some(format!("{}\t{scan}", s.server.id))
+    }
+
+    pub(super) fn load_lyrics(&mut self) -> Effect {
+        self.lyrics.1 += 1;
+        let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.1);
         if !self.cfg.settings.lyrics_search {
+            self.lyrics.0.clear();
             return Some(Task::future(off(move || std::fs::remove_file(path))).discard());
         }
-        let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
-        let head = format!("{}\t{scan}", s.server.id);
-        let load = move |s: Session| async move {
-            let file = path.clone();
-            let open = move || {
-                BufReader::new(std::fs::File::open(file).ok()?)
-                    .lines()
-                    .next()?
-                    .ok()
-            };
-            if off(open).await.as_deref() == Some(&*head) {
-                return Ok(());
-            }
-            let part = path.with_extension("part");
-            let file = part.clone();
-            let mut out = off(move || {
-                std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
-                std::io::Result::Ok(BufWriter::new(std::fs::File::create(file)?))
-            })
-            .await?;
-            let (mut start, mut lines, mut more) = (0, vec![head], true);
-            loop {
-                out = off(move || {
-                    lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
-                    std::io::Result::Ok(out)
-                })
-                .await?;
-                if !more {
-                    break;
-                }
-                let rows;
-                (lines, rows) = s.lyrics_page(start, 500).await?;
-                (start, more) = (start + rows, rows == 500);
-            }
-            off(move || {
-                out.into_inner()?.sync_all()?;
-                crate::api::trim();
-                std::fs::rename(part, path)
-            })
-            .await?;
-            Ok(())
+        let Some(head) = self.lyrics_head() else {
+            self.lyrics.0 = "The lyrics load after the library index.".into();
+            return None;
         };
-        self.call(load, "Could not load the lyrics for search.", |_, ()| None)
+        let read = move |_| {
+            off(move || {
+                let mut lines = BufReader::new(std::fs::File::open(path).ok()?).lines();
+                (lines.next()?.ok()? == head).then(|| lines.count())
+            })
+        };
+        self.ask(read, move |a, songs| match songs {
+            Some(songs) => a.lyrics_ready(songs),
+            None => a.lyrics_step(turn, None, 0, 0),
+        })
+    }
+
+    fn lyrics_ready(&mut self, songs: usize) -> Effect {
+        self.lyrics.0 = format!("The lyrics of {songs} songs are ready.");
+        self.cache.retain(|key, _| !key.starts_with("words:"));
+        Some(self.request_all(self.page_keys()))
+    }
+
+    fn lyrics_step(
+        &mut self,
+        turn: u64,
+        out: Option<BufWriter<File>>,
+        start: usize,
+        songs: usize,
+    ) -> Effect {
+        let head = self.lyrics_head().filter(|_| turn == self.lyrics.1)?;
+        let path = crate::api::cache_dir("lyrics");
+        let part = path.with_extension(format!("part{turn}"));
+        let file = part.clone();
+        let load = move |s: Session| async move {
+            let mut out = match out {
+                Some(out) => out,
+                None => {
+                    off(move || {
+                        std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
+                        let mut out = BufWriter::new(File::create(file)?);
+                        writeln!(out, "{head}")?;
+                        std::io::Result::Ok(out)
+                    })
+                    .await?
+                }
+            };
+            let (lines, rows, total) = s.lyrics_page(start, 500).await?;
+            let write = move || {
+                lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
+                std::io::Result::Ok((out, lines.len()))
+            };
+            let (out, found) = off(write).await?;
+            anyhow::Ok((out, rows, total, found))
+        };
+        self.ask(load, move |a, result| {
+            let stale = turn != a.lyrics.1;
+            let (out, rows, total, found) = match result {
+                Ok(step) if !stale => step,
+                result => {
+                    if !stale && let Err(e) = result {
+                        a.lyrics.0 = format!("Could not load the lyrics. {e}");
+                    }
+                    return Some(Task::future(off(move || std::fs::remove_file(part))).discard());
+                }
+            };
+            let (start, songs) = (start + rows, songs + found);
+            if rows == 500 {
+                a.lyrics.0 = format!("Loading the lyrics: {start} of {total} songs.");
+                return a.lyrics_step(turn, Some(out), start, songs);
+            }
+            let finish = move |_| {
+                off(move || {
+                    out.into_inner()?.sync_all()?;
+                    crate::api::trim();
+                    std::fs::rename(part, path)
+                })
+            };
+            a.ask(finish, move |a, done| match done {
+                _ if turn != a.lyrics.1 => None,
+                Ok(()) => a.lyrics_ready(songs),
+                Err(e) => {
+                    a.lyrics.0 = format!("Could not save the lyrics. {e}");
+                    None
+                }
+            })
+        })
     }
 
     pub(super) fn check_index(&mut self) -> Effect {
