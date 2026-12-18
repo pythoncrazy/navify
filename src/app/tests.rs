@@ -1312,6 +1312,17 @@ fn cover_cache_drops_large_covers_over_the_limit() {
 }
 
 #[test]
+fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
+    let mut covers = Covers::default();
+    let (old, new) = ("b30:https://x/a.jpg", "b31:https://x/a.jpg");
+    covers.insert(old.into(), 640, cover(100));
+    assert!(covers.get(new, 640).is_some() && covers.color(new) == Some(Color::BLACK));
+    assert!(covers.get("b30:https://x/b.jpg", 640).is_none());
+    covers.insert(new.into(), 640, cover(100));
+    assert!(covers.bytes == 100 && covers.get(old, 640).is_some());
+}
+
+#[test]
 fn settings_check_rejects_values_out_of_range() {
     let read = |saved| -> config::Settings { serde_json::from_value(saved).expect("settings") };
     let saved = read(json!({"system_frame": true, "tray": true, "zoom": 1.25}));

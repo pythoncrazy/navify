@@ -53,6 +53,11 @@ fn is_blank(id: &str) -> bool {
     bare(id).rsplit(':').next().is_none_or(str::is_empty)
 }
 
+fn crop_of(id: &str) -> Option<&str> {
+    let (tenths, url) = id.strip_prefix('b')?.split_once(':')?;
+    tenths.parse::<f32>().is_ok().then_some(url)
+}
+
 fn superseded(id: &str, current: Option<&String>) -> bool {
     id.contains('#') && current.is_some_and(|k| k.contains('#') && *k != id)
 }
@@ -73,19 +78,36 @@ impl Covers {
         self.disk > 0 || self.frame.borrow().iter().any(missing)
     }
 
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        let id = bare(id);
+        let other = || {
+            let url = crop_of(id)?;
+            let mut crops = self.map.iter().filter(|(key, _)| crop_of(key) == Some(url));
+            crops.next().map(|(_, entry)| entry)
+        };
+        self.map.get(id).or_else(other)
+    }
+
     pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
-        let slots = self.map.get(bare(id))?.slots.iter().zip(SIZES);
+        let slots = self.entry(id)?.slots.iter().zip(SIZES);
         let images =
             slots.filter_map(|(slot, px)| Some((px.abs_diff(size), &slot.as_ref()?.image)));
         images.min_by_key(|x| x.0).map(|x| x.1.clone())
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
-        self.map.get(bare(id))?.color
+        self.entry(id)?.color
     }
 
     pub fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
+        if let Some(url) = crop_of(id) {
+            let old = self
+                .map
+                .extract_if(|key, _| key != id && crop_of(key) == Some(url));
+            let slots = old.flat_map(|(_, entry)| entry.slots).flatten();
+            self.bytes -= slots.map(|slot| slot.bytes).sum::<usize>();
+        }
         self.tick += 1;
         let entry = self.map.entry(id.to_string()).or_insert_with(|| Entry {
             hash: String::new(),
