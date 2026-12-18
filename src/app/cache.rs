@@ -291,10 +291,8 @@ async fn fetch(
                     };
                     shown.insert(id.to_string(), text.split(' ').map(mark).collect());
                 })?;
-                let shown = found
-                    .iter()
-                    .map(|s| shown.remove(&*s.id).unwrap_or_default());
-                let shown = shown.collect();
+                let take = |s: &Song| shown.remove(&*s.id).unwrap_or_default();
+                let shown = found.iter().map(take).collect();
                 Ok(("Lyrics".to_string(), found, shown))
             };
             Arc::new(off(find).await?)

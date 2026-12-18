@@ -158,10 +158,8 @@ impl App {
     }
 
     fn maximize(&self, id: window::Id) -> Effect {
-        self.cfg
-            .settings
-            .maximized
-            .then(|| window::maximize(id, true))
+        let on = self.cfg.settings.maximized;
+        on.then(|| window::maximize(id, true))
     }
 
     pub(super) fn close_window(&mut self) -> Effect {
@@ -186,10 +184,8 @@ impl App {
         let cache = self.cache.clone();
         let pages = self.save_snapshot("data", 0, String::new(), || saved_pages(cache));
         let hash = queue_hash(&self.queue);
-        let order = self
-            .shuffle
-            .clone()
-            .filter(|o| self.cfg.settings.queue_sync && !o.is_empty());
+        let sync = self.cfg.settings.queue_sync;
+        let order = self.shuffle.clone().filter(|o| sync && !o.is_empty());
         let order =
             order.and_then(|o| self.save_snapshot("order", 0, String::new(), move || (hash, o)));
         batch![queue, self.persist(), pages, order]

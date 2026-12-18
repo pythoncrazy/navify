@@ -24,9 +24,7 @@ fn png(size: u32) -> Vec<u8> {
     let [start, rest @ ..] = arrow(width);
     let mut builder = PathBuilder::new();
     builder.move_to(start.0, start.1);
-    for (x, y) in rest {
-        builder.line_to(x, y);
-    }
+    rest.iter().for_each(|&(x, y)| builder.line_to(x, y));
     builder.close();
     let path = builder.finish().expect("the arrow has points");
     paint.set_color(Color::BLACK);

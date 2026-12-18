@@ -441,17 +441,11 @@ impl App {
                 self.queue_next_refresh();
             }
         }
-        let (width, height) = self.view_size();
-        let maximized = self.cfg.settings.maximized;
-        let layout = layout.then(|| self.resized(width, height, maximized));
-        let listen = scrobble.then(|| self.listen(self.playing));
-        let lyrics = lyrics.then(|| self.load_lyrics());
-        let tasks = [
-            layout.flatten(),
-            listen.flatten(),
-            lyrics.flatten(),
-            Some(self.persist()),
-        ];
+        let ((w, h), max) = (self.view_size(), self.cfg.settings.maximized);
+        let layout = layout.then(|| self.resized(w, h, max)).flatten();
+        let listen = scrobble.then(|| self.listen(self.playing)).flatten();
+        let lyrics = lyrics.then(|| self.load_lyrics()).flatten();
+        let tasks = [layout, listen, lyrics, Some(self.persist())];
         Task::batch(tasks.into_iter().flatten())
     }
 
