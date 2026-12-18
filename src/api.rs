@@ -220,10 +220,21 @@ impl Session {
             }
         };
         let native = async {
-            match ping["type"] == "navidrome" {
-                true => session.native_login(password).await,
-                false => Ok(Value::Null),
+            if ping["type"] != "navidrome" {
+                return Ok(Value::Null);
             }
+            let body = json!({"username": user, "password": password});
+            let url = format!("{}/auth/login", session.server.url);
+            let response = send(session.http.post(url).json(&body)).await?;
+            let status = response.status();
+            if !status.is_success() && status != 401 {
+                return Ok(Value::Null);
+            }
+            let body: Value = response.json().await.unwrap_or_default();
+            let refused = "The server refused the login. Check the username and password.";
+            let message = body["message"].as_str().unwrap_or(refused);
+            ensure!(status != 401, "{message}");
+            Ok(body)
         };
         let (extensions, native) = tokio::try_join!(extensions, native)?;
         session.server.ext = extensions;
@@ -241,21 +252,6 @@ impl Session {
             native: true,
             ..session.server
         }))
-    }
-
-    async fn native_login(&self, password: &str) -> Result<Value> {
-        let body = json!({"username": self.server.user, "password": password});
-        let request = self.http.post(format!("{}/auth/login", self.server.url));
-        let response = send(request.json(&body)).await?;
-        let status = response.status();
-        if !status.is_success() && status != 401 {
-            return Ok(Value::Null);
-        }
-        let body: Value = response.json().await.unwrap_or_default();
-        let refused = "The server refused the login. Check the username and password.";
-        let message = body["message"].as_str().unwrap_or(refused);
-        ensure!(status != 401, "{message}");
-        Ok(body)
     }
 
     fn api_url(&self, method: &str, query: &Value) -> Url {
@@ -288,18 +284,14 @@ impl Session {
         read_response(send(request).await?).await
     }
 
-    async fn raw(&self, method: &str, query: Value, pointer: &str) -> Result<Value> {
-        let mut body = self.call(method, self.api_url(method, &query)).await?;
-        let found = body.pointer_mut(pointer);
-        Ok(found.map(Value::take).unwrap_or_default())
-    }
-
     async fn get<T: Data>(&self, method: &str, query: impl Into<Value>, ptr: &str) -> Result<T> {
-        parse(self.raw(method, query.into(), ptr).await?)
+        let url = self.api_url(method, &query.into());
+        let mut body = self.call(method, url).await?;
+        parse(body.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
 
     async fn act(&self, method: &str, query: Value) -> Result<()> {
-        self.raw(method, query, "").await.map(drop)
+        self.get::<Value>(method, query, "").await.map(drop)
     }
 
     async fn list<T: Data>(

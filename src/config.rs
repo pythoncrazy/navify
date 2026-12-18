@@ -201,11 +201,8 @@ pub fn recall(server_id: &str) -> Result<Option<String>> {
 }
 
 pub fn forget(server_id: &str) -> Result<()> {
-    let Ok(entry) = entry(server_id) else {
-        return Ok(());
-    };
-    match entry.delete_credential() {
-        Err(keyring_core::Error::NoEntry) => Ok(()),
-        result => result.context("Could not delete the password."),
+    match entry(server_id).map(|entry| entry.delete_credential()) {
+        Err(_) | Ok(Err(keyring_core::Error::NoEntry)) => Ok(()),
+        Ok(result) => result.context("Could not delete the password."),
     }
 }

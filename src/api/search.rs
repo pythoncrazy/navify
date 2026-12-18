@@ -43,9 +43,8 @@ impl Index {
             let row = std::mem::replace(start, end) as usize..end as usize;
             Some(rank(&self.text[row], query))
         });
-        top(rows, limit, ranks, plays)
-            .map(|i| rows[i].clone())
-            .collect()
+        let hits = top(rows, limit, ranks, plays);
+        hits.map(|i| rows[i].clone()).collect()
     }
 }
 

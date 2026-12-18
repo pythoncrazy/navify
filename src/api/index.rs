@@ -43,11 +43,8 @@ impl Session {
                 break;
             }
         }
-        let mark = rows
-            .first()
-            .and_then(|row| row[field].as_str())
-            .unwrap_or(since);
-        Ok((mark.into(), rows))
+        let mark = rows.first().and_then(|row| row[field].as_str());
+        Ok((mark.unwrap_or(since).into(), rows))
     }
 
     pub async fn lyrics_page(
@@ -59,12 +56,9 @@ impl Session {
         let (rows, total) = self.nd::<Value>("song", query).await?;
         let lines = rows.iter().filter_map(|row| {
             let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;
-            let lines = all
-                .iter()
-                .flat_map(|part| part["line"].as_array().into_iter().flatten());
-            let lines = lines
-                .filter_map(|line| line["value"].as_str())
-                .flat_map(str::lines);
+            let parts = all.iter().filter_map(|part| part["line"].as_array());
+            let lines = parts.flatten().filter_map(|line| line["value"].as_str());
+            let lines = lines.flat_map(str::lines);
             let lines = lines.map(|line| line.replace(['\t', '\x1f'], " ").trim().to_owned());
             let lines: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
             let text = super::fold(&lines.join(" "));
@@ -90,10 +84,8 @@ impl Session {
             |s: &Song| &s.id,
         );
         let artists = self.grouped_artists("getArtists", "/artists/index");
-        POOL.scope(Default::default(), async {
-            tokio::try_join!(artists, albums, songs)
-        })
-        .await
+        let all = async { tokio::try_join!(artists, albums, songs) };
+        POOL.scope(Default::default(), all).await
     }
 
     async fn pages<T: Data>(

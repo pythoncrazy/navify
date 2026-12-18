@@ -19,9 +19,7 @@ impl Session {
 
     pub async fn cover(&self, key: &str, size: u32) -> Result<Bytes> {
         let file = self.cover_file(key, size);
-        if let Ok(saved) = fs::read(&file).await
-            && !saved.is_empty()
-        {
+        if let Some(saved) = fs::read(&file).await.ok().filter(|s| !s.is_empty()) {
             return Ok(saved.into());
         }
         let id = cover_id(key);

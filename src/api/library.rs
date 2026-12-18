@@ -156,8 +156,7 @@ impl Session {
             query["role"] = "albumartist".into();
             return self.nd("artist", query).await;
         }
-        let path = "/artists/index";
-        let all = self.grouped_artists("getArtists", path).await?;
+        let all = self.grouped_artists("getArtists", "/artists/index").await?;
         let total = all.len();
         Ok((all.into_iter().skip(start).take(count).collect(), total))
     }

@@ -137,10 +137,8 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
         50 => "You do not have permission for this action.",
         _ => error["message"].as_str().unwrap_or("Unknown error."),
     };
-    ensure!(
-        response["status"] != "failed",
-        "The server reported error {code}: {message}"
-    );
+    let failed = response["status"] == "failed";
+    ensure!(!failed, "The server reported error {code}: {message}");
     Ok(())
 }
 

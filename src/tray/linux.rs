@@ -98,9 +98,7 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
         Some((id, PropMap::from([(key.to_string(), value)])))
     };
     let click = move |tx: &Sender, (id, event, _, _): MenuEvent| {
-        if event == "clicked"
-            && let Some((_, message)) = entry(id)
-        {
+        if let Some((_, message)) = entry(id).filter(|_| event == "clicked") {
             drop(tx.send(message));
         }
     };
