@@ -34,11 +34,14 @@ pub(super) fn reply(s: Session, done: impl FnOnce(&mut App) -> Effect + Send + '
     })
 }
 
+static LOGINS: AtomicU32 = AtomicU32::new(0);
+
 pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
-    let login = async move { Session::login(&url, &user, &pass).await };
-    Task::perform(login, |result| {
+    let turn = LOGINS.fetch_add(1, Relaxed) + 1;
+    let login = async move { (Session::login(&url, &user, &pass).await, pass) };
+    Task::perform(login, move |(result, pass)| {
         let result = result.map_err(|e| e.to_string());
-        task(move |a| a.logged_in(result.clone()))
+        task(move |a| a.logged_in(turn, pass.clone(), result.clone()))
     })
 }
 
@@ -94,8 +97,8 @@ impl App {
         Some(login(l.url.clone(), l.user.clone(), l.pass.clone()))
     }
 
-    fn logged_in(&mut self, result: Result<Session, String>) -> Effect {
-        if !self.login.busy {
+    fn logged_in(&mut self, turn: u32, pass: String, result: Result<Session, String>) -> Effect {
+        if !self.login.busy || turn != LOGINS.load(Relaxed) {
             return None;
         }
         let mut s = match result {
@@ -113,7 +116,7 @@ impl App {
         let login = std::mem::take(&mut self.login);
         let id = s.server.id.clone();
         let password = match login.remember {
-            true => blocking("", move || config::remember(&id, &login.pass)),
+            true => blocking("", move || config::remember(&id, &pass)),
             false => forget(id),
         };
         let reset = self.session.is_some().then(|| self.reset()).flatten();

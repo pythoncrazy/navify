@@ -1755,3 +1755,18 @@ fn forget_with_no_credential_store_is_no_error() {
     let forgot = config::forget("x");
     assert!(forgot.is_ok(), "{forgot:?}");
 }
+
+#[tokio::test]
+async fn a_late_login_reply_after_a_new_submit_is_dropped() {
+    let mut a = test_app();
+    (a.login.url, a.login.user) = ("http://127.0.0.1:9".into(), "u".into());
+    let first = a.submit_login();
+    a.login.busy = false;
+    let _second = a.submit_login();
+    drain(&mut a, first, |_| false).await;
+    assert!(
+        a.login.busy && a.login.error.is_empty(),
+        "{}",
+        a.login.error
+    );
+}
