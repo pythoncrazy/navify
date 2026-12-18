@@ -17,7 +17,8 @@ pub(super) type Page<T> = (Vec<T>, usize);
 pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
-pub(crate) type LyricHits = (String, Vec<Song>, Vec<(Option<f32>, Vec<(String, bool)>)>);
+pub(crate) type LyricHits = (String, Vec<Song>, Vec<LyricHit>);
+pub(crate) type LyricHit = (Option<f32>, usize, Vec<(String, bool)>);
 pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
 pub(crate) type DiscHeaders = (bool, Vec<(usize, usize)>);
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
@@ -266,7 +267,7 @@ async fn fetch(
                     let mut parts = buf.splitn(3, |&b| b == b'\t');
                     match (start, parts.next(), parts.next()) {
                         (0, ..) => anyhow::ensure!(
-                            buf.trim_ascii_end() == head.as_bytes(),
+                            buf.strip_suffix(b"\n").unwrap_or(&buf) == head.as_bytes(),
                             "The lyrics are not ready."
                         ),
                         (_, Some(id), Some(text)) => {
@@ -294,16 +295,19 @@ async fn fetch(
                     let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
                     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
                     let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
-                    let spans = (1..=2).flat_map(|n| lines.windows(n).map(move |w| (n, w)));
+                    let spans =
+                        (1..=2).flat_map(|n| lines.windows(n).enumerate().map(move |w| (n, w)));
                     let join = |w: &[(&str, &str)], gap| {
                         w.iter().map(|l| l.1).collect::<Vec<_>>().join(gap)
                     };
-                    let score = |(n, w): &(usize, &[(&str, &str)])| {
+                    let score = |n: usize, w: &[(&str, &str)]| {
                         let text = crate::api::fold(&join(w, " "));
                         (text.contains(&query), has(&text), 2 - n)
                     };
-                    let best = spans.rev().max_by_key(score);
-                    let best = best.map(|(_, w)| w).unwrap_or_default();
+                    let best = spans.rev().max_by_key(|&(n, (_, w))| score(n, w));
+                    let (first, best) = best.map(|(_, w)| w).unwrap_or_default();
+                    let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
+                    let nth = (0..first).filter(|&n| fold(n) == fold(first)).count();
                     let text = join(best, " / ");
                     let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
                     let line: Vec<&str> = text.split(' ').collect();
@@ -325,7 +329,7 @@ async fn fetch(
                         marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
                     }
                     let marked = line.into_iter().map(String::from).zip(marks).collect();
-                    shown.push((ms.map(|ms| ms / 1000.0), marked));
+                    shown.push((ms.map(|ms| ms / 1000.0), nth, marked));
                 }
                 Ok(("Lyrics".to_string(), found, shown))
             };

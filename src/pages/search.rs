@@ -215,7 +215,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                     word.color(either(*hit, TEXT, SUB))
                 };
                 let rows = found.iter().zip(shown).enumerate();
-                let rows = rows.map(|(n, (song, (_, line)))| {
+                let rows = rows.map(|(n, (song, (_, _, line)))| {
                     let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
                     let lyric = container(lyric.size(14).line_height(1.4));
                     let key = words.clone();

@@ -89,7 +89,7 @@ impl App {
         source: String,
         row: Option<usize>,
         shuffled: bool,
-        at: f32,
+        mut at: f32,
     ) -> Effect {
         let done = self.listen(false);
         let filtered = !queue.is_empty();
@@ -97,6 +97,7 @@ impl App {
         let has_dirs = queue.base().iter().any(|s| s.is_dir);
         if has_dirs || !self.cfg.settings.queue_skip.is_empty() {
             let (kept, all) = (self.kept(), queue.clone());
+            at = either(all.iter().nth(first).is_some_and(|s| !kept(s)), 0.0, at);
             first -= all.iter().take(first).filter(|s| !kept(s)).count();
             let songs = all.base();
             queue.order().retain(|&row| kept(&songs[row as usize]));
@@ -219,8 +220,7 @@ impl App {
 
     pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
         let (source, songs, shown) = self.data::<LyricHits>(key)?.clone();
-        let (song, (at, words)) = (songs.get(row)?.clone(), shown.get(row)?);
-        let mut at = *at;
+        let (song, &(at, nth, ref words)) = (songs.get(row)?.clone(), shown.get(row)?);
         let words = words.iter().map(|(word, _)| word.as_str());
         let text = words.collect::<Vec<_>>().join(" ");
         let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
@@ -228,28 +228,43 @@ impl App {
         let all = self.data::<Vec<Lyrics>>(&lyrics);
         let pane = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
         let lag = self.cfg.settings.lyrics_offset;
-        if let Some(pane) = pane {
+        let at = if let Some(pane) = pane {
             let shared = |line: &str| {
                 let line = crate::api::fold(line);
                 let words = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
                 (line == want, words.count())
             };
-            let lines = pane.lines.iter().enumerate();
-            let lines = lines.filter_map(|(n, (time, line))| Some((n, (*time)?, shared(line))));
-            let best = lines.max_by_key(|&(n, _, score)| (score, std::cmp::Reverse(n)));
-            let best = best.filter(|(_, _, (_, words))| *words > 0);
-            at = best.map(|(_, time, _)| (time as i64 - pane.offset) as f32 / 1000.0 + lag);
+            let lines = pane.lines.iter();
+            let lines = lines.filter_map(|(time, line)| Some(((*time)?, shared(line))));
+            let lines: Vec<_> = lines.collect();
+            let top = lines
+                .iter()
+                .map(|line| line.1)
+                .max()
+                .filter(|top| top.1 > 0);
+            let mut hits = lines
+                .iter()
+                .filter(|line| Some(line.1) == top)
+                .map(|line| line.0);
+            let time = match at {
+                Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
+                None => hits.clone().nth(nth).or_else(|| hits.next_back()),
+            };
+            time.map(|time| (time as i64 - pane.offset) as f32 / 1000.0 + lag)
         } else if all.is_none() && at.is_none() && wait {
-            let (key, id) = (key.to_owned(), song.id.clone());
+            let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
+            let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
             let load = |s: Session| async move { s.lyrics(&id).await };
             return self.ask(load, move |a, all| {
                 let all = all.map(|all| Arc::new(all) as AnyData);
                 let put = a.page_loaded(lyrics, 0, all.map_err(|e| e.to_string()));
-                batch![put, a.play_line(&key, row, false)]
+                let song = a.current_song().map(|s| s.id.clone());
+                let same = a.play_seq == seq && a.route == route && song == now;
+                batch![put, same.then(|| a.play_line(&key, row, false)).flatten()]
             });
         } else {
-            at = at.map(|at| at + lag);
-        }
+            at.map(|at| at + lag)
+        };
         let at = at.map(|at| at.max(0.0));
         let play = match self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
             true => {

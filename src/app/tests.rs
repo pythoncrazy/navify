@@ -898,6 +898,13 @@ async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
     a.cfg.settings.queue_skip = "B".into();
     let _ = a.update(Message::Play(vec![long("b")], 0, String::new(), 0.0));
     assert!(a.queue.is_empty() && a.position == 0.0);
+    let _ = a.update(Message::Play(
+        vec![long("b"), long("c")],
+        0,
+        String::new(),
+        5.0,
+    ));
+    assert!(playing(&a) == "c" && a.position == 0.0);
     a.queue = vec![Song {
         duration: 0.0,
         ..song("c")
@@ -1830,9 +1837,9 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         let lyric = |text: &str| {
             let lines = text.split('|').enumerate();
             let lines: Vec<_> = lines
-                .map(|(n, line)| json!({"start": n * 1000, "value": line}))
+                .map(|(n, line)| json!({"start": n * 1000 + 500, "value": line}))
                 .collect();
-            json!([{"line": lines}]).to_string()
+            json!([{"offset": 500, "line": lines}]).to_string()
         };
         let plain = |text: &str| json!([{"line": [{"value": text}]}]).to_string();
         let pane = [
@@ -1841,15 +1848,24 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         ];
         let pane = pane.map(|(start, value)| json!({"start": start, "value": value}));
         let pane = json!({"structuredLyrics": [{"synced": true, "offset": 500, "line": pane}]});
+        let bridge = [
+            (1000, "Rainbow bridge"),
+            (3000, "Middle"),
+            (9000, "Rainbow bridge"),
+        ];
+        let bridge = bridge.map(|(start, value)| json!({"start": start, "value": value}));
+        let bridge = json!({"structuredLyrics": [{"synced": true, "line": bridge}]});
         let rows = match head.contains("_start=0") {
-            _ if head.contains("getLyricsBySongId") && head.contains("id=e") => {
-                json!({"subsonic-response": {"status": "ok", "lyricsList": pane}})
+            _ if head.contains("getLyricsBySongId") => {
+                let lyrics = either(head.contains("id=e"), pane, bridge);
+                json!({"subsonic-response": {"status": "ok", "lyricsList": lyrics}})
             }
             true => json!([
                 {"id": "a", "lyrics": lyric("Hello darkness,|my old friend|I've come")},
                 {"id": "b", "lyrics": lyric("My dark friend\nLight")},
                 {"id": "d", "lyrics": lyric("Friend, you are old|An old friend")},
                 {"id": "e", "lyrics": plain("Wait\nI told him, \"Hold on,\" and passed my phone to my son")},
+                {"id": "f", "lyrics": plain("Rainbow bridge\nMiddle\nRainbow bridge\nfalls down")},
                 {"id": "c"}
             ]),
             false => json!([]),
@@ -1865,15 +1881,15 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     let index = (
         vec![],
         vec![],
-        vec![song("a"), liked, song("c"), song("d"), song("e")],
+        vec![song("a"), liked, song("c"), song("d"), song("e"), song("f")],
     );
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let file = crate::api::cache_dir("lyrics");
     let t = a.load_lyrics();
     drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
-    assert_eq!(a.lyrics.0, "The lyrics of 4 songs are ready.");
+    assert_eq!(a.lyrics.0, "The lyrics of 5 songs are ready.");
     assert!(file.exists());
-    let show = |(_, line): &(Option<f32>, Vec<(String, bool)>)| {
+    let show = |(_, _, line): &LyricHit| {
         let words = line
             .iter()
             .map(|(word, hit)| either(*hit, format!("[{word}]"), word.clone()));
@@ -1914,6 +1930,25 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     drain(&mut a, Some(t), |a| a.route == "lyrics").await;
     assert!(playing(&a) == "e" && a.position == 8.75, "{}", a.position);
     assert!(a.cache.contains_key("lyrics:e"));
+    let t = a.request("words:bridge falls", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:bridge falls")).await;
+    let _ = a.update(Message::Nav("search:bridge".into()));
+    let t = a.update(task(|a| a.play_line("words:bridge falls", 0, true)));
+    let _ = a.update(Message::Play(songs("x"), 0, String::new(), 0.0));
+    drain(&mut a, Some(t), |a| a.cache.contains_key("lyrics:f")).await;
+    assert!(playing(&a) == "x" && a.route == "search:bridge");
+    let _ = a.update(task(|a| a.play_line("words:bridge falls", 0, true)));
+    assert!(playing(&a) == "f" && a.position == 9.25, "{}", a.position);
+    let data = (*a.catalog.as_ref().expect("an index").data).clone();
+    a.catalog = Some(Catalog::new("\n\n".into(), data));
+    let head = a.lyrics_head().expect("a lyrics head");
+    let text = std::fs::read_to_string(&file).expect("the lyrics file");
+    let (_, rest) = text.split_once('\n').expect("a head line");
+    std::fs::write(&file, format!("{head}\n{rest}")).expect("a new head");
+    let t = a.request("words:light", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:light")).await;
+    let (_, found, _) = a.data::<LyricHits>("words:light").expect("lyrics hits");
+    assert_eq!(ids(found), "b");
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
     let t = a.request("words:my", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:my")).await;
