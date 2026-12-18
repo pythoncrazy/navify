@@ -4,7 +4,7 @@ pub struct Opening {
     worker: Option<JoinHandle<()>>,
     result: oneshot::Receiver<Result<Source, String>>,
     stop: watch::Sender<Turn>,
-    net: Arc<Net>,
+    pub net: Arc<Net>,
 }
 
 impl Opening {
@@ -56,9 +56,8 @@ impl Preload {
     }
 
     pub fn rewind(source: Source, io: &Io) -> Preload {
-        let (track, net) = (source.track.clone(), source.net.clone());
-        let opening = Opening::new(io, net, move |io| source.moved_to(io, 0.0));
-        let (at, opening) = (0.0, Some(opening));
+        let (track, net, at) = (source.track.clone(), source.net.clone(), 0.0);
+        let opening = Some(Opening::new(io, net, move |io| source.moved_to(io, 0.0)));
         Preload { track, at, opening }
     }
 
@@ -82,28 +81,20 @@ impl Preload {
         opening.is_some_and(|o| o.worker().is_finished())
     }
 
-    pub fn load_full(&self) {
-        if let Some(opening) = &self.opening {
-            opening.net.load_full();
-        }
-    }
-
     pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
         let mut preload = slot.take()?;
-        preload.load_full();
-        let opened = match &mut preload.opening {
-            None => None,
-            Some(opening) => {
-                opening.worker().thread().unpark();
-                match wait(&mut opening.result) {
-                    Ok(result) => result.ok().and_then(Result::ok),
-                    Err(e) => {
-                        *slot = Some(preload);
-                        return Some(Err(e.to_string()));
-                    }
+        let mut opened = None;
+        if let Some(opening) = &mut preload.opening {
+            opening.net.load_full();
+            opening.worker().thread().unpark();
+            match wait(&mut opening.result) {
+                Ok(result) => opened = result.ok().and_then(Result::ok),
+                Err(e) => {
+                    *slot = Some(preload);
+                    return Some(Err(e.to_string()));
                 }
             }
-        };
+        }
         let source = opened.map(Ok).unwrap_or_else(|| {
             Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD))
         });

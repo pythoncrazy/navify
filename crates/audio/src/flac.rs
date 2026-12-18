@@ -144,10 +144,8 @@ fn wide_channel(
     if order > frames {
         return Err(ErrorKind::InvalidData.into());
     }
-    let mut out = Vec::with_capacity(frames);
-    for _ in 0..order {
-        out.push(bits.read_bits_leq64_signed(width)?);
-    }
+    let read = |_| bits.read_bits_leq64_signed(width);
+    let mut out: Vec<i64> = (0..order).map(read).collect::<std::io::Result<_>>()?;
     let (mut weights, mut shift) = (Vec::new(), 0);
     if kind >= 32 {
         let precision = bits.read_bits_leq32(4)? + 1;

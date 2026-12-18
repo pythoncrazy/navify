@@ -324,9 +324,8 @@ impl Read for Http {
                 _ => (buffer.start, &buffer.data),
             };
             let ready = data.get(pos.wrapping_sub(start) as usize..);
-            if let Some(ready) = ready.filter(|data| !data.is_empty()) {
-                let n = out.len().min(ready.len());
-                out[..n].copy_from_slice(&ready[..n]);
+            if let Some(mut ready) = ready.filter(|data| !data.is_empty()) {
+                let n = ready.read(out)?;
                 let end = buffer.end();
                 if !in_tail
                     && end - pos < buffer.ahead / 2

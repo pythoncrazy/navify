@@ -56,8 +56,8 @@ impl Mixer {
             if near_end || !next.track.transcoded {
                 next.start(io, Duration::ZERO);
             }
-            if near_end {
-                next.load_full();
+            if near_end && let Some(opening) = &next.opening {
+                opening.net.load_full();
             }
             if next.track.duration > 0.0 {
                 fade = fade.min(f64::from(next.track.duration) / 2.0);
@@ -100,10 +100,8 @@ impl Mixer {
             return Ok((filled, event));
         }
         self.previous = self.current.take();
-        let next = match self.next_error.take() {
-            Some(e) => Some(Err(e)),
-            None => Preload::take(&mut self.next, io),
-        };
+        let error = self.next_error.take().map(Err);
+        let next = error.or_else(|| Preload::take(&mut self.next, io));
         match next {
             Some(Ok(mut source)) => {
                 let more = match source.fill(&mut out[filled * 2..], rate) {

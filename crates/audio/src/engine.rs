@@ -158,11 +158,7 @@ impl Engine {
         let paused = self.shared.paused.load(Relaxed);
         let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
         let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
-        loop {
-            let next = queued.take().or_else(|| self.commands.try_recv().ok());
-            let Some(mut command) = next else {
-                return Some(batch);
-            };
+        while let Some(mut command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
             let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
             let change = matches!(events.next(), Some(Event::Started(_) | Event::Ended));
             let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
@@ -252,6 +248,7 @@ impl Engine {
                 Command::Quit => return None,
             }
         }
+        Some(batch)
     }
 
     fn flush(&mut self) {
@@ -306,18 +303,15 @@ impl Engine {
                 if let Err(e) = output.stream.play() {
                     self.fail(e.to_string());
                 }
-                let ran_until = self.device.ran_until;
-                if ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
-                    self.device.waking_since.get_or_insert_with(Instant::now);
+                let device = &mut self.device;
+                if device.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
+                    device.waking_since.get_or_insert_with(Instant::now);
                 }
                 self.mixer.rate = self.shared.rate.load(Relaxed);
-                self.device.output = Some(output);
-                self.device.idle_since = None;
-                self.device.cleanup_due = true;
-                self.device.written = 0;
+                (device.output, device.idle_since, device.cleanup_due) = (Some(output), None, true);
+                (device.written, device.rebase_pos, device.resync_source) = (0, true, !new_play);
                 self.shared.heard.store(0, Relaxed);
                 self.shared.flush_to.store(0, Relaxed);
-                (self.device.rebase_pos, self.device.resync_source) = (true, !new_play);
             }
             Err(_) if !new_play && (self.paused || self.mixer.current.is_none()) => {
                 self.device.warm_failed = true;
