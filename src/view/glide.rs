@@ -5,7 +5,7 @@ use crate::theme::either;
 use iced::advanced::widget::operation::Scrollable;
 use iced::advanced::widget::{Id, Operation, Tree, Widget};
 use iced::advanced::{self, Clipboard, Layout};
-use iced::keyboard::{Event::KeyPressed, Event::ModifiersChanged, Key, Modifiers};
+use iced::keyboard::{Event::KeyPressed, Event::ModifiersChanged, Modifiers};
 use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved, WheelScrolled};
 use iced::mouse::{Button, Cursor, ScrollDelta};
 use iced::widget::operation::AbsoluteOffset;
@@ -270,21 +270,4 @@ fn elapsed(stepped: Option<Instant>, now: Instant, shell: &mut Shell) -> Option<
     due.into_iter().for_each(|due| shell.request_redraw_at(due));
     let elapsed = stepped.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32());
     due.is_none().then_some(elapsed)
-}
-
-pub(super) fn without_shortcut_text(event: &Event) -> Event {
-    let mut event = event.clone();
-    if let Event::Keyboard(KeyPressed {
-        key,
-        modifiers: keys,
-        text,
-        ..
-    }) = &mut event
-        && matches!(key, Key::Character(_))
-        && keys.command() != keys.alt()
-        && !(cfg!(target_os = "macos") && keys.alt())
-    {
-        *text = None;
-    }
-    event
 }

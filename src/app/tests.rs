@@ -194,7 +194,7 @@ fn compact_rows_and_recent_covers_follow_the_view() {
     };
     put(&mut app, "songs", (vec![song("c0"), song("")], 2usize));
     let draw = |app: &App| {
-        drop(app.view());
+        drop(app.view(iced::window::Id::unique()));
         app.covers.frame.borrow().clone()
     };
     let has = |app: &App, id: &str| draw(app).contains(&(id.into(), 128));
@@ -210,7 +210,7 @@ fn compact_rows_and_recent_covers_follow_the_view() {
     assert!(has(&app, "recent"));
     for id in ["recent#1", "recent#2"] {
         app.recent[0].cover = id.into();
-        drop(app.view());
+        drop(app.view(iced::window::Id::unique()));
         let _ = app.handle(Message::Covers);
     }
     assert!(app.covers.want.contains(&("recent#2".into(), 128)));
@@ -407,7 +407,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     let liked = |a: &App| a.data::<Lib>("lib").expect("library").clone();
     assert!(std::ptr::eq(&a.queue[1], &liked(&a).songs[1]));
     let duration = |a: &App| {
-        drop(a.view());
+        drop(a.view(iced::window::Id::unique()));
         liked(a).duration.get().copied()
     };
     assert_eq!(duration(&a), Some(30.0));
@@ -1174,10 +1174,10 @@ fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;
     let sizes = [(960.0, 640.0), (1.0, 480.0)];
-    send(&mut a, sizes.map(|(w, h)| Message::Resize(w, h)));
+    sizes.into_iter().for_each(|(w, h)| drop(a.resized(w, h)));
     assert_eq!(a.view_size(), (960.0, 640.0));
     let _ = a.set_full(true);
-    let _ = a.update(Message::Resize(1600.0, 900.0));
+    let _ = a.resized(1600.0, 900.0);
     assert_eq!(a.view_size(), (1600.0, 900.0));
     assert_eq!(a.cfg.settings.window, (1200.0, 800.0));
     let _ = a.set_full(false);

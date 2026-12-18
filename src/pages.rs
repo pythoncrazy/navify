@@ -9,8 +9,8 @@ use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
-    ALBUM, ARTIST, App, Home, LARGE, Lib, Login, Menu, MenuKind, Message, PLAYLIST, Rows, SONG,
-    act, contains, modal, panel, pressed_mods, set, task,
+    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Home, LARGE, Lib, Login, Menu, MenuKind, Message,
+    PLAYLIST, PlaylistPage, Rows, SONG, act, contains, modal, panel, pressed_mods, set, task,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
@@ -30,9 +30,6 @@ mod tracks;
 pub use {artist::*, detail::*, library::*, lyrics::*, menu::*};
 pub use {panels::*, search::*, settings::*, tracks::*};
 
-type AlbumPage = (Album, Vec<Song>);
-type ArtistPage = (Artist, Vec<Album>);
-type PlaylistPage = (Playlist, Vec<Song>);
 type SongsPage = (Vec<Song>, usize);
 
 pub const PAD: f32 = 24.0;

@@ -2,7 +2,7 @@
 
 use iced::{Font, Theme};
 
-use navify::app::{App, Message};
+use navify::app::App;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -55,10 +55,6 @@ mod linux {
     }
 }
 
-fn view(app: &App, _: iced::window::Id) -> iced::Element<'_, Message> {
-    app.view()
-}
-
 const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/Figtree-Regular.ttf"),
     include_bytes!("../assets/fonts/Figtree-Medium.ttf"),
@@ -90,7 +86,7 @@ fn main() -> iced::Result {
     linux::display();
     std::thread::spawn(navify::api::Session::client);
     std::thread::spawn(iced::advanced::graphics::text::font_system);
-    let app = iced::daemon(App::boot, App::update, view)
+    let app = iced::daemon(App::boot, App::update, App::view)
         .subscription(App::subscription)
         .scale_factor(|a: &App, _| a.scale())
         .theme(|_: &App, _| Theme::Dark)
@@ -100,8 +96,5 @@ fn main() -> iced::Result {
         })
         .default_font(Font::with_name("Figtree"))
         .title(|a: &App, _| a.title());
-    FONTS
-        .into_iter()
-        .fold(app, |app, font| app.font(font))
-        .run()
+    FONTS.into_iter().fold(app, iced::Daemon::font).run()
 }

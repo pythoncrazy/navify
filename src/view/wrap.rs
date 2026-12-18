@@ -1,4 +1,4 @@
-use super::glide::{Child, FRAME, Glide, Shell, without_shortcut_text};
+use super::glide::{Child, FRAME, Glide, Shell};
 use super::{El, GLOW, Message, fmt_dur};
 use crate::app::{ANCHOR, DOWN, SHIFT, bits, cursor, point};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
@@ -379,7 +379,18 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 if frame.is_some() && std::mem::take(load_covers) {
                     shell.publish(Message::Covers);
                 }
-                let event = without_shortcut_text(event);
+                let mut event = event.clone();
+                if let Event::Keyboard(KeyPressed {
+                    key: Key::Character(_),
+                    modifiers: keys,
+                    text,
+                    ..
+                }) = &mut event
+                    && keys.command() != keys.alt()
+                    && !(cfg!(target_os = "macos") && keys.alt())
+                {
+                    *text = None;
+                }
                 let glide = &mut state.glide;
                 (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
                 glide.update(child, &event, cursor, shell);

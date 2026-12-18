@@ -213,7 +213,6 @@ pub enum Message {
     RowMenu(String, usize),
     PlayAt(String, usize),
     Arrow(bool, Modifiers),
-    Resize(f32, f32),
     ShowWindow,
     CloseWindow,
     Minimized(window::Id),
@@ -635,7 +634,6 @@ impl App {
 
             Message::Window(id, _) | Message::Minimized(id) if self.window.id != Some(id) => None,
             Message::Window(id, event) => self.window_event(id, event),
-            Message::Resize(width, height) => self.resized(width, height),
             Message::Minimized(_) => {
                 self.hidden = true;
                 let to_tray = self.cfg.settings.min_tray && self.tray_host;
@@ -647,7 +645,7 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> iced::Element<'_, Message> {
+    pub fn view(&self, _: iced::window::Id) -> iced::Element<'_, Message> {
         self.covers.frame.borrow_mut().clear();
         let body = crate::view::view(self);
         let new_covers = *self.covers.frame.borrow() != self.covers.shown;

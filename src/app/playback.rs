@@ -1,4 +1,4 @@
-use navify_audio::{Event, Track};
+use navify_audio::{Event, Player, Track};
 
 use super::*;
 
@@ -47,7 +47,7 @@ impl App {
 
     pub fn pos(&self) -> f32 {
         let player = self.player.as_ref().filter(|_| self.loaded);
-        player.map_or(self.position, |p| p.position())
+        player.map_or(self.position, Player::position)
     }
 
     pub fn clock(&self, preview: Option<f32>) -> Box<dyn Fn() -> f32 + Send> {
@@ -227,7 +227,7 @@ impl App {
     pub(super) fn halt(&mut self) -> Effect {
         let done = self.listen(false);
         (self.playing, self.loaded, self.seek_preview) = (false, false, None);
-        self.player.iter().for_each(|p| p.stop());
+        self.player.iter().for_each(Player::stop);
         done
     }
 

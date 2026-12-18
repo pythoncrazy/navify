@@ -21,7 +21,7 @@ impl Layer {
             return vec![previous.bounds, current.bounds];
         }
 
-        let mut damage = damage::list(
+        let quads = damage::list(
             &previous.quads,
             &current.quads,
             |(quad, _)| {
@@ -48,9 +48,7 @@ impl Layer {
             Image::eq,
         );
 
-        damage.extend(text);
-        damage.extend(images);
-        damage
+        [quads, text, images].concat()
     }
 
     fn order(&self) -> impl DoubleEndedIterator<Item = usize> {
