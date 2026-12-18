@@ -284,12 +284,28 @@ async fn fetch(
                         .enumerate()
                         .max_by_key(|(at, span)| (score(span), std::cmp::Reverse(*at)));
                     let text = best.map_or(String::new(), |(_, (_, w))| w.join(" / "));
-                    let mark = |word: &str| {
-                        let folded = crate::api::fold(word);
-                        let hit = !folded.is_empty() && has(&folded) > 0;
-                        (word.to_string(), hit)
+                    let line: Vec<&str> = text.split(' ').collect();
+                    let folds: Vec<String> = line.iter().map(|w| crate::api::fold(w)).collect();
+                    let joined = |r: std::ops::Range<usize>| {
+                        let folds = folds[r].iter().filter(|f| !f.is_empty());
+                        folds.map(String::as_str).collect::<Vec<_>>().join(" ")
                     };
-                    shown.insert(id.to_string(), text.split(' ').map(mark).collect());
+                    let mut hits = vec![false; line.len()];
+                    for start in 0..line.len() {
+                        let ends =
+                            (start..line.len()).find(|&j| joined(start..j + 1).contains(&query));
+                        if let Some(end) =
+                            ends.filter(|&j| !joined(start + 1..j + 1).contains(&query))
+                        {
+                            hits[start..=end].fill(true);
+                        }
+                    }
+                    if !hits.contains(&true) {
+                        let starts = |f: &String| words.iter().any(|w| f.starts_with(w.as_str()));
+                        hits = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
+                    }
+                    let marked = line.into_iter().map(String::from).zip(hits).collect();
+                    shown.insert(id.to_string(), marked);
                 })?;
                 let take = |s: &Song| shown.remove(&*s.id).unwrap_or_default();
                 let shown = found.iter().map(take).collect();

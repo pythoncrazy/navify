@@ -1694,6 +1694,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
                 {"id": "a", "lyrics": lyric("Hello darkness,|my old friend|I've come")},
                 {"id": "b", "lyrics": lyric("My dark friend\nLight")},
                 {"id": "d", "lyrics": lyric("Friend, you are old|An old friend")},
+                {"id": "e", "lyrics": lyric("I told him, \"Hold on,\" and passed my phone to my son")},
                 {"id": "c"}
             ]),
             false => json!([]),
@@ -1706,12 +1707,16 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         play_count: 5,
         ..song("b")
     };
-    let index = (vec![], vec![], vec![song("a"), liked, song("c"), song("d")]);
+    let index = (
+        vec![],
+        vec![],
+        vec![song("a"), liked, song("c"), song("d"), song("e")],
+    );
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let file = crate::api::cache_dir("lyrics");
     let t = a.load_lyrics();
     drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
-    assert_eq!(a.lyrics.0, "The lyrics of 3 songs are ready.");
+    assert_eq!(a.lyrics.0, "The lyrics of 4 songs are ready.");
     assert!(file.exists());
     let show = |line: &Vec<(String, bool)>| {
         let words = line
@@ -1727,6 +1732,11 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
             "Hello [darkness,] / [my] [old] friend",
         ),
         ("old friend", "ad", "my [old] [friend], An [old] [friend]"),
+        (
+            "hold on",
+            "e",
+            "I told him, [\"Hold] [on,\"] and passed my phone to my son",
+        ),
         ("sun", "", ""),
     ] {
         let key = format!("words:{words}");
