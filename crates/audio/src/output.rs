@@ -26,14 +26,12 @@ impl Output {
         let nearest = |c: &SupportedStreamConfigRange| {
             wanted_rate.clamp(c.min_sample_rate(), c.max_sample_rate())
         };
-        let supported = device
-            .supported_output_configs()
-            .into_iter()
-            .flatten()
-            .filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32)
-            .min_by_key(|c| nearest(c).abs_diff(wanted_rate))
-            .map(|c| c.with_sample_rate(nearest(&c)))
-            .ok_or("The audio output device does not support 32-bit float stereo output.")?;
+        let all = device.supported_output_configs().into_iter().flatten();
+        let stereo = all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32);
+        let best = stereo.min_by_key(|c| nearest(c).abs_diff(wanted_rate));
+        let unsupported = "The audio output device does not support 32-bit float stereo output.";
+        let best = best.ok_or(unsupported)?;
+        let supported = best.with_sample_rate(nearest(&best));
         let rate = supported.sample_rate();
         shared.rate.store(rate, Relaxed);
         let mut config = supported.config();

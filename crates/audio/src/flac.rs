@@ -163,9 +163,8 @@ fn wide_channel(
         let parts = 1 << bits.read_bits_leq32(4)?;
         for part in 1..=parts {
             let rice = bits.read_bits_leq32(parameter)?;
-            let raw = (rice + 1 == 1 << parameter)
-                .then(|| bits.read_bits_leq32(5))
-                .transpose()?;
+            let raw = (rice + 1 == 1 << parameter).then(|| bits.read_bits_leq32(5));
+            let raw = raw.transpose()?;
             while out.len() < frames / parts * part {
                 let rest = match raw {
                     Some(0) => 0,

@@ -74,10 +74,8 @@ fn append_folded(out: &mut String, s: &str) {
     if s.is_ascii() {
         s.chars().for_each(|c| put(c.to_ascii_lowercase()));
     } else {
-        DecomposingNormalizerBorrowed::new_nfkd()
-            .normalize_iter(s.chars())
-            .flat_map(char::to_lowercase)
-            .for_each(put);
+        let chars = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(s.chars());
+        chars.flat_map(char::to_lowercase).for_each(put);
     }
     if out.len() == start {
         out.extend(s.split_whitespace().flat_map(|w| [w, " "]));

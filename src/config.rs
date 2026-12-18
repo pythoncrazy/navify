@@ -152,9 +152,8 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
             Err(e) => return Err(e),
         }
     };
-    let result = file
-        .write_all(bytes)
-        .and_then(|()| if private { file.sync_all() } else { Ok(()) });
+    let result = file.write_all(bytes);
+    let result = result.and_then(|()| if private { file.sync_all() } else { Ok(()) });
     drop(file);
     let result = result.and_then(|()| std::fs::rename(&tmp, path));
     result.inspect_err(|_| drop(std::fs::remove_file(&tmp)))

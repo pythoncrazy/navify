@@ -33,10 +33,9 @@ pub struct Codec {
 
 impl Codec {
     pub fn new(demux: &dyn FormatReader) -> Res<Codec> {
-        let (track, params) = demux
-            .default_track(TrackType::Audio)
-            .and_then(|t| Some((t, t.codec_params.as_ref()?.audio()?)))
-            .ok_or("The stream has no audio.")?;
+        let track = demux.default_track(TrackType::Audio);
+        let audio = track.and_then(|t| Some((t, t.codec_params.as_ref()?.audio()?)));
+        let (track, params) = audio.ok_or("The stream has no audio.")?;
         let rate = params.sample_rate.ok_or("unknown sample rate")?;
         let time_base = track.time_base.or(TimeBase::try_from_recip(rate));
         let rate = f64::from(rate);

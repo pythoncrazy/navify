@@ -634,10 +634,9 @@ impl App {
         while self.cache.len() > KEEP {
             let free = |key| !keep.contains(key) && !self.dirty.contains_key(key);
             let unused = self.cache.iter().filter(|(key, _)| free(key));
-            let oldest = unused
-                .min_by_key(|(key, (loaded, _))| (!self.stale.contains(*key), *loaded, *key))
-                .map(|(key, _)| key.clone());
-            let Some(key) = oldest else { break };
+            let oldest = unused.min_by_key(|(k, (at, _))| (!self.stale.contains(*k), *at, *k));
+            let Some((key, _)) = oldest else { break };
+            let key = key.clone();
             self.cache.remove(&key);
             self.stale.remove(&key);
         }

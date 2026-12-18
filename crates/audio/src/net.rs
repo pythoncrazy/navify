@@ -162,9 +162,8 @@ impl Remote {
         if !ranged || response.status() != StatusCode::PARTIAL_CONTENT {
             return Ok(response);
         }
-        let (bytes, len) = content_range(&response)
-            .filter(|(bytes, _)| bytes.start == 0 && bytes.end <= ahead)
-            .ok_or("The server sent an invalid audio range.")?;
+        let range = content_range(&response).filter(|(b, _)| b.start == 0 && b.end <= ahead);
+        let (bytes, len) = range.ok_or("The server sent an invalid audio range.")?;
         let mut buffer = self.net.buffer();
         (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
         if bytes.end < len {
