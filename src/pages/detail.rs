@@ -384,12 +384,8 @@ pub(super) fn empty_state<'a>(
     find: &'a str,
 ) -> El<'a> {
     let style = theme::solid([TEXT, color!(0xf0f0f0), color!(0xb7b7b7)], BG);
-    let find = press(
-        bold(find, 16.0),
-        [12, 32],
-        style,
-        Message::Nav("search".into()),
-    );
+    let search = Message::Nav("search".into());
+    let find = press(bold(find, 16.0), [12, 32], style, search);
     let find = container(find).padding(padding::top(either(glyph.is_some(), 32, 16)));
     let body = down![8; down![40; glyph, title].align_x(Center), hint.align_x(Center), find];
     body.align_x(Center).into()

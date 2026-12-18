@@ -82,7 +82,7 @@ async fn read_suite(s: &Session) -> Result<()> {
     assert_eq!(s.albums("name", &[], 1, 1, true).await?.0[0].id, page[1].id);
     for k in "recent newest frequent random artist album year rating".split(' ') {
         s.albums(k, &[], 0, 5, true).await.context(k)?;
-        s.songs(k, 0, 5).await.context(k)?;
+        s.songs(k, 0, Some(5)).await.context(k)?;
     }
     if s.server.native {
         let first = s.albums("random", &[], 0, 6, true).await?.0;
@@ -314,7 +314,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     s.server.native = false;
     assert_eq!(native, same(&s).await?);
     read_suite(&s).await?;
-    let songs = s.songs("name", 0, 4).await?.0;
+    let songs = s.songs("name", 0, Some(4)).await?.0;
     let ids: Vec<_> = songs.into_iter().map(|x| x.id).collect();
     let starred = async || Ok::<_, Error>(s.starred().await?.2.iter().any(|x| x.id == ids[0]));
     let album = s.albums("name", &[], 0, 1, true).await?.0.remove(0).id;
@@ -331,7 +331,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     let rated: fn(&Song) -> bool = |song| song.user_rating > 0;
     let played: fn(&Song) -> bool = |song| song.play_count > 0;
     for (sort, fits) in [("rating", rated), ("recent", played), ("frequent", played)] {
-        let (songs, total) = s.songs(sort, 0, 500).await?;
+        let (songs, total) = s.songs(sort, 0, Some(500)).await?;
         assert!(!songs.is_empty() && songs.iter().all(fits), "{sort}");
         assert_eq!(total, songs.len(), "{sort}");
     }
@@ -424,7 +424,7 @@ async fn catalog_and_song_pages_follow_the_returned_rows() -> Result<()> {
     assert!(in_order(albums.iter().map(|a| &a.id), 0));
     assert!(in_order(songs.iter().map(|s| &s.id), 0));
     for (off, n, total) in [(0, 100, 101), (1300, 100, 1401), (1400, 3, 1403)] {
-        let (page, count) = s.songs("name", off, 100).await?;
+        let (page, count) = s.songs("name", off, Some(100)).await?;
         assert_eq!((page.len(), count), (n, total));
         assert!(in_order(page.iter().map(|s| &s.id), off));
     }

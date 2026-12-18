@@ -221,7 +221,7 @@ async fn fetch(
             let n = if s.server.native { PAGE } else { usize::MAX };
             Arc::new(s.artists(offset, n).await?)
         }
-        "songs" => Arc::new(s.songs(sort("name"), offset, PAGE).await?),
+        "songs" => Arc::new(s.songs(sort("name"), offset, Some(PAGE)).await?),
         "genre" => Arc::new(
             s.albums("newest", &[("genre", arg)], offset, PAGE, true)
                 .await?,

@@ -215,18 +215,14 @@ impl Session {
         POOL.scope(Default::default(), load).await
     }
 
-    pub async fn songs(&self, sort: &str, start: usize, count: usize) -> Paged<Song> {
-        self.collect_songs(sort, start, Some(count)).await
-    }
-
     pub async fn all_songs(&self, sort: &str) -> Result<Vec<Song>> {
-        let load = self.collect_songs(sort, 0, None);
+        let load = self.songs(sort, 0, None);
         let (mut songs, _) = POOL.scope(Default::default(), load).await?;
         songs.shrink_to_fit();
         Ok(songs)
     }
 
-    async fn collect_songs(&self, sort: &str, start: usize, limit: Option<usize>) -> Paged<Song> {
+    pub async fn songs(&self, sort: &str, start: usize, limit: Option<usize>) -> Paged<Song> {
         if sort == "starred" && !self.server.native {
             let (_, _, all) = self.starred().await?;
             let (total, count) = (all.len(), limit.unwrap_or(usize::MAX));
@@ -256,7 +252,7 @@ impl Session {
             return Ok(Default::default());
         }
         let artists = self.nd::<Artist>("artist", native_query("artist", "frequent", 0, 10));
-        let songs = self.songs("frequent", 0, 4);
+        let songs = self.songs("frequent", 0, Some(4));
         let ((mut artists, _), (songs, _)) = tokio::try_join!(artists, songs)?;
         artists.retain(|a| a.play_count > 0);
         Ok((artists, songs))
