@@ -53,12 +53,9 @@ impl App {
             if combo.starts_with("Arrow") || fixed.into_iter().any(|key| key == bare) {
                 return None;
             }
-            for (other, ..) in &KEYS {
-                if self.binding(other) == combo {
-                    let keys = &mut self.cfg.settings.keys;
-                    keys.insert((*other).into(), String::new());
-                }
-            }
+            let taken = KEYS.iter().filter(|k| self.binding(k.0) == combo);
+            let taken: Vec<_> = taken.map(|k| (k.0.into(), String::new())).collect();
+            self.cfg.settings.keys.extend(taken);
             self.cfg.settings.keys.insert(action.into(), combo);
             return Some(self.persist());
         }
@@ -75,8 +72,7 @@ impl App {
             (Some((.., message)), _) => message(),
             (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
                 let count = crate::pages::quick(self).len().max(1);
-                let step = either(key == "ArrowUp", count - 1, 1);
-                self.quick_row = (self.quick_row + step) % count;
+                self.quick_row = (self.quick_row + either(key == "ArrowUp", count - 1, 1)) % count;
                 let y = (self.quick_row as f32 * 64.0 - 200.0).max(0.0);
                 return Some(scroll_list("quick list", y));
             }

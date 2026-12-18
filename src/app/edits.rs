@@ -198,8 +198,7 @@ impl App {
             return None;
         }
         self.deselect();
-        let rows = rows.into_iter().map(|row| row.0).collect();
-        self.change_rows(id, Vec::new(), rows)
+        self.change_rows(id, Vec::new(), rows.into_iter().map(|row| row.0).collect())
     }
 
     fn change_playlist<F: Reply<()>>(

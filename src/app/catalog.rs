@@ -130,14 +130,11 @@ fn by_text<T, K: Ord>(
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
             let chars = chars.filter(|c| !marks.contains(c));
-            let mut lower = String::new();
             for c in chars.flat_map(char::to_lowercase) {
-                match crate::api::latin(c) {
-                    Some(plain) => lower.push_str(plain),
-                    None => lower.push(c),
-                }
+                let mut utf8 = [0; 4];
+                let plain = crate::api::latin(c).unwrap_or_else(|| c.encode_utf8(&mut utf8));
+                text.extend(plain.bytes());
             }
-            text.extend(lower.bytes());
         }
         if articles
             && let Some(space) = text[start..].iter().position(|&byte| byte == b' ')

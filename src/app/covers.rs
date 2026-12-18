@@ -25,6 +25,7 @@ struct Slot {
     bytes: usize,
 }
 
+#[derive(Default)]
 struct Entry {
     hash: String,
     slots: [Option<Slot>; 4],
@@ -109,11 +110,7 @@ impl Covers {
             self.bytes -= slots.map(|slot| slot.bytes).sum::<usize>();
         }
         self.tick += 1;
-        let entry = self.map.entry(id.to_string()).or_insert_with(|| Entry {
-            hash: String::new(),
-            slots: Default::default(),
-            color,
-        });
+        let entry = self.map.entry(id.to_string()).or_default();
         if hash.is_empty() && !entry.hash.is_empty() {
             return;
         }

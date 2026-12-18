@@ -65,8 +65,7 @@ impl App {
         let key = self.key_of(&route);
         self.seeds.extend(self.seed(&key).map(|page| (key, page)));
         self.lyric |= route == "lyrics";
-        let offset = self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0);
-        let scroll = self.scroll_to(offset);
+        let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
         let window = self.full.then(|| self.set_full(false)).flatten();
         let discs = self.disc_load();
         let system = || Task::batch([scan_devices(), self.disk(None)]);
@@ -82,8 +81,7 @@ impl App {
         let near_end = content > 0.0 && offset + height * 3.0 >= content;
         let next = self.next_offset(&key).filter(|_| near_end);
         let more = next.and_then(|offset| self.request(&key, offset));
-        let discs = moved.then(|| self.disc_load());
-        batch![more, discs]
+        batch![more, moved.then(|| self.disc_load())]
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {

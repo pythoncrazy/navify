@@ -689,10 +689,7 @@ impl App {
                 modifiers,
                 repeat,
                 ..
-            }) => {
-                let latin = key.to_latin(physical_key);
-                key_event(&key, latin, modifiers, repeat, status)
-            }
+            }) => key_event(&key, key.to_latin(physical_key), modifiers, repeat, status),
             Event::Mouse(ButtonPressed(Button::Back)) => Some(Message::Back),
             Event::Mouse(ButtonPressed(Button::Forward)) => Some(Message::Forward),
             _ => None,
