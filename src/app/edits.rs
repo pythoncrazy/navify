@@ -395,8 +395,10 @@ impl App {
         let fail = "Could not set the rating.";
         self.change_items(edited, rating, send, fail, |a, back| {
             for ((_, id), old) in back {
-                a.ratings.remove(&id);
-                a.ratings.extend(old.map(|old| (id, old)));
+                match old {
+                    Some(old) => a.ratings.insert(id, old),
+                    None => a.ratings.remove(&id),
+                };
             }
         })
     }

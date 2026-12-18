@@ -16,9 +16,13 @@ use dbus_crossroads::{Crossroads, IfaceBuilder};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-const CAN: [(&str, usize); 5] = crate::theme::pairs! {
-    "CanPlay" => 0, "CanPause" => 0, "CanGoPrevious" => 0, "CanSeek" => 1, "CanGoNext" => 2
-};
+const CAN: [(&str, usize); 5] = [
+    ("CanPlay", 0),
+    ("CanPause", 0),
+    ("CanGoPrevious", 0),
+    ("CanSeek", 1),
+    ("CanGoNext", 2),
+];
 
 pub type Error = dbus::Error;
 

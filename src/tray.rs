@@ -13,10 +13,13 @@ pub use linux::spawn;
 
 pub type Tray = anyhow::Result<(Box<dyn Any>, bool)>;
 
-const MENU: [(&str, Message); 5] = crate::theme::pairs! {
-    "Show Navify" => Message::ShowWindow, "Play or pause" => Message::Toggle,
-    "Next track" => Message::Next(true), "Previous track" => Message::Prev, "Quit" => Message::Close
-};
+const MENU: [(&str, Message); 5] = [
+    ("Show Navify", Message::ShowWindow),
+    ("Play or pause", Message::Toggle),
+    ("Next track", Message::Next(true)),
+    ("Previous track", Message::Prev),
+    ("Quit", Message::Close),
+];
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn icon() -> image::RgbaImage {
