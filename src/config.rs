@@ -109,7 +109,17 @@ pub fn dir(kind: &str) -> PathBuf {
         _ => ("APPDATA", support, "XDG_DATA_HOME", ".local/share"),
     };
     if cfg!(test) {
-        std::env::temp_dir().join(format!("navify-test-{}", std::process::id()))
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        static CLEAN: std::sync::Once = std::sync::Once::new();
+        CLEAN.call_once(|| {
+            let age = |e: &std::fs::DirEntry| {
+                e.metadata().and_then(|m| m.modified()).ok()?.elapsed().ok()
+            };
+            let runs = std::fs::read_dir(&root).into_iter().flatten().flatten();
+            let old = runs.filter(|e| age(e).is_some_and(|age| age.as_secs() > 3600));
+            old.for_each(|e| drop(std::fs::remove_dir_all(e.path())));
+        });
+        root.join(format!("navify-test-{}", std::process::id()))
     } else if cfg!(windows) {
         env(app_data).expect("The system has no application data directory.")
     } else if cfg!(target_os = "macos") {

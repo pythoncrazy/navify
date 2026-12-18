@@ -5,7 +5,8 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering::Relaxed};
 
 async fn session(prefix: &str, keys: [&str; 3]) -> Session {
-    let dir = std::env::temp_dir().join(format!("navify-api-test-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("navify-api-test-{}", std::process::id()));
     unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
     let file = std::fs::read_to_string(".env").unwrap_or_default();
     let [url, username, password] = keys.map(|key| {

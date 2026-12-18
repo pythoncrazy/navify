@@ -223,7 +223,7 @@ fn the_now_playing_panel_asks_for_the_wide_artist_photo() {
 #[test]
 fn the_cover_prune_keeps_the_thumbnails() {
     use std::time::{Duration, SystemTime};
-    let dir = std::env::temp_dir().join(format!("navify-prune-{}", std::process::id()));
+    let dir = crate::config::dir("cache").join("prune");
     let server = dir.join("x");
     std::fs::create_dir_all(&server).expect("a folder");
     let old = SystemTime::now() - Duration::from_secs(86400);
