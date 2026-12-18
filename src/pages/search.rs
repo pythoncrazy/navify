@@ -9,10 +9,8 @@ type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
 
 pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<&'a Playlist> {
     let find = crate::api::fold(find);
-    let playlists = playlists(app).iter();
-    playlists
-        .filter(|p| crate::api::fold(&p.name).contains(&find))
-        .collect()
+    let matches = |p: &&Playlist| crate::api::fold(&p.name).contains(&find);
+    playlists(app).iter().filter(matches).collect()
 }
 
 pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
@@ -192,10 +190,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     if nothing && !app.cfg.settings.lyrics_search {
         return Some(no_results(find));
     }
-    let tabs = TABS
-        .iter()
-        .take(either(app.cfg.settings.lyrics_search, 6, 5));
-    let chips = tabs.enumerate().map(|(n, label)| {
+    let tabs = &TABS[..either(app.cfg.settings.lyrics_search, 6, 5)];
+    let chips = tabs.iter().enumerate().map(|(n, label)| {
         let select = task(move |a| a.show_tab(n));
         theme::chip_btn(label, app.search_tab == n, select)
     });
@@ -206,6 +202,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let cards = container(card_grid(app, count, card));
         cards.padding(Padding::from([0, 12]).top(27)).into()
     };
+    let none = |label: &'a str| note(label, 16.0, [0.0, PAD]);
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
     let words = format!("words:{find}");
     let body: El = match app.search_tab {
@@ -215,39 +212,27 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
                 let word = |(word, hit): &(String, bool)| {
                     let font = theme::figtree(either(*hit, Medium, Normal));
-                    span::<(), _>(format!("{word} "))
-                        .color(either(*hit, TEXT, SUB))
-                        .font(font)
+                    let word = span::<(), _>(format!("{word} ")).font(font);
+                    word.color(either(*hit, TEXT, SUB))
                 };
-                let rows = found
-                    .iter()
-                    .zip(shown)
-                    .enumerate()
-                    .map(|(n, (song, line))| {
-                        let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
-                        let lyric = container(lyric.size(14).line_height(1.4));
-                        let lyric = lyric.padding(padding::left(left).right(18).bottom(10));
-                        down![0; track(app, song, n, &words, columns), lyric].into()
-                    });
+                let rows = found.iter().zip(shown).enumerate();
+                let rows = rows.map(|(n, (song, line))| {
+                    let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
+                    let lyric = container(lyric.size(14).line_height(1.4));
+                    let lyric = lyric.padding(padding::left(left).right(18).bottom(10));
+                    down![0; track(app, song, n, &words, columns), lyric].into()
+                });
                 let rows = Column::with_children(rows).padding([0.0, PAD]);
                 down![0; table_head(app, columns, 16.0), rows].into()
             }
-            found => {
-                let text = either(
-                    found.is_some(),
-                    "No lyrics contain these words.",
-                    &app.lyrics.0,
-                );
-                note(text, 16.0, [0.0, PAD]).into()
-            }
+            Some(_) => none("No lyrics contain these words.").into(),
+            None => none(&app.lyrics.0).into(),
         },
         0 if nothing => no_results(find),
-        tab if counts[tab.min(4)] == 0 => {
-            note("There are no results to show.", 16.0, [0.0, PAD]).into()
-        }
+        tab if counts[tab.min(4)] == 0 => none("There are no results to show.").into(),
         1 => {
             let columns = columns(app, true, false, songs.len());
-            let rows = song_rows(app, &app.route, songs, columns).padding([0.0, PAD]);
+            let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
             down![0; table_head(app, columns, 16.0), rows].into()
         }
         2 => cards(albums.len(), &|n| {

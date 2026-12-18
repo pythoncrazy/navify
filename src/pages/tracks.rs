@@ -28,14 +28,10 @@ pub(super) fn in_album(app: &App) -> bool {
     matches!(route_kind(app), "album" | "discography")
 }
 
-fn has_plays(app: &App) -> bool {
-    app.cfg.settings.plays && !in_album(app)
-}
-
 pub(super) fn columns(app: &App, second: bool, added: bool, count: usize) -> Columns {
     let number = 18.0 + 8.0 * count.max(1).ilog10().saturating_sub(1) as f32;
     let settings = &app.cfg.settings;
-    let plays = has_plays(app) && route_kind(app) != "artist";
+    let plays = settings.plays && !in_album(app) && route_kind(app) != "artist";
     let extra = 106.0 * f32::from(settings.ratings) + 80.0 * f32::from(plays)
         - 58.0 * f32::from(settings.hide_duration);
     let room = app.main_w() - 2.0 * PAD - 168.0 - number - extra;
@@ -73,10 +69,10 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
         false => container(label),
     });
     let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(90);
-    let plays = || sub("Plays", 14.0).width(64).align_x(Right);
+    let plays = (settings.plays && !is_album).then(|| sub("Plays", 14.0).width(64).align_x(Right));
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", columns.added),
-        settings.ratings.then(star), has_plays(app).then(plays), clock.padding(padding::right(32))
+        settings.ratings.then(star), plays, clock.padding(padding::right(32))
     ];
     let head = head.padding(padding::left(16).right(18).top(2)).height(37);
     let head = mouse_area(head).on_right_press(open_menu(MenuKind::Columns));
@@ -207,7 +203,6 @@ pub(super) fn long_list<'a>(
     let row_at = |y: f32| (y / height).max(0.0) as usize;
     let last = count.saturating_sub(row_at(view).max(1));
     let first = row_at(offset).min(last + extra).saturating_sub(extra);
-    let first = first.min(count);
     let end = (row_at(offset + view) + extra + 1).clamp(first, count);
     let gap = |rows: usize| Space::new().height(rows as f32 * height);
     let rows = down![0; gap(first)].extend((first..end).map(row));
@@ -219,14 +214,9 @@ pub(super) fn hot_row<'a>(app: &App, tag: String, line: impl Into<El<'a>>) -> El
     track_hover(mouse_area(container(line).style(wash)), tag).into()
 }
 
-pub fn song_rows<'a>(
-    app: &'a App,
-    key: &str,
-    songs: &'a [Song],
-    columns: Columns,
-) -> Column<'a, Message> {
+pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Column<'a, Message> {
     let rows = songs.iter().enumerate();
-    Column::with_children(rows.map(|(n, song)| track(app, song, n, key, columns)))
+    Column::with_children(rows.map(|(n, song)| track(app, song, n, &app.route, columns)))
 }
 
 pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: Columns) -> El<'a> {

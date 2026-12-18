@@ -2,9 +2,8 @@ use std::{borrow::Cow, collections::HashMap, f32::consts::PI, sync::Arc};
 
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
-use iced::widget::{Column, Container, Row, Space, Text, container};
+use iced::widget::{Column, Container, Row, Space, Text, container, text, text_input};
 use iced::widget::{mouse_area, pick_list, rich_text, right_center, row, slider, span, stack};
-use iced::widget::{text, text_input};
 use iced::{Center, Color, ContentFit, Fill, FillPortion, Padding, Right, Shrink, Size};
 use iced::{border, color, padding};
 
@@ -147,9 +146,8 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     if current {
         return play;
     }
-    mouse_area(play)
-        .on_enter(Message::Warm(route.into()))
-        .into()
+    let warm = Message::Warm(route.into());
+    mouse_area(play).on_enter(warm).into()
 }
 
 fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
@@ -315,8 +313,7 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let (kind, arg) = route.split_once(':').unwrap_or((route, ""));
     let is_search = matches!(kind, "search" | "genres");
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
-    let failed = app.data::<String>("genres").is_some();
-    if (!is_plain || is_search && (!arg.is_empty() || failed))
+    if (!is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some()))
         && let Some(state) = state(app, &app.key_of(route))
     {
         return (state, None);

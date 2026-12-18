@@ -51,10 +51,6 @@ pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
     songs.iter().filter(|s| s.url.is_empty()).take(20)
 }
 
-pub(crate) fn finder_songs(app: &App) -> impl Iterator<Item = &Song> {
-    add_songs(app).take(either(finder_text(app).is_empty(), 0, 10))
-}
-
 pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
     let submit = task(|a| a.type_search(a.song_finder.clone().unwrap_or_default(), 1, true));
     let find = app.song_finder.as_deref().unwrap_or("");
@@ -302,7 +298,8 @@ fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
     let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), close));
     let field = song_finder(app, "plmore", 4.0).width(360);
     let width = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
-    let rows = finder_songs(app).map(|s| {
+    let count = either(finder_text(app).is_empty(), 0, 10);
+    let rows = add_songs(app).take(count).map(|s| {
         let art = cover(app, &s.cover, 40.0, false);
         let album = ell(&*s.album, width - 16.0, 14.0, Normal).color(SUB);
         let add = Message::AddToPlaylist(playlist.id.clone(), vec![s.id.clone()]);
@@ -315,12 +312,6 @@ fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
     body.padding([16.0, PAD]).into()
 }
 
-pub fn more_by<'a>(app: &'a App, album: &Album) -> impl Iterator<Item = &'a Album> {
-    let page = app.data::<ArtistPage>(&format!("artist:{}", album.artist_id));
-    let albums = page.into_iter().flat_map(|(_, albums)| albums);
-    albums.filter(|a| a.id != album.id).take(app.grid().0)
-}
-
 fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
     let year = (album.year > 0).then(|| album.year.to_string());
     let day = Some(date(&album.release_date, true)).filter(|day| !day.is_empty());
@@ -329,7 +320,10 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
         sub(format!("\u{2117} {year}{}", album.labels.join(", ")), 12.0)
     });
     let notes = down![2; day.or(year).map(|day| sub(day, 14.0)), label];
-    let more = more_by(app, album).map(|a| {
+    let page = app.data::<ArtistPage>(&format!("artist:{}", album.artist_id));
+    let albums = page.into_iter().flat_map(|(_, albums)| albums);
+    let more = albums.filter(|a| a.id != album.id).take(app.grid().0);
+    let more = more.map(|a| {
         let year = either(a.year > 0, a.year.to_string(), String::new());
         album_card(app, a, year)
     });

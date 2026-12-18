@@ -21,13 +21,7 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
     let cards = artists.iter().take(count).map(|a| artist_card(app, a));
     let cards = Row::with_children(cards).padding([0, 12]);
     let top_artists = down![8; head("Top artists", None), cards];
-    let rows = song_rows(
-        app,
-        &app.route,
-        songs,
-        columns(app, true, false, songs.len()),
-    )
-    .padding([0.0, PAD]);
+    let rows = song_rows(app, songs, columns(app, true, false, songs.len())).padding([0.0, PAD]);
     let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
     let cards = public(app).take(count).map(|p| playlist_card(app, p));
     let body = down![0;

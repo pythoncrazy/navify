@@ -14,13 +14,8 @@ fn panel_card<'a>(content: Column<'a, Message>) -> Container<'a, Message> {
 }
 
 fn follow_small<'a>(app: &App, id: &str) -> El<'a> {
-    heart_btn(
-        app,
-        ARTIST,
-        id,
-        app.find_artist(id).is_some_and(|a| a.starred),
-        0.0,
-    )
+    let starred = app.find_artist(id).is_some_and(|a| a.starred);
+    heart_btn(app, ARTIST, id, starred, 0.0)
 }
 
 fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'a> {
@@ -293,10 +288,8 @@ fn queue_list(app: &App, width: f32) -> Column<'_, Message> {
         down![0; container(title).padding(above), queue_row(app, song, Some(app.index), width)]
     });
     let next = (count > 0).then(|| {
-        let title = match app.queue_name.is_empty() {
-            true => "Next in queue".into(),
-            false => format!("Next from: {}", app.queue_name),
-        };
+        let from = format!("Next from: {}", app.queue_name);
+        let title = either(app.queue_name.is_empty(), "Next in queue".into(), from);
         let title = ell(title, width - 116.0, 16.0, Bold).width(Fill);
         across![0; title, more_link("Clear queue", task(App::q_clear))].padding(above)
     });

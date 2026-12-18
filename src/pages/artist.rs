@@ -33,8 +33,6 @@ fn year_kind(album: &Album) -> String {
     year(album) + release_kind(album).0
 }
 
-type Release<'a> = (&'a Album, f32, f32);
-
 pub(super) struct Discography<'a> {
     pub(super) id: &'a str,
     pub(super) group: &'a str,
@@ -71,7 +69,7 @@ impl<'a> Discography<'a> {
             ((group.into(), by_name, reverse), order)
         })
     }
-    fn releases(&self, app: &'a App) -> impl Iterator<Item = Release<'a>> + use<'a> {
+    fn releases(&self, app: &'a App) -> impl Iterator<Item = (&'a Album, f32, f32)> + use<'a> {
         let (albums, order) = (self.albums, self.order(app));
         let pages = app.cache.iter().map(|(key, page)| (key, &page.1));
         let lengths = pages.chain(&app.seeds).filter_map(|(key, page)| {
@@ -223,7 +221,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     };
     let right = either(latest.is_some(), 0.0, PAD);
     let shown = &songs[..songs.len().min(either(all, 10, 5))];
-    let rows = song_rows(app, &app.route, shown, columns).padding(padding::left(PAD).right(right));
+    let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
     let more = (songs.len() > 5).then(|| {
         let label = bold(either(all, "Show less", "See more"), 14.0);
         let flip = act(|a| a.popular_all = !a.popular_all);

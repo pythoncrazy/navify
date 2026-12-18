@@ -342,9 +342,8 @@ fn album_items(app: &App, album: &Album) -> Items {
     if !artist.is_empty() {
         let radio = Message::Radio(artist.clone());
         items.push(item(icon::RADIO, "Go to artist radio", radio));
-    }
-    if !artist.is_empty() && app.route != format!("artist:{artist}") {
-        items.push(item(icon::USER, "Go to artist", go("artist", artist)));
+        let away = app.route != format!("artist:{artist}");
+        items.extend(away.then(|| item(icon::USER, "Go to artist", go("artist", artist))));
     }
     items.extend([None, submenu(icon::PLUS, "Add to playlist", PLAYLISTS)]);
     items.push(pin_item(app, "album", &album.id));
