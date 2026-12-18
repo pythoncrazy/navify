@@ -1576,3 +1576,35 @@ fn an_album_belongs_to_each_of_its_album_artists() {
         item(json!({"id": "w", "artistId": "j", "artist": "J / K", "artists": artists}));
     assert!(album.by("j") && album.by("k") && !album.by("x"));
 }
+
+#[tokio::test]
+async fn the_index_takes_new_plays_and_ratings_from_the_server() {
+    let url = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => {
+                let status = json!({"scanning": false, "lastScan": "S"});
+                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+            }
+            _ if head.contains("play_date") => {
+                json!([{"id": "a", "playCount": 7, "playDate": "2"}, {"id": "b", "playDate": "1"}])
+            }
+            _ => json!([{"id": "b", "rating": 4, "ratedAt": "2"}]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.catalog = Some(Catalog::new(
+        "S\n1\n1".into(),
+        (vec![], vec![], songs("abc")),
+    ));
+    let t = a.check_index();
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n1\n1")).await;
+    assert_eq!(scan(&a).as_deref(), Some("S\n2\n2"));
+    let songs = &a.catalog.as_ref().expect("an index").data.2;
+    let marks: Vec<_> = songs
+        .iter()
+        .map(|s| (s.play_count, s.user_rating))
+        .collect();
+    assert_eq!(marks, [(7, 0), (0, 4), (0, 0)]);
+}

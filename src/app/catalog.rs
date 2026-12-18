@@ -30,7 +30,7 @@ impl Lib {
 
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
-    scan: String,
+    pub(super) scan: String,
     search_text: crate::api::Hay,
     albums_by_id: Vec<u32>,
     songs_by_id: Vec<u32>,
@@ -254,24 +254,49 @@ impl App {
 
     pub(super) fn check_index(&mut self) -> Effect {
         self.catalog_at = Some(Instant::now());
-        let old = self.catalog.as_ref().map(|c| c.scan.clone());
-        let old = old.filter(|scan| !scan.is_empty());
+        let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
+        let old = old.map(|c| (c.scan.clone(), c.data.clone()));
         let check = move |s: Session| async move {
+            let marks = old.as_ref().map_or("", |(scan, _)| scan.as_str());
+            let mut marks = marks.split('\n');
+            let [last, play, rated] = [(); 3].map(|()| marks.next().unwrap_or_default());
             let data = async {
                 match old {
                     Some(_) => Ok(None),
                     None => s.everything().await.map(Some),
                 }
             };
-            let (scan, data) = tokio::try_join!(s.scanned(), data)?;
-            let Some(scan) = scan.filter(|scan| old.as_ref() != Some(scan)) else {
+            let (played, rated) = (
+                s.newer("play_date", "playDate", play),
+                s.newer("rated_at", "ratedAt", rated),
+            );
+            let (scan, data, (play, played), (rated, rerated)) =
+                tokio::try_join!(s.scanned(), data, played, rated)?;
+            let Some(scan) = scan else {
                 return Ok(None);
             };
-            let data = match data {
-                Some(data) => data,
-                None => s.everything().await?,
+            let rescanned = scan != last;
+            let new = format!("{scan}\n{play}\n{rated}");
+            let data = match (data, old) {
+                (Some(data), _) => data,
+                (None, Some((old, _))) if old == new => return Ok(None),
+                (None, Some((_, data))) if !rescanned => {
+                    let rows = played.iter().chain(&rerated);
+                    let rows: HashMap<_, _> = rows
+                        .filter_map(|row| Some((row["id"].as_str()?, row)))
+                        .collect();
+                    let mut data = Trio::clone(&data);
+                    for song in &mut data.2 {
+                        if let Some(row) = rows.get(&*song.id) {
+                            song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
+                            song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
+                        }
+                    }
+                    data
+                }
+                _ => s.everything().await?,
             };
-            Ok(Some(off(move || Catalog::new(scan, data)).await))
+            Ok(Some(off(move || Catalog::new(new, data)).await))
         };
         let set = |a: &mut App, catalog: Option<Catalog>| {
             let pages = catalog.and_then(|catalog| {

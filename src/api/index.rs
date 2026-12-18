@@ -23,6 +23,33 @@ impl Session {
         Ok((status["scanning"] != true).then(|| last.into()))
     }
 
+    pub async fn newer(
+        &self,
+        sort: &str,
+        field: &str,
+        since: &str,
+    ) -> Result<(String, Vec<Value>)> {
+        let step = if since.is_empty() { 1 } else { 20 };
+        let mut rows = Vec::new();
+        loop {
+            let start = rows.len();
+            let query =
+                json!({"_sort": sort, "_order": "DESC", "_start": start, "_end": start + step});
+            let (page, _) = self.nd::<Value>("song", query).await?;
+            let newer = |row: &Value| row[field].as_str().is_some_and(|at| at > since);
+            let full = page.len() == step && page.iter().all(newer);
+            rows.extend(page.into_iter().take_while(newer));
+            if since.is_empty() || !full {
+                break;
+            }
+        }
+        let mark = rows
+            .first()
+            .and_then(|row| row[field].as_str())
+            .unwrap_or(since);
+        Ok((mark.into(), rows))
+    }
+
     pub async fn everything(&self) -> Result<Trio> {
         let albums = self.pages(
             "getAlbumList2",
