@@ -194,8 +194,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     }
     let tabs = &TABS[..either(app.cfg.settings.lyrics_search, 6, 5)];
     let chips = tabs.iter().enumerate().map(|(n, label)| {
-        let select = task(move |a| a.show_tab(n));
-        theme::chip_btn(label, app.search_tab == n, select)
+        theme::chip_btn(label, app.search_tab == n, task(move |a| a.show_tab(n)))
     });
     let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
     let chips = Row::with_children(chips).spacing(8);

@@ -115,8 +115,7 @@ fn server_address(input: &str) -> Result<(String, String)> {
         let _ = (parsed.set_username(""), parsed.set_password(None));
         url = parsed.as_str().trim_end_matches('/').into();
     }
-    let host = parsed.host_str().ok_or_else(invalid)?;
-    Ok((url, host.to_string()))
+    Ok((url, parsed.host_str().ok_or_else(invalid)?.to_string()))
 }
 
 async fn send(request: RequestBuilder) -> Result<Response> {

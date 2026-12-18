@@ -79,8 +79,7 @@ impl Page {
     }
 
     fn packets(&self) -> impl Iterator<Item = &[u8]> {
-        let starts = std::iter::once(&0).chain(&self.ends);
-        let ranges = starts.zip(&self.ends);
+        let ranges = std::iter::once(&0).chain(&self.ends).zip(&self.ends);
         ranges.map(|(&start, &end)| &self.data[start..end])
     }
 }

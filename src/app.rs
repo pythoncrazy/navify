@@ -714,8 +714,7 @@ impl App {
         let visible = self.playing && !self.hidden && lyrics;
         let wait = || crate::pages::lyric_wait(self);
         let tick = visible.then(wait).flatten().map(|ms| {
-            let tick = iced::time::every(Duration::from_millis(ms));
-            tick.map(|_| act(|a| a.position = a.pos()))
+            iced::time::every(Duration::from_millis(ms)).map(|_| act(|a| a.position = a.pos()))
         });
         let dynamic = [divider, queue_row, tick].into_iter().flatten();
         Subscription::batch([input, messages].into_iter().chain(dynamic))

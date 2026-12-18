@@ -398,8 +398,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     return;
                 }
                 let cursor = either(state.scrolls, Cursor::Unavailable, cursor);
-                let shift = bits(bounds.x - view.x, bounds.y - view.y);
-                let outer = SHIFT.swap(shift, Relaxed);
+                let outer = SHIFT.swap(bits(bounds.x - view.x, bounds.y - view.y), Relaxed);
                 child.update(event, cursor, shell);
                 SHIFT.store(outer, Relaxed);
             }

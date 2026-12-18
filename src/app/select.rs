@@ -36,8 +36,7 @@ impl App {
     pub(super) fn select_all(&mut self) -> Effect {
         let (songs, _) = self.songs_of(&self.route)?;
         let rows = songs.iter().take(self.shown_rows(&self.route)).enumerate();
-        let rows = rows.filter(|(_, s)| !s.is_dir);
-        self.picked = rows.map(|(i, _)| i).collect();
+        self.picked = rows.filter(|(_, s)| !s.is_dir).map(|(i, _)| i).collect();
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
         self.selection = first.map(|i| (self.route.clone(), i));

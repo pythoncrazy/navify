@@ -187,8 +187,7 @@ impl App {
         let left = target.min(song.duration) - heard;
         if left > 0.0 {
             let check = task(|a| a.listen(a.listening.since.is_some()));
-            let timer = &mut self.listening.timer;
-            return on.then(|| stoppable(later(left, check), timer));
+            return on.then(|| stoppable(later(left, check), &mut self.listening.timer));
         }
         let (id, count) = (song.id.clone(), song.play_count);
         self.listening.sent = true;

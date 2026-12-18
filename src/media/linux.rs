@@ -124,10 +124,8 @@ fn properties(metadata: MediaMetadata) -> PropMap {
         ("xesam:album", text(metadata.album)),
         ("xesam:artist", metadata.artist.map(names)),
     ];
-    let properties = properties.into_iter();
-    properties
-        .filter_map(|(key, value)| Some((key.to_owned(), Variant(value?))))
-        .collect()
+    let properties = properties.map(|(key, value)| Some((key.to_owned(), Variant(value?))));
+    properties.into_iter().flatten().collect()
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {

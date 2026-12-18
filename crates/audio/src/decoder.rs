@@ -146,8 +146,7 @@ fn stereo_weights(channels: &Channels) -> Vec<[f32; 2]> {
                     Position::FRONT_LEFT | Position::FRONT_RIGHT => 1.0,
                     _ => FRAC_1_SQRT_2,
                 };
-                let one_side = |other| if name.contains(other) { 0.0 } else { weight };
-                ["RIGHT", "LEFT"].map(one_side)
+                ["RIGHT", "LEFT"].map(|other| if name.contains(other) { 0.0 } else { weight })
             })
             .collect(),
         (_, count) => (0..count)

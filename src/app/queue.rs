@@ -72,8 +72,7 @@ impl Queue {
     }
     pub(super) fn order(&mut self) -> &mut Vec<u32> {
         let n = self.len();
-        let order = self.order.get_or_insert_with(|| Arc::new(range(n)));
-        Arc::make_mut(order)
+        Arc::make_mut(self.order.get_or_insert_with(|| Arc::new(range(n))))
     }
     fn row(&self, i: usize) -> Option<usize> {
         let order = self.order.as_deref();

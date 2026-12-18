@@ -176,17 +176,14 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let lead = across![8; face, Row::with_children(links).height(24).align_y(Center)];
     let heart = heart_btn(app, ALBUM, &album.id, album.starred, 32.0);
     let art = large_cover(app, &album.cover, art_px(app), false);
+    let dots = dots(format!("album:{}", album.id));
     let page = Page {
         art: wrap(art, Mode::Glow),
         kind: release_kind(album).0,
         title: &album.name,
         meta: across![0; lead, sub(rest, 14.0)].into(),
         color: head_color(app, &album.cover),
-        tools: vec![
-            heart,
-            dots(format!("album:{}", album.id)),
-            horizontal().into(),
-        ],
+        tools: vec![heart, dots, horizontal().into()],
     };
     let mut columns = columns(app, true, false, songs.len().max(album.song_count as usize));
     if columns.second > 0.0 {
@@ -208,17 +205,14 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
         find_box(app, "Search in playlist", "plfind", 220.0, open)
     });
     let art = large_cover(app, &playlist.cover, art_px(app), false);
+    let dots = dots(format!("playlist:{}", playlist.id));
     let page = Page {
         art: wrap(art, Mode::Glow),
         kind: either(playlist.public, "Public Playlist", "Private Playlist"),
         title: &playlist.name,
         meta: meta.spacing(8).into(),
         color: head_color(app, &playlist.cover),
-        tools: vec![
-            dots(format!("playlist:{}", playlist.id)),
-            horizontal().into(),
-            find.into(),
-        ],
+        tools: vec![dots, horizontal().into(), find.into()],
     };
     let rows = app.songs_of(&app.route);
     let songs = rows.map_or(Rows(songs, None), |(rows, _)| rows);
@@ -434,8 +428,7 @@ pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<
     let (title, color, columns) = header?;
     let bar = title_bar(app, &app.route, title, color, columns.is_some());
     let columns = columns.filter(|_| offset > list_y(app) - HEAD - 64.0);
-    let table = columns.map(|columns| {
-        container(centered(table_head(app, columns, 0.0))).style(fill(ELEVATED, 0.0))
-    });
+    let head = columns.map(|columns| centered(table_head(app, columns, 0.0)));
+    let table = head.map(|head| container(head).style(fill(ELEVATED, 0.0)));
     Some(down![0; bar, table].into())
 }
