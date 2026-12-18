@@ -121,10 +121,7 @@ impl Speaker {
 
         let played = self.samples.pop_partial_slice(&mut out[..len]).0.len();
         out[played..].fill(0.0);
-        let target = match paused {
-            true => 0.0,
-            false => self.shared.volume.get().powi(3),
-        };
+        let target = self.shared.volume.get().powi(3) * f32::from(!paused);
         for frame in out.as_chunks_mut::<2>().0 {
             self.volume += (target - self.volume) * ramp;
             *frame = frame.map(|s| s * self.volume);

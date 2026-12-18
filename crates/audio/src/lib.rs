@@ -121,9 +121,7 @@ impl Player {
     }
 
     fn send(&self, command: Command) {
-        self.commands
-            .send(command)
-            .expect("audio engine is running");
+        self.commands.send(command).expect("the audio engine runs");
         self.engine.unpark();
     }
 

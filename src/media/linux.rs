@@ -388,11 +388,8 @@ fn a_song_with_no_id_is_no_track() {
         id: Some(""),
         ..Default::default()
     };
-    let track = properties(metadata)
-        .remove("mpris:trackid")
-        .expect("a track id");
-    assert_eq!(
-        track.0.as_str(),
-        Some("/org/mpris/MediaPlayer2/TrackList/NoTrack")
-    );
+    let mut all = properties(metadata);
+    let track = all.remove("mpris:trackid").expect("a track id");
+    let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
+    assert_eq!(track.0.as_str(), no_track);
 }
