@@ -250,3 +250,36 @@ async fn old_audio_does_not_undo_a_new_seek() {
     engine.report();
     assert_eq!(shared.now(), 7.997);
 }
+
+#[test]
+fn a_play_opens_the_track_again_after_a_failed_warm_open() {
+    let mut wav =
+        b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0".to_vec();
+    wav.extend(b"data\0\xee\x02\0");
+    wav.resize(wav.len() + 192_000, 0);
+    let riff = (wav.len() as u32 - 8).to_le_bytes();
+    wav[4..8].copy_from_slice(&riff);
+    let mut failed = false;
+    let url = common::proxy(move |req| match std::mem::replace(&mut failed, true) {
+        false => (
+            "503 Service Unavailable\r\nConnection: close".into(),
+            Vec::new(),
+        ),
+        true => common::part(&wav, req),
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let mut warm = Preload::new(track, 0.0);
+    warm.start(&io, Duration::ZERO);
+    while !warm.is_open() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let source = Preload::take(&mut Some(warm), &io).expect("a preload");
+    assert!(source.is_ok(), "{:?}", source.err());
+}

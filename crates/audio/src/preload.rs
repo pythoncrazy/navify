@@ -91,14 +91,12 @@ impl Preload {
     pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
         let mut preload = slot.take()?;
         preload.load_full();
-        let source = match &mut preload.opening {
-            None => Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD)),
+        let opened = match &mut preload.opening {
+            None => None,
             Some(opening) => {
                 opening.worker().thread().unpark();
                 match wait(&mut opening.result) {
-                    Ok(result) => {
-                        result.unwrap_or_else(|_| Err("The audio worker stopped.".into()))
-                    }
+                    Ok(result) => result.ok().and_then(Result::ok),
                     Err(e) => {
                         *slot = Some(preload);
                         return Some(Err(e.to_string()));
@@ -106,6 +104,9 @@ impl Preload {
                 }
             }
         };
+        let source = opened.map(Ok).unwrap_or_else(|| {
+            Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD))
+        });
         Some(source.map(|source| source.with_track(preload.track)))
     }
 }
