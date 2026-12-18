@@ -109,7 +109,8 @@ impl App {
             }
         };
         let server = &mut s.server;
-        let same = |old: &&Server| (&old.url, &old.user) == (&server.url, &server.user);
+        let same =
+            |old: &&Server| old.url == server.url && old.user.eq_ignore_ascii_case(&server.user);
         if let Some(old) = self.cfg.servers.iter().find(same) {
             server.id.clone_from(&old.id);
         }

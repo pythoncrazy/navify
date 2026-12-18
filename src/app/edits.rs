@@ -13,10 +13,10 @@ type StarItems = (Placed<Artist>, Placed<Album>, Placed<Song>);
 type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
 
 pub(super) struct PlaylistEdit {
-    result: oneshot::Receiver<Result<(), String>>,
+    result: oneshot::Receiver<Result<(), (usize, String)>>,
     pub(super) reload: bool,
     pub(super) cover_checks: u8,
-    undo: Undo,
+    undo: Vec<Undo>,
 }
 
 pub(super) struct ItemEdit {
@@ -54,7 +54,7 @@ impl App {
 
     pub fn owns(&self, p: &Playlist) -> bool {
         let session = self.session.as_ref();
-        p.owner.is_empty() || session.is_some_and(|s| s.server.user == p.owner)
+        p.owner.is_empty() || session.is_some_and(|s| s.server.user.eq_ignore_ascii_case(&p.owner))
     }
 
     pub(crate) fn edits(&self, p: &Playlist) -> bool {
@@ -216,16 +216,18 @@ impl App {
         if loading {
             self.asked.insert(key.clone(), None);
         }
-        let (earlier, again, checks, undo) = match self.dirty.remove(&key) {
+        let (earlier, again, checks, mut undos) = match self.dirty.remove(&key) {
             Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
-            None => (None, false, 0, undo),
+            None => (None, false, 0, Vec::new()),
         };
+        let step = undos.len();
+        undos.push(undo);
         let (done, result) = oneshot::channel();
         let edit = PlaylistEdit {
             result,
             reload: reload || loading || again,
             cover_checks: cover_checks.max(checks),
-            undo,
+            undo: undos,
         };
         self.dirty.insert(key.clone(), edit);
         let send = |s| {
@@ -234,9 +236,10 @@ impl App {
                 let change = async {
                     if let Some(earlier) = earlier {
                         let result = earlier.await;
-                        result.map_err(|_| "An earlier playlist change stopped.")??;
+                        let stopped = "An earlier playlist change stopped.".to_string();
+                        result.map_err(|_| (0, stopped))??;
                     }
-                    send.await.map_err(|e| e.to_string())
+                    send.await.map_err(|e| (step, e.to_string()))
                 };
                 let _ = done.send(change.await);
                 Ok(())
@@ -245,9 +248,14 @@ impl App {
         self.write(send, move |a, _| {
             let result = a.dirty.get_mut(&key)?.result.try_recv().ok()?;
             let edit = a.dirty.remove(&key).expect("the edit is pending");
-            if let Err(e) = result {
+            if let Err((step, e)) = result {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
-                return batch![(edit.undo)(a), note];
+                let undo = edit
+                    .undo
+                    .into_iter()
+                    .nth(step)
+                    .expect("an undo for each change");
+                return batch![undo(a), note];
             }
             let page = edit.reload.then(|| {
                 a.stale.insert(key.clone());

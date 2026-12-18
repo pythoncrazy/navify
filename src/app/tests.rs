@@ -436,6 +436,25 @@ async fn a_failed_rename_restores_the_queue_name() {
 }
 
 #[tokio::test]
+async fn a_failed_change_after_a_rename_keeps_the_new_name() {
+    let url = serve(|head| {
+        let status = either(head.contains("songIdToAdd"), "failed", "ok");
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 0}}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
+    let first = a.update(rename);
+    let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
+    let t = batch![first, add];
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(a.playlist("p").map(|p| &*p.name), Some("New"));
+    assert_eq!(a.queue_name, "New");
+}
+
+#[tokio::test]
 async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     let mut a = test_app();
     let _ = a.request(MIX, 0);
@@ -1086,6 +1105,27 @@ fn a_page_reload_keeps_the_rows_after_it_with_estimated_totals() {
     let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
     let unique: HashSet<_> = rows.iter().map(|a| &a.id).collect();
     assert!(rows.len() == 399 && unique.len() == 399);
+}
+
+#[test]
+fn a_user_name_in_another_case_owns_its_playlists() {
+    let server = Server {
+        user: "Admin".into(),
+        ..Default::default()
+    };
+    let a = App {
+        session: Some(Session::new(server)),
+        ..Default::default()
+    };
+    let mine = Playlist {
+        owner: "admin".into(),
+        ..playlist("p", "")
+    };
+    let other = Playlist {
+        owner: "bob".into(),
+        ..playlist("q", "")
+    };
+    assert!(a.owns(&mine) && !a.owns(&other));
 }
 
 #[test]
