@@ -17,6 +17,7 @@ pub(super) type Page<T> = (Vec<T>, usize);
 pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
+pub(crate) type LyricHits = (String, Vec<Song>, Vec<Vec<(String, bool)>>);
 pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
 pub(crate) type DiscHeaders = (bool, Vec<(usize, usize)>);
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
@@ -239,27 +240,64 @@ async fn fetch(
             let (data, head) =
                 Arc::unwrap_or_clone(old.context("The library index did not load.")?);
             let (path, query) = (crate::api::cache_dir("lyrics"), crate::api::fold(arg));
-            let find = move || -> anyhow::Result<HashMap<String, bool>> {
-                let file = std::fs::File::open(path).context("The lyrics are not ready.")?;
+            let words: Vec<String> = query.split(' ').map(String::from).collect();
+            let each = move |f: &mut dyn FnMut(&str, &str, &str)| -> anyhow::Result<()> {
+                let file = std::fs::File::open(&path).context("The lyrics are not ready.")?;
                 let mut lines = std::io::BufRead::lines(std::io::BufReader::new(file));
                 let first = lines.next().transpose()?;
-                anyhow::ensure!(first == Some(head), "The lyrics are not ready.");
-                let mut hits = HashMap::new();
-                for line in lines {
+                anyhow::ensure!(first.as_ref() == Some(&head), "The lyrics are not ready.");
+                lines.try_for_each(|line| {
                     let line = line?;
-                    let (id, text) = line.split_once('\t').context("A bad lyrics file")?;
-                    if query.split(' ').all(|word| text.contains(word)) {
+                    let mut parts = line.splitn(3, '\t');
+                    let parts = [(); 3].map(|()| parts.next());
+                    let [Some(id), Some(text), Some(lines)] = parts else {
+                        anyhow::bail!("A bad lyrics file");
+                    };
+                    f(id, text, lines);
+                    anyhow::Ok(())
+                })
+            };
+            let find = move || -> anyhow::Result<LyricHits> {
+                let has = |text: &str| words.iter().filter(|w| text.contains(w.as_str())).count();
+                let mut hits = HashMap::new();
+                each(&mut |id, text, _| {
+                    if has(text) == words.len() {
                         hits.insert(id.to_string(), text.contains(&query));
                     }
-                }
-                Ok(hits)
+                })?;
+                let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
+                let mut found: Vec<Song> = found.cloned().collect();
+                found.sort_by_key(|s| (!hits[&*s.id], std::cmp::Reverse(s.play_count)));
+                found.truncate(50);
+                let mut shown = HashMap::new();
+                each(&mut |id, _, lines| {
+                    if !found.iter().any(|s| &*s.id == id) {
+                        return;
+                    }
+                    let lines: Vec<&str> = lines.split('\x1f').collect();
+                    let spans = (1..=2).flat_map(|n| lines.windows(n).map(move |w| (n, w)));
+                    let score = |(n, w): &(usize, &[&str])| {
+                        let text = crate::api::fold(&w.join(" "));
+                        (text.contains(&query), has(&text), 2 - n)
+                    };
+                    let best = spans
+                        .enumerate()
+                        .max_by_key(|(at, span)| (score(span), std::cmp::Reverse(*at)));
+                    let text = best.map_or(String::new(), |(_, (_, w))| w.join(" / "));
+                    let mark = |word: &str| {
+                        let folded = crate::api::fold(word);
+                        let hit = !folded.is_empty() && has(&folded) > 0;
+                        (word.to_string(), hit)
+                    };
+                    shown.insert(id.to_string(), text.split(' ').map(mark).collect());
+                })?;
+                let shown = found
+                    .iter()
+                    .map(|s| shown.remove(&*s.id).unwrap_or_default());
+                let shown = shown.collect();
+                Ok(("Lyrics".to_string(), found, shown))
             };
-            let hits = off(find).await?;
-            let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
-            let mut found: Vec<Song> = found.cloned().collect();
-            found.sort_by_key(|s| (!hits[&*s.id], std::cmp::Reverse(s.play_count)));
-            found.truncate(50);
-            Arc::new(("Lyrics".to_string(), found))
+            Arc::new(off(find).await?)
         }
         "profile" => Arc::new(s.top().await?),
         _ => anyhow::bail!("unknown key {key}"),
@@ -273,6 +311,7 @@ pub(super) fn song_list(page: &AnyData) -> Option<(&[Song], &str)> {
         Page<Song>, (songs, _) => (songs, "Songs");
         Trio, (_, _, songs) => (songs, "Search");
         (String, Vec<Song>), (name, songs) => (songs, name);
+        LyricHits, (name, songs, _) => (songs, name);
         Vec<Song>, songs => (songs, "Popular");
         (Vec<Artist>, Vec<Song>), (_, songs) => (songs, "Top tracks");
     }

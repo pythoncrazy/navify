@@ -3,14 +3,16 @@ use std::{borrow::Cow, collections::HashMap, f32::consts::PI, sync::Arc};
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
 use iced::widget::{Column, Container, Row, Space, Text, container};
-use iced::widget::{mouse_area, pick_list, right_center, row, slider, stack, text, text_input};
+use iced::widget::{mouse_area, pick_list, rich_text, right_center, row, slider, span, stack};
+use iced::widget::{text, text_input};
 use iced::{Center, Color, ContentFit, Fill, FillPortion, Padding, Right, Shrink, Size};
 use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
-    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Home, LARGE, Lib, Login, Menu, MenuKind, Message,
-    PLAYLIST, PlaylistPage, Rows, SONG, act, contains, modal, panel, pressed_mods, set, task,
+    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Home, LARGE, Lib, Login, LyricHits, Menu, MenuKind,
+    Message, PLAYLIST, PlaylistPage, Rows, SONG, act, contains, modal, panel, pressed_mods, set,
+    task,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};

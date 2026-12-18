@@ -188,7 +188,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let (artists, albums, songs) = app.data::<Trio>(&app.route)?;
     let playlists = matching_playlists(app, find);
     let only_playlists = artists.is_empty() && albums.is_empty() && songs.is_empty();
-    if only_playlists && playlists.is_empty() && app.search_tab != 5 {
+    let nothing = only_playlists && playlists.is_empty();
+    if nothing && !app.cfg.settings.lyrics_search {
         return Some(no_results(find));
     }
     let tabs = TABS
@@ -208,10 +209,27 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
     let words = format!("words:{find}");
     let body: El = match app.search_tab {
-        5 => match app.data::<(String, Vec<Song>)>(&words) {
-            Some((_, found)) if !found.is_empty() => {
+        5 => match app.data::<LyricHits>(&words) {
+            Some((_, found, shown)) if !found.is_empty() => {
                 let columns = columns(app, true, false, found.len());
-                let rows = song_rows(app, &words, found, columns).padding([0.0, PAD]);
+                let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
+                let word = |(word, hit): &(String, bool)| {
+                    let font = theme::figtree(either(*hit, Medium, Normal));
+                    span::<(), _>(format!("{word} "))
+                        .color(either(*hit, TEXT, SUB))
+                        .font(font)
+                };
+                let rows = found
+                    .iter()
+                    .zip(shown)
+                    .enumerate()
+                    .map(|(n, (song, line))| {
+                        let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
+                        let lyric = container(lyric.size(14).line_height(1.4));
+                        let lyric = lyric.padding(padding::left(left).right(18).bottom(10));
+                        down![0; track(app, song, n, &words, columns), lyric].into()
+                    });
+                let rows = Column::with_children(rows).padding([0.0, PAD]);
                 down![0; table_head(app, columns, 16.0), rows].into()
             }
             found => {
@@ -223,6 +241,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 note(text, 16.0, [0.0, PAD]).into()
             }
         },
+        0 if nothing => no_results(find),
         tab if counts[tab.min(4)] == 0 => {
             note("There are no results to show.", 16.0, [0.0, PAD]).into()
         }

@@ -1642,11 +1642,15 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
 #[tokio::test]
 async fn lyrics_search_finds_the_songs_with_the_words() {
     let url = serve(|head| {
-        let lyric = |text: &str| json!([{"line": [{"value": text}]}]).to_string();
+        let lyric = |text: &str| {
+            let lines: Vec<_> = text.split('|').map(|line| json!({"value": line})).collect();
+            json!([{"line": lines}]).to_string()
+        };
         let rows = match head.contains("_start=0") {
             true => json!([
-                {"id": "a", "lyrics": lyric("Hello darkness")},
-                {"id": "b", "lyrics": lyric("My dark friend")},
+                {"id": "a", "lyrics": lyric("Hello darkness,|my old friend|I've come")},
+                {"id": "b", "lyrics": lyric("My dark friend\nLight")},
+                {"id": "d", "lyrics": lyric("Friend, you are old|An old friend")},
                 {"id": "c"}
             ]),
             false => json!([]),
@@ -1659,24 +1663,40 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         play_count: 5,
         ..song("b")
     };
-    let index = (vec![], vec![], vec![song("a"), liked, song("c")]);
+    let index = (vec![], vec![], vec![song("a"), liked, song("c"), song("d")]);
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let file = crate::api::cache_dir("lyrics");
     let t = a.load_lyrics();
     drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
-    assert_eq!(a.lyrics.0, "The lyrics of 2 songs are ready.");
+    assert_eq!(a.lyrics.0, "The lyrics of 3 songs are ready.");
     assert!(file.exists());
-    for (words, found) in [("dark", "ba"), ("hello darkness", "a"), ("light", "")] {
+    let show = |line: &Vec<(String, bool)>| {
+        let words = line
+            .iter()
+            .map(|(word, hit)| either(*hit, format!("[{word}]"), word.clone()));
+        words.collect::<Vec<_>>().join(" ")
+    };
+    for (words, found, lines) in [
+        ("dark", "ba", "My [dark] friend, Hello [darkness,]"),
+        (
+            "darkness my old",
+            "a",
+            "Hello [darkness,] / [my] [old] friend",
+        ),
+        ("old friend", "ad", "my [old] [friend], An [old] [friend]"),
+        ("sun", "", ""),
+    ] {
         let key = format!("words:{words}");
         let t = a.request(&key, 0);
         drain(&mut a, t, |a| a.cache.contains_key(&key)).await;
-        let (_, songs) = a.data::<(String, Vec<Song>)>(&key).expect("lyrics hits");
+        let (_, songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
         assert_eq!(ids(songs), found);
+        assert_eq!(shown.iter().map(show).collect::<Vec<_>>().join(", "), lines);
     }
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
     let t = a.request("words:my", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:my")).await;
-    assert!(a.data::<(String, Vec<Song>)>("words:my").is_none());
+    assert!(a.data::<LyricHits>("words:my").is_none());
     a.cfg.settings.lyrics_search = false;
     let t = a.load_lyrics();
     drain(&mut a, t, |_| false).await;

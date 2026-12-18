@@ -62,9 +62,14 @@ impl Session {
             let lines = all
                 .iter()
                 .flat_map(|part| part["line"].as_array().into_iter().flatten());
-            let words: Vec<&str> = lines.filter_map(|line| line["value"].as_str()).collect();
-            let text = super::fold(&words.join(" "));
-            (!text.is_empty()).then(|| Some(format!("{}\t{text}", row["id"].as_str()?)))?
+            let lines = lines
+                .filter_map(|line| line["value"].as_str())
+                .flat_map(str::lines);
+            let lines = lines.map(|line| line.replace(['\t', '\x1f'], " ").trim().to_owned());
+            let lines: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
+            let text = super::fold(&lines.join(" "));
+            let id = row["id"].as_str()?;
+            (!text.is_empty()).then(|| format!("{id}\t{text}\t{}", lines.join("\x1f")))
         });
         Ok((lines.collect(), rows.len(), total))
     }

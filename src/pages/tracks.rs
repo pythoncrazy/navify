@@ -13,7 +13,7 @@ pub(super) const SORT_KEY: u8 = 15;
 pub(super) const SORT_DOWN: u8 = 16;
 const MONTHS: &str = "January February March April May June July August September October \
                       November December";
-const COMPACT_ROW: f32 = 56.0;
+pub(super) const COMPACT_ROW: f32 = 56.0;
 
 #[derive(Clone, Copy)]
 pub struct Columns {
