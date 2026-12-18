@@ -220,9 +220,10 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                     let lyric = container(lyric.size(14).line_height(1.4));
                     let key = words.clone();
                     let jump = task(move |a| a.play_line(&key, n, true));
-                    let lyric = mouse_area(lyric)
-                        .on_press(jump)
-                        .interaction(iced::mouse::Interaction::Pointer);
+                    let lyrics = format!("lyrics:{}", song.id);
+                    let load = task(move |a| a.request(&lyrics, 0));
+                    let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
+                    let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
                     let lyric = container(lyric).padding(padding::left(left).right(18).bottom(10));
                     down![0; track(app, song, n, &words, columns), lyric].into()
                 });
