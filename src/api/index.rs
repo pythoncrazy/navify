@@ -48,12 +48,8 @@ impl Session {
         Ok((mark.unwrap_or(since).into(), rows))
     }
 
-    pub async fn lyrics_page(
-        &self,
-        start: usize,
-        count: usize,
-    ) -> Result<(Vec<String>, usize, usize)> {
-        let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + count});
+    pub async fn lyrics_page(&self, start: usize, n: usize) -> Result<(Vec<String>, usize, usize)> {
+        let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
         let (rows, total) = self.nd::<Value>("song", query).await?;
         let lines = rows.iter().filter_map(|row| {
             let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;

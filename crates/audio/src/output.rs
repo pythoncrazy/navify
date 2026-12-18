@@ -11,24 +11,18 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn open(
-        device: &str,
-        wanted_rate: u32,
-        shared: &Arc<Shared>,
-        events: &Events,
-    ) -> Res<Output> {
+    pub fn open(device: &str, wanted: u32, shared: &Arc<Shared>, events: &Events) -> Res<Output> {
         let host = cpal::default_host();
         let device = match device {
             "" => host.default_output_device(),
             id => host.device_by_id(&id.parse()?),
         }
         .ok_or("The audio output device is not available. Select a device in Settings.")?;
-        let nearest = |c: &SupportedStreamConfigRange| {
-            wanted_rate.clamp(c.min_sample_rate(), c.max_sample_rate())
-        };
+        let nearest =
+            |c: &SupportedStreamConfigRange| wanted.clamp(c.min_sample_rate(), c.max_sample_rate());
         let all = device.supported_output_configs().into_iter().flatten();
         let stereo = all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32);
-        let best = stereo.min_by_key(|c| nearest(c).abs_diff(wanted_rate));
+        let best = stereo.min_by_key(|c| nearest(c).abs_diff(wanted));
         let unsupported = "The audio output device does not support 32-bit float stereo output.";
         let best = best.ok_or(unsupported)?;
         let supported = best.with_sample_rate(nearest(&best));

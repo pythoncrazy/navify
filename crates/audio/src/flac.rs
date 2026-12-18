@@ -1,5 +1,5 @@
 use super::*;
-use std::io::{Cursor, ErrorKind, Read};
+use std::io::{Cursor, ErrorKind, Read, Result as IoResult};
 
 use symphonia::core::errors::Error;
 use symphonia::core::io::{
@@ -122,11 +122,7 @@ pub fn frame_samples(packet: &[u8]) -> Option<(usize, usize)> {
     })
 }
 
-fn wide_channel(
-    bits: &mut BitReaderLtr<'_>,
-    width: u32,
-    frames: usize,
-) -> std::io::Result<Vec<i64>> {
+fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoResult<Vec<i64>> {
     let kind = bits.read_bits_leq32(7)?;
     let wasted = if bits.read_bool()? {
         bits.read_unary_zeros()? + 1
@@ -145,13 +141,13 @@ fn wide_channel(
         return Err(ErrorKind::InvalidData.into());
     }
     let read = |_| bits.read_bits_leq64_signed(width);
-    let mut out: Vec<i64> = (0..order).map(read).collect::<std::io::Result<_>>()?;
+    let mut out: Vec<i64> = (0..order).map(read).collect::<IoResult<_>>()?;
     let (mut weights, mut shift) = (Vec::new(), 0);
     if kind >= 32 {
         let precision = bits.read_bits_leq32(4)? + 1;
         shift = bits.read_bits_leq32(5)?;
         let read = |_| bits.read_bits_leq64_signed(precision);
-        weights = (0..order).map(read).collect::<std::io::Result<_>>()?;
+        weights = (0..order).map(read).collect::<IoResult<_>>()?;
     } else if kind >= 8 {
         let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
         weights = fixed[order].to_vec();

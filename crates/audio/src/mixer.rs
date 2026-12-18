@@ -38,17 +38,12 @@ impl Mixer {
         }
     }
 
-    pub fn step(
-        &mut self,
-        io: &Io,
-        out: &mut [f32],
-        crossfade: f32,
-    ) -> Res<(usize, Option<Event>)> {
+    pub fn step(&mut self, io: &Io, out: &mut [f32], secs: f32) -> Res<(usize, Option<Event>)> {
         let rate = self.rate;
         let Some(current) = &mut self.current else {
             return Ok((0, None));
         };
-        let crossfade = f64::from(crossfade);
+        let crossfade = f64::from(secs);
         let left = current.duration - f64::from(current.pos());
         let mut fade = crossfade.min(current.duration / 2.0);
         if let Some(next) = &mut self.next {
