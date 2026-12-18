@@ -26,7 +26,7 @@ fn follow_small<'a>(app: &App, id: &str) -> El<'a> {
 fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'a> {
     let head = container(bold("About the artist", 16.0)).padding(16);
     let photo = format!("w:{}", app.artist_cover(id));
-    let photo = app.covers.get(&photo, app.bucket(width));
+    let photo = app.image(&photo, app.bucket(width));
     let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
     let (top, face): (El, _) = if let Some(handle) = photo {
         let photo = wide_photo(handle, width * 0.6, border::top(8)).content_fit(ContentFit::Cover);

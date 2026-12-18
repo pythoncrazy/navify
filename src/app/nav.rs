@@ -13,7 +13,7 @@ pub(super) struct Warm {
 
 impl App {
     pub(super) fn nav(&mut self, route: String) -> Effect {
-        if route == self.route && !route.starts_with("search") {
+        if route == self.route {
             return None;
         }
         self.history.truncate(self.history_at + 1);

@@ -14,7 +14,7 @@ pub struct Login {
 #[derive(Default)]
 pub(super) struct Renewal {
     pub(super) keys: Vec<String>,
-    last: Option<Instant>,
+    pub(super) last: Option<Instant>,
 }
 
 pub(super) trait Reply<T>: Future<Output = anyhow::Result<T>> + Send + 'static {}
@@ -59,11 +59,12 @@ impl App {
         fail: &'static str,
         done: impl FnOnce(&mut App, T) -> Effect + Send + 'static,
     ) -> Effect {
+        let sent = Instant::now();
         self.ask(send, move |a, result| match result {
             Ok(value) => done(a, value),
             Err(e) => {
                 let note = a.toast(&format!("{fail} {e}"));
-                let expired = is_expired(&e).then(|| a.renew_session(a.key_of(&a.route)));
+                let expired = is_expired(&e).then(|| a.renew_session(a.key_of(&a.route), sent));
                 batch![note, expired.flatten()]
             }
         })
@@ -150,11 +151,12 @@ impl App {
         forget(id)
     }
 
-    pub(super) fn renew_session(&mut self, key: String) -> Effect {
+    pub(super) fn renew_session(&mut self, key: String, sent: Instant) -> Effect {
         let page = format!("{key}#");
         self.pending.retain(|pending| !pending.starts_with(&page));
         let s = self.session.as_ref()?;
-        if !s.server.native {
+        if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
+            self.stale.insert(key.clone());
             return self.request(&key, 0);
         }
         self.renewal.keys.push(key);

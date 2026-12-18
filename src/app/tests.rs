@@ -185,6 +185,43 @@ fn replies_apply_once_and_only_to_the_original_session() {
 }
 
 #[test]
+fn the_now_playing_panel_asks_for_the_wide_artist_photo() {
+    let mut a = test_app();
+    a.queue = vec![Song {
+        artist_id: "ar".into(),
+        ..song("a")
+    }]
+    .into();
+    a.panel = panel::PLAYING;
+    drop(a.view(iced::window::Id::unique()));
+    let frame = a.covers.frame.borrow();
+    assert!(
+        frame.iter().any(|(id, _)| id.starts_with("w:")),
+        "{frame:?}"
+    );
+}
+
+#[test]
+fn the_cover_prune_keeps_the_thumbnails() {
+    use std::time::{Duration, SystemTime};
+    let dir = std::env::temp_dir().join(format!("navify-prune-{}", std::process::id()));
+    let server = dir.join("x");
+    std::fs::create_dir_all(&server).expect("a folder");
+    let old = SystemTime::now() - Duration::from_secs(86400);
+    for (name, age) in [("al-1-192", old), ("al-2-640", SystemTime::now())] {
+        let file = std::fs::File::create(server.join(name)).expect("a file");
+        file.set_len(1000)
+            .and_then(|()| file.set_modified(age))
+            .expect("a size");
+    }
+    crate::api::prune(&dir, 1500);
+    let left = std::fs::read_dir(&server).expect("files").count();
+    let thumb = server.join("al-1-192").exists();
+    std::fs::remove_dir_all(&dir).expect("removed");
+    assert!(thumb && left == 1);
+}
+
+#[test]
 fn compact_rows_and_recent_covers_follow_the_view() {
     let mut app = test_app();
     app.route = "songs".into();
@@ -858,8 +895,56 @@ async fn an_expired_session_during_play_causes_a_new_login() {
 #[tokio::test]
 async fn a_late_expired_reply_after_a_failed_login_causes_no_new_login() {
     let mut a = server_app(serve(|_| ("200 OK", String::new())), false);
-    assert!(a.renew_session("songs:frequent".into()).is_some());
+    assert!(
+        a.renew_session("songs:frequent".into(), Instant::now())
+            .is_some()
+    );
     assert!(a.renewal.keys.is_empty() && a.pending.contains("songs:frequent#0"));
+}
+
+#[tokio::test]
+async fn a_late_expired_reply_after_a_new_login_keeps_the_native_api() {
+    let mut a = server_app(serve(|_| ("200 OK", String::new())), true);
+    let sent = Instant::now() - Duration::from_millis(1);
+    a.renewal.last = Some(Instant::now());
+    let t = a.renew_session("lib".into(), sent);
+    assert!(a.pending.contains("lib#0"), "{:?}", a.pending);
+    drop(t);
+    assert!(a.session.as_ref().is_some_and(|s| s.server.native) && a.toast.is_none());
+}
+
+#[test]
+fn an_exact_title_with_the_is_the_top_result() {
+    let titled = |title: &str| Song {
+        title: title.into(),
+        ..song(title)
+    };
+    let found = [titled("End of the Road"), titled("The End")];
+    let (top, _) = crate::pages::search_hits((&[], &[], &found), "the end");
+    assert_eq!(top, Some((SONG, 1)));
+}
+
+#[test]
+fn quick_search_folds_the_playlist_names() {
+    let mut a = test_app();
+    let cafe = Playlist {
+        name: "Café Jazz".into(),
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![cafe], vec![]));
+    put(&mut a, "search:cafe", Trio::default());
+    a.quick_text = Some("cafe".into());
+    let found = crate::pages::quick(&a);
+    assert_eq!(found.first().map(|f| f.name), Some("Café Jazz"));
+}
+
+#[test]
+fn a_second_open_of_the_search_page_adds_no_history() {
+    let mut a = test_app();
+    let open = |route: &str| Message::Nav(route.into());
+    send(&mut a, [open("home"), open("search")]);
+    let history = a.history.clone();
+    assert_eq!(&send(&mut a, [open("search")]).history, &history);
 }
 
 #[tokio::test]

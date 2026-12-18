@@ -420,9 +420,12 @@ impl App {
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
         let (wanted, key) = (key.to_string(), key.to_string());
-        let load = move |s| fetch(s, wanted, offset, old, artist);
+        let (load, sent) = (
+            move |s| fetch(s, wanted, offset, old, artist),
+            Instant::now(),
+        );
         self.ask(load, move |a, page| match page {
-            Err(e) if is_expired(&e) => a.renew_session(key),
+            Err(e) if is_expired(&e) => a.renew_session(key, sent),
             page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
         })
     }

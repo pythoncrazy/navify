@@ -88,9 +88,12 @@ pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
     files.collect()
 }
 
+pub const THUMB: u32 = 192;
+
 pub fn prune(dir: &Path, max_bytes: u64) {
     let mut files = cache_files(dir);
-    files.sort_by_key(|&(_, modified, _)| modified);
+    let thumb = format!("-{THUMB}");
+    files.sort_by_key(|(path, modified, _)| (path.to_string_lossy().ends_with(&thumb), *modified));
     let hour_ago = SystemTime::now() - Duration::from_secs(3600);
     let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
     for (path, modified, size) in files {

@@ -8,9 +8,11 @@ type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
 
 pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<&'a Playlist> {
-    let find = find.to_lowercase();
+    let find = crate::api::fold(find);
     let playlists = playlists(app).iter();
-    playlists.filter(|p| contains(&p.name, &find)).collect()
+    playlists
+        .filter(|p| crate::api::fold(&p.name).contains(&find))
+        .collect()
 }
 
 pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
@@ -249,9 +251,9 @@ pub fn quick(app: &App) -> Vec<Found<'_>> {
     } else if let Some((artists, albums, songs)) = app.data::<Trio>(&key) {
         lists = (artists, albums, songs);
         let (top, mix) = search_hits(lists, find);
-        let lower = find.to_lowercase();
+        let folded = crate::api::fold(find);
         let playlists = playlists(app).iter().enumerate();
-        let playlists = playlists.filter(|(_, p)| contains(&p.name, &lower));
+        let playlists = playlists.filter(|(_, p)| crate::api::fold(&p.name).contains(&folded));
         let playlists = playlists.take(3).map(|(row, _)| (PLAYLIST, row));
         hits.extend(top.into_iter().chain(playlists).chain(mix));
     }
@@ -263,9 +265,11 @@ pub fn quick(app: &App) -> Vec<Found<'_>> {
 
 fn match_class(kind: usize, name: &str, find: &str) -> u8 {
     let (name, find) = (crate::api::fold(name), crate::api::fold(find));
-    let short = name.strip_prefix("the ").filter(|_| kind == ARTIST);
-    let find = find.strip_prefix("the ").unwrap_or(&find);
-    crate::api::rank(short.unwrap_or(&name), find).map_or(4, |class| class.min(4))
+    let short = |text: &str| -> String {
+        let artist = text.strip_prefix("the ").filter(|_| kind == ARTIST);
+        artist.unwrap_or(text).into()
+    };
+    crate::api::rank(&short(&name), &short(&find)).map_or(4, |class| class.min(4))
 }
 
 pub fn search_hits((artists, albums, songs): Lists, find: &str) -> (Option<Hit>, Vec<Hit>) {

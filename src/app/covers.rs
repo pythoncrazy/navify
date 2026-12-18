@@ -9,7 +9,6 @@ use super::*;
 
 pub(super) const COVER_CAP: usize = 8 * 1024 * 1024;
 pub(super) const SIZES: [u32; 4] = [128, 192, 300, LARGE];
-const THUMB: u32 = 192;
 pub const LARGE: u32 = 640;
 pub(super) const MEDIA_ART: f32 = 56.0;
 
@@ -344,12 +343,12 @@ impl App {
             let (artists, albums, _) = &*data;
             let artists = artists.iter().map(|a| &a.cover);
             let covers = artists.chain(albums.iter().map(|a| &a.cover));
-            let on_disk = |id: &str| disk.cover_file(id, THUMB).exists();
+            let on_disk = |id: &str| disk.cover_file(id, crate::api::THUMB).exists();
             let missing = covers.filter(|id| !id.is_empty() && !on_disk(id));
             missing.cloned().collect::<Vec<_>>()
         });
         let load = async move {
-            let download = async |id: Arc<str>| drop(s.cover(&id, THUMB).await);
+            let download = async |id: Arc<str>| drop(s.cover(&id, crate::api::THUMB).await);
             let covers = stream::iter(missing.await);
             covers.for_each_concurrent(6, download).await;
             crate::api::trim();
