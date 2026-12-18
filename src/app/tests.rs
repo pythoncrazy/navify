@@ -1722,7 +1722,7 @@ fn a_settings_paste_changes_only_the_given_settings() {
     let old = config::Settings {
         scrobble: false,
         shuffle: true,
-        keys: [("next".into(), "C+N".into())].into(),
+        keys: [("next".into(), "C+J".into())].into(),
         ..Default::default()
     };
     let new =
@@ -1732,9 +1732,13 @@ fn a_settings_paste_changes_only_the_given_settings() {
         (1.25, false, true, 0)
     );
     assert_eq!(new.keys, old.keys);
+    let swap = r#"{"keys": {"next": "", "toggle": "C+J"}}"#;
+    assert!(crate::pages::parse_settings(swap, &old).is_ok());
     let bad = [
         r#"{"transcode_format": "flac"}"#,
         r#"{"transcode_max_bitrate": 7}"#,
+        r#"{"keys": {"toggle": "C+K"}}"#,
+        r#"{"keys": {"nothing": "C+M"}}"#,
     ];
     assert!(
         bad.iter()

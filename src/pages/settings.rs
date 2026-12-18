@@ -91,6 +91,18 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     known.extend(new);
     let mut new: Settings = from_value(known.into()).map_err(|e| e.to_string())?;
     new.check()?;
+    let keys = &crate::app::KEYS;
+    let combos = keys
+        .iter()
+        .map(|k| new.keys.get(k.0).map_or(k.2, String::as_str));
+    let mut combos: Vec<&str> = combos.filter(|combo| !combo.is_empty()).collect();
+    let count = combos.len();
+    combos.sort_unstable();
+    combos.dedup();
+    let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.0 != id));
+    if unknown || combos.len() < count {
+        return Err("Two shortcuts use the same keys, or a shortcut is not known.".into());
+    }
     (new.window, new.maximized) = (old.window, old.maximized);
     (new.shuffle, new.repeat) = (old.shuffle, old.repeat);
     new.device.clone_from(&old.device);
