@@ -481,8 +481,8 @@ impl App {
                 Arc::new((playlist.clone(), songs.collect::<Option<Vec<Song>>>()?))
             }
             "genres" => {
-                let names = albums.iter().flat_map(Album::genre_names);
-                let names: BTreeSet<_> = names.map(|name| (name.to_lowercase(), name)).collect();
+                let names = albums.iter().rev().flat_map(Album::genre_names);
+                let names: BTreeMap<_, _> = names.map(|name| (name.to_lowercase(), name)).collect();
                 let names = names.into_iter().filter(|(_, name)| !name.is_empty());
                 let genres = names.map(|(_, name)| crate::api::Genre { name: name.into() });
                 Arc::new(genres.collect::<Vec<_>>())

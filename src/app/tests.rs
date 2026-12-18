@@ -1790,3 +1790,20 @@ async fn a_late_login_reply_after_a_new_submit_is_dropped() {
         a.login.error
     );
 }
+
+#[test]
+fn the_genre_list_shows_a_genre_one_time_in_any_case() {
+    let mut a = test_app();
+    let albums = [("a", "Rock"), ("b", "rock"), ("c", "Jazz")];
+    let albums = albums.map(|(id, genre)| item(json!({"id": id, "genre": genre})));
+    a.catalog = Some(Catalog::new(
+        "S\n\n".into(),
+        (vec![], albums.to_vec(), vec![]),
+    ));
+    let _ = a.request("genres", 0);
+    let genres = a
+        .data::<Vec<crate::api::Genre>>("genres")
+        .expect("the genres");
+    let names: Vec<&str> = genres.iter().map(|g| &*g.name).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
