@@ -4,11 +4,9 @@ use std::mem::replace;
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserializer;
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::Data;
-
-type Object = Map<String, Value>;
 
 fn normalize(value: &mut Value) {
     let map = match value {
@@ -17,36 +15,6 @@ fn normalize(value: &mut Value) {
         _ => return,
     };
     map.retain(|_, v| !v.is_null());
-    normalize_artists(map);
-    if let Some(Value::String(status)) = map.remove("explicitStatus") {
-        map.insert("explicit".into(), status.starts_with('e').into());
-    }
-    if let Some(Value::Object(gain)) = map.remove("replayGain") {
-        map.extend(gain);
-    }
-    normalize_release(map);
-    if let Some(starred) = map.get_mut("starred").filter(|s| !s.is_boolean()) {
-        let on = starred.as_str().is_some_and(|at| !at.is_empty());
-        let at = replace(starred, on.into());
-        map.entry("starredAt").or_insert(at);
-    }
-    if let Some(Value::Array(lines)) = map.get_mut("line") {
-        for line in lines.iter_mut().filter(|l| l.is_object()) {
-            *line = json!([line["start"], line["value"].as_str().unwrap_or_default()]);
-        }
-    }
-    if map.contains_key("streamUrl")
-        && let Some(name) = map.remove("name")
-    {
-        map.extend([("title".into(), name), ("cover".into(), "".into())]);
-    }
-    normalize_cover(map);
-    map.iter_mut()
-        .filter(|(key, _)| *key != "rules")
-        .for_each(|(_, child)| normalize(child));
-}
-
-fn normalize_artists(map: &mut Object) {
     if let Some(Value::Object(mut roles)) = map.remove("participants") {
         for (role, key) in [("artist", "artists"), ("albumartist", "albumArtists")] {
             map.extend(roles.remove(role).map(|list| (key.to_string(), list)));
@@ -65,9 +33,12 @@ fn normalize_artists(map: &mut Object) {
         }
         _ => {}
     }
-}
-
-fn normalize_release(map: &mut Object) {
+    if let Some(Value::String(status)) = map.remove("explicitStatus") {
+        map.insert("explicit".into(), status.starts_with('e').into());
+    }
+    if let Some(Value::Object(gain)) = map.remove("replayGain") {
+        map.extend(gain);
+    }
     let tag = |name| map.get("tags").and_then(|tags| tags.get(name)).cloned();
     let (type_tags, label_tags) = (tag("releasetype"), tag("recordlabel"));
     let types = type_tags.or_else(|| {
@@ -90,9 +61,21 @@ fn normalize_release(map: &mut Object) {
         let known: Vec<_> = parts.into_iter().map_while(|part| part).collect();
         map.insert("releaseDate".into(), known.join("-").into());
     }
-}
-
-fn normalize_cover(map: &mut Object) {
+    if let Some(starred) = map.get_mut("starred").filter(|s| !s.is_boolean()) {
+        let on = starred.as_str().is_some_and(|at| !at.is_empty());
+        let at = replace(starred, on.into());
+        map.entry("starredAt").or_insert(at);
+    }
+    if let Some(Value::Array(lines)) = map.get_mut("line") {
+        for line in lines.iter_mut().filter(|l| l.is_object()) {
+            *line = json!([line["start"], line["value"].as_str().unwrap_or_default()]);
+        }
+    }
+    if map.contains_key("streamUrl")
+        && let Some(name) = map.remove("name")
+    {
+        map.extend([("title".into(), name), ("cover".into(), "".into())]);
+    }
     let text = |key| map.get(key).and_then(Value::as_str);
     let in_album = text("albumId").is_some_and(|id| !id.is_empty());
     let from_song = text("coverArt").is_none_or(|cover| cover.starts_with("mf-"));
@@ -109,23 +92,25 @@ fn normalize_cover(map: &mut Object) {
     let id = map.get(owner).filter(|id| id.is_string()).cloned();
     let id = id.filter(|_| !map.contains_key("cover"));
     let hash = map.remove("imageHash");
-    let Some(cover) = map.remove("coverArt").filter(|c| c != "").or(id) else {
-        return;
-    };
-    let from_navidrome = |cover: &str| {
-        let (kind, rest) = cover.split_once('-')?;
-        if kind == "dc" {
-            return rest.split(':').next().map(Value::from);
-        }
-        let (id, hash) = rest.rsplit_once('_')?;
-        matches!(kind, "al" | "ar" | "mf" | "pl").then(|| format!("{id}#{hash}").into())
-    };
-    let cover = match (cover.as_str(), hash.as_ref().and_then(Value::as_str)) {
-        (Some(id), Some(hash)) => format!("{id}#{hash}").into(),
-        (Some(id), None) => from_navidrome(id).unwrap_or(cover),
-        _ => cover,
-    };
-    map.insert("cover".into(), cover);
+    if let Some(cover) = map.remove("coverArt").filter(|c| c != "").or(id) {
+        let from_navidrome = |cover: &str| {
+            let (kind, rest) = cover.split_once('-')?;
+            if kind == "dc" {
+                return rest.split(':').next().map(Value::from);
+            }
+            let (id, hash) = rest.rsplit_once('_')?;
+            matches!(kind, "al" | "ar" | "mf" | "pl").then(|| format!("{id}#{hash}").into())
+        };
+        let cover = match (cover.as_str(), hash.as_ref().and_then(Value::as_str)) {
+            (Some(id), Some(hash)) => format!("{id}#{hash}").into(),
+            (Some(id), None) => from_navidrome(id).unwrap_or(cover),
+            _ => cover,
+        };
+        map.insert("cover".into(), cover);
+    }
+    map.iter_mut()
+        .filter(|(key, _)| *key != "rules")
+        .for_each(|(_, child)| normalize(child));
 }
 
 pub(super) fn check_status(response: &mut Value) -> Result<()> {

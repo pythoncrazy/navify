@@ -91,10 +91,8 @@ fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
     set.flat_map(|(key, value)| {
         let values = value.as_array().map_or(slice::from_ref(value), |all| all);
         let known = values.iter().filter(|value| !value.is_null());
-        known.map(move |value| {
-            let text = value.as_str().map(str::to_string);
-            (key.as_str(), text.unwrap_or_else(|| value.to_string()))
-        })
+        let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), Into::into);
+        known.map(move |value| (key.as_str(), text(value)))
     })
 }
 

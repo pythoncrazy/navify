@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use bytes::Bytes;
 use reqwest::{Url, header};
 use serde_json::{Value, json};
@@ -12,9 +12,8 @@ use super::{Session, net_err, off, send};
 impl Session {
     pub fn cover_file(&self, key: &str, size: u32) -> PathBuf {
         let name = cover_id(key).replace([':', '/', '\\', '#'], "_");
-        cache_dir("covers")
-            .join(&self.server.id)
-            .join(format!("{name}-{size}"))
+        let dir = cache_dir("covers").join(&self.server.id);
+        dir.join(format!("{name}-{size}"))
     }
 
     pub async fn cover(&self, key: &str, size: u32) -> Result<Bytes> {
@@ -23,28 +22,24 @@ impl Session {
             return Ok(saved.into());
         }
         let id = cover_id(key);
-        let url = if id.starts_with("https://") {
-            id.to_string()
-        } else {
-            let id = id.split('#').next();
-            let query = json!({"id": id, "size": size});
-            self.api_url("getCoverArt", &query).into()
+        let query = json!({"id": id.split('#').next(), "size": size});
+        let url = match id.starts_with("https://") {
+            true => id.to_string(),
+            false => self.api_url("getCoverArt", &query).into(),
         };
         let response = send(self.http.get(url)).await?;
         let status = response.status().as_u16();
-        ensure!(
-            status < 300,
-            "The server returned HTTP {status} for cover art."
-        );
+        if status >= 300 {
+            bail!("The server returned HTTP {status} for cover art.");
+        }
         let kind = response.headers().get(header::CONTENT_TYPE);
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let text = ["json", "xml", "text"].iter().any(|t| kind.contains(t));
         ensure!(!text, "The server did not return a cover image.");
         let cover = response.bytes().await.map_err(net_err)?;
-        ensure!(
-            !cover.is_empty(),
-            "The server returned an empty cover image."
-        );
+        if cover.is_empty() {
+            bail!("The server returned an empty cover image.");
+        }
         let copy = cover.clone();
         let _ = off(move || crate::config::write(&file, &copy, false)).await;
         Ok(cover)

@@ -58,32 +58,20 @@ impl Session {
         let lines = rows.iter().filter_map(|row| {
             let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;
             let parts = all.iter().filter_map(|part| part["line"].as_array());
-            let lines = parts.flatten().filter_map(|line| {
-                let start = line["start"]
-                    .as_u64()
-                    .map_or(String::new(), |ms| ms.to_string());
-                Some(
-                    line["value"]
-                        .as_str()?
-                        .lines()
-                        .map(move |text| (start.clone(), text)),
-                )
-            });
-            let lines = lines.flatten().map(|(start, line)| {
-                (
-                    start,
-                    line.replace(['\t', '\x1e', '\x1f'], " ").trim().to_owned(),
-                )
-            });
-            let lines: Vec<_> = lines.filter(|(_, line)| !line.is_empty()).collect();
-            let text = lines.iter().map(|(_, line)| line.as_str());
-            let text = super::fold(&text.collect::<Vec<_>>().join(" "));
-            let lines = lines
-                .iter()
-                .map(|(start, line)| format!("{start}\x1e{line}"));
+            let (mut words, mut lines) = (Vec::new(), Vec::new());
+            for line in parts.flatten() {
+                let start = line["start"].as_u64().map(|ms| ms.to_string());
+                for text in line["value"].as_str().unwrap_or_default().lines() {
+                    let text = text.replace(['\t', '\x1e', '\x1f'], " ").trim().to_owned();
+                    if !text.is_empty() {
+                        lines.push(format!("{}\x1e{text}", start.as_deref().unwrap_or("")));
+                        words.push(text);
+                    }
+                }
+            }
+            let text = super::fold(&words.join(" "));
             let id = row["id"].as_str()?;
-            (!text.is_empty())
-                .then(|| format!("{id}\t{text}\t{}", lines.collect::<Vec<_>>().join("\x1f")))
+            (!text.is_empty()).then(|| format!("{id}\t{text}\t{}", lines.join("\x1f")))
         });
         Ok((lines.collect(), rows.len(), total))
     }
