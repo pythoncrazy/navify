@@ -166,9 +166,8 @@ impl App {
         self.edit::<PlaylistPage>(&key, |(p, _)| set(p));
         let pid = id.clone();
         let send = |s: Session| async move {
-            let (name, text) = (Some(name.as_str()), Some(text.as_str()));
-            s.playlist_update(&pid, name, text, Some(public), &[], &[])
-                .await
+            let (name, text, public) = (Some(name.as_str()), Some(text.as_str()), Some(public));
+            s.playlist_update(&pid, name, text, public, &[], &[]).await
         };
         self.change_playlist(id, undo, false, 0, send)
     }
@@ -396,10 +395,8 @@ impl App {
         let fail = "Could not set the rating.";
         self.change_items(edited, rating, send, fail, |a, back| {
             for ((_, id), old) in back {
-                match old {
-                    Some(old) => a.ratings.insert(id, old),
-                    None => a.ratings.remove(&id),
-                };
+                a.ratings.remove(&id);
+                a.ratings.extend(old.map(|old| (id, old)));
             }
         })
     }

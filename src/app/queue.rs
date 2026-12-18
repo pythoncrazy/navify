@@ -10,10 +10,8 @@ impl<'a, T> Rows<'a, T> {
         self.len() == 0
     }
     pub fn get(&self, i: usize) -> Option<&'a T> {
-        self.0.get(match self.1 {
-            Some(order) => *order.get(i)? as usize,
-            None => i,
-        })
+        let row = self.1.map_or(Some(i), |o| Some(*o.get(i)? as usize));
+        self.0.get(row?)
     }
     pub fn at(&self, i: usize) -> &'a T {
         self.get(i).expect("row in view")
@@ -78,10 +76,8 @@ impl Queue {
         Arc::make_mut(order)
     }
     fn row(&self, i: usize) -> Option<usize> {
-        match &self.order {
-            Some(order) => order.get(i).map(|&row| row as usize),
-            None => Some(i),
-        }
+        let order = self.order.as_deref();
+        order.map_or(Some(i), |order| Some(*order.get(i)? as usize))
     }
     pub fn get(&self, i: usize) -> Option<&Song> {
         let (row, base) = (self.row(i)?, self.base());

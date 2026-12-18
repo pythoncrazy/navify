@@ -437,19 +437,17 @@ impl App {
         }
         self.covers.disk += 1;
         let visible = self.covers.visible.clone();
-        self.ask(
-            |s| read_covers(s, wanted),
-            move |a, (covers, missing)| {
-                a.covers.disk = a.covers.disk.saturating_sub(1);
-                a.covers.wait &= a.covers.disk > 0;
-                let shown = a.add_covers(covers);
-                let load = missing.into_iter().filter_map(|(key, was_visible)| {
-                    let visible = visible.clone();
-                    a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
-                });
-                batch![shown, Task::batch(load)]
-            },
-        )
+        let read = |s| read_covers(s, wanted);
+        self.ask(read, move |a, (covers, missing)| {
+            a.covers.disk = a.covers.disk.saturating_sub(1);
+            a.covers.wait &= a.covers.disk > 0;
+            let shown = a.add_covers(covers);
+            let load = missing.into_iter().filter_map(|(key, was_visible)| {
+                let visible = visible.clone();
+                a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
+            });
+            batch![shown, Task::batch(load)]
+        })
     }
 
     fn add_covers(&mut self, covers: Images) -> Effect {

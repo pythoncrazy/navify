@@ -300,17 +300,15 @@ impl App {
         let part = path.with_extension(format!("part{turn}"));
         let file = part.clone();
         let load = move |s: Session| async move {
+            let open = move || {
+                std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
+                let mut out = BufWriter::new(File::create(file)?);
+                writeln!(out, "{head}")?;
+                std::io::Result::Ok(out)
+            };
             let mut out = match out {
                 Some(out) => out,
-                None => {
-                    off(move || {
-                        std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
-                        let mut out = BufWriter::new(File::create(file)?);
-                        writeln!(out, "{head}")?;
-                        std::io::Result::Ok(out)
-                    })
-                    .await?
-                }
+                None => off(open).await?,
             };
             let (lines, rows, total) = s.lyrics_page(start, 500).await?;
             let write = move || {
@@ -370,10 +368,8 @@ impl App {
                     None => s.everything().await.map(Some),
                 }
             };
-            let (played, rated) = (
-                s.newer("play_date", "playDate", play, fresh),
-                s.newer("rated_at", "ratedAt", rated, fresh),
-            );
+            let played = s.newer("play_date", "playDate", play, fresh);
+            let rated = s.newer("rated_at", "ratedAt", rated, fresh);
             let (scan, data, (play, played), (rated, rerated)) =
                 tokio::try_join!(s.scanned(), data, played, rated)?;
             let Some(scan) = scan else { return Ok(None) };
