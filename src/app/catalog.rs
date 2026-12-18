@@ -409,7 +409,8 @@ impl App {
                 let save = a.save_snapshot("index", INDEX_VERSION, scan, || data);
                 batch![a.refresh_pages(true), save]
             });
-            batch![pages, a.prefetch(), a.load_lyrics()]
+            let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());
+            batch![pages, a.prefetch(), lyrics.flatten()]
         };
         let sent = Instant::now();
         self.ask(check, move |a, result| match result {
