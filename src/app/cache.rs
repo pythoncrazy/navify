@@ -613,8 +613,7 @@ impl App {
         let (mut index, mut pages) = (None, None);
         if key == "lib" {
             if self.catalog.is_some() {
-                self.starred.clear();
-                self.other_stars = Default::default();
+                self.stars = Default::default();
             }
             let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
             index = old.then(|| self.check_index()).flatten();

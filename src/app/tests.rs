@@ -702,7 +702,7 @@ async fn the_index_answers_searches_and_keeps_likes() {
     assert!(a.data::<Trio>("search:z").is_some(), "quick search");
     let current = a.current_song().expect("playing").clone();
     let id = current.id.clone();
-    a.starred.insert(id.clone(), false);
+    a.stars[SONG].insert(id.clone(), false);
     loaded(&mut a, "lib", lib(vec![], vec![current]));
     let track = a.current_song().expect("playing");
     assert!(a.is_starred(&id, track.starred));
@@ -1296,9 +1296,9 @@ async fn log_out_clears_the_play_state() {
     let _ = a.q_clear();
     assert!(a.queue_page.is_empty() && a.queue_name.is_empty() && a.queue_drag.is_none());
     let _ = a.update(Message::Shuffle);
-    a.starred.insert("a".into(), true);
+    a.stars[SONG].insert("a".into(), true);
     let _ = a.update(Message::LogOut);
-    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.starred.is_empty());
+    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.stars[SONG].is_empty());
     assert!(a.plays.is_empty());
     assert!(a.current_song().is_none() && a.route == "login");
     let _ = a.update(key("C+,"));

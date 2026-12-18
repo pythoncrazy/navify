@@ -57,20 +57,15 @@ impl Session {
         let (rows, total) = self.nd::<Value>("song", query).await?;
         let lines = rows.iter().filter_map(|row| {
             let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;
-            let parts = all.iter().filter_map(|part| {
+            let parts = all.iter().flat_map(|part| {
                 let offset = part["offset"].as_i64().unwrap_or(0);
-                Some(
-                    part["line"]
-                        .as_array()?
-                        .iter()
-                        .map(move |line| (offset, line)),
-                )
+                let lines = part["line"].as_array().into_iter().flatten();
+                lines.map(move |line| (offset, line))
             });
             let (mut words, mut lines) = (Vec::new(), Vec::new());
-            for (offset, line) in parts.flatten() {
-                let start = line["start"]
-                    .as_i64()
-                    .map(|ms| (ms - offset).max(0).to_string());
+            for (offset, line) in parts {
+                let start = line["start"].as_i64();
+                let start = start.map(|ms| (ms - offset).max(0).to_string());
                 for text in line["value"].as_str().unwrap_or_default().lines() {
                     let text = text.replace(['\t', '\x1e', '\x1f'], " ").trim().to_owned();
                     if !text.is_empty() {

@@ -276,8 +276,7 @@ pub struct App {
     pub hidden: bool,
     pub full: bool,
 
-    pub starred: HashMap<Id, bool>,
-    other_stars: [HashMap<Id, bool>; 2],
+    pub stars: [HashMap<Id, bool>; 3],
     pub ratings: HashMap<Id, u8>,
     pub plays: HashMap<Id, u32>,
     writes: usize,

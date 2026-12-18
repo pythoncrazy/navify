@@ -4,18 +4,23 @@ const COMPACT: u8 = 0;
 const SMALL_GRID: u8 = 2;
 const GRID: u8 = 3;
 
-#[derive(Clone, Copy)]
-struct LibRow<'a> {
-    cover: &'a str,
-    name: &'a str,
-    kind: &'static str,
-    id: &'a str,
-    owner: &'a str,
+type LibRow<'a> = (&'a str, &'a str, &'static str, &'a str, &'a str);
+
+fn lib_row(lib: &Lib, i: usize) -> LibRow<'_> {
+    let (albums, artists) = (lib.playlists.len(), lib.playlists.len() + lib.albums.len());
+    if i < albums {
+        let p = &lib.playlists[i];
+        (&p.cover, &p.name, "playlist", &p.id, &p.owner)
+    } else if i < artists {
+        let a = &lib.albums[i - albums];
+        (&a.cover, &a.name, "album", &a.id, &a.artist)
+    } else {
+        let a = &lib.artists[i - artists];
+        (&a.cover, &a.name, "artist", &a.id, &a.name)
+    }
 }
 
-type Visible<'a> = (Vec<LibRow<'a>>, usize, std::ops::Range<usize>);
-
-fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a>> {
+fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Vec<usize>>)> {
     let (_, data) = app.cache.get("lib")?;
     let lib = data.downcast_ref::<Lib>()?;
     if app.pending.contains("home#0") && !app.cache.contains_key("home") {
@@ -26,25 +31,7 @@ fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a
     let albums = lib.playlists.len();
     let artists = albums + lib.albums.len();
     let end = artists + lib.artists.len();
-    let row = |i: usize| {
-        let (cover, name, kind, id, owner) = if i < albums {
-            let p = &lib.playlists[i];
-            (&p.cover, &*p.name, "playlist", &p.id, &*p.owner)
-        } else if i < artists {
-            let a = &lib.albums[i - albums];
-            (&a.cover, &*a.name, "album", &a.id, &*a.artist)
-        } else {
-            let a = &lib.artists[i - artists];
-            (&a.cover, &*a.name, "artist", &a.id, &*a.name)
-        };
-        LibRow {
-            cover,
-            name,
-            kind,
-            id,
-            owner,
-        }
-    };
+    let row = |i| lib_row(lib, i);
     let same = |(f, s, q, saved): &(u8, u8, String, Vec<String>)| {
         (*f, *s, q.as_str(), saved) == (filter, sort, find, pins)
     };
@@ -55,33 +42,23 @@ fn lib_rows<'a>(app: &'a App, find: &str, pin_count: usize) -> Option<Visible<'a
             3 => artists..end,
             _ => 0..end,
         };
-        let mut order: Vec<_> = range.filter(|&i| contains(row(i).name, find)).collect();
+        let mut order: Vec<_> = range.filter(|&i| contains(row(i).1, find)).collect();
         match sort {
-            1 => order.sort_by_cached_key(|&i| row(i).name.to_lowercase()),
-            2 => order.sort_by_cached_key(|&i| {
-                let row = row(i);
-                (row.owner.to_lowercase(), row.name.to_lowercase())
-            }),
+            1 => order.sort_by_cached_key(|&i| row(i).1.to_lowercase()),
+            2 => order.sort_by_cached_key(|&i| (row(i).4.to_lowercase(), row(i).1.to_lowercase())),
             _ => {}
         }
         let pin = |&i: &usize| {
-            let row = Some((row(i).kind, row(i).id));
-            pins.iter().position(|p| p.split_once(':') == row)
+            let (_, _, kind, id, _) = row(i);
+            pins.iter()
+                .position(|p| p.split_once(':') == Some((kind, id)))
         };
         if !pins.is_empty() {
             order.sort_by_cached_key(|i| pin(i).unwrap_or(usize::MAX));
         }
         ((filter, sort, find.into(), pins.clone()), order)
     });
-    let ((offset, view), (_, columns, _, height)) = (&app.lib_scroll, app.lib_layout());
-    let total = order.len();
-    let shown = (view.max(600.0) / height) as usize;
-    let last = (total + pin_count).div_ceil(columns).saturating_sub(shown);
-    let first = ((offset.get() / height) as usize).min(last);
-    let at = |line: usize| (line * columns).saturating_sub(pin_count).min(total);
-    let range = at(first.saturating_sub(4))..at(first + shown + 8);
-    let rows = order[range.clone()].iter().copied().map(row).collect();
-    Some((rows, total, range))
+    Some((lib, order))
 }
 
 const PINS: [(&[u8], char, &str, &str); 6] = [
@@ -227,11 +204,24 @@ fn lib_list(app: &App) -> El<'_> {
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
     let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
-    let pins = PINS.iter().filter(|pin| fits(pin.0, pin.2));
-    let pin_count = pins.clone().count();
-    let (rows, total, range) = lib_rows(app, &find, pin_count).unwrap_or_default();
-    let at_top = range.start == 0;
-    let pins = pins.filter(|_| at_top).map(|&(_, glyph, name, route)| {
+    let pins: Vec<_> = PINS.iter().filter(|pin| fits(pin.0, pin.2)).collect();
+    let (lib, order) = lib_order(app, &find).unzip();
+    let order = order.unwrap_or_default();
+    let item = |n: usize| {
+        let Some(&&(_, glyph, name, route)) = pins.get(n) else {
+            let lib = lib.expect("the order comes from the library");
+            let (art, name, kind, id, owner) = lib_row(lib, order[n - pins.len()]);
+            let line = match kind {
+                "artist" => "Artist".into(),
+                "album" => format!("Album{DOT}{owner}"),
+                _ => format!("Playlist{DOT}{owner}"),
+            };
+            let art = match view {
+                COMPACT => Space::new().into(),
+                _ => cover(app, art, size, kind == "artist"),
+            };
+            return lib_item(app, art, name, line, format!("{kind}:{id}"));
+        };
         if route == "liked" {
             let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
             let line = format!("Playlist{DOT}{}", pages::plural(count, "song"));
@@ -240,30 +230,13 @@ fn lib_list(app: &App) -> El<'_> {
         let (color, back) = either(route == "songs", (ACCENT, SONGS_BG), (SUB, ELEVATED));
         let art = art(size, icon(glyph, 0.0).color(color), back);
         lib_item(app, art, name, "Library".into(), route.into())
+    };
+    let total = pins.len() + order.len();
+    let shown = (app.lib_scroll.0.get(), app.lib_scroll.1.max(600.0));
+    let list = pages::long_list(shown, height, total.div_ceil(columns), 6, |line| {
+        let cells = (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
+        Row::with_children(cells.map(|cell| container(cell).width(Fill).into())).into()
     });
-    let rows = rows.into_iter().map(|row| {
-        let line = match row.kind {
-            "artist" => "Artist".into(),
-            "album" => format!("Album{DOT}{}", row.owner),
-            _ => format!("Playlist{DOT}{}", row.owner),
-        };
-        let art = match view {
-            COMPACT => Space::new().into(),
-            _ => cover(app, row.cover, size, row.kind == "artist"),
-        };
-        lib_item(app, art, row.name, line, format!("{}:{}", row.kind, row.id))
-    });
-    let above = either(at_top, 0, range.start + pin_count) / columns;
-    let lines = (total + pin_count).div_ceil(columns);
-    let below = lines - (range.end + pin_count).div_ceil(columns);
-    let gap = |lines: usize| Space::new().height(lines as f32 * height);
-    let mut list = down![0; gap(above)];
-    let mut items = pins.chain(rows).peekable();
-    while items.peek().is_some() {
-        let cells = (0..columns).map(|_| container(items.next()).width(Fill).into());
-        list = list.push(Row::with_children(cells));
-    }
-    let list = wrap(list.push(gap(below)), Mode::Rows(above));
     let (old_y, old_view) = (app.lib_scroll.0.get(), app.lib_scroll.1);
     let line = move |y: f32| (y / height) as usize;
     let on_scroll = move |v: iced::widget::scrollable::Viewport| {

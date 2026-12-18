@@ -208,7 +208,7 @@ impl App {
         clear!(queue, queue_page, queue_name, queue_drag, queue_y);
         clear!(index, position, recent, sleep, plays);
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
-        clear!(starred, other_stars, ratings, writes, busy, dirty);
+        clear!(stars, ratings, writes, busy, dirty);
         clear!(cache, seeds, stale, pending, asked, covers, warm);
         clear!(catalog, catalog_at, home_wait, renewal);
         self.lyrics.0.clear();

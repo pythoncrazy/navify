@@ -17,7 +17,10 @@ fn sidebar_caches_sorted_filtered_rows() {
         ..Default::default()
     };
     put(&mut app, lib);
-    let first = |app: &App, find: &str| lib_rows(app, find, 0).unwrap().0[0].name.to_string();
+    let first = |app: &App, find: &str| {
+        let (lib, order) = lib_order(app, find).unwrap();
+        lib_row(lib, order[0]).1.to_string()
+    };
     assert_eq!(first(&app, ""), "z");
     app.cfg.settings.lib_sort = 1;
     assert_eq!(first(&app, ""), "a");
@@ -25,8 +28,8 @@ fn sidebar_caches_sorted_filtered_rows() {
     assert_eq!(first(&app, ""), "z");
     assert_eq!(first(&app, "a"), "a");
     app.lib_filter = 3;
-    assert!(lib_rows(&app, "", 0).unwrap().0.is_empty());
+    assert!(lib_order(&app, "").unwrap().1.is_empty());
     app.lib_filter = 0;
     put(&mut app, Lib::default());
-    assert!(lib_rows(&app, "", 0).unwrap().0.is_empty());
+    assert!(lib_order(&app, "").unwrap().1.is_empty());
 }

@@ -67,9 +67,8 @@ impl App {
     }
 
     pub(crate) fn star_state(&self, kind: usize, id: &str) -> Option<bool> {
-        let stars = self.other_stars.get(kind).unwrap_or(&self.starred);
         let like = || Some(self.catalog.as_ref()?.likes.as_ref()?[kind].contains(id));
-        stars.get(id).copied().or_else(like)
+        self.stars[kind].get(id).copied().or_else(like)
     }
 
     pub fn is_starred(&self, id: &str, server: bool) -> bool {
@@ -373,8 +372,7 @@ impl App {
             self.deselect();
             self.hover.take_if(|h| h.starts_with("liked#"));
         }
-        let stars = self.other_stars.get_mut(kind).unwrap_or(&mut self.starred);
-        stars.extend(ids.iter().map(|id| (id.clone(), on)));
+        self.stars[kind].extend(ids.iter().map(|id| (id.clone(), on)));
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
             match kind {

@@ -193,7 +193,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     track_hover(line.on_press(pick).on_double_click(play), tag).into()
 }
 
-pub(super) fn long_list<'a>(
+pub(crate) fn long_list<'a>(
     (offset, view): (f32, f32),
     height: f32,
     count: usize,
