@@ -211,7 +211,9 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let columns = Columns {
         title: plays_end - 186.0,
         second: 120.0,
-        ..columns(app, false, false, 0)
+        added: 0.0,
+        number: 18.0,
+        has_numbers: false,
     };
     let right = either(latest.is_some(), 0.0, PAD);
     let shown = &songs[..songs.len().min(either(all, 10, 5))];

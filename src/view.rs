@@ -161,11 +161,13 @@ pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {
     back(stops, None, Space::new().width(Fill).height(Fill))
 }
 
+fn corner_radius(size: f32) -> f32 {
+    either(size < 100.0, 4.0, 6.0)
+}
+
 pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background> + 'a) -> El<'a> {
     let glyph = container(glyph.size(size * 0.38).center()).center(size);
-    glyph
-        .style(fill(background, either(size < 100.0, 4.0, 6.0)))
-        .into()
+    glyph.style(fill(background, corner_radius(size))).into()
 }
 
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
@@ -177,7 +179,7 @@ pub fn large_cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
 }
 
 fn framed(photo: Option<image::Handle>, size: f32, round: bool) -> El<'static> {
-    let radius = either(round, size / 2.0, either(size < 100.0, 4.0, 6.0));
+    let radius = either(round, size / 2.0, corner_radius(size));
     if let Some(handle) = photo {
         let image = image(handle).width(size).height(size).border_radius(radius);
         return image.content_fit(ContentFit::Cover).into();

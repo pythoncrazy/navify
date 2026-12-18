@@ -272,13 +272,16 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
             editor.perform(action.clone());
         })
     };
-    let style = |theme: &_, status| {
+    let style = |_: &_, status| {
         let focused = matches!(status, text_editor::Status::Focused { .. });
-        let edge = border::rounded(4).color(GREY).width(f32::from(focused));
-        let mut style = text_editor::default(theme, status);
-        (style.background, style.border) = (theme::MENU_HOVER.into(), edge);
-        (style.placeholder, style.value, style.selection) = (SUB, TEXT, tint(0.3));
-        style
+        let edge = border::rounded(4).color(GREY);
+        text_editor::Style {
+            background: theme::MENU_HOVER.into(),
+            border: edge.width(f32::from(focused)),
+            placeholder: SUB,
+            value: TEXT,
+            selection: tint(0.3),
+        }
     };
     let description = text_editor(editor).id(LAYER).on_action(edit);
     let description = description.placeholder("Add an optional description");
