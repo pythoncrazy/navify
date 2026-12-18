@@ -72,16 +72,13 @@ pub struct Found<'a> {
 impl<'a> Found<'a> {
     fn new(app: &'a App, key: &str, lists: Lists<'a>, (kind, row): Hit) -> Self {
         let (artists, albums, songs) = lists;
-        let mut menu = Message::RowMenu(key.into(), row);
         let (cover, name, by, id, starred): (_, _, _, &str, _) = match kind {
             ARTIST => {
                 let a = &artists[row];
-                menu = open_menu(MenuKind::Artist(a.clone()));
                 (&a.cover, &*a.name, "", &a.id, a.starred)
             }
             ALBUM => {
                 let a = &albums[row];
-                menu = open_menu(album_menu(a));
                 (&a.cover, &*a.name, &*a.artist, &a.id, a.starred)
             }
             SONG => {
@@ -93,14 +90,20 @@ impl<'a> Found<'a> {
                 (&p.cover, &*p.name, &*p.owner, &p.id, false)
             }
         };
-        let (live, play, open) = if kind == SONG {
+        let (live, play, open, menu) = if kind == SONG {
             let live = app.current_song().is_some_and(|s| &*s.id == id);
             let open = go("album", &songs[row].album_id);
-            (live, Message::PlayAt(key.into(), row), open)
+            let menu = Message::RowMenu(key.into(), row);
+            (live, Message::PlayAt(key.into(), row), open, menu)
         } else {
             let route = format!("{}:{id}", ROUTES[kind]);
-            let live = is_current(app, &route);
-            (live, Message::PlayPage(route, 0), go(ROUTES[kind], id))
+            let (live, menu) = (is_current(app, &route), Message::LibraryMenu(route.clone()));
+            (
+                live,
+                Message::PlayPage(route, 0),
+                go(ROUTES[kind], id),
+                menu,
+            )
         };
         Self {
             kind,

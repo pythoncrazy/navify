@@ -182,7 +182,11 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         title: &album.name,
         meta: across![0; lead, sub(rest, 14.0)].into(),
         color: head_color(app, &album.cover),
-        tools: vec![heart, dots(album_menu(album)), horizontal().into()],
+        tools: vec![
+            heart,
+            dots(format!("album:{}", album.id)),
+            horizontal().into(),
+        ],
     };
     let mut columns = columns(app, true, false, songs.len().max(album.song_count as usize));
     if columns.second > 0.0 {
@@ -203,7 +207,6 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
         let open = |message| tool_btn(icon(icon::SEARCH, 20.0), message).into();
         find_box(app, "Search in playlist", "plfind", 220.0, open)
     });
-    let menu = MenuKind::Playlist(playlist.clone());
     let art = large_cover(app, &playlist.cover, art_px(app), false);
     let page = Page {
         art: wrap(art, Mode::Glow),
@@ -211,7 +214,11 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
         title: &playlist.name,
         meta: meta.spacing(8).into(),
         color: head_color(app, &playlist.cover),
-        tools: vec![dots(menu), horizontal().into(), find.into()],
+        tools: vec![
+            dots(format!("playlist:{}", playlist.id)),
+            horizontal().into(),
+            find.into(),
+        ],
     };
     let rows = app.songs_of(&app.route);
     let songs = rows.map_or(Rows(songs, None), |(rows, _)| rows);

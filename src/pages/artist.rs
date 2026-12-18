@@ -172,7 +172,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let style = theme::btn([TEXT; 3], [BG; 3], 16.0);
     let play = square(play.color(BG).center(), 32.0, style, play_message(app, key));
     let heart = container(heart_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
-    let tools = across![16; play, heart, container(dots(album_menu(album))).width(24)];
+    let tools = across![16; play, heart, container(dots(key.clone())).width(24)];
     let open = Message::Nav(key.clone());
     let width = app.main_w() - 3.0 * PAD - 168.0;
     let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
@@ -335,7 +335,7 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
         title: &artist.name,
         meta: sub(counts.join(DOT), 14.0).color(TEXT).into(),
         color: head_color(app, banner.as_deref().unwrap_or(&artist.cover)),
-        tools: vec![follow, dots(MenuKind::Artist(artist.clone()))],
+        tools: vec![follow, dots(format!("artist:{}", artist.id))],
     };
     Some(super::page(app, page, body.into()))
 }

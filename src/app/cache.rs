@@ -48,7 +48,7 @@ fn merge<T: Shared>(
     (new, total): &Page<T>,
     offset: usize,
     estimated: bool,
-    same: impl Fn((&T, &T)) -> bool,
+    id: impl Fn(&T) -> &Id,
 ) -> Option<AnyData> {
     let (rows, old_total) = old.downcast_ref::<Page<T>>()?;
     let guess = estimated && *total == new.len() + 1 && old_total > total;
@@ -56,17 +56,21 @@ fn merge<T: Shared>(
         0 => {
             (old_total == total || guess)
                 && rows.len() > new.len()
-                && rows.iter().zip(new).all(&same)
+                && rows.iter().zip(new).all(|(old, new)| id(old) == id(new))
         }
         _ => rows.len() == offset,
     };
     if !extends {
         return None;
     }
+    let seen: HashSet<&Id> = rows.iter().filter(|_| offset > 0).map(&id).collect();
+    let fresh: Vec<T> = new
+        .iter()
+        .filter(|n| !seen.contains(&id(n)))
+        .cloned()
+        .collect();
     let (rows, old_total) = unique::<Page<T>>(old);
     let end = either(offset == 0, new.len(), offset);
-    let is_new = |n: &&T| offset == 0 || !rows.iter().any(|r| same((r, n)));
-    let fresh: Vec<T> = new.iter().filter(is_new).cloned().collect();
     let ended = fresh.is_empty() && offset > 0;
     rows.splice(offset..end, fresh);
     *old_total = match (ended, offset) {
@@ -592,9 +596,8 @@ impl App {
         let estimated = !self.session.as_ref().is_some_and(|s| s.server.native);
         let old = self.cache.get_mut(&key).map(|(_, page)| page);
         let missing = old.is_none();
-        let merged = old.and_then(
-            |old| pager!(page, new => merge(old, new, offset, estimated, |(a, b)| a.id == b.id)),
-        );
+        let merged = old
+            .and_then(|old| pager!(page, new => merge(old, new, offset, estimated, |row| &row.id)));
         if merged.is_none() && offset > 0 {
             return None;
         }

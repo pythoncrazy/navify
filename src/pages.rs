@@ -155,12 +155,8 @@ fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> 
     }
 }
 
-fn album_menu(album: &Album) -> MenuKind {
-    MenuKind::Album(Box::new(album.clone()))
-}
-
-fn dots<'a>(kind: MenuKind) -> El<'a> {
-    let open = Message::MenuBelow(Box::new(open_menu(kind)), 4.0, 16.0);
+fn dots<'a>(route: String) -> El<'a> {
+    let open = Message::MenuBelow(Box::new(Message::LibraryMenu(route)), 4.0, 16.0);
     focus_btn(tool_btn(icon(icon::DOTS, 24.0), open.clone()), open, 16.0)
 }
 
@@ -196,7 +192,6 @@ fn card<'a>(
     title: &'a str,
     line: impl Into<Cow<'a, str>>,
     route: String,
-    kind: MenuKind,
 ) -> El<'a> {
     let width = app.grid().1;
     let size = width - 24.0;
@@ -209,35 +204,34 @@ fn card<'a>(
     let tag = format!("card:{:p}", title.as_ptr());
     let idle = either(app.menu_on(&route) && hovered(app, &tag), ELEVATED, CLEAR);
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
-    let art = cover(app, cover_id, size, matches!(kind, MenuKind::Artist(_)));
+    let art = cover(app, cover_id, size, route.starts_with("artist:"));
     let style = theme::btn([idle, ELEVATED, BG], [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
     let card = stack![card, rise(app.playing && app.queue_page == route, play)];
+    let menu_route = route.clone();
     let menu = task(move |a| {
         a.hover = Some(tag.clone());
-        a.update(open_menu(kind.clone()))
+        a.update(Message::LibraryMenu(menu_route.clone()))
     });
     let warm = Message::Warm(route);
     mouse_area(card).on_right_press(menu).on_enter(warm).into()
 }
 
 fn album_card<'a>(app: &'a App, album: &'a Album, line: impl Into<Cow<'a, str>>) -> El<'a> {
-    let (route, kind) = (format!("album:{}", album.id), album_menu(album));
-    card(app, &album.cover, &album.name, line, route, kind)
+    let route = format!("album:{}", album.id);
+    card(app, &album.cover, &album.name, line, route)
 }
 
 fn artist_card<'a>(app: &'a App, artist: &'a Artist) -> El<'a> {
     let route = format!("artist:{}", artist.id);
-    let kind = MenuKind::Artist(artist.clone());
-    card(app, &artist.cover, &artist.name, "Artist", route, kind)
+    card(app, &artist.cover, &artist.name, "Artist", route)
 }
 
 fn playlist_card<'a>(app: &'a App, playlist: &'a Playlist) -> El<'a> {
     let line = format!("By {}", playlist.owner);
     let route = format!("playlist:{}", playlist.id);
-    let kind = MenuKind::Playlist(playlist.clone());
-    card(app, &playlist.cover, &playlist.name, line, route, kind)
+    card(app, &playlist.cover, &playlist.name, line, route)
 }
 
 fn card_grid<'a>(app: &App, count: usize, card: impl Fn(usize) -> El<'a>) -> El<'a> {
@@ -354,9 +348,9 @@ fn home_tiles(app: &App) -> (usize, Size, f32) {
     (columns, Size::new(width(gap), height), gap)
 }
 
-type Tile<'a> = (&'a str, Option<&'a str>, String, Message);
+type Tile<'a> = (&'a str, Option<&'a str>, String);
 
-fn home_tile<'a>(app: &'a App, (name, id, route, menu): Tile<'a>, size: Size) -> El<'a> {
+fn home_tile<'a>(app: &'a App, (name, id, route): Tile<'a>, size: Size) -> El<'a> {
     let height = size.height;
     let (text_size, play_size, gap) = either(height > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
     let art = id.map(|id| cover(app, id, height, false));
@@ -368,7 +362,7 @@ fn home_tile<'a>(app: &'a App, (name, id, route, menu): Tile<'a>, size: Size) ->
     let body = press(across![gap; art, name], 0, style, open);
     let body = body.width(size.width).height(height).clip(true);
     let shown = app.playing && app.queue_page == route;
-    let tag = format!("tile:{route}");
+    let (tag, menu) = (format!("tile:{route}"), Message::LibraryMenu(route.clone()));
     let play = move |alpha| {
         let play = container(play_btn(app, play_size, &route, alpha));
         let play = play.align_right(Fill).center_y(height);
@@ -387,18 +381,14 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     type Cards<'a> = Box<dyn ExactSizeIterator<Item = El<'a>> + 'a>;
     let home = app.data::<Home>("home")?;
     let (recent, playlists) = (&home[0], playlists(app));
-    let liked = ("Liked Songs", None, "liked".to_string(), Message::Noop);
-    let pinned = playlists.iter().take(3).map(|p| {
-        let (route, menu) = (format!("playlist:{}", p.id), MenuKind::Playlist(p.clone()));
-        (&*p.name, Some(&*p.cover), route, open_menu(menu))
-    });
-    let recents = recent.iter().map(|a| {
-        let menu = open_menu(album_menu(a));
-        (&*a.name, Some(&*a.cover), format!("album:{}", a.id), menu)
-    });
+    let liked = ("Liked Songs", None, "liked".to_string());
+    let pinned = playlists.iter().take(3);
+    let pinned = pinned.map(|p| (&*p.name, Some(&*p.cover), format!("playlist:{}", p.id)));
+    let recents = recent.iter();
+    let recents = recents.map(|a| (&*a.name, Some(&*a.cover), format!("album:{}", a.id)));
     let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
     let tiles: Vec<Tile> = tiles.collect();
-    let is_hot = |(_, _, route, _): &&Tile| hovered(app, &format!("tile:{route}"));
+    let is_hot = |(_, _, route): &&Tile| hovered(app, &format!("tile:{route}"));
     let color = match tiles.iter().find(is_hot) {
         Some((_, id, ..)) => id.map_or(LIKED, |id| head_color(app, id)),
         None => recent.first().map_or(GREY, |a| head_color(app, &a.cover)),
