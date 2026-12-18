@@ -323,8 +323,7 @@ impl Session {
     }
 
     pub async fn similar_songs(&self, id: &str, count: usize) -> Result<Vec<Song>> {
-        let query = json!({"id": id, "count": count});
-        self.get("getSimilarSongs2", query, "/similarSongs2/song")
-            .await
+        let (query, path) = (json!({"id": id, "count": count}), "/similarSongs2/song");
+        self.get("getSimilarSongs2", query, path).await
     }
 }
