@@ -1045,6 +1045,49 @@ async fn a_server_change_keeps_shuffle_and_repeat() {
     assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
 }
 
+#[tokio::test]
+async fn a_row_of_an_album_that_loads_plays_from_that_row() {
+    let mut a = player_app();
+    let track = |id: &str, n| Song {
+        album_id: "x".into(),
+        track: n,
+        ..song(id)
+    };
+    let tracks = vec![track("a", 1), track("b", 2), track("c", 3)];
+    a.catalog = catalog(item(json!([{"id": "x"}])), tracks);
+    let _ = a.update(Message::Nav("album:x".into()));
+    assert!(a.seeds.contains_key("album:x") && !a.cache.contains_key("album:x"));
+    let _ = a.update(Message::PlayAt("album:x".into(), 1));
+    assert_eq!(playing(&a), "b");
+}
+
+#[test]
+fn quick_search_loads_the_home_data_again_after_a_trim() {
+    let mut a = test_app();
+    let _ = a.update(key("C+K"));
+    assert!(a.quick_text.is_some() && a.pending.contains("home#0"));
+}
+
+#[test]
+fn a_page_reload_keeps_the_rows_after_it_with_estimated_totals() {
+    let mut a = test_app();
+    for start in [0, 100, 200] {
+        loaded_at(
+            &mut a,
+            "albums",
+            start,
+            (albums(start..start + 100), start + 101),
+        );
+    }
+    loaded(&mut a, "albums", (albums(0..100), 101usize));
+    let (rows, total) = a.data::<Page<Album>>("albums").expect("merged page");
+    assert_eq!((rows.len(), *total), (300, 301));
+    loaded_at(&mut a, "albums", 300, (albums(299..399), 400usize));
+    let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
+    let unique: HashSet<_> = rows.iter().map(|a| &a.id).collect();
+    assert!(rows.len() == 399 && unique.len() == 399);
+}
+
 #[test]
 fn page_navigation_keeps_rows_and_artist_data() {
     let mut a = test_app();

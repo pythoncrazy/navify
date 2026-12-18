@@ -46,11 +46,17 @@ fn merge<T: Shared>(
     old: &mut AnyData,
     (new, total): &Page<T>,
     offset: usize,
+    estimated: bool,
     same: impl Fn((&T, &T)) -> bool,
 ) -> Option<AnyData> {
     let (rows, old_total) = old.downcast_ref::<Page<T>>()?;
+    let guess = estimated && *total == new.len() + 1 && old_total > total;
     let extends = match offset {
-        0 => old_total == total && rows.len() > new.len() && rows.iter().zip(new).all(same),
+        0 => {
+            (old_total == total || guess)
+                && rows.len() > new.len()
+                && rows.iter().zip(new).all(&same)
+        }
         _ => rows.len() == offset,
     };
     if !extends {
@@ -58,9 +64,17 @@ fn merge<T: Shared>(
     }
     let (rows, old_total) = unique::<Page<T>>(old);
     let end = either(offset == 0, new.len(), offset);
-    rows.splice(offset..end, new.iter().cloned());
-    let ended = new.is_empty() && offset > 0;
-    *old_total = if ended { offset } else { *total };
+    let fresh = new
+        .iter()
+        .filter(|n| offset == 0 || !rows.iter().any(|r| same((r, n))));
+    let fresh: Vec<T> = fresh.cloned().collect();
+    let ended = fresh.is_empty() && offset > 0;
+    rows.splice(offset..end, fresh);
+    *old_total = match (ended, offset) {
+        (true, _) => offset,
+        (_, 0) => (*old_total).max(*total),
+        _ => *total,
+    };
     Some(old.clone())
 }
 
@@ -410,7 +424,7 @@ impl App {
         if key.split(':').next() == Some("songs") {
             return Some((self.listed(key, |t| &t.2)?, "Songs"));
         }
-        let (songs, name) = song_list(&self.cache.get(key)?.1)?;
+        let (songs, name) = song_list(self.page(key)?)?;
         let rows = self.playlist_rows(key).map(|rows| rows.as_slice());
         Some((Rows(songs, rows), name))
     }
@@ -569,10 +583,12 @@ impl App {
         let known = |id| Some(self.find_artist(id)?.music_brainz_id.clone());
         let music_brainz_id = key.strip_prefix("artist:").and_then(known);
         let seeded = self.seeds.remove(&key).is_some();
+        let estimated = !self.session.as_ref().is_some_and(|s| s.server.native);
         let old = self.cache.get_mut(&key).map(|(_, page)| page);
         let missing = old.is_none();
-        let merged =
-            old.and_then(|old| pager!(page, new => merge(old, new, offset, |(a, b)| a.id == b.id)));
+        let merged = old.and_then(
+            |old| pager!(page, new => merge(old, new, offset, estimated, |(a, b)| a.id == b.id)),
+        );
         if merged.is_none() && offset > 0 {
             return None;
         }
