@@ -114,6 +114,9 @@ impl Covers {
             slots: Default::default(),
             color,
         });
+        if hash.is_empty() && !entry.hash.is_empty() {
+            return;
+        }
         if !hash.is_empty() && entry.hash != hash {
             let freed = entry.slots.iter_mut().filter_map(Option::take);
             self.bytes -= freed.map(|slot| slot.bytes).sum::<usize>();
@@ -412,7 +415,7 @@ impl App {
         let covers = &mut self.covers;
         let visible = covers.visible.lock().expect("cover set");
         let mut wanted = Vec::new();
-        for key @ (id, size) in ids {
+        for (id, size) in ids {
             covers.tick += 1;
             let (name, hash) = id.split_once('#').unwrap_or((id, ""));
             let entry = covers.map.get_mut(name);
@@ -421,13 +424,18 @@ impl App {
                 slot.used = covers.tick;
                 continue;
             }
+            let known = covers.map.get(name).map_or("", |entry| &entry.hash);
+            let key = match hash.is_empty() && !known.is_empty() {
+                true => (format!("{name}#{known}"), *size),
+                false => (id.clone(), *size),
+            };
             let current = visible.get(name);
             if !is_blank(id)
                 && !covers.failed.contains(id)
                 && !superseded(id, current)
                 && covers.want.insert(key.clone())
             {
-                wanted.push((key.clone(), current.is_some()));
+                wanted.push((key, current.is_some()));
             }
         }
         drop(visible);

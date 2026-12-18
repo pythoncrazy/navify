@@ -1305,10 +1305,20 @@ fn cover_cache_drops_large_covers_over_the_limit() {
     }
     assert!(covers.bytes <= 8 << 20 && covers.get("c3", 640).is_some());
     covers.insert("p#a".into(), 640, cover(100));
-    covers.insert("p".into(), 128, cover(10));
+    covers.insert("p#a".into(), 128, cover(10));
     let before = covers.bytes;
     covers.insert("p#b".into(), 128, cover(20));
     assert_eq!(covers.bytes, before - 110 + 20);
+}
+
+#[test]
+fn a_cover_with_no_hash_does_not_fill_an_entry_with_a_newer_hash() {
+    let mut a = test_app();
+    a.covers.insert("al#new".into(), 640, cover(100));
+    a.covers.insert("al".into(), 128, cover(10));
+    assert_eq!(a.covers.bytes, 100);
+    drop(a.want_covers(&[("al".into(), 128)]));
+    assert!(a.covers.want.contains(&("al#new".into(), 128)));
 }
 
 #[test]
