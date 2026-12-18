@@ -14,7 +14,13 @@ fn panel_card<'a>(content: Column<'a, Message>) -> Container<'a, Message> {
 }
 
 fn follow_small<'a>(app: &App, id: &str) -> El<'a> {
-    follow_btn(app, id, app.find_artist(id).is_some_and(|a| a.starred))
+    heart_btn(
+        app,
+        ARTIST,
+        id,
+        app.find_artist(id).is_some_and(|a| a.starred),
+        0.0,
+    )
 }
 
 fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'a> {

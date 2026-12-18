@@ -231,7 +231,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let disk = megabytes(app.data::<u64>("disk").copied().unwrap_or(0));
     let memory = megabytes(app.covers.bytes as u64);
     let cache = format!("{disk:.1} MB on disk, {memory:.1} MB in memory");
-    let cache = across![16; sub(cache, 14.0), pill("Clear", Message::ClearCache)];
+    let cache = across![16; sub(cache, 14.0), pill("Clear", task(App::clear_cache))];
     form.line("Cover cache", cache);
     let copy = task(|a| {
         let settings = serde_json::to_string_pretty(&a.cfg.settings);
@@ -270,7 +270,7 @@ fn login_field<'a>(
     let shades = [theme::PANEL; 2];
     let field = text_input("", content).id(id);
     let field = field.on_input(move |text| act(move |a| change(&mut a.login, text.clone())));
-    let field = field.on_submit(Message::SubmitLogin);
+    let field = field.on_submit(task(App::submit_login));
     let field = field.secure(label == "Password");
     let field = field.style(theme::input(shades, [theme::FIELD, TEXT], [1.0, 2.0], 4.0));
     let field = field.padding(13).size(16);
@@ -279,7 +279,8 @@ fn login_field<'a>(
 
 fn saved_servers(app: &App) -> Column<'_, Message> {
     let servers = app.cfg.servers.iter().map(|server| {
-        let drop = Message::DropServer(server.id.clone());
+        let id = server.id.clone();
+        let drop = task(move |a| iced::Task::batch([a.drop_server(id.clone()), a.persist()]));
         let drop_btn = focus_btn(icon_btn(icon::X, 14.0, drop.clone()), drop, 14.0);
         let face = avatar(&server.user, 40.0).into();
         let line = media(face, &server.name, &server.user, FORM_WIDTH - 120.0, TEXT);
@@ -302,7 +303,7 @@ pub fn login(app: &App) -> El<'_> {
     let switch = theme::switch(login.remember, flip());
     let remember = across![12; switch, txt("Remember password", 14.0)];
     let remember = btn(remember, flip());
-    let submit = (!login.busy).then_some(Message::SubmitLogin);
+    let submit = (!login.busy).then(|| task(App::submit_login));
     let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
     let label = label.color(BG).center().width(Fill);
     let submit_btn = press(label, 14, theme::accent(1.0), submit.clone()).width(Fill);

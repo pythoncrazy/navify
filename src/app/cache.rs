@@ -170,7 +170,7 @@ async fn fetch(
     Ok(match kind {
         "home" => {
             let old = old.as_ref().and_then(|old| old.downcast_ref::<Home>());
-            let list = async |sort| anyhow::Ok(s.album_page(sort, &[], 0, 12, false).await?.0);
+            let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, 12, false).await?.0);
             let indexed = async |i: usize, sort| match old {
                 Some(home) => Ok(home[i].clone()),
                 None => list(sort).await,
@@ -216,13 +216,16 @@ async fn fetch(
             Arc::new(url)
         }
         "playlist" => Arc::new(s.playlist(arg).await?),
-        "albums" => Arc::new(s.albums(sort("newest"), &[], offset, PAGE).await?),
+        "albums" => Arc::new(s.albums(sort("newest"), &[], offset, PAGE, true).await?),
         "artists" => {
             let n = if s.server.native { PAGE } else { usize::MAX };
             Arc::new(s.artists(offset, n).await?)
         }
         "songs" => Arc::new(s.songs(sort("name"), offset, PAGE).await?),
-        "genre" => Arc::new(s.albums("newest", &[("genre", arg)], offset, PAGE).await?),
+        "genre" => Arc::new(
+            s.albums("newest", &[("genre", arg)], offset, PAGE, true)
+                .await?,
+        ),
         "genres" => Arc::new(s.genres().await?),
         "folders" => Arc::new(s.indexes().await?),
         "radio" => Arc::new(s.radios().await?),

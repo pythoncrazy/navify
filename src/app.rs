@@ -189,27 +189,21 @@ pub enum Message {
     Volume(f32),
     Step(bool, f32),
     Star(usize, Vec<Id>, bool),
-    Rate(Id, u8),
     Queue(Vec<Song>, bool),
     RemoveFromQueue(usize),
     Menu(Box<MenuKind>),
     MenuBelow(Box<Message>, f32, f32),
     MenuClose,
     AddToPlaylist(Id, Vec<Id>),
-    AddPage(String, Id),
     LibraryMenu(String),
     CreatePlaylist(String, Vec<Id>),
-    DeletePlaylist(Id),
     RemoveFromPlaylist(Vec<(usize, Id)>),
     Radio(Id),
     Panel(u8),
     Drag(Option<u8>),
-    SubmitLogin,
     LogOut,
     UseServer(String),
-    DropServer(String),
     Do(Arc<Action>),
-    ClearCache,
     Close,
     Noop,
     EditPlaylist(Id, String, String, bool),
@@ -408,7 +402,7 @@ impl App {
         Some(self.toast(text))
     }
 
-    fn persist(&mut self) -> Task<Message> {
+    pub(crate) fn persist(&mut self) -> Task<Message> {
         (self.cfg.settings.shuffle, self.cfg.settings.repeat) =
             (self.shuffle.is_some(), self.repeat);
         if let Some(s) = &self.session
@@ -472,7 +466,7 @@ impl App {
         batch![load, self.scroll_side()]
     }
 
-    fn clear_cache(&mut self) -> Task<Message> {
+    pub(crate) fn clear_cache(&mut self) -> Task<Message> {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
         let wanted = std::mem::take(&mut self.covers.want);
         (self.covers, self.covers.want) = (Covers::default(), wanted);
@@ -609,9 +603,7 @@ impl App {
             Message::RemoveFromQueue(i) => self.remove_from_queue(i),
 
             Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
-            Message::Rate(id, rating) => self.set_rating(id, rating),
             Message::CreatePlaylist(name, ids) => self.create_playlist(name, ids),
-            Message::DeletePlaylist(id) => self.delete_playlist(id),
             Message::AddToPlaylist(id, ids) => {
                 if matches!(self.modal, Some((_, modal::DUPLICATE))) {
                     (self.modal, self.held_message) = (None, None);
@@ -619,7 +611,6 @@ impl App {
                 self.change_rows(id, ids, Vec::new())
             }
             Message::RemoveFromPlaylist(rows) => self.remove_rows(rows),
-            Message::AddPage(route, id) => self.add_page(route, id),
             Message::EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
             Message::Menu(kind) => self.open_menu(*kind),
@@ -639,11 +630,8 @@ impl App {
             Message::Arrow(up, mods) => self.move_selection(up, mods),
             Message::Key(combo, repeat) => self.key_pressed(combo, repeat),
 
-            Message::SubmitLogin => self.submit_login(),
             Message::LogOut => self.log_out(),
             Message::UseServer(id) => self.use_server(id),
-            Message::DropServer(id) => batch![self.drop_server(id), self.persist()],
-            Message::ClearCache => Some(self.clear_cache()),
 
             Message::Window(id, _) | Message::Minimized(id) if self.window.id != Some(id) => None,
             Message::Window(id, event) => self.window_event(id, event),
@@ -666,7 +654,10 @@ impl App {
         let changed = new_covers || (self.covers.wait && self.covers.disk == 0);
         let load = !self.hidden && self.session.is_some() && changed;
         let line = crate::pages::lyric_line(self);
-        crate::view::smooth(body, self.cfg.settings.smooth, line, load)
+        crate::view::wrap(
+            body,
+            crate::view::Mode::Root(self.cfg.settings.smooth, line, load),
+        )
     }
 
     pub fn title(&self) -> String {

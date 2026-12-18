@@ -122,7 +122,7 @@ impl App {
         })
     }
 
-    pub(super) fn delete_playlist(&mut self, id: Id) -> Effect {
+    pub(crate) fn delete_playlist(&mut self, id: Id) -> Effect {
         (self.menu, self.modal) = (None, None);
         let route = format!("playlist:{id}");
         let undo = self.undo_playlist(&id);
@@ -166,7 +166,7 @@ impl App {
         self.change_playlist(id, undo, false, 0, send)
     }
 
-    pub(super) fn add_page(&mut self, route: String, id: Id) -> Effect {
+    pub(crate) fn add_page(&mut self, route: String, id: Id) -> Effect {
         self.menu = None;
         let add = move |a: &mut App, songs: Vec<Song>, name| {
             let songs = songs.into_iter().map(|s| s.id).collect();
@@ -376,7 +376,7 @@ impl App {
         });
     }
 
-    pub(super) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {
+    pub(crate) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {
         let old = self.ratings.insert(id.clone(), rating);
         self.edit::<Lib>("lib", |l| l.seen.clear());
         self.menu = None;

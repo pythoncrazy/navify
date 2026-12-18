@@ -109,7 +109,7 @@ impl Session {
         Ok((artists, parse(take(&mut meta, "album"))?, songs))
     }
 
-    pub(crate) async fn album_page(
+    pub async fn albums(
         &self,
         sort: &str,
         filter: &[(&str, &str)],
@@ -141,16 +141,6 @@ impl Session {
             return Ok((albums, total));
         }
         collect(start, Some(count), load, |a| &a.id).await
-    }
-
-    pub async fn albums(
-        &self,
-        sort: &str,
-        filter: &[(&str, &str)],
-        start: usize,
-        count: usize,
-    ) -> Paged<Album> {
-        self.album_page(sort, filter, start, count, true).await
     }
 
     pub async fn album(&self, id: &str) -> Result<(Album, Vec<Song>)> {

@@ -79,7 +79,7 @@ impl App {
         })
     }
 
-    pub(super) fn submit_login(&mut self) -> Effect {
+    pub(crate) fn submit_login(&mut self) -> Effect {
         let l = &mut self.login;
         if l.busy {
             return None;
@@ -145,7 +145,7 @@ impl App {
         batch![reset, saved, self.open_session()]
     }
 
-    pub(super) fn drop_server(&mut self, id: String) -> Task<Message> {
+    pub(crate) fn drop_server(&mut self, id: String) -> Task<Message> {
         self.cfg.servers.retain(|s| s.id != id);
         forget(id)
     }

@@ -75,13 +75,7 @@ pub struct PlatformConfig<'a> {
 
 pub struct MediaControls {
     bus_name: String,
-    service: Option<Service>,
-}
-
-struct Service {
-    wake: UnixStream,
-    state: Shared,
-    thread: JoinHandle<Option<()>>,
+    service: Option<(UnixStream, Shared, JoinHandle<Option<()>>)>,
 }
 
 type Clock = Box<dyn Fn() -> f32 + Send>;
@@ -182,11 +176,7 @@ impl MediaControls {
             .name("mpris".to_string())
             .spawn(move || run_service(&conn, &shared, woken))
             .map_err(io_error)?;
-        self.service = Some(Service {
-            wake,
-            state,
-            thread,
-        });
+        self.service = Some((wake, state, thread));
         Ok(())
     }
 
@@ -230,20 +220,23 @@ impl MediaControls {
     }
 
     fn update(&mut self, change: impl FnOnce(&mut State)) -> Result<(), Error> {
-        let service = self.service.as_mut();
-        let Some(service) = service.filter(|service| !service.thread.is_finished()) else {
+        let service = self
+            .service
+            .as_mut()
+            .filter(|(_, _, thread)| !thread.is_finished());
+        let Some((wake, state, _)) = service else {
             return Err(Error::new_failed("The media controls stopped"));
         };
-        change(&mut lock(&service.state));
-        unless_blocked(service.wake.write(&[1]))
+        change(&mut lock(state));
+        unless_blocked(wake.write(&[1]))
     }
 }
 
 impl Drop for MediaControls {
     fn drop(&mut self) {
         drop(self.update(|state| state.stop = true));
-        if let Some(service) = self.service.take() {
-            drop(service.thread.join());
+        if let Some((_, _, thread)) = self.service.take() {
+            drop(thread.join());
         }
     }
 }

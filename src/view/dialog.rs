@@ -229,7 +229,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         (modal::DELETE, _) => {
             let (start, middle) = (Span::new("This will delete "), Span::new(" from "));
             let message = vec![start, name, middle, strong("Your Library.")];
-            let delete = ("Delete", Message::DeletePlaylist(id.into()));
+            let id: crate::api::Id = id.into();
+            let delete = ("Delete", task(move |a| a.delete_playlist(id.clone())));
             ("Delete from Your Library?", message, cancel, delete)
         }
         _ => {

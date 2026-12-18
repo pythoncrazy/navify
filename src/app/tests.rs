@@ -519,7 +519,7 @@ async fn a_loaded_list_goes_to_the_queue_without_a_request() {
     loaded_at(&mut a, "search:x", 0, found);
     send(&mut a, [Message::PlayPage("search:x".into(), 2)]);
     assert_eq!(queue(&a), "abc");
-    let _ = a.update(Message::AddPage("search:x".into(), "p1".into()));
+    let _ = a.update(task(|a| a.add_page("search:x".into(), "p1".into())));
     assert!(a.dirty.contains_key("playlist:p1"));
 }
 
@@ -542,7 +542,7 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
     loaded(&mut a, "lib", same);
     let dest = playlist("dest", "");
     a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
-    let copy = || Message::AddPage(MIX.into(), "dest".into());
+    let copy = || task(|a| a.add_page(MIX.into(), "dest".into()));
     let _ = a.update(copy());
     let p = a.playlist("dest").expect("destination");
     assert_eq!((p.song_count, p.duration), (3, 180.0));
@@ -614,7 +614,7 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     }
     for (id, on) in [("d", true), ("b", false)] {
         let toggles = [on, !on].map(|on| a.update(star(SONG, &[id], on)));
-        let rates = [3, 5].map(|n| a.update(Message::Rate(id.into(), n)));
+        let rates = [3, 5].map(|n| a.update(task(move |a| a.set_rating(id.into(), n))));
         let all = Task::batch(toggles.into_iter().chain(rates));
         drain(&mut a, all, |_| false).await;
         assert_eq!(a.is_starred(id, !on), !on);
@@ -656,7 +656,7 @@ async fn smart_playlists_keep_their_songs() {
 #[tokio::test]
 async fn failed_playlist_changes_keep_the_library() {
     for m in [
-        Message::DeletePlaylist("p".into()),
+        task(|a| a.delete_playlist("p".into())),
         Message::EditPlaylist("p".into(), "New".into(), String::new(), true),
         Message::EditPlaylist("p".into(), " ".into(), String::new(), true),
         Message::RemoveFromPlaylist(vec![(0, "a".into())]),

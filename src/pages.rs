@@ -156,13 +156,10 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
 fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
     let on = app.star_state(kind, id).unwrap_or(starred);
     let flip = Message::Star(kind, vec![id.into()], !on);
-    tool_btn(theme::saved(on, size), flip).into()
-}
-
-fn follow_btn<'a>(app: &App, id: &str, starred: bool) -> El<'a> {
-    let on = app.star_state(ARTIST, id).unwrap_or(starred);
-    let flip = Message::Star(ARTIST, vec![id.into()], !on);
-    pill(either(on, "Following", "Follow"), flip)
+    match kind {
+        ARTIST => pill(either(on, "Following", "Follow"), flip),
+        _ => tool_btn(theme::saved(on, size), flip).into(),
+    }
 }
 
 fn album_menu(album: &Album) -> MenuKind {

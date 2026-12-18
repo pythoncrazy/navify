@@ -263,7 +263,10 @@ fn playlist_items(app: &App, menu: &Menu) -> Items {
         _ => (None, ""),
     };
     let add = |playlist: Id| match &route {
-        Some(route) => Message::AddPage(route.clone(), playlist),
+        Some(route) => {
+            let route = route.clone();
+            task(move |a| a.add_page(route.clone(), playlist.clone()))
+        }
         None => selected(move |songs, _| match &songs[..] {
             _ if !playlist.is_empty() => Message::AddToPlaylist(playlist.clone(), song_ids(songs)),
             [song] => Message::CreatePlaylist(song.title.to_string(), song_ids(songs)),

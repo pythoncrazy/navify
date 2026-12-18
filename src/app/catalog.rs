@@ -55,21 +55,14 @@ impl Catalog {
     }
 
     pub(super) fn order(&self, key: &str) -> Option<Arc<Vec<u32>>> {
-        let cached = self.orders.borrow().get(key).cloned();
-        if cached.is_some() {
-            return cached;
+        if let Some(order) = self.orders.borrow().get(key) {
+            return Some(order.clone());
         }
-        let order = Arc::new(self.make_order(key)?);
-        self.orders.borrow_mut().insert(key.into(), order.clone());
-        Some(order)
-    }
-
-    fn make_order(&self, key: &str) -> Option<Vec<u32>> {
         use std::hash::BuildHasher;
         let (artists, albums, songs) = &*self.data;
         let (all_albums, all_songs) = (|| range(albums.len()), || range(songs.len()));
         let by = |key| Vec::clone(&self.order(key).expect("catalog order"));
-        Some(match key {
+        let order = Arc::new(match key {
             "songs:name" => by_text(songs, all_songs(), |s| &s.title, |_| ()),
             "songs:album" => by_text(songs, all_songs(), |s| &s.album, |s| (s.disc, s.track)),
             "songs:artist" => by_text(songs, by("songs:album"), |s| &s.artist, |_| ()),
@@ -83,7 +76,9 @@ impl Catalog {
             "albums:random" => by_key(albums, all_albums(), |a| SEED.hash_one(&a.id)),
             "artists" => by_text(artists, range(artists.len()), |a| &a.name, |_| ()),
             _ => return None,
-        })
+        });
+        self.orders.borrow_mut().insert(key.into(), order.clone());
+        Some(order)
     }
 
     pub(super) fn song(&self, id: &str) -> Option<&Song> {

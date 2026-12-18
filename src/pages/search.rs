@@ -121,9 +121,6 @@ impl<'a> Found<'a> {
         format!("{}{dot}{}", KINDS[self.kind], self.by)
     }
     fn save_btn(&self, app: &App) -> El<'a> {
-        if self.kind == ARTIST {
-            return follow_btn(app, self.id, self.starred);
-        }
         heart_btn(app, self.kind, self.id, self.starred, 16.0)
     }
 }

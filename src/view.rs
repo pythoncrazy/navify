@@ -118,10 +118,6 @@ pub fn layer_btn(button: Btn<'_>, message: impl Into<Option<Message>>, radius: f
     wrap(button, Mode::Focus(message, radius, Some(LAYER.into())))
 }
 
-pub fn smooth(content: El<'_>, smooth: bool, lyric_line: usize, load_covers: bool) -> El<'_> {
-    wrap(content, Mode::Root(smooth, lyric_line, load_covers))
-}
-
 pub fn scroll<'a>(content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
     scrollable(wrap(content, Mode::Pane)).style(theme::scroll)
 }

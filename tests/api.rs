@@ -76,21 +76,23 @@ fn fixture(native: bool, reply: impl FnMut(&str) -> String + Send + 'static) -> 
 }
 
 async fn read_suite(s: &Session) -> Result<()> {
-    let (page, total) = s.albums("name", &[], 0, 2).await?;
+    let (page, total) = s.albums("name", &[], 0, 2, true).await?;
     assert!(total >= 2 && page.len() == 2);
     assert!(page[0].name.to_lowercase() <= page[1].name.to_lowercase());
-    assert_eq!(s.albums("name", &[], 1, 1).await?.0[0].id, page[1].id);
+    assert_eq!(s.albums("name", &[], 1, 1, true).await?.0[0].id, page[1].id);
     for k in "recent newest frequent random artist album year rating".split(' ') {
-        s.albums(k, &[], 0, 5).await.context(k)?;
+        s.albums(k, &[], 0, 5, true).await.context(k)?;
         s.songs(k, 0, 5).await.context(k)?;
     }
     if s.server.native {
-        let first = s.albums("random", &[], 0, 6).await?.0;
-        let second = s.albums("random", &[], 6, 6).await?.0;
+        let first = s.albums("random", &[], 0, 6, true).await?.0;
+        let second = s.albums("random", &[], 6, 6, true).await?.0;
         assert_eq!(first.len() + second.len(), 12);
         assert!(first.iter().all(|a| second.iter().all(|b| a.id != b.id)));
     }
-    let genre = s.albums("newest", &[("genre", "No Genre")], 0, 5).await?;
+    let genre = s
+        .albums("newest", &[("genre", "No Genre")], 0, 5, true)
+        .await?;
     assert!(genre.0.is_empty());
     for a in &page {
         let (album, songs) = s.album(&a.id).await?;
@@ -294,15 +296,18 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
         ..s.server.clone()
     });
     let e = bad
-        .albums("newest", &[], 0, 1)
+        .albums("newest", &[], 0, 1, true)
         .await
         .expect_err("an old token fails");
     let kind = e.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
     assert_eq!(kind, Some(ErrorKind::PermissionDenied));
     read_suite(&s).await?;
     let same = async |s: &Session| {
-        let jazz = s.albums("newest", &[("genre", "Jazz")], 0, 500).await?.0;
-        let recent = s.albums("recent", &[], 0, 500).await?.0;
+        let jazz = s
+            .albums("newest", &[("genre", "Jazz")], 0, 500, true)
+            .await?
+            .0;
+        let recent = s.albums("recent", &[], 0, 500, true).await?.0;
         Ok::<_, Error>((s.artists(0, 500).await?.1, recent.len(), jazz.len()))
     };
     let native = same(&s).await?;
@@ -312,7 +317,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     let songs = s.songs("name", 0, 4).await?.0;
     let ids: Vec<_> = songs.into_iter().map(|x| x.id).collect();
     let starred = async || Ok::<_, Error>(s.starred().await?.2.iter().any(|x| x.id == ids[0]));
-    let album = s.albums("name", &[], 0, 1).await?.0.remove(0).id;
+    let album = s.albums("name", &[], 0, 1, true).await?.0.remove(0).id;
     let liked = async || Ok::<_, Error>(s.starred().await?.1.iter().any(|x| x.id == album));
     let kinds = [ids[..1].to_vec(), vec![album.clone()], vec![]];
     s.star(&kinds, true).await?;
@@ -352,7 +357,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
 #[ignore = "needs the .env server"]
 async fn live_reads_are_read_only() -> Result<()> {
     let s = session("NAVIDROME_", ["HOST", "USERNAME", "PASSWORD"]).await;
-    let (albums, total) = s.albums("frequent", &[], 0, 5).await?;
+    let (albums, total) = s.albums("frequent", &[], 0, 5, true).await?;
     assert!(total > 0 && !albums.is_empty());
     let songs = s.album(&albums[0].id).await?.1;
     assert!(songs.iter().any(|x| x.rg.track_gain.is_some()));

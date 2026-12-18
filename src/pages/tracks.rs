@@ -104,7 +104,8 @@ pub(super) fn rating_of(app: &App, song: &Song) -> u8 {
 }
 
 pub(super) fn rate(song: &Song, rating: u8, stars: u8) -> Message {
-    Message::Rate(song.id.clone(), either(stars == rating, 0, stars))
+    let (id, rating) = (song.id.clone(), either(stars == rating, 0, stars));
+    task(move |a| a.set_rating(id.clone(), rating))
 }
 
 pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Columns) -> El<'a> {

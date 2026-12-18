@@ -17,14 +17,8 @@ pub struct Compositor {
 
 pub struct Surface {
     window: softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>,
-    frames: VecDeque<Frame>,
+    frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
-}
-
-struct Frame {
-    background_color: Color,
-    scale: f32,
-    layers: Arc<[Layer]>,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -120,8 +114,8 @@ impl crate::graphics::Compositor for Compositor {
         let last = age
             .checked_sub(1)
             .and_then(|n| surface.frames.get(n as usize))
-            .filter(|frame| frame.background_color == background_color && frame.scale == scale)
-            .map(|frame| &frame.layers);
+            .filter(|(color, s, _)| *color == background_color && *s == scale)
+            .map(|(_, _, layers)| layers);
         let bounds = Rectangle::with_size(viewport.logical_size());
         let current = renderer.layers();
         let damage = match last {
@@ -133,11 +127,7 @@ impl crate::graphics::Compositor for Compositor {
         } else {
             Arc::from(current)
         };
-        surface.frames.push_front(Frame {
-            background_color,
-            scale,
-            layers,
-        });
+        surface.frames.push_front((background_color, scale, layers));
         if !damage.is_empty() {
             let damage = damage.into_iter().map(|b| round_out(b * scale));
             let damage = damage::group(damage.collect(), whole(physical_size));

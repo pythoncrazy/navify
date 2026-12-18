@@ -334,7 +334,7 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
     let banner = banner(app);
     let face = || large_cover(app, &artist.cover, art_px(app), true);
     let face = banner.is_none().then(face);
-    let follow = follow_btn(app, &artist.id, artist.starred);
+    let follow = heart_btn(app, ARTIST, &artist.id, artist.starred, 0.0);
     let page = Page {
         art: container(face).into(),
         kind: "",
