@@ -1343,6 +1343,7 @@ fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     assert_eq!(a.view_size(), (960.0, 640.0));
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_window_shows_when_the_tray_host_stops() {
     let mut a = App::default();

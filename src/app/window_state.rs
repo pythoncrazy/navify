@@ -130,6 +130,7 @@ impl App {
         batch![hide, self.keep_scrolls(), self.save()]
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn tray_host_changed(&mut self, on: bool) -> Effect {
         self.tray_host = on;
         (!on && self.window.in_tray).then(|| self.show_window())
