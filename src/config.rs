@@ -32,6 +32,7 @@ macro_rules! settings {
 
             pub fn check(&self) -> Result<(), &'static str> {
                 let ok = ["off", "track", "album"].contains(&self.replaygain.as_str())
+                    && ["", "mp3", "opus", "aac"].contains(&self.transcode_format.as_str())
                     && (280.0..=480.0).contains(&self.panels.0)
                     && (280.0..=420.0).contains(&self.panels.1)
                     $($(&& ($allowed).contains(&self.$field))?)+;
@@ -47,7 +48,7 @@ settings! {
     crossfade_secs: f32 = 0.0 => 0.0..=12.0,
     volume: f32 = 0.8 => 0.0..=1.0,
     transcode_format: String = String::new(),
-    transcode_max_bitrate: u32 = 0,
+    transcode_max_bitrate: u32 = 0 => [0, 320, 256, 192, 128, 96],
     queue_sync: bool = true,
     scrobble: bool = true,
     fallback_db: f32 = 0.0 => -15.0..=15.0,

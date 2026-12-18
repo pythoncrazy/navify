@@ -80,16 +80,19 @@ impl<'a> Form<'a> {
     }
 }
 
-fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
+pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     use serde_json::{Map, Value, from_str, from_value, to_value};
-    let known = to_value(old).expect("settings are JSON");
+    let mut known: Map<String, Value> =
+        from_value(to_value(old).expect("settings are JSON")).expect("settings are a JSON object");
     let new: Map<String, Value> = from_str(text).map_err(|e| e.to_string())?;
-    if !new.keys().any(|key| known.get(key).is_some()) {
+    if !new.keys().any(|key| known.contains_key(key)) {
         return Err("The text has no known setting.".into());
     }
-    let mut new: Settings = from_value(new.into()).map_err(|e| e.to_string())?;
+    known.extend(new);
+    let mut new: Settings = from_value(known.into()).map_err(|e| e.to_string())?;
     new.check()?;
     (new.window, new.maximized) = (old.window, old.maximized);
+    (new.shuffle, new.repeat) = (old.shuffle, old.repeat);
     new.device.clone_from(&old.device);
     Ok(new)
 }

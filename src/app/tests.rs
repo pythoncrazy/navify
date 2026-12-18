@@ -1685,3 +1685,28 @@ fn popular_has_the_songs_of_the_own_albums_of_an_artist() {
     let top = a.local("top:host").expect("top");
     assert_eq!(ids(top.downcast_ref::<Vec<Song>>().expect("tracks")), "g");
 }
+
+#[test]
+fn a_settings_paste_changes_only_the_given_settings() {
+    let old = config::Settings {
+        scrobble: false,
+        shuffle: true,
+        keys: [("next".into(), "C+N".into())].into(),
+        ..Default::default()
+    };
+    let new =
+        crate::pages::parse_settings(r#"{"zoom": 1.25, "repeat": 2}"#, &old).expect("settings");
+    assert_eq!(
+        (new.zoom, new.scrobble, new.shuffle, new.repeat),
+        (1.25, false, true, 0)
+    );
+    assert_eq!(new.keys, old.keys);
+    let bad = [
+        r#"{"transcode_format": "flac"}"#,
+        r#"{"transcode_max_bitrate": 7}"#,
+    ];
+    assert!(
+        bad.iter()
+            .all(|text| crate::pages::parse_settings(text, &old).is_err())
+    );
+}
