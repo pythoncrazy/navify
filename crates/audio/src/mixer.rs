@@ -14,6 +14,7 @@ pub struct Mixer {
     pub warm: Option<Preload>,
     fade_pos: usize,
     fade_len: usize,
+    reopened: Option<(String, f32)>,
     incoming_samples: Vec<f32>,
 }
 
@@ -79,6 +80,16 @@ impl Mixer {
         }
         let filled = match current.fill(out, rate) {
             Err(_) if self.incoming.is_some() && !stopped() => 0,
+            Err(e) if current.track.transcoded && !stopped() => {
+                let at = (current.track.id.clone(), current.pos());
+                if self.reopened.as_ref() == Some(&at) {
+                    return Err(e);
+                }
+                let source = self.current.take().expect("a current track");
+                self.current = Some(source.moved_to(io, at.1)?);
+                self.reopened = Some(at);
+                return self.step(io, out, crossfade as f32);
+            }
             filled => filled?,
         };
         out[filled * 2..].fill(0.0);

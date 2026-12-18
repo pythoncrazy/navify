@@ -337,3 +337,41 @@ fn a_jump_after_a_broken_download_loads_the_new_place() {
     }
     drop(stop);
 }
+
+#[test]
+fn a_broken_transcoded_stream_opens_again_at_the_position() {
+    let sine = "sine=frequency=440:duration=6";
+    let whole = common::encode(sine, "-ar 48000 -ac 2 -f wav");
+    let url = common::proxy(move |req| match req.split("timeOffset=").nth(1) {
+        None => {
+            let head = format!(
+                "200 OK\r\nConnection: close\r\nContent-Length: {}",
+                whole.len()
+            );
+            (head, whole[..whole.len() / 2].to_vec())
+        }
+        Some(rest) => {
+            let at = rest.split([' ', '&']).next().expect("an offset");
+            let rest = common::encode(sine, &format!("-ss {at} -ar 48000 -ac 2 -f wav"));
+            (
+                format!(
+                    "200 OK\r\nConnection: close\r\nContent-Length: {}",
+                    rest.len()
+                ),
+                rest,
+            )
+        }
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url: format!("{url}?a=1"),
+        gain: 1.0,
+        duration: 6.0,
+        transcoded: true,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, vec![track], 48_000, 0.0, 0.0).expect("the stream opens again");
+    let secs = pcm.len() as f32 / 2.0 / 48_000.0;
+    assert!((secs - 6.0).abs() < 0.1, "{secs} s");
+}
