@@ -262,7 +262,11 @@ impl App {
         }
         let order = self.shuffle.as_mut();
         let rows = &mut order.unwrap_or_else(|| self.queue.order())[first..=last];
-        rows.rotate_left(either(from < to, 1, rows.len() - 1));
+        if from < to {
+            rows.rotate_left(1);
+        } else {
+            rows.rotate_right(1);
+        }
         self.queue_edited()
     }
 

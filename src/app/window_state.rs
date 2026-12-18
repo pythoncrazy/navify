@@ -124,8 +124,10 @@ impl App {
         let (id, full) = (self.window.id?, self.full);
         (self.hidden, self.full, self.window.size) = (true, false, None);
         (self.recording, self.hover, self.window.in_tray) = (None, None, true);
-        let (stays, hidden) = (self.window.stays, set_mode(id, Mode::Hidden));
-        let hide = either(stays, hidden, window::close(id));
+        let hide = match self.window.stays {
+            true => set_mode(id, Mode::Hidden),
+            false => window::close(id),
+        };
         self.window.id.take_if(|_| !self.window.stays);
         let keep = move |maximized| {
             task(move |a| {
