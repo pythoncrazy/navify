@@ -29,7 +29,10 @@ pub use {
     models::*,
     search::{Hay, find, fold, hay, rank},
 };
-pub(crate) use {pool::POOL, search::top};
+pub(crate) use {
+    pool::POOL,
+    search::{latin, top},
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]

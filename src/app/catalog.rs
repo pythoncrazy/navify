@@ -129,7 +129,13 @@ fn by_text<T, K: Ord>(
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
             let chars = chars.filter(|c| !marks.contains(c));
-            let lower: String = chars.flat_map(char::to_lowercase).collect();
+            let mut lower = String::new();
+            for c in chars.flat_map(char::to_lowercase) {
+                match crate::api::latin(c) {
+                    Some(plain) => lower.push_str(plain),
+                    None => lower.push(c),
+                }
+            }
             text.extend(lower.bytes());
         }
         if articles
@@ -353,9 +359,11 @@ impl App {
     }
 
     pub(super) fn check_index(&mut self) -> Effect {
+        self.session.as_ref().filter(|s| s.server.native)?;
         self.catalog_at = Some(Instant::now());
         let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
         let old = old.map(|c| (c.scan.clone(), c.data.clone()));
+        let fresh = old.is_none();
         let check = move |s: Session| async move {
             let marks = old.as_ref().map_or("", |(scan, _)| scan.as_str());
             let mut marks = marks.split('\n');
@@ -367,8 +375,8 @@ impl App {
                 }
             };
             let (played, rated) = (
-                s.newer("play_date", "playDate", play),
-                s.newer("rated_at", "ratedAt", rated),
+                s.newer("play_date", "playDate", play, fresh),
+                s.newer("rated_at", "ratedAt", rated, fresh),
             );
             let (scan, data, (play, played), (rated, rerated)) =
                 tokio::try_join!(s.scanned(), data, played, rated)?;
@@ -484,9 +492,10 @@ impl App {
                 Arc::new(genres.collect::<Vec<_>>())
             }
             "genre" => {
+                let arg = arg.to_lowercase();
                 let has_genre = |&i: &u32| {
                     let mut names = albums[i as usize].genre_names();
-                    names.any(|name| name.eq_ignore_ascii_case(arg))
+                    names.any(|name| name.to_lowercase() == arg)
                 };
                 let order = catalog.order("albums:newest")?;
                 Arc::new(order.iter().copied().filter(has_genre).collect::<Vec<_>>())

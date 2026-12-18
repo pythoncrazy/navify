@@ -1696,7 +1696,7 @@ fn index_sorts_ignore_accents_and_articles_as_the_server() {
             .collect()
     };
     let artists = names(&["Zed", "The Beatles", "Édith Piaf", "abba"]);
-    let albums = names(&["La Vie", "Help", "Éclair"]);
+    let albums = names(&["La Vie", "Help", "Éclair", "Øresund"]);
     let songs = names(&["The Apple", "Éclair", "Dos"]);
     let c = Catalog::new("scan".into(), (item(artists), item(albums), item(songs)));
     let order = |key: &str| {
@@ -1707,7 +1707,7 @@ fn index_sorts_ignore_accents_and_articles_as_the_server() {
             .collect::<String>()
     };
     assert_eq!(order("artists"), "3120");
-    assert_eq!(order("albums:name"), "210");
+    assert_eq!(order("albums:name"), "2130");
     assert_eq!(order("songs:name"), "210");
 }
 
@@ -1763,6 +1763,36 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
         .map(|s| (s.play_count, s.user_rating))
         .collect();
     assert_eq!(marks, [(7, 0), (0, 4), (0, 0)]);
+}
+
+#[tokio::test]
+async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
+    let url = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => {
+                let status = json!({"scanning": false, "lastScan": "S"});
+                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+            }
+            _ if head.contains("rated_at") && head.contains("_start=0") => {
+                let rows = [("b", 4, "2"), ("c", 2, "1")]
+                    .map(|(id, rating, at)| json!({"id": id, "rating": rating, "ratedAt": at}));
+                json!(rows[..either(head.contains("_end=20"), 2, 1)])
+            }
+            _ => json!([]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    let index = (vec![], vec![], songs("abc"));
+    a.catalog = Some(Catalog::new("S\n\n".into(), index));
+    let t = a.check_index();
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n\n")).await;
+    let songs = &a.catalog.as_ref().expect("an index").data.2;
+    let ratings: Vec<_> = songs.iter().map(|s| s.user_rating).collect();
+    assert_eq!(ratings, [0, 4, 2]);
+    a.session.as_mut().expect("a session").server.native = false;
+    assert!(a.check_index().is_none());
 }
 
 #[tokio::test]
@@ -1934,7 +1964,13 @@ async fn a_late_login_reply_after_a_new_submit_is_dropped() {
 #[test]
 fn the_genre_list_shows_a_genre_one_time_in_any_case() {
     let mut a = test_app();
-    let albums = [("a", "Rock"), ("b", "rock"), ("c", "Jazz")];
+    let albums = [
+        ("a", "Rock"),
+        ("b", "rock"),
+        ("c", "Jazz"),
+        ("d", "électro"),
+        ("e", "ÉLECTRO"),
+    ];
     let albums = albums.map(|(id, genre)| item(json!({"id": id, "genre": genre})));
     a.catalog = Some(Catalog::new(
         "S\n\n".into(),
@@ -1945,5 +1981,8 @@ fn the_genre_list_shows_a_genre_one_time_in_any_case() {
         .data::<Vec<crate::api::Genre>>("genres")
         .expect("the genres");
     let names: Vec<&str> = genres.iter().map(|g| &*g.name).collect();
-    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names.len(), 3, "{names:?}");
+    let _ = a.request("genre:Électro", 0);
+    let rows = a.data::<Vec<u32>>("genre:Électro").expect("the genre page");
+    assert_eq!(rows.len(), 2);
 }

@@ -28,8 +28,9 @@ impl Session {
         sort: &str,
         field: &str,
         since: &str,
+        fresh: bool,
     ) -> Result<(String, Vec<Value>)> {
-        let step = if since.is_empty() { 1 } else { 20 };
+        let step = if fresh { 1 } else { 20 };
         let mut rows = Vec::new();
         loop {
             let start = rows.len();
@@ -39,7 +40,7 @@ impl Session {
             let newer = |row: &Value| row[field].as_str().is_some_and(|at| at > since);
             let full = page.len() == step && page.iter().all(newer);
             rows.extend(page.into_iter().take_while(newer));
-            if since.is_empty() || !full {
+            if fresh || !full {
                 break;
             }
         }

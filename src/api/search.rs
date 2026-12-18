@@ -48,18 +48,25 @@ impl Index {
     }
 }
 
+pub(crate) fn latin(c: char) -> Option<&'static str> {
+    Some(match c {
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'þ' => "th",
+        'ø' => "o",
+        'đ' | 'ð' => "d",
+        'ł' => "l",
+        'ı' => "i",
+        'ς' => "σ",
+        _ => return None,
+    })
+}
+
 fn append_folded(out: &mut String, s: &str) {
     let start = out.len();
     let mut put = |c: char| match c {
-        'ß' => out.push_str("ss"),
-        'æ' => out.push_str("ae"),
-        'œ' => out.push_str("oe"),
-        'þ' => out.push_str("th"),
-        'ø' => out.push('o'),
-        'đ' | 'ð' => out.push('d'),
-        'ł' => out.push('l'),
-        'ı' => out.push('i'),
-        'ς' => out.push('σ'),
+        _ if let Some(plain) = latin(c) => out.push_str(plain),
         _ if c.is_alphanumeric() || matches!(c, '\u{3099}' | '\u{309a}') => out.push(c),
         _ if c.is_whitespace() && out.len() > start && !out.ends_with(' ') => out.push(' '),
         _ => {}
