@@ -127,16 +127,22 @@ impl Covers {
         let used = self.tick;
         let old = entry.slots[slot(size)].replace(Slot { used, image, bytes });
         self.bytes = self.bytes + bytes - old.map_or(0, |slot| slot.bytes);
+        if self.bytes <= COVER_CAP {
+            return;
+        }
+        let shown: HashSet<&str> = self.shown.iter().map(|(id, _)| bare(id)).collect();
+        let entries = self
+            .map
+            .iter_mut()
+            .filter(|(id, _)| !shown.contains(id.as_str()));
+        let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
+        let mut full: Vec<_> = slots
+            .filter_map(|slot| Some((slot.as_ref()?.used, slot)))
+            .collect();
         while self.bytes > COVER_CAP {
-            let hidden = |id: &str| self.shown.iter().all(|(shown, _)| bare(shown) != id);
-            let entries = self.map.iter_mut().filter(|(id, _)| hidden(id));
-            let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
-            let full = slots.filter(|slot| slot.is_some());
-            let oldest = full.min_by_key(|slot| slot.as_ref().map(|slot| slot.used));
-            let Some(slot) = oldest.and_then(Option::take) else {
-                break;
-            };
-            self.bytes -= slot.bytes;
+            let oldest = full.iter().enumerate().min_by_key(|(_, (used, _))| *used);
+            let Some((at, _)) = oldest else { break };
+            self.bytes -= full.swap_remove(at).1.take().map_or(0, |slot| slot.bytes);
         }
         self.map
             .retain(|_, entry| entry.slots.iter().any(Option::is_some));

@@ -255,39 +255,45 @@ async fn fetch(
                 Arc::unwrap_or_clone(old.context("The library index did not load.")?);
             let (path, query) = (crate::api::cache_dir("lyrics"), crate::api::fold(arg));
             let words: Vec<String> = query.split(' ').map(String::from).collect();
-            let each = move |f: &mut dyn FnMut(&str, &str, &str)| -> anyhow::Result<()> {
-                let file = std::fs::File::open(&path).context("The lyrics are not ready.")?;
-                let mut lines = std::io::BufRead::lines(std::io::BufReader::new(file));
-                let first = lines.next().transpose()?;
-                anyhow::ensure!(first.as_ref() == Some(&head), "The lyrics are not ready.");
-                lines.try_for_each(|line| {
-                    let line = line?;
-                    let mut parts = line.splitn(3, '\t');
-                    let parts = [(); 3].map(|()| parts.next());
-                    let [Some(id), Some(text), Some(lines)] = parts else {
-                        anyhow::bail!("A bad lyrics file");
-                    };
-                    f(id, text, lines);
-                    anyhow::Ok(())
-                })
-            };
             let find = move || -> anyhow::Result<LyricHits> {
+                use std::io::{BufRead, Read, Seek, SeekFrom};
                 let has = |text: &str| words.iter().filter(|w| text.contains(w.as_str())).count();
+                let file = std::fs::File::open(&path).context("The lyrics are not ready.")?;
+                let mut file = std::io::BufReader::new(file);
+                let (mut buf, mut at) = (Vec::new(), 0);
                 let mut hits = HashMap::new();
-                each(&mut |id, text, _| {
-                    if has(text) == words.len() {
-                        hits.insert(id.to_string(), text.contains(&query));
+                while file.read_until(b'\n', &mut buf)? > 0 {
+                    let start = at;
+                    at += buf.len() as u64;
+                    let mut parts = buf.splitn(3, |&b| b == b'\t');
+                    match (start, parts.next(), parts.next()) {
+                        (0, ..) => anyhow::ensure!(
+                            buf.trim_ascii_end() == head.as_bytes(),
+                            "The lyrics are not ready."
+                        ),
+                        (_, Some(id), Some(text)) => {
+                            let text = std::str::from_utf8(text)?;
+                            if has(text) == words.len() {
+                                let id = std::str::from_utf8(id)?.to_owned();
+                                hits.insert(id, (text.contains(&query), start, buf.len()));
+                            }
+                        }
+                        _ => anyhow::bail!("A bad lyrics file"),
                     }
-                })?;
+                    buf.clear();
+                }
                 let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
                 let mut found: Vec<Song> = found.cloned().collect();
-                found.sort_by_key(|s| (!hits[&*s.id], std::cmp::Reverse(s.play_count)));
+                found.sort_by_key(|s| (!hits[&*s.id].0, std::cmp::Reverse(s.play_count)));
                 found.truncate(50);
-                let mut shown = HashMap::new();
-                each(&mut |id, _, lines| {
-                    if !found.iter().any(|s| &*s.id == id) {
-                        return;
-                    }
+                let mut shown = Vec::new();
+                for song in &found {
+                    let (_, start, len) = hits[&*song.id];
+                    file.seek(SeekFrom::Start(start))?;
+                    buf.resize(len, 0);
+                    file.read_exact(&mut buf)?;
+                    let text = std::str::from_utf8(&buf)?.trim_end();
+                    let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
                     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
                     let lines: Vec<(&str, &str)> =
                         lines.map(|line| line.unwrap_or_default()).collect();
@@ -314,25 +320,23 @@ async fn fetch(
                         let folds = folds[r].iter().filter(|f| !f.is_empty());
                         folds.map(String::as_str).collect::<Vec<_>>().join(" ")
                     };
-                    let mut hits = vec![false; line.len()];
+                    let mut marks = vec![false; line.len()];
                     for start in 0..line.len() {
                         let ends =
                             (start..line.len()).find(|&j| joined(start..j + 1).contains(&query));
                         if let Some(end) =
                             ends.filter(|&j| !joined(start + 1..j + 1).contains(&query))
                         {
-                            hits[start..=end].fill(true);
+                            marks[start..=end].fill(true);
                         }
                     }
-                    if !hits.contains(&true) {
+                    if !marks.contains(&true) {
                         let starts = |f: &String| words.iter().any(|w| f.starts_with(w.as_str()));
-                        hits = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
+                        marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
                     }
-                    let marked = line.into_iter().map(String::from).zip(hits).collect();
-                    shown.insert(id.to_string(), (at, marked));
-                })?;
-                let take = |s: &Song| shown.remove(&*s.id).unwrap_or_default();
-                let shown = found.iter().map(take).collect();
+                    let marked = line.into_iter().map(String::from).zip(marks).collect();
+                    shown.push((at, marked));
+                }
                 Ok(("Lyrics".to_string(), found, shown))
             };
             Arc::new(off(find).await?)
