@@ -181,22 +181,21 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
 }
 
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
-    const TABS: [&str; 5] = ["All", "Songs", "Albums", "Artists", "Playlists"];
+    const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
     if find.is_empty() {
         return browse(app);
     }
     let (artists, albums, songs) = app.data::<Trio>(&app.route)?;
     let playlists = matching_playlists(app, find);
     let only_playlists = artists.is_empty() && albums.is_empty() && songs.is_empty();
-    if only_playlists && playlists.is_empty() {
+    if only_playlists && playlists.is_empty() && app.search_tab != 5 {
         return Some(no_results(find));
     }
-    let chips = TABS.iter().enumerate().map(|(n, label)| {
-        let select = task(move |a| {
-            (a.search_tab, a.selection, a.picked) = (n, None, Default::default());
-            a.scrolls.remove(&a.route);
-            a.scroll_to(0.0)
-        });
+    let tabs = TABS
+        .iter()
+        .take(either(app.cfg.settings.lyrics_search, 6, 5));
+    let chips = tabs.enumerate().map(|(n, label)| {
+        let select = task(move |a| a.show_tab(n));
         theme::chip_btn(label, app.search_tab == n, select)
     });
     let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
@@ -207,13 +206,25 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         cards.padding(Padding::from([0, 12]).top(27)).into()
     };
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
+    let words = format!("words:{find}");
     let body: El = match app.search_tab {
+        5 => match app.data::<(String, Vec<Song>)>(&words) {
+            Some((_, found)) if !found.is_empty() => {
+                let columns = columns(app, true, false, found.len());
+                let rows = song_rows(app, &words, found, columns).padding([0.0, PAD]);
+                down![0; table_head(app, columns, 16.0), rows].into()
+            }
+            found => {
+                let text = either(found.is_some(), "No lyrics contain these words.", "");
+                note(text, 16.0, [0.0, PAD]).into()
+            }
+        },
         tab if counts[tab.min(4)] == 0 => {
             note("There are no results to show.", 16.0, [0.0, PAD]).into()
         }
         1 => {
             let columns = columns(app, true, false, songs.len());
-            let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
+            let rows = song_rows(app, &app.route, songs, columns).padding([0.0, PAD]);
             down![0; table_head(app, columns, 16.0), rows].into()
         }
         2 => cards(albums.len(), &|n| {

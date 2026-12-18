@@ -50,6 +50,21 @@ impl Session {
         Ok((mark.into(), rows))
     }
 
+    pub async fn lyrics_page(&self, start: usize, count: usize) -> Result<(Vec<String>, usize)> {
+        let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + count});
+        let (rows, _) = self.nd::<Value>("song", query).await?;
+        let lines = rows.iter().filter_map(|row| {
+            let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;
+            let lines = all
+                .iter()
+                .flat_map(|part| part["line"].as_array().into_iter().flatten());
+            let words: Vec<&str> = lines.filter_map(|line| line["value"].as_str()).collect();
+            let text = super::fold(&words.join(" "));
+            (!text.is_empty()).then(|| Some(format!("{}\t{text}", row["id"].as_str()?)))?
+        });
+        Ok((lines.collect(), rows.len()))
+    }
+
     pub async fn everything(&self) -> Result<Trio> {
         let albums = self.pages(
             "getAlbumList2",

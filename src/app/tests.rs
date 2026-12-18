@@ -1608,3 +1608,38 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
         .collect();
     assert_eq!(marks, [(7, 0), (0, 4), (0, 0)]);
 }
+
+#[tokio::test]
+async fn lyrics_search_finds_the_songs_with_the_words() {
+    let url = serve(|head| {
+        let lyric = |text: &str| json!([{"line": [{"value": text}]}]).to_string();
+        let rows = match head.contains("_start=0") {
+            true => json!([
+                {"id": "a", "lyrics": lyric("Hello darkness")},
+                {"id": "b", "lyrics": lyric("My dark friend")},
+                {"id": "c"}
+            ]),
+            false => json!([]),
+        };
+        ("200 OK", rows.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    let liked = Song {
+        play_count: 5,
+        ..song("b")
+    };
+    let index = (vec![], vec![], vec![song("a"), liked, song("c")]);
+    a.catalog = Some(Catalog::new("S\n\n".into(), index));
+    let file = crate::api::cache_dir("lyrics");
+    let t = a.load_lyrics();
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert!(a.toast.is_none() && file.exists(), "{:?}", a.toast);
+    for (words, found) in [("dark", "ba"), ("hello darkness", "a"), ("light", "")] {
+        let key = format!("words:{words}");
+        let t = a.request(&key, 0);
+        drain(&mut a, t, |a| a.cache.contains_key(&key)).await;
+        let (_, songs) = a.data::<(String, Vec<Song>)>(&key).expect("lyrics hits");
+        assert_eq!(ids(songs), found);
+    }
+}

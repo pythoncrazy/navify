@@ -71,6 +71,7 @@ settings! {
     scrobble_by_time: bool = false,
     scrobble_secs: f32 = 240.0 => 10.0..=600.0,
     lyrics_follow: bool = true,
+    lyrics_search: bool = false,
     play_mode: u8 = 0 => 0..=3,
     ratings: bool = false,
     plays: bool = false,

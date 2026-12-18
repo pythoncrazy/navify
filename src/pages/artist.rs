@@ -223,7 +223,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     };
     let right = either(latest.is_some(), 0.0, PAD);
     let shown = &songs[..songs.len().min(either(all, 10, 5))];
-    let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
+    let rows = song_rows(app, &app.route, shown, columns).padding(padding::left(PAD).right(right));
     let more = (songs.len() > 5).then(|| {
         let label = bold(either(all, "Show less", "See more"), 14.0);
         let flip = act(|a| a.popular_all = !a.popular_all);

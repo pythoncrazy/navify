@@ -425,6 +425,7 @@ impl App {
         let scrobble = changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
         let layout = changed!(disc_grid, zoom);
         let gain = changed!(replaygain, preamp_db, fallback_db, rg_clip);
+        let lyrics = changed!(lyrics_search);
         if old.queue_sync && !new.queue_sync {
             self.saving.cancel();
         }
@@ -443,7 +444,13 @@ impl App {
         let maximized = self.cfg.settings.maximized;
         let layout = layout.then(|| self.resized(width, height, maximized));
         let listen = scrobble.then(|| self.listen(self.playing));
-        let tasks = [layout.flatten(), listen.flatten(), Some(self.persist())];
+        let lyrics = lyrics.then(|| self.load_lyrics());
+        let tasks = [
+            layout.flatten(),
+            listen.flatten(),
+            lyrics.flatten(),
+            Some(self.persist()),
+        ];
         Task::batch(tasks.into_iter().flatten())
     }
 

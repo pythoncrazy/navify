@@ -219,9 +219,14 @@ pub(super) fn hot_row<'a>(app: &App, tag: String, line: impl Into<El<'a>>) -> El
     track_hover(mouse_area(container(line).style(wash)), tag).into()
 }
 
-pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Column<'a, Message> {
+pub fn song_rows<'a>(
+    app: &'a App,
+    key: &str,
+    songs: &'a [Song],
+    columns: Columns,
+) -> Column<'a, Message> {
     let rows = songs.iter().enumerate();
-    Column::with_children(rows.map(|(n, song)| track(app, song, n, &app.route, columns)))
+    Column::with_children(rows.map(|(n, song)| track(app, song, n, key, columns)))
 }
 
 pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: Columns) -> El<'a> {

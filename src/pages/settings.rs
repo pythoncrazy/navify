@@ -198,6 +198,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     toggle! { "Show the play count column", plays }
     toggle! { "Smooth scrolling", smooth }
     toggle! { "Scroll the lyrics with the track", lyrics_follow }
+    toggle! { "Search the lyrics (loads the lyrics of all songs)", lyrics_search }
     number! { "Lyrics offset (positive shows the lines later)", lyrics_offset, -5.0..=5.0, " s" }
     number! { "Lyrics text size in a narrow window", lyrics_size, 20.0..=48.0, " px" }
     choice! { "Lyrics alignment", lyrics_align, [(0u8, "Left"), (1, "Center"), (2, "Right")] }

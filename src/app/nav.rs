@@ -86,6 +86,12 @@ impl App {
         batch![more, discs]
     }
 
+    pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {
+        (self.search_tab, self.selection, self.picked) = (n, None, Default::default());
+        self.scrolls.remove(&self.route);
+        Task::batch([self.scroll_to(0.0), self.request_all(self.page_keys())])
+    }
+
     pub(super) fn search(&mut self, text: String) -> Effect {
         self.search_stop[0] = None;
         self.search_text = text;

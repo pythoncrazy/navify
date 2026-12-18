@@ -1,3 +1,4 @@
+use anyhow::Context;
 use serde_json::value::RawValue;
 
 use crate::api::Data;
@@ -233,6 +234,29 @@ async fn fetch(
         "lyrics" => Arc::new(s.lyrics(arg).await?),
         "song" => Arc::new(s.song(arg).await?),
         "search" => Arc::new(s.search(arg, 20).await?),
+        "words" => {
+            let data = old.and_then(|old| old.downcast::<Trio>().ok());
+            let data = data.context("The library index did not load.")?;
+            let (path, query) = (crate::api::cache_dir("lyrics"), crate::api::fold(arg));
+            let find = move || -> anyhow::Result<HashMap<String, bool>> {
+                let file = std::fs::File::open(path).context("The lyrics did not load.")?;
+                let mut hits = HashMap::new();
+                for line in std::io::BufRead::lines(std::io::BufReader::new(file)).skip(1) {
+                    let line = line?;
+                    let (id, text) = line.split_once('\t').context("A bad lyrics file")?;
+                    if query.split(' ').all(|word| text.contains(word)) {
+                        hits.insert(id.to_string(), text.contains(&query));
+                    }
+                }
+                Ok(hits)
+            };
+            let hits = off(find).await?;
+            let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
+            let mut found: Vec<Song> = found.cloned().collect();
+            found.sort_by_key(|s| (!hits[&*s.id], std::cmp::Reverse(s.play_count)));
+            found.truncate(50);
+            Arc::new(("Lyrics".to_string(), found))
+        }
         "profile" => Arc::new(s.top().await?),
         _ => anyhow::bail!("unknown key {key}"),
     })
@@ -415,6 +439,9 @@ impl App {
                 };
                 Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
             }),
+            _ if key.starts_with("words:") => {
+                self.catalog.as_ref().map(|c| c.data.clone() as AnyData)
+            }
             _ => None,
         };
         let name = |id| Some(self.find_artist(id)?.name.clone());
@@ -621,6 +648,13 @@ impl App {
             keys.extend(["top", "info", "appears"].map(|kind| format!("{kind}:{id}")));
             let artist = self.find_artist(id).filter(|_| self.cfg.settings.banners);
             keys.extend(artist.map(Artist::banner_key));
+        }
+        if let Some(find) = self
+            .route
+            .strip_prefix("search:")
+            .filter(|_| self.search_tab == 5)
+        {
+            keys.push(format!("words:{find}"));
         }
         keys
     }

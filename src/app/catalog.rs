@@ -1,5 +1,7 @@
 use std::cmp::Reverse;
 
+use std::io::{BufRead, BufReader, BufWriter, Write};
+
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use super::*;
@@ -252,6 +254,57 @@ impl App {
         self.ask(|_| off(read), set)
     }
 
+    pub(super) fn load_lyrics(&mut self) -> Effect {
+        let path = crate::api::cache_dir("lyrics");
+        let s = self.session.as_ref().filter(|s| s.server.native)?;
+        if !self.cfg.settings.lyrics_search {
+            return Some(Task::future(off(move || std::fs::remove_file(path))).discard());
+        }
+        let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
+        let head = format!("{}\t{scan}", s.server.id);
+        let load = move |s: Session| async move {
+            let file = path.clone();
+            let open = move || {
+                BufReader::new(std::fs::File::open(file).ok()?)
+                    .lines()
+                    .next()?
+                    .ok()
+            };
+            if off(open).await.as_deref() == Some(&*head) {
+                return Ok(());
+            }
+            let part = path.with_extension("part");
+            let file = part.clone();
+            let mut out = off(move || {
+                std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
+                std::io::Result::Ok(BufWriter::new(std::fs::File::create(file)?))
+            })
+            .await?;
+            let (mut start, mut lines, mut more) = (0, vec![head], true);
+            loop {
+                out = off(move || {
+                    lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
+                    std::io::Result::Ok(out)
+                })
+                .await?;
+                if !more {
+                    break;
+                }
+                let rows;
+                (lines, rows) = s.lyrics_page(start, 500).await?;
+                (start, more) = (start + rows, rows == 500);
+            }
+            off(move || {
+                out.into_inner()?.sync_all()?;
+                crate::api::trim();
+                std::fs::rename(part, path)
+            })
+            .await?;
+            Ok(())
+        };
+        self.call(load, "Could not load the lyrics for search.", |_, ()| None)
+    }
+
     pub(super) fn check_index(&mut self) -> Effect {
         self.catalog_at = Some(Instant::now());
         let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
@@ -305,7 +358,7 @@ impl App {
                 let save = a.save_snapshot("index", INDEX_VERSION, scan, || data);
                 batch![a.refresh_pages(true), save]
             });
-            batch![pages, a.prefetch()]
+            batch![pages, a.prefetch(), a.load_lyrics()]
         };
         self.call(check, "Could not load the library index.", set)
     }
