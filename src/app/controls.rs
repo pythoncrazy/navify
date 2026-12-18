@@ -128,9 +128,8 @@ impl App {
         }
         let (id, size) = (key.clone(), self.bucket(MEDIA_ART));
         let find = move || {
-            let file = larger_first(size)
-                .map(|size| s.cover_file(&id, size))
-                .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))?;
+            let mut files = larger_first(size).map(|size| s.cover_file(&id, size));
+            let file = files.find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))?;
             match cfg!(target_os = "linux") {
                 true => reqwest::Url::from_file_path(file).ok().map(String::from),
                 false => Some(format!("file://{}", file.display())),

@@ -97,9 +97,8 @@ impl Codec {
         match &mut self.decoder {
             Decoder::Opus(decoder, gain) => {
                 self.samples.resize(OPUS_MAX_FRAMES * 2, 0.0);
-                let frames = decoder
-                    .decode(&packet.data, OPUS_MAX_FRAMES, &mut self.samples)
-                    .map_err(|_| Error::DecodeError("opus"))?;
+                let frames = decoder.decode(&packet.data, OPUS_MAX_FRAMES, &mut self.samples);
+                let frames = frames.map_err(|_| Error::DecodeError("opus"))?;
                 let end = frames.saturating_sub(packet.trim_end.get() as usize);
                 let start = end.min(packet.trim_start.get() as usize);
                 pcm.extend(self.samples[start * 2..end * 2].iter().map(|s| s * *gain));

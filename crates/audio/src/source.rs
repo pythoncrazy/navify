@@ -165,9 +165,8 @@ impl Source {
                 return Ok(at / codec.rate);
             }
             let time = Time::try_from_secs_f64((target - preroll - back).max(0.0));
-            let ts = time
-                .and_then(|time| codec.time_base.calc_timestamp(time))
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
+            let ts = time.and_then(|time| codec.time_base.calc_timestamp(time));
+            let ts = ts.ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
             let (ts, track_id) = (ts.max(first), codec.track_id);
             let to = SeekTo::Timestamp { ts, track_id };
             Ok(codec.secs(self.demux.seek(mode, to)?.actual_ts))

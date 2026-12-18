@@ -273,10 +273,8 @@ impl Engine {
                     && source.net.buffer().error.is_none()
             })
         });
-        mixer.previous = open
-            .into_iter()
-            .flatten()
-            .find(|source| source.net.buffer().len.is_some());
+        let mut open = open.into_iter().flatten();
+        mixer.previous = open.find(|source| source.net.buffer().len.is_some());
         (mixer.incoming, mixer.next_error) = (None, None);
         batch.seek = None;
         let target = match preload {
@@ -445,10 +443,8 @@ impl Engine {
         let Some(output) = &device.output else { return };
         self.shared.suspending.store(true, Relaxed);
         device.ran_until = Some(Instant::now());
-        let failed_before = device
-            .pause_failed
-            .is_some_and(|(failed_rate, at)| failed_rate == rate && at.elapsed() < CLOSE_AFTER);
-        if failed_before {
+        let failed_before = |(r, at): (u32, Instant)| r == rate && at.elapsed() < CLOSE_AFTER;
+        if device.pause_failed.is_some_and(failed_before) {
             device.output = None;
         } else if let Err(e) = output.stream.pause() {
             use cpal::ErrorKind::{BackendError, UnsupportedOperation};

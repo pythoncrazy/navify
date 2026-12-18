@@ -119,8 +119,7 @@ pub(crate) fn disc_keys(app: &App) -> Vec<String> {
     let releases = discography.into_iter().flat_map(|d| d.releases(app));
     let near = releases.take_while(|(_, y, _)| *y < offset + 2.0 * view);
     let near = near.filter(|(_, y, height)| y + height > offset - view);
-    near.map(|(album, ..)| format!("album:{}", album.id))
-        .collect()
+    near.map(|(a, ..)| format!("album:{}", a.id)).collect()
 }
 
 fn group_label(group: &str) -> &'static str {

@@ -64,11 +64,8 @@ fn merge<T: Shared>(
         return None;
     }
     let seen: HashSet<&Id> = rows.iter().filter(|_| offset > 0).map(&id).collect();
-    let fresh: Vec<T> = new
-        .iter()
-        .filter(|n| !seen.contains(&id(n)))
-        .cloned()
-        .collect();
+    let fresh = new.iter().filter(|n| !seen.contains(&id(n)));
+    let fresh: Vec<T> = fresh.cloned().collect();
     let (rows, old_total) = unique::<Page<T>>(old);
     let end = either(offset == 0, new.len(), offset);
     let ended = fresh.is_empty() && offset > 0;
@@ -321,11 +318,10 @@ async fn fetch(
                         folds.map(String::as_str).collect::<Vec<_>>().join(" ")
                     };
                     let mut marks = vec![false; line.len()];
-                    for start in 0..line.len() {
-                        let end = (start..line.len()).find(|&j| joined(start..=j).contains(&query));
-                        if let Some(end) = end.filter(|&j| !joined(start + 1..=j).contains(&query))
-                        {
-                            marks[start..=end].fill(true);
+                    for i in 0..line.len() {
+                        let end = (i..line.len()).find(|&j| joined(i..=j).contains(&query));
+                        if let Some(end) = end.filter(|&j| !joined(i + 1..=j).contains(&query)) {
+                            marks[i..=end].fill(true);
                         }
                     }
                     if !marks.contains(&true) {
@@ -660,12 +656,11 @@ impl App {
         let save = move || {
             let deflate = DeflateEncoder::new(Vec::new(), Compression::default());
             let mut writer = std::io::BufWriter::with_capacity(64 * 1024, deflate);
-            let data = data();
             let snapshot = Snapshot {
                 server,
                 v,
                 scan,
-                data,
+                data: data(),
             };
             serde_json::to_writer(&mut writer, &snapshot)?;
             drop(snapshot);
@@ -693,9 +688,8 @@ impl App {
             let files = crate::api::cache_files(&dir);
             files.iter().map(|file| file.2).sum::<u64>()
         };
-        Task::perform(off(scan), |bytes| {
-            Message::Loaded("disk".into(), 0, Ok(Arc::new(bytes)))
-        })
+        let done = |bytes| Message::Loaded("disk".into(), 0, Ok(Arc::new(bytes)));
+        Task::perform(off(scan), done)
     }
 
     pub fn disc_load(&mut self) -> Task<Message> {

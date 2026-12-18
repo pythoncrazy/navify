@@ -237,15 +237,8 @@ impl App {
             let lines = pane.lines.iter();
             let lines = lines.filter_map(|(time, line)| Some(((*time)?, shared(line))));
             let lines: Vec<_> = lines.collect();
-            let top = lines
-                .iter()
-                .map(|line| line.1)
-                .max()
-                .filter(|top| top.1 > 0);
-            let mut hits = lines
-                .iter()
-                .filter(|line| Some(line.1) == top)
-                .map(|line| line.0);
+            let top = lines.iter().map(|l| l.1).max().filter(|top| top.1 > 0);
+            let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
             let time = match at {
                 Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
                 None => hits.clone().nth(nth).or_else(|| hits.next_back()),

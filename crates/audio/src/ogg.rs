@@ -485,9 +485,8 @@ fn vorbis_modes(setup: &[u8]) -> Option<(u32, u64)> {
     let mode = |n: usize| end.checked_sub(41 * n).filter(|&at| at >= 64);
     let valid = |&at: &usize| bits(at + 1, 32) == 0 && bits(at + 33, 8) < 64;
     let starts = (1..=64).map_while(|n| mode(n).filter(valid).map(|at| (n, at)));
-    let (count, start) = starts
-        .filter(|&(n, at)| bits(at - 6, 6) + 1 == n as u64)
-        .last()?;
+    let starts = starts.filter(|&(n, at)| bits(at - 6, 6) + 1 == n as u64);
+    let (count, start) = starts.last()?;
     let long = (0..count).fold(0, |long, n| long | bit(start + 41 * n) << n);
     Some((count as u32, long))
 }

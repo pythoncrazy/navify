@@ -31,9 +31,8 @@ pub(super) struct Child<'a> {
 impl Child<'_> {
     pub(super) fn update(&mut self, event: &Event, cursor: Cursor, shell: &mut Shell) {
         let (tree, layout, r) = (&mut *self.tree, self.layout, self.renderer);
-        let (clipboard, view) = (&mut *self.clipboard, self.view);
-        self.widget
-            .update(tree, event, layout, cursor, r, clipboard, shell, view);
+        let (widget, clipboard, view) = (&mut *self.widget, &mut *self.clipboard, self.view);
+        widget.update(tree, event, layout, cursor, r, clipboard, shell, view);
     }
     fn send(&mut self, event: &Event, at: Cursor, shell: &mut Shell, glide: bool) -> bool {
         let mut messages = Vec::new();

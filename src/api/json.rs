@@ -108,9 +108,8 @@ fn normalize(value: &mut Value) {
         };
         map.insert("cover".into(), cover);
     }
-    map.iter_mut()
-        .filter(|(key, _)| *key != "rules")
-        .for_each(|(_, child)| normalize(child));
+    let children = map.iter_mut().filter(|(key, _)| *key != "rules");
+    children.for_each(|(_, child)| normalize(child));
 }
 
 pub(super) fn check_status(response: &mut Value) -> Result<()> {
