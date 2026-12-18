@@ -206,8 +206,7 @@ impl Glide {
         }
     }
     fn step(&mut self, child: &mut Child, now: Instant, shell: &mut Shell) {
-        let moves = self.rest != 0.0;
-        let elapsed = moves.then(|| elapsed(self.stepped, now, shell));
+        let elapsed = (self.rest != 0.0).then(|| elapsed(self.stepped, now, shell));
         let Some(elapsed) = elapsed.flatten() else {
             return;
         };

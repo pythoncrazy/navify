@@ -85,7 +85,6 @@ impl App {
         }
         let (key, row) = self.selection.clone().filter(|_| self.modal.is_none())?;
         let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
-        let kind = key.split(':').next().unwrap_or_default();
         let len = songs.len().min(self.shown_rows(&key));
         let (playable, row) = (|&i: &usize| !songs.at(i).is_dir, row.min(len - 1));
         let next = match up {
@@ -102,19 +101,18 @@ impl App {
         let more = next_page.and_then(|offset| self.request(&key, offset));
         let headers = self.disc_headers(&key);
         let headers = headers.map_or(0, |h| h.1.partition_point(|&(_, first)| first <= row));
-        let list = match kind {
-            "folder" => crate::pages::DIR_Y,
+        let list = match key.split(':').next() {
+            Some("folder") => crate::pages::DIR_Y,
             _ => crate::pages::list_y(self),
         };
         let top = list + (row + headers) as f32 * self.row_h();
         let bottom = top + self.row_h();
         let (offset, height) = (self.at.get(), self.scroll().1);
         let target = match () {
-            _ if top < offset + EDGE => top - EDGE,
-            _ if bottom > offset + height => bottom - height,
+            _ if top < offset + EDGE => (top - EDGE).max(0.0),
+            _ if bottom > offset + height => (bottom - height).max(0.0),
             _ => return more,
         };
-        let target = target.max(0.0);
         self.scrolls.insert(key, (target, height));
         batch![more, self.scroll_to(target)]
     }

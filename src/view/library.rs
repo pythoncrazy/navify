@@ -179,10 +179,8 @@ fn lib_head(app: &App) -> El<'_> {
     }
     let hot = app.hover.as_ref().is_some_and(|h| h.starts_with("lib"));
     let side = hot.then(|| icon(icon::SIDE, 16.0));
-    let title = row![side, bold("Your Library", 16.0)].spacing(12);
-    let title = btn(title.align_y(Center), collapse);
-    let plus = row![plus, bold("Create", 14.0)].spacing(8);
-    let plus = container(plus.align_y(Center)).center_y(36);
+    let title = btn(across![12; side, bold("Your Library", 16.0)], collapse);
+    let plus = container(across![8; plus, bold("Create", 14.0)]).center_y(36);
     let head = across![0;
         tip(title, "Collapse Your Library", Bottom), horizontal(),
         tip(press(plus, [0, 16], style, create), "Create a playlist", Bottom)
@@ -216,9 +214,8 @@ fn lib_tools(app: &App) -> El<'_> {
             container(field).max_width(188).into()
         }
     };
-    let settings = &app.cfg.settings;
     let glyph = pages::LIB_VIEWS[usize::from(app.lib_layout().0)];
-    let label = pages::LIB_SORTS[usize::from(settings.lib_sort)];
+    let label = pages::LIB_SORTS[usize::from(app.cfg.settings.lib_sort)];
     let order = picker(app, MenuKind::LibSort, label, glyph).padding([4, 8]);
     across![8; find, closed.then(horizontal), tip(order, "Change the sort order", Bottom)]
         .width(Fill)

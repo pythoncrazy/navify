@@ -133,8 +133,7 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     };
     let info = app.data::<Info>(&format!("info:{id}"));
     let biography = info.map_or(String::new(), |i| pages::plain(&i.biography));
-    let photo = format!("b18:{}", app.artist_cover(id));
-    let photo = app.image(&photo, LARGE);
+    let photo = app.image(&format!("b18:{}", app.artist_cover(id)), LARGE);
     let photo = photo.map(|handle| wide_photo(handle, PHOTO_HEIGHT, border::top(8)));
     let style = theme::solid([0.7, 0.8, 0.7].map(|alpha| BG.scale_alpha(alpha)), TEXT);
     let x = square(icon(icon::X, 16.0).center(), 32.0, style, None);

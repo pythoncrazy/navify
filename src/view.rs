@@ -15,12 +15,11 @@ use iced::{border, border::Radius, color, padding};
 use crate::api::{Album, Artist, Info, Playlist, Song};
 use crate::app::{
     ARTIST, App, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, contains, key_label, modal,
-    panel, pressed_mods, set,
+    panel, pressed_mods, set, task,
 };
 use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
 use crate::theme::{across, bold, down, either, ell, fill, icon, link_btn, square, sub, tint, txt};
-use crate::{app::task, theme::fill::HEART};
 
 pub mod dialog;
 mod glide;
@@ -197,7 +196,7 @@ pub fn wide_photo(handle: image::Handle, height: f32, radius: impl Into<Radius>)
 
 pub fn liked_art<'a>(size: f32) -> El<'a> {
     let colors = theme::gradient(2.4, color!(0x450af5), color!(0xc4efd9));
-    art(size, theme::filled(HEART, 0.0).color(TEXT), colors)
+    art(size, theme::filled(fill::HEART, 0.0).color(TEXT), colors)
 }
 
 pub fn media<'a>(

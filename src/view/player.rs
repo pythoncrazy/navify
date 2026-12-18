@@ -57,7 +57,6 @@ fn controls(app: &App) -> El<'_> {
     let song = app.current_song();
     let glyph =
         |glyph| icon(glyph, 16.0).color_maybe(song.is_none().then_some(SUB.scale_alpha(0.3)));
-    let label = either(app.playing, "Pause", "Play");
     let play = icon(either(app.playing, icon::PAUSE, icon::PLAY), 16.0);
     let style = theme::solid([either(song.is_some(), TEXT, tint(0.3)); 3], BG);
     let play = square(play.color(BG).center(), 32.0, style, Message::Toggle);
@@ -69,13 +68,12 @@ fn controls(app: &App) -> El<'_> {
         1 => (icon::REPEAT, "Enable repeat one"),
         _ => (icon::REPEAT1, "Disable repeat"),
     };
-    let repeats = app.repeat > 0;
     let buttons = across![8;
         toggle(glyph(icon::SHUFFLE), shuffles, shuffle, Message::Shuffle),
         toggle(glyph(icon::PREV), false, "Previous", Message::Prev),
-        container(tip(play, label, Top)).padding([0, 8]),
+        container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, 8]),
         toggle(glyph(icon::NEXT), false, "Next", Message::Next(true)),
-        toggle(glyph(repeat), repeats, repeat_label, act(App::repeat))
+        toggle(glyph(repeat), app.repeat > 0, repeat_label, act(App::repeat))
     ];
     let progress = match song.filter(|s| s.url.is_empty()) {
         Some(song) => progress(app, song.duration),
@@ -132,9 +130,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
     let full = match app.full || song.is_some() {
         true => toggle(full, false, label, task(|a| a.set_full(!a.full))),
-        false => container(full.color(SUB.scale_alpha(0.3)))
-            .center(32)
-            .into(),
+        false => El::from(container(full.color(SUB.scale_alpha(0.3))).center(32)),
     };
     across![0; pages, device, mute, volume, Space::new().width(8), full].into()
 }

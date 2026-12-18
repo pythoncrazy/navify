@@ -297,10 +297,8 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             let old = std::mem::replace(&mut state.first_row, first);
             let rows = &mut tree.children[0].children;
             let (count, moved) = (rows.len().saturating_sub(2), first.abs_diff(old));
-            if moved < count && first > old {
-                rows[1..=count].rotate_left(moved);
-            } else if moved < count {
-                rows[1..=count].rotate_right(moved);
+            if moved < count {
+                rows[1..=count].rotate_left(either(first > old, moved, count - moved));
             }
         }
         tree.diff_children(std::slice::from_ref(&self.content));

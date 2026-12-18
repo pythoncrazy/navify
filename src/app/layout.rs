@@ -23,8 +23,7 @@ impl App {
     }
 
     pub fn row_h(&self) -> f32 {
-        let kind = self.route.split(':').next();
-        match kind {
+        match self.route.split(':').next() {
             Some("album" | "playlist" | "liked" | "songs") if self.cfg.settings.compact => 32.0,
             _ => 56.0,
         }
@@ -37,8 +36,7 @@ impl App {
             let side = width / columns as f32;
             (view, columns, side, side + text)
         };
-        match self.cfg.settings.lib_view {
-            _ if self.library_is_narrow() => (1, 1, width, 64.0),
+        match either(self.library_is_narrow(), 1, self.cfg.settings.lib_view) {
             0 => (0, 1, width, 32.0),
             2 => grid(2, 90.0, 0.0),
             3 => grid(3, 128.0, 50.0),
@@ -61,8 +59,7 @@ impl App {
     }
 
     pub fn lib_collapse(&mut self) {
-        let collapsed = &mut self.cfg.settings.lib_collapsed;
-        *collapsed = !*collapsed;
+        self.cfg.settings.lib_collapsed ^= true;
     }
 
     pub(super) fn drag_divider(&mut self, x: f32) {
