@@ -477,7 +477,7 @@ impl App {
     pub(crate) fn clear_cache(&mut self) -> Task<Message> {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
         let wanted = std::mem::take(&mut self.covers.want);
-        (self.covers, self.covers.want) = (Covers::default(), wanted);
+        (self.covers, self.covers.want, self.os.art) = (Covers::default(), wanted, None);
         let remove = || loop {
             match std::fs::remove_dir_all(crate::api::cache_dir("")) {
                 Err(e) if e.kind() == DirectoryNotEmpty => {}

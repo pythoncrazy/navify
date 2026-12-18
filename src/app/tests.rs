@@ -1721,3 +1721,11 @@ fn a_settings_paste_changes_only_the_given_settings() {
             .all(|text| crate::pages::parse_settings(text, &old).is_err())
     );
 }
+
+#[tokio::test]
+async fn a_cache_clear_drops_the_media_art_file() {
+    let mut a = test_app();
+    a.os.art = Some("file:///covers/a".into());
+    let _ = a.clear_cache();
+    assert!(a.os.art.is_none());
+}
