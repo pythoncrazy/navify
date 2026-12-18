@@ -213,7 +213,7 @@ impl App {
         clear!(menu, modal, recording, hover, selection, picked);
         clear!(search_text, search_stop, quick_text);
         clear!(playlist_search, song_finder, library_search);
-        self.window.full_size = None;
+        self.window.size = None;
         self.saving.cancel();
         self.replace_play();
         batch![save, halt, unfull]

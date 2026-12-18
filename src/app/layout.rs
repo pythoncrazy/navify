@@ -17,7 +17,7 @@ impl App {
     }
 
     pub fn view_size(&self) -> (f32, f32) {
-        let (w, h) = self.window.full_size.unwrap_or(self.cfg.settings.window);
+        let (w, h) = self.window.size.unwrap_or(self.cfg.settings.window);
         let s = self.scale();
         (w / s, h / s)
     }

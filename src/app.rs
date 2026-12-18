@@ -440,7 +440,8 @@ impl App {
             }
         }
         let (width, height) = self.view_size();
-        let layout = layout.then(|| self.resized(width, height));
+        let maximized = self.cfg.settings.maximized;
+        let layout = layout.then(|| self.resized(width, height, maximized));
         let listen = scrobble.then(|| self.listen(self.playing));
         let tasks = [layout.flatten(), listen.flatten(), Some(self.persist())];
         Task::batch(tasks.into_iter().flatten())

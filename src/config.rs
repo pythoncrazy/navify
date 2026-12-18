@@ -54,6 +54,7 @@ settings! {
     device: String = String::new(),
     zoom: f32 = 1.0 => Self::ZOOMS,
     window: (f32, f32) = (1280.0, 800.0),
+    maximized: bool = false,
     remaining: bool = false,
     disc_grid: bool = false,
     tray: bool = false,

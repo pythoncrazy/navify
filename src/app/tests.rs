@@ -1333,14 +1333,29 @@ fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;
     let sizes = [(960.0, 640.0), (1.0, 480.0)];
-    sizes.into_iter().for_each(|(w, h)| drop(a.resized(w, h)));
+    sizes
+        .into_iter()
+        .for_each(|(w, h)| drop(a.resized(w, h, false)));
     assert_eq!(a.view_size(), (960.0, 640.0));
     let _ = a.set_full(true);
-    let _ = a.resized(1600.0, 900.0);
+    let _ = a.resized(1600.0, 900.0, false);
     assert_eq!(a.view_size(), (1600.0, 900.0));
     assert_eq!(a.cfg.settings.window, (1200.0, 800.0));
     let _ = a.set_full(false);
     assert_eq!(a.view_size(), (960.0, 640.0));
+}
+
+#[test]
+fn a_maximized_window_keeps_the_normal_size() {
+    let mut a = App::default();
+    let _ = a.resized(960.0, 640.0, false);
+    let _ = a.resized(1600.0, 900.0, true);
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+    assert_eq!(a.cfg.settings.window, (960.0, 640.0));
+    assert!(a.cfg.settings.maximized);
+    let _ = a.resized(960.0, 640.0, false);
+    assert_eq!(a.view_size(), (960.0, 640.0));
+    assert!(!a.cfg.settings.maximized);
 }
 
 #[cfg(target_os = "linux")]

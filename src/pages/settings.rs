@@ -89,7 +89,8 @@ fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     }
     let mut new: Settings = from_value(new.into()).map_err(|e| e.to_string())?;
     new.check()?;
-    (new.window, new.device) = (old.window, old.device.clone());
+    (new.window, new.maximized) = (old.window, old.maximized);
+    new.device.clone_from(&old.device);
     Ok(new)
 }
 
