@@ -169,9 +169,7 @@ impl App {
     }
 
     pub(super) fn queue_next_refresh(&self) {
-        let Some(player) = &self.player else {
-            return;
-        };
+        let Some(player) = &self.player else { return };
         let song = |i| &self.queue[self.real_at(i)];
         let next = self.next_index(false).filter(|&next| {
             let stations = [next, self.index].iter().any(|&i| !song(i).url.is_empty());

@@ -130,22 +130,16 @@ impl Covers {
         if self.bytes <= COVER_CAP {
             return;
         }
-        let shown: HashSet<&str> = self.shown.iter().map(|(id, _)| bare(id)).collect();
-        let entries = self
-            .map
-            .iter_mut()
-            .filter(|(id, _)| !shown.contains(id.as_str()));
+        let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| bare(id)).collect();
+        let entries = self.map.iter_mut().filter(|e| !kept.contains(e.0.as_str()));
         let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
-        let mut full: Vec<_> = slots
-            .filter_map(|slot| Some((slot.as_ref()?.used, slot)))
-            .collect();
+        let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.used, s))).collect();
         while self.bytes > COVER_CAP {
             let oldest = full.iter().enumerate().min_by_key(|(_, (used, _))| *used);
             let Some((at, _)) = oldest else { break };
             self.bytes -= full.swap_remove(at).1.take().map_or(0, |slot| slot.bytes);
         }
-        self.map
-            .retain(|_, entry| entry.slots.iter().any(Option::is_some));
+        self.map.retain(|_, e| e.slots.iter().any(Option::is_some));
     }
 }
 
@@ -250,19 +244,6 @@ pub(super) fn decode(
     Ok(cover)
 }
 
-fn read_colors(file: &Path) -> HashMap<String, Color> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    if text.len() > 1 << 20 {
-        let _ = std::fs::remove_file(file);
-    }
-    let parse = |line: &str| {
-        let (id, color) = line.rsplit_once(' ')?;
-        let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
-        Some((id.to_string(), Color::from_rgb8(r, g, b)))
-    };
-    text.lines().filter_map(parse).collect()
-}
-
 async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
     static ONE: Semaphore = Semaphore::const_new(1);
     static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> =
@@ -276,7 +257,16 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
         let file = s.cover_file("", 0).with_file_name("colors");
         let mut colors = COLORS.lock().expect("color lock");
         if colors.0 != file {
-            *colors = (file.clone(), read_colors(&file));
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            if text.len() > 1 << 20 {
+                let _ = std::fs::remove_file(&file);
+            }
+            let parse = |line: &str| {
+                let (id, color) = line.rsplit_once(' ')?;
+                let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
+                Some((id.to_string(), Color::from_rgb8(r, g, b)))
+            };
+            *colors = (file.clone(), text.lines().filter_map(parse).collect());
         }
         let mut added = String::new();
         let decode = |(key, raw): Loaded<Bytes>| {

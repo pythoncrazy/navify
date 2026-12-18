@@ -35,15 +35,14 @@ impl App {
         let s = self.session.as_ref().expect("playback needs a session");
         let format = Some(st.transcode_format.as_str()).filter(|f| !f.is_empty());
         let (url, transcoded) = s.stream_url(song, format, st.transcode_max_bitrate);
-        let opus = format == Some("opus");
         Track {
             id: song.id.to_string(),
             url,
             gain: self.gain(song),
             transcoded,
             duration: song.duration,
-            rate: if opus { 48_000 } else { song.sampling_rate },
-            kbps: if transcoded { 0 } else { song.bit_rate },
+            rate: either(format == Some("opus"), 48_000, song.sampling_rate),
+            kbps: either(transcoded, 0, song.bit_rate),
         }
     }
 
@@ -138,15 +137,9 @@ impl App {
 
     fn track_started(&mut self) -> Effect {
         (self.queue_drag, self.seek_preview) = (None, None);
-        let song = self
-            .current_song()
-            .map(|s| s.id.clone())
-            .unwrap_or_default();
-        (
-            self.listening.song,
-            self.listening.sent,
-            self.listening.heard,
-        ) = (song, false, 0.0);
+        let song = self.current_song().map(|s| s.id.clone());
+        let l = &mut self.listening;
+        (l.song, l.sent, l.heard) = (song.unwrap_or_default(), false, 0.0);
         (self.position, self.loaded) = (0.0, true);
         (self.lyric, self.os.moved) = (true, true);
         self.queue_next_refresh();
@@ -170,8 +163,7 @@ impl App {
         let panel = self.panel == panel::PLAYING && !self.full;
         let artist = self.lead_artist().filter(|_| panel);
         let lyrics = panel || self.route == "lyrics";
-        let song = self.current_song();
-        let song = song.filter(|s| lyrics && s.url.is_empty());
+        let song = self.current_song().filter(|s| lyrics && s.url.is_empty());
         let info = artist.map(|id| format!("info:{id}"));
         let lyrics = song.map(|s| format!("lyrics:{}", s.id));
         self.request_all(info.into_iter().chain(lyrics))
@@ -266,10 +258,7 @@ impl App {
             }
             false => self.handle(Message::Play(songs, row, source, at.unwrap_or(0.0))),
         };
-        let nav = self
-            .modal
-            .is_none()
-            .then(|| self.handle(Message::Nav("lyrics".into())));
+        let nav = self.modal.is_none().then(|| self.nav("lyrics".into()));
         batch![play, nav.flatten()]
     }
 
@@ -470,13 +459,8 @@ impl App {
                 return a.add_to_queue(songs, next);
             }
             a.queue_page = queue_page;
-            a.start(
-                songs.into(),
-                source,
-                row,
-                mode == 1 || a.shuffle.is_some(),
-                0.0,
-            )
+            let shuffled = mode == 1 || a.shuffle.is_some();
+            a.start(songs.into(), source, row, shuffled, 0.0)
         };
         self.load_songs(key, !add, false, NOTHING_TO_PLAY, "Could not play.", play)
     }

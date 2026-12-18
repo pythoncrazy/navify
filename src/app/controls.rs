@@ -114,9 +114,7 @@ impl App {
             }
             Ok::<_, media::Error>(())
         };
-        let Err(e) = send() else {
-            return art;
-        };
+        let Err(e) = send() else { return art };
         if LINUX {
             self.media = None;
         }

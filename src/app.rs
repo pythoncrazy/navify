@@ -660,10 +660,8 @@ impl App {
         let changed = new_covers || (self.covers.wait && self.covers.disk == 0);
         let load = !self.hidden && self.session.is_some() && changed;
         let line = crate::pages::lyric_line(self);
-        crate::view::wrap(
-            body,
-            crate::view::Mode::Root(self.cfg.settings.smooth, line, load),
-        )
+        let mode = crate::view::Mode::Root(self.cfg.settings.smooth, line, load);
+        crate::view::wrap(body, mode)
     }
 
     pub fn title(&self) -> String {

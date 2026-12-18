@@ -64,10 +64,8 @@ fn merge<T: Shared>(
     }
     let (rows, old_total) = unique::<Page<T>>(old);
     let end = either(offset == 0, new.len(), offset);
-    let fresh = new
-        .iter()
-        .filter(|n| offset == 0 || !rows.iter().any(|r| same((r, n))));
-    let fresh: Vec<T> = fresh.cloned().collect();
+    let is_new = |n: &&T| offset == 0 || !rows.iter().any(|r| same((r, n)));
+    let fresh: Vec<T> = new.iter().filter(is_new).cloned().collect();
     let ended = fresh.is_empty() && offset > 0;
     rows.splice(offset..end, fresh);
     *old_total = match (ended, offset) {
@@ -124,9 +122,8 @@ pub(super) struct Snapshot<T> {
 
 pub(super) fn read_snapshot<T: Data>(name: &str, server: &str, v: u32) -> Option<Snapshot<T>> {
     let file = std::fs::File::open(crate::api::cache_dir(name)).ok()?;
-    let mut file = flate2::read::DeflateDecoder::new(file);
     let mut raw = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut raw).ok()?;
+    std::io::Read::read_to_end(&mut flate2::read::DeflateDecoder::new(file), &mut raw).ok()?;
     let saved: Snapshot<T> = serde_json::from_slice(&raw).ok()?;
     (saved.server == server && saved.v == v).then_some(saved)
 }
@@ -296,8 +293,7 @@ async fn fetch(
                     let text = std::str::from_utf8(&buf)?.trim_end();
                     let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
                     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
-                    let lines: Vec<(&str, &str)> =
-                        lines.map(|line| line.unwrap_or_default()).collect();
+                    let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
                     let spans = (1..=2).flat_map(|n| lines.windows(n).map(move |w| (n, w)));
                     let join = |w: &[(&str, &str)], gap| {
                         w.iter().map(|l| l.1).collect::<Vec<_>>().join(gap)
@@ -306,27 +302,20 @@ async fn fetch(
                         let text = crate::api::fold(&join(w, " "));
                         (text.contains(&query), has(&text), 2 - n)
                     };
-                    let best = spans
-                        .enumerate()
-                        .max_by_key(|(at, span)| (score(span), std::cmp::Reverse(*at)));
-                    let best = best.map(|(_, (_, w))| w).unwrap_or_default();
+                    let best = spans.rev().max_by_key(score);
+                    let best = best.map(|(_, w)| w).unwrap_or_default();
                     let text = join(best, " / ");
-                    let at = best
-                        .first()
-                        .and_then(|l| l.0.parse::<f32>().ok())
-                        .map(|ms| ms / 1000.0);
+                    let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
                     let line: Vec<&str> = text.split(' ').collect();
                     let folds: Vec<String> = line.iter().map(|w| crate::api::fold(w)).collect();
-                    let joined = |r: std::ops::Range<usize>| {
+                    let joined = |r: std::ops::RangeInclusive<usize>| {
                         let folds = folds[r].iter().filter(|f| !f.is_empty());
                         folds.map(String::as_str).collect::<Vec<_>>().join(" ")
                     };
                     let mut marks = vec![false; line.len()];
                     for start in 0..line.len() {
-                        let ends =
-                            (start..line.len()).find(|&j| joined(start..j + 1).contains(&query));
-                        if let Some(end) =
-                            ends.filter(|&j| !joined(start + 1..j + 1).contains(&query))
+                        let end = (start..line.len()).find(|&j| joined(start..=j).contains(&query));
+                        if let Some(end) = end.filter(|&j| !joined(start + 1..=j).contains(&query))
                         {
                             marks[start..=end].fill(true);
                         }
@@ -336,7 +325,7 @@ async fn fetch(
                         marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
                     }
                     let marked = line.into_iter().map(String::from).zip(marks).collect();
-                    shown.push((at, marked));
+                    shown.push((ms.map(|ms| ms / 1000.0), marked));
                 }
                 Ok(("Lyrics".to_string(), found, shown))
             };

@@ -8,6 +8,7 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 use super::*;
 
 const INDEX_VERSION: u32 = 5;
+const ARTICLES: &str = "the el la los las le les os as o a";
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -141,9 +142,7 @@ fn by_text<T, K: Ord>(
         if articles
             && let Some(space) = text[start..].iter().position(|&byte| byte == b' ')
             && let word = &text[start..start + space]
-            && "the el la los las le les os as o a"
-                .split(' ')
-                .any(|a| a.as_bytes() == word)
+            && ARTICLES.split(' ').any(|a| a.as_bytes() == word)
         {
             text.drain(start..=start + space);
         }
@@ -380,9 +379,7 @@ impl App {
             );
             let (scan, data, (play, played), (rated, rerated)) =
                 tokio::try_join!(s.scanned(), data, played, rated)?;
-            let Some(scan) = scan else {
-                return Ok(None);
-            };
+            let Some(scan) = scan else { return Ok(None) };
             let rescanned = scan != last;
             let new = format!("{scan}\n{play}\n{rated}");
             let data = match (data, old) {

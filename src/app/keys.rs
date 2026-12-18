@@ -94,16 +94,8 @@ impl App {
             _ => return None,
         };
         use Message as M;
-        let repeats = matches!(
-            message,
-            M::Step(..)
-                | M::Arrow(..)
-                | M::Prev
-                | M::Next(_)
-                | M::Back
-                | M::Forward
-                | M::CloseWindow
-        );
+        let repeats = matches!(message, M::Step(..) | M::Arrow(..) | M::Prev | M::Next(_));
+        let repeats = repeats || matches!(message, M::Back | M::Forward | M::CloseWindow);
         (repeats || !repeat).then(|| self.handle(message)).flatten()
     }
 

@@ -114,9 +114,8 @@ impl App {
         if let Some(old) = self.cfg.servers.iter().find(same) {
             server.id.clone_from(&old.id);
         }
-        let login = std::mem::take(&mut self.login);
         let id = s.server.id.clone();
-        let password = match login.remember {
+        let password = match std::mem::take(&mut self.login).remember {
             true => blocking("", move || config::remember(&id, &pass)),
             false => forget(id),
         };

@@ -183,8 +183,7 @@ impl App {
         let queue = self.save_queue();
         let cache = self.cache.clone();
         let pages = self.save_snapshot("data", 0, String::new(), || saved_pages(cache));
-        let hash = queue_hash(&self.queue);
-        let sync = self.cfg.settings.queue_sync;
+        let (hash, sync) = (queue_hash(&self.queue), self.cfg.settings.queue_sync);
         let order = self.shuffle.clone().filter(|o| sync && !o.is_empty());
         let order =
             order.and_then(|o| self.save_snapshot("order", 0, String::new(), move || (hash, o)));

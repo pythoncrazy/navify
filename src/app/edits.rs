@@ -168,8 +168,8 @@ impl App {
         let pid = id.clone();
         let send = |s: Session| async move {
             let (name, text) = (Some(name.as_str()), Some(text.as_str()));
-            let update = s.playlist_update(&pid, name, text, Some(public), &[], &[]);
-            update.await
+            s.playlist_update(&pid, name, text, Some(public), &[], &[])
+                .await
         };
         self.change_playlist(id, undo, false, 0, send)
     }
@@ -250,12 +250,8 @@ impl App {
             let edit = a.dirty.remove(&key).expect("the edit is pending");
             if let Err((step, e)) = result {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
-                let undo = edit
-                    .undo
-                    .into_iter()
-                    .nth(step)
-                    .expect("an undo for each change");
-                return batch![undo(a), note];
+                let undo = edit.undo.into_iter().nth(step);
+                return batch![undo.expect("an undo for each change")(a), note];
             }
             let page = edit.reload.then(|| {
                 a.stale.insert(key.clone());
