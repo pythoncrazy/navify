@@ -6,6 +6,7 @@ use crate::graphics::error::{self, Error};
 use crate::graphics::{self, Shell, Viewport};
 use crate::{Layer, Renderer, Settings};
 
+use raw_window_handle::RawWindowHandle;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ pub struct Surface {
     window: softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>,
     frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
+    x11: bool,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -57,6 +59,9 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
+        let x11 = window.window_handle().is_ok_and(|handle| {
+            matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+        });
         let window = softbuffer::Surface::new(&self.context, Box::new(window) as _)
             .expect("Create softbuffer surface for window");
 
@@ -64,6 +69,7 @@ impl crate::graphics::Compositor for Compositor {
             window,
             frames: VecDeque::new(),
             max_age: 0,
+            x11,
         };
 
         if width > 0 && height > 0 {
@@ -118,10 +124,28 @@ impl crate::graphics::Compositor for Compositor {
             .map(|(_, _, layers)| layers);
         let bounds = Rectangle::with_size(viewport.logical_size());
         let current = renderer.layers();
-        let damage = match last {
-            Some(old) => damage::diff(old, current, |layer| vec![layer.bounds], Layer::damage),
-            None => vec![bounds],
+        let changed = |old| damage::diff(old, current, |layer| vec![layer.bounds], Layer::damage);
+        let damage = last.map_or_else(|| vec![bounds], |old| changed(old));
+        let shown = match surface.frames.front() {
+            _ if age == 1 => damage.clone(),
+            Some((color, s, old)) if *color == background_color && *s == scale => changed(old),
+            _ => vec![bounds],
         };
+        let physical = |damage: Vec<Rectangle>| {
+            let damage = damage.into_iter().map(|b| round_out(b * scale));
+            damage::group(damage.collect(), whole(physical_size))
+        };
+        let rects: Vec<_> = physical(shown)
+            .iter()
+            .filter_map(|r| {
+                Some(softbuffer::Rect {
+                    x: r.x as u32,
+                    y: r.y as u32,
+                    width: NonZeroU32::new(r.width as u32)?,
+                    height: NonZeroU32::new(r.height as u32)?,
+                })
+            })
+            .collect();
         let layers = if damage.is_empty() {
             last.expect("previous frame").clone()
         } else {
@@ -129,8 +153,7 @@ impl crate::graphics::Compositor for Compositor {
         };
         surface.frames.push_front((background_color, scale, layers));
         if !damage.is_empty() {
-            let damage = damage.into_iter().map(|b| round_out(b * scale));
-            let damage = damage::group(damage.collect(), whole(physical_size));
+            let damage = physical(damage);
 
             let mut frame = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
@@ -143,7 +166,11 @@ impl crate::graphics::Compositor for Compositor {
         }
 
         on_pre_present();
-        buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+        let shown = match surface.x11 || rects.is_empty() {
+            true => buffer.present(),
+            false => buffer.present_with_damage(&rects),
+        };
+        shown.map_err(|_| compositor::SurfaceError::Lost)
     }
 
     fn screenshot(
