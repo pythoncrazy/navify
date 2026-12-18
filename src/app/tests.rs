@@ -1643,3 +1643,17 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         assert_eq!(ids(songs), found);
     }
 }
+
+#[test]
+fn popular_has_the_songs_of_the_own_albums_of_an_artist() {
+    let mut a = test_app();
+    let album = json!([{"id": "h", "artistId": "host", "artist": "Host"}]);
+    let guest = Song {
+        album_id: "h".into(),
+        artist_id: "guest".into(),
+        ..song("g")
+    };
+    a.catalog = catalog(item(album), vec![guest, song("x")]);
+    let top = a.local("top:host").expect("top");
+    assert_eq!(ids(top.downcast_ref::<Vec<Song>>().expect("tracks")), "g");
+}

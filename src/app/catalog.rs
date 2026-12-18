@@ -443,7 +443,13 @@ impl App {
                 Arc::new((artist, albums))
             }
             "top" => {
-                let ranks = songs.iter().map(|s| has_artist(&s).then_some(0));
+                let own: HashSet<&str> = albums
+                    .iter()
+                    .filter(|a| a.by(arg))
+                    .map(|a| &*a.id)
+                    .collect();
+                let by = |s: &Song| has_artist(&s) || own.contains(&*s.album_id);
+                let ranks = songs.iter().map(|s| by(s).then_some(0));
                 let top = crate::api::top(songs, 10, ranks, |s| s.play_count);
                 Arc::new(top.map(|i| songs[i].clone()).collect::<Vec<_>>())
             }
