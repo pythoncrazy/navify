@@ -15,6 +15,7 @@ type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
 pub(super) struct PlaylistEdit {
     result: oneshot::Receiver<Result<(), String>>,
     pub(super) reload: bool,
+    pub(super) cover_checks: u8,
     undo: Undo,
 }
 
@@ -215,14 +216,15 @@ impl App {
         if loading {
             self.asked.insert(key.clone(), None);
         }
-        let (earlier, again, undo) = match self.dirty.remove(&key) {
-            Some(edit) => (Some(edit.result), edit.reload, edit.undo),
-            None => (None, false, undo),
+        let (earlier, again, checks, undo) = match self.dirty.remove(&key) {
+            Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
+            None => (None, false, 0, undo),
         };
         let (done, result) = oneshot::channel();
         let edit = PlaylistEdit {
             result,
             reload: reload || loading || again,
+            cover_checks: cover_checks.max(checks),
             undo,
         };
         self.dirty.insert(key.clone(), edit);
@@ -251,7 +253,7 @@ impl App {
                 a.stale.insert(key.clone());
                 a.request(&key, 0)
             });
-            let cover = a.check_cover(id, old_cover.unwrap_or_default(), cover_checks);
+            let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
             batch![page.flatten(), cover]
         })
     }

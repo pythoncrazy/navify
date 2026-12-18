@@ -612,6 +612,9 @@ async fn a_loaded_list_goes_to_the_queue_without_a_request() {
     assert_eq!(queue(&a), "abc");
     let _ = a.update(task(|a| a.add_page("search:x".into(), "p1".into())));
     assert!(a.dirty.contains_key("playlist:p1"));
+    let public = task(|a| a.edit_info("p1".into(), "n".into(), String::new(), true));
+    let _ = a.update(public);
+    assert_eq!(a.dirty["playlist:p1"].cover_checks, 3);
 }
 
 #[tokio::test]
