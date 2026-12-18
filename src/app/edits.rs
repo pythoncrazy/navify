@@ -1,3 +1,5 @@
+use std::mem::replace;
+
 use tokio::sync::{oneshot, watch};
 
 use super::*;
@@ -149,9 +151,14 @@ impl App {
         (self.menu, self.modal) = (None, None);
         let key = format!("playlist:{id}");
         let undo = self.undo_playlist(&id);
-        if self.queue_page == key {
-            self.queue_name.clone_from(&name);
-        }
+        let shown = (self.queue_page == key).then(|| replace(&mut self.queue_name, name.clone()));
+        let page = key.clone();
+        let undo: Undo = Box::new(move |a| {
+            if let Some(old) = shown.filter(|_| a.queue_page == page) {
+                a.queue_name = old;
+            }
+            undo(a)
+        });
         let set = |p: &mut Playlist| {
             (p.name, p.comment, p.public) = (name.clone(), text.clone(), public);
         };
@@ -176,7 +183,7 @@ impl App {
             }
         };
         let fail = "Could not add the songs.";
-        self.load_songs(route, false, "Nothing to add.", fail, add)
+        self.load_songs(route, false, true, "Nothing to add.", fail, add)
     }
 
     pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {
@@ -255,8 +262,12 @@ impl App {
         let key = format!("playlist:{id}");
         let songs = self.find_songs(&add).into_iter().flatten();
         let songs: Vec<Song> = songs.cloned().collect();
-        let (count, missing) = (songs.len() as u32, songs.len() < add.len());
+        let (count, missing) = (add.len() as u32, songs.len() < add.len());
         let duration: f32 = songs.iter().map(|s| s.duration).sum();
+        let (songs, unknown) = match missing {
+            true => (Vec::new(), (count, duration)),
+            false => (songs, (0, 0.0)),
+        };
         let old = self.stale.contains(&key) || self.pending.contains(&format!("{key}#0"));
         let page = self.data::<PlaylistPage>(&key);
         let page = page.filter(|_| old && !rm.is_empty());
@@ -266,8 +277,8 @@ impl App {
             let mut row = 0..;
             rows.retain(|_| row.next().is_some_and(|i| rm.binary_search(&i).is_err()));
             rows.extend(songs);
-            p.song_count = rows.len() as u32;
-            p.duration = rows.iter().map(|s| s.duration).sum();
+            p.song_count = rows.len() as u32 + unknown.0;
+            p.duration = rows.iter().map(|s| s.duration).sum::<f32>() + unknown.1;
             total = Some((p.song_count, p.duration));
         });
         self.edit_playlist(&id, |p| {

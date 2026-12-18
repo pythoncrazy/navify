@@ -345,6 +345,41 @@ async fn a_canceled_edit_releases_the_playlist() {
 }
 
 #[tokio::test]
+async fn a_partly_known_add_keeps_the_server_rows() {
+    let mut a = test_app();
+    let p = Playlist {
+        song_count: 2,
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![p.clone()], vec![]));
+    put(&mut a, MIX, (p, songs("xy")));
+    a.queue = songs("ac").into();
+    let add = ["a", "b", "c"].map(Id::from).into();
+    let _ = a.change_rows("p".into(), add, Vec::new());
+    assert_eq!(rows(&a, MIX), "xy");
+    let counts = |p: &Playlist| p.song_count;
+    assert_eq!(a.data::<PlaylistPage>(MIX).map(|p| counts(&p.0)), Some(5));
+    assert_eq!(a.playlist("p").map(counts), Some(5));
+}
+
+#[tokio::test]
+async fn a_failed_rename_restores_the_queue_name() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let t = a.update(Message::EditPlaylist(
+        "p".into(),
+        "New".into(),
+        String::new(),
+        false,
+    ));
+    assert_eq!(a.queue_name, "New");
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
+    assert_eq!(a.queue_name, "Mix");
+}
+
+#[tokio::test]
 async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     let mut a = test_app();
     let _ = a.request(MIX, 0);
@@ -521,6 +556,21 @@ async fn a_loaded_list_goes_to_the_queue_without_a_request() {
     assert_eq!(queue(&a), "abc");
     let _ = a.update(task(|a| a.add_page("search:x".into(), "p1".into())));
     assert!(a.dirty.contains_key("playlist:p1"));
+}
+
+#[tokio::test]
+async fn add_to_playlist_adds_all_songs_of_a_filtered_playlist() {
+    let mut a = index_app();
+    let find = act(|a| (a.playlist_search, a.playlist_sort) = (Some("a".into()), 17));
+    assert_eq!(
+        rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
+        "bb"
+    );
+    let dest = playlist("dest", "");
+    a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
+    put(&mut a, "playlist:dest", (dest, Vec::<Song>::new()));
+    let _ = a.update(task(|a| a.add_page(MIX.into(), "dest".into())));
+    assert_eq!(rows(&a, "playlist:dest"), "bab");
 }
 
 #[tokio::test]
@@ -728,6 +778,25 @@ async fn the_sleep_timer_stops_playback() {
 }
 
 #[tokio::test]
+async fn a_resume_after_a_playback_error_keeps_the_listened_time() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = Song {
+        duration: 600.0,
+        ..song("a")
+    };
+    let _ = a.update(Message::Play(vec![long], 0, String::new()));
+    a.listening.heard = 250.0;
+    drop(a.listen(true));
+    assert!(a.listening.sent);
+    a.position = 300.0;
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio_event(n, navify_audio::Event::Error("down".into()));
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing && a.listening.sent && a.listening.heard >= 250.0);
+}
+
+#[tokio::test]
 async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let mut a = test_app();
     let play = Message::Play(songs("abc"), 0, String::new());
@@ -735,6 +804,11 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let n = a.player.as_ref().map_or(0, |p| p.plays());
     let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
     assert_eq!(playing(&a), "c");
+    let play = Message::Play(songs("abcb"), 0, String::new());
+    send(&mut a, [play, Message::RemoveFromQueue(1)]);
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
+    assert_eq!((playing(&a), a.index), ("c", 1));
 }
 
 #[tokio::test]
@@ -776,7 +850,7 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     let mut a = server_app(url, true);
     a.route = "songs:frequent".into();
     let then = |_: &mut App, _, _| None;
-    let t = a.load_songs(a.route.clone(), true, "", "Could not play.", then);
+    let t = a.load_songs(a.route.clone(), true, false, "", "Could not play.", then);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.renewal.keys, ["songs:frequent"]);
 }

@@ -8,7 +8,7 @@ const NOTHING_TO_PLAY: &str = "Nothing to play.";
 pub(super) struct Listening {
     pub(super) heard: f32,
     since: Option<Instant>,
-    sent: bool,
+    pub(super) sent: bool,
     timer: Timer,
 }
 
@@ -122,7 +122,11 @@ impl App {
         if let Some(player) = &self.player {
             player.play(self.track(song), position);
         }
+        let listened = (self.listening.sent, self.listening.heard);
         let started = self.track_started();
+        if position > 0.0 {
+            (self.listening.sent, self.listening.heard) = listened;
+        }
         self.position = position;
         batch![done, started, self.listen(true)]
     }
@@ -276,9 +280,7 @@ impl App {
                 let done = self.listen(false);
                 let song = |i: usize| self.queue.get(self.real_at(i));
                 let same = |i: &usize| song(*i).is_some_and(|s| *s.id == *id);
-                let mut others = (self.index + 1..self.queue.len()).chain(0..self.index);
-                let next = self.next_index(false).filter(same);
-                let Some(index) = next.or_else(|| others.find(same)) else {
+                let Some(index) = self.next_index(false).filter(same) else {
                     return batch![done, self.handle(Message::Next(false))];
                 };
                 self.index = index;
@@ -303,6 +305,7 @@ impl App {
         &mut self,
         route: String,
         replace: bool,
+        whole: bool,
         empty: &'static str,
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
@@ -312,10 +315,15 @@ impl App {
             false => then(a, songs, name),
         };
         if self.next_offset(&route).is_none()
-            && let Some((list, name)) = self.songs_of(&route)
-            && !list.0.is_empty()
+            && let Some((Rows(all, order), name)) = self.songs_of(&route)
+            && !all.is_empty()
         {
-            let songs = list.iter().filter(|s| !s.is_dir).cloned().collect();
+            let order = order.filter(|_| !whole);
+            let songs = Rows(all, order)
+                .iter()
+                .filter(|s| !s.is_dir)
+                .cloned()
+                .collect();
             let name = name.to_owned();
             return then(self, songs, name);
         }
@@ -394,7 +402,7 @@ impl App {
                 }
                 let fail = "Could not load all the songs of the list.";
                 let complete = |a: &mut App, songs, _| a.complete_queue(songs);
-                let rest = self.load_songs(key, true, NOTHING_TO_PLAY, fail, complete);
+                let rest = self.load_songs(key, true, false, NOTHING_TO_PLAY, fail, complete);
                 return batch![now, rest];
             }
         } else if row.is_some() {
@@ -408,7 +416,7 @@ impl App {
             a.queue_page = queue_page;
             a.start(songs.into(), source, row, mode == 1 || a.shuffle.is_some())
         };
-        self.load_songs(key, !add, NOTHING_TO_PLAY, "Could not play.", play)
+        self.load_songs(key, !add, false, NOTHING_TO_PLAY, "Could not play.", play)
     }
 
     fn complete_queue(&mut self, mut songs: Vec<Song>) -> Effect {
