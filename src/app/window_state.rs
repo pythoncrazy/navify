@@ -10,6 +10,7 @@ pub(super) struct Window {
     pub(super) id: Option<window::Id>,
     stays: bool,
     maximized: bool,
+    in_tray: bool,
     pub(super) full_size: Option<(f32, f32)>,
 }
 
@@ -118,7 +119,7 @@ impl App {
     pub(super) fn hide(&mut self) -> Effect {
         let id = self.window.id?;
         (self.hidden, self.full, self.window.full_size) = (true, false, None);
-        (self.recording, self.hover) = (None, None);
+        (self.recording, self.hover, self.window.in_tray) = (None, None, true);
         let hide = match self.window.stays {
             true => set_mode(id, Mode::Hidden),
             false => window::close(id),
@@ -129,8 +130,13 @@ impl App {
         batch![hide, self.keep_scrolls(), self.save()]
     }
 
+    pub(crate) fn tray_host_changed(&mut self, on: bool) -> Effect {
+        self.tray_host = on;
+        (!on && self.window.in_tray).then(|| self.show_window())
+    }
+
     pub(super) fn show_window(&mut self) -> Task<Message> {
-        self.hidden = false;
+        (self.hidden, self.window.in_tray) = (false, false);
         let Some(id) = self.window.id else {
             return self.open(false);
         };

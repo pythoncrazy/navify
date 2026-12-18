@@ -1343,6 +1343,16 @@ fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     assert_eq!(a.view_size(), (960.0, 640.0));
 }
 
+#[tokio::test]
+async fn the_window_shows_when_the_tray_host_stops() {
+    let mut a = App::default();
+    (a.cfg.settings.tray, a.tray_host) = (true, true);
+    send(&mut a, [Message::ShowWindow, Message::CloseWindow]);
+    assert!(a.hidden);
+    send(&mut a, [task(|a| a.tray_host_changed(false))]);
+    assert!(!a.hidden && !a.tray_host);
+}
+
 #[test]
 fn a_late_window_event_cannot_change_a_new_window() {
     let mut a = App::default();

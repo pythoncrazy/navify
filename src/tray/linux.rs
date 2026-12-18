@@ -9,7 +9,7 @@ use dbus_crossroads::{Crossroads, IfaceBuilder};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{MENU, Tray, icon};
-use crate::app::{Message, act};
+use crate::app::{Message, task};
 
 const BUS: &str = "org.freedesktop.DBus";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -46,7 +46,8 @@ pub fn spawn(tx: Sender) -> Tray {
         if has_host {
             let _ = announce(conn);
         }
-        tx.send(act(move |app| app.tray_host = has_host)).is_ok()
+        tx.send(task(move |app| app.tray_host_changed(has_host)))
+            .is_ok()
     };
     let owner_rule = MatchRule::new_signal(BUS, "NameOwnerChanged");
     conn.start_receive(owner_rule, Box::new(host_changed));
