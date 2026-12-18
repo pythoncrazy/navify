@@ -1799,7 +1799,10 @@ async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
 async fn lyrics_search_finds_the_songs_with_the_words() {
     let url = serve(|head| {
         let lyric = |text: &str| {
-            let lines: Vec<_> = text.split('|').map(|line| json!({"value": line})).collect();
+            let lines = text.split('|').enumerate();
+            let lines: Vec<_> = lines
+                .map(|(n, line)| json!({"start": n * 1000, "value": line}))
+                .collect();
             json!([{"line": lines}]).to_string()
         };
         let rows = match head.contains("_start=0") {
@@ -1831,7 +1834,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
     assert_eq!(a.lyrics.0, "The lyrics of 4 songs are ready.");
     assert!(file.exists());
-    let show = |line: &Vec<(String, bool)>| {
+    let show = |(_, line): &(Option<f32>, Vec<(String, bool)>)| {
         let words = line
             .iter()
             .map(|(word, hit)| either(*hit, format!("[{word}]"), word.clone()));
@@ -1859,6 +1862,11 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         assert_eq!(ids(songs), found);
         assert_eq!(shown.iter().map(show).collect::<Vec<_>>().join(", "), lines);
     }
+    let key = "words:old friend";
+    let (_, found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
+    assert_eq!((&*found[1].id, shown[1].0), ("d", Some(1.0)));
+    let _ = a.update(task(move |a| a.play_line(key, 1, Some(1.0))));
+    assert!(playing(&a) == "d" && a.position == 1.0 && a.route == "lyrics");
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
     let t = a.request("words:my", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:my")).await;

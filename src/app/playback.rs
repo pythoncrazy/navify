@@ -223,6 +223,26 @@ impl App {
         batch![listen, self.save_queue()]
     }
 
+    pub(crate) fn play_line(&mut self, key: &str, row: usize, at: Option<f32>) -> Effect {
+        let (songs, source) = self.songs_of(key)?;
+        let id = songs.get(row)?.id.clone();
+        let playing = |a: &App| a.loaded && a.current_song().is_some_and(|s| s.id == id);
+        let play = match playing(self) {
+            true => (!self.playing)
+                .then(|| self.handle(Message::Toggle))
+                .flatten(),
+            false => {
+                let list = songs.iter().cloned().collect();
+                self.handle(Message::Play(list, row, source.to_owned()))
+            }
+        };
+        if !playing(self) {
+            return play;
+        }
+        let seek = at.and_then(|at| self.seek(at));
+        batch![play, seek, self.handle(Message::Nav("lyrics".into()))]
+    }
+
     pub(super) fn seek(&mut self, position: f32) -> Effect {
         let song = self.current_song().filter(|s| s.url.is_empty());
         let duration = song.map(|s| s.duration).filter(|&d| d > 0.0)?;

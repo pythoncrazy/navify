@@ -17,7 +17,7 @@ pub(super) type Page<T> = (Vec<T>, usize);
 pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
-pub(crate) type LyricHits = (String, Vec<Song>, Vec<Vec<(String, bool)>>);
+pub(crate) type LyricHits = (String, Vec<Song>, Vec<(Option<f32>, Vec<(String, bool)>)>);
 pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
 pub(crate) type DiscHeaders = (bool, Vec<(usize, usize)>);
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
@@ -288,16 +288,26 @@ async fn fetch(
                     if !found.iter().any(|s| &*s.id == id) {
                         return;
                     }
-                    let lines: Vec<&str> = lines.split('\x1f').collect();
+                    let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
+                    let lines: Vec<(&str, &str)> =
+                        lines.map(|line| line.unwrap_or_default()).collect();
                     let spans = (1..=2).flat_map(|n| lines.windows(n).map(move |w| (n, w)));
-                    let score = |(n, w): &(usize, &[&str])| {
-                        let text = crate::api::fold(&w.join(" "));
+                    let join = |w: &[(&str, &str)], gap| {
+                        w.iter().map(|l| l.1).collect::<Vec<_>>().join(gap)
+                    };
+                    let score = |(n, w): &(usize, &[(&str, &str)])| {
+                        let text = crate::api::fold(&join(w, " "));
                         (text.contains(&query), has(&text), 2 - n)
                     };
                     let best = spans
                         .enumerate()
                         .max_by_key(|(at, span)| (score(span), std::cmp::Reverse(*at)));
-                    let text = best.map_or(String::new(), |(_, (_, w))| w.join(" / "));
+                    let best = best.map(|(_, (_, w))| w).unwrap_or_default();
+                    let text = join(best, " / ");
+                    let at = best
+                        .first()
+                        .and_then(|l| l.0.parse::<f32>().ok())
+                        .map(|ms| ms / 1000.0);
                     let line: Vec<&str> = text.split(' ').collect();
                     let folds: Vec<String> = line.iter().map(|w| crate::api::fold(w)).collect();
                     let joined = |r: std::ops::Range<usize>| {
@@ -319,7 +329,7 @@ async fn fetch(
                         hits = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
                     }
                     let marked = line.into_iter().map(String::from).zip(hits).collect();
-                    shown.insert(id.to_string(), marked);
+                    shown.insert(id.to_string(), (at, marked));
                 })?;
                 let take = |s: &Song| shown.remove(&*s.id).unwrap_or_default();
                 let shown = found.iter().map(take).collect();

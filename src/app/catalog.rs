@@ -260,7 +260,7 @@ impl App {
     pub(super) fn lyrics_head(&self) -> Option<String> {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
         let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
-        Some(format!("2\t{}\t{scan}", s.server.id))
+        Some(format!("3\t{}\t{scan}", s.server.id))
     }
 
     pub(super) fn load_lyrics(&mut self) -> Effect {

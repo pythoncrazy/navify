@@ -216,10 +216,15 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                     word.color(either(*hit, TEXT, SUB))
                 };
                 let rows = found.iter().zip(shown).enumerate();
-                let rows = rows.map(|(n, (song, line))| {
+                let rows = rows.map(|(n, (song, (at, line)))| {
                     let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
                     let lyric = container(lyric.size(14).line_height(1.4));
-                    let lyric = lyric.padding(padding::left(left).right(18).bottom(10));
+                    let (key, at) = (words.clone(), *at);
+                    let jump = task(move |a| a.play_line(&key, n, at));
+                    let lyric = mouse_area(lyric)
+                        .on_press(jump)
+                        .interaction(iced::mouse::Interaction::Pointer);
+                    let lyric = container(lyric).padding(padding::left(left).right(18).bottom(10));
                     down![0; track(app, song, n, &words, columns), lyric].into()
                 });
                 let rows = Column::with_children(rows).padding([0.0, PAD]);
