@@ -318,14 +318,9 @@ impl App {
             && let Some((Rows(all, order), name)) = self.songs_of(&route)
             && !all.is_empty()
         {
-            let order = order.filter(|_| !whole);
-            let songs = Rows(all, order)
-                .iter()
-                .filter(|s| !s.is_dir)
-                .cloned()
-                .collect();
-            let name = name.to_owned();
-            return then(self, songs, name);
+            let rows = Rows(all, order.filter(|_| !whole));
+            let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
+            return then(self, songs, name.to_owned());
         }
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = route.strip_prefix("artist:").and_then(name);

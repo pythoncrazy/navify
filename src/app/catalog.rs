@@ -128,10 +128,9 @@ fn by_text<T, K: Ord>(
             text.extend(field.bytes().map(|byte| byte.to_ascii_lowercase()));
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
-            let chars = chars
-                .filter(|c| !marks.contains(c))
-                .flat_map(char::to_lowercase);
-            text.extend_from_slice(chars.collect::<String>().as_bytes());
+            let chars = chars.filter(|c| !marks.contains(c));
+            let lower: String = chars.flat_map(char::to_lowercase).collect();
+            text.extend(lower.bytes());
         }
         if articles
             && let Some(space) = text[start..].iter().position(|&byte| byte == b' ')
@@ -192,13 +191,10 @@ impl App {
     pub(super) fn find_songs<'a>(&'a self, ids: &'a [Id]) -> Vec<Option<&'a Song>> {
         let wanted: HashSet<&Id> = ids.iter().collect();
         let pages = self.cache.values().filter_map(|(_, page)| song_list(page));
-        let liked = self.data::<Lib>("lib").into_iter();
-        let mut songs = pages
-            .flat_map(|(songs, _)| songs)
-            .chain(self.queue.iter())
-            .chain(&self.recent)
-            .chain(liked.flat_map(|l| l.songs.iter()))
-            .filter(|s| wanted.contains(&s.id));
+        let liked = self.data::<Lib>("lib").map_or(&[][..], |l| &l.songs[..]);
+        let songs = pages.flat_map(|(songs, _)| songs).chain(self.queue.iter());
+        let songs = songs.chain(&self.recent).chain(liked);
+        let mut songs = songs.filter(|s| wanted.contains(&s.id));
         let mut found = HashMap::with_capacity(wanted.len());
         while found.len() < wanted.len()
             && let Some(song) = songs.next()
@@ -386,9 +382,8 @@ impl App {
                 (None, Some((old, _))) if old == new => return Ok(None),
                 (None, Some((_, data))) if !rescanned => {
                     let rows = played.iter().chain(&rerated);
-                    let rows: HashMap<_, _> = rows
-                        .filter_map(|row| Some((row["id"].as_str()?, row)))
-                        .collect();
+                    let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
+                    let rows: HashMap<_, _> = rows.collect();
                     let mut data = Trio::clone(&data);
                     for song in &mut data.2 {
                         if let Some(row) = rows.get(&*song.id) {

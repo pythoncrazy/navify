@@ -489,11 +489,8 @@ impl App {
         };
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
-        let (wanted, key) = (key.to_string(), key.to_string());
-        let (load, sent) = (
-            move |s| fetch(s, wanted, offset, old, artist),
-            Instant::now(),
-        );
+        let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
+        let load = move |s| fetch(s, wanted, offset, old, artist);
         self.ask(load, move |a, page| match page {
             Err(e) if is_expired(&e) => a.renew_session(key, sent),
             page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
@@ -527,8 +524,7 @@ impl App {
             Ok(page) => return self.store_page(key, offset, page),
             Err(error) => error,
         };
-        let seed = self.seeds.remove(&key);
-        if let Some(seed) = seed
+        if let Some(seed) = self.seeds.remove(&key)
             && self.catalog.is_some()
             && !key.starts_with("playlist:")
         {
@@ -692,13 +688,9 @@ impl App {
             let artist = self.find_artist(id).filter(|_| self.cfg.settings.banners);
             keys.extend(artist.map(Artist::banner_key));
         }
-        if let Some(find) = self
-            .route
-            .strip_prefix("search:")
-            .filter(|_| self.search_tab == 5)
-        {
-            keys.push(format!("words:{find}"));
-        }
+        let find = self.route.strip_prefix("search:");
+        let find = find.filter(|_| self.search_tab == 5);
+        keys.extend(find.map(|find| format!("words:{find}")));
         keys
     }
 
