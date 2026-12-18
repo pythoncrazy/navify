@@ -80,9 +80,8 @@ impl Page {
 
     fn packets(&self) -> impl Iterator<Item = &[u8]> {
         let starts = std::iter::once(&0).chain(&self.ends);
-        starts
-            .zip(&self.ends)
-            .map(|(&start, &end)| &self.data[start..end])
+        let ranges = starts.zip(&self.ends);
+        ranges.map(|(&start, &end)| &self.data[start..end])
     }
 }
 
@@ -94,14 +93,6 @@ enum Timing {
 }
 
 impl Timing {
-    fn is_header(&self, packet: &[u8]) -> bool {
-        match self {
-            Timing::Flac => packet.first() != Some(&0xff),
-            Timing::Opus => packet.starts_with(b"OpusTags"),
-            Timing::Vorbis(..) => packet.first().is_none_or(|b| b & 1 != 0),
-        }
-    }
-
     fn samples(&self, packet: &[u8], last_size: &mut Option<i64>) -> (i64, i64) {
         match *self {
             Timing::Flac => (frame_samples(packet).map_or(0, |(n, _)| n as i64), 0),
@@ -261,7 +252,12 @@ impl<'s> Ogg<'s> {
         for packet in page.packets().skip(usize::from(no_start)) {
             self.part.extend_from_slice(packet);
             let data = std::mem::take(&mut self.part);
-            if self.timing.is_header(&data) {
+            let header = match self.timing {
+                Timing::Flac => data.first() != Some(&0xff),
+                Timing::Opus => data.starts_with(b"OpusTags"),
+                Timing::Vorbis(..) => data.first().is_none_or(|b| b & 1 != 0),
+            };
+            if header {
                 if let Timing::Vorbis(_, modes) = &mut self.timing
                     && data.starts_with(b"\x05vorbis")
                 {
@@ -476,10 +472,8 @@ fn identify(serial: u32, head: &[u8]) -> Option<(Timing, formats::Track)> {
         return None;
     };
     let mut params = AudioCodecParameters::new();
-    params
-        .for_codec(codec)
-        .with_sample_rate(rate)
-        .with_extra_data(extra.into());
+    params.for_codec(codec).with_sample_rate(rate);
+    params.with_extra_data(extra.into());
     track.with_codec_params(CodecParameters::Audio(params));
     Some((timing, track))
 }

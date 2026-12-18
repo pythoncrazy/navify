@@ -143,10 +143,8 @@ impl Remote {
         if let Some(range) = range {
             request = request.header(RANGE, format!("bytes={range}"));
         }
-        let response = request.send().await;
-        response
-            .and_then(Response::error_for_status)
-            .map_err(reqwest::Error::without_url)
+        let response = request.send().await.and_then(Response::error_for_status);
+        response.map_err(reqwest::Error::without_url)
     }
 
     async fn keep_spare_connection(self) {

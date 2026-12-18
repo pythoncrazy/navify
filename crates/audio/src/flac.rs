@@ -12,7 +12,7 @@ const NEAR: f64 = 262_144.0;
 pub struct Flac {
     http: Http,
     head: Vec<u8>,
-    points: Vec<(u64, f64)>,
+    pub points: Vec<(u64, f64)>,
 }
 
 impl Flac {
@@ -53,10 +53,6 @@ impl Flac {
         let source = ReadOnlySource::new(Cursor::new(self.head.clone()).chain(http));
         let stream = MediaSourceStream::new(Box::new(source), Default::default());
         Ok(Box::new(FlacReader::try_new(stream, Default::default())?))
-    }
-
-    pub fn start(&self) -> u64 {
-        self.points[0].0
     }
 
     pub fn seek(&self, target: f64) -> Result<(Box<dyn FormatReader>, f64), Error> {

@@ -99,7 +99,7 @@ impl Engine {
     }
 
     fn handle(&mut self, mut batch: Batch) {
-        self.interrupt_after(self.turn);
+        INTERRUPT.set(Some((self.turns.clone(), self.turn)));
         if let Some(secs) = batch.seek {
             self.seek(secs);
         }
@@ -145,10 +145,6 @@ impl Engine {
 
     fn fail(&self, error: String) {
         self.emit(Event::Error(error));
-    }
-
-    fn interrupt_after(&self, turn: Turn) {
-        INTERRUPT.set(Some((self.turns.clone(), turn)));
     }
 
     fn seek(&mut self, secs: f32) {
@@ -200,7 +196,17 @@ impl Engine {
                 },
                 Command::Warm(track, at) => {
                     batch.warm_rate = track.rate;
-                    self.warm(track, at);
+                    let mixer = &mut self.mixer;
+                    let same = |t: &Track| t.url == track.url;
+                    let preloads = [&mixer.next, &mixer.warm];
+                    let known = mixer.current.as_ref().is_some_and(|s| same(&s.track))
+                        || preloads.into_iter().flatten().any(|p| same(&p.track));
+                    if track.transcoded || track.url.is_empty() || known {
+                        continue;
+                    }
+                    let mut warm = Preload::new(track, at);
+                    warm.start(&self.io, WARM_DELAY);
+                    mixer.warm = Some(warm);
                 }
                 Command::Seek(mut secs, turn) => {
                     if previous_is_audible {
@@ -284,20 +290,6 @@ impl Engine {
         self.shared.hold_pos(at);
     }
 
-    fn warm(&mut self, track: Track, at: f32) {
-        let mixer = &mut self.mixer;
-        let same = |t: &Track| t.url == track.url;
-        let preloads = [&mixer.next, &mixer.warm];
-        let known = mixer.current.as_ref().is_some_and(|s| same(&s.track))
-            || preloads.into_iter().flatten().any(|p| same(&p.track));
-        if track.transcoded || track.url.is_empty() || known {
-            return;
-        }
-        let mut warm = Preload::new(track, at);
-        warm.start(&self.io, WARM_DELAY);
-        mixer.warm = Some(warm);
-    }
-
     fn open_output(&mut self, batch: &mut Batch, new_play: bool) {
         let rate = match (&batch.play, &self.mixer.current) {
             (Some((target, _)), _) => target.track.rate,
@@ -340,7 +332,7 @@ impl Engine {
 
     fn start(&mut self, target: Preload, open_source: Option<Source>) {
         let play = self.turn.play;
-        self.interrupt_after(Turn { play, seek: NEVER });
+        INTERRUPT.set(Some((self.turns.clone(), Turn { play, seek: NEVER })));
         let source = match open_source {
             Some(source) => source
                 .with_track(target.track)
@@ -348,7 +340,7 @@ impl Engine {
             None => Preload::take(&mut Some(target), &self.io).expect("a track"),
         };
         self.mixer.current = source.map_err(|e| self.fail(e)).ok();
-        self.interrupt_after(self.turn);
+        INTERRUPT.set(Some((self.turns.clone(), self.turn)));
         let current = self.mixer.current.as_ref();
         if current.is_some_and(|source| source.codec.rate as u32 != self.device.wanted_rate) {
             self.device.output = None;

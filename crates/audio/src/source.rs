@@ -75,7 +75,15 @@ impl Source {
             pos: 0,
             _tasks: Arc::new(tasks),
         };
-        let mut demux = open_format(http.clone())?;
+        let mut stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
+        let ogg = stream.read_quad_bytes().is_ok_and(|head| head == *b"OggS");
+        stream.seek_buffered(0);
+        let mut demux: Box<dyn FormatReader> = if ogg {
+            Box::new(Ogg::new(stream)?)
+        } else {
+            let probe = symphonia::default::get_probe();
+            probe.probe(&Hint::new(), stream, Default::default(), Default::default())?
+        };
         let codec = Codec::new(&*demux)?;
         let rate = codec.rate;
         let base = if track.transcoded { f64::from(at) } else { 0.0 };
@@ -95,11 +103,15 @@ impl Source {
             Some(n) => base.trunc() + n.saturating_sub(delay) as f64 / rate,
             None => f64::from(track.duration),
         };
-        let toc = (format == "mp3" && duration > 0.0).then(|| xing_toc(&net.buffer().data));
+        let toc = (format == "mp3" && duration > 0.0).then(|| {
+            let data = &net.buffer().data;
+            let tag = data.windows(116).find(|w| w.starts_with(b"Xing\0\0\0"))?;
+            (tag[7] & 7 == 7).then(|| tag[16..].to_vec())
+        });
         let mut flac = None;
         if format == "flac" && !no_ranges {
             let seeker = Flac::new(http, demux).ok_or("The FLAC file has a bad header.")?;
-            demux = seeker.open(seeker.start())?;
+            demux = seeker.open(seeker.points[0].0)?;
             flac = Some(seeker);
         }
         let mut source = Source {
@@ -353,17 +365,6 @@ impl Source {
     }
 }
 
-fn open_format(http: Http) -> Res<Box<dyn FormatReader>> {
-    let mut stream = MediaSourceStream::new(Box::new(http), Default::default());
-    let ogg = stream.read_quad_bytes().is_ok_and(|head| head == *b"OggS");
-    stream.seek_buffered(0);
-    if ogg {
-        return Ok(Box::new(Ogg::new(stream)?));
-    }
-    let probe = symphonia::default::get_probe();
-    Ok(probe.probe(&Hint::new(), stream, Default::default(), Default::default())?)
-}
-
 fn mp4_edit(head: &[u8], rate: f64) -> Option<(u64, u64)> {
     let find = |tag: &[u8], len| head.windows(len).find(|w| w.starts_with(tag));
     if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
@@ -382,10 +383,4 @@ fn mp4_edit(head: &[u8], rate: f64) -> Option<(u64, u64)> {
     let (len, scale) = (number(edits, 16), number(movie, 20).max(1));
     let frames = (len as f64 / scale as f64 * rate) as u64;
     Some((number(edits, 20), frames))
-}
-
-fn xing_toc(data: &[u8]) -> Option<Vec<u8>> {
-    let mut tags = data.windows(116);
-    let tag = tags.find(|w| w.starts_with(b"Xing\0\0\0"))?;
-    (tag[7] & 7 == 7).then(|| tag[16..].to_vec())
 }
