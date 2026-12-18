@@ -340,8 +340,23 @@ fn a_jump_after_a_broken_download_loads_the_new_place() {
 
 #[test]
 fn a_broken_transcoded_stream_opens_again_at_the_position() {
-    let sine = "sine=frequency=440:duration=6";
-    let whole = common::encode(sine, "-ar 48000 -ac 2 -f wav");
+    let wav = |from: f64| {
+        let frames = ((6.0 - from) * 48_000.0) as u32;
+        let mut out = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
+        out.extend(
+            [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        out.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
+        for n in 0..frames {
+            let t = from + f64::from(n) / 48_000.0;
+            let v = ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16;
+            out.extend([v.to_le_bytes(), v.to_le_bytes()].concat());
+        }
+        out
+    };
+    let whole = wav(0.0);
     let url = common::proxy(move |req| match req.split("timeOffset=").nth(1) {
         None => {
             let head = format!(
@@ -352,7 +367,7 @@ fn a_broken_transcoded_stream_opens_again_at_the_position() {
         }
         Some(rest) => {
             let at = rest.split([' ', '&']).next().expect("an offset");
-            let rest = common::encode(sine, &format!("-ss {at} -ar 48000 -ac 2 -f wav"));
+            let rest = wav(at.parse().expect("a time"));
             (
                 format!(
                     "200 OK\r\nConnection: close\r\nContent-Length: {}",
