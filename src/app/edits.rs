@@ -323,10 +323,6 @@ impl App {
 
     pub(super) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Effect {
         self.menu = None;
-        if self.route == "liked" && !on && kind == SONG {
-            self.deselect();
-            self.hover.take_if(|h| h.starts_with("liked#"));
-        }
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
         let mut items = StarItems::default();
@@ -370,6 +366,10 @@ impl App {
     fn star(&mut self, kind: usize, ids: &[Id], on: bool, items: &mut StarItems) {
         if ids.is_empty() {
             return;
+        }
+        if self.route == "liked" && kind == SONG {
+            self.deselect();
+            self.hover.take_if(|h| h.starts_with("liked#"));
         }
         let stars = self.other_stars.get_mut(kind).unwrap_or(&mut self.starred);
         stars.extend(ids.iter().map(|id| (id.clone(), on)));

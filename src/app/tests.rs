@@ -1472,3 +1472,107 @@ async fn the_queue_panel_counts_the_hidden_songs() {
         panel.find(text).expect(text);
     }
 }
+
+#[test]
+fn a_like_on_liked_songs_clears_the_selection() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    let liked = Song {
+        starred: true,
+        ..song("a")
+    };
+    loaded(&mut a, "lib", lib(vec![], vec![liked]));
+    let _ = a.update(Message::Nav("liked".into()));
+    a.pick("liked".into(), 0, Modifiers::empty());
+    send(&mut a, [star(SONG, &["b"], true)]);
+    assert_eq!(rows(&a, "liked"), "ba");
+    assert!(a.selection.is_none() && a.picked.is_empty());
+}
+
+#[test]
+fn select_all_on_an_artist_page_picks_only_the_shown_songs() {
+    let mut a = test_app();
+    let artist = Artist {
+        id: "x".into(),
+        name: "X".into(),
+        ..Default::default()
+    };
+    loaded(&mut a, "artist:x", (artist, Vec::<Album>::new()));
+    loaded(&mut a, "top:x", songs("abcdefghijkl"));
+    send(&mut a, [Message::Nav("artist:x".into()), key("C+A")]);
+    assert_eq!(a.picked.len(), 5);
+    a.popular_all = true;
+    send(&mut a, [key("C+A")]);
+    assert_eq!(a.picked.len(), 10);
+}
+
+#[test]
+fn the_all_tab_of_search_keeps_no_hidden_selection() {
+    let mut a = test_app();
+    let found: Trio = (vec![], vec![], songs("abcdefghijkl"));
+    loaded(&mut a, "search:a", found);
+    let _ = a.update(Message::Nav("search:a".into()));
+    let _ = a.update(Message::RowMenu("search:a".into(), 8));
+    assert!(a.menu.is_some());
+    send(&mut a, [Message::MenuClose, key("C+A")]);
+    let _ = a.update(Message::Arrow(false, Modifiers::empty()));
+    assert!(a.selection.is_none() && a.picked.is_empty());
+}
+
+#[tokio::test]
+async fn shift_and_an_arrow_cannot_be_a_shortcut() {
+    let mut a = test_app();
+    for combo in ["Shift+ArrowDown", "Shift+ArrowUp", "Shift+Enter"] {
+        a.recording = Some("next");
+        let _ = a.update(Message::Key(combo.into(), false));
+        assert!(a.cfg.settings.keys.is_empty(), "{combo}");
+    }
+    a.recording = Some("next");
+    let _ = a.update(Message::Key("Alt+ArrowDown".into(), false));
+    assert_eq!(a.binding("next"), "Alt+ArrowDown");
+}
+
+#[test]
+fn index_sorts_ignore_accents_and_articles_as_the_server() {
+    let names = |list: &[&str]| -> serde_json::Value {
+        let rows = list.iter().enumerate();
+        rows.map(|(i, name)| json!({"id": i.to_string(), "name": name, "title": name}))
+            .collect()
+    };
+    let artists = names(&["Zed", "The Beatles", "Édith Piaf", "abba"]);
+    let albums = names(&["La Vie", "Help", "Éclair"]);
+    let songs = names(&["The Apple", "Éclair", "Dos"]);
+    let c = Catalog::new("scan".into(), (item(artists), item(albums), item(songs)));
+    let order = |key: &str| {
+        c.order(key)
+            .expect("an order")
+            .iter()
+            .map(u32::to_string)
+            .collect::<String>()
+    };
+    assert_eq!(order("artists"), "3120");
+    assert_eq!(order("albums:name"), "210");
+    assert_eq!(order("songs:name"), "210");
+}
+
+#[test]
+fn the_album_sort_keeps_albums_with_the_same_name_apart() {
+    let track = |album: &str, track| Song {
+        album: "Hits".into(),
+        album_id: album.into(),
+        track,
+        ..song(&format!("{album}{track}"))
+    };
+    let songs = vec![track("b", 1), track("a", 2), track("b", 2), track("a", 1)];
+    let c = Catalog::new("scan".into(), (vec![], vec![], songs.clone()));
+    let order = c.order("songs:album").expect("an order");
+    assert_eq!(ids(order.iter().map(|&i| &songs[i as usize])), "a1a2b1b2");
+}
+
+#[test]
+fn an_album_belongs_to_each_of_its_album_artists() {
+    let artists = json!([{"id": "j", "name": "J"}, {"id": "k", "name": "K"}]);
+    let album: Album =
+        item(json!({"id": "w", "artistId": "j", "artist": "J / K", "artists": artists}));
+    assert!(album.by("j") && album.by("k") && !album.by("x"));
+}

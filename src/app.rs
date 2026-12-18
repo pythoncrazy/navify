@@ -483,6 +483,13 @@ impl App {
     pub fn update(&mut self, m: Message) -> Task<Message> {
         let had_art = self.os.art.is_some();
         let task = self.handle(m);
+        let search = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.0.starts_with("search"));
+        if search && self.search_tab == 0 && self.menu.is_none() {
+            self.deselect();
+        }
         self.trim_cache();
         let warm = self.warm_track();
         self.update_playlist_view();

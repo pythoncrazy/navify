@@ -215,7 +215,8 @@ impl Remote {
                 return Some(None);
             };
             if std::mem::take(&mut buffer.jump) {
-                (buffer.start, buffer.data) = (buffer.wanted, Vec::new());
+                (buffer.start, buffer.data, buffer.refill_below) =
+                    (buffer.wanted, Vec::new(), AHEAD);
             }
             let (from, wanted) = (buffer.end(), buffer.wanted);
             let refill_below = buffer.refill_below.min(buffer.ahead / 2);

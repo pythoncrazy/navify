@@ -182,7 +182,11 @@ impl Artist {
 
 impl Album {
     pub(crate) fn by(&self, id: &str) -> bool {
-        self.artist_id.as_ref() == id || self.album_artists.iter().any(|a| *a.id == *id)
+        let artists = match self.album_artists.is_empty() {
+            true => &self.artists,
+            false => &self.album_artists,
+        };
+        self.artist_id.as_ref() == id || artists.iter().any(|a| *a.id == *id)
     }
 
     pub(crate) fn genre_names(&self) -> impl Iterator<Item = &str> {

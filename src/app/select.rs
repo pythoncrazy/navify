@@ -28,9 +28,15 @@ impl App {
         self.selection = Some((key, n));
     }
 
+    fn shown_rows(&self, key: &str) -> usize {
+        let popular = either(self.popular_all, 10, 5);
+        either(key.starts_with("artist:"), popular, usize::MAX)
+    }
+
     pub(super) fn select_all(&mut self) -> Effect {
         let (songs, _) = self.songs_of(&self.route)?;
-        let rows = songs.iter().enumerate().filter(|(_, s)| !s.is_dir);
+        let rows = songs.iter().take(self.shown_rows(&self.route)).enumerate();
+        let rows = rows.filter(|(_, s)| !s.is_dir);
         self.picked = rows.map(|(i, _)| i).collect();
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
@@ -80,9 +86,7 @@ impl App {
         let (key, row) = self.selection.clone().filter(|_| self.modal.is_none())?;
         let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
         let kind = key.split(':').next().unwrap_or_default();
-        let popular = either(self.popular_all, 10, 5);
-        let limit = either(kind == "artist", popular, usize::MAX);
-        let len = songs.len().min(limit);
+        let len = songs.len().min(self.shown_rows(&key));
         let (playable, row) = (|&i: &usize| !songs.at(i).is_dir, row.min(len - 1));
         let next = match up {
             true => (0..row).rev().find(playable),

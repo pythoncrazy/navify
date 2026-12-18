@@ -48,8 +48,9 @@ impl App {
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
         if let Some(action) = self.recording.take() {
-            let fixed = ["Tab", "Shift+Tab", "Enter", "Delete", "Backspace"];
-            if combo.starts_with("Arrow") || fixed.contains(&&*combo) {
+            let fixed = "Tab Enter Delete Backspace ArrowUp ArrowDown".split(' ');
+            let bare = combo.strip_prefix("Shift+").unwrap_or(&combo);
+            if combo.starts_with("Arrow") || fixed.into_iter().any(|key| key == bare) {
                 return None;
             }
             for (other, ..) in &KEYS {

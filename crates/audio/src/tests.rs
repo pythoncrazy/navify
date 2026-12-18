@@ -283,3 +283,57 @@ fn a_play_opens_the_track_again_after_a_failed_warm_open() {
     let source = Preload::take(&mut Some(warm), &io).expect("a preload");
     assert!(source.is_ok(), "{:?}", source.err());
 }
+
+#[test]
+fn a_jump_after_a_broken_download_loads_the_new_place() {
+    let data: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+    let url = common::proxy(move |req| match req.contains("bytes=0-") {
+        true => {
+            let head = "206 Partial Content\r\nConnection: close\r\nContent-Length: 65536\r\n\
+                        Content-Range: bytes 0-65535/200000";
+            (head.into(), Vec::new())
+        }
+        false => common::part(&data, req),
+    });
+    let url: Url = url.parse().expect("url");
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let (stop, turns) = watch::channel(Turn { play: 1, seek: 0 });
+    for _ in 0..16 {
+        let (net, http) = (Net::new(AHEAD), common::client());
+        net.buffer().len = Some(200_000);
+        let first = http
+            .get(url.clone())
+            .header("Range", "bytes=0-65535")
+            .send();
+        let first = rt.block_on(first).expect("a reply");
+        INTERRUPT.set(Some((turns.clone(), Turn::default())));
+        let mut reader = Http {
+            net: net.clone(),
+            pos: 150_000,
+            _tasks: Default::default(),
+        };
+        assert!(
+            reader.read(&mut [0; 4]).is_err(),
+            "The read waits for the jump."
+        );
+        INTERRUPT.set(None);
+        let remote = Remote {
+            net: net.clone(),
+            http,
+            url: url.clone(),
+        };
+        let fetch = rt.spawn(remote.fetch(first));
+        let waited = Instant::now();
+        while net.buffer().data.is_empty() && waited.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fetch.abort();
+        let buffer = net.buffer();
+        assert_eq!(
+            (buffer.start, buffer.data.first()),
+            (150_000, Some(&(150_000u32 as u8)))
+        );
+    }
+    drop(stop);
+}
