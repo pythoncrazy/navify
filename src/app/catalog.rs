@@ -411,7 +411,15 @@ impl App {
             });
             batch![pages, a.prefetch(), a.load_lyrics()]
         };
-        self.call(check, "Could not load the library index.", set)
+        let sent = Instant::now();
+        self.ask(check, move |a, result| match result {
+            Ok(catalog) => set(a, catalog),
+            Err(e) if super::session::is_expired(&e) => {
+                a.catalog_at = Instant::now().checked_sub(STALE * 2);
+                a.renew_session("lib".into(), sent)
+            }
+            Err(e) => Some(a.toast(&format!("Could not load the library index. {e}"))),
+        })
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {

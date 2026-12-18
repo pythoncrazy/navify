@@ -1729,3 +1729,17 @@ async fn a_cache_clear_drops_the_media_art_file() {
     let _ = a.clear_cache();
     assert!(a.os.art.is_none());
 }
+
+#[tokio::test]
+async fn an_expired_session_during_the_index_check_checks_the_index_again() {
+    let scan = r#"{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"1"}}}"#;
+    let url = serve(move |head| match head.contains("/api/") {
+        true => ("401 Unauthorized", String::new()),
+        false => ("200 OK", scan.into()),
+    });
+    let mut a = server_app(url, true);
+    let t = a.check_index();
+    drain(&mut a, t, |a| !a.renewal.keys.is_empty()).await;
+    assert!(a.toast.is_none() && a.renewal.keys == ["lib"]);
+    assert!(a.catalog_at.is_some_and(|t| t.elapsed() > STALE));
+}
