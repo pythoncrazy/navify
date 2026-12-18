@@ -6,6 +6,7 @@ const NOTHING_TO_PLAY: &str = "Nothing to play.";
 
 #[derive(Default)]
 pub(super) struct Listening {
+    song: Id,
     pub(super) heard: f32,
     since: Option<Instant>,
     pub(super) sent: bool,
@@ -105,6 +106,7 @@ impl App {
         if self.queue.is_empty() {
             (self.queue, self.queue_y, self.queue_drag) = Default::default();
             (self.index, self.queue_page, self.queue_name) = Default::default();
+            self.position = 0.0;
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
@@ -123,8 +125,9 @@ impl App {
             player.play(self.track(song), position);
         }
         let listened = (self.listening.sent, self.listening.heard);
+        let same = self.listening.song == song.id;
         let started = self.track_started();
-        if position > 0.0 {
+        if position > 0.0 && same {
             (self.listening.sent, self.listening.heard) = listened;
         }
         self.position = position;
@@ -133,7 +136,15 @@ impl App {
 
     fn track_started(&mut self) -> Effect {
         (self.queue_drag, self.seek_preview) = (None, None);
-        (self.listening.sent, self.listening.heard) = (false, 0.0);
+        let song = self
+            .current_song()
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
+        (
+            self.listening.song,
+            self.listening.sent,
+            self.listening.heard,
+        ) = (song, false, 0.0);
         (self.position, self.loaded) = (0.0, true);
         (self.lyric, self.os.moved) = (true, true);
         self.queue_next_refresh();
@@ -214,8 +225,8 @@ impl App {
 
     pub(super) fn seek(&mut self, position: f32) -> Effect {
         let song = self.current_song().filter(|s| s.url.is_empty());
-        let duration = song.map(|s| s.duration)?;
-        let position = position.clamp(0.0, duration.max(0.0));
+        let duration = song.map(|s| s.duration).filter(|&d| d > 0.0)?;
+        let position = position.clamp(0.0, duration);
         let restarts = position < 5.0 && self.pos() > 10.0;
         (self.position, self.lyric, self.os.moved) = (position, true, true);
         self.player.iter().for_each(|p| p.seek(position));

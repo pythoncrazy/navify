@@ -856,6 +856,36 @@ async fn a_resume_after_a_playback_error_keeps_the_listened_time() {
 }
 
 #[tokio::test]
+async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = |id| Song {
+        duration: 600.0,
+        ..song(id)
+    };
+    let _ = a.update(Message::Play(vec![long("a"), long("b")], 0, String::new()));
+    a.listening.heard = 250.0;
+    drop(a.listen(true));
+    drop(a.halt());
+    drop(a.play_index(1, 42.0));
+    assert!(!a.listening.sent && a.listening.heard < 1.0);
+    drop(a.halt());
+    a.position = 95.0;
+    a.cfg.settings.queue_skip = "B".into();
+    let _ = a.update(Message::Play(vec![long("b")], 0, String::new()));
+    assert!(a.queue.is_empty() && a.position == 0.0);
+    a.queue = vec![Song {
+        duration: 0.0,
+        ..song("c")
+    }]
+    .into();
+    drop(a.play_index(0, 0.0));
+    a.position = 60.0;
+    drop(a.seek(80.0));
+    assert_eq!(a.position, 60.0);
+}
+
+#[tokio::test]
 async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let mut a = test_app();
     let play = Message::Play(songs("abc"), 0, String::new());
