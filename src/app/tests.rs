@@ -1722,8 +1722,12 @@ fn a_settings_paste_changes_only_the_given_settings() {
     );
 }
 
-#[tokio::test]
-async fn a_cache_clear_drops_the_media_art_file() {
+#[test]
+fn a_cache_clear_drops_the_media_art_file() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let handle = rt.handle().clone();
+    rt.shutdown_background();
+    let _runtime = handle.enter();
     let mut a = test_app();
     a.os.art = Some("file:///covers/a".into());
     let _ = a.clear_cache();
