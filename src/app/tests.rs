@@ -1747,3 +1747,11 @@ async fn an_expired_session_during_the_index_check_checks_the_index_again() {
     assert!(a.toast.is_none() && a.renewal.keys == ["lib"]);
     assert!(a.catalog_at.is_some_and(|t| t.elapsed() > STALE));
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn forget_with_no_credential_store_is_no_error() {
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    let forgot = config::forget("x");
+    assert!(forgot.is_ok(), "{forgot:?}");
+}

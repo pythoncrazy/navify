@@ -63,7 +63,7 @@ impl App {
         self.ask(send, move |a, result| match result {
             Ok(value) => done(a, value),
             Err(e) => {
-                let note = a.toast(&format!("{fail} {e}"));
+                let note = a.toast(&format!("{fail} {e:#}"));
                 let expired = is_expired(&e).then(|| a.renew_session(a.key_of(&a.route), sent));
                 batch![note, expired.flatten()]
             }
@@ -184,7 +184,7 @@ impl App {
                 Ok(None) => {
                     Some("The server session expired. Log in again to use all functions.".into())
                 }
-                Err(e) => Some(format!("Could not log in again. {e}")),
+                Err(e) => Some(format!("Could not log in again. {e:#}")),
             };
             s.server.native &= error.is_none();
             let note = error.map(|e| a.toast(&e));
