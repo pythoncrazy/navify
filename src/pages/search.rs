@@ -7,10 +7,10 @@ const WIDTH: f32 = 1152.0;
 type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
 
-pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<&'a Playlist> {
+pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<(usize, &'a Playlist)> {
     let find = crate::api::fold(find);
-    let matches = |p: &&Playlist| crate::api::fold(&p.name).contains(&find);
-    playlists(app).iter().filter(matches).collect()
+    let matches = |(_, p): &(usize, &Playlist)| crate::api::fold(&p.name).contains(&find);
+    playlists(app).iter().enumerate().filter(matches).collect()
 }
 
 pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
@@ -244,7 +244,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         }),
         3 => cards(artists.len(), &|n| artist_card(app, &artists[n])),
         tab if tab == 4 || only_playlists => {
-            cards(playlists.len(), &|n| playlist_card(app, playlists[n]))
+            cards(playlists.len(), &|n| playlist_card(app, playlists[n].1))
         }
         _ => {
             let lists: Lists = (artists, albums, songs);
@@ -273,10 +273,8 @@ pub fn quick(app: &App) -> Vec<Found<'_>> {
     } else if let Some((artists, albums, songs)) = app.data::<Trio>(&key) {
         lists = (artists, albums, songs);
         let (top, mix) = search_hits(lists, find);
-        let folded = crate::api::fold(find);
-        let playlists = playlists(app).iter().enumerate();
-        let playlists = playlists.filter(|(_, p)| crate::api::fold(&p.name).contains(&folded));
-        let playlists = playlists.take(3).map(|(row, _)| (PLAYLIST, row));
+        let playlists = matching_playlists(app, find).into_iter().take(3);
+        let playlists = playlists.map(|(row, _)| (PLAYLIST, row));
         hits.extend(top.into_iter().chain(playlists).chain(mix));
     }
     let found = |hit| Found::new(app, &key, lists, hit);

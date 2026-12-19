@@ -274,11 +274,11 @@ fn playlist_items(app: &App, menu: &Menu) -> Items {
         }),
     };
     let mut playlists = matching_playlists(app, &menu.find);
-    playlists.retain(|p| app.edits(p) && &*p.id != skip);
+    playlists.retain(|(_, p)| app.edits(p) && &*p.id != skip);
     let mut items = vec![item(icon::PLUS, "New playlist", add(Id::from("")))];
     items.extend(playlists.first().map(|_| None));
     let playlists = playlists.into_iter();
-    items.extend(playlists.map(|p| item(None, &*p.name, add(p.id.clone()))));
+    items.extend(playlists.map(|(_, p)| item(None, &*p.name, add(p.id.clone()))));
     items
 }
 
