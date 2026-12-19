@@ -121,21 +121,6 @@ fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
     }
 }
 
-fn shortcut_btn<'a>(app: &App, id: &'static str) -> El<'a> {
-    let recording = app.recording == Some(id);
-    let keys = crate::app::key_label(app.binding(id));
-    let label = match keys.is_empty() {
-        _ if recording => "Press a key".into(),
-        true => "Not set".into(),
-        false => keys,
-    };
-    let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
-    let shades = either(recording, [ACCENT; 3], shades);
-    let style = theme::solid(shades, either(recording, BG, TEXT));
-    let record = act(move |a| a.recording = (!recording).then_some(id));
-    press(bold(label, 12.0), [6, 12], style, record).into()
-}
-
 pub(super) fn settings(app: &App) -> El<'_> {
     let settings = &app.cfg.settings;
     let find = app.playlist_search.as_deref().unwrap_or_default();
@@ -227,7 +212,18 @@ pub(super) fn settings(app: &App) -> El<'_> {
 
     form.section = Some("Keyboard shortcuts");
     for &(id, label, ..) in &crate::app::KEYS {
-        form.line(label, shortcut_btn(app, id));
+        let recording = app.recording == Some(id);
+        let keys = crate::app::key_label(app.binding(id));
+        let keys = match keys.is_empty() {
+            _ if recording => "Press a key".into(),
+            true => "Not set".into(),
+            false => keys,
+        };
+        let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
+        let shades = either(recording, [ACCENT; 3], shades);
+        let style = theme::solid(shades, either(recording, BG, TEXT));
+        let record = act(move |a| a.recording = (!recording).then_some(id));
+        form.line(label, press(bold(keys, 12.0), [6, 12], style, record));
     }
     let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
     form.line("Use the default shortcuts", reset);
