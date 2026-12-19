@@ -137,9 +137,6 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
         32..=63 => kind as usize - 31,
         _ => return Err(ErrorKind::InvalidData.into()),
     };
-    if order > frames {
-        return Err(ErrorKind::InvalidData.into());
-    }
     let read = |_| bits.read_bits_leq64_signed(width);
     let mut out: Vec<i64> = (0..order).map(read).collect::<IoResult<_>>()?;
     let (mut weights, mut shift) = (Vec::new(), 0);
