@@ -215,7 +215,7 @@ impl App {
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);
         clear!(menu, modal, recording, hover, selection, picked);
-        clear!(search_text, search_stop, quick_text);
+        clear!(search_text, search_stop, quick_text, last_warning);
         clear!(playlist_search, song_finder, library_search);
         self.window.size = None;
         self.saving.cancel();

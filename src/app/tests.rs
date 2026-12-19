@@ -1139,6 +1139,20 @@ async fn a_server_change_keeps_shuffle_and_repeat() {
 }
 
 #[tokio::test]
+async fn a_new_server_shows_an_error_that_the_old_server_showed() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    let error = "Could not connect to the server.".to_string();
+    let fail = |a: &mut App| drop(a.update(Message::Loaded("lib".into(), 0, Err(error.clone()))));
+    fail(&mut a);
+    assert!(a.toast.take().is_some());
+    let _ = a.update(Message::UseServer("x".into()));
+    a.toast = None;
+    fail(&mut a);
+    assert!(a.toast.is_some());
+}
+
+#[tokio::test]
 async fn a_row_of_an_album_that_loads_plays_from_that_row() {
     let mut a = player_app();
     let track = |id: &str, n| Song {
