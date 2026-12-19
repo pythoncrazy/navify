@@ -353,8 +353,7 @@ type Tile<'a> = (&'a str, Option<&'a str>, String);
 fn home_tile<'a>(app: &'a App, (name, id, route): Tile<'a>, size: Size) -> El<'a> {
     let height = size.height;
     let (text_size, play_size, gap) = either(height > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
-    let art = id.map(|id| cover(app, id, height, false));
-    let art = art.unwrap_or_else(|| liked_art(height));
+    let art = id.map_or_else(|| liked_art(height), |id| cover(app, id, height, false));
     let name = ell(name, size.width - height - 56.0, text_size, Bold);
     let idle = either(app.menu_on(&route), 0.2, 0.1);
     let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
@@ -388,8 +387,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let recents = recents.map(|a| (&*a.name, Some(&*a.cover), format!("album:{}", a.id)));
     let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
     let tiles: Vec<Tile> = tiles.collect();
-    let is_hot = |(_, _, route): &&Tile| hovered(app, &format!("tile:{route}"));
-    let color = match tiles.iter().find(is_hot) {
+    let hot = app.hover.as_deref().and_then(|h| h.strip_prefix("tile:"));
+    let color = match tiles.iter().find(|(.., route)| Some(route.as_str()) == hot) {
         Some((_, id, ..)) => id.map_or(LIKED, |id| head_color(app, id)),
         None => recent.first().map_or(GREY, |a| head_color(app, &a.cover)),
     };

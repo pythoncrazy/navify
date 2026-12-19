@@ -72,7 +72,7 @@ fn quick_search(app: &App) -> El<'_> {
         style
     };
     let find = app.quick_text.as_deref().unwrap_or("");
-    let field = big_search("What do you want to play?", find, LAYER, 2);
+    let field = big_search(find, LAYER, 2);
     let field = field.on_submit(submit).style(style).padding(13);
     let hint = |keys: &[&str], label: &'static str| {
         let keys = keys.iter().map(|k| keycaps(k, 12.0, SUB).into());

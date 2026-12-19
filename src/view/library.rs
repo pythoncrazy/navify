@@ -48,13 +48,12 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
             2 => order.sort_by_cached_key(|&i| (row(i).4.to_lowercase(), row(i).1.to_lowercase())),
             _ => {}
         }
-        let pin = |&i: &usize| {
-            let (_, _, kind, id, _) = row(i);
-            pins.iter()
-                .position(|p| p.split_once(':') == Some((kind, id)))
-        };
         if !pins.is_empty() {
-            order.sort_by_cached_key(|i| pin(i).unwrap_or(usize::MAX));
+            order.sort_by_cached_key(|&i| {
+                let (_, _, kind, id, _) = row(i);
+                let pin = |p: &String| p.split_once(':') == Some((kind, id));
+                pins.iter().position(pin).unwrap_or(usize::MAX)
+            });
         }
         ((filter, sort, find.into(), pins.clone()), order)
     });
