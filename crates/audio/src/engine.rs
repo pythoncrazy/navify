@@ -326,9 +326,7 @@ impl Engine {
         let play = self.turn.play;
         INTERRUPT.set(Some((self.turns.clone(), Turn { play, seek: NEVER })));
         let source = match open_source {
-            Some(source) => source
-                .with_track(target.track)
-                .moved_to(&self.io, target.at),
+            Some(open) => open.with_track(target.track).moved_to(&self.io, target.at),
             None => Preload::take(&mut Some(target), &self.io).expect("a track"),
         };
         self.mixer.current = source.map_err(|e| self.fail(e)).ok();

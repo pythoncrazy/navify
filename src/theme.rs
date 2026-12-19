@@ -57,8 +57,8 @@ pub fn tint(alpha: f32) -> Color {
     Color::WHITE.scale_alpha(alpha)
 }
 
-pub fn dim(c: Color, k: f32) -> Color {
-    Color::from_rgb(c.r * k, c.g * k, c.b * k)
+pub fn dim(c: Color) -> Color {
+    Color::from_rgb(c.r * 0.4, c.g * 0.4, c.b * 0.4)
 }
 
 pub const HEAD: f32 = 0.2927;
@@ -304,8 +304,8 @@ pub fn link(color: Color) -> impl Fn(&Theme, Status) -> button::Style {
     btn([CLEAR; 3], [color, hover, hover], 0.0)
 }
 
-pub fn track(alpha: f32) -> impl Fn(&Theme, Status) -> button::Style {
-    btn([alpha, alpha.max(0.1), 0.3].map(tint), [TEXT; 3], 4.0)
+pub fn track() -> impl Fn(&Theme, Status) -> button::Style {
+    btn([0.0, 0.1, 0.3].map(tint), [TEXT; 3], 4.0)
 }
 
 pub fn solid(shades: Shades, text: Color) -> impl Fn(&Theme, Status) -> button::Style {

@@ -76,7 +76,7 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
     let stops = [(0.0, color), (1.0, theme::deep(color))];
     let head = container(heading("Albums", None)).height(32);
     let body = down![8; head, album_grid(app)].padding(padding::top(PAD));
-    let body = fade(theme::dim(color, 0.4), 232.0, body.width(Fill));
+    let body = fade(theme::dim(color), 232.0, body.width(Fill));
     down![0; back(&stops, None, title), body].into()
 }
 
@@ -88,7 +88,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
         let glyph = glyph.style(fill(ELEVATED, 4.0)).into();
         let color = either(app.current_song().is_some_and(is_current), ACCENT, TEXT);
         let content = media(glyph, name, url, width - 80.0, color);
-        let line = press(content, [8, 16], theme::track(0.0), open);
+        let line = press(content, [8, 16], theme::track(), open);
         line.width(Fill).height(row_height).into()
     };
     let key = app.route.as_str();

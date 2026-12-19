@@ -55,6 +55,8 @@ fn catalog(albums: Vec<Album>, songs: Vec<Song>) -> Option<Catalog> {
     Some(Catalog::new("scan".into(), (vec![], albums, songs)))
 }
 
+static DISK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn test_app() -> App {
     server_app("http://127.0.0.1:9".into(), false)
 }
@@ -1095,6 +1097,7 @@ async fn a_restart_keeps_the_shuffle_order() {
     let mut a = server_app(url, false);
     a.cfg.settings.queue_sync = true;
     (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
+    let _disk = DISK.lock().await;
     let save = a.save();
     drain(&mut a, save, |_| false).await;
     (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
@@ -1106,6 +1109,7 @@ async fn a_restart_keeps_the_shuffle_order() {
 
 #[tokio::test]
 async fn the_lyrics_stay_on_disk_after_a_restart() {
+    let _disk = DISK.lock().await;
     let mut a = test_app();
     let lines = vec![(Some(9000), "Hold on".to_string()), (None, String::new())];
     let lyrics = crate::api::Lyrics {
@@ -1136,6 +1140,20 @@ async fn a_server_change_keeps_shuffle_and_repeat() {
     let _ = a.update(Message::UseServer("x".into()));
     assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.repeat == 1);
     assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
+}
+
+#[tokio::test]
+async fn a_new_server_shows_an_error_that_the_old_server_showed() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    let error = "Could not connect to the server.".to_string();
+    let fail = |a: &mut App| drop(a.update(Message::Loaded("lib".into(), 0, Err(error.clone()))));
+    fail(&mut a);
+    assert!(a.toast.take().is_some());
+    let _ = a.update(Message::UseServer("x".into()));
+    a.toast = None;
+    fail(&mut a);
+    assert!(a.toast.is_some());
 }
 
 #[tokio::test]
@@ -1809,6 +1827,28 @@ async fn shift_and_an_arrow_cannot_be_a_shortcut() {
 }
 
 #[test]
+fn a_shortcut_with_a_sign_works_on_a_cyrillic_layout() {
+    use iced::keyboard::key::Code;
+    let press = |text: &str, code| {
+        let key = Key::Character(text.into());
+        let status = iced::event::Status::Ignored;
+        match key_event(
+            &key,
+            Physical::Code(code),
+            Modifiers::COMMAND,
+            false,
+            status,
+        ) {
+            Some(Message::Key(combo, _)) => combo,
+            _ => panic!("no shortcut"),
+        }
+    };
+    assert_eq!(press("\u{431}", Code::Comma), "C+,");
+    assert_eq!(press("\u{43a}", Code::KeyK), "C+K");
+    assert_eq!(press(";", Code::KeyM), "C+;");
+}
+
+#[test]
 fn index_sorts_ignore_accents_and_articles_as_the_server() {
     let names = |list: &[&str]| -> serde_json::Value {
         let rows = list.iter().enumerate();
@@ -2096,6 +2136,20 @@ fn a_settings_paste_changes_only_the_given_settings() {
         bad.iter()
             .all(|text| crate::pages::parse_settings(text, &old).is_err())
     );
+}
+
+#[test]
+fn a_shortcut_from_version_0_1_keeps_its_keys() {
+    let text = r#"{"settings": {"keys": {"lib_find": "C+Alt+G"}}}"#;
+    let cfg: Config = serde_json::from_str(text).expect("a config");
+    let old = &cfg.settings;
+    assert_eq!(
+        old.keys.get("library_search").map(String::as_str),
+        Some("C+Alt+G")
+    );
+    let copy = serde_json::to_string(old).expect("settings are JSON");
+    let pasted = crate::pages::parse_settings(&copy, old);
+    assert!(pasted.is_ok(), "{pasted:?}");
 }
 
 #[test]
