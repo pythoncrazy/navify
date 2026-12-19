@@ -15,8 +15,7 @@ fn connect(address: &str) -> Connection {
     channel.into()
 }
 
-#[test]
-fn cursor_comes_from_the_desktop_settings() {
+fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
     let mut daemon = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])
         .stdout(Stdio::piped())
@@ -40,14 +39,18 @@ fn cursor_comes_from_the_desktop_settings() {
         let mut crossroads = Crossroads::new();
         let settings = crossroads.register("org.freedesktop.portal.Settings", |b| {
             b.method(
-                "ReadOne",
+                method,
                 ("namespace", "key"),
                 ("value",),
-                |_, _, (space, key): (String, String)| {
+                move |_, _, (space, key): (String, String)| {
                     assert_eq!(space, "org.gnome.desktop.interface");
                     let value: Box<dyn RefArg> = match key.as_str() {
                         "cursor-theme" => Box::new("Yaru".to_string()),
                         _ => Box::new(48),
+                    };
+                    let value = match method {
+                        "Read" => Box::new(Variant(value)),
+                        _ => value,
                     };
                     Ok((Variant(value),))
                 },
@@ -58,11 +61,18 @@ fn cursor_comes_from_the_desktop_settings() {
         crossroads.serve(&server)
     });
     started.recv().unwrap();
+    let read = super::cursor(&client);
+    daemon.kill().expect("the test bus stops");
+    daemon.wait().expect("the test bus stops");
+    read
+}
+
+#[test]
+fn cursor_comes_from_the_desktop_settings() {
     let wanted = [
         ("XCURSOR_THEME", "Yaru".to_string()),
         ("XCURSOR_SIZE", "48".to_string()),
     ];
-    assert_eq!(super::cursor(&client), wanted);
-    daemon.kill().expect("the test bus stops");
-    daemon.wait().expect("the test bus stops");
+    assert_eq!(cursor_from("ReadOne"), wanted);
+    assert_eq!(cursor_from("Read"), wanted);
 }
