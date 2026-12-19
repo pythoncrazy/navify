@@ -361,6 +361,23 @@ fn a_lyrics_line_with_a_line_break_after_accents_has_a_width() {
 }
 
 #[test]
+fn a_title_with_a_paragraph_mark_before_hebrew_has_a_width() {
+    let song: Song = item(json!({"id": "1", "title": "a\u{85}\u{5d0}", "album": "b\u{1e}\u{5d1}"}));
+    let width = |s: &str| crate::theme::balance(s, 900.0, 32.0, iced::font::Weight::Bold);
+    assert!(width(&song.title) > 1.0 && width(&song.album) > 1.0);
+}
+
+#[tokio::test]
+async fn embedded_lyrics_with_a_paragraph_mark_before_hebrew_have_a_width() {
+    let lyrics = r#"[{"line": [{"start": 0, "value": "a\u2029\u05d0"}]}]"#;
+    let url = serve(move |_| ("200 OK", json!([{"id": "a", "lyrics": lyrics}]).to_string()));
+    let s = server_app(url, true).session.expect("a session");
+    let (lines, ..) = s.lyrics_page(0, 500).await.expect("lyrics");
+    let line = lines[0].rsplit('\x1e').next().expect("a line");
+    assert!(crate::theme::balance(line, 900.0, 32.0, iced::font::Weight::Bold) > 1.0);
+}
+
+#[test]
 fn visible_covers_stay_in_memory_over_the_limit() {
     let mut c = Covers::default();
     c.shown = (0..5).map(|n| (format!("c{n}#x"), 300)).collect();

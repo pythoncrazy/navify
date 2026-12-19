@@ -8,10 +8,15 @@ use serde_json::{Value, json};
 
 use super::Data;
 
+const PARAGRAPHS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
+
 fn normalize(value: &mut Value) {
     let map = match value {
         Value::Array(items) => return items.iter_mut().for_each(normalize),
         Value::Object(map) => map,
+        Value::String(text) if text.contains(PARAGRAPHS) => {
+            return *text = text.replace(PARAGRAPHS, " ");
+        }
         _ => return,
     };
     map.retain(|_, v| !v.is_null());

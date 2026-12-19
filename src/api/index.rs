@@ -49,6 +49,7 @@ impl Session {
     }
 
     pub async fn lyrics_page(&self, start: usize, n: usize) -> Result<(Vec<String>, usize, usize)> {
+        const MARKS: [char; 7] = ['\t', '\x1c', '\x1d', '\x1e', '\x1f', '\u{85}', '\u{2029}'];
         let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
         let (rows, total) = self.nd::<Value>("song", query).await?;
         let lines = rows.iter().filter_map(|row| {
@@ -63,7 +64,7 @@ impl Session {
                 let start = line["start"].as_i64();
                 let start = start.map(|ms| (ms - offset).max(0).to_string());
                 for text in line["value"].as_str().unwrap_or_default().lines() {
-                    let text = text.replace(['\t', '\x1e', '\x1f'], " ").trim().to_owned();
+                    let text = text.replace(MARKS, " ").trim().to_owned();
                     if !text.is_empty() {
                         lines.push(format!("{}\x1e{text}", start.as_deref().unwrap_or("")));
                         words.push(text);
