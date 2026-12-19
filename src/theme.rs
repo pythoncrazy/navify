@@ -216,8 +216,13 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * 1.3));
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
-        let glyphs = buffer.layout_runs().flat_map(|run| run.glyphs);
-        let mut glyphs: Vec<_> = glyphs.map(|g| (g.end, g.w)).collect();
+        let lines = ct::LineIter::new(content).map(|line| line.0.start);
+        let starts: Vec<_> = lines.chain([content.len()]).collect();
+        let runs = buffer
+            .layout_runs()
+            .map(|run| (starts[run.line_i], run.glyphs));
+        let glyphs = runs.flat_map(|(at, glyphs)| glyphs.iter().map(move |g| (at + g.end, g.w)));
+        let mut glyphs: Vec<_> = glyphs.collect();
         glyphs.sort_by_key(|g| g.0);
         let add = |right: &mut f32, (end, width): (usize, f32)| {
             *right += width;

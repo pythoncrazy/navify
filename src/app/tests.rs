@@ -354,6 +354,13 @@ fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
 }
 
 #[test]
+fn a_lyrics_line_with_a_line_break_after_accents_has_a_width() {
+    let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
+    let (one, two) = (wrap("été", 900.0), wrap("été\rab", 900.0));
+    assert!(two > one && two <= 901.0, "{one} {two}");
+}
+
+#[test]
 fn visible_covers_stay_in_memory_over_the_limit() {
     let mut c = Covers::default();
     c.shown = (0..5).map(|n| (format!("c{n}#x"), 300)).collect();
