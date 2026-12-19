@@ -126,8 +126,9 @@ impl Covers {
         if self.bytes <= COVER_CAP {
             return;
         }
-        let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| bare(id)).collect();
-        let entries = self.map.iter_mut().filter(|e| !kept.contains(e.0.as_str()));
+        let shared = |id| crop_of(id).unwrap_or(id);
+        let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| shared(bare(id))).collect();
+        let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
         let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.used, s))).collect();
         while self.bytes > COVER_CAP {

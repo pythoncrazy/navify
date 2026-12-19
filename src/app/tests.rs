@@ -1532,6 +1532,16 @@ fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
 }
 
 #[test]
+fn the_old_crop_of_a_shown_banner_stays_over_the_limit() {
+    let mut covers = Covers::default();
+    let (old, new) = ("b30:https://x/a.jpg", "b31:https://x/a.jpg");
+    covers.insert(old.into(), 640, cover(4 << 20));
+    covers.shown = vec![(new.into(), 640)];
+    covers.insert("next".into(), 300, cover(5 << 20));
+    assert!(covers.get(new, 640).is_some());
+}
+
+#[test]
 fn settings_check_rejects_values_out_of_range() {
     let read = |saved| -> config::Settings { serde_json::from_value(saved).expect("settings") };
     let saved = read(json!({"system_frame": true, "tray": true, "zoom": 1.25}));
