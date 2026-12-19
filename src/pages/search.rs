@@ -97,13 +97,9 @@ impl<'a> Found<'a> {
             (live, Message::PlayAt(key.into(), row), open, menu)
         } else {
             let route = format!("{}:{id}", ROUTES[kind]);
-            let (live, menu) = (is_current(app, &route), Message::LibraryMenu(route.clone()));
-            (
-                live,
-                Message::PlayPage(route, 0),
-                go(ROUTES[kind], id),
-                menu,
-            )
+            let (live, open) = (is_current(app, &route), go(ROUTES[kind], id));
+            let menu = Message::LibraryMenu(route.clone());
+            (live, Message::PlayPage(route, 0), open, menu)
         };
         Self {
             kind,
@@ -291,11 +287,9 @@ pub fn quick(app: &App) -> Vec<Found<'_>> {
 
 fn match_class(kind: usize, name: &str, find: &str) -> u8 {
     let (name, find) = (crate::api::fold(name), crate::api::fold(find));
-    let short = |text: &str| -> String {
-        let artist = text.strip_prefix("the ").filter(|_| kind == ARTIST);
-        artist.unwrap_or(text).into()
-    };
-    crate::api::rank(&short(&name), &short(&find)).map_or(4, |class| class.min(4))
+    let skip = |text: &str| either(kind == ARTIST && text.starts_with("the "), 4, 0);
+    let class = crate::api::rank(&name[skip(&name)..], &find[skip(&find)..]);
+    class.map_or(4, |class| class.min(4))
 }
 
 pub fn search_hits((artists, albums, songs): Lists, find: &str) -> (Option<Hit>, Vec<Hit>) {
