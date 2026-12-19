@@ -250,10 +250,16 @@ pub(crate) fn blit(
             .chunks_exact(4)
             .zip(dst[d..d + n].chunks_exact_mut(4));
         for (s, d) in pairs {
-            let keep = 255 - ((u32::from(s[3]) * scale) >> 8);
-            for (s, d) in s.iter().zip(d) {
-                let over = (u32::from(*d) * keep + 255) >> 8;
-                *d = (((u32::from(*s) * scale) >> 8) + over).min(255) as u8;
+            match (s[3], scale) {
+                (0, _) => {}
+                (255, 256) => d.copy_from_slice(s),
+                (alpha, _) => {
+                    let keep = 255 - ((u32::from(alpha) * scale) >> 8);
+                    for (s, d) in s.iter().zip(d) {
+                        let over = (u32::from(*d) * keep + 255) >> 8;
+                        *d = (((u32::from(*s) * scale) >> 8) + over).min(255) as u8;
+                    }
+                }
             }
         }
     }
