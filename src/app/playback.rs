@@ -107,8 +107,7 @@ impl App {
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
             (self.queue, self.queue_y, self.queue_drag) = Default::default();
-            (self.index, self.queue_page, self.queue_name) = Default::default();
-            self.position = 0.0;
+            (self.index, self.queue_page, self.queue_name, self.position) = Default::default();
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
@@ -141,8 +140,7 @@ impl App {
         let song = self.current_song().map(|s| s.id.clone());
         let l = &mut self.listening;
         (l.song, l.sent, l.heard) = (song.unwrap_or_default(), false, 0.0);
-        (self.position, self.loaded) = (0.0, true);
-        (self.lyric, self.os.moved) = (true, true);
+        (self.position, self.loaded, self.lyric, self.os.moved) = (0.0, true, true, true);
         self.queue_next_refresh();
         let song = self.current_song().cloned()?;
         self.recent.retain(|s| s.id != song.id);
@@ -351,8 +349,7 @@ impl App {
             Event::Ended => self.handle(Message::Next(false)),
             Event::Error(e) => {
                 let done = self.listen(false);
-                self.position = self.pos();
-                (self.playing, self.loaded) = (false, false);
+                (self.position, self.playing, self.loaded) = (self.pos(), false, false);
                 batch![done, self.toast(&format!("Playback failed. {e}"))]
             }
         }
