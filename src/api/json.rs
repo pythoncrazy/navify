@@ -8,10 +8,15 @@ use serde_json::{Value, json};
 
 use super::Data;
 
+const PARAGRAPHS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
+
 fn normalize(value: &mut Value) {
     let map = match value {
         Value::Array(items) => return items.iter_mut().for_each(normalize),
         Value::Object(map) => map,
+        Value::String(text) if text.contains(PARAGRAPHS) => {
+            return *text = text.replace(PARAGRAPHS, " ");
+        }
         _ => return,
     };
     map.retain(|_, v| !v.is_null());
@@ -21,7 +26,8 @@ fn normalize(value: &mut Value) {
         }
     }
     match ["artists", "artistId", "artist"].map(|key| map.get(key)) {
-        [None, Some(Value::String(id)), Some(Value::String(name))] => {
+        [None, id, Some(Value::String(name))] if !name.is_empty() => {
+            let id = id.and_then(Value::as_str).unwrap_or_default();
             map.insert("artists".into(), json!([{"id": id, "name": name}]));
         }
         [Some(Value::Array(all)), _, Some(Value::String(text))] if all.len() > 1 => {

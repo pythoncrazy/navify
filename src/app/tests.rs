@@ -354,6 +354,30 @@ fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
 }
 
 #[test]
+fn a_lyrics_line_with_a_line_break_after_accents_has_a_width() {
+    let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
+    let (one, two) = (wrap("été", 900.0), wrap("été\rab", 900.0));
+    assert!(two > one && two <= 901.0, "{one} {two}");
+}
+
+#[test]
+fn a_title_with_a_paragraph_mark_before_hebrew_has_a_width() {
+    let song: Song = item(json!({"id": "1", "title": "a\u{85}\u{5d0}", "album": "b\u{1e}\u{5d1}"}));
+    let width = |s: &str| crate::theme::balance(s, 900.0, 32.0, iced::font::Weight::Bold);
+    assert!(width(&song.title) > 1.0 && width(&song.album) > 1.0);
+}
+
+#[tokio::test]
+async fn embedded_lyrics_with_a_paragraph_mark_before_hebrew_have_a_width() {
+    let lyrics = r#"[{"line": [{"start": 0, "value": "a\u2029\u05d0"}]}]"#;
+    let url = serve(move |_| ("200 OK", json!([{"id": "a", "lyrics": lyrics}]).to_string()));
+    let s = server_app(url, true).session.expect("a session");
+    let (lines, ..) = s.lyrics_page(0, 500).await.expect("lyrics");
+    let line = lines[0].rsplit('\x1e').next().expect("a line");
+    assert!(crate::theme::balance(line, 900.0, 32.0, iced::font::Weight::Bold) > 1.0);
+}
+
+#[test]
 fn visible_covers_stay_in_memory_over_the_limit() {
     let mut c = Covers::default();
     c.shown = (0..5).map(|n| (format!("c{n}#x"), 300)).collect();
@@ -582,6 +606,20 @@ fn index_app() -> App {
     let songs = [("a", "Z"), ("b", "A"), ("c", "A")].map(titled);
     a.catalog = catalog(vec![], songs.into());
     a
+}
+
+#[test]
+fn a_whole_songs_page_keeps_the_shown_order() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    let got = Arc::new(std::sync::Mutex::new(String::new()));
+    let out = got.clone();
+    let then = move |_: &mut App, songs: Vec<Song>, _| {
+        *out.lock().expect("lock") = songs.iter().map(|s| &*s.id).collect();
+        None
+    };
+    let _ = a.load_songs("songs".into(), false, true, "", "", then);
+    assert_eq!(*got.lock().expect("lock"), "bca");
 }
 
 fn indexed_song(a: &App, i: usize) -> *const Song {
@@ -1665,6 +1703,22 @@ async fn the_queue_panel_counts_the_hidden_songs() {
     }
 }
 
+#[tokio::test]
+async fn now_playing_shows_the_first_song_next_with_repeat_all() {
+    let mut a = player_app();
+    a.queue = vec![
+        song("a"),
+        Song {
+            title: "Last".into(),
+            ..song("b")
+        },
+    ]
+    .into();
+    (a.index, a.repeat) = (1, 1);
+    let mut panel = iced_test::simulator(crate::pages::now_playing(&a));
+    panel.find("Next in queue").expect("the next song");
+}
+
 #[test]
 fn a_like_on_liked_songs_clears_the_selection() {
     let mut a = test_app();
@@ -1767,6 +1821,18 @@ fn an_album_belongs_to_each_of_its_album_artists() {
     let album: Album =
         item(json!({"id": "w", "artistId": "j", "artist": "J / K", "artists": artists}));
     assert!(album.by("j") && album.by("k") && !album.by("x"));
+}
+
+#[test]
+fn a_song_without_an_artist_id_shows_its_artist() {
+    let song: Song = item(json!({"id": "s", "title": "T", "artist": "Solo"}));
+    assert_eq!(
+        song.artists
+            .iter()
+            .map(|a| (&*a.id, &*a.name))
+            .collect::<Vec<_>>(),
+        [("", "Solo")]
+    );
 }
 
 #[tokio::test]

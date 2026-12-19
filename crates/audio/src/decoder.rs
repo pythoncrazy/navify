@@ -5,7 +5,7 @@ use rusty_opus::OpusDecoder;
 use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::{AudioDecoder, well_known::*};
 use symphonia::core::errors::{Error, Result};
-use symphonia::core::formats::TrackType;
+use symphonia::core::formats::{TrackType, well_known::FORMAT_ID_ISOMP4};
 use symphonia::core::packet::Packet;
 use symphonia::core::units::Timestamp;
 
@@ -25,7 +25,7 @@ pub struct Codec {
     pub rate: f64,
     pub preroll: f64,
     pub delay: u16,
-    decoder: Decoder,
+    pub(crate) decoder: Decoder,
     max_trim_end: u64,
     samples: Vec<f32>,
     weights: Vec<[f32; 2]>,
@@ -51,8 +51,12 @@ impl Codec {
             if head.len() < 19 || head[9] > 2 {
                 Err("The Opus stream has more than two channels or a bad header.")?
             }
-            delay = u16::from_le_bytes([head[10], head[11]]);
-            let gain = i16::from_le_bytes([head[16], head[17]]);
+            let field = |at: usize| match demux.format_info().format == FORMAT_ID_ISOMP4 {
+                true => u16::from_be_bytes([head[at], head[at + 1]]),
+                false => u16::from_le_bytes([head[at], head[at + 1]]),
+            };
+            delay = field(10);
+            let gain = field(16) as i16;
             let gain = 10f32.powf(f32::from(gain) / 5120.0);
             Decoder::Opus(Box::new(OpusDecoder::new(OPUS_RATE, 2)?), gain)
         } else if params.codec == CODEC_ID_FLAC

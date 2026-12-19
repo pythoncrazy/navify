@@ -7,7 +7,7 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use super::*;
 
-const INDEX_VERSION: u32 = 5;
+const INDEX_VERSION: u32 = 6;
 const ARTICLES: &str = "the el la los las le les os as o a";
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -256,7 +256,7 @@ impl App {
     pub(super) fn lyrics_head(&self) -> Option<String> {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
         let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
-        Some(format!("4\t{}\t{scan}", s.server.id))
+        Some(format!("5\t{}\t{scan}", s.server.id))
     }
 
     pub(super) fn load_lyrics(&mut self) -> Effect {

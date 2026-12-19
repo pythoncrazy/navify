@@ -375,7 +375,10 @@ impl App {
             && let Some((Rows(all, order), name)) = self.songs_of(&route)
             && !all.is_empty()
         {
-            let rows = Rows(all, order.filter(|_| !whole));
+            let rows = Rows(
+                all,
+                order.filter(|_| !whole || self.playlist_rows(&route).is_none()),
+            );
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
             return then(self, songs, name.to_owned());
         }

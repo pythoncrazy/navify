@@ -216,7 +216,8 @@ impl<'s> Ogg<'s> {
         }
         go_to(reader, low)?;
         while let Some(granule) = read(reader) {
-            let frames = granule.zip(self.zero).map(|(granule, zero)| granule - zero);
+            let frames = granule.zip(self.zero);
+            let frames = frames.and_then(|(end, zero)| end.checked_sub(zero));
             if let Some(Ok(frames)) = frames.map(u64::try_from) {
                 self.track[0].num_frames = Some(frames);
             }

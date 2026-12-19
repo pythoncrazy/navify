@@ -3,7 +3,7 @@ mod common;
 
 use super::*;
 use std::io::Read;
-use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes};
+use symphonia::core::io::{MediaSource, MediaSourceStream, Monitor, ReadBytes};
 
 fn assert_passes_through(data: &[u8]) {
     let net = Net::new(AHEAD);
@@ -389,4 +389,90 @@ fn a_broken_transcoded_stream_opens_again_at_the_position() {
     let pcm = render(io, vec![track], 48_000, 0.0, 0.0).expect("the stream opens again");
     let secs = pcm.len() as f32 / 2.0 / 48_000.0;
     assert!((secs - 6.0).abs() < 0.1, "{secs} s");
+}
+
+#[test]
+fn opus_in_mp4_has_the_pre_skip_and_gain_in_big_endian_order() {
+    use symphonia::core::codecs::{CodecParameters, audio::AudioCodecParameters};
+    use symphonia::core::formats::{well_known::FORMAT_ID_ISOMP4, *};
+    use symphonia::core::{meta::Metadata, packet::Packet};
+    struct Mp4(FormatInfo, MediaInfo, Vec<symphonia::core::formats::Track>);
+    impl FormatReader for Mp4 {
+        fn format_info(&self) -> &FormatInfo {
+            &self.0
+        }
+        fn media_info(&self) -> &MediaInfo {
+            &self.1
+        }
+        fn metadata(&mut self) -> Metadata<'_> {
+            unreachable!()
+        }
+        fn seek(&mut self, _: SeekMode, _: SeekTo) -> symphonia::core::errors::Result<SeekedTo> {
+            unreachable!()
+        }
+        fn tracks(&self) -> &[symphonia::core::formats::Track] {
+            &self.2
+        }
+        fn next_packet(&mut self) -> symphonia::core::errors::Result<Option<Packet>> {
+            Ok(None)
+        }
+        fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+        where
+            Self: 's,
+        {
+            unreachable!()
+        }
+    }
+    let params = AudioCodecParameters {
+        codec: symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS,
+        sample_rate: Some(48_000),
+        extra_data: Some(Box::new(
+            *b"OpusHead\x00\x02\x01\x38\x00\x00\xbb\x80\xfe\x80\x00",
+        )),
+        ..Default::default()
+    };
+    let mut track = symphonia::core::formats::Track::new(1);
+    track.with_codec_params(CodecParameters::Audio(params));
+    let info = FormatInfo {
+        format: FORMAT_ID_ISOMP4,
+        short_name: "isomp4",
+        long_name: "MP4",
+    };
+    let codec = Codec::new(&Mp4(info, MediaInfo::default(), vec![track])).expect("an Opus codec");
+    let Decoder::Opus(_, gain) = codec.decoder else {
+        panic!("an Opus decoder")
+    };
+    let want = 10f32.powf(-384.0 / 5120.0);
+    assert!(
+        codec.delay == 312 && (gain - want).abs() < 1e-6,
+        "{} {gain}",
+        codec.delay
+    );
+}
+
+#[test]
+fn an_ogg_file_with_a_bad_last_granule_has_no_length() {
+    let page = |flags: u8, granule: i64, sequence: u32, body: &[u8]| {
+        let mut page = b"OggS\0".to_vec();
+        page.push(flags);
+        page.extend(granule.to_le_bytes());
+        page.extend(1u32.to_le_bytes());
+        page.extend(sequence.to_le_bytes());
+        page.extend([0, 0, 0, 0, 1, body.len() as u8]);
+        page.extend(body);
+        let mut crc = symphonia::core::checksum::Crc32::new(0);
+        crc.process_buf_bytes(&page);
+        page[22..26].copy_from_slice(&crc.crc().to_le_bytes());
+        page
+    };
+    let head = b"OpusHead\x01\x02\0\0\x80\xbb\0\0\0\0\0";
+    let pages = [
+        page(2, 0, 0, head),
+        page(0, 0, 1, b"OpusTags\0\0\0\0\0\0\0\0"),
+        page(0, 1920, 2, &[8, 0]),
+        page(4, i64::MIN, 3, &[8, 0]),
+    ];
+    let source = Box::new(std::io::Cursor::new(pages.concat()));
+    let ogg = Ogg::new(MediaSourceStream::new(source, Default::default())).expect("an Ogg file");
+    assert_eq!(ogg.tracks()[0].num_frames, None);
 }

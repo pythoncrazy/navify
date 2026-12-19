@@ -156,7 +156,7 @@ impl App {
         })
     }
 
-    pub(super) fn next_index(&self, manual: bool) -> Option<usize> {
+    pub(crate) fn next_index(&self, manual: bool) -> Option<usize> {
         let next = self.index + usize::from(manual || self.repeat < 2);
         let wrap = (self.repeat > 0).then_some(0);
         let in_queue = |i: &usize| *i < self.queue.len();

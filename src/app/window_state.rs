@@ -182,7 +182,7 @@ impl App {
     pub(super) fn save(&mut self) -> Effect {
         let queue = self.save_queue();
         let cache = self.cache.clone();
-        let pages = self.save_snapshot("data", 0, String::new(), || saved_pages(cache));
+        let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
         let (hash, sync) = (queue_hash(&self.queue), self.cfg.settings.queue_sync);
         let order = self.shuffle.clone().filter(|o| sync && !o.is_empty());
         let order =
