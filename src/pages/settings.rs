@@ -92,10 +92,8 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     let mut new: Settings = from_value(known.into()).map_err(|e| e.to_string())?;
     new.check()?;
     let keys = &crate::app::KEYS;
-    let combos = keys
-        .iter()
-        .map(|k| new.keys.get(k.0).map_or(k.2, String::as_str));
-    let mut combos: Vec<&str> = combos.filter(|combo| !combo.is_empty()).collect();
+    let combo = |k: &crate::app::KeyAction| new.keys.get(k.0).map_or(k.2, String::as_str);
+    let mut combos: Vec<&str> = keys.iter().map(combo).filter(|c| !c.is_empty()).collect();
     let count = combos.len();
     combos.sort_unstable();
     combos.dedup();
