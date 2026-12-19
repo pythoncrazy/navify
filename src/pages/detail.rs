@@ -26,7 +26,7 @@ pub fn banner(app: &App) -> Option<String> {
     let Some(url) = app.data::<String>(&artist.banner_key()) else {
         return Some(String::new());
     };
-    let aspect = (app.pane_w() / banner_h(app) * 10.0).round();
+    let aspect = (app.pane_w() / banner_h(app) * 10.0).round().max(1.0);
     (!url.is_empty()).then(|| format!("b{aspect}:{url}"))
 }
 

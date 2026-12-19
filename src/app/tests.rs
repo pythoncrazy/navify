@@ -1512,6 +1512,15 @@ fn a_cover_with_no_hash_does_not_fill_an_entry_with_a_newer_hash() {
 }
 
 #[test]
+fn a_failed_cover_with_no_hash_in_the_view_is_not_asked_for_again() {
+    let mut a = test_app();
+    a.covers.insert("al#h".into(), 128, cover(10));
+    a.covers.failed.insert("al#h".into());
+    drop(a.want_covers(&[("al".into(), 640)]));
+    assert!(a.covers.want.is_empty());
+}
+
+#[test]
 fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
     let mut covers = Covers::default();
     let (old, new) = ("b30:https://x/a.jpg", "b31:https://x/a.jpg");
@@ -1520,6 +1529,16 @@ fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
     assert!(covers.get("b30:https://x/b.jpg", 640).is_none());
     covers.insert(new.into(), 640, cover(100));
     assert!(covers.bytes == 100 && covers.get(old, 640).is_some());
+}
+
+#[test]
+fn the_old_crop_of_a_shown_banner_stays_over_the_limit() {
+    let mut covers = Covers::default();
+    let (old, new) = ("b30:https://x/a.jpg", "b31:https://x/a.jpg");
+    covers.insert(old.into(), 640, cover(4 << 20));
+    covers.shown = vec![(new.into(), 640)];
+    covers.insert("next".into(), 300, cover(5 << 20));
+    assert!(covers.get(new, 640).is_some());
 }
 
 #[test]
@@ -1586,6 +1605,17 @@ fn a_maximized_window_keeps_the_normal_size() {
     let _ = a.resized(960.0, 640.0, false);
     assert_eq!(a.view_size(), (960.0, 640.0));
     assert!(!a.cfg.settings.maximized);
+}
+
+#[tokio::test]
+async fn a_maximized_window_keeps_its_size_after_the_tray_hides_it() {
+    let mut a = App::default();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    let _ = a.resized(960.0, 640.0, false);
+    let _ = a.resized(1600.0, 900.0, true);
+    let _ = a.hide();
+    let _ = a.show_window();
+    assert_eq!(a.view_size(), (1600.0, 900.0));
 }
 
 #[cfg(target_os = "linux")]
@@ -2159,4 +2189,28 @@ async fn a_rename_after_a_failed_change_restores_the_queue_name() {
     drain(&mut a, batch![add, second], |a| a.dirty.is_empty()).await;
     assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
     assert_eq!(a.queue_name, "Mix");
+}
+
+#[test]
+fn a_banner_in_a_narrow_pane_keeps_a_crop_with_pixels() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let mut a = test_app();
+    a.route = "artist:ar1".into();
+    let artist = item::<Artist>(json!({"id": "ar1", "name": "n"}));
+    put(&mut a, "artist:ar1", (artist, Vec::<Album>::new()));
+    put(&mut a, "banner:n", String::from("https://x/a.jpg"));
+    let st = &mut a.cfg.settings;
+    (st.zoom, st.window, st.panels.1) = (1.5, (800.0, 600.0), 420.0);
+    a.panel = panel::PLAYING;
+    let key = banner(&a).expect("a banner");
+    let img = RgbImage::from_fn(1000, 562, |x, y| Rgb([x as u8, y as u8, 99]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, ImageFormat::Jpeg).expect("a JPEG");
+    let file = config::dir("cache").join("narrow");
+    let raw = bytes::Bytes::from(jpeg.into_inner());
+    let (_, image, _) = decode(raw, &key, LARGE, None, &file).expect("a banner");
+    let image::Handle::Rgba { width, height, .. } = image else {
+        panic!("a cropped banner has pixels")
+    };
+    assert!(width > 0 && height > 0, "{key} {width}x{height}");
 }
