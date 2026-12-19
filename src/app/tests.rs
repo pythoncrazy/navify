@@ -55,6 +55,8 @@ fn catalog(albums: Vec<Album>, songs: Vec<Song>) -> Option<Catalog> {
     Some(Catalog::new("scan".into(), (vec![], albums, songs)))
 }
 
+static DISK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn test_app() -> App {
     server_app("http://127.0.0.1:9".into(), false)
 }
@@ -1095,6 +1097,7 @@ async fn a_restart_keeps_the_shuffle_order() {
     let mut a = server_app(url, false);
     a.cfg.settings.queue_sync = true;
     (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
+    let _disk = DISK.lock().await;
     let save = a.save();
     drain(&mut a, save, |_| false).await;
     (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
@@ -1106,6 +1109,7 @@ async fn a_restart_keeps_the_shuffle_order() {
 
 #[tokio::test]
 async fn the_lyrics_stay_on_disk_after_a_restart() {
+    let _disk = DISK.lock().await;
     let mut a = test_app();
     let lines = vec![(Some(9000), "Hold on".to_string()), (None, String::new())];
     let lyrics = crate::api::Lyrics {
