@@ -8,7 +8,7 @@ const MIN_SIZE: Size = Size::new(800.0, 600.0);
 #[derive(Default)]
 pub(super) struct Window {
     pub(super) id: Option<window::Id>,
-    stays: bool,
+    pub(super) stays: bool,
     in_tray: bool,
     pub(super) size: Option<(f32, f32)>,
 }
@@ -121,7 +121,8 @@ impl App {
 
     pub(super) fn hide(&mut self) -> Effect {
         let (id, full) = (self.window.id?, self.full);
-        (self.hidden, self.full, self.window.size) = (true, false, None);
+        (self.hidden, self.full) = (true, false);
+        self.window.size.take_if(|_| full);
         (self.recording, self.hover, self.window.in_tray) = (None, None, true);
         let hide = match self.window.stays {
             true => set_mode(id, Mode::Hidden),

@@ -1588,6 +1588,17 @@ fn a_maximized_window_keeps_the_normal_size() {
     assert!(!a.cfg.settings.maximized);
 }
 
+#[tokio::test]
+async fn a_maximized_window_keeps_its_size_after_the_tray_hides_it() {
+    let mut a = App::default();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    let _ = a.resized(960.0, 640.0, false);
+    let _ = a.resized(1600.0, 900.0, true);
+    let _ = a.hide();
+    let _ = a.show_window();
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_window_shows_when_the_tray_host_stops() {
