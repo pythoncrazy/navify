@@ -39,6 +39,7 @@ pub const PLAYER_BAR: f32 = 88.0;
 const TOP_BAR: f32 = 64.0;
 pub const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
+const HINT: &str = "What do you want to play?";
 
 static CORNERS: LazyLock<[image::Handle; 4]> = LazyLock::new(|| {
     [(0, 0), (15, 0), (0, 15), (15, 15)].map(|(corner_x, corner_y)| {
@@ -287,8 +288,8 @@ pub fn tip<'a>(content: impl Into<El<'a>>, label: &'a str, side: Position) -> El
     tip.delay(Duration::from_millis(200)).into()
 }
 
-fn big_search<'a>(hint: &str, find: &str, id: &'static str, field: usize) -> Input<'a> {
-    text_input(hint, find)
+fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
+    text_input(HINT, find)
         .id(id)
         .on_input(move |text| task(move |a| a.type_search(text.clone(), field, false)))
         .icon(theme::glass(24.0, 12.0))
@@ -298,12 +299,11 @@ fn big_search<'a>(hint: &str, find: &str, id: &'static str, field: usize) -> Inp
 }
 
 fn search_bar(app: &App) -> El<'_> {
-    const HINT: &str = "What do you want to play?";
     let empty = app.search_text.is_empty();
     let is_open = app.route.starts_with("search");
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
-    let field = big_search(HINT, &app.search_text, "search", 0)
+    let field = big_search(&app.search_text, "search", 0)
         .on_submit(task(|a| a.update(Message::Search(a.search_text.clone()))))
         .style(style)
         .padding(Padding::new(13.0).left(12.0).right(100.0))
