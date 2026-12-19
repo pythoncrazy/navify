@@ -56,8 +56,7 @@ impl Codec {
                 false => u16::from_le_bytes([head[at], head[at + 1]]),
             };
             delay = field(10);
-            let gain = field(16) as i16;
-            let gain = 10f32.powf(f32::from(gain) / 5120.0);
+            let gain = 10f32.powf(f32::from(field(16) as i16) / 5120.0);
             Decoder::Opus(Box::new(OpusDecoder::new(OPUS_RATE, 2)?), gain)
         } else if params.codec == CODEC_ID_FLAC
             && let Some([a, b, ..]) = params.extra_data.as_deref().and_then(|info| info.get(12..))
