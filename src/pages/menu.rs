@@ -171,7 +171,7 @@ fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
 }
 
 fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
-    let rating = rating_of(app, song);
+    let rating = *app.ratings.get(&song.id).unwrap_or(&song.user_rating);
     let stars = (1..=5u8).map(|n| {
         let (color, rate) = (either(n <= rating, ACCENT, SUB), rate(song, rating, n));
         let star = icon(icon::STAR, 20.0).center();
