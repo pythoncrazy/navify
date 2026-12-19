@@ -117,7 +117,7 @@ impl App {
         let id = s.server.id.clone();
         let password = match std::mem::take(&mut self.login).remember {
             true => blocking("", move || config::remember(&id, &pass)),
-            false => forget(id),
+            false => blocking("", move || config::forget(&id)),
         };
         let reset = self.session.is_some().then(|| self.reset()).flatten();
         self.cfg.servers.retain(|old| old.id != s.server.id);
@@ -151,7 +151,7 @@ impl App {
 
     pub(crate) fn drop_server(&mut self, id: String) -> Task<Message> {
         self.cfg.servers.retain(|s| s.id != id);
-        forget(id)
+        blocking("", move || config::forget(&id))
     }
 
     pub(super) fn renew_session(&mut self, key: String, sent: Instant) -> Effect {
@@ -222,8 +222,4 @@ impl App {
         self.replace_play();
         batch![save, halt, unfull]
     }
-}
-
-fn forget(server: String) -> Task<Message> {
-    blocking("", move || config::forget(&server))
 }
