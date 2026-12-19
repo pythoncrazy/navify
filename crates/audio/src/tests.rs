@@ -268,6 +268,24 @@ async fn old_audio_does_not_undo_a_new_seek() {
 }
 
 #[test]
+fn an_interrupted_open_keeps_the_next_track() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url: "http://127.0.0.1:1/".into(),
+        ..Default::default()
+    };
+    let (_seek, turns) = watch::channel(Turn { play: 0, seek: 1 });
+    INTERRUPT.set(Some((turns, Turn::default())));
+    let mut next = Some(Preload::new(track.clone(), 0.0));
+    let source = Preload::take(&mut next, &io).expect("a preload");
+    INTERRUPT.set(None);
+    assert!(source.is_err());
+    assert_eq!(next.map(|p| p.track), Some(track));
+}
+
+#[test]
 fn a_play_opens_the_track_again_after_a_failed_warm_open() {
     let mut wav =
         b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0".to_vec();
