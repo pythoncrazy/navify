@@ -388,8 +388,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let recents = recents.map(|a| (&*a.name, Some(&*a.cover), format!("album:{}", a.id)));
     let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
     let tiles: Vec<Tile> = tiles.collect();
-    let is_hot = |(_, _, route): &&Tile| hovered(app, &format!("tile:{route}"));
-    let color = match tiles.iter().find(is_hot) {
+    let hot = app.hover.as_deref().and_then(|h| h.strip_prefix("tile:"));
+    let color = match tiles.iter().find(|(.., route)| Some(route.as_str()) == hot) {
         Some((_, id, ..)) => id.map_or(LIKED, |id| head_color(app, id)),
         None => recent.first().map_or(GREY, |a| head_color(app, &a.cover)),
     };
