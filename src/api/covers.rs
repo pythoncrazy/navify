@@ -1,0 +1,112 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Result, bail, ensure};
+use bytes::Bytes;
+use reqwest::{Url, header};
+use serde_json::{Value, json};
+use tokio::fs;
+
+use super::{Session, net_err, off, send};
+
+impl Session {
+    pub fn cover_file(&self, key: &str, size: u32) -> PathBuf {
+        let name = cover_id(key).replace([':', '/', '\\', '#'], "_");
+        let dir = cache_dir("covers").join(&self.server.id);
+        dir.join(format!("{name}-{size}"))
+    }
+
+    pub async fn cover(&self, key: &str, size: u32) -> Result<Bytes> {
+        let file = self.cover_file(key, size);
+        if let Some(saved) = fs::read(&file).await.ok().filter(|s| !s.is_empty()) {
+            return Ok(saved.into());
+        }
+        let id = cover_id(key);
+        let query = json!({"id": id.split('#').next(), "size": size});
+        let url = match id.starts_with("https://") {
+            true => id.to_string(),
+            false => self.api_url("getCoverArt", &query).into(),
+        };
+        let response = send(self.http.get(url)).await?;
+        let status = response.status().as_u16();
+        if status >= 300 {
+            bail!("The server returned HTTP {status} for cover art.");
+        }
+        let kind = response.headers().get(header::CONTENT_TYPE);
+        let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
+        let text = ["json", "xml", "text"].iter().any(|t| kind.contains(t));
+        ensure!(!text, "The server did not return a cover image.");
+        let cover = response.bytes().await.map_err(net_err)?;
+        if cover.is_empty() {
+            bail!("The server returned an empty cover image.");
+        }
+        let copy = cover.clone();
+        let _ = off(move || crate::config::write(&file, &copy, false)).await;
+        Ok(cover)
+    }
+
+    pub async fn banner(&self, artist: &str) -> Result<String> {
+        let base = "https://www.theaudiodb.com/api/v1/json/123";
+        let music_brainz_id = artist.strip_prefix("mb:");
+        let url = match music_brainz_id {
+            Some(id) => Url::parse_with_params(&format!("{base}/artist-mb.php"), [("i", id)]),
+            None => Url::parse_with_params(&format!("{base}/search.php"), [("s", artist)]),
+        }?;
+        let response = send(self.http.get(url)).await?.error_for_status()?;
+        let body: Value = response.json().await?;
+        let wanted = Some(artist.to_lowercase());
+        let found = body["artists"].as_array().into_iter().flatten().find(|a| {
+            let name = a["strArtist"].as_str().map(str::to_lowercase);
+            music_brainz_id.is_some() || name == wanted
+        });
+        let banner = found.and_then(|a| a["strArtistFanart"].as_str());
+        Ok(banner.unwrap_or_default().into())
+    }
+}
+
+pub fn cache_dir(kind: &str) -> PathBuf {
+    crate::config::dir("cache").join("navify").join(kind)
+}
+
+pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let files = entries.flat_map(|entry| match (entry.path(), entry.metadata()) {
+        (path, Ok(meta)) if meta.is_dir() => cache_files(&path),
+        (path, Ok(meta)) => {
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            vec![(path, modified, meta.len())]
+        }
+        _ => Vec::new(),
+    });
+    files.collect()
+}
+
+pub const THUMB: u32 = 192;
+
+pub fn prune(dir: &Path, max_bytes: u64) {
+    let mut files = cache_files(dir);
+    let thumb = format!("-{THUMB}");
+    files.sort_by_key(|(path, modified, _)| (path.to_string_lossy().ends_with(&thumb), *modified));
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
+    for (path, modified, size) in files {
+        let remove = match path.extension() == Some("tmp".as_ref()) {
+            true => modified < hour_ago,
+            false => total > max_bytes,
+        };
+        if remove && std::fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+fn cover_id(key: &str) -> &str {
+    if let Some(start) = key.find("https://") {
+        return &key[start..];
+    }
+    let banner = key.strip_prefix('b').and_then(|rest| rest.split_once(':'));
+    let banner = banner.filter(|(aspect, _)| aspect.parse::<f32>().is_ok());
+    let id = banner.map_or(key, |(_, id)| id);
+    let id = id.strip_prefix("w:").unwrap_or(id);
+    id.strip_prefix("o:").unwrap_or(id)
+}

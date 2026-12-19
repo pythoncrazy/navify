@@ -1,0 +1,200 @@
+use iced::Size;
+use window::{Mode, set_mode};
+
+use super::*;
+
+const MIN_SIZE: Size = Size::new(800.0, 600.0);
+
+#[derive(Default)]
+pub(super) struct Window {
+    pub(super) id: Option<window::Id>,
+    stays: bool,
+    in_tray: bool,
+    pub(super) size: Option<(f32, f32)>,
+}
+
+impl App {
+    pub(super) fn open(&mut self, minimize: bool) -> Task<Message> {
+        use window::raw_window_handle::RawWindowHandle;
+        let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
+        let (width, height) = (png.width(), png.height());
+        let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), width, height);
+        let st = &self.cfg.settings;
+        let size = Size::new(st.window.0, st.window.1).max(MIN_SIZE);
+        let (id, open) = window::open(window::Settings {
+            size: size * (1.0 / self.scale()),
+            min_size: Some(MIN_SIZE),
+            exit_on_close_request: false,
+            visible: !(minimize && (st.tray || st.min_tray)),
+            icon: Some(icon.expect("the bundled icon has a valid size")),
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "navify".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        self.window.id = Some(id);
+        let scrolls = self.keep_scrolls();
+        let handle = open.then(|id| {
+            window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => (h.hwnd.get(), true),
+                Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => (0, true),
+                _ => (0, false),
+            })
+        });
+        let opened = handle.map(move |(hwnd, stays)| {
+            task(move |a| {
+                a.window.stays = stays;
+                a.opened(id, hwnd, minimize)
+            })
+        });
+        opened.chain(scrolls)
+    }
+
+    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool) -> Effect {
+        if self.window.id != Some(id) {
+            return None;
+        }
+        if self.tray.is_none() {
+            match crate::tray::spawn(CH.0.clone()) {
+                Ok((tray, host)) => (self.tray, self.tray_host) = (Some(tray), host),
+                Err(e) => eprintln!("The tray icon is not available. {e}"),
+            }
+        }
+        let no_media = self.media.is_none();
+        let media = no_media.then(|| self.media_init(hwnd)).flatten();
+        let st = &self.cfg.settings;
+        let to_tray = self.tray_host && (st.tray || st.min_tray);
+        let minimize = minimize.then(|| {
+            if to_tray {
+                return self.hide();
+            }
+            self.hidden = true;
+            Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
+        });
+        batch![minimize.flatten(), media, self.maximize(id)]
+    }
+
+    pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
+        use window::Event as E;
+        match event {
+            E::Focused => self.hidden = false,
+            E::Unfocused => {
+                self.recording = None;
+                (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
+                DOWN.store(false, Relaxed);
+                let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
+                return Some(check.map(move |minimized| match minimized {
+                    Some(true) => Message::Minimized(id),
+                    _ => Message::Noop,
+                }));
+            }
+            E::CloseRequested => return self.close_window(),
+            E::Opened { size, .. } | E::Resized(size) => {
+                let resize =
+                    move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
+                return Some(window::is_maximized(id).map(resize));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub(super) fn resized(&mut self, width: f32, height: f32, maximized: bool) -> Effect {
+        if width <= 100.0 || height <= 100.0 {
+            return None;
+        }
+        let size = (width * self.scale(), height * self.scale());
+        if !self.full {
+            self.cfg.settings.maximized = maximized;
+        }
+        if self.full || maximized {
+            self.window.size = Some(size);
+        } else {
+            (self.window.size, self.cfg.settings.window) = (None, size);
+        }
+        for (_, view_height) in self.scrolls.values_mut() {
+            *view_height = height - BARS;
+        }
+        Some(self.disc_load())
+    }
+
+    pub(super) fn hide(&mut self) -> Effect {
+        let (id, full) = (self.window.id?, self.full);
+        (self.hidden, self.full, self.window.size) = (true, false, None);
+        (self.recording, self.hover, self.window.in_tray) = (None, None, true);
+        let hide = match self.window.stays {
+            true => set_mode(id, Mode::Hidden),
+            false => window::close(id),
+        };
+        self.window.id.take_if(|_| !self.window.stays);
+        let keep = move |maximized| {
+            task(move |a| {
+                a.cfg.settings.maximized = either(full, a.cfg.settings.maximized, maximized);
+                a.persist()
+            })
+        };
+        let hide = window::is_maximized(id).map(keep).chain(hide);
+        batch![Some(hide), self.keep_scrolls(), self.save()]
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn tray_host_changed(&mut self, on: bool) -> Effect {
+        self.tray_host = on;
+        (!on && self.window.in_tray).then(|| self.show_window())
+    }
+
+    pub(super) fn show_window(&mut self) -> Task<Message> {
+        (self.hidden, self.window.in_tray) = (false, false);
+        let Some(id) = self.window.id else {
+            return self.open(false);
+        };
+        let show = self.window.stays && !self.full;
+        Task::batch(show.then(|| set_mode(id, Mode::Windowed)))
+            .chain(window::minimize(id, false))
+            .chain(Task::batch(self.maximize(id)))
+            .chain(window::gain_focus(id))
+    }
+
+    fn maximize(&self, id: window::Id) -> Effect {
+        let on = self.cfg.settings.maximized;
+        on.then(|| window::maximize(id, true))
+    }
+
+    pub(super) fn close_window(&mut self) -> Effect {
+        match self.cfg.settings.tray && self.tray_host {
+            true => self.hide(),
+            false => self.quit(),
+        }
+    }
+
+    pub(super) fn quit(&mut self) -> Effect {
+        let save = self.save();
+        let player = self.player.take();
+        let audio = player.map(|p| Task::perform(p.shutdown(), |()| Message::Noop));
+        self.media = None;
+        let done = Task::batch(audio.into_iter().chain(save)).collect();
+        let late = later(3.0, Message::Noop).then(|_| iced::exit());
+        batch![done.then(|_| iced::exit()), late]
+    }
+
+    pub(super) fn save(&mut self) -> Effect {
+        let queue = self.save_queue();
+        let cache = self.cache.clone();
+        let pages = self.save_snapshot("data", 0, String::new(), || saved_pages(cache));
+        let (hash, sync) = (queue_hash(&self.queue), self.cfg.settings.queue_sync);
+        let order = self.shuffle.clone().filter(|o| sync && !o.is_empty());
+        let order =
+            order.and_then(|o| self.save_snapshot("order", 0, String::new(), move || (hash, o)));
+        batch![queue, self.persist(), pages, order]
+    }
+
+    pub fn set_full(&mut self, on: bool) -> Effect {
+        self.full = on;
+        self.window.size.take_if(|_| !on);
+        let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
+        let lists = (!on).then(|| self.keep_scrolls());
+        batch![self.window.id.map(|id| set_mode(id, mode)), lists]
+    }
+}

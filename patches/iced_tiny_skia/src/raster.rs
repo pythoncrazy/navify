@@ -1,134 +1,11 @@
-use crate::core::image as raster;
-use crate::core::{Rectangle, Size};
-use crate::graphics;
+use crate::core::image::{Allocation, Error, Handle, Id, allocate};
+use crate::core::{Rectangle, Size, Transformation};
+use crate::engine::{clipped, into_pixel, into_transform, round, rounded};
+use crate::graphics::{self, Image};
 
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::hash_map;
-
-#[derive(Debug)]
-pub struct Pipeline {
-    cache: RefCell<Cache>,
-}
-
-impl Pipeline {
-    pub fn new() -> Self {
-        Self {
-            cache: RefCell::new(Cache::default()),
-        }
-    }
-
-    pub fn load(
-        &self,
-        handle: &raster::Handle,
-    ) -> Result<raster::Allocation, raster::Error> {
-        let mut cache = self.cache.borrow_mut();
-        let image = cache.allocate(handle)?;
-
-        #[allow(unsafe_code)]
-        Ok(unsafe {
-            raster::allocate(handle, Size::new(image.width, image.height))
-        })
-    }
-
-    pub fn dimensions(&self, handle: &raster::Handle) -> Option<Size<u32>> {
-        let mut cache = self.cache.borrow_mut();
-        let image = cache.allocate(handle).ok()?;
-
-        Some(Size::new(image.width, image.height))
-    }
-
-    pub fn draw(
-        &mut self,
-        handle: &raster::Handle,
-        filter_method: raster::FilterMethod,
-        bounds: Rectangle,
-        opacity: f32,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        transform: tiny_skia::Transform,
-        clip: Option<(&mut tiny_skia::Mask, Rectangle)>,
-    ) {
-        let mut cache = self.cache.borrow_mut();
-
-        let Ok(entry) = cache.allocate(handle) else {
-            return;
-        };
-
-        // An upright image is scaled one time to its display size and
-        // then copied to whole pixels. The edges are rounded, so the copy
-        // stays inside the bounds of the image.
-        let edge =
-            |at: f32, scale: f32, move_by: f32| (at * scale + move_by).round();
-        let (sx, sy, tx, ty) =
-            (transform.sx, transform.sy, transform.tx, transform.ty);
-        let (x, y) = (edge(bounds.x, sx, tx), edge(bounds.y, sy, ty));
-        let width = edge(bounds.x + bounds.width, sx, tx) - x;
-        let height = edge(bounds.y + bounds.height, sy, ty) - y;
-
-        if !transform.has_skew()
-            && filter_method == raster::FilterMethod::Linear
-            && width >= 1.0
-            && height >= 1.0
-            && width as u32 <= entry.width
-            && height as u32 <= entry.height
-            && let Some(scaled) = entry.fit(handle, width as u32, height as u32)
-        {
-            let (x, y) = (x as i32, y as i32);
-
-            if opacity >= 1.0 {
-                let area = clip.map(|c| crate::engine::area(c.1));
-                return crate::text::blit(pixels, x, y, scaled, 1.0, area);
-            }
-            let clip_mask = clip.map(|(m, b)| &*crate::engine::clip(m, b));
-
-            return pixels.draw_pixmap(
-                x,
-                y,
-                scaled,
-                &tiny_skia::PixmapPaint {
-                    opacity,
-                    ..Default::default()
-                },
-                tiny_skia::Transform::identity(),
-                clip_mask,
-            );
-        }
-
-        entry.keep = true;
-        let clip_mask = clip.map(|(m, b)| &*crate::engine::clip(m, b));
-
-        let Some(image) = entry.image(handle) else {
-            return;
-        };
-
-        let width_scale = bounds.width / image.width() as f32;
-        let height_scale = bounds.height / image.height() as f32;
-
-        let transform = transform.pre_scale(width_scale, height_scale);
-
-        let quality = match filter_method {
-            raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
-            raster::FilterMethod::Nearest => tiny_skia::FilterQuality::Nearest,
-        };
-
-        pixels.draw_pixmap(
-            (bounds.x / width_scale) as i32,
-            (bounds.y / height_scale) as i32,
-            image,
-            &tiny_skia::PixmapPaint {
-                quality,
-                opacity,
-                ..Default::default()
-            },
-            transform,
-            clip_mask,
-        );
-    }
-
-    pub fn trim_cache(&mut self) {
-        self.cache.borrow_mut().trim();
-    }
-}
+use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. A partial redraw thus keeps the covers that are on screen but
@@ -137,190 +14,190 @@ impl Pipeline {
 const AGE: u64 = 30;
 
 #[derive(Debug, Default)]
+pub struct Pipeline {
+    cache: RefCell<Cache>,
+}
+
+#[derive(Debug, Default)]
 struct Cache {
-    entries: FxHashMap<raster::Id, (u64, Option<Entry>)>,
+    entries: FxHashMap<Id, (u64, Option<Entry>)>,
     frame: u64,
-}
-
-impl Cache {
-    pub fn allocate(
-        &mut self,
-        handle: &raster::Handle,
-    ) -> Result<&mut Entry, raster::Error> {
-        let frame = self.frame;
-
-        if let hash_map::Entry::Vacant(entry) = self.entries.entry(handle.id())
-        {
-            match decode(handle) {
-                Ok((width, height, pixels)) => {
-                    let _ = entry.insert((
-                        frame,
-                        Some(Entry {
-                            width,
-                            height,
-                            pixels,
-                            scaled: Vec::new(),
-                            keep: false,
-                            frame,
-                        }),
-                    ));
-                }
-                Err(raster::Error::Empty) => return Err(raster::Error::Empty),
-                Err(error) => {
-                    let _ = entry.insert((frame, None));
-
-                    return Err(error);
-                }
-            }
-        }
-
-        let (seen, entry) = self
-            .entries
-            .get_mut(&handle.id())
-            .expect("Image should be allocated");
-
-        *seen = frame;
-
-        let entry = entry.as_mut().ok_or(raster::Error::Empty)?;
-        entry.frame = frame;
-
-        Ok(entry)
-    }
-
-    fn trim(&mut self) {
-        let frame = self.frame;
-
-        self.entries.retain(|_, (seen, _)| *seen + AGE > frame);
-
-        for entry in self.entries.values_mut().filter_map(|e| e.1.as_mut()) {
-            entry.scaled.retain(|s| s.1 + AGE > frame);
-
-            if !entry.keep {
-                entry.pixels = Vec::new();
-            }
-        }
-
-        self.frame += 1;
-    }
-}
-
-fn decode(
-    handle: &raster::Handle,
-) -> Result<(u32, u32, Vec<u32>), raster::Error> {
-    let image = graphics::image::load(handle)?;
-
-    if image.width() == 0 || image.height() == 0 {
-        return Err(raster::Error::Empty);
-    }
-
-    let pixels = image
-        .pixels()
-        .map(|pixel| {
-            let [r, g, b, a] = pixel.0;
-
-            bytemuck::cast(
-                tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
-            )
-        })
-        .collect();
-
-    Ok((image.width(), image.height(), pixels))
 }
 
 #[derive(Debug)]
 struct Entry {
-    width: u32,
-    height: u32,
-    pixels: Vec<u32>,
-    scaled: Vec<(tiny_skia::Pixmap, u64)>,
+    size: Size<u32>,
+    pixels: Option<Pixmap>,
+    scaled: Vec<(u64, Pixmap)>,
     keep: bool,
-    frame: u64,
+}
+
+impl Pipeline {
+    pub fn dimensions(&self, handle: &Handle) -> Result<Size<u32>, Error> {
+        Ok(self.cache.borrow_mut().entry(handle)?.size)
+    }
+
+    pub fn load(&self, handle: &Handle) -> Result<Allocation, Error> {
+        let size = self.dimensions(handle)?;
+
+        #[allow(unsafe_code)]
+        Ok(unsafe { allocate(handle, size) })
+    }
+
+    pub fn draw(
+        &mut self,
+        item: &Image,
+        scale: Transformation,
+        pixels: &mut PixmapMut<'_>,
+        clip: Rectangle,
+    ) {
+        let Image::Raster { image, bounds, .. } = item else {
+            unreachable!("only raster images enter the layer")
+        };
+        let physical = item.bounds() * scale;
+        if !physical.intersects(&clip) {
+            return;
+        }
+        let cache = self.cache.get_mut();
+        let frame = cache.frame;
+        let Ok(entry) = cache.entry(&image.handle) else {
+            return;
+        };
+
+        // The app draws round covers with round pixels, so a full circle needs
+        // no corners.
+        let target = round(*bounds * scale);
+        let side = target.width.min(target.height);
+        let radii = <[f32; 4]>::from(image.border_radius * scale.scale_factor())
+            .map(|r| if r < side / 2.0 { r } else { 0.0 });
+
+        // An upright image is scaled one time to its display size and
+        // then copied to whole pixels.
+        let (width, height) = (target.width as u32, target.height as u32);
+        let upright = image.rotation.0 == 0.0 && side >= 1.0;
+        if upright && width <= entry.size.width && height <= entry.size.height {
+            let Some(scaled) = entry.fit(&image.handle, (width, height), frame) else {
+                return;
+            };
+            return rounded(pixels, target, radii, |pixels| {
+                let (x, y) = (target.x as i32, target.y as i32);
+                crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
+            });
+        }
+
+        entry.keep = true;
+        let Some(source) = entry.source(&image.handle) else {
+            return;
+        };
+        let center = physical.center();
+        let angle = image.rotation.0.to_degrees();
+        let transform = into_transform(scale)
+            .post_rotate_at(angle, center.x, center.y)
+            .pre_translate(bounds.x, bounds.y)
+            .pre_scale(
+                bounds.width / source.width() as f32,
+                bounds.height / source.height() as f32,
+            );
+        rounded(pixels, target, radii, |pixels| {
+            clipped(pixels, physical, clip, |pixels| {
+                let paint = smooth(image.opacity);
+                pixels.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+            });
+        });
+    }
+
+    pub fn trim_cache(&mut self) {
+        let Cache { entries, frame } = self.cache.get_mut();
+        entries.retain(|_, (seen, entry)| {
+            if let Some(entry) = entry {
+                entry.scaled.retain(|(used, _)| used + AGE > *frame);
+                if !std::mem::take(&mut entry.keep) {
+                    entry.pixels = None;
+                }
+            }
+            *seen + AGE > *frame
+        });
+        *frame += 1;
+    }
+}
+
+impl Cache {
+    fn entry(&mut self, handle: &Handle) -> Result<&mut Entry, Error> {
+        let load = || {
+            let pixels = decode(handle)?;
+            Some(Entry {
+                size: Size::new(pixels.width(), pixels.height()),
+                pixels: Some(pixels),
+                scaled: Vec::new(),
+                keep: false,
+            })
+        };
+        let entry = self.entries.entry(handle.id());
+        let (seen, entry) = entry.or_insert_with(|| (0, load()));
+        *seen = self.frame;
+        entry.as_mut().ok_or(Error::Empty)
+    }
 }
 
 impl Entry {
-    fn image(
-        &mut self,
-        handle: &raster::Handle,
-    ) -> Option<tiny_skia::PixmapRef<'_>> {
-        if self.pixels.is_empty() {
-            let (width, height, pixels) = decode(handle).ok()?;
-
-            if (width, height) != (self.width, self.height) {
-                self.scaled.clear();
-            }
-
-            (self.width, self.height, self.pixels) = (width, height, pixels);
+    fn source(&mut self, handle: &Handle) -> Option<&Pixmap> {
+        if self.pixels.is_none() {
+            self.pixels = decode(handle);
         }
-
-        tiny_skia::PixmapRef::from_bytes(
-            bytemuck::cast_slice(&self.pixels),
-            self.width,
-            self.height,
-        )
+        self.pixels.as_ref()
     }
 
-    fn fit(
-        &mut self,
-        handle: &raster::Handle,
-        width: u32,
-        height: u32,
-    ) -> Option<tiny_skia::PixmapRef<'_>> {
-        let frame = self.frame;
-        let size = |s: &tiny_skia::Pixmap| (s.width(), s.height());
-
-        if let Some(at) = self
+    fn fit(&mut self, handle: &Handle, wanted: (u32, u32), frame: u64) -> Option<&Pixmap> {
+        let size = |image: &Pixmap| (image.width(), image.height());
+        let found = self
             .scaled
             .iter()
-            .position(|s| size(&s.0) == (width, height))
-        {
-            self.scaled[at].1 = frame;
-
-            return Some(self.scaled[at].0.as_ref());
-        }
-
-        let resize = |from: tiny_skia::PixmapRef<'_>, w: u32, h: u32| {
-            let mut to = tiny_skia::Pixmap::new(w, h)?;
-
-            to.draw_pixmap(
-                0,
-                0,
-                from,
-                &tiny_skia::PixmapPaint {
-                    quality: tiny_skia::FilterQuality::Bilinear,
-                    ..Default::default()
-                },
-                tiny_skia::Transform::from_scale(
-                    w as f32 / from.width() as f32,
-                    h as f32 / from.height() as f32,
-                ),
-                None,
-            );
-
-            Some(to)
-        };
-
-        // Halve the image while the half is not smaller than the target,
-        // so the last bilinear step reduces by two times at most.
-        let image = self.image(handle)?;
-        let mut half: Option<tiny_skia::Pixmap> = None;
-
-        loop {
-            let from = half.as_ref().map_or(image, |h| h.as_ref());
-            let (w, h) = (from.width() / 2, from.height() / 2);
-
-            if w < width || h < height {
-                break;
+            .position(|(_, copy)| size(copy) == wanted);
+        let at = match found {
+            Some(at) => at,
+            None => {
+                let mut half: Option<Pixmap> = None;
+                while half.as_ref().map(size) != Some(wanted) {
+                    let from = match &half {
+                        Some(half) => half,
+                        None => self.source(handle)?,
+                    };
+                    let (w, h) = (from.width() / 2, from.height() / 2);
+                    let (w, h) = match w < wanted.0 || h < wanted.1 {
+                        true => wanted,
+                        false => (w, h),
+                    };
+                    let mut to = Pixmap::new(w, h)?;
+                    let (x, y) = (from.width() as f32, from.height() as f32);
+                    let scale = Transform::from_scale(w as f32 / x, h as f32 / y);
+                    to.draw_pixmap(0, 0, from.as_ref(), &smooth(1.0), scale, None);
+                    half = Some(to);
+                }
+                self.scaled.truncate(2);
+                self.scaled.insert(0, (frame, half?));
+                0
             }
-
-            half = Some(resize(from, w, h)?);
-        }
-
-        let from = half.as_ref().map_or(image, |h| h.as_ref());
-        let scaled = resize(from, width, height)?;
-
-        self.scaled.truncate(2);
-        self.scaled.insert(0, (scaled, frame));
-
-        Some(self.scaled[0].0.as_ref())
+        };
+        self.scaled[at].0 = frame;
+        Some(&self.scaled[at].1)
     }
+}
+
+fn smooth(opacity: f32) -> PixmapPaint {
+    PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        opacity,
+        ..Default::default()
+    }
+}
+
+fn decode(handle: &Handle) -> Option<Pixmap> {
+    let image = graphics::image::load(handle).ok()?;
+    let size = IntSize::from_wh(image.width(), image.height())?;
+    let mut data: Vec<u8> = image.into_raw().into();
+    data.truncate(size.width() as usize * size.height() as usize * 4);
+    for pixel in data.as_chunks_mut::<4>().0 {
+        *pixel = into_pixel(*pixel);
+    }
+    Pixmap::from_vec(data, size)
 }

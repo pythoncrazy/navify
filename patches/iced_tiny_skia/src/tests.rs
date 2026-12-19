@@ -1,0 +1,48 @@
+use super::text::Pipeline;
+use crate::core::alignment::Vertical;
+use crate::core::text::{Alignment, Paragraph as _};
+use crate::core::{Color, Font, Pixels, Point, Rectangle, Size, Text as CoreText, Transformation};
+use crate::graphics::text::{Paragraph, font_system};
+
+#[test]
+fn partial_redraw_does_not_darken_the_first_letter() {
+    let bytes = include_bytes!("../../../assets/fonts/Figtree-Regular.ttf");
+    font_system()
+        .write()
+        .expect("font system")
+        .load_font(bytes.as_slice().into());
+    let text = Paragraph::with_text(CoreText {
+        content: "Jan 1, 2025",
+        bounds: Size::new(160., 32.),
+        size: Pixels(14.),
+        font: Font::with_name("Figtree"),
+        line_height: Default::default(),
+        align_x: Alignment::Left,
+        align_y: Vertical::Top,
+        shaping: Default::default(),
+        wrapping: Default::default(),
+    });
+    let mut frame = tiny_skia::Pixmap::new(200, 48).expect("frame");
+    let pos = Point::new(20.75, 8.);
+    let paragraph = crate::graphics::Text::Paragraph {
+        paragraph: text.downgrade(),
+        position: pos,
+        color: Color::WHITE,
+        clip_bounds: Rectangle::INFINITE,
+        transformation: Transformation::IDENTITY,
+    };
+    let clip = Rectangle::new(Point::new(21., 8.), Size::new(160., 32.));
+    Pipeline::default().draw(
+        &paragraph,
+        Transformation::IDENTITY,
+        &mut frame.as_mut(),
+        clip,
+    );
+    assert!(frame.pixels().iter().any(|p| p.alpha() > 0));
+    assert!(
+        frame
+            .pixels()
+            .chunks_exact(200)
+            .all(|row| row[..21].iter().all(|p| p.alpha() == 0))
+    );
+}

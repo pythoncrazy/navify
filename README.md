@@ -1,205 +1,90 @@
-<p align="center">
-  <img src="assets/navify.svg" width="96" height="96" alt="Navify logo">
-</p>
+# <img src="assets/navify.svg" width="36" alt=""> Navify
 
-<h1 align="center">Navify</h1>
+Navify plays music from your [Navidrome](https://www.navidrome.org/) or [OpenSubsonic](https://opensubsonic.net/) server on Linux, macOS, and Windows.
 
-<p align="center">
-  A desktop music player for Navidrome and OpenSubsonic servers.<br>
-  It looks like Spotify. It uses few resources. It runs on Linux, macOS, and Windows.
-</p>
+[Get started](#get-started) · [Keyboard shortcuts](#keyboard-shortcuts) · [Package sizes](#package-sizes) · [Development](docs/development.md)
 
-<p align="center">
-  <a href="https://github.com/pythoncrazy/navify/actions/workflows/ci.yml"><img src="https://github.com/pythoncrazy/navify/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/pythoncrazy/navify/releases"><img src="https://img.shields.io/github/v/release/pythoncrazy/navify?include_prereleases" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License"></a>
-</p>
+![Navify with a demo library on the left, albums in the center, and the current song on the right](docs/screenshot.png)
 
-<p align="center">
-  <img src="docs/screenshot.png" alt="Navify shows the home page of a demo library, the library panel, and the Now Playing panel">
-</p>
+- **Find music.** Search for songs, albums, and artists. Browse genres, folders, and similar artists.
+- **Control playback.** Use gapless playback, crossfade, and ReplayGain. Set a bit rate limit for slow connections.
+- **Follow the lyrics.** Select a line to play that part of the song.
+- **Manage your queue.** Drag songs to change their order. Save the queue on your server or add songs to a playlist.
+- **Listen in the background.** Use media keys or the system tray. Your server can send your listening history to Last.fm or ListenBrainz.
 
-## Features
+## Get started
 
-- **Playback:** gapless playback, crossfade, ReplayGain (track or album), and fast seek.
-  Navify can ask the server to transcode to a different format or a lower bit rate.
-- **Library:** albums, artists, songs, playlists, genres, folders, and liked songs.
-  Long lists load in pages of 100 as you scroll.
-- **Search:** one search box for songs, artists, and albums, with genre tiles to browse.
-- **Artists:** popular songs, discography, similar artists, and artist radio.
-- **Lyrics:** synced lyrics follow the song. When you scroll, the lyrics stop and a button
-  takes you back to the current line. Click a line to go to that time.
-- **Queue:** play next, add to queue, shuffle, and repeat. Navify can save the queue on the server.
-- **Playlists:** make, rename, change, and delete playlists.
-- **Scrobble:** Navify sends plays to the server, which can send them to Last.fm or ListenBrainz.
-- **System:** media keys, MPRIS on Linux, the media overlay on Windows, and Now Playing on macOS.
-  An optional tray icon keeps Navify open when you close the window.
-- **Layout:** drag the edges of the library panel and the right panel to change their width.
-- **Resources:** no CPU use when paused, a small memory footprint, and a small binary.
-  Covers are kept in a disk cache.
+Navify 0.1.0 is a draft. [Build from source](#build-from-source) if [Releases](https://github.com/pythoncrazy/navify/releases) has no package for your system.
 
-## Size
+| System | Package | Installation |
+| --- | --- | --- |
+| Debian or Ubuntu | `.deb` for amd64 or arm64 | Run `sudo apt install ./navify_*.deb` in a directory with only the selected package. |
+| Arch Linux | `PKGBUILD-<target>` and matching `.tar.gz` | Put both files in one directory. Rename the first file to `PKGBUILD`. Run `makepkg -si`. |
+| Other Linux | `.AppImage` for x86_64 or aarch64 | Make the file executable with `chmod +x`. Open it. |
+| Windows | `x64-setup.exe` | Run the installer. |
+| macOS | `.dmg` for Apple silicon (aarch64) or Intel (x64) | Open the disk image. Drag Navify to Applications. |
 
-This table compares the Navify 0.1.0 files with the files of Feishin 1.17.0, an Electron player for the same servers.
+The Windows and macOS packages have no signature. Check your file against `SHA256SUMS` in the release.
 
-| System | Navify download | Navify installed | Feishin download | Feishin installed |
-| --- | --- | --- | --- | --- |
-| Linux x86_64 | 6.7 MB (deb) | 14.6 MB | 172 MB (deb) | 628 MB |
-| Linux arm64 | 6.1 MB (deb) | 12.2 MB | 167 MB (deb) | 633 MB |
-| Windows x64 | 5.6 MB (setup) | 11.6 MB | 187 MB (setup) | 675 MB |
-| macOS Apple silicon | 4.9 MB (dmg) | 9.5 MB | 214 MB (dmg) | 589 MB |
-| macOS Intel | 5.6 MB (dmg) | 11.4 MB | 222 MB (dmg) | 597 MB |
-
-## Keyboard shortcuts
-
-On macOS, use Cmd in place of Ctrl. You can change the shortcuts in Settings.
-Ctrl+/ shows all of them.
-
-| Keys | Action |
-| --- | --- |
-| Space | Play or pause |
-| Ctrl+Left, Ctrl+Right | Previous or next song |
-| Shift+Left, Shift+Right | Go back or forward 5 seconds |
-| Ctrl+Up, Ctrl+Down | Volume up or down |
-| Ctrl+K | Search |
-| Ctrl+F | Find in the playlist or in Settings |
-| Ctrl+Alt+F | Find in Your Library |
-| Ctrl+A | Select all songs |
-| Ctrl+N | Make a playlist |
-| Ctrl+S | Shuffle on or off |
-| Ctrl+R | Repeat off, all, or one |
-| Alt+Left, Alt+Right | Go back or forward a page |
-| Alt+Shift+H | Home |
-| Alt+Shift+S | Liked Songs |
-| Alt+Shift+J | Now Playing panel |
-| Alt+Shift+Q | Queue panel |
-| Alt+Shift+L | Collapse or expand the library |
-| Alt+Shift+B | Like the current song |
-| Ctrl+, | Settings |
-| Ctrl+/ | Keyboard shortcuts |
-| Ctrl+W | Close the window (Navify stays in the tray when the tray is on) |
-| Ctrl+Q | Quit |
-| Alt+Shift+F6 | Log out |
-
-## Install
-
-Download a file for your system from the
-[releases page](https://github.com/pythoncrazy/navify/releases).
-
-| System | File |
-| --- | --- |
-| Debian, Ubuntu | `navify_<version>_amd64.deb` or `_arm64.deb` |
-| Arch Linux | `PKGBUILD-<target>` with `navify_<version>_x86_64.tar.gz` or `_aarch64.tar.gz` |
-| Other Linux | `navify_<version>_x86_64.AppImage` or `_aarch64.AppImage` |
-| Windows | `navify_<version>_x64-setup.exe` |
-| macOS | `Navify_<version>_aarch64.dmg` (Apple silicon) or `_x64.dmg` (Intel) |
-
-`SHA256SUMS` contains the checksums of all files.
+Open Navify. Enter your server address, username, and password. Select **Log In**.
+If you select **Remember password**, Navify stores the password in your system keyring.
 
 ### Linux
 
-Install the `.deb` with `sudo apt install ./navify_<version>_amd64.deb`.
-For Arch Linux, put the `PKGBUILD-<target>` and the `.tar.gz` in one directory.
-Change the name of `PKGBUILD-<target>` to `PKGBUILD`, then run `makepkg -si`.
+Navify needs ALSA and D-Bus. It uses Wayland when available.
+On X11 without DRI3, Navify selects software rendering unless you specify a renderer.
 
-On other systems, make the AppImage executable with `chmod +x` and start it.
-To add the menu entry and the icons to `~/.local/share`, run the AppImage with `--install` one time.
+For background playback, enable the system tray in **Settings**. GNOME needs the AppIndicator extension.
+Run the AppImage with `--install` to add Navify to the applications menu.
 
-The program needs ALSA and D-Bus. Navify uses Wayland or X11.
-On desktops that do not draw title bars for Wayland windows, such as GNOME,
-Navify uses X11 to get the system title bar. You can change this in the settings.
+## Keyboard shortcuts
 
-The tray icon needs a StatusNotifierItem host. KDE, XFCE, Cinnamon, and waybar have one.
-On GNOME, install the AppIndicator extension.
+Press `Ctrl+/` to see all shortcuts. Change them in **Settings**. On macOS, use `Cmd` instead of `Ctrl`.
 
-### Windows
+| Action | Default keys |
+| --- | --- |
+| Play or pause | `Space` |
+| Previous or next track | `Ctrl+Left` or `Ctrl+Right` |
+| Seek back or forward 5 seconds | `Shift+Left` or `Shift+Right` |
+| Search | `Ctrl+K` |
+| Open Settings | `Ctrl+,` |
+| Close the window and keep playing if the tray is on | `Ctrl+W` |
+| Quit Navify | `Ctrl+Q` |
 
-Run the setup file. Windows SmartScreen can show a warning because the file has no signature.
-Click "More info", then "Run anyway".
+## Package sizes
 
-### macOS
+The [Navify 0.1.0](https://github.com/pythoncrazy/navify/tree/v0.1.0) draft downloads are **96.1% to 97.7% smaller** than the corresponding [Feishin 1.17.0](https://github.com/jeffvli/feishin/releases/tag/v1.17.0) downloads.
 
-Open the `.dmg` and move Navify to Applications. The app has no signature.
-Before the first start, run this command:
+| System | Navify download | Feishin download | Navify unpacked | Feishin unpacked |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x86_64 | 6.74 MB | 172.42 MB | 14.62 MB | 628.32 MB |
+| Linux arm64 | 6.11 MB | 167.40 MB | 12.25 MB | 633.21 MB |
+| Windows x64 | 5.58 MB | 187.00 MB | 11.58 MB | 675.27 MB |
+| macOS Apple silicon | 4.93 MB | 214.44 MB | 9.52 MB | 588.97 MB |
+| macOS Intel | 5.58 MB | 221.65 MB | 11.44 MB | 597.01 MB |
 
-```sh
-xattr -dr com.apple.quarantine /Applications/Navify.app
-```
+Downloads are the `.deb`, `.exe`, and `.dmg` files. Unpacked sizes count regular files in the Debian package, Windows application, or macOS app bundle.
+They exclude installer tools, file system overhead, and user data. One MB is 1,000,000 bytes.
 
-## Build
+## Build from source
 
-1. Install Rust 1.90 or newer with [rustup](https://rustup.rs).
-2. On Linux, install the system libraries and the mold linker:
-   `sudo apt-get install libasound2-dev libdbus-1-dev pkg-config mold`
-   (Arch Linux: `sudo pacman -S alsa-lib dbus pkgconf mold`).
-3. Install sccache. Cargo uses it to keep compiled crates between builds:
+Install [Rust 1.90 or later](https://rustup.rs/). On Linux, install the build dependencies first:
 
-   ```sh
-   cargo install --locked sccache
-   ```
+- Debian or Ubuntu: `sudo apt install libasound2-dev libdbus-1-dev pkg-config mold`
+- Arch Linux: `sudo pacman -S alsa-lib dbus pkgconf mold`
 
-4. Build Navify and install it in `~/.cargo/bin`:
-
-   ```sh
-   cargo install --locked --path .
-   ```
-
-5. On Linux, run `navify --install` one time to add the menu entry and the icons.
-   `navify --version` shows the version.
-
-Use `cargo run` for fast development builds, and `cargo run --release` to run the release build.
-The release profile uses full LTO and one codegen unit, so a release build takes some minutes.
-`.cargo/config.toml` sets sccache, mold on Linux, and the bundled `rust-lld` linker on Windows.
-The development profile optimizes the dependencies, so the debug build plays audio at full speed.
-
-To make packages, install cargo-packager and run it after the release build:
+Run these commands from the repository root:
 
 ```sh
-cargo install --locked cargo-packager
-cargo packager --release -f deb,pacman -o dist
+cargo install --locked sccache
+cargo install --locked --path .
+navify
 ```
 
-## Development
+On Linux, `navify --install` adds the menu entry and icons. See the [development guide](docs/development.md) for tests and packaging.
 
-Install prek to run the git hooks:
+## License and credits
 
-```sh
-cargo install --locked prek
-prek install
-```
+[GPL-3.0-or-later](LICENSE) · [Local crate patches](patches/README.md) · [Figtree](assets/fonts/OFL.txt) · [Lucide](assets/fonts/LUCIDE-LICENSE.txt) · [Phosphor](assets/fonts/PHOSPHOR-LICENSE.txt)
 
-Run the checks before you commit:
-
-```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-prek run --all-files
-```
-
-Some tests use a Navidrome server. They have the `#[ignore]` attribute.
-Run them with `cargo test --workspace -- --include-ignored`.
-The live tests read `NAVIDROME_HOST`, `NAVIDROME_USERNAME`, and `NAVIDROME_PASSWORD` from `.env`.
-The tests that change data read `NAVIFY_TEST_LOCAL_URL`, `NAVIFY_TEST_LOCAL_USERNAME`,
-and `NAVIFY_TEST_LOCAL_PASSWORD`. A test fails when a value is missing.
-
-`cargo run --example logo` makes the logo files in `assets/`.
-
-## Release
-
-1. Set the new version in `Cargo.toml`.
-2. Push a tag with the same version, for example `v0.2.0`.
-3. The release workflow builds all packages and makes a draft release.
-4. Examine the draft and publish it.
-
-## AI notice
-
-Claude Opus 5.5, an AI model by Anthropic, wrote this project with human direction and review.
-
-## License
-
-GPL-3.0-or-later. See LICENSE.
-
-Bundled fonts: Figtree under the SIL OFL 1.1 (assets/fonts/OFL.txt),
-Lucide under the ISC license (assets/fonts/LUCIDE-LICENSE.txt),
-Phosphor under the MIT license (assets/fonts/PHOSPHOR-LICENSE.txt).
+Claude Opus 5.5 by Anthropic wrote the original code with human direction and review.

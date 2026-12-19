@@ -1,12 +1,15 @@
 use crate::core::{Color, Rectangle, Size};
+use crate::engine::round_out;
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
 use crate::graphics::{self, Shell, Viewport};
 use crate::{Layer, Renderer, Settings};
 
+use raw_window_handle::RawWindowHandle;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 pub struct Compositor {
     context: softbuffer::Context<Box<dyn compositor::Display>>,
@@ -14,13 +17,10 @@ pub struct Compositor {
 }
 
 pub struct Surface {
-    window: softbuffer::Surface<
-        Box<dyn compositor::Display>,
-        Box<dyn compositor::Window>,
-    >,
-    layer_stack: VecDeque<Vec<Layer>>,
-    background_color: Color,
+    window: softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>,
+    frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
+    x11: bool,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -36,7 +36,9 @@ impl crate::graphics::Compositor for Compositor {
     ) -> Result<Self, Error> {
         match backend {
             None | Some("tiny-skia") | Some("tiny_skia") => {
-                Ok(new(settings.into(), display))
+                let context = softbuffer::Context::new(Box::new(display) as _)
+                    .expect("Create softbuffer context");
+                Ok(Self { context, settings })
             }
             Some(backend) => Err(Error::GraphicsAdapterNotFound {
                 backend: "tiny-skia",
@@ -48,10 +50,7 @@ impl crate::graphics::Compositor for Compositor {
     }
 
     fn create_renderer(&self) -> Self::Renderer {
-        Renderer::new(
-            self.settings.default_font,
-            self.settings.default_text_size,
-        )
+        Renderer::new(self.settings.default_font, self.settings.default_text_size)
     }
 
     fn create_surface<W: compositor::Window + Clone>(
@@ -60,17 +59,17 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let window = softbuffer::Surface::new(
-            &self.context,
-            Box::new(window.clone()) as _,
-        )
-        .expect("Create softbuffer surface for window");
+        let x11 = window.window_handle().is_ok_and(|handle| {
+            matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+        });
+        let window = softbuffer::Surface::new(&self.context, Box::new(window) as _)
+            .expect("Create softbuffer surface for window");
 
         let mut surface = Surface {
             window,
-            layer_stack: VecDeque::new(),
-            background_color: Color::BLACK,
+            frames: VecDeque::new(),
             max_age: 0,
+            x11,
         };
 
         if width > 0 && height > 0 {
@@ -80,12 +79,7 @@ impl crate::graphics::Compositor for Compositor {
         surface
     }
 
-    fn configure_surface(
-        &mut self,
-        surface: &mut Self::Surface,
-        width: u32,
-        height: u32,
-    ) {
+    fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
         surface
             .window
             .resize(
@@ -94,7 +88,7 @@ impl crate::graphics::Compositor for Compositor {
             )
             .expect("Resize surface");
 
-        surface.layer_stack.clear();
+        surface.frames.clear();
     }
 
     fn information(&self) -> Information {
@@ -112,13 +106,71 @@ impl crate::graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
-        present(
-            renderer,
-            surface,
-            viewport,
-            background_color,
-            on_pre_present,
-        )
+        let physical_size = viewport.physical_size();
+
+        let mut buffer = surface
+            .window
+            .buffer_mut()
+            .map_err(|_| compositor::SurfaceError::Lost)?;
+
+        let age = buffer.age();
+        surface.max_age = surface.max_age.max(age);
+        surface.frames.truncate(surface.max_age as usize);
+        let scale = viewport.scale_factor();
+        let last = age
+            .checked_sub(1)
+            .and_then(|n| surface.frames.get(n as usize))
+            .filter(|(color, s, _)| *color == background_color && *s == scale)
+            .map(|(_, _, layers)| layers);
+        let bounds = Rectangle::with_size(viewport.logical_size());
+        let current = renderer.layers();
+        let changed = |old| damage::diff(old, current, |layer| vec![layer.bounds], Layer::damage);
+        let damage = last.map_or_else(|| vec![bounds], |old| changed(old));
+        let shown = match surface.frames.front() {
+            _ if age == 1 => damage.clone(),
+            Some((color, s, old)) if *color == background_color && *s == scale => changed(old),
+            _ => vec![bounds],
+        };
+        let physical = |damage: Vec<Rectangle>| {
+            let damage = damage.into_iter().map(|b| round_out(b * scale));
+            damage::group(damage.collect(), whole(physical_size))
+        };
+        let rects: Vec<_> = physical(shown)
+            .iter()
+            .filter_map(|r| {
+                Some(softbuffer::Rect {
+                    x: r.x as u32,
+                    y: r.y as u32,
+                    width: NonZeroU32::new(r.width as u32)?,
+                    height: NonZeroU32::new(r.height as u32)?,
+                })
+            })
+            .collect();
+        let layers = if damage.is_empty() {
+            last.expect("previous frame").clone()
+        } else {
+            Arc::from(current)
+        };
+        surface.frames.push_front((background_color, scale, layers));
+        if !damage.is_empty() {
+            let damage = physical(damage);
+
+            let mut frame = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut buffer),
+                physical_size.width,
+                physical_size.height,
+            )
+            .expect("valid frame dimensions");
+
+            renderer.draw(&mut frame, viewport, &damage, background_color);
+        }
+
+        on_pre_present();
+        let shown = match surface.x11 || rects.is_empty() {
+            true => buffer.present(),
+            false => buffer.present_with_damage(&rects),
+        };
+        shown.map_err(|_| compositor::SurfaceError::Lost)
     }
 
     fn screenshot(
@@ -131,89 +183,8 @@ impl crate::graphics::Compositor for Compositor {
     }
 }
 
-pub fn new(
-    settings: Settings,
-    display: impl compositor::Display,
-) -> Compositor {
-    #[allow(unsafe_code)]
-    let context = softbuffer::Context::new(Box::new(display) as _)
-        .expect("Create softbuffer context");
-
-    Compositor { context, settings }
-}
-
-pub fn present(
-    renderer: &mut Renderer,
-    surface: &mut Surface,
-    viewport: &Viewport,
-    background_color: Color,
-    on_pre_present: impl FnOnce(),
-) -> Result<(), compositor::SurfaceError> {
-    let physical_size = viewport.physical_size();
-
-    let mut buffer = surface
-        .window
-        .buffer_mut()
-        .map_err(|_| compositor::SurfaceError::Lost)?;
-
-    let last_layers = {
-        let age = buffer.age();
-
-        surface.max_age = surface.max_age.max(age);
-        surface.layer_stack.truncate(surface.max_age as usize);
-
-        if age > 0 {
-            surface.layer_stack.get(age as usize - 1)
-        } else {
-            None
-        }
-    };
-
-    let damage = last_layers
-        .and_then(|last_layers| {
-            (surface.background_color == background_color).then(|| {
-                damage::diff(
-                    last_layers,
-                    renderer.layers(),
-                    |layer| vec![layer.bounds],
-                    Layer::damage,
-                )
-            })
-        })
-        .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
-
-    if damage.is_empty() {
-        if let Some(last_layers) = last_layers {
-            surface.layer_stack.push_front(last_layers.clone());
-        }
-    } else {
-        surface.layer_stack.push_front(renderer.layers().to_vec());
-        surface.background_color = background_color;
-
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
-
-        let mut pixels = tiny_skia::PixmapMut::from_bytes(
-            bytemuck::cast_slice_mut(&mut buffer),
-            physical_size.width,
-            physical_size.height,
-        )
-        .expect("Create pixel map");
-
-        renderer.draw(
-            &mut pixels,
-            &mut tiny_skia::Mask::new(physical_size.width, physical_size.height)
-                .expect("Create clip mask"),
-            viewport,
-            &damage,
-            background_color,
-        );
-    }
-
-    on_pre_present();
-    buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+fn whole(size: Size<u32>) -> Rectangle {
+    Rectangle::with_size(Size::new(size.width as f32, size.height as f32))
 }
 
 pub fn screenshot(
@@ -222,44 +193,17 @@ pub fn screenshot(
     background_color: Color,
 ) -> Vec<u8> {
     let size = viewport.physical_size();
-
-    let mut offscreen_buffer: Vec<u32> =
-        vec![0; size.width as usize * size.height as usize];
-
-    let mut clip_mask = tiny_skia::Mask::new(size.width, size.height)
-        .expect("Create clip mask");
-
+    let mut pixels =
+        tiny_skia::Pixmap::new(size.width, size.height).expect("Create offscreen pixel map");
     renderer.draw(
-        &mut tiny_skia::PixmapMut::from_bytes(
-            bytemuck::cast_slice_mut(&mut offscreen_buffer),
-            size.width,
-            size.height,
-        )
-        .expect("Create offscreen pixel map"),
-        &mut clip_mask,
+        &mut pixels.as_mut(),
         viewport,
-        &[Rectangle::with_size(Size::new(
-            size.width as f32,
-            size.height as f32,
-        ))],
+        &[whole(size)],
         background_color,
     );
-
-    offscreen_buffer.iter().fold(
-        Vec::with_capacity(offscreen_buffer.len() * 4),
-        |mut acc, pixel| {
-            const A_MASK: u32 = 0xFF_00_00_00;
-            const R_MASK: u32 = 0x00_FF_00_00;
-            const G_MASK: u32 = 0x00_00_FF_00;
-            const B_MASK: u32 = 0x00_00_00_FF;
-
-            let a = ((A_MASK & pixel) >> 24) as u8;
-            let r = ((R_MASK & pixel) >> 16) as u8;
-            let g = ((G_MASK & pixel) >> 8) as u8;
-            let b = (B_MASK & pixel) as u8;
-
-            acc.extend([r, g, b, a]);
-            acc
-        },
-    )
+    let mut rgba = pixels.take();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    rgba
 }

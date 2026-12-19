@@ -1,0 +1,118 @@
+use super::*;
+
+const EDGE: f32 = 100.0;
+const LOAD_AHEAD: usize = 20;
+
+impl App {
+    pub(super) fn selected(&self, key: &str) -> bool {
+        matches!(&self.selection, Some((selected, _)) if selected == key)
+    }
+
+    pub(super) fn deselect(&mut self) {
+        self.selection = None;
+        self.picked.clear();
+    }
+
+    pub(crate) fn pick(&mut self, key: String, n: usize, mods: Modifiers) {
+        let same = self.selected(&key);
+        if same && mods.shift() {
+            self.picked = (self.anchor.min(n)..=self.anchor.max(n)).collect();
+        } else {
+            self.anchor = n;
+            if !(same && mods.command()) {
+                self.picked = [n].into();
+            } else if !self.picked.remove(&n) {
+                self.picked.insert(n);
+            }
+        }
+        self.selection = Some((key, n));
+    }
+
+    fn shown_rows(&self, key: &str) -> usize {
+        let popular = either(self.popular_all, 10, 5);
+        either(key.starts_with("artist:"), popular, usize::MAX)
+    }
+
+    pub(super) fn select_all(&mut self) -> Effect {
+        let (songs, _) = self.songs_of(&self.route)?;
+        let rows = songs.iter().take(self.shown_rows(&self.route)).enumerate();
+        self.picked = rows.filter(|(_, s)| !s.is_dir).map(|(i, _)| i).collect();
+        let first = self.picked.first().copied();
+        self.anchor = first.unwrap_or(0);
+        self.selection = first.map(|i| (self.route.clone(), i));
+        None
+    }
+
+    fn picked_songs(&self, key: &str) -> Vec<(usize, &Song)> {
+        let songs = self.songs_of(key).map(|(songs, _)| songs);
+        let song = |&i: &usize| Some((i, songs.as_ref()?.get(i)?));
+        self.picked.iter().filter_map(song).collect()
+    }
+
+    fn remove_picked(&self, key: &str) -> Option<Message> {
+        let server_row = |i: usize| self.playlist_rows(key).map_or(i, |rows| rows[i] as usize);
+        let rows = self.picked_songs(key).into_iter();
+        let rows = rows.map(|(i, s)| (server_row(i), s.id.clone()));
+        self.owns_playlist(key)
+            .then(|| Message::RemoveFromPlaylist(rows.collect()))
+    }
+
+    pub(super) fn delete_selected(&mut self) -> Effect {
+        let remove = self.remove_picked(&self.route);
+        self.handle(remove.filter(|_| self.selected(&self.route))?)
+    }
+
+    pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
+        if !self.selected(&key) || !self.picked.contains(&n) {
+            self.pick(key.clone(), n, Modifiers::empty());
+        }
+        let songs = self.picked_songs(&key).into_iter().map(|(_, s)| s);
+        let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
+        if songs.is_empty() {
+            return None;
+        }
+        let remove = self.remove_picked(&key);
+        let remove = remove.map(|remove| ("Remove from this playlist", remove));
+        self.open_menu(MenuKind::Song(songs, remove));
+        self.menu.as_mut()?.row = format!("{key}#{n}");
+        None
+    }
+
+    pub(super) fn move_selection(&mut self, up: bool, mods: Modifiers) -> Effect {
+        if self.menu.is_some() {
+            return Some(self.focus_move(up));
+        }
+        let (key, row) = self.selection.clone().filter(|_| self.modal.is_none())?;
+        let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
+        let len = songs.len().min(self.shown_rows(&key));
+        let (playable, row) = (|&i: &usize| !songs.at(i).is_dir, row.min(len - 1));
+        let next = match up {
+            true => (0..row).rev().find(playable),
+            false => (row + 1..len).find(playable),
+        };
+        let row = next.unwrap_or(row);
+        self.pick(key.clone(), row, mods);
+        if key != self.route {
+            return None;
+        }
+        let next_page = self.next_offset(&key);
+        let next_page = next_page.filter(|&loaded| row + LOAD_AHEAD >= loaded);
+        let more = next_page.and_then(|offset| self.request(&key, offset));
+        let headers = self.disc_headers(&key);
+        let headers = headers.map_or(0, |h| h.1.partition_point(|&(_, first)| first <= row));
+        let list = match key.split(':').next() {
+            Some("folder") => crate::pages::DIR_Y,
+            _ => crate::pages::list_y(self),
+        };
+        let top = list + (row + headers) as f32 * self.row_h();
+        let bottom = top + self.row_h();
+        let (offset, height) = (self.at.get(), self.scroll().1);
+        let target = match () {
+            _ if top < offset + EDGE => (top - EDGE).max(0.0),
+            _ if bottom > offset + height => (bottom - height).max(0.0),
+            _ => return more,
+        };
+        self.scrolls.insert(key, (target, height));
+        batch![more, self.scroll_to(target)]
+    }
+}

@@ -1,0 +1,2078 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+use serde_json::json;
+
+use super::*;
+use crate::api::{Server, parse};
+use crate::pages::banner;
+
+const MIX: &str = "playlist:p";
+
+fn song(id: &str) -> Song {
+    Song {
+        id: id.into(),
+        title: id.into(),
+        duration: 60.0,
+        ..Default::default()
+    }
+}
+
+fn item<T: crate::api::Data>(value: serde_json::Value) -> T {
+    parse(value).expect("an item")
+}
+
+fn songs(ids: &str) -> Vec<Song> {
+    ids.chars().map(|id| song(&id.to_string())).collect()
+}
+
+fn ids<'a>(songs: impl IntoIterator<Item = &'a Song>) -> String {
+    songs.into_iter().map(|s| &*s.id).collect()
+}
+
+fn playlist(id: &str, changed: &str) -> Playlist {
+    Playlist {
+        id: id.into(),
+        name: "Mix".into(),
+        changed: changed.into(),
+        ..Default::default()
+    }
+}
+
+fn lib(playlists: Vec<Playlist>, songs: Vec<Song>) -> Lib {
+    Lib {
+        playlists,
+        songs: Arc::new(songs),
+        ..Default::default()
+    }
+}
+
+fn albums(ids: std::ops::Range<usize>) -> Vec<Album> {
+    item(ids.map(|id| json!({"id": id.to_string()})).collect())
+}
+
+fn catalog(albums: Vec<Album>, songs: Vec<Song>) -> Option<Catalog> {
+    Some(Catalog::new("scan".into(), (vec![], albums, songs)))
+}
+
+fn test_app() -> App {
+    server_app("http://127.0.0.1:9".into(), false)
+}
+
+fn player_app() -> App {
+    App {
+        session: test_app().session,
+        cfg: Config::default(),
+        shuffle: None,
+        repeat: 0,
+        ..App::new()
+    }
+}
+
+fn server_app(url: String, native: bool) -> App {
+    let server = Server {
+        id: "x".into(),
+        url,
+        native,
+        ..Default::default()
+    };
+    App {
+        session: Some(Session::new(server)),
+        ..Default::default()
+    }
+}
+
+fn put(a: &mut App, key: &str, page: impl Any + Send + Sync) {
+    a.cache.insert(key.into(), (Instant::now(), Arc::new(page)));
+}
+
+fn loaded(a: &mut App, key: &str, page: impl Any + Send + Sync) {
+    loaded_at(a, key, 0, page);
+}
+
+fn loaded_at(a: &mut App, key: &str, offset: usize, page: impl Any + Send + Sync) {
+    drop(a.update(Message::Loaded(key.into(), offset, Ok(Arc::new(page)))));
+}
+
+fn send<const N: usize>(a: &mut App, messages: [Message; N]) -> &App {
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    a
+}
+
+fn star(kind: usize, ids: &[&str], on: bool) -> Message {
+    Message::Star(kind, ids.iter().map(|&id| id.into()).collect(), on)
+}
+
+fn key(combo: &str) -> Message {
+    Message::Key(combo.into(), false)
+}
+
+fn playing(a: &App) -> &str {
+    &a.current_song().expect("playing").id
+}
+
+fn queue(a: &App) -> String {
+    ids(a.queue.iter())
+}
+
+fn rows(a: &App, key: &str) -> String {
+    ids(a.songs_of(key).expect("a song list").0.iter())
+}
+
+fn cover(bytes: usize) -> Decoded {
+    let image = image::Handle::from_rgba(1, 1, vec![0; 4]);
+    (Some(Color::BLACK), image, bytes)
+}
+
+fn is_empty(task: Effect) -> bool {
+    task.is_none_or(|task| iced_test::runtime::task::into_stream(task).is_none())
+}
+
+async fn drain(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> bool) {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+    let mut actions = into_stream(task.into().expect("a task")).expect("a stream");
+    let run = async {
+        while let Some(action) = actions.next().await {
+            if let Action::Output(m) = action {
+                let _ = a.handle(m);
+                if done(a) {
+                    break;
+                }
+            }
+        }
+    };
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, run).await.expect("a reply");
+}
+
+async fn drain_all(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> bool) {
+    use iced::futures::{StreamExt, stream::SelectAll};
+    use iced_test::runtime::{Action, task::into_stream};
+    let mut actions = SelectAll::new();
+    actions.extend(into_stream(task.into().expect("a task")));
+    let run = async {
+        while let Some(action) = actions.next().await {
+            if let Action::Output(m) = action {
+                actions.extend(a.handle(m).and_then(into_stream));
+                if done(a) {
+                    break;
+                }
+            }
+        }
+    };
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, run).await.expect("a reply");
+}
+
+fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static) -> String {
+    let server = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", server.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let (mut client, reply) = (client.expect("client"), reply.clone());
+            std::thread::spawn(move || {
+                let mut head = [0; 4096];
+                let n = client.read(&mut head).expect("request");
+                let (status, body) = reply(&String::from_utf8_lossy(&head[..n]));
+                let n = body.len();
+                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {n}");
+                let kind = "Content-Type: application/json";
+                write!(client, "{head}\r\n{kind}\r\n\r\n{body}").expect("reply");
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn replies_apply_once_and_only_to_the_original_session() {
+    let mut app = test_app();
+    let session = app.session.clone().expect("a session");
+    let change = |a: &mut App| {
+        a.index += 1;
+        None
+    };
+    let done = reply(session.clone(), change);
+    let _ = app.handle(done.clone());
+    let _ = app.handle(done);
+    assert_eq!(app.index, 1);
+    let late = reply(session.clone(), change);
+    app.session = Some(Session::new(session.server));
+    let _ = app.handle(late);
+    assert_eq!(app.index, 1);
+}
+
+#[test]
+fn the_now_playing_panel_asks_for_the_wide_artist_photo() {
+    let mut a = test_app();
+    a.queue = vec![Song {
+        artist_id: "ar".into(),
+        ..song("a")
+    }]
+    .into();
+    a.panel = panel::PLAYING;
+    drop(a.view(iced::window::Id::unique()));
+    let frame = a.covers.frame.borrow();
+    assert!(
+        frame.iter().any(|(id, _)| id.starts_with("w:")),
+        "{frame:?}"
+    );
+}
+
+#[test]
+fn the_cover_prune_keeps_the_thumbnails() {
+    use std::time::{Duration, SystemTime};
+    let dir = crate::config::dir("cache").join("prune");
+    let server = dir.join("x");
+    std::fs::create_dir_all(&server).expect("a folder");
+    let old = SystemTime::now() - Duration::from_secs(86400);
+    for (name, age) in [("al-1-192", old), ("al-2-640", SystemTime::now())] {
+        let file = std::fs::File::create(server.join(name)).expect("a file");
+        file.set_len(1000)
+            .and_then(|()| file.set_modified(age))
+            .expect("a size");
+    }
+    crate::api::prune(&dir, 1500);
+    let left = std::fs::read_dir(&server).expect("files").count();
+    let thumb = server.join("al-1-192").exists();
+    std::fs::remove_dir_all(&dir).expect("removed");
+    assert!(thumb && left == 1);
+}
+
+#[test]
+fn compact_rows_and_recent_covers_follow_the_view() {
+    let mut app = test_app();
+    app.route = "songs".into();
+    let song = |cover: &str| Song {
+        cover: cover.into(),
+        ..song(cover)
+    };
+    put(&mut app, "songs", (vec![song("c0"), song("")], 2usize));
+    let draw = |app: &App| {
+        drop(app.view(iced::window::Id::unique()));
+        app.covers.frame.borrow().clone()
+    };
+    let has = |app: &App, id: &str| draw(app).contains(&(id.into(), 128));
+    assert!(has(&app, "c0") && !has(&app, ""));
+    let _ = app.handle(Message::Covers);
+    assert_eq!(draw(&app), app.covers.shown);
+    app.cfg.settings.compact = true;
+    assert!(draw(&app).is_empty());
+    app.cfg.settings.compact = false;
+    app.route = "settings".into();
+    (app.panel, app.recent_tab) = (panel::QUEUE, true);
+    app.recent.push(song("recent"));
+    assert!(has(&app, "recent"));
+    for id in ["recent#1", "recent#2"] {
+        app.recent[0].cover = id.into();
+        drop(app.view(iced::window::Id::unique()));
+        let _ = app.handle(Message::Covers);
+    }
+    assert!(app.covers.want.contains(&("recent#2".into(), 128)));
+    let past = (1..50).map(|n| song(&format!("past{n}")));
+    app.recent.extend(past);
+    assert!(!has(&app, "past49"));
+    app.queue_y[0].set(2600.0);
+    assert!(has(&app, "recent#2"));
+    app.queue_y[1].set(2600.0);
+    assert!(has(&app, "past49") && !has(&app, "recent#2"));
+}
+
+#[test]
+fn the_header_color_keeps_white_text_readable() {
+    use crate::theme::{HEAD, deep, limit, pale};
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let paint = |parts: &[(u32, [u8; 3])], size| {
+        let part = |x| parts.iter().find(|part| x < part.0).expect("a part").1;
+        let img = RgbImage::from_fn(64, 64, |x, _| Rgb(part(x)));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+        let file = std::path::Path::new("/dev/null/cover");
+        let cover = decode(png.into_inner().into(), "x", size, None, file);
+        cover.expect("a cover").0.map(Color::into_rgba8)
+    };
+    assert_eq!(paint(&[(64, [8, 120, 176])], 300), None);
+    let color = |parts: &[_]| paint(parts, 640).expect("a color");
+    let (yellow, sky, red) = ([240, 184, 24], [136, 200, 232], [216, 48, 56]);
+    assert_eq!(color(&[(48, yellow), (64, red)]), [240, 184, 24, 255]);
+    assert_eq!(color(&[(36, yellow), (64, sky)]), [136, 200, 232, 255]);
+    assert_eq!(color(&[(64, yellow)]), [240, 184, 24, 255]);
+    let (skin, blue, dark) = ([200, 144, 120], [8, 120, 176], [24, 40, 48]);
+    assert_eq!(color(&[(60, skin), (64, blue)]), [8, 120, 176, 255]);
+    assert_eq!(color(&[(60, dark), (64, red)]), [216, 48, 56, 255]);
+    assert_eq!(color(&[(64, [56; 3])]), [83, 83, 83, 255]);
+    assert_eq!(color(&[(64, [0; 3])]), [83, 83, 83, 255]);
+    let near = |c: Color, want: [u8; 3]| {
+        let c = c.into_rgba8();
+        let off = (0..3).map(|i| c[i].abs_diff(want[i])).max();
+        assert!(off <= Some(2), "{c:?} is not {want:?}");
+    };
+    for (raw, low) in [
+        ([232, 8, 16], [101, 0, 0]),
+        ([8, 120, 176], [0, 51, 102]),
+        ([40, 160, 72], [0, 61, 0]),
+        ([88, 144, 144], [0, 59, 59]),
+        ([32, 104, 168], [0, 49, 109]),
+        ([83; 3], [53; 3]),
+        ([48, 56, 40], [48, 56, 40]),
+    ] {
+        let c = Color::from_rgb8(raw[0], raw[1], raw[2]);
+        near(limit(c, HEAD), raw);
+        near(deep(c), low);
+    }
+    near(limit(Color::WHITE, HEAD), [153; 3]);
+    near(pale(Color::from_rgb8(8, 120, 176)), [143, 214, 255]);
+}
+
+#[test]
+fn a_scaled_cover_keeps_only_its_compressed_bytes() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let img = RgbImage::from_fn(400, 400, |x, y| Rgb([x as u8, y as u8, 99]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let raw = bytes::Bytes::from(png.into_inner());
+    let file = config::dir("cache").join("scaled");
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(&file);
+        let (_, image, bytes) = decode(raw.clone(), "x", 192, None, &file).expect("a cover");
+        assert!(matches!(image, image::Handle::Bytes(..)) && bytes < 192 * 192);
+        assert_eq!(
+            std::fs::metadata(&file).expect("a file").len(),
+            bytes as u64
+        );
+    }
+}
+
+#[test]
+fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
+    let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
+    let (word, two) = (wrap("silver", 900.0), wrap("silver silver", 900.0));
+    assert!(two > 2.0 * word && two < 2.3 * word, "{word} {two}");
+    assert_eq!(wrap("silver silver silver silver", two * 1.6), two);
+    assert_eq!(wrap("silver silver", word + 1.0), word);
+}
+
+#[test]
+fn visible_covers_stay_in_memory_over_the_limit() {
+    let mut c = Covers::default();
+    c.shown = (0..5).map(|n| (format!("c{n}#x"), 300)).collect();
+    for (id, size) in c.shown.clone() {
+        c.insert(id, size, cover(3 << 20));
+    }
+    assert!((0..5).all(|n| c.get(&format!("c{n}"), 300).is_some()));
+    c.shown.clear();
+    c.insert("next".into(), 300, cover(1));
+    assert!(c.bytes <= COVER_CAP && c.get("next", 300).is_some());
+}
+
+#[test]
+fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
+    let mut a = test_app();
+    let songs = (0..24).map(|i| Song {
+        album_id: if i % 2 == 0 { "z" } else { "a" }.into(),
+        artist_id: "x".into(),
+        play_count: i % 3,
+        disc: 2 - i % 4 / 2,
+        track: 1,
+        ..song(&format!("{i} "))
+    });
+    let album = json!([{"id": "z", "coverArt": "z#art"}]);
+    a.catalog = catalog(item(album), songs.collect());
+    assert_eq!(a.cover_key("z"), "z#art");
+    let page = a.seed("album:z").expect("preview");
+    let (_, tracks) = page.downcast_ref::<AlbumPage>().expect("album");
+    assert_eq!(ids(tracks), "2 6 10 14 18 22 0 4 8 12 16 20 ");
+    let top = a.local("top:x").expect("top");
+    let top = top.downcast_ref::<Vec<Song>>().expect("tracks");
+    assert_eq!(ids(top), "2 5 8 11 14 17 20 23 1 4 ");
+}
+
+#[tokio::test]
+async fn a_canceled_edit_releases_the_playlist() {
+    let mut a = test_app();
+    let edit = |a: &mut App| a.change_rows("p".into(), vec!["s".into()], Vec::new());
+    drop(edit(&mut a));
+    let t = edit(&mut a);
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert!(a.dirty.is_empty());
+    let (_, note) = a.toast.expect("a note");
+    assert!(note.contains("earlier playlist change"));
+}
+
+#[tokio::test]
+async fn a_partly_known_add_keeps_the_server_rows() {
+    let mut a = test_app();
+    let p = Playlist {
+        song_count: 2,
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![p.clone()], vec![]));
+    put(&mut a, MIX, (p, songs("xy")));
+    a.queue = songs("ac").into();
+    let add = ["a", "b", "c"].map(Id::from).into();
+    let _ = a.change_rows("p".into(), add, Vec::new());
+    assert_eq!(rows(&a, MIX), "xy");
+    let counts = |p: &Playlist| p.song_count;
+    assert_eq!(a.data::<PlaylistPage>(MIX).map(|p| counts(&p.0)), Some(5));
+    assert_eq!(a.playlist("p").map(counts), Some(5));
+}
+
+#[tokio::test]
+async fn a_failed_rename_restores_the_queue_name() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let t = a.update(Message::EditPlaylist(
+        "p".into(),
+        "New".into(),
+        String::new(),
+        false,
+    ));
+    assert_eq!(a.queue_name, "New");
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
+    assert_eq!(a.queue_name, "Mix");
+}
+
+#[tokio::test]
+async fn a_failed_change_after_a_rename_keeps_the_new_name() {
+    let url = serve(|head| {
+        let status = either(head.contains("songIdToAdd"), "failed", "ok");
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 0}}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
+    let first = a.update(rename);
+    let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
+    let t = batch![first, add];
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(a.playlist("p").map(|p| &*p.name), Some("New"));
+    assert_eq!(a.queue_name, "New");
+}
+
+#[tokio::test]
+async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
+    let mut a = test_app();
+    let _ = a.request(MIX, 0);
+    let _ = a.change_rows("p".into(), vec!["s".into()], Vec::new());
+    a.dirty.clear();
+    loaded(&mut a, MIX, (Playlist::default(), Vec::<Song>::new()));
+    assert!(!a.cache.contains_key(MIX));
+    assert!(a.pending.contains("playlist:p#0"));
+}
+
+#[tokio::test]
+async fn only_pending_queue_changes_need_a_save_before_playback() {
+    let mut a = test_app();
+    assert!(is_empty(a.save_queue()));
+    a.queue = songs("r").into();
+    let wait = a.update(Message::Seek(35.0));
+    assert_eq!(a.position, 35.0);
+    let old = a.save_queue();
+    assert!(a.saving.timer.is_none());
+    let stopped = drain(&mut a, wait, |_| false);
+    tokio::time::timeout(Duration::from_secs(1), stopped)
+        .await
+        .expect("the old timer stops");
+    let _ = a.update(Message::Toggle);
+    a.saving.dirty = false;
+    let _ = a.update(Message::Next(false));
+    assert!(!is_empty(a.save_queue()));
+    let _ = a.q_clear();
+    let clear = a.save_queue();
+    *a.save_lock().lock().await = a.saving.seq;
+    drain(&mut a, old, |_| false).await;
+    assert!(a.toast.is_none() && a.saving.dirty);
+    drain(&mut a, clear, |_| false).await;
+    assert!(a.toast.is_none() && !a.saving.dirty);
+    assert!(is_empty(a.save_queue()));
+}
+
+#[tokio::test]
+async fn failed_scrobbles_do_not_count() {
+    let mut a = test_app();
+    let _ = a.update(Message::Play(songs("a"), 0, "t".into(), 0.0));
+    a.listening.heard = 60.0;
+    let sent = a.listen(false);
+    assert_eq!(a.plays["a"], 1);
+    drain(&mut a, sent, |_| false).await;
+    assert!(a.toast.is_some() && a.plays["a"] == 0);
+}
+
+#[tokio::test]
+async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
+    let mut a = test_app();
+    let song = |id: &str| Song {
+        starred: true,
+        duration: 15.0,
+        ..song(id)
+    };
+    put(&mut a, "lib", lib(vec![], vec![song("b"), song("a")]));
+    let open = Message::Nav("liked".into());
+    send(&mut a, [open, Message::PlayAt("liked".into(), 1)]);
+    let liked = |a: &App| a.data::<Lib>("lib").expect("library").clone();
+    assert!(std::ptr::eq(&a.queue[1], &liked(&a).songs[1]));
+    let duration = |a: &App| {
+        drop(a.view(iced::window::Id::unique()));
+        liked(a).duration.get().copied()
+    };
+    assert_eq!(duration(&a), Some(30.0));
+    assert_eq!(
+        rows(send(&mut a, [star(SONG, &["a"], false)]), "liked").len(),
+        1
+    );
+    assert_eq!(duration(&a), Some(15.0));
+    let _ = a.update(star(ALBUM, &["a"], true));
+    assert_eq!(a.star_state(ALBUM, "a"), Some(true));
+    assert_eq!(a.star_state(SONG, "a"), Some(false));
+    assert_eq!(a.star_state(ARTIST, "a"), None);
+    assert_eq!(playing(&a), "a");
+    let page = (playlist("p", ""), vec![song("b"), song("a"), song("b")]);
+    put(&mut a, MIX, page);
+    let _ = a.update(Message::Nav(MIX.into()));
+    a.playlist_sort = 1;
+    send(&mut a, [Message::Noop, Message::PlayAt(MIX.into(), 2)]);
+    let list = a.songs_of(MIX).expect("playlist").0;
+    assert!(std::ptr::eq(&a.queue[2], list.at(2)));
+    assert!(a.queue.is_row(2, &list, 2) && !a.queue.is_row(2, &list, 1));
+    assert_eq!((a.index, a.queue_name.as_str()), (2, "Mix"));
+    assert_eq!(
+        rows(
+            send(&mut a, [Message::RemoveFromPlaylist(vec![(0, "b".into())])]),
+            MIX
+        )
+        .len(),
+        2
+    );
+    assert_eq!(queue(&a), "abb");
+    let add = Message::Queue(vec![song("x")], false);
+    assert_eq!(
+        queue(send(&mut a, [add, Message::RemoveFromQueue(1)])),
+        "abx"
+    );
+    assert_eq!(playing(&a), "b");
+    send(
+        &mut a,
+        [Message::PlayAt(MIX.into(), 1), Message::RemoveFromQueue(0)],
+    );
+    let list = a.songs_of(MIX).expect("playlist").0;
+    assert!(a.queue.is_row(0, &list, 1) && !a.queue.is_row(0, &list, 0));
+    let mut q = Queue::from(songs("abb"));
+    let saved = q.clone();
+    q.insert(1, songs("x"));
+    q.remove(2);
+    assert!(std::ptr::eq(&saved[2], &q[2]));
+    assert_eq!(ids(q.iter()), "axb");
+}
+
+fn index_app() -> App {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    let entries = ["b", "a", "b"].map(Arc::from).into();
+    let lists = Lists::from([("p".into(), ("v1".into(), entries))]);
+    put(&mut a, "lists", lists);
+    let titled = |(id, title): (&str, &str)| Song {
+        title: title.into(),
+        ..song(id)
+    };
+    let songs = [("a", "Z"), ("b", "A"), ("c", "A")].map(titled);
+    a.catalog = catalog(vec![], songs.into());
+    a
+}
+
+fn indexed_song(a: &App, i: usize) -> *const Song {
+    &a.catalog.as_ref().expect("catalog").data.2[i]
+}
+
+#[tokio::test]
+async fn catalog_pages_share_tracks_and_keep_display_order() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    let first = a.songs_of("songs").expect("songs").0.at(0);
+    assert!(std::ptr::eq(first, indexed_song(&a, 1)));
+    loaded(&mut a, "songs", (Vec::<Song>::new(), 0usize));
+    assert_eq!(
+        queue(send(&mut a, [Message::PlayAt("songs".into(), 1)])),
+        "bca"
+    );
+    assert_eq!(playing(&a), "c");
+    assert!(std::ptr::eq(&a.queue[1], indexed_song(&a, 2)));
+    let saved = a.queue.clone();
+    let add = Message::Queue(songs("de"), true);
+    assert_eq!(
+        queue(send(&mut a, [add, Message::RemoveFromQueue(2)])),
+        "bcea"
+    );
+    assert_eq!(ids(saved.iter()), "bca");
+    a.queue_drag = Some((3, 2));
+    let _ = a.q_drop();
+    assert_eq!(&*a.queue[2].id, "a");
+    assert_eq!(playing(send(&mut a, [Message::RemoveFromQueue(0)])), "c");
+    a.cfg.settings.queue_skip = "A".into();
+    assert_eq!(
+        queue(send(&mut a, [Message::PlayAt("songs".into(), 2)])),
+        "a"
+    );
+    a.cfg.settings.queue_skip.clear();
+    let _ = a.update(Message::PlayPage("songs".into(), 0));
+    assert_eq!(a.queue.len(), 3);
+}
+
+#[tokio::test]
+async fn a_loaded_list_goes_to_the_queue_without_a_request() {
+    let mut a = player_app();
+    let found: Trio = (Vec::new(), Vec::new(), songs("abc"));
+    loaded_at(&mut a, "search:x", 0, found);
+    send(&mut a, [Message::PlayPage("search:x".into(), 2)]);
+    assert_eq!(queue(&a), "abc");
+    let _ = a.update(task(|a| a.add_page("search:x".into(), "p1".into())));
+    assert!(a.dirty.contains_key("playlist:p1"));
+    let public = task(|a| a.edit_info("p1".into(), "n".into(), String::new(), true));
+    let _ = a.update(public);
+    assert_eq!(a.dirty["playlist:p1"].cover_checks, 3);
+}
+
+#[tokio::test]
+async fn add_to_playlist_adds_all_songs_of_a_filtered_playlist() {
+    let mut a = index_app();
+    let find = act(|a| (a.playlist_search, a.playlist_sort) = (Some("a".into()), 17));
+    assert_eq!(
+        rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
+        "bb"
+    );
+    let dest = playlist("dest", "");
+    a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
+    put(&mut a, "playlist:dest", (dest, Vec::<Song>::new()));
+    let _ = a.update(task(|a| a.add_page(MIX.into(), "dest".into())));
+    assert_eq!(rows(&a, "playlist:dest"), "bab");
+}
+
+#[tokio::test]
+async fn library_loads_keep_the_playlists_that_did_not_change() {
+    let mut a = index_app();
+    assert_eq!(rows(send(&mut a, [Message::Nav(MIX.into())]), MIX), "bab");
+    let old = a.cache[MIX].1.clone();
+    a.selection = Some((MIX.into(), 2));
+    a.picked.insert(2);
+    let same = a.data::<Lib>("lib").expect("library").clone();
+    loaded(&mut a, "lib", same.clone());
+    assert!(Arc::ptr_eq(&old, &a.cache[MIX].1));
+    assert!(a.picked.contains(&2));
+    loaded(&mut a, "lib", lib(vec![playlist("p", "v2")], vec![]));
+    assert!(!a.cache.contains_key(MIX) && a.pending.contains("playlist:p#0"));
+    assert!(a.picked.is_empty());
+    a.pending.remove("playlist:p#0");
+    a.asked.remove(MIX);
+    loaded(&mut a, "lib", same);
+    let dest = playlist("dest", "");
+    a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
+    let copy = || task(|a| a.add_page(MIX.into(), "dest".into()));
+    let _ = a.update(copy());
+    let p = a.playlist("dest").expect("destination");
+    assert_eq!((p.song_count, p.duration), (3, 180.0));
+    let key = "playlist:dest";
+    assert!(!a.cache.contains_key(key) && !a.dirty[key].reload);
+    put(&mut a, key, (dest, Vec::<Song>::new()));
+    assert_eq!(rows(send(&mut a, [copy()]), key), "bab");
+    let old = a.cache[MIX].1.clone();
+    drop(a.refresh_pages(true));
+    assert!(!Arc::ptr_eq(&old, &a.cache[MIX].1));
+}
+
+#[tokio::test]
+async fn the_index_answers_searches_and_keeps_likes() {
+    let mut a = index_app();
+    let open = Message::Nav("songs".into());
+    send(&mut a, [open, Message::PlayAt("songs".into(), 1)]);
+    let _ = a.type_search("Z".into(), 1, false);
+    let found = crate::pages::add_songs(&a).next().expect("local match");
+    assert_eq!(&*found.id, "a");
+    assert!(!a.pending.contains("search:Z#0"));
+    let _ = a.type_search("Z".into(), 0, false);
+    assert_eq!(a.route, "search:Z");
+    loaded(&mut a, "search:Z", Trio::default());
+    let kept = a.data::<Trio>("search:Z").expect("local match kept");
+    assert_eq!(&*kept.2.first().expect("a song").id, "a");
+    let _ = a.type_search("z".into(), 2, false);
+    drop(a.refresh_pages(true));
+    assert!(a.data::<Trio>("search:z").is_some(), "quick search");
+    let current = a.current_song().expect("playing").clone();
+    let id = current.id.clone();
+    a.stars[SONG].insert(id.clone(), false);
+    loaded(&mut a, "lib", lib(vec![], vec![current]));
+    let track = a.current_song().expect("playing");
+    assert!(a.is_starred(&id, track.starred));
+    assert_eq!(a.star_state(ALBUM, &id), Some(false));
+    let indexed = a.catalog.as_ref().expect("catalog").song(&id);
+    assert!(std::ptr::eq(track, indexed.expect("song")));
+    loaded(&mut a, "lib", Lib::default());
+    assert!(!a.is_starred(&id, true));
+}
+
+#[tokio::test]
+async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
+    let mut a = test_app();
+    let ids = ["a", "b", "c"];
+    let liked = ids.map(|id| json!({"id": id, "starred": true}));
+    let lib = json!({"songs": liked, "artists": liked, "albums": liked});
+    let lib: Lib = serde_json::from_value(lib).expect("liked items");
+    put(&mut a, "lib", lib);
+    put(&mut a, "songs", (songs("bd"), 2usize));
+    for m in [
+        star(SONG, &["b", "d", "b"], true),
+        star(SONG, &["b"], false),
+        star(ALBUM, &["b"], false),
+        star(ARTIST, &["b"], false),
+        star(SONG, &["a", "c"], false),
+        star(SONG, &ids, false),
+    ] {
+        a.toast = None;
+        let t = a.update(m);
+        drain(&mut a, t, |_| false).await;
+        assert!(a.toast.is_some());
+        let l = a.data::<Lib>("lib").expect("library");
+        assert!(l.songs.iter().map(|x| &*x.id).eq(ids));
+        assert!(l.albums.iter().map(|x| &*x.id).eq(ids));
+        assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
+        assert!(a.is_starred("b", true) && !a.is_starred("d", false));
+    }
+    for (id, on) in [("d", true), ("b", false)] {
+        let toggles = [on, !on].map(|on| a.update(star(SONG, &[id], on)));
+        let rates = [3, 5].map(|n| a.update(task(move |a| a.set_rating(id.into(), n))));
+        let all = Task::batch(toggles.into_iter().chain(rates));
+        drain(&mut a, all, |_| false).await;
+        assert_eq!(a.is_starred(id, !on), !on);
+        assert!(a.ratings.is_empty() && a.busy.is_empty());
+    }
+}
+
+fn playlist_app(rules: serde_json::Value) -> App {
+    let mut a = test_app();
+    let p = playlist("p", "");
+    let rules = Playlist { rules, ..p.clone() };
+    put(&mut a, "lib", lib(vec![rules], vec![]));
+    put(&mut a, MIX, (p, songs("abc")));
+    let _ = a.nav(MIX.into());
+    a
+}
+
+#[tokio::test]
+async fn smart_playlists_keep_their_songs() {
+    for (rules, left) in [(json!({"all": []}), "abc"), (().into(), "")] {
+        let mut a = playlist_app(rules);
+        let _ = a.update(Message::RowMenu(MIX.into(), 0));
+        let kind = &a.menu.as_ref().expect("a menu").kind;
+        assert_eq!(matches!(kind, MenuKind::Song(_, Some(_))), left.is_empty());
+        let remove = [Message::MenuClose, key("C+A"), key("Delete")];
+        send(&mut a, remove);
+        assert_eq!(rows(&a, MIX), left);
+    }
+    let mut a = playlist_app(().into());
+    let _ = a.update(Message::RowMenu(MIX.into(), 1));
+    let menu = a.menu.take().expect("a menu").kind;
+    a.edit::<PlaylistPage>(MIX, |p| drop(p.1.remove(0)));
+    let MenuKind::Song(_, Some((_, remove))) = menu else {
+        panic!("no remove item");
+    };
+    assert_eq!(rows(send(&mut a, [remove]), MIX), "bc");
+}
+
+#[tokio::test]
+async fn failed_playlist_changes_keep_the_library() {
+    for m in [
+        task(|a| a.delete_playlist("p".into())),
+        Message::EditPlaylist("p".into(), "New".into(), String::new(), true),
+        Message::EditPlaylist("p".into(), " ".into(), String::new(), true),
+        Message::RemoveFromPlaylist(vec![(0, "a".into())]),
+        Message::AddToPlaylist("p".into(), vec!["d".into()]),
+    ] {
+        let mut a = playlist_app(().into());
+        let t = a.update(m);
+        drain(&mut a, t, |a| a.writes == 0).await;
+        let l = a.data::<Lib>("lib").expect("the library");
+        assert!(l.playlists.iter().map(|p| p.name.as_str()).eq(["Mix"]));
+        assert_eq!(rows(&a, MIX), "abc");
+    }
+}
+
+#[tokio::test]
+async fn stations_have_no_restart_and_no_place_in_playlists() {
+    let mut a = test_app();
+    let mut v = songs("ab");
+    v[1].url = "http://127.0.0.1:9/radio".into();
+    let _ = a.update(Message::Play(v, 1, String::new(), 0.0));
+    a.position = 9.0;
+    assert_eq!(playing(send(&mut a, [Message::Prev])), "a");
+    assert_eq!(ids(crate::pages::add_songs(&a)), "a");
+}
+
+#[tokio::test]
+async fn a_library_load_keeps_unchanged_playlists_without_an_index() {
+    let mut a = test_app();
+    let load = |a: &mut App, changed| loaded(a, "lib", lib(vec![playlist("p", changed)], vec![]));
+    for (changed, again) in [("v1", false), ("", true)] {
+        put(&mut a, MIX, (playlist("p", changed), songs("a")));
+        let _ = a.update(Message::Nav(MIX.into()));
+        load(&mut a, changed);
+        assert!(a.cache.contains_key(MIX), "{changed}");
+        assert_eq!(a.pending.remove("playlist:p#0"), again);
+        load(&mut a, "v2");
+        assert!(!a.cache.contains_key(MIX) && a.pending.remove("playlist:p#0"));
+    }
+}
+
+#[test]
+fn blocking_work_at_quit_does_not_panic() {
+    use iced::futures::FutureExt;
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let handle = rt.handle().clone();
+    rt.shutdown_background();
+    let _runtime = handle.enter();
+    assert!(off(|| ()).now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn the_sleep_timer_stops_playback() {
+    let mut a = test_app();
+    let _ = a.update(Message::Play(songs("abc"), 0, String::new(), 0.0));
+    let old = a.sleep(Some(1));
+    let stop = a.sleep(Some(2));
+    drain(&mut a, old, |_| false).await;
+    assert!(a.playing, "The old timer stopped playback.");
+    drain(&mut a, stop, |_| false).await;
+    assert!(!a.playing && a.loaded && a.sleep.is_none());
+    let _ = a.update(Message::Toggle);
+    let _ = a.sleep(Some(0));
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio_event(n, navify_audio::Event::Ended);
+    assert!(!a.playing && a.sleep.is_none());
+    assert_eq!((playing(&a), a.position), ("b", 0.0));
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing);
+}
+
+#[tokio::test]
+async fn a_resume_after_a_playback_error_keeps_the_listened_time() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = Song {
+        duration: 600.0,
+        ..song("a")
+    };
+    let _ = a.update(Message::Play(vec![long], 0, String::new(), 0.0));
+    a.listening.heard = 250.0;
+    drop(a.listen(true));
+    assert!(a.listening.sent);
+    a.position = 300.0;
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio_event(n, navify_audio::Event::Error("down".into()));
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing && a.listening.sent && a.listening.heard >= 250.0);
+}
+
+#[tokio::test]
+async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = |id| Song {
+        duration: 600.0,
+        ..song(id)
+    };
+    let _ = a.update(Message::Play(
+        vec![long("a"), long("b")],
+        0,
+        String::new(),
+        0.0,
+    ));
+    a.listening.heard = 250.0;
+    drop(a.listen(true));
+    drop(a.halt());
+    drop(a.play_index(1, 42.0));
+    assert!(!a.listening.sent && a.listening.heard < 1.0);
+    drop(a.halt());
+    a.position = 95.0;
+    a.cfg.settings.queue_skip = "B".into();
+    let _ = a.update(Message::Play(vec![long("b")], 0, String::new(), 0.0));
+    assert!(a.queue.is_empty() && a.position == 0.0);
+    let _ = a.update(Message::Play(
+        vec![long("b"), long("c")],
+        0,
+        String::new(),
+        5.0,
+    ));
+    assert!(playing(&a) == "c" && a.position == 0.0);
+    a.queue = vec![Song {
+        duration: 0.0,
+        ..song("c")
+    }]
+    .into();
+    drop(a.play_index(0, 0.0));
+    a.position = 60.0;
+    drop(a.seek(80.0));
+    assert_eq!(a.position, 60.0);
+}
+
+#[tokio::test]
+async fn a_removed_song_does_not_play_after_a_late_start_event() {
+    let mut a = test_app();
+    let play = Message::Play(songs("abc"), 0, String::new(), 0.0);
+    send(&mut a, [play, Message::RemoveFromQueue(1)]);
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
+    assert_eq!(playing(&a), "c");
+    let play = Message::Play(songs("abcb"), 0, String::new(), 0.0);
+    send(&mut a, [play, Message::RemoveFromQueue(1)]);
+    let n = a.player.as_ref().map_or(0, |p| p.plays());
+    let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
+    assert_eq!((playing(&a), a.index), ("c", 1));
+}
+
+#[tokio::test]
+async fn an_album_from_the_index_stays_after_a_failed_load() {
+    let mut a = test_app();
+    let (album, song) = (json!([{"id": "x"}]), json!([{"id": "s", "albumId": "x"}]));
+    a.catalog = catalog(item(album), item(song));
+    let _ = a.nav("album:x".into());
+    let _ = a.update(Message::Loaded("album:x".into(), 0, Err("down".into())));
+    let page = a.data::<AlbumPage>("album:x");
+    assert!(page.is_some_and(|p| p.1.len() == 1) && a.toast.is_some());
+}
+
+#[tokio::test]
+async fn a_restored_queue_waits_for_the_last_save() {
+    let saved = Arc::new(AtomicBool::new(false));
+    let url = serve(move |head| {
+        if head.contains("savePlayQueue") {
+            std::thread::sleep(Duration::from_millis(300));
+            saved.store(true, Relaxed);
+        }
+        let id = if saved.load(Relaxed) { "new" } else { "old" };
+        let queue = json!({"entry": [{"id": id}], "current": id});
+        let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    a.queue = vec![song("new")].into();
+    a.saving.dirty = true;
+    let t = a.update(Message::UseServer("x".into()));
+    drain(&mut a, t, |a| !a.queue.is_empty()).await;
+    assert_eq!(&*a.queue[0].id, "new");
+}
+
+#[tokio::test]
+async fn an_expired_session_during_play_causes_a_new_login() {
+    let url = serve(|_| ("401 Unauthorized", String::new()));
+    let mut a = server_app(url, true);
+    a.route = "songs:frequent".into();
+    let then = |_: &mut App, _, _| None;
+    let t = a.load_songs(a.route.clone(), true, false, "", "Could not play.", then);
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert_eq!(a.renewal.keys, ["songs:frequent"]);
+}
+
+#[tokio::test]
+async fn a_late_expired_reply_after_a_failed_login_causes_no_new_login() {
+    let mut a = server_app(serve(|_| ("200 OK", String::new())), false);
+    assert!(
+        a.renew_session("songs:frequent".into(), Instant::now())
+            .is_some()
+    );
+    assert!(a.renewal.keys.is_empty() && a.pending.contains("songs:frequent#0"));
+}
+
+#[tokio::test]
+async fn a_late_expired_reply_after_a_new_login_keeps_the_native_api() {
+    let mut a = server_app(serve(|_| ("200 OK", String::new())), true);
+    let sent = Instant::now() - Duration::from_millis(1);
+    a.renewal.last = Some(Instant::now());
+    let t = a.renew_session("lib".into(), sent);
+    assert!(a.pending.contains("lib#0"), "{:?}", a.pending);
+    drop(t);
+    assert!(a.session.as_ref().is_some_and(|s| s.server.native) && a.toast.is_none());
+}
+
+#[test]
+fn an_exact_title_with_the_is_the_top_result() {
+    let titled = |title: &str| Song {
+        title: title.into(),
+        ..song(title)
+    };
+    let found = [titled("End of the Road"), titled("The End")];
+    let (top, _) = crate::pages::search_hits((&[], &[], &found), "the end");
+    assert_eq!(top, Some((SONG, 1)));
+}
+
+#[test]
+fn quick_search_folds_the_playlist_names() {
+    let mut a = test_app();
+    let cafe = Playlist {
+        name: "Café Jazz".into(),
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![cafe], vec![]));
+    put(&mut a, "search:cafe", Trio::default());
+    a.quick_text = Some("cafe".into());
+    let found = crate::pages::quick(&a);
+    assert_eq!(found.first().map(|f| f.name), Some("Café Jazz"));
+}
+
+#[test]
+fn a_second_open_of_the_search_page_adds_no_history() {
+    let mut a = test_app();
+    let open = |route: &str| Message::Nav(route.into());
+    send(&mut a, [open("home"), open("search")]);
+    let history = a.history.clone();
+    assert_eq!(&send(&mut a, [open("search")]).history, &history);
+}
+
+#[tokio::test]
+async fn the_active_server_keeps_its_new_token() {
+    let mut a = server_app(String::new(), true);
+    let session = a.session.as_mut().expect("a session");
+    a.cfg.servers = vec![session.server.clone()];
+    session.renew(Server {
+        jwt: "new".into(),
+        ..session.server.clone()
+    });
+    let _ = a.update(Message::UseServer("x".into()));
+    assert_eq!(a.session.expect("a session").jwt(), "new");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_shuffle_order() {
+    let url = serve(|_| {
+        let entry: Vec<_> = "abcde"
+            .chars()
+            .map(|id| json!({"id": id.to_string()}))
+            .collect();
+        let queue = json!({"entry": entry, "current": "c"});
+        let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.queue_sync = true;
+    (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
+    let save = a.save();
+    drain(&mut a, save, |_| false).await;
+    (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
+    let restore = a.restore();
+    drain(&mut a, restore, |a| !a.queue.is_empty()).await;
+    assert_eq!(a.shuffle, Some(vec![2, 4, 0, 1, 3]));
+    assert_eq!((a.index, playing(&a)), (0, "c"));
+}
+
+#[tokio::test]
+async fn the_lyrics_stay_on_disk_after_a_restart() {
+    let mut a = test_app();
+    let lines = vec![(Some(9000), "Hold on".to_string()), (None, String::new())];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 500,
+        lines,
+    };
+    put(&mut a, "lyrics:e", vec![lyrics]);
+    let save = a.save();
+    drain(&mut a, save, |_| false).await;
+    let pages = super::cache::load_pages("x").expect("saved pages");
+    let (_, page) = &pages["lyrics:e"];
+    let saved = page
+        .downcast_ref::<Vec<crate::api::Lyrics>>()
+        .expect("lyrics");
+    assert_eq!((saved[0].synced, saved[0].offset), (true, 500));
+    assert_eq!(
+        saved[0].lines,
+        [(Some(9000), "Hold on".into()), (None, String::new())]
+    );
+}
+
+#[tokio::test]
+async fn a_server_change_keeps_shuffle_and_repeat() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    (a.queue, a.shuffle, a.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
+    let _ = a.update(Message::UseServer("x".into()));
+    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.repeat == 1);
+    assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
+}
+
+#[tokio::test]
+async fn a_row_of_an_album_that_loads_plays_from_that_row() {
+    let mut a = player_app();
+    let track = |id: &str, n| Song {
+        album_id: "x".into(),
+        track: n,
+        ..song(id)
+    };
+    let tracks = vec![track("a", 1), track("b", 2), track("c", 3)];
+    a.catalog = catalog(item(json!([{"id": "x"}])), tracks);
+    let _ = a.update(Message::Nav("album:x".into()));
+    assert!(a.seeds.contains_key("album:x") && !a.cache.contains_key("album:x"));
+    let _ = a.update(Message::PlayAt("album:x".into(), 1));
+    assert_eq!(playing(&a), "b");
+}
+
+#[test]
+fn quick_search_loads_the_home_data_again_after_a_trim() {
+    let mut a = test_app();
+    let _ = a.update(key("C+K"));
+    assert!(a.quick_text.is_some() && a.pending.contains("home#0"));
+}
+
+#[test]
+fn a_page_reload_keeps_the_rows_after_it_with_estimated_totals() {
+    let mut a = test_app();
+    for start in [0, 100, 200] {
+        loaded_at(
+            &mut a,
+            "albums",
+            start,
+            (albums(start..start + 100), start + 101),
+        );
+    }
+    loaded(&mut a, "albums", (albums(0..100), 101usize));
+    let (rows, total) = a.data::<Page<Album>>("albums").expect("merged page");
+    assert_eq!((rows.len(), *total), (300, 301));
+    loaded_at(&mut a, "albums", 300, (albums(299..399), 400usize));
+    let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
+    let unique: HashSet<_> = rows.iter().map(|a| &a.id).collect();
+    assert!(rows.len() == 399 && unique.len() == 399);
+}
+
+#[test]
+fn a_user_name_in_another_case_owns_its_playlists() {
+    let server = Server {
+        user: "Admin".into(),
+        ..Default::default()
+    };
+    let a = App {
+        session: Some(Session::new(server)),
+        ..Default::default()
+    };
+    let mine = Playlist {
+        owner: "admin".into(),
+        ..playlist("p", "")
+    };
+    let other = Playlist {
+        owner: "bob".into(),
+        ..playlist("q", "")
+    };
+    assert!(a.owns(&mine) && !a.owns(&other));
+}
+
+#[test]
+fn page_navigation_keeps_rows_and_artist_data() {
+    let mut a = test_app();
+    for rows in [0..100, 100..150] {
+        loaded_at(&mut a, "albums", rows.start, (albums(rows), 150usize));
+    }
+    let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
+    assert!(rows.len() == 150 && &*rows[120].id == "120");
+    let _ = a.update(Message::Nav("album:120".into()));
+    assert!(a.seeds.contains_key("album:120"));
+    let _ = a.update(Message::Nav("search:long".into()));
+    assert!(a.seeds.is_empty());
+    assert_eq!(a.search_text, "long");
+    let _ = a.update(Message::Search(String::new()));
+    assert_eq!(a.route, "search");
+    let _ = a.update(Message::Back);
+    assert!(a.search_text.is_empty());
+    let artist = |mbid| item::<Artist>(json!({"id": "ar1", "mbzArtistId": mbid}));
+    loaded(&mut a, "artists", (vec![artist("m1")], 1usize));
+    let _ = a.update(Message::Nav("artist:ar1".into()));
+    assert!(a.pending.contains("banner:mb:m1#0") && banner(&a) == Some(String::new()));
+    loaded(&mut a, "artist:ar1", (artist(""), Vec::<Album>::new()));
+    let known = a.find_artist("ar1").expect("the artist");
+    assert_eq!(known.music_brainz_id, "m1");
+    loaded(&mut a, "banner:mb:m1", String::new());
+    assert!(banner(&a).is_none());
+    send(
+        &mut a,
+        ["home", "artist:ar1"].map(|route| Message::Nav(route.into())),
+    );
+    assert!(!a.pending.contains("banner:mb:m1#0"));
+}
+
+#[tokio::test]
+async fn shuffle_keeps_the_current_song() {
+    let mut a = player_app();
+    let play = |ids, i| Message::Play(songs(ids), i, "t".into(), 0.0);
+    assert_eq!(playing(send(&mut a, [play("abcdef", 3)])), "d");
+    assert_eq!(playing(send(&mut a, [Message::Shuffle])), "d");
+    assert_eq!(playing(send(&mut a, [play("abcdef", 2)])), "c");
+    let _ = a.update(Message::Queue(songs("z"), false));
+    let order = a.shuffle.clone().expect("shuffle is on");
+    let last = *order.last().expect("order") as usize;
+    assert_eq!(&*a.queue[last].id, "z");
+    let _ = a.update(Message::PlayQueue(2));
+    let current = playing(&a).to_owned();
+    assert_eq!(
+        playing(send(&mut a, [Message::RemoveFromQueue(0)])),
+        current
+    );
+    let _ = a.update(Message::RemoveFromQueue(99));
+    assert!(a.real_at(99) == 99 && playing(&a) == current);
+    assert!(playing(send(&mut a, [Message::Shuffle])) == current && a.shuffle.is_none());
+    assert!(playing(send(&mut a, [play("ab", 0), Message::Prev])) == "a" && a.playing);
+    send(&mut a, [Message::Next(true), Message::Next(false)]);
+    assert!(playing(&a) == "a" && !a.playing && a.position == 0.0);
+    assert_eq!(a.title(), "Navify");
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing && a.title().starts_with("a "));
+    let _ = a.update(play("abcd", 0));
+    a.queue_drag = Some((1, 3));
+    let _ = a.q_drop();
+    assert!(queue(&a) == "acdb" && a.queue_drag.is_none());
+    a.queue_drag = Some((0, 2));
+    let _ = a.q_drop();
+    assert_eq!(&*a.queue[0].id, "a");
+}
+
+#[tokio::test]
+async fn play_button_keeps_shuffle_and_shuffle_starts_anywhere() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abcdef")));
+    let play = |mode| Message::PlayPage("album:a1".into(), mode);
+    let _ = a.update(play(0));
+    assert!(a.shuffle.is_none());
+    send(&mut a, [Message::Shuffle, play(0)]);
+    assert!(a.shuffle.is_some());
+    let _ = a.update(Message::Shuffle);
+    let first = (0..30).map(|_| {
+        let _ = a.update(play(1));
+        playing(&a).to_owned()
+    });
+    assert!(first.collect::<HashSet<_>>().len() > 1);
+}
+
+#[test]
+fn long_durations_show_hours() {
+    use crate::view::{fmt_dur, fmt_long};
+    assert_eq!(fmt_dur(3725.0), "1:02:05");
+    let long = [36.0, 96.0, 3725.0].map(fmt_long);
+    assert_eq!(long, ["36 sec", "1 min 36 sec", "1 hr 2 min"]);
+}
+
+#[test]
+fn gain_follows_the_replaygain_settings() {
+    let mut a = test_app();
+    let song = |gains| item::<Song>(json!({"id": "s", "replayGain": gains}));
+    let near = |a: &App, song: &Song, db: f32| (20.0 * a.gain(song).log10() - db).abs() < 0.01;
+    let track = song(json!({"trackGain": 6.0, "trackPeak": 1.5}));
+    assert!(near(&a, &track, -20.0 * 1.5f32.log10()));
+    a.cfg.settings.rg_clip = false;
+    assert!(near(&a, &track, 6.0));
+    a.cfg.settings.preamp_db = -2.0;
+    assert!(near(&a, &track, 4.0));
+    a.cfg.settings.replaygain = "off".into();
+    assert_eq!(a.gain(&track), 1.0);
+    let album = song(json!({"albumGain": 6.0, "albumPeak": 2.0, "trackPeak": 1.0}));
+    (a.cfg.settings.replaygain, a.cfg.settings.rg_clip) = ("album".into(), true);
+    a.cfg.settings.preamp_db = 0.0;
+    assert!(near(&a, &album, -20.0 * 2.0f32.log10()));
+}
+
+#[tokio::test]
+async fn log_out_clears_the_play_state() {
+    let mut a = player_app();
+    let mut songs = songs("abc");
+    for song in &mut songs {
+        (song.duration, song.play_count) = (0.5, 4);
+    }
+    for _ in 0..2 {
+        let _ = a.update(Message::Play(songs.clone(), 1, "t".into(), 0.0));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = a.update(Message::Toggle);
+    }
+    assert!(!a.pending.contains("lyrics:b#0"));
+    let _ = a.update(Message::Panel(panel::PLAYING));
+    assert!(a.pending.contains("lyrics:b#0"));
+    assert_eq!(a.plays.get("b"), Some(&6));
+    (a.queue_page, a.queue_drag) = ("album:a1".into(), Some((1, 2)));
+    let _ = a.q_clear();
+    assert!(a.queue_page.is_empty() && a.queue_name.is_empty() && a.queue_drag.is_none());
+    let _ = a.update(Message::Shuffle);
+    a.stars[SONG].insert("a".into(), true);
+    let _ = a.update(Message::LogOut);
+    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.stars[SONG].is_empty());
+    assert!(a.plays.is_empty());
+    assert!(a.current_song().is_none() && a.route == "login");
+    let _ = a.update(key("C+,"));
+    assert_eq!(a.route, "login");
+}
+
+#[tokio::test]
+async fn playlist_search_and_sort_keep_the_server_order() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    loaded(&mut a, MIX, (playlist("p", ""), songs("cab")));
+    let _ = a.update(Message::AddToPlaylist("p".into(), vec!["a".into()]));
+    assert!(matches!(a.modal, Some((_, modal::DUPLICATE))) && a.held_message.is_some());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.modal.is_none() && a.held_message.is_none());
+    let play = |row| Message::PlayAt(MIX.into(), row);
+    assert_eq!(
+        queue(send(&mut a, [act(|a| a.playlist_sort = 1), play(0)])),
+        "abc"
+    );
+    a.cfg.settings.play_mode = 3;
+    assert_eq!(queue(send(&mut a, [play(2)])), "acbc");
+    let find = act(|a| a.playlist_search = Some("B".into()));
+    send(&mut a, [find, key("C+A"), key("Delete")]);
+    let (p, left) = a.data::<PlaylistPage>(MIX).expect("playlist");
+    assert_eq!(ids(left), "ca");
+    assert_eq!((p.song_count, p.duration), (2, 120.0));
+    a.library_search = Some("P".into());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.playlist_search.is_none() && a.library_search.is_none());
+}
+
+#[tokio::test]
+async fn queue_filter_skips_songs_and_replace_asks_first() {
+    let mut a = player_app();
+    let mut songs = songs("abc");
+    songs.iter_mut().for_each(|s| s.duration = 0.0);
+    songs[1].title = "b (Live)".into();
+    a.cfg.settings.queue_skip = " live ,".into();
+    let _ = a.update(Message::Play(songs.clone(), 2, "t".into(), 0.0));
+    assert_eq!(a.queue.len(), 2);
+    assert_eq!(playing(&a), "c");
+    a.cfg.settings.confirm_queue = true;
+    let _ = a.update(Message::Play(songs, 0, "u".into(), 0.0));
+    assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))) && playing(&a) == "c");
+    let _ = a.update(Message::Confirm);
+    assert!(a.modal.is_none() && playing(&a) == "a");
+    a.selection = Some(("album:gone".into(), 3));
+    let queue = Message::Queue(Vec::new(), false);
+    send(&mut a, [Message::Arrow(false, Modifiers::empty()), queue]);
+    assert!(a.toast.is_none());
+    let folder = Song {
+        is_dir: true,
+        ..song("d1")
+    };
+    loaded(
+        &mut a,
+        "folder:f1",
+        ("F".to_string(), vec![folder, song("s1")]),
+    );
+    a.selection = Some(("folder:f1".into(), 1));
+    let _ = a.update(Message::Arrow(true, Modifiers::empty()));
+    assert_eq!(a.selection.as_ref().map(|s| s.1), Some(1));
+    let _ = a.update(Message::PlayAt("folder:f1".into(), 0));
+    assert!(a.modal.is_none() && a.toast.is_none() && playing(&a) == "a");
+    let _ = a.update(Message::Seek(99.0));
+    assert_eq!(a.position, 0.0);
+}
+
+#[tokio::test]
+async fn queue_and_pages_stay_in_order() {
+    let mut a = player_app();
+    let play = Message::Play(songs("abcdef"), 1, "t".into(), 0.0);
+    let next = Message::Queue(songs("xy"), true);
+    assert_eq!(
+        queue(send(
+            &mut a,
+            [play, Message::Shuffle, next, Message::Shuffle]
+        )),
+        "abxycdef"
+    );
+    assert_eq!(playing(send(&mut a, [Message::Next(true)])), "x");
+    a.cfg.settings.queue_skip = "a,b,c,d,e,f".into();
+    let play = Message::Play(songs("abc"), 0, "t".into(), 0.0);
+    let last = Message::Queue(songs("z"), false);
+    send(&mut a, [Message::Shuffle, play, last]);
+    assert!(queue(&a) == "z" && a.shuffle.as_ref().is_some_and(|o| o.len() == 1));
+    let _ = a.update(Message::Nav("albums".into()));
+    let page = |rows| (albums(rows), 300usize);
+    loaded(&mut a, "albums", page(0..100));
+    a.selection = Some(("albums".into(), 5));
+    let old = a.cache["albums"].1.clone();
+    loaded_at(&mut a, "albums", 100, page(100..200));
+    loaded_at(&mut a, "albums", 100, page(100..200));
+    let rows = |a: &App| a.data::<Page<Album>>("albums").expect("pages").0.clone();
+    assert!(rows(&a).len() == 200 && &*rows(&a)[150].id == "150");
+    assert_eq!(a.selection, Some(("albums".into(), 5)));
+    let (old, _) = old.downcast_ref::<Page<Album>>().expect("old page");
+    assert_eq!(old.len(), 100);
+    let mut first = page(0..100);
+    first.0[0].name = "New".into();
+    loaded(&mut a, "albums", first);
+    let new = rows(&a);
+    assert!(new.len() == 200 && &*new[0].name == "New" && &*new[150].id == "150");
+    let mut first = page(0..100);
+    first.0[0].id = "changed".into();
+    loaded(&mut a, "albums", first);
+    assert_eq!(rows(&a).len(), 100);
+}
+
+#[tokio::test]
+async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
+    let mut a = player_app();
+    let nav = |route: &str| Message::Nav(route.into());
+    send(
+        &mut a,
+        [nav("settings"), Message::LibraryMenu("liked".into())],
+    );
+    assert!(a.menu.is_none());
+    a.song_finder = Some("x".into());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.song_finder.is_none());
+    let _ = a.update(Message::Panel(panel::ADD));
+    a.song_finder = Some("y".into());
+    let _ = a.update(Message::Panel(panel::ADD));
+    assert!(a.panel == 0 && a.song_finder.is_none());
+    a.selection = Some(("settings".into(), 1));
+    let _ = a.update(star(SONG, &["a"], true));
+    assert_eq!(a.selection, Some(("settings".into(), 1)));
+    a.full = true;
+    let _ = a.update(nav("liked"));
+    assert!(!a.full && a.route == "liked");
+    a.selection = Some(("liked".into(), 0));
+    let _ = a.update(star(SONG, &["a"], false));
+    assert!(a.selection.is_none());
+    assert!(matches!(crate::view::go("album", ""), Message::Noop));
+    put(&mut a, MIX, "Failed".to_string());
+    put(&mut a, "lib", lib(vec![playlist("p", "")], vec![]));
+    a.hover = Some("lib:playlist:p".into());
+    let _ = a.update(nav(MIX));
+    assert!(a.seeds.contains_key(MIX));
+    assert_eq!(a.hover.as_deref(), Some("lib:playlist:p"));
+    a.hover = Some("playlist:p#0".into());
+    let _ = a.update(nav("liked"));
+    assert!(a.hover.is_none());
+    (a.full, a.panel, a.library_search) = (true, panel::QUEUE, Some("a".into()));
+    let _ = a.update(Message::LogOut);
+    assert!(!a.full && a.panel == 0 && a.library_search.is_none());
+}
+
+#[test]
+fn cover_cache_drops_large_covers_over_the_limit() {
+    let mut covers = Covers::default();
+    for k in 0..4 {
+        covers.insert(format!("c{k}"), 640, cover(3 << 20));
+    }
+    assert!(covers.bytes <= 8 << 20 && covers.get("c3", 640).is_some());
+    covers.insert("p#a".into(), 640, cover(100));
+    covers.insert("p#a".into(), 128, cover(10));
+    let before = covers.bytes;
+    covers.insert("p#b".into(), 128, cover(20));
+    assert_eq!(covers.bytes, before - 110 + 20);
+}
+
+#[test]
+fn a_cover_with_no_hash_does_not_fill_an_entry_with_a_newer_hash() {
+    let mut a = test_app();
+    a.covers.insert("al#new".into(), 640, cover(100));
+    a.covers.insert("al".into(), 128, cover(10));
+    assert_eq!(a.covers.bytes, 100);
+    drop(a.want_covers(&[("al".into(), 128)]));
+    assert!(a.covers.want.contains(&("al#new".into(), 128)));
+}
+
+#[test]
+fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
+    let mut covers = Covers::default();
+    let (old, new) = ("b30:https://x/a.jpg", "b31:https://x/a.jpg");
+    covers.insert(old.into(), 640, cover(100));
+    assert!(covers.get(new, 640).is_some() && covers.color(new) == Some(Color::BLACK));
+    assert!(covers.get("b30:https://x/b.jpg", 640).is_none());
+    covers.insert(new.into(), 640, cover(100));
+    assert!(covers.bytes == 100 && covers.get(old, 640).is_some());
+}
+
+#[test]
+fn settings_check_rejects_values_out_of_range() {
+    let read = |saved| -> config::Settings { serde_json::from_value(saved).expect("settings") };
+    let saved = read(json!({"system_frame": true, "tray": true, "zoom": 1.25}));
+    assert!(saved.tray && saved.zoom == 1.25 && saved.window == (1280.0, 800.0));
+    assert!(config::Settings::default().check().is_ok());
+    for wrong in [json!({"crossfade_secs": 60.0}), json!({"zoom": 3.0})] {
+        assert!(read(wrong).check().is_err());
+    }
+}
+
+#[test]
+fn lyrics_follow_the_position() {
+    use crate::pages::{lyric_line, lyric_wait};
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lines = [(1000, "a"), (1600, "b"), (4000, "c")];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.map(|(ms, text)| (Some(ms), text.into())).into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    let state = |a: &App| (lyric_line(a), lyric_wait(a));
+    assert_eq!(state(&a), (0, Some(1008)));
+    a.position = 1.0;
+    assert_eq!(state(&a), (0, Some(609)));
+    a.lyric = false;
+    assert_eq!(lyric_line(&a), usize::MAX - 1);
+    let _ = a.update(Message::Seek(1.6));
+    assert_eq!(state(&a), (1, Some(1000)));
+    a.position = 5.0;
+    assert_eq!(state(&a), (2, None));
+}
+
+#[test]
+fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
+    let mut a = App::default();
+    a.cfg.settings.zoom = 1.25;
+    let sizes = [(960.0, 640.0), (1.0, 480.0)];
+    sizes
+        .into_iter()
+        .for_each(|(w, h)| drop(a.resized(w, h, false)));
+    assert_eq!(a.view_size(), (960.0, 640.0));
+    let _ = a.set_full(true);
+    let _ = a.resized(1600.0, 900.0, false);
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+    assert_eq!(a.cfg.settings.window, (1200.0, 800.0));
+    let _ = a.set_full(false);
+    assert_eq!(a.view_size(), (960.0, 640.0));
+}
+
+#[test]
+fn a_maximized_window_keeps_the_normal_size() {
+    let mut a = App::default();
+    let _ = a.resized(960.0, 640.0, false);
+    let _ = a.resized(1600.0, 900.0, true);
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+    assert_eq!(a.cfg.settings.window, (960.0, 640.0));
+    assert!(a.cfg.settings.maximized);
+    let _ = a.resized(960.0, 640.0, false);
+    assert_eq!(a.view_size(), (960.0, 640.0));
+    assert!(!a.cfg.settings.maximized);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_window_shows_when_the_tray_host_stops() {
+    let mut a = App::default();
+    (a.cfg.settings.tray, a.tray_host) = (true, true);
+    send(&mut a, [Message::ShowWindow, Message::CloseWindow]);
+    assert!(a.hidden);
+    send(&mut a, [task(|a| a.tray_host_changed(false))]);
+    assert!(!a.hidden && !a.tray_host);
+}
+
+#[test]
+fn a_late_window_event_cannot_change_a_new_window() {
+    let mut a = App::default();
+    let old = window::Id::unique();
+    let _ = a.update(Message::ShowWindow);
+    let size = a.view_size();
+    let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
+    send(
+        &mut a,
+        [Message::Window(old, resize), Message::Minimized(old)],
+    );
+    assert_eq!(a.view_size(), size);
+    assert!(!a.hidden);
+}
+
+#[test]
+fn search_prefers_exact_names_and_shows_the_top_hit_once() {
+    let artist = |name| item::<Vec<Artist>>(json!([{"name": name}]));
+    let album = |name| item::<Vec<Album>>(json!([{"name": name}]));
+    let on = |title, album| item::<Song>(json!({"title": title, "album": album}));
+    let hits =
+        |(artists, albums, songs): &Trio, q| crate::pages::search_hits((artists, albums, songs), q);
+    let data = (artist("Another"), album("An"), vec![on("An", "")]);
+    assert_eq!(hits(&data, "AN"), (Some((1, 0)), vec![(2, 0), (0, 0)]));
+    assert_eq!(hits(&data, "a").0, Some((0, 0)));
+    assert_eq!(hits(&data, "other").0, Some((2, 0)));
+    let data = (artist("Beyoncé"), vec![], vec![on("An", "")]);
+    for q in ["beyonce", "Bey"] {
+        assert_eq!(hits(&data, q).0, Some((0, 0)));
+    }
+    let pepper = "Sgt. Pepper's Lonely Hearts Club Band (Super Deluxe Edition)";
+    let songs = ["Strawberry Fields Forever", "Beatles Interview"].map(|t| on(t, pepper));
+    let data = (artist("The Beatles"), album(pepper), songs.into());
+    let (top, rest) = hits(&data, "sgt pepper super deluxe");
+    assert_eq!((top, rest[0]), (Some((1, 0)), (2, 0)));
+    assert_eq!(hits(&data, "beatles").0, Some((0, 0)));
+}
+
+#[test]
+fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
+    let mut a = test_app();
+    loaded(&mut a, "songs:recent", (songs("a"), 1usize));
+    loaded(&mut a, "lib", Lib::default());
+    let _ = a.update(Message::Nav("album:a".into()));
+    loaded(&mut a, "album:a", AlbumPage::default());
+    for n in 0..100 {
+        loaded(&mut a, &format!("search:{n:02}"), Trio::default());
+    }
+    assert_eq!(a.cache.len(), KEEP);
+    for key in ["lib", "album:a", "songs:recent", "search:99"] {
+        assert!(a.cache.contains_key(key));
+    }
+    assert!(!a.cache.contains_key("search:00"));
+}
+
+#[tokio::test]
+async fn playback_does_not_count_a_track_before_it_starts() {
+    let mut a = test_app();
+    a.cfg.settings.crossfade_secs = 12.0;
+    let short = item(json!({"id": "short", "duration": 3}));
+    let _ = a.update(Message::Play(vec![short], 0, String::new(), 0.0));
+    assert!(!a.plays.contains_key("short"));
+    let _ = a.q_clear();
+    assert!(a.plays.is_empty());
+}
+
+#[test]
+fn batch_likes_keep_order_counts_and_shared_snapshots() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    loaded(&mut a, "lib", Lib::default());
+    assert!(a.cache.contains_key("songs"));
+    let _ = a.update(Message::Nav("liked".into()));
+    let old = a.cache["lib"].1.clone();
+    let likes = [(&["a", "b", "a", "c"][..], true), (&["b"], false)];
+    send(&mut a, likes.map(|(ids, on)| star(SONG, ids, on)));
+    let old = old.downcast_ref::<Lib>().expect("snapshot");
+    assert!(old.songs.is_empty());
+    assert_eq!(rows(&a, "liked"), "ca");
+}
+
+#[test]
+fn a_genre_tile_uses_the_cover_of_an_album_with_several_genres() {
+    let mut a = test_app();
+    let album = json!({"id": "a", "genre": "Rock", "genres": [{"name": "Rock"}, {"name": "Jazz"}]});
+    let lib = Lib {
+        albums: vec![item(album)],
+        ..Default::default()
+    };
+    loaded(&mut a, "lib", lib);
+    let cover = |name| crate::pages::genre_cover(&a, name);
+    assert_eq!((cover("Jazz"), cover("Folk")), (Some("a"), None));
+}
+
+#[tokio::test]
+async fn the_queue_panel_counts_the_hidden_songs() {
+    let mut a = player_app();
+    for (count, text) in [(102, "1 more song"), (103, "2 more songs")] {
+        a.queue = vec![song("a"); count].into();
+        let mut panel = iced_test::simulator(crate::pages::queue_panel(&a));
+        panel.find(text).expect(text);
+    }
+}
+
+#[test]
+fn a_like_on_liked_songs_clears_the_selection() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    let liked = Song {
+        starred: true,
+        ..song("a")
+    };
+    loaded(&mut a, "lib", lib(vec![], vec![liked]));
+    let _ = a.update(Message::Nav("liked".into()));
+    a.pick("liked".into(), 0, Modifiers::empty());
+    send(&mut a, [star(SONG, &["b"], true)]);
+    assert_eq!(rows(&a, "liked"), "ba");
+    assert!(a.selection.is_none() && a.picked.is_empty());
+}
+
+#[test]
+fn select_all_on_an_artist_page_picks_only_the_shown_songs() {
+    let mut a = test_app();
+    let artist = Artist {
+        id: "x".into(),
+        name: "X".into(),
+        ..Default::default()
+    };
+    loaded(&mut a, "artist:x", (artist, Vec::<Album>::new()));
+    loaded(&mut a, "top:x", songs("abcdefghijkl"));
+    send(&mut a, [Message::Nav("artist:x".into()), key("C+A")]);
+    assert_eq!(a.picked.len(), 5);
+    a.popular_all = true;
+    send(&mut a, [key("C+A")]);
+    assert_eq!(a.picked.len(), 10);
+}
+
+#[test]
+fn the_all_tab_of_search_keeps_no_hidden_selection() {
+    let mut a = test_app();
+    let found: Trio = (vec![], vec![], songs("abcdefghijkl"));
+    loaded(&mut a, "search:a", found);
+    let _ = a.update(Message::Nav("search:a".into()));
+    let _ = a.update(Message::RowMenu("search:a".into(), 8));
+    assert!(a.menu.is_some());
+    send(&mut a, [Message::MenuClose, key("C+A")]);
+    let _ = a.update(Message::Arrow(false, Modifiers::empty()));
+    assert!(a.selection.is_none() && a.picked.is_empty());
+}
+
+#[tokio::test]
+async fn shift_and_an_arrow_cannot_be_a_shortcut() {
+    let mut a = test_app();
+    for combo in ["Shift+ArrowDown", "Shift+ArrowUp", "Shift+Enter"] {
+        a.recording = Some("next");
+        let _ = a.update(Message::Key(combo.into(), false));
+        assert!(a.cfg.settings.keys.is_empty(), "{combo}");
+    }
+    a.recording = Some("next");
+    let _ = a.update(Message::Key("Alt+ArrowDown".into(), false));
+    assert_eq!(a.binding("next"), "Alt+ArrowDown");
+}
+
+#[test]
+fn index_sorts_ignore_accents_and_articles_as_the_server() {
+    let names = |list: &[&str]| -> serde_json::Value {
+        let rows = list.iter().enumerate();
+        rows.map(|(i, name)| json!({"id": i.to_string(), "name": name, "title": name}))
+            .collect()
+    };
+    let artists = names(&["Zed", "The Beatles", "Édith Piaf", "abba"]);
+    let albums = names(&["La Vie", "Help", "Éclair", "Øresund"]);
+    let songs = names(&["The Apple", "Éclair", "Dos"]);
+    let c = Catalog::new("scan".into(), (item(artists), item(albums), item(songs)));
+    let order = |key: &str| {
+        c.order(key)
+            .expect("an order")
+            .iter()
+            .map(u32::to_string)
+            .collect::<String>()
+    };
+    assert_eq!(order("artists"), "3120");
+    assert_eq!(order("albums:name"), "2130");
+    assert_eq!(order("songs:name"), "210");
+}
+
+#[test]
+fn the_album_sort_keeps_albums_with_the_same_name_apart() {
+    let track = |album: &str, track| Song {
+        album: "Hits".into(),
+        album_id: album.into(),
+        track,
+        ..song(&format!("{album}{track}"))
+    };
+    let songs = vec![track("b", 1), track("a", 2), track("b", 2), track("a", 1)];
+    let c = Catalog::new("scan".into(), (vec![], vec![], songs.clone()));
+    let order = c.order("songs:album").expect("an order");
+    assert_eq!(ids(order.iter().map(|&i| &songs[i as usize])), "a1a2b1b2");
+}
+
+#[test]
+fn an_album_belongs_to_each_of_its_album_artists() {
+    let artists = json!([{"id": "j", "name": "J"}, {"id": "k", "name": "K"}]);
+    let album: Album =
+        item(json!({"id": "w", "artistId": "j", "artist": "J / K", "artists": artists}));
+    assert!(album.by("j") && album.by("k") && !album.by("x"));
+}
+
+#[tokio::test]
+async fn the_index_takes_new_plays_and_ratings_from_the_server() {
+    let url = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => {
+                let status = json!({"scanning": false, "lastScan": "S"});
+                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+            }
+            _ if head.contains("play_date") => {
+                json!([{"id": "a", "playCount": 7, "playDate": "2"}, {"id": "b", "playDate": "1"}])
+            }
+            _ => json!([{"id": "b", "rating": 4, "ratedAt": "2"}]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.catalog = Some(Catalog::new(
+        "S\n1\n1".into(),
+        (vec![], vec![], songs("abc")),
+    ));
+    let t = a.check_index();
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n1\n1")).await;
+    assert_eq!(scan(&a).as_deref(), Some("S\n2\n2"));
+    let songs = &a.catalog.as_ref().expect("an index").data.2;
+    let marks: Vec<_> = songs
+        .iter()
+        .map(|s| (s.play_count, s.user_rating))
+        .collect();
+    assert_eq!(marks, [(7, 0), (0, 4), (0, 0)]);
+}
+
+#[tokio::test]
+async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
+    let url = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => {
+                let status = json!({"scanning": false, "lastScan": "S"});
+                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+            }
+            _ if head.contains("rated_at") && head.contains("_start=0") => {
+                let rows = [("b", 4, "2"), ("c", 2, "1")]
+                    .map(|(id, rating, at)| json!({"id": id, "rating": rating, "ratedAt": at}));
+                json!(rows[..either(head.contains("_end=20"), 2, 1)])
+            }
+            _ => json!([]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    let index = (vec![], vec![], songs("abc"));
+    a.catalog = Some(Catalog::new("S\n\n".into(), index));
+    let t = a.check_index();
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n\n")).await;
+    let songs = &a.catalog.as_ref().expect("an index").data.2;
+    let ratings: Vec<_> = songs.iter().map(|s| s.user_rating).collect();
+    assert_eq!(ratings, [0, 4, 2]);
+    a.session.as_mut().expect("a session").server.native = false;
+    assert!(a.check_index().is_none());
+}
+
+#[tokio::test]
+async fn lyrics_search_finds_the_songs_with_the_words() {
+    let url = serve(|head| {
+        let lyric = |text: &str| {
+            let lines = text.split('|').enumerate();
+            let lines: Vec<_> = lines
+                .map(|(n, line)| json!({"start": n * 1000 + 500, "value": line}))
+                .collect();
+            json!([{"offset": 500, "line": lines}]).to_string()
+        };
+        let plain = |text: &str| json!([{"line": [{"value": text}]}]).to_string();
+        let pane = [
+            (2000, "Wait"),
+            (9000, "I told him, hold on and passed my phone to my son"),
+        ];
+        let pane = pane.map(|(start, value)| json!({"start": start, "value": value}));
+        let pane = json!({"structuredLyrics": [{"synced": true, "offset": 500, "line": pane}]});
+        let bridge = [
+            (1000, "Rainbow bridge"),
+            (3000, "Middle"),
+            (9000, "Rainbow bridge"),
+        ];
+        let bridge = bridge.map(|(start, value)| json!({"start": start, "value": value}));
+        let bridge = json!({"structuredLyrics": [{"synced": true, "line": bridge}]});
+        let rows = match head.contains("_start=0") {
+            _ if head.contains("getLyricsBySongId") => {
+                let lyrics = either(head.contains("id=e"), pane, bridge);
+                json!({"subsonic-response": {"status": "ok", "lyricsList": lyrics}})
+            }
+            true => json!([
+                {"id": "a", "lyrics": lyric("Hello darkness,|my old friend|I've come")},
+                {"id": "b", "lyrics": lyric("My dark friend\nLight")},
+                {"id": "d", "lyrics": lyric("Friend, you are old|An old friend")},
+                {"id": "e", "lyrics": plain("Wait\nI told him, \"Hold on,\" and passed my phone to my son")},
+                {"id": "f", "lyrics": plain("Rainbow bridge\nMiddle\nRainbow bridge\nfalls down")},
+                {"id": "c"}
+            ]),
+            false => json!([]),
+        };
+        ("200 OK", rows.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    let liked = Song {
+        play_count: 5,
+        ..song("b")
+    };
+    let index = (
+        vec![],
+        vec![],
+        vec![song("a"), liked, song("c"), song("d"), song("e"), song("f")],
+    );
+    a.catalog = Some(Catalog::new("S\n\n".into(), index));
+    let file = crate::api::cache_dir("lyrics");
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    assert_eq!(a.lyrics.0, "The lyrics of 5 songs are ready.");
+    assert!(file.exists());
+    let show = |(_, _, line): &LyricHit| {
+        let words = line
+            .iter()
+            .map(|(word, hit)| either(*hit, format!("[{word}]"), word.clone()));
+        words.collect::<Vec<_>>().join(" ")
+    };
+    for (words, found, lines) in [
+        ("dark", "ba", "My [dark] friend, Hello [darkness,]"),
+        (
+            "darkness my old",
+            "a",
+            "Hello [darkness,] / [my] [old] friend",
+        ),
+        ("old friend", "ad", "my [old] [friend], An [old] [friend]"),
+        (
+            "hold on",
+            "e",
+            "I told him, [\"Hold] [on,\"] and passed my phone to my son",
+        ),
+        ("sun", "", ""),
+    ] {
+        let key = format!("words:{words}");
+        let t = a.request(&key, 0);
+        drain(&mut a, t, |a| a.cache.contains_key(&key)).await;
+        let (_, songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
+        assert_eq!(ids(songs), found);
+        assert_eq!(shown.iter().map(show).collect::<Vec<_>>().join(", "), lines);
+    }
+    let key = "words:old friend";
+    let (_, found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
+    assert_eq!((&*found[1].id, shown[1].0), ("d", Some(1.0)));
+    a.cfg.settings.lyrics_offset = 0.25;
+    let _ = a.update(task(move |a| a.play_line(key, 1, true)));
+    assert!(playing(&a) == "d" && a.position == 1.25 && a.route == "lyrics");
+    let _ = a.update(Message::Nav("home".into()));
+    let session = a.session.as_mut().expect("a session");
+    session.server.ext = vec!["songLyrics".into()];
+    let t = a.update(task(|a| a.play_line("words:hold on", 0, true)));
+    drain(&mut a, Some(t), |a| a.route == "lyrics").await;
+    assert!(playing(&a) == "e" && a.position == 8.75, "{}", a.position);
+    assert!(a.cache.contains_key("lyrics:e"));
+    let t = a.request("words:bridge falls", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:bridge falls")).await;
+    let _ = a.update(Message::Nav("search:bridge".into()));
+    let t = a.update(task(|a| a.play_line("words:bridge falls", 0, true)));
+    let _ = a.update(Message::Play(songs("x"), 0, String::new(), 0.0));
+    drain(&mut a, Some(t), |a| a.cache.contains_key("lyrics:f")).await;
+    assert!(playing(&a) == "x" && a.route == "search:bridge");
+    let _ = a.update(task(|a| a.play_line("words:bridge falls", 0, true)));
+    assert!(playing(&a) == "f" && a.position == 9.25, "{}", a.position);
+    let data = (*a.catalog.as_ref().expect("an index").data).clone();
+    a.catalog = Some(Catalog::new("\n\n".into(), data));
+    let head = a.lyrics_head().expect("a lyrics head");
+    let text = std::fs::read_to_string(&file).expect("the lyrics file");
+    let (_, rest) = text.split_once('\n').expect("a head line");
+    std::fs::write(&file, format!("{head}\n{rest}")).expect("a new head");
+    let t = a.request("words:light", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:light")).await;
+    let (_, found, _) = a.data::<LyricHits>("words:light").expect("lyrics hits");
+    assert_eq!(ids(found), "b");
+    a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
+    let t = a.request("words:my", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:my")).await;
+    assert!(a.data::<LyricHits>("words:my").is_none());
+    a.cfg.settings.lyrics_search = false;
+    let t = a.load_lyrics();
+    drain(&mut a, t, |_| false).await;
+    assert!(!file.exists() && a.lyrics.0.is_empty());
+}
+
+#[test]
+fn popular_has_the_songs_of_the_own_albums_of_an_artist() {
+    let mut a = test_app();
+    let album = json!([{"id": "h", "artistId": "host", "artist": "Host"}]);
+    let guest = Song {
+        album_id: "h".into(),
+        artist_id: "guest".into(),
+        ..song("g")
+    };
+    a.catalog = catalog(item(album), vec![guest, song("x")]);
+    let top = a.local("top:host").expect("top");
+    assert_eq!(ids(top.downcast_ref::<Vec<Song>>().expect("tracks")), "g");
+}
+
+#[test]
+fn a_settings_paste_changes_only_the_given_settings() {
+    let old = config::Settings {
+        scrobble: false,
+        shuffle: true,
+        keys: [("next".into(), "C+J".into())].into(),
+        ..Default::default()
+    };
+    let new =
+        crate::pages::parse_settings(r#"{"zoom": 1.25, "repeat": 2}"#, &old).expect("settings");
+    assert_eq!(
+        (new.zoom, new.scrobble, new.shuffle, new.repeat),
+        (1.25, false, true, 0)
+    );
+    assert_eq!(new.keys, old.keys);
+    let swap = r#"{"keys": {"next": "", "toggle": "C+J"}}"#;
+    assert!(crate::pages::parse_settings(swap, &old).is_ok());
+    let bad = [
+        r#"{"transcode_format": "flac"}"#,
+        r#"{"transcode_max_bitrate": 7}"#,
+        r#"{"keys": {"toggle": "C+K"}}"#,
+        r#"{"keys": {"nothing": "C+M"}}"#,
+    ];
+    assert!(
+        bad.iter()
+            .all(|text| crate::pages::parse_settings(text, &old).is_err())
+    );
+}
+
+#[test]
+fn a_cache_clear_drops_the_media_art_file() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let handle = rt.handle().clone();
+    rt.shutdown_background();
+    let _runtime = handle.enter();
+    let mut a = test_app();
+    a.os.art = Some("file:///covers/a".into());
+    let _ = a.clear_cache();
+    assert!(a.os.art.is_none());
+}
+
+#[tokio::test]
+async fn an_expired_session_during_the_index_check_checks_the_index_again() {
+    let scan = r#"{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"1"}}}"#;
+    let url = serve(move |head| match head.contains("/api/") {
+        true => ("401 Unauthorized", String::new()),
+        false => ("200 OK", scan.into()),
+    });
+    let mut a = server_app(url, true);
+    let t = a.check_index();
+    drain(&mut a, t, |a| !a.renewal.keys.is_empty()).await;
+    assert!(a.toast.is_none() && a.renewal.keys == ["lib"]);
+    assert!(a.catalog_at.is_some_and(|t| t.elapsed() > STALE));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn forget_with_no_credential_store_is_no_error() {
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    let forgot = config::forget("x");
+    assert!(forgot.is_ok(), "{forgot:?}");
+}
+
+#[tokio::test]
+async fn a_late_login_reply_after_a_new_submit_is_dropped() {
+    let mut a = test_app();
+    (a.login.url, a.login.user) = ("http://127.0.0.1:9".into(), "u".into());
+    let first = a.submit_login();
+    a.login.busy = false;
+    let _second = a.submit_login();
+    drain(&mut a, first, |_| false).await;
+    assert!(
+        a.login.busy && a.login.error.is_empty(),
+        "{}",
+        a.login.error
+    );
+}
+
+#[test]
+fn the_genre_list_shows_a_genre_one_time_in_any_case() {
+    let mut a = test_app();
+    let albums = [
+        ("a", "Rock"),
+        ("b", "rock"),
+        ("c", "Jazz"),
+        ("d", "électro"),
+        ("e", "ÉLECTRO"),
+    ];
+    let albums = albums.map(|(id, genre)| item(json!({"id": id, "genre": genre})));
+    a.catalog = Some(Catalog::new(
+        "S\n\n".into(),
+        (vec![], albums.to_vec(), vec![]),
+    ));
+    let _ = a.request("genres", 0);
+    let genres = a
+        .data::<Vec<crate::api::Genre>>("genres")
+        .expect("the genres");
+    let names: Vec<&str> = genres.iter().map(|g| &*g.name).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    let _ = a.request("genre:Électro", 0);
+    let rows = a.data::<Vec<u32>>("genre:Électro").expect("the genre page");
+    assert_eq!(rows.len(), 2);
+}

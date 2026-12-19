@@ -1,0 +1,477 @@
+use std::mem::replace;
+
+use tokio::sync::{oneshot, watch};
+
+use super::*;
+
+const RATINGS: usize = 3;
+
+pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
+type ItemKey = (usize, Id);
+type Placed<T> = Vec<(usize, T)>;
+type StarItems = (Placed<Artist>, Placed<Album>, Placed<Song>);
+type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
+
+pub(super) struct PlaylistEdit {
+    result: oneshot::Receiver<Result<(), (usize, String)>>,
+    pub(super) reload: bool,
+    pub(super) cover_checks: u8,
+    undo: Vec<Undo>,
+}
+
+pub(super) struct ItemEdit {
+    count: usize,
+    saved: Option<u8>,
+    last: watch::Receiver<()>,
+}
+
+fn star_rows<T>(rows: &mut Vec<T>, items: &mut Placed<T>, ids: &[Id], on: bool, id: fn(&T) -> &Id) {
+    let selected: HashSet<&Id> = ids.iter().collect();
+    if !on {
+        let old = std::mem::take(rows).into_iter().enumerate();
+        let (gone, kept): (Vec<_>, Vec<_>) = old.partition(|(_, row)| selected.contains(id(row)));
+        items.extend(gone);
+        rows.extend(kept.into_iter().map(|(_, row)| row));
+        return;
+    }
+    let present: HashSet<&Id> = rows.iter().map(id).collect();
+    items.retain(|(_, item)| selected.contains(id(item)) && !present.contains(id(item)));
+    let mut kept = std::mem::take(rows).into_iter();
+    rows.reserve_exact(kept.len() + items.len());
+    for (at, item) in items.drain(..) {
+        rows.extend(kept.by_ref().take(at.saturating_sub(rows.len())));
+        rows.push(item);
+    }
+    rows.extend(kept);
+}
+
+impl App {
+    pub fn playlist(&self, id: &str) -> Option<&Playlist> {
+        let lib = self.data::<Lib>("lib");
+        lib.and_then(|l| l.playlists.iter().find(|p| *p.id == *id))
+            .or_else(|| Some(&self.data::<PlaylistPage>(&format!("playlist:{id}"))?.0))
+    }
+
+    pub fn owns(&self, p: &Playlist) -> bool {
+        let session = self.session.as_ref();
+        p.owner.is_empty() || session.is_some_and(|s| s.server.user.eq_ignore_ascii_case(&p.owner))
+    }
+
+    pub(crate) fn edits(&self, p: &Playlist) -> bool {
+        self.owns(p) && p.rules.is_null()
+    }
+
+    pub(crate) fn owns_playlist(&self, key: &str) -> bool {
+        let id = key.strip_prefix("playlist:");
+        id.is_some_and(|id| self.playlist(id).is_some_and(|p| self.edits(p)))
+    }
+
+    pub(crate) fn star_state(&self, kind: usize, id: &str) -> Option<bool> {
+        let like = || Some(self.catalog.as_ref()?.likes.as_ref()?[kind].contains(id));
+        self.stars[kind].get(id).copied().or_else(like)
+    }
+
+    pub fn is_starred(&self, id: &str, server: bool) -> bool {
+        self.star_state(SONG, id).unwrap_or(server)
+    }
+
+    fn edit_playlist(&mut self, id: &str, edit: impl Fn(&mut Playlist)) {
+        let same = |p: &&mut Playlist| *p.id == *id;
+        let edit = |l: &mut Lib| l.playlists.iter_mut().filter(same).for_each(edit);
+        self.edit("lib", edit);
+    }
+
+    fn undo_playlist(&self, id: &str) -> Undo {
+        let key = format!("playlist:{id}");
+        let page = self.cache.get(&key).cloned();
+        let lists = self.data::<Lib>("lib").map(|l| l.playlists.iter());
+        let row = lists.and_then(|l| l.enumerate().find(|(_, p)| *p.id == *id));
+        let row = row.map(|(i, p)| (i, p.clone()));
+        Box::new(move |a| {
+            a.edit::<Lib>("lib", |l| {
+                if let Some((i, p)) = row {
+                    l.playlists.retain(|x| x.id != p.id);
+                    l.playlists.insert(i.min(l.playlists.len()), p);
+                }
+            });
+            a.cache.extend(page.map(|p| (key.clone(), p)));
+            a.stale.extend(["lib".into(), key.clone()]);
+            let shown = (a.route == key).then(|| a.request(&key, 0)).flatten();
+            batch![a.request("lib", 0), shown]
+        })
+    }
+
+    pub(super) fn create_playlist(&mut self, mut name: String, ids: Vec<Id>) -> Effect {
+        self.menu = None;
+        if name.is_empty() {
+            let n = self.data::<Lib>("lib").map_or(0, |l| l.playlists.len()) + 1;
+            name = format!("My Playlist #{n}");
+        }
+        let create = |s: Session| async move { s.playlist_create(&name, &ids).await };
+        self.write(create, |a, playlist| {
+            let playlist = match playlist {
+                Ok(p) => p,
+                Err(e) => return Some(a.toast(&format!("Could not make the playlist. {e}"))),
+            };
+            let route = format!("playlist:{}", playlist.id);
+            let name = playlist.name.to_lowercase();
+            a.edit::<Lib>("lib", |l| {
+                let before = |p: &Playlist| p.name.to_lowercase() < name;
+                let at = l.playlists.partition_point(before);
+                l.playlists.insert(at, playlist);
+            });
+            a.nav(route)
+        })
+    }
+
+    pub(crate) fn delete_playlist(&mut self, id: Id) -> Effect {
+        (self.menu, self.modal) = (None, None);
+        let route = format!("playlist:{id}");
+        let undo = self.undo_playlist(&id);
+        self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
+        self.cache.remove(&route);
+        self.dirty.remove(&route);
+        let leave = (self.route == route).then(|| self.nav("home".into()));
+        let later = self.history.split_off(self.history_at + 1);
+        self.history.retain(|shown| *shown != route);
+        self.history.dedup();
+        self.history_at = self.history.len() - 1;
+        let later = later.into_iter().filter(|shown| *shown != route);
+        self.history.extend(later);
+        self.history.dedup();
+        let delete = |s: Session| async move { s.playlist_delete(&id).await };
+        let sent = self.write(delete, |a, result| {
+            let note = a.toast(&format!("Could not delete the playlist. {}", result.err()?));
+            batch![undo(a), note]
+        });
+        batch![leave.flatten(), sent]
+    }
+
+    pub(super) fn edit_info(&mut self, id: Id, name: String, text: String, public: bool) -> Effect {
+        (self.menu, self.modal) = (None, None);
+        let key = format!("playlist:{id}");
+        let undo = self.undo_playlist(&id);
+        let shown = (self.queue_page == key).then(|| replace(&mut self.queue_name, name.clone()));
+        let page = key.clone();
+        let undo: Undo = Box::new(move |a| {
+            if let Some(old) = shown.filter(|_| a.queue_page == page) {
+                a.queue_name = old;
+            }
+            undo(a)
+        });
+        let set = |p: &mut Playlist| {
+            (p.name, p.comment, p.public) = (name.clone(), text.clone(), public);
+        };
+        self.edit_playlist(&id, set);
+        self.edit::<PlaylistPage>(&key, |(p, _)| set(p));
+        let pid = id.clone();
+        let send = |s: Session| async move {
+            let (name, text, public) = (Some(name.as_str()), Some(text.as_str()), Some(public));
+            s.playlist_update(&pid, name, text, public, &[], &[]).await
+        };
+        self.change_playlist(id, undo, false, 0, send)
+    }
+
+    pub(crate) fn add_page(&mut self, route: String, id: Id) -> Effect {
+        self.menu = None;
+        let add = move |a: &mut App, songs: Vec<Song>, name| {
+            let songs = songs.into_iter().map(|s| s.id).collect();
+            match id.is_empty() {
+                true => a.create_playlist(name, songs),
+                false => a.handle(Message::AddToPlaylist(id, songs)),
+            }
+        };
+        let fail = "Could not add the songs.";
+        self.load_songs(route, false, true, "Nothing to add.", fail, add)
+    }
+
+    pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {
+        let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
+        rows.sort_unstable();
+        rows.dedup();
+        let page = self.data::<PlaylistPage>(&self.route);
+        let song = |i: usize| page.and_then(|p| p.1.get(i));
+        rows.retain(|(i, id)| song(*i).is_some_and(|s| s.id == *id));
+        if rows.is_empty() {
+            return None;
+        }
+        self.deselect();
+        self.change_rows(id, Vec::new(), rows.into_iter().map(|row| row.0).collect())
+    }
+
+    fn change_playlist<F: Reply<()>>(
+        &mut self,
+        id: Id,
+        undo: Undo,
+        reload: bool,
+        cover_checks: u8,
+        send: impl FnOnce(Session) -> F,
+    ) -> Effect {
+        let key = format!("playlist:{id}");
+        let old_cover = self.playlist(&id).map(|p| p.cover.clone());
+        let loading = self.pending.contains(&format!("{key}#0"));
+        if loading {
+            self.asked.insert(key.clone(), None);
+        }
+        let (earlier, again, checks, mut undos) = match self.dirty.remove(&key) {
+            Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
+            None => (None, false, 0, Vec::new()),
+        };
+        let step = undos.len();
+        undos.push(undo);
+        let (done, result) = oneshot::channel();
+        let edit = PlaylistEdit {
+            result,
+            reload: reload || loading || again,
+            cover_checks: cover_checks.max(checks),
+            undo: undos,
+        };
+        self.dirty.insert(key.clone(), edit);
+        let send = |s| {
+            let send = send(s);
+            async move {
+                let change = async {
+                    if let Some(earlier) = earlier {
+                        let result = earlier.await;
+                        let stopped = "An earlier playlist change stopped.".to_string();
+                        result.map_err(|_| (0, stopped))??;
+                    }
+                    send.await.map_err(|e| (step, e.to_string()))
+                };
+                let _ = done.send(change.await);
+                Ok(())
+            }
+        };
+        self.write(send, move |a, _| {
+            let result = a.dirty.get_mut(&key)?.result.try_recv().ok()?;
+            let edit = a.dirty.remove(&key).expect("the edit is pending");
+            if let Err((step, e)) = result {
+                let note = a.toast(&format!("Could not change the playlist. {e}"));
+                let undo = edit.undo.into_iter().nth(step);
+                return batch![undo.expect("an undo for each change")(a), note];
+            }
+            let page = edit.reload.then(|| {
+                a.stale.insert(key.clone());
+                a.request(&key, 0)
+            });
+            let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
+            batch![page.flatten(), cover]
+        })
+    }
+
+    pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Effect {
+        self.menu = None;
+        let undo = self.undo_playlist(&id);
+        let key = format!("playlist:{id}");
+        let songs = self.find_songs(&add).into_iter().flatten();
+        let songs: Vec<Song> = songs.cloned().collect();
+        let (count, missing) = (add.len() as u32, songs.len() < add.len());
+        let duration: f32 = songs.iter().map(|s| s.duration).sum();
+        let (songs, unknown) = either(missing, (Vec::new(), (count, duration)), (songs, (0, 0.0)));
+        let old = self.stale.contains(&key) || self.pending.contains(&format!("{key}#0"));
+        let page = self.data::<PlaylistPage>(&key);
+        let page = page.filter(|_| old && !rm.is_empty());
+        let expected: Option<Vec<Id>> = page.map(|p| p.1.iter().map(|s| s.id.clone()).collect());
+        let mut total = None;
+        self.edit::<PlaylistPage>(&key, |(p, rows)| {
+            let mut row = 0..;
+            rows.retain(|_| row.next().is_some_and(|i| rm.binary_search(&i).is_err()));
+            rows.extend(songs);
+            p.song_count = rows.len() as u32 + unknown.0;
+            p.duration = rows.iter().map(|s| s.duration).sum::<f32>() + unknown.1;
+            total = Some((p.song_count, p.duration));
+        });
+        self.edit_playlist(&id, |p| {
+            (p.song_count, p.duration) =
+                total.unwrap_or((p.song_count + count, p.duration + duration));
+        });
+        self.edit::<Lists>("lists", |l| drop(l.remove(&id)));
+        let verb = either(rm.is_empty(), "Added to", "Removed from");
+        let name = self.playlist(&id).map_or("", |p| &p.name);
+        let note = format!("{verb} {name}.");
+        let pid = id.clone();
+        let send = |s: Session| async move {
+            if let Some(expected) = expected {
+                let (_, songs) = s.playlist(&pid).await?;
+                let same = songs.iter().map(|s| &s.id).eq(&expected);
+                anyhow::ensure!(same, "The playlist changed on the server.");
+            }
+            s.playlist_update(&pid, None, None, None, &add, &rm).await
+        };
+        let sent = self.change_playlist(id, undo, missing, 3, send);
+        batch![sent, self.toast(&note)]
+    }
+
+    fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
+        let hash = |cover: &Arc<str>| cover.split('#').nth(1).map(str::to_owned);
+        let check = move |a: &mut App, playlists: Vec<Playlist>| {
+            let key = format!("playlist:{id}");
+            let busy = a.dirty.contains_key(&key);
+            let new = playlists.iter().find(|p| p.id == id && !busy);
+            if let Some(new) = new {
+                a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
+                a.edit_playlist(&id, |p| p.clone_from(new));
+            }
+            let same = busy || new.is_some_and(|p| hash(&p.cover) == hash(&old));
+            let again = a.session.clone().filter(|_| tries > 0 && same);
+            let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
+            Some(later(2.0, check))
+        };
+        let load = |s: Session| async move { s.playlists().await };
+        self.call(load, "Could not load the playlists.", check)
+    }
+
+    pub(super) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Effect {
+        self.menu = None;
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(id.clone()));
+        let mut items = StarItems::default();
+        macro_rules! flags {
+            ($found:expr, $items:expr, $at:expr) => {{
+                let flag = $found.map(|item| {
+                    let mut item = item?.clone();
+                    let was = std::mem::replace(&mut item.starred, true);
+                    $items.extend(on.then_some(($at, item)));
+                    Some(was)
+                });
+                flag.collect()
+            }};
+        }
+        let end = usize::MAX;
+        let flags: Vec<Option<bool>> = match kind {
+            ARTIST => flags!(ids.iter().map(|id| self.find_artist(id)), items.0, end),
+            ALBUM => flags!(ids.iter().map(|id| self.find_album(id)), items.1, end),
+            _ => flags!(self.find_songs(&ids).into_iter(), items.2, 0),
+        };
+        items.2.reverse();
+        let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));
+        let was = |id, flag| match &liked {
+            Some(liked) => liked.contains(id),
+            None => self.star_state(kind, id).or(flag).unwrap_or(!on),
+        };
+        let edited = ids.iter().zip(flags);
+        let edited = edited.map(|(id, flag)| ((kind, id.clone()), Some(was(id, flag).into())));
+        let edited = edited.collect();
+        self.star(kind, &ids, on, &mut items);
+        let mut kinds: [Vec<Id>; 3] = Default::default();
+        kinds[SONG - kind] = ids;
+        let send = |s: Session| async move { s.star(&kinds, on).await };
+        let fail = "Could not update Your Library.";
+        self.change_items(edited, on.into(), send, fail, move |a, back| {
+            let ids: Vec<_> = back.into_iter().map(|((_, id), _)| id).collect();
+            a.star(kind, &ids, !on, &mut items);
+        })
+    }
+
+    fn star(&mut self, kind: usize, ids: &[Id], on: bool, items: &mut StarItems) {
+        if ids.is_empty() {
+            return;
+        }
+        if self.route == "liked" && kind == SONG {
+            self.deselect();
+            self.hover.take_if(|h| h.starts_with("liked#"));
+        }
+        self.stars[kind].extend(ids.iter().map(|id| (id.clone(), on)));
+        self.edit::<Lib>("lib", |l| {
+            l.seen.clear();
+            match kind {
+                ARTIST => star_rows(&mut l.artists, &mut items.0, ids, on, |a| &a.id),
+                ALBUM => star_rows(&mut l.albums, &mut items.1, ids, on, |a| &a.id),
+                _ => {
+                    l.duration.take();
+                    let songs = Arc::make_mut(&mut l.songs);
+                    star_rows(songs, &mut items.2, ids, on, |s| &s.id)
+                }
+            }
+        });
+    }
+
+    pub(crate) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {
+        let old = self.ratings.insert(id.clone(), rating);
+        self.edit::<Lib>("lib", |l| l.seen.clear());
+        self.menu = None;
+        let edited = vec![((RATINGS, id.clone()), old)];
+        let send = |s: Session| async move { s.rate(&id, rating).await };
+        let fail = "Could not set the rating.";
+        self.change_items(edited, rating, send, fail, |a, back| {
+            for ((_, id), old) in back {
+                match old {
+                    Some(old) => a.ratings.insert(id, old),
+                    None => a.ratings.remove(&id),
+                };
+            }
+        })
+    }
+
+    pub(super) fn write<T: Send + 'static, F: Reply<T>>(
+        &mut self,
+        send: impl FnOnce(Session) -> F,
+        done: impl FnOnce(&mut App, anyhow::Result<T>) -> Effect + Send + 'static,
+    ) -> Effect {
+        self.session.as_ref()?;
+        self.writes += 1;
+        if self.pending.contains("lib#0") {
+            self.asked.insert("lib".into(), None);
+        }
+        self.ask(send, move |a, result| {
+            a.writes -= 1;
+            let done = done(a, result);
+            if a.writes > 0 || a.pending.contains("lib#0") || a.asked.remove("lib").is_none() {
+                return done;
+            }
+            a.stale.insert("lib".into());
+            batch![done, a.request("lib", 0)]
+        })
+    }
+
+    fn change_items<F: Reply<()>>(
+        &mut self,
+        items: Vec<(ItemKey, Option<u8>)>,
+        to: u8,
+        send: impl FnOnce(Session) -> F,
+        fail: &'static str,
+        undo: impl FnOnce(&mut App, Vec<(ItemKey, Option<u8>)>) + Send + 'static,
+    ) -> Effect {
+        let (done, last) = watch::channel(());
+        let mut earlier = Vec::new();
+        for (key, was) in &items {
+            let edit = self.busy.entry(key.clone()).or_insert_with(|| ItemEdit {
+                count: 0,
+                saved: *was,
+                last: last.clone(),
+            });
+            if edit.count > 0 {
+                earlier.push(std::mem::replace(&mut edit.last, last.clone()));
+            }
+            edit.count += 1;
+        }
+        let send = |s| {
+            let send = send(s);
+            async move {
+                for mut edit in earlier {
+                    let _ = edit.changed().await;
+                }
+                send.await
+            }
+        };
+        self.write(send, move |a, result| {
+            drop(done);
+            let mut back = Vec::new();
+            for (key, _) in items {
+                let edit = a.busy.get_mut(&key).expect("a pending item");
+                edit.count -= 1;
+                if result.is_ok() {
+                    edit.saved = Some(to);
+                }
+                let saved = edit.saved;
+                if edit.count == 0 {
+                    a.busy.remove(&key);
+                    back.extend((saved != Some(to)).then_some((key, saved)));
+                }
+            }
+            let error = result.err()?;
+            undo(a, back);
+            Some(a.toast(&format!("{fail} {error}")))
+        })
+    }
+}

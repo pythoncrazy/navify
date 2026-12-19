@@ -1,52 +1,30 @@
-#![allow(missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod window;
 
 mod engine;
 mod layer;
-mod primitive;
-mod settings;
+mod raster;
+#[cfg(test)]
+mod tests;
 mod text;
 
-#[cfg(feature = "image")]
-mod raster;
-
-#[cfg(feature = "svg")]
-mod vector;
-
-#[cfg(feature = "geometry")]
-pub mod geometry;
-
-use iced_debug as debug;
 pub use iced_graphics as graphics;
 pub use iced_graphics::core;
 
+pub use graphics::Settings;
 pub use layer::Layer;
-pub use primitive::Primitive;
-pub use settings::Settings;
-
-#[cfg(feature = "geometry")]
-pub use geometry::Geometry;
 
 use crate::core::renderer;
-use crate::core::{
-    Background, Color, Font, Pixels, Point, Rectangle, Size, Transformation,
-};
-use crate::engine::Engine;
-use crate::graphics::Viewport;
-use crate::graphics::compositor;
+use crate::core::{Background, Color, Font, Pixels, Point, Rectangle, Size, Transformation};
 use crate::graphics::text::{Editor, Paragraph};
+use crate::graphics::{Text, Viewport, compositor};
 
-/// A [`tiny-skia`] graphics renderer for [`iced`].
-///
-/// [`tiny-skia`]: https://github.com/RazrFalcon/tiny-skia
-/// [`iced`]: https://github.com/iced-rs/iced
 #[derive(Debug)]
 pub struct Renderer {
     default_font: Font,
     default_text_size: Pixels,
     layers: layer::Stack,
-    engine: Engine, // TODO: Shared engine
+    text_pipeline: crate::text::Pipeline,
+    raster_pipeline: crate::raster::Pipeline,
 }
 
 impl Renderer {
@@ -55,7 +33,8 @@ impl Renderer {
             default_font,
             default_text_size,
             layers: layer::Stack::new(),
-            engine: Engine::new(),
+            text_pipeline: crate::text::Pipeline::default(),
+            raster_pipeline: crate::raster::Pipeline::default(),
         }
     }
 
@@ -64,138 +43,51 @@ impl Renderer {
         self.layers.as_slice()
     }
 
-    pub fn draw(
+    fn draw(
         &mut self,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
         viewport: &Viewport,
         damage: &[Rectangle],
         background_color: Color,
     ) {
         let scale_factor = viewport.scale_factor();
-
+        let scale = Transformation::scale(scale_factor);
         self.layers.flush();
-        engine::MASK.set(None);
 
-        let full = [Rectangle::with_size(viewport.logical_size())];
-        let damage = match damage.iter().map(Rectangle::area).sum::<f32>() > full[0].area() / 2.0 {
-            true => &full[..],
+        let half = (pixels.width() * pixels.height()) as f32 / 2.0;
+        let around = damage.iter().copied().reduce(|a, b| a.union(&b));
+        let damage = match damage.iter().map(Rectangle::area).sum::<f32>() > half {
+            true => around.as_slice(),
             false => damage,
         };
-
-        for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
-
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    damage_bounds.x,
-                    damage_bounds.y,
-                    damage_bounds.width,
-                    damage_bounds.height,
-                )
-                .expect("Create damage rectangle"),
-            );
-
-            pixels.fill_path(
-                &path,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(engine::into_color(
-                        background_color,
-                    )),
-                    anti_alias: false,
-                    blend_mode: tiny_skia::BlendMode::Source,
-                    ..Default::default()
-                },
-                tiny_skia::FillRule::default(),
-                tiny_skia::Transform::identity(),
-                None,
-            );
-
+        let paint = tiny_skia::Paint {
+            shader: tiny_skia::Shader::SolidColor(engine::into_color(background_color)),
+            anti_alias: false,
+            blend_mode: tiny_skia::BlendMode::Source,
+            ..Default::default()
+        };
+        for &damage in damage {
+            let rect = tiny_skia::Rect::from_xywh(damage.x, damage.y, damage.width, damage.height)
+                .expect("Create damage rectangle");
+            pixels.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
             for layer in self.layers.iter() {
-                let Some(layer_bounds) =
-                    damage_bounds.intersection(&(layer.bounds * scale_factor))
-                else {
+                let bounds = engine::round(layer.bounds * scale_factor);
+                let Some(clip) = bounds.intersection(&damage) else {
                     continue;
                 };
-
-                if !layer.quads.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Quad);
-                    for (quad, background) in &layer.quads {
-                        self.engine.draw_quad(
-                            quad,
-                            background,
-                            Transformation::scale(scale_factor),
-                            pixels,
-                            clip_mask,
-                            layer_bounds,
-                        );
-                    }
-                    render_span.finish();
+                for (quad, background) in &layer.quads {
+                    engine::draw_quad(quad, background, scale, pixels, clip);
                 }
-
-                if !layer.primitives.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Triangle);
-
-                    for group in &layer.primitives {
-                        let Some(group_bounds) = (group.clip_bounds()
-                            * scale_factor)
-                            .intersection(&layer_bounds)
-                        else {
-                            continue;
-                        };
-
-                        for primitive in group.as_slice() {
-                            self.engine.draw_primitive(
-                                primitive,
-                                Transformation::scale(scale_factor)
-                                    * group.transformation(),
-                                pixels,
-                                clip_mask,
-                                group_bounds,
-                            );
-                        }
-                    }
-
-                    render_span.finish();
+                for image in &layer.images {
+                    self.raster_pipeline.draw(image, scale, pixels, clip);
                 }
-
-                if !layer.images.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Image);
-
-                    for image in &layer.images {
-                        self.engine.draw_image(
-                            image,
-                            Transformation::scale(scale_factor),
-                            pixels,
-                            clip_mask,
-                            layer_bounds,
-                        );
-                    }
-
-                    render_span.finish();
-                }
-
-                if !layer.text.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Image);
-
-                    for group in &layer.text {
-                        for text in group.as_slice() {
-                            self.engine.draw_text(
-                                text,
-                                Transformation::scale(scale_factor)
-                                    * group.transformation(),
-                                pixels,
-                                layer_bounds,
-                            );
-                        }
-                    }
-
-                    render_span.finish();
+                for text in &layer.text {
+                    self.text_pipeline.draw(text, scale, pixels, clip);
                 }
             }
         }
-
-        self.engine.trim();
+        self.text_pipeline.trim_cache();
+        self.raster_pipeline.trim_cache();
     }
 }
 
@@ -216,13 +108,10 @@ impl core::Renderer for Renderer {
         self.layers.pop_transformation();
     }
 
-    fn fill_quad(
-        &mut self,
-        quad: renderer::Quad,
-        background: impl Into<Background>,
-    ) {
+    fn fill_quad(&mut self, mut quad: renderer::Quad, background: impl Into<Background>) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_quad(quad, background.into(), transformation);
+        quad.bounds = quad.bounds * transformation;
+        layer.quads.push((quad, background.into()));
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
@@ -231,18 +120,10 @@ impl core::Renderer for Renderer {
 
     fn allocate_image(
         &mut self,
-        _handle: &core::image::Handle,
-        callback: impl FnOnce(Result<core::image::Allocation, core::image::Error>)
-        + Send
-        + 'static,
+        handle: &core::image::Handle,
+        callback: impl FnOnce(Result<core::image::Allocation, core::image::Error>) + Send + 'static,
     ) {
-        #[cfg(feature = "image")]
-        #[allow(unsafe_code)]
-        // TODO: Concurrency
-        callback(self.engine.raster_pipeline.load(_handle));
-
-        #[cfg(not(feature = "image"))]
-        callback(Err(core::image::Error::Unsupported));
+        callback(self.raster_pipeline.load(handle));
     }
 }
 
@@ -276,14 +157,13 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-
-        layer.draw_paragraph(
-            text,
+        layer.text.push(Text::Paragraph {
+            paragraph: text.downgrade(),
             position,
             color,
             clip_bounds,
             transformation,
-        );
+        });
     }
 
     fn fill_editor(
@@ -294,7 +174,13 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_editor(editor, position, color, clip_bounds, transformation);
+        layer.text.push(Text::Editor {
+            editor: editor.downgrade(),
+            position,
+            color,
+            clip_bounds,
+            transformation,
+        });
     }
 
     fn fill_text(
@@ -305,80 +191,21 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_text(text, position, color, clip_bounds, transformation);
+        layer.text.push(Text::Cached {
+            content: text.content,
+            bounds: Rectangle::new(position, text.bounds) * transformation,
+            color,
+            size: text.size * transformation.scale_factor(),
+            line_height: text.line_height.to_absolute(text.size) * transformation.scale_factor(),
+            font: text.font,
+            align_x: text.align_x,
+            align_y: text.align_y,
+            shaping: text.shaping,
+            clip_bounds: clip_bounds * transformation,
+        });
     }
 }
 
-impl graphics::text::Renderer for Renderer {
-    fn fill_raw(&mut self, raw: graphics::text::Raw) {
-        let (layer, transformation) = self.layers.current_mut();
-        layer.draw_text_raw(raw, transformation);
-    }
-}
-
-#[cfg(feature = "geometry")]
-impl graphics::geometry::Renderer for Renderer {
-    type Geometry = Geometry;
-    type Frame = geometry::Frame;
-
-    fn new_frame(&self, bounds: Rectangle) -> Self::Frame {
-        geometry::Frame::new(bounds)
-    }
-
-    fn draw_geometry(&mut self, geometry: Self::Geometry) {
-        let (layer, transformation) = self.layers.current_mut();
-
-        match geometry {
-            Geometry::Live {
-                primitives,
-                images,
-                text,
-                clip_bounds,
-            } => {
-                layer.draw_primitive_group(
-                    primitives,
-                    clip_bounds,
-                    transformation,
-                );
-
-                for image in images {
-                    layer.draw_image(image, transformation);
-                }
-
-                layer.draw_text_group(text, clip_bounds, transformation);
-            }
-            Geometry::Cache(cache) => {
-                layer.draw_primitive_cache(
-                    cache.primitives,
-                    cache.clip_bounds,
-                    transformation,
-                );
-
-                for image in cache.images.iter() {
-                    layer.draw_image(image.clone(), transformation);
-                }
-
-                layer.draw_text_cache(
-                    cache.text,
-                    cache.clip_bounds,
-                    transformation,
-                );
-            }
-        }
-    }
-}
-
-impl graphics::mesh::Renderer for Renderer {
-    fn draw_mesh(&mut self, _mesh: graphics::Mesh) {
-        log::warn!("iced_tiny_skia does not support drawing meshes");
-    }
-
-    fn draw_mesh_cache(&mut self, _cache: iced_graphics::mesh::Cache) {
-        log::warn!("iced_tiny_skia does not support drawing meshes");
-    }
-}
-
-#[cfg(feature = "image")]
 impl core::image::Renderer for Renderer {
     type Handle = core::image::Handle;
 
@@ -386,44 +213,23 @@ impl core::image::Renderer for Renderer {
         &self,
         handle: &Self::Handle,
     ) -> Result<core::image::Allocation, core::image::Error> {
-        self.engine.raster_pipeline.load(handle)
+        self.raster_pipeline.load(handle)
     }
 
-    fn measure_image(
-        &self,
-        handle: &Self::Handle,
-    ) -> Option<crate::core::Size<u32>> {
-        self.engine.raster_pipeline.dimensions(handle)
+    fn measure_image(&self, handle: &Self::Handle) -> Option<crate::core::Size<u32>> {
+        self.raster_pipeline.dimensions(handle).ok()
     }
 
-    fn draw_image(
-        &mut self,
-        image: core::Image,
-        bounds: Rectangle,
-        clip_bounds: Rectangle,
-    ) {
+    fn draw_image(&mut self, image: core::Image, bounds: Rectangle, clip_bounds: Rectangle) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_raster(image, bounds, clip_bounds, transformation);
-    }
-}
-
-#[cfg(feature = "svg")]
-impl core::svg::Renderer for Renderer {
-    fn measure_svg(
-        &self,
-        handle: &core::svg::Handle,
-    ) -> crate::core::Size<u32> {
-        self.engine.vector_pipeline.viewport_dimensions(handle)
-    }
-
-    fn draw_svg(
-        &mut self,
-        svg: core::Svg,
-        bounds: Rectangle,
-        clip_bounds: Rectangle,
-    ) {
-        let (layer, transformation) = self.layers.current_mut();
-        layer.draw_svg(svg, bounds, clip_bounds, transformation);
+        layer.images.push(graphics::Image::Raster {
+            image: core::Image {
+                border_radius: image.border_radius * transformation.scale_factor(),
+                ..image
+            },
+            bounds: bounds * transformation,
+            clip_bounds: clip_bounds * transformation,
+        });
     }
 }
 
@@ -437,13 +243,9 @@ impl renderer::Headless for Renderer {
         default_text_size: Pixels,
         backend: Option<&str>,
     ) -> Option<Self> {
-        if backend.is_some_and(|backend| {
-            !["tiny-skia", "tiny_skia"].contains(&backend)
-        }) {
-            return None;
-        }
-
-        Some(Self::new(default_font, default_text_size))
+        backend
+            .is_none_or(|backend| ["tiny-skia", "tiny_skia"].contains(&backend))
+            .then(|| Self::new(default_font, default_text_size))
     }
 
     fn name(&self) -> String {
@@ -457,7 +259,6 @@ impl renderer::Headless for Renderer {
         background_color: Color,
     ) -> Vec<u8> {
         let viewport = Viewport::with_physical_size(size, scale_factor);
-
         window::compositor::screenshot(self, &viewport, background_color)
     }
 }

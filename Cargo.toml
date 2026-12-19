@@ -6,6 +6,14 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.90"
 
+[workspace.dependencies]
+libc = "0.2.191"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+
 [package]
 name = "navify"
 version = "0.1.0"
@@ -29,12 +37,31 @@ icons = [
 ]
 
 [package.metadata.packager.deb]
-depends = ["libasound2t64 | libasound2", "libdbus-1-3"]
+depends = [
+    "libasound2t64 | libasound2",
+    "libdbus-1-3",
+    "libwayland-client0",
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcursor1",
+    "libxi6",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+]
 desktop-template = "assets/navify.desktop"
 section = "sound"
 
 [package.metadata.packager.pacman]
-depends = ["alsa-lib", "dbus"]
+depends = [
+    "alsa-lib",
+    "dbus",
+    "libx11",
+    "libxcursor",
+    "libxi",
+    "libxkbcommon",
+    "libxkbcommon-x11",
+    "wayland",
+]
 
 [package.metadata.packager.nsis]
 installer-icon = "assets/navify.ico"
@@ -43,71 +70,61 @@ installer-icon = "assets/navify.ico"
 minimum-system-version = "11.0"
 
 [dependencies]
-anyhow = "1.0.104"
-bytes = "1.12.1"
-keyring-core = "1.0.0"
-md-5 = "0.10.6"
-reqwest = { version = "0.13.5", default-features = false, features = [
-    "rustls-no-provider",
-    "json",
-    "gzip",
-    "http2",
-] }
-rustls = { version = "0.23.45", default-features = false, features = [
-    "ring",
-    "logging",
-    "std",
-    "tls12",
-] }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = "1.0.151"
-flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
-tokio = { version = "1.53.2", features = ["fs", "macros", "rt-multi-thread", "sync"] }
+anyhow = "1.0.105"
+bytes = "1.12.2"
+fastrand = "2.5.0"
+keyring-core = "1.1.0"
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+md5 = { version = "0.8.1", default-features = false }
+reqwest = { workspace = true, features = ["json", "gzip", "http2"] }
+rustls = { workspace = true, features = ["logging", "tls12"] }
+serde = { version = "1.0.228", features = ["derive", "rc"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tokio = { workspace = true, features = ["fs"] }
 iced = { version = "0.14.0", default-features = false, features = [
     "advanced",
+    "advanced-shaping",
     "wgpu-bare",
     "tiny-skia",
     "tokio",
     "image-without-codecs",
-    "lazy",
     "x11",
     "wayland",
     "web-colors",
     "crisp",
 ] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 navify-audio = { path = "crates/audio" }
-notify-rust = { version = "4.18.2", default-features = false, features = ["d"] }
-souvlaki = { version = "0.8.3", default-features = false, features = ["use_dbus"] }
+notify-rust = { version = "4.19.0", default-features = false, features = ["d"] }
+hashbrown = { version = "0.17.2", default-features = false, features = ["default-hasher", "inline-more"] }
 
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-libc = "0.2.190"
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_dbus"] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))'.dependencies.dbus-secret-service-keyring-store]
-version = "1.0.1"
+version = "1.1.0"
 features = ["crypto-rust"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"
 dbus-crossroads = "0.5.3"
+libc.workspace = true
 wayland-client = "0.31.15"
-wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan"] }
+x11rb = { version = "0.13.2", default-features = false }
+wgpu = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = { version = "0.26.0", default-features = false }
+tray-icon = { version = "0.26.1", default-features = false }
 
-[target.'cfg(target_os = "macos")'.dependencies.wgpu]
-version = "27.0.1"
-default-features = false
-features = ["std", "parking_lot", "wgsl", "metal"]
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
 
-[target.'cfg(target_os = "windows")'.dependencies.wgpu]
-version = "27.0.1"
-default-features = false
-features = ["std", "parking_lot", "wgsl", "dx12"]
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies.apple-native-keyring-store]
-version = "1.0.2"
+version = "1.0.3"
 features = ["keychain"]
 
 [target.'cfg(target_os = "windows")'.dependencies.windows-native-keyring-store]
@@ -115,11 +132,11 @@ version = "1.1.0"
 default-features = false
 
 [target.'cfg(windows)'.build-dependencies]
-winresource = "0.1.31"
+winresource = "0.1.34"
 
 [dev-dependencies]
 iced_test = "0.14.0"
-tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -155,5 +172,3 @@ tiny-skia-path.opt-level = 3
 
 [patch.crates-io]
 iced_tiny_skia = { path = "patches/iced_tiny_skia" }
-symphonia-bundle-flac = { path = "patches/symphonia-bundle-flac" }
-symphonia-format-ogg = { path = "patches/symphonia-format-ogg" }

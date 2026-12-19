@@ -1,17 +1,38 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::io::{Error, ErrorKind};
+use std::slice;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
-use md5::Digest;
+pub(crate) use navify_audio::trim;
+use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use tokio::fs;
+
+use json::{check_status, rows, take};
+
+mod covers;
+mod edits;
+mod index;
+mod json;
+mod library;
+mod models;
+mod pool;
+mod search;
+
+pub use {
+    covers::{THUMB, cache_dir, cache_files, prune},
+    json::parse,
+    models::*,
+    search::{Hay, find, fold, hay, rank},
+};
+pub(crate) use {
+    pool::POOL,
+    search::{latin, top},
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +48,12 @@ pub struct Server {
     pub ext: Vec<String>,
 }
 
+impl Server {
+    fn supports(&self, extension: &str) -> bool {
+        self.ext.iter().any(|e| e == extension)
+    }
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub server: Server,
@@ -34,530 +61,20 @@ pub struct Session {
     http: reqwest::Client,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Rg {
-    #[serde(alias = "rgTrackGain")]
-    pub track_gain: Option<f32>,
-    #[serde(alias = "rgAlbumGain")]
-    pub album_gain: Option<f32>,
-    #[serde(alias = "rgTrackPeak")]
-    pub track_peak: Option<f32>,
-    #[serde(alias = "rgAlbumPeak")]
-    pub album_peak: Option<f32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Genre {
-    #[serde(alias = "value")]
-    pub name: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Artist {
-    #[serde(deserialize_with = "pooled")]
-    pub id: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub name: Arc<str>,
-    #[serde(deserialize_with = "round")]
-    pub cover: Arc<str>,
-    pub album_count: u32,
-    pub song_count: u32,
-    pub play_count: u32,
-    pub starred: bool,
-    #[serde(alias = "mbzArtistId")]
-    pub music_brainz_id: String,
-}
-
-fn tight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
-    Vec::deserialize(d).map(Into::into)
-}
-
-thread_local! {
-    static POOL: std::cell::RefCell<Option<std::collections::HashSet<Arc<str>>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-pub fn with_pool<T>(pool: &mut std::collections::HashSet<Arc<str>>, f: impl FnOnce() -> T) -> T {
-    POOL.set(Some(std::mem::take(pool)));
-    let r = f();
-    *pool = POOL.take().expect("string pool");
-    r
-}
-
-fn pooled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    struct V;
-    impl serde::de::Visitor<'_> for V {
-        type Value = Arc<str>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a string")
-        }
-        fn visit_str<E>(self, s: &str) -> Result<Arc<str>, E> {
-            Ok(POOL.with_borrow_mut(|p| match p {
-                Some(p) => p.get(s).cloned().unwrap_or_else(|| {
-                    let a: Arc<str> = s.into();
-                    p.insert(a.clone());
-                    a
-                }),
-                None => s.into(),
-            }))
-        }
-    }
-    d.deserialize_str(V)
-}
-
-fn round<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    let s = String::deserialize(d)?;
-    Ok(if s.is_empty() || s.starts_with("o:") {
-        s.into()
-    } else {
-        format!("o:{s}").into()
-    })
-}
-
-impl Artist {
-    pub fn banner_key(&self) -> String {
-        match self.music_brainz_id.as_str() {
-            "" => format!("banner:{}", self.name),
-            m => format!("banner:mb:{m}"),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Album {
-    pub id: String,
-    pub name: String,
-    #[serde(alias = "albumArtist")]
-    pub artist: String,
-    #[serde(alias = "albumArtistId")]
-    pub artist_id: String,
-    #[serde(alias = "maxYear")]
-    pub year: u32,
-    pub song_count: u32,
-    pub duration: f32,
-    pub play_count: u32,
-    pub starred: bool,
-    #[serde(deserialize_with = "pooled")]
-    pub cover: Arc<str>,
-    #[serde(alias = "isCompilation")]
-    pub compilation: bool,
-    pub release_types: Vec<String>,
-    pub release_date: String,
-    #[serde(alias = "createdAt")]
-    pub created: String,
-    pub genre: String,
-    pub genres: Vec<Genre>,
-    pub labels: Vec<String>,
-    #[serde(deserialize_with = "tight")]
-    pub artists: Arc<[Artist]>,
-    #[serde(deserialize_with = "tight")]
-    pub album_artists: Arc<[Artist]>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Song {
-    pub id: String,
-    pub title: String,
-    #[serde(deserialize_with = "pooled")]
-    pub album: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub album_id: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub artist: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub artist_id: Arc<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub genre: Arc<str>,
-    pub year: u32,
-    #[serde(alias = "trackNumber")]
-    pub track: u32,
-    #[serde(rename = "discNumber")]
-    pub disc: u32,
-    pub duration: f32,
-    #[serde(alias = "sampleRate")]
-    pub sampling_rate: u32,
-    pub bit_rate: u32,
-    #[serde(deserialize_with = "pooled")]
-    pub suffix: Arc<str>,
-    pub play_count: u32,
-    #[serde(alias = "rating")]
-    pub user_rating: u8,
-    pub starred: bool,
-    pub starred_at: Box<str>,
-    #[serde(alias = "createdAt")]
-    pub created: Box<str>,
-    #[serde(deserialize_with = "pooled")]
-    pub cover: Arc<str>,
-    pub is_dir: bool,
-    #[serde(deserialize_with = "tight")]
-    pub artists: Arc<[Artist]>,
-    #[serde(alias = "streamUrl")]
-    pub url: Box<str>,
-    #[serde(flatten)]
-    pub rg: Rg,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Playlist {
-    pub id: String,
-    pub name: String,
-    pub comment: String,
-    #[serde(alias = "ownerName")]
-    pub owner: String,
-    pub public: bool,
-    pub song_count: u32,
-    pub duration: f32,
-    pub cover: Arc<str>,
-    #[serde(alias = "updatedAt")]
-    pub changed: String,
-    pub rules: Value,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Info {
-    pub biography: String,
-    #[serde(rename = "similarArtist")]
-    pub similar: Vec<Artist>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Lyrics {
-    pub synced: bool,
-    pub offset: i64,
-    #[serde(rename = "line")]
-    pub lines: Vec<(Option<u64>, String)>,
-}
-
-pub type Trio = (Vec<Artist>, Vec<Album>, Vec<Song>);
-type Paged<T> = Result<(Vec<T>, usize)>;
-type Q<'a> = [(&'a str, &'a str)];
-
 pub trait Data: DeserializeOwned + Default {}
 impl<T: DeserializeOwned + Default> Data for T {}
 
-const SORTS: [[&str; 4]; 11] = [
-    ["recent", "recent", "play_date", "play_date"],
-    ["newest", "newest", "recently_added", "created_at"],
-    ["frequent", "frequent", "play_count", "play_count"],
-    ["random", "random", "random", "random"],
-    ["name", "alphabeticalByName", "name", "title"],
-    ["artist", "alphabeticalByArtist", "album_artist", "artist"],
-    ["album", "alphabeticalByName", "name", "album"],
-    ["starred", "starred", "starred_at", "starred_at"],
-    ["year", "byYear", "max_year", "year"],
-    ["genre", "byGenre", "genre", "genre"],
-    ["rating", "highest", "rating", "rating"],
-];
-
-fn normalize(v: &mut Value) {
-    match v {
-        Value::Array(a) => a.iter_mut().for_each(normalize),
-        Value::Object(m) => {
-            m.retain(|_, v| !v.is_null());
-            if let Some(Value::Object(mut p)) = m.remove("participants") {
-                for (role, key) in [("artist", "artists"), ("albumartist", "albumArtists")] {
-                    m.extend(p.remove(role).map(|l| (key.to_string(), l)));
-                }
-            }
-            if !m.contains_key("artists")
-                && let (Some(id), Some(name)) = (m.get("artistId"), m.get("artist"))
-                && id.is_string()
-                && name.is_string()
-            {
-                m.insert("artists".into(), json!([{"id": id, "name": name}]));
-            }
-            if let Some(Value::Object(rg)) = m.remove("replayGain") {
-                m.extend(rg);
-            }
-            let tags = m.get("tags").and_then(|t| t.get("releasetype")).cloned();
-            let mbz = m.get("mbzAlbumType").and_then(Value::as_str).map(|t| {
-                let types = t.split(['/', ';', ',']);
-                types.map(|x| Value::from(x.trim())).collect()
-            });
-            if let Some(t) = tags.or(mbz).filter(|_| !m.contains_key("releaseTypes")) {
-                m.insert("releaseTypes".into(), t);
-            }
-            let tags = m.get("tags").and_then(|t| t.get("recordlabel")).cloned();
-            let named = m.remove("recordLabels").and_then(|v| match v {
-                Value::Array(a) => Some(a.iter().filter_map(|l| l.get("name").cloned()).collect()),
-                _ => None,
-            });
-            m.extend(tags.or(named).map(|l| ("labels".to_string(), l)));
-            if let Some(Value::Object(d)) = m.get("releaseDate") {
-                let n = |k| d.get(k).and_then(Value::as_u64).unwrap_or_default();
-                let parts = [n("year"), n("month"), n("day")];
-                let parts = parts.iter().take_while(|&&v| v > 0).enumerate();
-                let parts = parts.map(|(i, v)| format!("{v:0w$}", w = [4, 2][i.min(1)]));
-                let date = parts.collect::<Vec<_>>().join("-");
-                m.insert("releaseDate".into(), date.into());
-            }
-            if let Some(s) = m.get_mut("starred").filter(|s| !s.is_boolean()) {
-                let at = std::mem::replace(s, s.as_str().is_some_and(|s| !s.is_empty()).into());
-                m.entry("starredAt").or_insert(at);
-            }
-            if let Some(Value::Array(lines)) = m.get_mut("line") {
-                for l in lines.iter_mut().filter(|l| l.is_object()) {
-                    *l = json!([l["start"], l["value"].as_str().unwrap_or_default()]);
-                }
-            }
-            if m.contains_key("streamUrl")
-                && let Some(n) = m.remove("name")
-            {
-                m.extend([("title".into(), n), ("cover".into(), "".into())]);
-            }
-            let album = m
-                .get("albumId")
-                .and_then(Value::as_str)
-                .is_some_and(|a| !a.is_empty());
-            let nd = m.get("coverArt").and_then(Value::as_str);
-            let nd = nd.is_none_or(|c| c.starts_with("mf-"));
-            if album && nd && m.get("isDir") != Some(&true.into()) {
-                if m.insert("hasCoverArt".into(), false.into()) != Some(false.into()) {
-                    m.remove("imageHash");
-                }
-                m.remove("coverArt");
-            }
-            let has = m.get("hasCoverArt") != Some(&false.into());
-            let id = m.get(["albumId", "id"][usize::from(has)]).cloned();
-            let (id, hash) = (id.filter(Value::is_string), m.remove("imageHash"));
-            let id = id.filter(|_| !m.contains_key("cover"));
-            if let Some(c) = m.remove("coverArt").filter(|c| c != "").or(id) {
-                let nd = |c: &str| {
-                    let (k, rest) = c.split_once('-')?;
-                    if k == "dc" {
-                        return rest.split(':').next().map(Value::from);
-                    }
-                    let (id, h) = rest.rsplit_once('_')?;
-                    matches!(k, "al" | "ar" | "mf" | "pl").then(|| format!("{id}#{h}").into())
-                };
-                let c = match (c.as_str(), hash.as_ref().and_then(Value::as_str)) {
-                    (Some(c), Some(h)) => format!("{c}#{h}").into(),
-                    (Some(c), None) => nd(c).unwrap_or_else(|| c.into()),
-                    _ => c,
-                };
-                m.insert("cover".into(), c);
-            }
-            m.values_mut().for_each(normalize);
-        }
-        _ => {}
-    }
-}
-
-fn failed(v: &mut Value) -> Result<()> {
-    let e = take(v, "error");
-    let msg = match e["code"].as_u64().unwrap_or_default() {
-        40 => "Wrong username or password.",
-        41 => "The server does not allow token authentication.",
-        50 => "You do not have permission for this action.",
-        _ => e["message"].as_str().unwrap_or("Unknown error."),
-    };
-    ensure!(
-        v["status"] != "failed",
-        "The server reported error {}: {msg}",
-        e["code"]
-    );
-    Ok(())
-}
-
-struct Walk<'a, T>(
-    &'a [&'a str],
-    &'a mut serde_json::Map<String, Value>,
-    PhantomData<T>,
-);
-
-impl<'de, T: Data> serde::de::DeserializeSeed<'de> for Walk<'_, T> {
-    type Value = Vec<T>;
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<T>, D::Error> {
-        match self.0.is_empty() {
-            true => d.deserialize_any(Rows(PhantomData)),
-            false => d.deserialize_any(self),
+pub(crate) fn off<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> + Send {
+    let work = tokio::task::spawn_blocking(f);
+    async {
+        match work.await {
+            Ok(v) => v,
+            Err(e) if e.is_cancelled() => std::future::pending().await,
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
         }
     }
-}
-
-impl<'de, T: Data> serde::de::Visitor<'de> for Walk<'_, T> {
-    type Value = Vec<T>;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("an object")
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Vec<T>, A::Error> {
-        let mut rows = Vec::new();
-        while let Some(k) = map.next_key::<String>()? {
-            match k == self.0[0] {
-                true => {
-                    rows = map.next_value_seed(Walk(&self.0[1..], &mut *self.1, PhantomData))?
-                }
-                false => drop(self.1.insert(k, map.next_value()?)),
-            }
-        }
-        Ok(rows)
-    }
-}
-
-struct Rows<T>(PhantomData<T>);
-
-impl<'de, T: Data> serde::de::Visitor<'de> for Rows<T> {
-    type Value = Vec<T>;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("a list")
-    }
-
-    fn visit_unit<E>(self) -> Result<Vec<T>, E> {
-        Ok(Vec::new())
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-        let mut rows = Vec::new();
-        while let Some(mut v) = seq.next_element::<Value>()? {
-            normalize(&mut v);
-            rows.push(serde_json::from_value(v).map_err(serde::de::Error::custom)?);
-        }
-        Ok(rows)
-    }
-}
-
-pub type Hay = [Vec<Box<str>>; 3];
-
-pub fn share(t: &mut Trio) {
-    let mut pool = std::collections::HashSet::<Arc<str>>::new();
-    let mut one = |f: &mut Arc<str>| match pool.get(&**f) {
-        Some(p) => *f = p.clone(),
-        None => drop(pool.insert(f.clone())),
-    };
-    for s in &mut t.2 {
-        [
-            &mut s.album,
-            &mut s.album_id,
-            &mut s.artist,
-            &mut s.artist_id,
-            &mut s.genre,
-            &mut s.suffix,
-            &mut s.cover,
-        ]
-        .into_iter()
-        .for_each(&mut one);
-    }
-    t.1.iter_mut().for_each(|a| one(&mut a.cover));
-    for a in &mut t.0 {
-        [&mut a.id, &mut a.name, &mut a.cover]
-            .into_iter()
-            .for_each(&mut one);
-    }
-    let mut lists = std::collections::HashSet::<Arc<[Artist]>>::new();
-    let mut list = |l: &mut Arc<[Artist]>| {
-        let mut v = l.to_vec();
-        for a in &mut v {
-            [&mut a.id, &mut a.name, &mut a.cover]
-                .into_iter()
-                .for_each(&mut one);
-        }
-        *l = lists.get(&v[..]).cloned().unwrap_or_else(|| {
-            let v: Arc<[Artist]> = v.into();
-            lists.insert(v.clone());
-            v
-        });
-    };
-    t.2.iter_mut().for_each(|s| list(&mut s.artists));
-    for a in &mut t.1 {
-        list(&mut a.artists);
-        list(&mut a.album_artists);
-    }
-}
-
-pub fn fold(s: &str) -> String {
-    const FOLD: [(&str, char); 14] = [
-        ("àáâãäåāăą", 'a'),
-        ("çćč", 'c'),
-        ("ď", 'd'),
-        ("èéêëēėęě", 'e'),
-        ("ìíîïīį", 'i'),
-        ("ł", 'l'),
-        ("ñńň", 'n'),
-        ("òóôõöøōő", 'o'),
-        ("ř", 'r'),
-        ("śšş", 's'),
-        ("ť", 't'),
-        ("ùúûüūůűų", 'u'),
-        ("ýÿ", 'y'),
-        ("žźż", 'z'),
-    ];
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars().flat_map(char::to_lowercase) {
-        match FOLD.iter().find(|f| f.0.contains(c)).map_or(c, |f| f.1) {
-            c if c.is_alphanumeric() => out.push(c),
-            c if c.is_whitespace() && !out.is_empty() && !out.ends_with(' ') => out.push(' '),
-            _ => {}
-        }
-    }
-    out.truncate(out.trim_end().len());
-    out
-}
-
-pub fn hay((artists, albums, songs): &Trio) -> Hay {
-    let pair = |name: &str, more: [&str; 2]| {
-        let more = fold(&format!("{} {}", more[0], more[1]));
-        format!("{}\n{more}", fold(name)).into_boxed_str()
-    };
-    [
-        artists.iter().map(|a| pair(&a.name, ["", ""])).collect(),
-        albums
-            .iter()
-            .map(|a| pair(&a.name, [&a.artist, ""]))
-            .collect(),
-        songs
-            .iter()
-            .map(|s| pair(&s.title, [&s.artist, &s.album]))
-            .collect(),
-    ]
-}
-
-pub fn find((artists, albums, songs): &Trio, hay: &Hay, q: &str, n: usize) -> Trio {
-    let q = fold(q);
-    let words: Vec<&str> = q.split(' ').filter(|w| !w.is_empty()).collect();
-    let rank = |all: &str| {
-        let name = all.split_once('\n').map_or(all, |p| p.0);
-        let hit = !words.is_empty() && words.iter().all(|w| all.contains(w));
-        hit.then(|| [name == q, name.starts_with(&q), name.contains(&q), true])
-            .and_then(|r| r.iter().position(|&b| b))
-    };
-    fn top<T: Clone>(
-        v: &[T],
-        h: &[Box<str>],
-        n: usize,
-        f: impl Fn(&str, &T) -> Option<(usize, u32)>,
-    ) -> Vec<T> {
-        let mut hits: Vec<_> = v
-            .iter()
-            .zip(h)
-            .filter_map(|(x, h)| Some((f(h, x)?, x)))
-            .collect();
-        hits.sort_by_key(|((r, plays), _)| (*r, std::cmp::Reverse(*plays)));
-        hits.into_iter().take(n).map(|h| h.1.clone()).collect()
-    }
-    (
-        top(artists, &hay[0], n, |h, a| Some((rank(h)?, a.album_count))),
-        top(albums, &hay[1], n, |h, a| Some((rank(h)?, a.play_count))),
-        top(songs, &hay[2], n, |h, s| Some((rank(h)?, s.play_count))),
-    )
-}
-
-pub fn parse<T: Data>(mut v: Value) -> Result<T> {
-    normalize(&mut v);
-    let e = |e| anyhow!("The server returned an unexpected response: {e}");
-    let v = serde_json::from_value::<Option<T>>(v).map_err(e)?;
-    Ok(v.unwrap_or_default())
 }
 
 fn net_err(e: reqwest::Error) -> anyhow::Error {
@@ -569,77 +86,94 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
     })
 }
 
-fn pairs(q: &Value) -> Vec<(&str, String)> {
-    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
-    let all = q.as_object().into_iter().flatten();
-    all.flat_map(|(k, v)| {
-        let vs = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
-        let vs = vs.iter().filter(|v| !v.is_null());
-        vs.map(move |v| (k.as_str(), text(v)))
+fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
+    let set = query.as_object().into_iter().flatten();
+    set.flat_map(|(key, value)| {
+        let values = value.as_array().map_or(slice::from_ref(value), |all| all);
+        let known = values.iter().filter(|value| !value.is_null());
+        let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), Into::into);
+        known.map(move |value| (key.as_str(), text(value)))
     })
-    .collect()
 }
 
-fn sort_row(sort: &str) -> &'static [&'static str; 4] {
-    SORTS.iter().find(|r| r[0] == sort).expect("a known sort")
+fn is_bulk(method: &str) -> bool {
+    let edits = ["createPlaylist", "updatePlaylist", "star", "unstar"];
+    edits.contains(&method) || method.starts_with("savePlayQueue")
 }
 
-fn sorted(sort: &str, col: usize, off: usize, n: usize) -> Value {
-    let asc = matches!(sort, "name" | "artist" | "album" | "genre" | "year");
-    let order = if asc { "ASC" } else { "DESC" };
-    let mut q =
-        json!({"_sort": sort_row(sort)[col], "_order": order, "_start": off, "_end": off + n});
-    if sort == "random" {
-        static SEED: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0));
-        q["seed"] = SEED.to_string().into();
-    }
-    let only = match (sort, col) {
-        ("starred", _) => "starred",
-        ("rating", _) => "has_rating",
-        ("recent" | "frequent", 2) => "recently_played",
-        _ => return q,
+fn server_address(input: &str) -> Result<(String, String)> {
+    let address = input.trim().split(['#', '?']).next().unwrap_or_default();
+    let address = address.trim_end_matches('/');
+    let address = address.strip_suffix("/app").unwrap_or(address);
+    let mut url = match address.contains("://") {
+        true => address.to_string(),
+        false => format!("https://{address}"),
     };
-    q[only] = true.into();
-    q
+    let invalid = || anyhow!("The server address is not valid.");
+    let mut parsed = Url::parse(&url).map_err(|_| invalid())?;
+    if parsed.has_authority() && parsed.username() != "" {
+        let _ = (parsed.set_username(""), parsed.set_password(None));
+        url = parsed.as_str().trim_end_matches('/').into();
+    }
+    Ok((url, parsed.host_str().ok_or_else(invalid)?.to_string()))
 }
 
-impl std::fmt::Debug for Session {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Session({})", self.server.id)
-    }
+async fn send(request: RequestBuilder) -> Result<Response> {
+    request.send().await.map_err(net_err)
+}
+
+async fn read_response(response: Response) -> Result<Value> {
+    let status = response.status().as_u16();
+    let invalid = || match status < 300 {
+        true => anyhow!("The server returned an invalid response."),
+        false => anyhow!("The server returned HTTP {status}."),
+    };
+    let body = response.json().await;
+    let mut body = take(&mut body.map_err(|_| invalid())?, "subsonic-response");
+    ensure!(body.is_object(), invalid());
+    check_status(&mut body)?;
+    ensure!(status < 300, invalid());
+    Ok(body)
 }
 
 impl Session {
     pub fn client() -> reqwest::Client {
         static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
         HTTP.get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let (ua, t) = (
-                concat!("navify/", env!("CARGO_PKG_VERSION")),
-                Duration::from_secs,
-            );
-            let same = reqwest::redirect::Policy::custom(|a| {
-                let first = &a.previous()[0];
-                let native = ["/api/", "/auth/"].iter().any(|p| first.path().contains(p));
-                match native && first.origin() != a.url().origin() {
-                    true => a.stop(),
-                    false => a.follow(),
+            let redirects = Policy::custom(|attempt| {
+                let first = &attempt.previous()[0];
+                let path = first.path();
+                let private = ["/api/", "/auth/"].iter().any(|part| path.contains(part))
+                    || path.rsplit('/').next().is_some_and(is_bulk);
+                match private && first.origin() != attempt.url().origin() {
+                    true => attempt.stop(),
+                    false => Policy::default().redirect(attempt),
                 }
             });
-            let b = reqwest::Client::builder().user_agent(ua).redirect(same);
-            let b = b.connect_timeout(t(10)).read_timeout(t(30));
-            b.build().expect("HTTP client")
+            #[expect(deprecated, reason = "Use ring without a second TLS provider")]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            reqwest::Client::builder()
+                .user_agent(concat!("navify/", env!("CARGO_PKG_VERSION")))
+                .redirect(redirects)
+                .referer(false)
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30))
+                .build()
+                .expect("HTTP client")
         })
         .clone()
     }
 
     pub fn new(server: Server) -> Self {
-        let (jwt, http) = (Arc::new(Mutex::new(server.jwt.clone())), Self::client());
-        Self { server, jwt, http }
+        Self {
+            jwt: Arc::new(Mutex::new(server.jwt.clone())),
+            http: Self::client(),
+            server,
+        }
     }
 
-    pub fn same(&self, o: &Session) -> bool {
-        Arc::ptr_eq(&self.jwt, &o.jwt)
+    pub fn same(&self, other: &Session) -> bool {
+        Arc::ptr_eq(&self.jwt, &other.jwt)
     }
 
     pub fn renew(&mut self, new: Server) {
@@ -652,44 +186,36 @@ impl Session {
         self.jwt.lock().expect("JWT lock").clone()
     }
 
-    pub async fn login(url: &str, user: &str, pass: &str) -> Result<Session> {
-        let url = url.trim().split(['#', '?']).next().unwrap_or_default();
-        let url = url.trim_end_matches('/');
-        let url = url.strip_suffix("/app").unwrap_or(url);
-        let mut url = format!("{}{url}", if url.contains("://") { "" } else { "https://" });
-        let mut parsed = reqwest::Url::parse(&url).ok();
-        if let Some(u) = parsed
-            .as_mut()
-            .filter(|u| u.has_authority() && u.username() != "")
-        {
-            let _ = (u.set_username(""), u.set_password(None));
-            url = u.as_str().trim_end_matches('/').into();
-        }
-        let host = parsed.as_ref().and_then(reqwest::Url::host_str);
-        let name = host.ok_or_else(|| anyhow!("The server address is not valid."))?;
+    pub async fn login(address: &str, user: &str, password: &str) -> Result<Session> {
+        let (url, name) = server_address(address)?;
+        let id = BuildHasherDefault::<DefaultHasher>::default().hash_one((&url, user));
         let [a, b] = [1, 2].map(|n| RandomState::new().hash_one(n));
         let salt = format!("{a:016x}{b:016x}");
-        let digest = md5::Md5::digest(format!("{pass}{salt}"));
-        let id = BuildHasherDefault::<DefaultHasher>::default().hash_one((&url, user));
-        let mut s = Session::new(Server {
+        let digest = md5::compute(format!("{password}{salt}"));
+        let mut session = Session::new(Server {
             id: format!("{id:016x}"),
-            name: name.to_string(),
-            user: user.to_string(),
-            token: format!("{digest:x}"),
+            name,
             url,
+            user: user.to_string(),
             salt,
+            token: format!("{digest:x}"),
             ..Server::default()
         });
-        let probe = s.http.get(s.url("ping", &Value::Null)).send().await;
-        let mut end = probe.map_err(net_err)?.url().clone();
-        end.set_query(None);
-        if let Some(base) = end.as_str().strip_suffix("/rest/ping") {
-            s.server.url = base.into();
+        let ping_url = session.api_url("ping", &Value::Null);
+        let probe = send(session.http.get(ping_url.clone())).await?;
+        let mut reached = probe.url().clone();
+        let kept_query = reached.query() == ping_url.query();
+        reached.set_query(None);
+        if let Some(base) = reached.as_str().strip_suffix("/rest/ping") {
+            session.server.url = base.into();
         }
-        let ping: Value = s.get("ping", (), "").await?;
-        let ext = async {
+        let ping = match kept_query {
+            true => read_response(probe).await?,
+            false => session.get::<Value>("ping", (), "").await?,
+        };
+        let extensions = async {
             match ping["openSubsonic"] == true {
-                true => s.extensions().await,
+                true => session.extensions().await,
                 false => Ok(Vec::new()),
             }
         };
@@ -697,539 +223,140 @@ impl Session {
             if ping["type"] != "navidrome" {
                 return Ok(Value::Null);
             }
-            let body = json!({"username": user, "password": pass});
-            let req = s.http.post(format!("{}/auth/login", s.server.url));
-            let res = req.json(&body).send().await.map_err(net_err)?;
-            let (ok, status) = (res.status().is_success(), res.status().as_u16());
-            if !ok && status != 401 {
+            let body = json!({"username": user, "password": password});
+            let url = format!("{}/auth/login", session.server.url);
+            let response = send(session.http.post(url).json(&body)).await?;
+            let status = response.status();
+            if !status.is_success() && status != 401 {
                 return Ok(Value::Null);
             }
-            let body: Value = res.json().await.unwrap_or_default();
+            let body: Value = response.json().await.unwrap_or_default();
             let refused = "The server refused the login. Check the username and password.";
-            ensure!(ok, "{}", body["message"].as_str().unwrap_or(refused));
+            let message = body["message"].as_str().unwrap_or(refused);
+            ensure!(status != 401, "{message}");
             Ok(body)
         };
-        let (ext, body) = tokio::try_join!(ext, native)?;
-        s.server.ext = ext;
-        if body.is_null() {
-            return Ok(s);
+        let (extensions, native) = tokio::try_join!(extensions, native)?;
+        session.server.ext = extensions;
+        if native.is_null() {
+            return Ok(session);
         }
-        let get = |k: &str| match body[k].as_str() {
-            Some(t) if !t.is_empty() => Ok(t.to_string()),
-            _ => Err(anyhow!("The server login response has no {k}.")),
+        let field = |key: &str| match native[key].as_str() {
+            Some(text) if !text.is_empty() => Ok(text.to_string()),
+            _ => Err(anyhow!("The server login response has no {key}.")),
         };
-        (s.server.salt, s.server.token) = (get("subsonicSalt")?, get("subsonicToken")?);
-        (s.server.jwt, s.server.native) = (get("token")?, true);
-        Ok(Session::new(s.server))
+        Ok(Session::new(Server {
+            salt: field("subsonicSalt")?,
+            token: field("subsonicToken")?,
+            jwt: field("token")?,
+            native: true,
+            ..session.server
+        }))
     }
 
-    pub fn url(&self, method: &str, q: &Value) -> String {
-        let (s, url) = (&self.server, format!("{}/rest/{method}", self.server.url));
-        let auth = json!({"u": s.user, "t": s.token, "s": s.salt,
-            "v": "1.16.1", "c": "navify", "f": "json"});
-        let all = pairs(&auth).into_iter().chain(pairs(q));
-        let url = reqwest::Url::parse_with_params(&url, all);
-        url.expect("the server URL is valid").to_string()
+    fn api_url(&self, method: &str, query: &Value) -> Url {
+        let server = &self.server;
+        let auth = [
+            ("c", "navify"),
+            ("f", "json"),
+            ("s", &server.salt),
+            ("t", &server.token),
+            ("u", &server.user),
+            ("v", "1.16.1"),
+        ];
+        let url = format!("{}/rest/{method}", server.url);
+        let mut url = Url::parse_with_params(&url, auth).expect("the server URL is valid");
+        url.query_pairs_mut().extend_pairs(query_pairs(query));
+        url
     }
 
-    pub async fn rest<T: Data>(&self, method: &str, q: &Q<'_>, ptr: &str) -> Result<T> {
-        let q = Value::from_iter(q.iter().copied());
-        self.get(method, q, ptr).await
+    async fn call(&self, method: &str, url: Url) -> Result<Value> {
+        let request = if is_bulk(method) && self.server.supports("formPost") {
+            let url = String::from(url);
+            let start = url.find('?').expect("the URL has API parameters");
+            self.http
+                .post(&url[..start])
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Bytes::from(url).slice(start + 1..))
+        } else {
+            self.http.get(url)
+        };
+        read_response(send(request).await?).await
     }
 
-    async fn get<T: Data>(&self, method: &str, q: impl Into<Value>, ptr: &str) -> Result<T> {
-        let url = self.url(method, &q.into());
-        let res = self.http.get(url).send().await.map_err(net_err)?;
-        let status = res.status().as_u16();
-        let http = move || anyhow!("The server returned HTTP {status}.");
-        let mut v: Value = res.json().await.map_err(|_| match status < 300 {
-            true => anyhow!("The server returned an invalid response."),
-            false => http(),
-        })?;
-        let mut v = take(&mut v, "subsonic-response");
-        ensure!(v.is_object(), http());
-        failed(&mut v)?;
-        parse(v.pointer_mut(ptr).map(Value::take).unwrap_or_default())
+    async fn get<T: Data>(&self, method: &str, query: impl Into<Value>, ptr: &str) -> Result<T> {
+        let url = self.api_url(method, &query.into());
+        let mut body = self.call(method, url).await?;
+        parse(body.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
 
-    async fn pages<T: Data>(
+    async fn act(&self, method: &str, query: Value) -> Result<()> {
+        self.get::<Value>(method, query, "").await.map(drop)
+    }
+
+    async fn list<T: Data>(
         &self,
         method: &str,
-        ptr: &str,
-        mut n: usize,
-        max: usize,
-        q: impl Fn(usize, usize) -> Value,
-    ) -> Result<Vec<T>> {
-        let path: Vec<&str> = ["subsonic-response"]
-            .into_iter()
-            .chain(ptr.split('/').skip(1))
-            .collect();
-        let pool = Mutex::new(std::collections::HashSet::new());
-        let page = async |off: usize, n: usize| -> Result<Vec<T>> {
-            let res = self
-                .http
-                .get(self.url(method, &q(off, n)))
-                .send()
-                .await
-                .map_err(net_err)?;
-            let status = res.status().as_u16();
-            ensure!(status < 300, "The server returned HTTP {status}.");
-            let body = res.bytes().await.map_err(net_err)?;
-            let mut meta = serde_json::Map::new();
-            let mut de = serde_json::Deserializer::from_slice(&body);
-            let page = with_pool(&mut pool.lock().expect("string pool"), || {
-                let page = serde::de::DeserializeSeed::deserialize(
-                    Walk(&path, &mut meta, PhantomData),
-                    &mut de,
-                );
-                page.and_then(|p| de.end().map(|()| p))
-            });
-            failed(&mut Value::Object(meta))?;
-            page.map_err(|e| anyhow!("The server returned an unexpected response: {e}"))
-        };
-        let mut all = Vec::new();
-        loop {
-            let next = (0..4).map(|i| page(all.len() + i * n, n));
-            let next = iced::futures::future::try_join_all(next).await?;
-            let done = next.iter().any(|p| p.len() < n);
-            all.extend(next.into_iter().flatten());
-            if done {
-                all.shrink_to_fit();
-                return Ok(all);
-            }
-            n = max.min(n * 2);
+        query: Value,
+        [kind, key]: [&str; 2],
+    ) -> Result<(Value, Vec<T>)> {
+        let response = send(self.http.get(self.api_url(method, &query))).await?;
+        if !response.status().is_success() {
+            return Ok((read_response(response).await?, Vec::new()));
         }
+        let body = response.bytes().await.map_err(net_err)?;
+        let (meta, mut items) = rows(&body, &["subsonic-response", kind, key])?;
+        items.shrink_to_fit();
+        Ok((meta, items))
     }
 
-    async fn nd<T: Data>(&self, path: &str, q: impl Into<Value>) -> Result<(Vec<T>, usize)> {
-        let (url, mut q) = (format!("{}/api/{path}", self.server.url), q.into());
+    async fn detail<T: Data, U: Data>(
+        &self,
+        method: &str,
+        id: &str,
+        path: [&str; 2],
+    ) -> Result<(T, Vec<U>)> {
+        let (meta, list) = self.list(method, json!({"id": id}), path).await?;
+        Ok((parse(meta)?, list))
+    }
+
+    async fn nd<T: Data>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {
         if matches!(path, "album" | "song" | "artist") {
-            q["missing"] = false.into();
+            query["missing"] = false.into();
         }
-        let url = reqwest::Url::parse_with_params(&url, pairs(&q))?;
-        let req = self.http.get(url);
-        let req = req.header("x-nd-authorization", format!("Bearer {}", self.jwt()));
-        let res = req.send().await.map_err(net_err)?;
-        let header = |k| res.headers().get(k).and_then(|v| v.to_str().ok());
-        if let Some(t) = header("x-nd-authorization").filter(|t| !t.is_empty()) {
-            *self.jwt.lock().expect("JWT lock") = t.to_string();
+        let url = format!("{}/api/{path}", self.server.url);
+        let url = Url::parse_with_params(&url, query_pairs(&query))?;
+        let token = format!("Bearer {}", self.jwt());
+        let response = send(self.http.get(url).header("x-nd-authorization", token)).await?;
+        let header = |name| response.headers().get(name)?.to_str().ok();
+        if let Some(new) = header("x-nd-authorization").filter(|t| !t.is_empty()) {
+            *self.jwt.lock().expect("JWT lock") = new.to_string();
         }
-        let total = header("x-total-count").and_then(|v| v.parse().ok());
-        let status = res.status().as_u16();
+        let total = header("x-total-count").and_then(|count| count.parse().ok());
+        let status = response.status();
         if status == 401 {
-            let msg = "The server session expired. Log in again.";
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg).into());
+            let message = "The server session expired. Log in again.";
+            return Err(Error::new(ErrorKind::PermissionDenied, message).into());
         }
-        let http = format!("The server returned HTTP {status}.");
-        ensure!(res.status().is_success(), http);
-        let body = res.bytes().await.map_err(net_err)?;
-        let mut de = serde_json::Deserializer::from_slice(&body);
-        let rows = serde::Deserializer::deserialize_any(&mut de, Rows(PhantomData));
-        let rows = rows.and_then(|r| de.end().map(|()| r));
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let code = status.as_u16();
+        ensure!(status.is_success(), "The server returned HTTP {code}.");
+        let body = response.bytes().await.map_err(net_err)?;
+        let result = rows(&body, &[]);
         if body.len() > 1 << 20 {
             drop(body);
-            unsafe { libc::malloc_trim(0) };
+            trim();
         }
-        let e = |e| anyhow!("The server returned an unexpected response: {e}");
-        Ok((rows.map_err(e)?, total.unwrap_or_default()))
+        Ok((result?.1, total.unwrap_or_default()))
     }
 
-    async fn act(&self, method: &str, q: impl Into<Value>) -> Result<()> {
-        self.get::<Value>(method, q, "").await.map(drop)
-    }
-
-    async fn detail<T: Data, U: Data>(&self, kind: &str, id: &str, k: &str) -> Result<(T, Vec<U>)> {
-        let method = format!("get{}{}", kind[..1].to_uppercase(), &kind[1..]);
-        let ptr = format!("/{kind}");
-        let mut v: Value = self.get(&method, json!({"id": id}), &ptr).await?;
-        let list = parse(take(&mut v, k))?;
-        Ok((parse(v)?, list))
-    }
-
-    async fn index(&self, method: &str, ptr: &str) -> Result<Vec<Artist>> {
-        let v: Vec<Value> = self.get(method, (), ptr).await?;
-        let lists = v.into_iter().map(|mut i| parse(take(&mut i, "artist")));
-        Ok(lists.collect::<Result<Vec<Vec<_>>>>()?.concat())
-    }
-
-    async fn trio(&self, method: &str, q: Value, ptr: &str) -> Result<Trio> {
-        let mut v: Value = self.get(method, q, ptr).await?;
-        let [ar, al, so] = ["artist", "album", "song"].map(|k| take(&mut v, k));
-        Ok((parse(ar)?, parse(al)?, parse(so)?))
-    }
-
-    pub fn stream_url(&self, song: &Song, format: Option<&str>, br: u32) -> (String, bool) {
+    pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {
         if !song.url.is_empty() {
             return (song.url.to_string(), true);
         }
-        let q = json!({"id": song.id, "format": format, "maxBitRate": (br > 0).then_some(br)});
+        let limit = (max_rate > 0).then_some(max_rate);
+        let query = json!({"id": song.id, "format": format, "maxBitRate": limit});
         let same = format.is_none_or(|f| f == "raw" || f == &*song.suffix);
-        let transcoded = !same || (br > 0 && (song.bit_rate == 0 || br < song.bit_rate));
-        (self.url("stream", &q), transcoded)
+        let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
+        (self.api_url("stream", &query).into(), !same || lower)
     }
-
-    pub fn cover_file(&self, id: &str, size: u32) -> PathBuf {
-        let id = cover_id(id);
-        let name = format!("{}-{size}", id.replace([':', '/', '\\', '#'], "_"));
-        cache_dir("covers").join(&self.server.id).join(name)
-    }
-
-    pub async fn cover(&self, id: &str, size: u32) -> Result<Bytes> {
-        let file = self.cover_file(id, size);
-        if let Ok(b) = fs::read(&file).await
-            && !b.is_empty()
-        {
-            return Ok(b.into());
-        }
-        let id = cover_id(id);
-        let url = match id.starts_with("https://") {
-            true => id.to_string(),
-            false => {
-                let id = id.split('#').next();
-                self.url("getCoverArt", &json!({"id": id, "size": size}))
-            }
-        };
-        let res = self.http.get(url).send().await.map_err(net_err)?;
-        let status = res.status().as_u16();
-        let http = format!("The server returned HTTP {status} for cover art.");
-        ensure!(status < 300, http);
-        let kind = res.headers().get(reqwest::header::CONTENT_TYPE);
-        let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
-        let text = ["json", "xml", "text"].iter().any(|t| kind.contains(t));
-        ensure!(!text, "The server did not return a cover image.");
-        let b = res.bytes().await.map_err(net_err)?;
-        ensure!(!b.is_empty(), "The server returned an empty cover image.");
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let tmp = file.with_extension(format!("{}.{n}.tmp", std::process::id()));
-        let dir = file.parent().expect("the cover file has a directory");
-        if fs::create_dir_all(dir).await.is_ok() && fs::write(&tmp, &b).await.is_ok() {
-            let _ = fs::rename(&tmp, &file).await;
-        }
-        Ok(b)
-    }
-
-    pub async fn albums(&self, sort: &str, filter: &Q<'_>, off: usize, n: usize) -> Paged<Album> {
-        if self.server.native {
-            let mut q = sorted(sort, 2, off, n);
-            filter.iter().for_each(|&(k, v)| q[k] = v.into());
-            return self.nd("album", q).await;
-        }
-        let genre = filter.iter().any(|f| f.0 == "genre");
-        let t = if genre { "byGenre" } else { sort_row(sort)[1] };
-        let y = t == "byYear";
-        let mut q = json!({"type": t, "size": n, "offset": off,
-            "fromYear": y.then_some(0), "toYear": y.then_some(9999)});
-        filter.iter().for_each(|&(k, v)| q[k] = v.into());
-        let list: Vec<Album> = self.get("getAlbumList2", q, "/albumList2/album").await?;
-        let total = off + list.len() + usize::from(list.len() == n);
-        Ok((list, total))
-    }
-
-    pub async fn album(&self, id: &str) -> Result<(Album, Vec<Song>)> {
-        let (album, mut songs) = self.detail("album", id, "song").await?;
-        songs.sort_by_key(|s: &Song| (s.disc, s.track));
-        Ok((album, songs))
-    }
-
-    pub async fn artists(&self, off: usize, n: usize) -> Paged<Artist> {
-        if self.server.native {
-            let mut q = sorted("name", 2, off, n);
-            q["role"] = "albumartist".into();
-            return self.nd("artist", q).await;
-        }
-        let all = self.index("getArtists", "/artists/index").await?;
-        Ok((all.iter().skip(off).take(n).cloned().collect(), all.len()))
-    }
-
-    pub async fn artist(&self, id: &str) -> Result<(Artist, Vec<Album>)> {
-        let (mut a, albums): (Artist, Vec<Album>) = self.detail("artist", id, "album").await?;
-        a.song_count = albums.iter().map(|x| x.song_count).sum();
-        Ok((a, albums))
-    }
-
-    pub async fn appears(&self, id: &str) -> Result<Vec<Album>> {
-        if !self.server.native {
-            return Ok(Vec::new());
-        }
-        let q = json!({"role_artist_id": id, "_sort": "max_year", "_order": "DESC"});
-        let (v, _): (Vec<Album>, _) = self.nd("album", q).await?;
-        let own = |a: &Album| a.artist_id == id || a.album_artists.iter().any(|x| *x.id == *id);
-        Ok(v.into_iter().filter(|a| !own(a)).collect())
-    }
-
-    pub async fn top_songs(&self, id: &str) -> Result<Vec<Song>> {
-        if self.server.native {
-            let mut q = sorted("frequent", 3, 0, 10);
-            q["artists_id"] = id.into();
-            return Ok(self.nd("song", q).await?.0);
-        }
-        let q = match self.server.ext.iter().any(|e| e == "topSongsByArtistId") {
-            true => json!({"id": id, "count": 20}),
-            false => json!({"artist": self.artist(id).await?.0.name, "count": 20}),
-        };
-        self.get("getTopSongs", q, "/topSongs/song").await
-    }
-
-    pub async fn artist_info(&self, id: &str) -> Result<Info> {
-        let q = json!({"id": id, "count": 20});
-        let mut i: Info = self.get("getArtistInfo2", q, "/artistInfo2").await?;
-        i.similar.retain(|a| a.album_count > 0);
-        Ok(i)
-    }
-
-    pub async fn banner(&self, q: &str) -> Result<String> {
-        let base = "https://www.theaudiodb.com/api/v1/json/123";
-        let (path, k, v) = match q.strip_prefix("mb:") {
-            Some(m) => ("artist-mb", "i", m),
-            None => ("search", "s", q),
-        };
-        let url = reqwest::Url::parse_with_params(&format!("{base}/{path}.php"), [(k, v)])?;
-        let err = |e| anyhow!("TheAudioDB: {}", net_err(e));
-        let res = self.http.get(url).send().await.map_err(err)?;
-        let status = res.status().as_u16();
-        ensure!(status < 300, "TheAudioDB returned HTTP {status}.");
-        let v: Value = serde_json::from_slice(&res.bytes().await.map_err(err)?)?;
-        let low = Some(q.to_lowercase());
-        let same = |a: &&Value| a["strArtist"].as_str().map(str::to_lowercase) == low;
-        let mut hit = v["artists"].as_array().into_iter().flatten();
-        let hit = hit.find(|a| q.starts_with("mb:") || same(a));
-        let art = hit.and_then(|a| a["strArtistFanart"].as_str());
-        Ok(art.unwrap_or("").into())
-    }
-
-    pub async fn playlists(&self) -> Result<Vec<Playlist>> {
-        if self.server.native {
-            let q = json!({"_sort": "name", "_order": "ASC"});
-            return Ok(self.nd("playlist", q).await?.0);
-        }
-        self.get("getPlaylists", (), "/playlists/playlist").await
-    }
-
-    pub async fn playlist(&self, id: &str) -> Result<(Playlist, Vec<Song>)> {
-        self.detail("playlist", id, "entry").await
-    }
-
-    pub async fn songs(&self, sort: &str, off: usize, n: usize) -> Paged<Song> {
-        if self.server.native {
-            let (mut list, total): (Vec<Song>, _) =
-                self.nd("song", sorted(sort, 3, off, n)).await?;
-            let played = matches!(sort, "recent" | "frequent");
-            let cut = list.iter().position(|s| played && s.play_count == 0);
-            return Ok(match cut {
-                Some(i) => (list.drain(..i).collect(), off + i),
-                None => (list, total),
-            });
-        }
-        if sort == "starred" {
-            let all = self.starred().await?.2;
-            return Ok((all.iter().skip(off).take(n).cloned().collect(), all.len()));
-        }
-        let q = json!({"query": "", "songCount": n, "songOffset": off,
-            "artistCount": 0, "albumCount": 0});
-        let list: Vec<Song> = self.get("search3", q, "/searchResult3/song").await?;
-        let total = off + list.len() + usize::from(list.len() == n);
-        Ok((list, total))
-    }
-
-    pub async fn top(&self) -> Result<(Vec<Artist>, Vec<Song>)> {
-        if !self.server.native {
-            return Ok(Default::default());
-        }
-        let q = json!({"_sort": "play_count", "_order": "DESC", "_start": 0, "_end": 10});
-        let (a, s) =
-            tokio::try_join!(self.nd::<Artist>("artist", q), self.songs("frequent", 0, 4))?;
-        Ok((a.0.into_iter().filter(|a| a.play_count > 0).collect(), s.0))
-    }
-
-    pub async fn search(&self, query: &str, n: usize) -> Result<Trio> {
-        let q = json!({"query": query, "artistCount": n, "albumCount": n, "songCount": n});
-        self.trio("search3", q, "/searchResult3").await
-    }
-
-    pub async fn scanned(&self) -> Result<Option<String>> {
-        let v: Value = self.get("getScanStatus", (), "/scanStatus").await?;
-        Ok((v["scanning"] != true).then(|| v["lastScan"].as_str().unwrap_or_default().into()))
-    }
-
-    pub async fn everything(&self) -> Result<Trio> {
-        let albums = self.pages(
-            "getAlbumList2",
-            "/albumList2/album",
-            500,
-            500,
-            |o, n| json!({"type": "alphabeticalByName", "size": n, "offset": o}),
-        );
-        let songs = self.pages("search3", "/searchResult3/song", 1250, 5000, |o, n| {
-            json!({"query": "", "songCount": n, "songOffset": o, "artistCount": 0, "albumCount": 0})
-        });
-        let artists = self.index("getArtists", "/artists/index");
-        let mut t = tokio::try_join!(artists, albums, songs)?;
-        share(&mut t);
-        Ok(t)
-    }
-
-    pub async fn starred(&self) -> Result<Trio> {
-        self.trio("getStarred2", ().into(), "/starred2").await
-    }
-
-    pub async fn stars(&self) -> Result<Vec<(usize, Box<str>)>> {
-        let q = json!({"starred": true, "_sort": "starred_at", "_order": "DESC", "_start": 0, "_end": 1});
-        let q = &q;
-        let one = |path| async move {
-            let (rows, n) = self.nd::<Value>(path, q.clone()).await?;
-            let at = rows
-                .first()
-                .and_then(|r| r["starredAt"].as_str())
-                .unwrap_or_default();
-            Ok::<_, anyhow::Error>((n, at.into()))
-        };
-        let (a, b, c) = tokio::try_join!(one("song"), one("album"), one("artist"))?;
-        let day = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_secs()
-            / 86400;
-        Ok(vec![a, b, c, (day as usize, "".into())])
-    }
-
-    pub async fn genres(&self) -> Result<Vec<Genre>> {
-        self.get("getGenres", (), "/genres/genre").await
-    }
-
-    pub async fn extensions(&self) -> Result<Vec<String>> {
-        let ptr = "/openSubsonicExtensions";
-        let ext: Vec<Value> = self.get("getOpenSubsonicExtensions", (), ptr).await?;
-        let names = ext.iter().filter_map(|e| e["name"].as_str());
-        Ok(names.map(str::to_string).collect())
-    }
-
-    pub async fn lyrics(&self, id: &str) -> Result<Vec<Lyrics>> {
-        if !self.server.ext.iter().any(|e| e == "songLyrics") {
-            return Ok(Vec::new());
-        }
-        let ptr = "/lyricsList/structuredLyrics";
-        self.get("getLyricsBySongId", json!({"id": id}), ptr).await
-    }
-
-    pub async fn radios(&self) -> Result<Vec<Song>> {
-        let ptr = "/internetRadioStations/internetRadioStation";
-        self.get("getInternetRadioStations", (), ptr).await
-    }
-
-    pub async fn song(&self, id: &str) -> Result<Value> {
-        self.get("getSong", json!({"id": id}), "/song").await
-    }
-
-    pub async fn indexes(&self) -> Result<Vec<Artist>> {
-        self.index("getIndexes", "/indexes/index").await
-    }
-
-    pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
-        let q = json!({"id": id});
-        let mut d: Value = self.get("getMusicDirectory", q, "/directory").await?;
-        let name = d["name"].as_str().unwrap_or_default().to_string();
-        Ok((name, parse(take(&mut d, "child"))?))
-    }
-
-    pub async fn similar_songs(&self, id: &str, n: usize) -> Result<Vec<Song>> {
-        let q = json!({"id": id, "count": n});
-        self.get("getSimilarSongs2", q, "/similarSongs2/song").await
-    }
-
-    pub async fn scrobble(&self, id: &str, on: bool) -> Result<()> {
-        let q = json!({"id": id, "submission": on});
-        self.act("scrobble", q).await
-    }
-
-    pub async fn star(&self, [songs, albums, artists]: &[Vec<String>; 3], on: bool) -> Result<()> {
-        let q = json!({"id": songs, "albumId": albums, "artistId": artists});
-        self.act(if on { "star" } else { "unstar" }, q).await
-    }
-
-    pub async fn rate(&self, id: &str, n: u8) -> Result<()> {
-        self.act("setRating", json!({"id": id, "rating": n})).await
-    }
-
-    pub async fn playlist_create(&self, name: &str, ids: &[String]) -> Result<Playlist> {
-        let q = json!({"name": name, "songId": ids});
-        self.get("createPlaylist", q, "/playlist").await
-    }
-
-    pub async fn playlist_update(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        comment: Option<&str>,
-        public: Option<bool>,
-        add: &[String],
-        remove: &[usize],
-    ) -> Result<()> {
-        let q = json!({"playlistId": id, "name": name, "comment": comment, "public": public,
-            "songIdToAdd": add, "songIndexToRemove": remove});
-        self.act("updatePlaylist", q).await
-    }
-
-    pub async fn playlist_delete(&self, id: &str) -> Result<()> {
-        self.act("deletePlaylist", json!({"id": id})).await
-    }
-
-    pub async fn play_queue(&self) -> Result<(Vec<Song>, String, u64)> {
-        let mut v: Value = self.get("getPlayQueue", (), "/playQueue").await?;
-        let current = v["current"].as_str().unwrap_or_default().to_string();
-        let pos = v["position"].as_u64().unwrap_or_default();
-        Ok((parse(take(&mut v, "entry"))?, current, pos))
-    }
-
-    pub async fn save_play_queue(&self, ids: &[String], current: &str, pos: u64) -> Result<()> {
-        let q = json!({"id": ids, "current": current, "position": pos});
-        self.act("savePlayQueue", q).await
-    }
-}
-
-fn take(v: &mut Value, k: &str) -> Value {
-    v.get_mut(k).map(Value::take).unwrap_or_default()
-}
-
-pub fn cache_dir(kind: &str) -> PathBuf {
-    crate::config::dir("cache").join("navify").join(kind)
-}
-
-pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
-    let (mut out, mut dirs) = (Vec::new(), vec![dir.to_path_buf()]);
-    while let Some(d) = dirs.pop() {
-        let entries = std::fs::read_dir(d).into_iter().flatten().flatten();
-        for (p, m) in entries.filter_map(|e| Some((e.path(), e.metadata().ok()?))) {
-            match m.is_dir() {
-                true => dirs.push(p),
-                false => out.push((p, m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())),
-            }
-        }
-    }
-    out
-}
-
-pub fn prune(dir: &Path, cap: u64) {
-    let mut files = cache_files(dir);
-    files.sort_by_key(|f| f.1);
-    let old = SystemTime::now() - Duration::from_secs(3600);
-    let mut total: u64 = files.iter().map(|f| f.2).sum();
-    for (p, time, size) in files {
-        let tmp = p.extension() == Some("tmp".as_ref());
-        if (if tmp { time < old } else { total > cap }) && std::fs::remove_file(&p).is_ok() {
-            total -= size;
-        }
-    }
-}
-
-fn cover_id(id: &str) -> &str {
-    if let Some(i) = id.find("https://") {
-        return &id[i..];
-    }
-    let wide = id.strip_prefix('b').and_then(|r| r.split_once(':'));
-    let wide = wide.filter(|(n, _)| n.parse::<f32>().is_ok());
-    let id = wide.map_or(id, |w| w.1);
-    ["w:", "o:"]
-        .iter()
-        .fold(id, |id, p| id.strip_prefix(p).unwrap_or(id))
 }
