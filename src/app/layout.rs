@@ -106,10 +106,8 @@ impl App {
     pub(crate) fn scroll_to(&self, y: f32) -> Task<Message> {
         self.at.set(y);
         STILL.store(true, Relaxed);
-        match crate::pages::lyric_line(self) {
-            crate::pages::LYRIC_OFF => scroll_list(crate::view::SCROLL, y),
-            _ => Task::none(),
-        }
+        let free = crate::pages::lyric_line(self) == crate::pages::LYRIC_OFF;
+        either(free, scroll_list(crate::view::SCROLL, y), Task::none())
     }
 
     pub(super) fn keep_scrolls(&self) -> Task<Message> {

@@ -85,10 +85,9 @@ impl App {
                 (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
                 let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
-                return Some(check.map(move |minimized| match minimized {
-                    Some(true) => Message::Minimized(id),
-                    _ => Message::Noop,
-                }));
+                let minimized =
+                    move |on| either(on == Some(true), Message::Minimized(id), Message::Noop);
+                return Some(check.map(minimized));
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } | E::Resized(size) => {
