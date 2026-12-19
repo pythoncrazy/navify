@@ -605,15 +605,12 @@ impl App {
             artist.music_brainz_id = id;
         }
         self.cache.insert(key.clone(), (Instant::now(), page));
-        let (mut index, mut pages) = (None, None);
-        if key == "lib" {
-            if self.catalog.is_some() {
-                self.stars = Default::default();
-            }
-            let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
-            index = old.then(|| self.check_index()).flatten();
-            pages = Some(self.refresh_pages(false));
+        if key == "lib" && self.catalog.is_some() {
+            self.stars = Default::default();
         }
+        let old = key == "lib" && self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
+        let index = old.then(|| self.check_index()).flatten();
+        let pages = (key == "lib").then(|| self.refresh_pages(false));
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
