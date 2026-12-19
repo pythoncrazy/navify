@@ -390,3 +390,62 @@ fn a_broken_transcoded_stream_opens_again_at_the_position() {
     let secs = pcm.len() as f32 / 2.0 / 48_000.0;
     assert!((secs - 6.0).abs() < 0.1, "{secs} s");
 }
+
+#[test]
+fn opus_in_mp4_has_the_pre_skip_and_gain_in_big_endian_order() {
+    use symphonia::core::codecs::{CodecParameters, audio::AudioCodecParameters};
+    use symphonia::core::formats::{well_known::FORMAT_ID_ISOMP4, *};
+    use symphonia::core::{meta::Metadata, packet::Packet};
+    struct Mp4(FormatInfo, MediaInfo, Vec<symphonia::core::formats::Track>);
+    impl FormatReader for Mp4 {
+        fn format_info(&self) -> &FormatInfo {
+            &self.0
+        }
+        fn media_info(&self) -> &MediaInfo {
+            &self.1
+        }
+        fn metadata(&mut self) -> Metadata<'_> {
+            unreachable!()
+        }
+        fn seek(&mut self, _: SeekMode, _: SeekTo) -> symphonia::core::errors::Result<SeekedTo> {
+            unreachable!()
+        }
+        fn tracks(&self) -> &[symphonia::core::formats::Track] {
+            &self.2
+        }
+        fn next_packet(&mut self) -> symphonia::core::errors::Result<Option<Packet>> {
+            Ok(None)
+        }
+        fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+        where
+            Self: 's,
+        {
+            unreachable!()
+        }
+    }
+    let params = AudioCodecParameters {
+        codec: symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS,
+        sample_rate: Some(48_000),
+        extra_data: Some(Box::new(
+            *b"OpusHead\x00\x02\x01\x38\x00\x00\xbb\x80\xfe\x80\x00",
+        )),
+        ..Default::default()
+    };
+    let mut track = symphonia::core::formats::Track::new(1);
+    track.with_codec_params(CodecParameters::Audio(params));
+    let info = FormatInfo {
+        format: FORMAT_ID_ISOMP4,
+        short_name: "isomp4",
+        long_name: "MP4",
+    };
+    let codec = Codec::new(&Mp4(info, MediaInfo::default(), vec![track])).expect("an Opus codec");
+    let Decoder::Opus(_, gain) = codec.decoder else {
+        panic!("an Opus decoder")
+    };
+    let want = 10f32.powf(-384.0 / 5120.0);
+    assert!(
+        codec.delay == 312 && (gain - want).abs() < 1e-6,
+        "{} {gain}",
+        codec.delay
+    );
+}
