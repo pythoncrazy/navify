@@ -429,6 +429,5 @@ pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<
     let bar = title_bar(app, &app.route, title, color, columns.is_some());
     let columns = columns.filter(|_| offset > list_y(app) - HEAD - 64.0);
     let head = columns.map(|columns| centered(table_head(app, columns, 0.0)));
-    let table = head.map(|head| container(head).style(fill(ELEVATED, 0.0)));
-    Some(down![0; bar, table].into())
+    Some(down![0; bar, head.map(|head| container(head).style(fill(ELEVATED, 0.0)))].into())
 }

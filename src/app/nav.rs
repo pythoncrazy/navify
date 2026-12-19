@@ -146,8 +146,7 @@ impl App {
         self.warm.aim = Some(route.clone());
         let key = self.key_of(&route);
         let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
-        let album = self.catalog.as_ref().and_then(|c| c.album(id));
-        let in_index = kind == "album" && album.is_some();
+        let in_index = kind == "album" && self.catalog.as_ref().and_then(|c| c.album(id)).is_some();
         let cover = match kind {
             "album" => self.find_album(id).map(|a| a.cover.clone()),
             "playlist" => self.playlist(id).map(|p| p.cover.clone()),

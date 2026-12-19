@@ -350,8 +350,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     _ if state.risen == goal => state.due = None,
                     None => shell.request_redraw(),
                     Some(now) => {
-                        let elapsed = state.due.map_or(FRAME, |last| now - last);
-                        let step = elapsed.as_secs_f32() / 0.3;
+                        let step = state.due.map_or(FRAME, |last| now - last).as_secs_f32() / 0.3;
                         state.risen += (goal - state.risen).clamp(-step, step);
                         state.due = Some(now);
                         if state.risen != goal {

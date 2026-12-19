@@ -375,10 +375,8 @@ impl App {
             && let Some((Rows(all, order), name)) = self.songs_of(&route)
             && !all.is_empty()
         {
-            let rows = Rows(
-                all,
-                order.filter(|_| !whole || self.playlist_rows(&route).is_none()),
-            );
+            let order = order.filter(|_| !whole || self.playlist_rows(&route).is_none());
+            let rows = Rows(all, order);
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
             return then(self, songs, name.to_owned());
         }
@@ -388,7 +386,7 @@ impl App {
         let load = |s: Session| async move {
             let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
             let sort = if id.is_empty() { "name" } else { id };
-            let by_id = s.server.native || s.server.ext.iter().any(|e| e == "topSongsByArtistId");
+            let by_id = s.server.native || s.server.supports("topSongsByArtistId");
             anyhow::Ok(match kind {
                 "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
                 "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,

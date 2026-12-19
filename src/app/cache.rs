@@ -234,7 +234,7 @@ async fn fetch(
         "playlist" => Arc::new(s.playlist(arg).await?),
         "albums" => Arc::new(s.albums(sort("newest"), &[], offset, PAGE, true).await?),
         "artists" => {
-            let n = if s.server.native { PAGE } else { usize::MAX };
+            let n = either(s.server.native, PAGE, usize::MAX);
             Arc::new(s.artists(offset, n).await?)
         }
         "songs" => Arc::new(s.songs(sort("name"), offset, Some(PAGE)).await?),
@@ -517,9 +517,8 @@ impl App {
                 Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
             }),
             _ if key.starts_with("words:") => {
-                let data = self.catalog.as_ref().map(|c| c.data.clone());
-                data.zip(self.lyrics_head())
-                    .map(|page| Arc::new(page) as AnyData)
+                let page = self.catalog.as_ref().zip(self.lyrics_head());
+                page.map(|(c, head)| Arc::new((c.data.clone(), head)) as AnyData)
             }
             _ => None,
         };

@@ -49,7 +49,7 @@ pub struct Server {
 }
 
 impl Server {
-    fn supports(&self, extension: &str) -> bool {
+    pub fn supports(&self, extension: &str) -> bool {
         self.ext.iter().any(|e| e == extension)
     }
 }

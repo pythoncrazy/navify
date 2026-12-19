@@ -122,8 +122,7 @@ pub fn set<T: Clone + Send + Sync + 'static>(f: fn(&mut config::Settings, T), v:
 
 fn scan_devices() -> Task<Message> {
     Task::perform(off(navify_audio::devices), |devices| {
-        let devices = devices.map(|v| Arc::new(v) as AnyData);
-        Message::Loaded("devices".into(), 0, devices)
+        Message::Loaded("devices".into(), 0, devices.map(|v| Arc::new(v) as AnyData))
     })
 }
 
