@@ -227,6 +227,25 @@ fn flac_seeks_give_the_samples_of_the_full_decode() {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn a_flac_file_with_no_sample_count_plays_to_its_end() {
+    let mut data = encode(NOISE, "-ac 2 -c:a flac -f flac");
+    data[21] &= 0xf0;
+    data[22..26].fill(0);
+    let url = proxy(move |req| part(&data, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let io = (rt.handle().clone(), client());
+    let track = Track {
+        url,
+        gain: 1.0,
+        duration: 8.5,
+        ..Track::default()
+    };
+    let pcm = render(io, vec![track], RATE as u32, 0.0, 0.0).expect("render");
+    assert_eq!(pcm.len(), 8 * RATE * 2);
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn an_incomplete_flac_file_gives_an_error() {
     let data = encode(NOISE, "-ac 2 -c:a flac -f flac");
     for at in [0.0, 3.0] {
