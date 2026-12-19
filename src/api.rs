@@ -102,20 +102,21 @@ fn is_bulk(method: &str) -> bool {
 }
 
 fn server_address(input: &str) -> Result<(String, String)> {
-    let address = input.trim().split(['#', '?']).next().unwrap_or_default();
-    let address = address.trim_end_matches('/');
-    let address = address.strip_suffix("/app").unwrap_or(address);
-    let mut url = match address.contains("://") {
-        true => address.to_string(),
-        false => format!("https://{address}"),
+    let input = input.trim();
+    let address = match input.contains("://") {
+        true => input.to_string(),
+        false => format!("https://{input}"),
     };
     let invalid = || anyhow!("The server address is not valid.");
-    let mut parsed = Url::parse(&url).map_err(|_| invalid())?;
-    if parsed.has_authority() && parsed.username() != "" {
-        let _ = (parsed.set_username(""), parsed.set_password(None));
-        url = parsed.as_str().trim_end_matches('/').into();
-    }
-    Ok((url, parsed.host_str().ok_or_else(invalid)?.to_string()))
+    let mut url = Url::parse(&address).map_err(|_| invalid())?;
+    let name = url.host_str().ok_or_else(invalid)?.to_string();
+    let path = url.path().trim_end_matches('/');
+    let path = path.strip_suffix("/app").unwrap_or(path).to_string();
+    url.set_path(&path);
+    url.set_query(None);
+    url.set_fragment(None);
+    let _ = (url.set_username(""), url.set_password(None));
+    Ok((url.as_str().trim_end_matches('/').into(), name))
 }
 
 async fn send(request: RequestBuilder) -> Result<Response> {
@@ -359,4 +360,16 @@ impl Session {
         let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
         (self.api_url("stream", &query).into(), !same || lower)
     }
+}
+
+#[test]
+fn a_server_address_keeps_its_host_and_drops_the_credentials() {
+    let address = |input| server_address(input).expect("a valid address");
+    assert_eq!(address("app"), ("https://app".into(), "app".into()));
+    assert_eq!(address("http://app/").0, "http://app");
+    assert_eq!(
+        address("https://:secret@host/nd/app/#/album").0,
+        "https://host/nd"
+    );
+    assert_eq!(address("u:p@[::1]:4533/app?x=1").0, "https://[::1]:4533");
 }
