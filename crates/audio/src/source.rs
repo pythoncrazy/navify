@@ -101,7 +101,7 @@ impl Source {
             .and_then(|head| mp4_edit(&head, rate))
             .zip(codec.frames)
             .filter(|((delay, len), frames)| *len > 0 && delay < frames)
-            .map(|((delay, len), frames)| (delay, Some(frames.min(delay + len))));
+            .map(|((delay, len), frames)| (delay, Some(frames.min(delay.saturating_add(len)))));
         let has_end_trim = edit.is_some();
         let (delay, frames) = edit.unwrap_or((codec.delay.into(), codec.frames));
         let duration = match frames {

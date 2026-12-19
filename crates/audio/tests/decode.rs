@@ -175,6 +175,23 @@ fn aac_in_mp4_has_no_encoder_padding() {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn a_bad_itunes_length_does_not_cut_the_song() {
+    let sound = "sine=f=440:r=48000:d=2.5";
+    let wave = play(&encode(sound, "-ac 2 -f wav"), 0.0);
+    let mut data = encode(sound, "-ac 2 -b:a 192k -c:a aac -f ipod");
+    data.extend(b"\0\0\0\x70freeiTunSMPB\0\0\0\x58data\0\0\0\x01\0\0\0\0");
+    data.extend(b" 00000000 00000400 00000340 FFFFFFFFFFFFFFFF 00000000 00000000\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    let full = play(&data, 0.0);
+    assert!(
+        full.len() >= wave.len(),
+        "{} of {} samples",
+        full.len(),
+        wave.len()
+    );
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn flac_seeks_give_the_samples_of_the_full_decode() {
     let wide = "-sample_fmt s32 -bits_per_raw_sample 32 -strict experimental";
     let quiet = format!("{NOISE},volume=0.001:enable='lt(t,4)'");
