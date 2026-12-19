@@ -160,7 +160,7 @@ fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Optio
         "created" | "played" => pages::date(value.as_str()?, false),
         "playCount" => fmt_n(plays().max(value.as_u64()?) as usize),
         "displayAlbumArtist" if song.get("displayArtist") == Some(value) => return None,
-        _ => value.as_str().map_or(value.to_string(), String::from),
+        _ => value.as_str().map_or_else(|| value.to_string(), Into::into),
     };
     let unit = match key {
         "bitRate" => " kbps",
