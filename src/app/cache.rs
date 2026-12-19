@@ -149,7 +149,7 @@ pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
 }
 
 pub(super) fn load_pages(server: &str) -> Option<Cache> {
-    let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 0)?;
+    let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 1)?;
     let now = Instant::now();
     let pages = saved.data.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
