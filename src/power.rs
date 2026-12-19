@@ -28,7 +28,10 @@ mod platform {
         let read = |(name, key)| {
             let args = ("org.gnome.desktop.interface", key);
             let call = |method| portal.method_call("org.freedesktop.portal.Settings", method, args);
-            let reply = call("ReadOne").or_else(|_| call("Read"));
+            let reply = call("ReadOne").or_else(|e| match e.name() {
+                Some("org.freedesktop.DBus.Error.UnknownMethod") => call("Read"),
+                _ => Err(e),
+            });
             let (Variant(value),): (Variant<Box<dyn RefArg>>,) = reply.ok()?;
             let text = value.as_str().map(String::from);
             let text = text.or_else(|| value.as_i64().map(|n| n.to_string()));
