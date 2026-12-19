@@ -424,7 +424,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         }
     });
     let body = down![SPACING; tiles].extend(shelves);
-    let top = theme::dim(theme::limit(color, theme::HEAD), 0.4);
+    let top = theme::dim(theme::limit(color, theme::HEAD));
     Some(fade(top, 256.0, body.padding([PAD, 16.0])))
 }
 

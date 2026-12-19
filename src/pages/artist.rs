@@ -222,7 +222,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
         let name = ell(&*album.name, cut - size - 40.0, 16.0, Bold);
         let lines = down![4; name, sub(year_kind(album), 14.0)];
         let line = across![16; cover(app, &album.cover, size, false), lines];
-        let card = press(line, 12, theme::track(0.0), go("album", &album.id));
+        let card = press(line, 12, theme::track(), go("album", &album.id));
         let card = container(card.width(Fill)).padding([0.0, PAD - 12.0]);
         down![8; heading("Latest release", None), card].width(Fill)
     });

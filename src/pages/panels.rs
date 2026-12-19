@@ -193,7 +193,7 @@ pub fn device_panel(app: &App) -> El<'_> {
     let title = container(bold(title, 16.0)).padding(Padding::new(20.0).top(24).bottom(12));
     let rows = others.into_iter().map(|(id, name)| {
         let line = across![12; icon(icon::DEVICE, 24.0), txt(name, 16.0)].width(Fill);
-        press(line, 12, theme::track(0.0), set(|s, id| s.device = id, id)).into()
+        press(line, 12, theme::track(), set(|s, id| s.device = id, id)).into()
     });
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];

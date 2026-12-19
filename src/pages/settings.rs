@@ -320,7 +320,7 @@ pub fn login(app: &App) -> El<'_> {
         let face = avatar(&server.user, 40.0).into();
         let line = media(face, &server.name, &server.user, FORM_WIDTH - 120.0, TEXT);
         let pick = Message::UseServer(server.id.clone());
-        let server = press(line.push(drop_btn), 8, theme::track(0.0), pick.clone());
+        let server = press(line.push(drop_btn), 8, theme::track(), pick.clone());
         focus_btn(server.width(Fill), pick, 4.0)
     });
     let servers = down![0; bold("Saved servers", 14.0)].extend(servers);
