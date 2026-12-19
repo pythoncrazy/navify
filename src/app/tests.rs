@@ -2142,3 +2142,21 @@ fn the_genre_list_shows_a_genre_one_time_in_any_case() {
     let rows = a.data::<Vec<u32>>("genre:Électro").expect("the genre page");
     assert_eq!(rows.len(), 2);
 }
+
+#[tokio::test]
+async fn a_rename_after_a_failed_change_restores_the_queue_name() {
+    let url = serve(|head| {
+        let status = either(head.contains("songIdToAdd"), "failed", "ok");
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 0}}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
+    let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
+    let second = a.update(rename);
+    drain(&mut a, batch![add, second], |a| a.dirty.is_empty()).await;
+    assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
+    assert_eq!(a.queue_name, "Mix");
+}

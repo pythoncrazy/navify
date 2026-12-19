@@ -247,8 +247,10 @@ impl App {
             let edit = a.dirty.remove(&key).expect("the edit is pending");
             if let Err((step, e)) = result {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
-                let undo = edit.undo.into_iter().nth(step);
-                return batch![undo.expect("an undo for each change")(a), note];
+                assert!(step < edit.undo.len(), "an undo for each change");
+                let undo = edit.undo.into_iter().skip(step).rev();
+                let undo: Vec<_> = undo.filter_map(|undo| undo(a)).collect();
+                return batch![Task::batch(undo), note];
             }
             let page = edit.reload.then(|| {
                 a.stale.insert(key.clone());
