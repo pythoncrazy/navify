@@ -256,7 +256,8 @@ pub fn queue_panel(app: &App) -> El<'_> {
     };
     let row = |y: f32| (y / QUEUE_ROW) as usize;
     let shown = row(app.side_at().get());
-    let list = side(app, list.padding(Padding::new(8.0).top(0))).on_scroll(move |v| {
+    let list = list.padding(Padding::new(8.0).top(0));
+    let list = scroll(list).id(SIDE).on_scroll(move |v| {
         let offset = v.absolute_offset().y;
         app.side_at().set(offset);
         either(row(offset) == shown, Message::Noop, act(|_| {}))
