@@ -2091,7 +2091,7 @@ async fn an_expired_session_during_the_index_check_checks_the_index_again() {
     let t = a.check_index();
     drain(&mut a, t, |a| !a.renewal.keys.is_empty()).await;
     assert!(a.toast.is_none() && a.renewal.keys == ["lib"]);
-    assert!(a.catalog_at.is_some_and(|t| t.elapsed() > STALE));
+    assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

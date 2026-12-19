@@ -354,7 +354,7 @@ impl App {
 
     pub(super) fn check_index(&mut self) -> Effect {
         self.session.as_ref().filter(|s| s.server.native)?;
-        self.catalog_at = Some(Instant::now());
+        self.index_due = Some(Instant::now() + STALE);
         let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
         let old = old.map(|c| (c.scan.clone(), c.data.clone()));
         let fresh = old.is_none();
@@ -408,7 +408,7 @@ impl App {
                 batch![pages, a.prefetch(), lyrics.flatten()]
             }
             Err(e) if is_expired(&e) => {
-                a.catalog_at = Instant::now().checked_sub(STALE * 2);
+                a.index_due = Some(Instant::now());
                 a.renew_session("lib".into(), sent)
             }
             Err(e) => Some(a.toast(&format!("Could not load the library index. {e}"))),

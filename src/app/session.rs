@@ -210,7 +210,7 @@ impl App {
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
         clear!(stars, ratings, writes, busy, dirty);
         clear!(cache, seeds, stale, pending, asked, covers, warm);
-        clear!(catalog, catalog_at, home_wait, renewal);
+        clear!(catalog, index_due, home_wait, renewal);
         self.lyrics.0.clear();
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);

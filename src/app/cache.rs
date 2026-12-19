@@ -608,7 +608,7 @@ impl App {
         if key == "lib" && self.catalog.is_some() {
             self.stars = Default::default();
         }
-        let old = key == "lib" && self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
+        let old = key == "lib" && self.index_due.is_some_and(|due| Instant::now() >= due);
         let index = old.then(|| self.check_index()).flatten();
         let pages = (key == "lib").then(|| self.refresh_pages(false));
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));

@@ -242,7 +242,7 @@ pub struct App {
     asked: HashMap<String, Option<String>>,
     pub covers: Covers,
     pub(crate) catalog: Option<Catalog>,
-    catalog_at: Option<Instant>,
+    index_due: Option<Instant>,
     home_wait: Option<bool>,
 
     pub player: Option<navify_audio::Player>,
