@@ -63,9 +63,8 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         let words = if text.is_empty() { "\u{266a}" } else { text };
         let balanced = theme::balance(words, width, size, Bold);
         let words = bold(words, size).line_height(1.2).width(balanced);
-        let first = text.chars().find(|c| c.is_alphabetic());
-        let right_to_left = |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}');
-        let natural = first.is_some_and(right_to_left);
+        let first = text.chars().find(|c| c.is_alphabetic()).unwrap_or(' ') as u32;
+        let natural = matches!(first, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
         let words = words.align_x(either(natural, text::Alignment::Default, align.into()));
         let words: El = match time.filter(|_| synced) {
             Some(time) => {
@@ -78,7 +77,8 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
             true => container(words).id("lyric").into(),
             false => words,
         };
-        container(words).padding(padding::bottom(size * either(is_gap(n + 1), 1.4, 0.6))).into()
+        let space = size * either(is_gap(n + 1), 1.4, 0.6);
+        container(words).padding(padding::bottom(space)).into()
     });
     let lines = Column::with_children(lines).width(width).align_x(align);
     let around = Padding::new(64.0).bottom(app.scroll().1 * 0.6);
