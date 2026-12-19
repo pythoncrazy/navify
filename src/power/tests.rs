@@ -1,0 +1,68 @@
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+
+use dbus::arg::{RefArg, Variant};
+use dbus::blocking::Connection;
+use dbus::channel::Channel;
+use dbus_crossroads::Crossroads;
+
+fn connect(address: &str) -> Connection {
+    let mut channel = Channel::open_private(address).expect("the test bus accepts a connection");
+    channel
+        .register()
+        .expect("the test bus registers the connection");
+    channel.into()
+}
+
+#[test]
+fn cursor_comes_from_the_desktop_settings() {
+    let mut daemon = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("dbus-daemon starts");
+    let mut address = String::new();
+    let out = daemon.stdout.as_mut().expect("the address is on stdout");
+    BufReader::new(out)
+        .read_line(&mut address)
+        .expect("dbus-daemon prints its address");
+    let address = address.trim().to_string();
+    let client = connect(&address);
+    assert!(super::cursor(&client).is_empty());
+    let (ready, started) = mpsc::channel();
+    let server = address.clone();
+    std::thread::spawn(move || {
+        let server = connect(&server);
+        server
+            .request_name("org.freedesktop.portal.Desktop", false, false, false)
+            .unwrap();
+        let mut crossroads = Crossroads::new();
+        let settings = crossroads.register("org.freedesktop.portal.Settings", |b| {
+            b.method(
+                "ReadOne",
+                ("namespace", "key"),
+                ("value",),
+                |_, _, (space, key): (String, String)| {
+                    assert_eq!(space, "org.gnome.desktop.interface");
+                    let value: Box<dyn RefArg> = match key.as_str() {
+                        "cursor-theme" => Box::new("Yaru".to_string()),
+                        _ => Box::new(48),
+                    };
+                    Ok((Variant(value),))
+                },
+            );
+        });
+        crossroads.insert("/org/freedesktop/portal/desktop", &[settings], ());
+        ready.send(()).unwrap();
+        crossroads.serve(&server)
+    });
+    started.recv().unwrap();
+    let wanted = [
+        ("XCURSOR_THEME", "Yaru".to_string()),
+        ("XCURSOR_SIZE", "48".to_string()),
+    ];
+    assert_eq!(super::cursor(&client), wanted);
+    daemon.kill().expect("the test bus stops");
+    daemon.wait().expect("the test bus stops");
+}

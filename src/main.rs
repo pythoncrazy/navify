@@ -10,17 +10,26 @@ mod linux {
 
     use x11rb::connection::RequestConnection;
 
+    fn set(name: &str) -> bool {
+        env::var_os(name).is_some_and(|value| !value.is_empty())
+    }
+
     pub fn display() {
-        let set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
-        if set("WAYLAND_SOCKET") || !set("DISPLAY") {
+        let connects = || wayland_client::Connection::connect_to_env().is_ok();
+        if set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || connects()) {
+            if !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
+                let bus = dbus::blocking::Connection::new_session();
+                let read = bus.map(|bus| navify::power::cursor(&bus));
+                for (name, value) in read.into_iter().flatten().filter(|(name, _)| !set(name)) {
+                    unsafe { env::set_var(name, value) };
+                }
+            }
             return;
         }
-        if set("WAYLAND_DISPLAY") {
-            if wayland_client::Connection::connect_to_env().is_ok() {
-                return;
-            }
-            unsafe { env::remove_var("WAYLAND_DISPLAY") };
+        if !set("DISPLAY") {
+            return;
         }
+        unsafe { env::remove_var("WAYLAND_DISPLAY") };
         if !set("ICED_BACKEND")
             && !set("WGPU_BACKEND")
             && let Ok((conn, _)) = x11rb::connect(None)
