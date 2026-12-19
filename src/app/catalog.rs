@@ -354,7 +354,7 @@ impl App {
 
     pub(super) fn check_index(&mut self) -> Effect {
         self.session.as_ref().filter(|s| s.server.native)?;
-        self.catalog_at = Some(Instant::now());
+        self.index_due = Some(Instant::now() + STALE);
         let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
         let old = old.map(|c| (c.scan.clone(), c.data.clone()));
         let fresh = old.is_none();
@@ -395,21 +395,20 @@ impl App {
             };
             Ok(Some(off(move || Catalog::new(new, data)).await))
         };
-        let set = |a: &mut App, catalog: Option<Catalog>| {
-            let pages = catalog.and_then(|catalog| {
-                let (scan, data) = (catalog.scan.clone(), catalog.data.clone());
-                a.catalog = Some(catalog);
-                let save = a.save_snapshot("index", INDEX_VERSION, scan, || data);
-                batch![a.refresh_pages(true), save]
-            });
-            let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());
-            batch![pages, a.prefetch(), lyrics.flatten()]
-        };
         let sent = Instant::now();
         self.ask(check, move |a, result| match result {
-            Ok(catalog) => set(a, catalog),
-            Err(e) if super::session::is_expired(&e) => {
-                a.catalog_at = Instant::now().checked_sub(STALE * 2);
+            Ok(catalog) => {
+                let pages = catalog.and_then(|catalog: Catalog| {
+                    let (scan, data) = (catalog.scan.clone(), catalog.data.clone());
+                    a.catalog = Some(catalog);
+                    let save = a.save_snapshot("index", INDEX_VERSION, scan, || data);
+                    batch![a.refresh_pages(true), save]
+                });
+                let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());
+                batch![pages, a.prefetch(), lyrics.flatten()]
+            }
+            Err(e) if is_expired(&e) => {
+                a.index_due = Some(Instant::now());
                 a.renew_session("lib".into(), sent)
             }
             Err(e) => Some(a.toast(&format!("Could not load the library index. {e}"))),

@@ -94,11 +94,6 @@ pub fn date(day: &str, full: bool) -> String {
     }
 }
 
-pub(super) fn rating_of(app: &App, song: &Song) -> u8 {
-    let rating = app.ratings.get(&song.id).copied();
-    rating.unwrap_or(song.user_rating)
-}
-
 pub(super) fn rate(song: &Song, rating: u8, stars: u8) -> Message {
     let (id, rating) = (song.id.clone(), either(stars == rating, 0, stars));
     task(move |a| a.set_rating(id.clone(), rating))
@@ -162,7 +157,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
         sub(date(day, false), 14.0).width(columns.added)
     });
     let ratings = settings.ratings.then(|| {
-        let rating = rating_of(app, song);
+        let rating = *app.ratings.get(&song.id).unwrap_or(&song.user_rating);
         let off = either(hot, SUB, CLEAR);
         Row::with_children((1..=5).map(|n| {
             let style = theme::link(either(n <= rating, ACCENT, off));

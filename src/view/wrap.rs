@@ -66,9 +66,7 @@ impl Focusable for State {
 impl State {
     fn hold(&mut self, event: &Event, scroll_y: f32, shell: &mut Shell) -> bool {
         match event {
-            Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {
-                (self.due, self.scrolls) = (None, false);
-            }
+            Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {}
             Event::Window(RedrawRequested(now)) => {
                 let old = std::mem::replace(&mut self.scroll_y, scroll_y);
                 if (scroll_y - old).abs() > 1e-3 {
@@ -81,10 +79,10 @@ impl State {
                     shell.request_redraw_at(due);
                     return true;
                 }
-                (self.due, self.scrolls) = (None, false);
             }
-            _ => {}
+            _ => return false,
         }
+        (self.due, self.scrolls) = (None, false);
         false
     }
     fn press(&mut self, event: &Event, area: Rectangle, at: Cursor, shell: &mut Shell) -> bool {
@@ -350,8 +348,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     _ if state.risen == goal => state.due = None,
                     None => shell.request_redraw(),
                     Some(now) => {
-                        let elapsed = state.due.map_or(FRAME, |last| now - last);
-                        let step = elapsed.as_secs_f32() / 0.3;
+                        let step = state.due.map_or(FRAME, |last| now - last).as_secs_f32() / 0.3;
                         state.risen += (goal - state.risen).clamp(-step, step);
                         state.due = Some(now);
                         if state.risen != goal {

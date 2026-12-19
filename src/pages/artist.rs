@@ -194,11 +194,9 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
         let row = track(app, &songs[n], n, key, columns);
         container(row).padding([0.0, PAD]).into()
     });
-    down![0;
-        head.padding(padding::left(PAD + 32.0).right(PAD)), Space::new().height(UNDER_COVER),
-        table_head(app, columns, 16.0), rows, Space::new().height(RELEASE_GAP)
-    ]
-    .into()
+    let head = head.padding(padding::left(PAD + 32.0).right(PAD));
+    let body = down![0; head, Space::new().height(UNDER_COVER), table_head(app, columns, 16.0)];
+    body.push(rows).padding(padding::bottom(RELEASE_GAP)).into()
 }
 
 fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El<'a> {
@@ -207,13 +205,8 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let cut = latest.map_or(0.0, |_| 3.0 * (width + PAD) / latest_parts(app));
     let room = width - cut;
     let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
-    let columns = Columns {
-        title: plays_end - 186.0,
-        second: 120.0,
-        added: 0.0,
-        number: 18.0,
-        has_numbers: false,
-    };
+    let mut columns = columns(app, false, false, 0);
+    (columns.title, columns.second) = (plays_end - 186.0, 120.0);
     let right = either(latest.is_some(), 0.0, PAD);
     let shown = &songs[..songs.len().min(either(all, 10, 5))];
     let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));

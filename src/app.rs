@@ -122,8 +122,7 @@ pub fn set<T: Clone + Send + Sync + 'static>(f: fn(&mut config::Settings, T), v:
 
 fn scan_devices() -> Task<Message> {
     Task::perform(off(navify_audio::devices), |devices| {
-        let devices = devices.map(|v| Arc::new(v) as AnyData);
-        Message::Loaded("devices".into(), 0, devices)
+        Message::Loaded("devices".into(), 0, devices.map(|v| Arc::new(v) as AnyData))
     })
 }
 
@@ -243,7 +242,7 @@ pub struct App {
     asked: HashMap<String, Option<String>>,
     pub covers: Covers,
     pub(crate) catalog: Option<Catalog>,
-    catalog_at: Option<Instant>,
+    index_due: Option<Instant>,
     home_wait: Option<bool>,
 
     pub player: Option<navify_audio::Player>,
@@ -393,12 +392,13 @@ impl App {
         later(3.0, act(move |a| drop(a.toast.take_if(|t| t.0 == seq))))
     }
 
-    fn warn(&mut self, error: String, text: &str) -> Effect {
+    fn warn(&mut self, error: String, prefix: &str) -> Effect {
         if self.last_warning.as_ref() == Some(&error) {
             return None;
         }
+        let text = format!("{prefix}{error}");
         self.last_warning = Some(error);
-        Some(self.toast(text))
+        Some(self.toast(&text))
     }
 
     pub(crate) fn persist(&mut self) -> Task<Message> {
@@ -446,15 +446,6 @@ impl App {
         let lyrics = lyrics.then(|| self.load_lyrics()).flatten();
         let tasks = [layout, listen, lyrics, Some(self.persist())];
         Task::batch(tasks.into_iter().flatten())
-    }
-
-    fn open_panel(&mut self, panel: u8) -> Effect {
-        self.queue_y = Default::default();
-        self.panel = if self.panel == panel { 0 } else { panel };
-        self.song_finder.take_if(|_| self.panel != panel::ADD);
-        let devices = (self.panel == panel::DEVICES).then(scan_devices);
-        let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
-        batch![self.about(), self.panel_changed(), devices, find]
     }
 
     pub(crate) fn panel_changed(&mut self) -> Effect {
@@ -563,7 +554,14 @@ impl App {
             Message::Scrolled(offset, height, content) => self.scrolled(offset, height, content),
             Message::Search(text) => self.search(text),
             Message::Warm(route) => self.warm_page(route),
-            Message::Panel(panel) => self.open_panel(panel),
+            Message::Panel(panel) => {
+                self.queue_y = Default::default();
+                self.panel = if self.panel == panel { 0 } else { panel };
+                self.song_finder.take_if(|_| self.panel != panel::ADD);
+                let devices = (self.panel == panel::DEVICES).then(scan_devices);
+                let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
+                batch![self.about(), self.panel_changed(), devices, find]
+            }
             Message::Drag(divider) => {
                 self.drag = divider;
                 divider.is_none().then(|| self.persist())

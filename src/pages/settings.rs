@@ -121,21 +121,6 @@ fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
     }
 }
 
-fn shortcut_btn<'a>(app: &App, id: &'static str) -> El<'a> {
-    let recording = app.recording == Some(id);
-    let keys = crate::app::key_label(app.binding(id));
-    let label = match keys.is_empty() {
-        _ if recording => "Press a key".into(),
-        true => "Not set".into(),
-        false => keys,
-    };
-    let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
-    let shades = either(recording, [ACCENT; 3], shades);
-    let style = theme::solid(shades, either(recording, BG, TEXT));
-    let record = act(move |a| a.recording = (!recording).then_some(id));
-    press(bold(label, 12.0), [6, 12], style, record).into()
-}
-
 pub(super) fn settings(app: &App) -> El<'_> {
     let settings = &app.cfg.settings;
     let find = app.playlist_search.as_deref().unwrap_or_default();
@@ -227,7 +212,18 @@ pub(super) fn settings(app: &App) -> El<'_> {
 
     form.section = Some("Keyboard shortcuts");
     for &(id, label, ..) in &crate::app::KEYS {
-        form.line(label, shortcut_btn(app, id));
+        let recording = app.recording == Some(id);
+        let keys = crate::app::key_label(app.binding(id));
+        let keys = match keys.is_empty() {
+            _ if recording => "Press a key".into(),
+            true => "Not set".into(),
+            false => keys,
+        };
+        let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
+        let shades = either(recording, [ACCENT; 3], shades);
+        let style = theme::solid(shades, either(recording, BG, TEXT));
+        let record = act(move |a| a.recording = (!recording).then_some(id));
+        form.line(label, press(bold(keys, 12.0), [6, 12], style, record));
     }
     let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
     form.line("Use the default shortcuts", reset);
@@ -295,21 +291,6 @@ fn login_field<'a>(
     down![8; bold(label, 14.0), field.line_height(theme::line_height(20.0))].into()
 }
 
-fn saved_servers(app: &App) -> Column<'_, Message> {
-    let servers = app.cfg.servers.iter().map(|server| {
-        let id = server.id.clone();
-        let drop = task(move |a| iced::Task::batch([a.drop_server(id.clone()), a.persist()]));
-        let drop_btn = focus_btn(icon_btn(icon::X, 14.0, drop.clone()), drop, 14.0);
-        let face = avatar(&server.user, 40.0).into();
-        let line = media(face, &server.name, &server.user, FORM_WIDTH - 120.0, TEXT);
-        let pick = Message::UseServer(server.id.clone());
-        let server = press(line.push(drop_btn), 8, theme::track(0.0), pick.clone());
-        focus_btn(server.width(Fill), pick, 4.0)
-    });
-    let title = down![0; bold("Saved servers", 14.0)];
-    title.extend(servers).spacing(4).width(FORM_WIDTH)
-}
-
 pub fn login(app: &App) -> El<'_> {
     let login = &app.login;
     let error = (!login.error.is_empty()).then(|| {
@@ -332,10 +313,22 @@ pub fn login(app: &App) -> El<'_> {
         focus_btn(remember, flip(), 4.0), focus_btn(submit_btn, submit, 500.0)
     ];
     let has_servers = !app.cfg.servers.is_empty();
+    let servers = app.cfg.servers.iter().map(|server| {
+        let id = server.id.clone();
+        let drop = task(move |a| iced::Task::batch([a.drop_server(id.clone()), a.persist()]));
+        let drop_btn = focus_btn(icon_btn(icon::X, 14.0, drop.clone()), drop, 14.0);
+        let face = avatar(&server.user, 40.0).into();
+        let line = media(face, &server.name, &server.user, FORM_WIDTH - 120.0, TEXT);
+        let pick = Message::UseServer(server.id.clone());
+        let server = press(line.push(drop_btn), 8, theme::track(0.0), pick.clone());
+        focus_btn(server.width(Fill), pick, 4.0)
+    });
+    let servers = down![0; bold("Saved servers", 14.0)].extend(servers);
+    let servers = has_servers.then(|| servers.spacing(4).width(FORM_WIDTH));
     let title = bold("Log in to navify", 48.0).line_height(1.1);
     let card = down![0;
         container(icon(icon::MUSIC, 36.0)).padding(8), title.align_x(Center), error,
-        has_servers.then(|| saved_servers(app)), has_servers.then(rule), form.width(FORM_WIDTH)
+        servers, has_servers.then(rule), form.width(FORM_WIDTH)
     ];
     let width = (app.view_size().0 - 64.0).clamp(FORM_WIDTH + 64.0, 734.0);
     let card = container(card.spacing(32).align_x(Center)).padding([40, 32]);

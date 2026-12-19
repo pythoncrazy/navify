@@ -234,7 +234,7 @@ async fn fetch(
         "playlist" => Arc::new(s.playlist(arg).await?),
         "albums" => Arc::new(s.albums(sort("newest"), &[], offset, PAGE, true).await?),
         "artists" => {
-            let n = if s.server.native { PAGE } else { usize::MAX };
+            let n = either(s.server.native, PAGE, usize::MAX);
             Arc::new(s.artists(offset, n).await?)
         }
         "songs" => Arc::new(s.songs(sort("name"), offset, Some(PAGE)).await?),
@@ -517,9 +517,8 @@ impl App {
                 Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
             }),
             _ if key.starts_with("words:") => {
-                let data = self.catalog.as_ref().map(|c| c.data.clone());
-                data.zip(self.lyrics_head())
-                    .map(|page| Arc::new(page) as AnyData)
+                let page = self.catalog.as_ref().zip(self.lyrics_head());
+                page.map(|(c, head)| Arc::new((c.data.clone(), head)) as AnyData)
             }
             _ => None,
         };
@@ -569,7 +568,7 @@ impl App {
         }
         self.asked.remove(&key);
         if self.cache.contains_key(&key) || key != self.key_of(&self.route) {
-            return self.warn(error.clone(), &error);
+            return self.warn(error, "");
         }
         self.cache.insert(key, (Instant::now(), Arc::new(error)));
         None
@@ -606,15 +605,12 @@ impl App {
             artist.music_brainz_id = id;
         }
         self.cache.insert(key.clone(), (Instant::now(), page));
-        let (mut index, mut pages) = (None, None);
-        if key == "lib" {
-            if self.catalog.is_some() {
-                self.stars = Default::default();
-            }
-            let old = self.catalog_at.is_some_and(|t| t.elapsed() > STALE);
-            index = old.then(|| self.check_index()).flatten();
-            pages = Some(self.refresh_pages(false));
+        if key == "lib" && self.catalog.is_some() {
+            self.stars = Default::default();
         }
+        let old = key == "lib" && self.index_due.is_some_and(|due| Instant::now() >= due);
+        let index = old.then(|| self.check_index()).flatten();
+        let pages = (key == "lib").then(|| self.refresh_pages(false));
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;

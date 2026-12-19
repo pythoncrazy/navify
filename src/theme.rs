@@ -218,9 +218,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
         let lines = ct::LineIter::new(content).map(|line| line.0.start);
         let starts: Vec<_> = lines.chain([content.len()]).collect();
-        let runs = buffer
-            .layout_runs()
-            .map(|run| (starts[run.line_i], run.glyphs));
+        let runs = buffer.layout_runs();
+        let runs = runs.map(|run| (starts[run.line_i], run.glyphs));
         let glyphs = runs.flat_map(|(at, glyphs)| glyphs.iter().map(move |g| (at + g.end, g.w)));
         let mut glyphs: Vec<_> = glyphs.collect();
         glyphs.sort_by_key(|g| g.0);

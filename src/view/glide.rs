@@ -206,10 +206,8 @@ impl Glide {
     }
     fn step(&mut self, child: &mut Child, now: Instant, shell: &mut Shell) {
         let elapsed = (self.rest != 0.0).then(|| elapsed(self.stepped, now, shell));
-        let Some(elapsed) = elapsed.flatten() else {
-            return;
-        };
-        let part = self.rest * (1.0 - (-elapsed / 0.04).exp());
+        let Some(dt) = elapsed.flatten() else { return };
+        let part = self.rest * (1.0 - (-dt / 0.04).exp());
         let step = either(self.rest.abs() < 3.0, self.rest, part);
         (self.rest, self.stepped) = (self.rest - step, Some(now));
         match child.wheel(step, Cursor::Available(self.pointer), shell, true) {
