@@ -448,15 +448,6 @@ impl App {
         Task::batch(tasks.into_iter().flatten())
     }
 
-    fn open_panel(&mut self, panel: u8) -> Effect {
-        self.queue_y = Default::default();
-        self.panel = if self.panel == panel { 0 } else { panel };
-        self.song_finder.take_if(|_| self.panel != panel::ADD);
-        let devices = (self.panel == panel::DEVICES).then(scan_devices);
-        let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
-        batch![self.about(), self.panel_changed(), devices, find]
-    }
-
     pub(crate) fn panel_changed(&mut self) -> Effect {
         self.queue_drag = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
@@ -563,7 +554,14 @@ impl App {
             Message::Scrolled(offset, height, content) => self.scrolled(offset, height, content),
             Message::Search(text) => self.search(text),
             Message::Warm(route) => self.warm_page(route),
-            Message::Panel(panel) => self.open_panel(panel),
+            Message::Panel(panel) => {
+                self.queue_y = Default::default();
+                self.panel = if self.panel == panel { 0 } else { panel };
+                self.song_finder.take_if(|_| self.panel != panel::ADD);
+                let devices = (self.panel == panel::DEVICES).then(scan_devices);
+                let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
+                batch![self.about(), self.panel_changed(), devices, find]
+            }
             Message::Drag(divider) => {
                 self.drag = divider;
                 divider.is_none().then(|| self.persist())
