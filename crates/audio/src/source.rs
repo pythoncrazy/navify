@@ -332,10 +332,7 @@ impl Source {
         }
         self.eof |= self.pcm.len() < need;
         let end = self.base * self.codec.rate + self.played as f64 + self.pcm.len() as f64 / 2.0;
-        let short = self
-            .codec
-            .frames
-            .is_some_and(|frames| end + 1.0 <= frames as f64);
+        let short = self.codec.frames.is_some_and(|n| end + 1.0 <= n as f64);
         if self.flac.is_some() && self.eof && short {
             Err("The audio file is not complete.")?
         }
