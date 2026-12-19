@@ -2135,6 +2135,20 @@ fn a_settings_paste_changes_only_the_given_settings() {
 }
 
 #[test]
+fn a_shortcut_from_version_0_1_keeps_its_keys() {
+    let text = r#"{"settings": {"keys": {"lib_find": "C+Alt+G"}}}"#;
+    let cfg: Config = serde_json::from_str(text).expect("a config");
+    let old = &cfg.settings;
+    assert_eq!(
+        old.keys.get("library_search").map(String::as_str),
+        Some("C+Alt+G")
+    );
+    let copy = serde_json::to_string(old).expect("settings are JSON");
+    let pasted = crate::pages::parse_settings(&copy, old);
+    assert!(pasted.is_ok(), "{pasted:?}");
+}
+
+#[test]
 fn a_cache_clear_drops_the_media_art_file() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let handle = rt.handle().clone();

@@ -12,7 +12,19 @@ use crate::api::Server;
 pub struct Config {
     pub servers: Vec<Server>,
     pub active: Option<String>,
+    #[serde(deserialize_with = "renamed_keys")]
     pub settings: Settings,
+}
+
+fn renamed_keys<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
+    let mut settings = Settings::deserialize(data)?;
+    if let Some(combo) = settings.keys.remove("lib_find") {
+        settings
+            .keys
+            .entry("library_search".into())
+            .or_insert(combo);
+    }
+    Ok(settings)
 }
 
 macro_rules! settings {
