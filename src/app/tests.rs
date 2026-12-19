@@ -2180,3 +2180,27 @@ async fn a_rename_after_a_failed_change_restores_the_queue_name() {
     assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
     assert_eq!(a.queue_name, "Mix");
 }
+
+#[test]
+fn a_banner_in_a_narrow_pane_keeps_a_crop_with_pixels() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let mut a = test_app();
+    a.route = "artist:ar1".into();
+    let artist = item::<Artist>(json!({"id": "ar1", "name": "n"}));
+    put(&mut a, "artist:ar1", (artist, Vec::<Album>::new()));
+    put(&mut a, "banner:n", String::from("https://x/a.jpg"));
+    let st = &mut a.cfg.settings;
+    (st.zoom, st.window, st.panels.1) = (1.5, (800.0, 600.0), 420.0);
+    a.panel = panel::PLAYING;
+    let key = banner(&a).expect("a banner");
+    let img = RgbImage::from_fn(1000, 562, |x, y| Rgb([x as u8, y as u8, 99]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, ImageFormat::Jpeg).expect("a JPEG");
+    let file = config::dir("cache").join("narrow");
+    let raw = bytes::Bytes::from(jpeg.into_inner());
+    let (_, image, _) = decode(raw, &key, LARGE, None, &file).expect("a banner");
+    let image::Handle::Rgba { width, height, .. } = image else {
+        panic!("a cropped banner has pixels")
+    };
+    assert!(width > 0 && height > 0, "{key} {width}x{height}");
+}
