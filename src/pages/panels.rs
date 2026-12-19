@@ -94,9 +94,9 @@ pub fn now_playing(app: &App) -> El<'_> {
         let name = btn(bold(lead_name, 16.0), go("artist", lead_id));
         about_artist(app, id, name.into(), width)
     });
-    let next = app.queue.get(app.real_at(app.index + 1)).map(|next| {
+    let next = app.next_index(true).map(|at| {
         let open = more_link("Open queue", Message::Panel(panel::QUEUE));
-        let row = queue_row(app, next, Some(app.index + 1), width - 32.0);
+        let row = queue_row(app, &app.queue[app.real_at(at)], Some(at), width - 32.0);
         panel_card(down![12; row![bold("Next in queue", 16.0).width(Fill), open], row])
     });
     let body = down![16;
@@ -145,7 +145,10 @@ fn queue_menu(song: &Song, place: Option<usize>) -> Message {
 fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32) -> El<'a> {
     let is_playing = || app.current_song().is_some_and(|s| s.id == song.id);
     let current = place.map_or_else(is_playing, |n| n == app.index);
-    let tag = place.map_or_else(|| format!("q:{song:p}"), |n| format!("q{}", n - app.index));
+    let tag = place.map_or_else(
+        || format!("q:{song:p}"),
+        |n| format!("q{}", n as isize - app.index as isize),
+    );
     let again = || Message::Play(vec![song.clone()], 0, "Recently played".into(), 0.0);
     let play = place.map_or_else(again, Message::PlayQueue);
     let play = either(current, Message::Toggle, play);

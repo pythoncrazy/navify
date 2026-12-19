@@ -1703,6 +1703,22 @@ async fn the_queue_panel_counts_the_hidden_songs() {
     }
 }
 
+#[tokio::test]
+async fn now_playing_shows_the_first_song_next_with_repeat_all() {
+    let mut a = player_app();
+    a.queue = vec![
+        song("a"),
+        Song {
+            title: "Last".into(),
+            ..song("b")
+        },
+    ]
+    .into();
+    (a.index, a.repeat) = (1, 1);
+    let mut panel = iced_test::simulator(crate::pages::now_playing(&a));
+    panel.find("Next in queue").expect("the next song");
+}
+
 #[test]
 fn a_like_on_liked_songs_clears_the_selection() {
     let mut a = test_app();
