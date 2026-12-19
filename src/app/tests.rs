@@ -608,6 +608,20 @@ fn index_app() -> App {
     a
 }
 
+#[test]
+fn a_whole_songs_page_keeps_the_shown_order() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    let got = Arc::new(std::sync::Mutex::new(String::new()));
+    let out = got.clone();
+    let then = move |_: &mut App, songs: Vec<Song>, _| {
+        *out.lock().expect("lock") = songs.iter().map(|s| &*s.id).collect();
+        None
+    };
+    let _ = a.load_songs("songs".into(), false, true, "", "", then);
+    assert_eq!(*got.lock().expect("lock"), "bca");
+}
+
 fn indexed_song(a: &App, i: usize) -> *const Song {
     &a.catalog.as_ref().expect("catalog").data.2[i]
 }
