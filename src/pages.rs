@@ -353,8 +353,7 @@ type Tile<'a> = (&'a str, Option<&'a str>, String);
 fn home_tile<'a>(app: &'a App, (name, id, route): Tile<'a>, size: Size) -> El<'a> {
     let height = size.height;
     let (text_size, play_size, gap) = either(height > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
-    let art = id.map(|id| cover(app, id, height, false));
-    let art = art.unwrap_or_else(|| liked_art(height));
+    let art = id.map_or_else(|| liked_art(height), |id| cover(app, id, height, false));
     let name = ell(name, size.width - height - 56.0, text_size, Bold);
     let idle = either(app.menu_on(&route), 0.2, 0.1);
     let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
