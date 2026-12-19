@@ -1793,6 +1793,18 @@ fn an_album_belongs_to_each_of_its_album_artists() {
     assert!(album.by("j") && album.by("k") && !album.by("x"));
 }
 
+#[test]
+fn a_song_without_an_artist_id_shows_its_artist() {
+    let song: Song = item(json!({"id": "s", "title": "T", "artist": "Solo"}));
+    assert_eq!(
+        song.artists
+            .iter()
+            .map(|a| (&*a.id, &*a.name))
+            .collect::<Vec<_>>(),
+        [("", "Solo")]
+    );
+}
+
 #[tokio::test]
 async fn the_index_takes_new_plays_and_ratings_from_the_server() {
     let url = serve(|head| {
