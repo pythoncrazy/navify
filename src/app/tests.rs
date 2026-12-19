@@ -1512,6 +1512,15 @@ fn a_cover_with_no_hash_does_not_fill_an_entry_with_a_newer_hash() {
 }
 
 #[test]
+fn a_failed_cover_with_no_hash_in_the_view_is_not_asked_for_again() {
+    let mut a = test_app();
+    a.covers.insert("al#h".into(), 128, cover(10));
+    a.covers.failed.insert("al#h".into());
+    drop(a.want_covers(&[("al".into(), 640)]));
+    assert!(a.covers.want.is_empty());
+}
+
+#[test]
 fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
     let mut covers = Covers::default();
     let (old, new) = ("b30:https://x/a.jpg", "b31:https://x/a.jpg");

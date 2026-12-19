@@ -423,7 +423,7 @@ impl App {
             };
             let current = visible.get(name);
             if !is_blank(id)
-                && !covers.failed.contains(id)
+                && !covers.failed.contains(&key.0)
                 && !superseded(id, current)
                 && covers.want.insert(key.clone())
             {
