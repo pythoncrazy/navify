@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iced::keyboard::{Key, Modifiers};
+use iced::keyboard::{Key, Modifiers, key::Physical};
 use iced::widget::operation::{self as op, AbsoluteOffset};
 use iced::{Color, Task, widget::image, widget::text_editor, window};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -684,7 +684,7 @@ impl App {
                 modifiers,
                 repeat,
                 ..
-            }) => key_event(&key, key.to_latin(physical_key), modifiers, repeat, status),
+            }) => key_event(&key, physical_key, modifiers, repeat, status),
             Event::Mouse(ButtonPressed(Button::Back)) => Some(Message::Back),
             Event::Mouse(ButtonPressed(Button::Forward)) => Some(Message::Forward),
             _ => None,

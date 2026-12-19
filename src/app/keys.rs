@@ -2,12 +2,25 @@ use super::*;
 
 pub(super) fn key_event(
     key: &Key,
-    latin: Option<char>,
+    physical: Physical,
     mods: Modifiers,
     repeat: bool,
     status: iced::event::Status,
 ) -> Option<Message> {
-    use iced::keyboard::key::Named::*;
+    use iced::keyboard::key::{Code, Named::*};
+    const SIGNS: [(Code, char); 11] = [
+        (Code::Comma, ','),
+        (Code::Period, '.'),
+        (Code::Slash, '/'),
+        (Code::Semicolon, ';'),
+        (Code::Quote, '\''),
+        (Code::BracketLeft, '['),
+        (Code::BracketRight, ']'),
+        (Code::Minus, '-'),
+        (Code::Equal, '='),
+        (Code::Backquote, '`'),
+        (Code::Backslash, '\\'),
+    ];
     let name = match key {
         Key::Named(
             Shift | Control | Alt | AltGraph | Super | Meta | Hyper | Symbol | SymbolLock | Fn
@@ -15,7 +28,11 @@ pub(super) fn key_event(
         )
         | Key::Unidentified => return None,
         Key::Named(n) => format!("{n:?}"),
-        Key::Character(c) => latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect()),
+        Key::Character(c) => {
+            let sign = || SIGNS.iter().find(|s| Physical::Code(s.0) == physical);
+            let latin = key.to_latin(physical).or_else(|| sign().map(|s| s.1));
+            latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect())
+        }
     };
     let on = [mods.command(), mods.alt(), mods.shift()];
     let held = ["C+", "Alt+", "Shift+"].into_iter().zip(on);

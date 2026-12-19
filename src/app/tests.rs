@@ -1809,6 +1809,28 @@ async fn shift_and_an_arrow_cannot_be_a_shortcut() {
 }
 
 #[test]
+fn a_shortcut_with_a_sign_works_on_a_cyrillic_layout() {
+    use iced::keyboard::key::Code;
+    let press = |text: &str, code| {
+        let key = Key::Character(text.into());
+        let status = iced::event::Status::Ignored;
+        match key_event(
+            &key,
+            Physical::Code(code),
+            Modifiers::COMMAND,
+            false,
+            status,
+        ) {
+            Some(Message::Key(combo, _)) => combo,
+            _ => panic!("no shortcut"),
+        }
+    };
+    assert_eq!(press("\u{431}", Code::Comma), "C+,");
+    assert_eq!(press("\u{43a}", Code::KeyK), "C+K");
+    assert_eq!(press(";", Code::KeyM), "C+;");
+}
+
+#[test]
 fn index_sorts_ignore_accents_and_articles_as_the_server() {
     let names = |list: &[&str]| -> serde_json::Value {
         let rows = list.iter().enumerate();
