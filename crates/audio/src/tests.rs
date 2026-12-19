@@ -23,6 +23,26 @@ fn assert_passes_through(data: &[u8]) {
 }
 
 #[test]
+fn a_short_first_read_keeps_the_mp4_head() {
+    let net = Net::new(AHEAD);
+    let mut buffer = net.buffer();
+    (buffer.len, buffer.probed) = (Some(12), Some(Vec::new()));
+    buffer.data = b"\0\0\0\x0c".to_vec();
+    drop(buffer);
+    let mut http = Http {
+        net: net.clone(),
+        pos: 0,
+        _tasks: Default::default(),
+    };
+    let mut out = [0; 12];
+    assert_eq!(http.read(&mut out).expect("read"), 4);
+    net.buffer().data.extend(b"ftypM4A ");
+    assert_eq!(http.read(&mut out).expect("read"), 8);
+    let head = net.buffer().probed.clone();
+    assert_eq!(head.as_deref(), Some(&b"\0\0\0\x0cftypM4A "[..]));
+}
+
+#[test]
 fn short_ogg_pages_pass_through_without_a_rewrite() {
     let mut data = b"OggS\0\x02".to_vec();
     data.resize(26, 0);
