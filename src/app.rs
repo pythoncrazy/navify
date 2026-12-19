@@ -392,12 +392,13 @@ impl App {
         later(3.0, act(move |a| drop(a.toast.take_if(|t| t.0 == seq))))
     }
 
-    fn warn(&mut self, error: String, text: &str) -> Effect {
+    fn warn(&mut self, error: String, prefix: &str) -> Effect {
         if self.last_warning.as_ref() == Some(&error) {
             return None;
         }
+        let text = format!("{prefix}{error}");
         self.last_warning = Some(error);
-        Some(self.toast(text))
+        Some(self.toast(&text))
     }
 
     pub(crate) fn persist(&mut self) -> Task<Message> {

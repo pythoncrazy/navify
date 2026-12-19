@@ -471,10 +471,7 @@ impl App {
                 }
             }
         }
-        let warning = error.and_then(|e| {
-            let note = format!("Could not load a cover. {e}");
-            self.warn(e, &note)
-        });
+        let warning = error.and_then(|e| self.warn(e, "Could not load a cover. "));
         batch![warning, art.then(|| self.media_art()).flatten()]
     }
 }

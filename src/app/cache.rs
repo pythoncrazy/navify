@@ -568,7 +568,7 @@ impl App {
         }
         self.asked.remove(&key);
         if self.cache.contains_key(&key) || key != self.key_of(&self.route) {
-            return self.warn(error.clone(), &error);
+            return self.warn(error, "");
         }
         self.cache.insert(key, (Instant::now(), Arc::new(error)));
         None
