@@ -3,7 +3,7 @@ mod common;
 
 use super::*;
 use std::io::Read;
-use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes};
+use symphonia::core::io::{MediaSource, MediaSourceStream, Monitor, ReadBytes};
 
 fn assert_passes_through(data: &[u8]) {
     let net = Net::new(AHEAD);
@@ -448,4 +448,31 @@ fn opus_in_mp4_has_the_pre_skip_and_gain_in_big_endian_order() {
         "{} {gain}",
         codec.delay
     );
+}
+
+#[test]
+fn an_ogg_file_with_a_bad_last_granule_has_no_length() {
+    let page = |flags: u8, granule: i64, sequence: u32, body: &[u8]| {
+        let mut page = b"OggS\0".to_vec();
+        page.push(flags);
+        page.extend(granule.to_le_bytes());
+        page.extend(1u32.to_le_bytes());
+        page.extend(sequence.to_le_bytes());
+        page.extend([0, 0, 0, 0, 1, body.len() as u8]);
+        page.extend(body);
+        let mut crc = symphonia::core::checksum::Crc32::new(0);
+        crc.process_buf_bytes(&page);
+        page[22..26].copy_from_slice(&crc.crc().to_le_bytes());
+        page
+    };
+    let head = b"OpusHead\x01\x02\0\0\x80\xbb\0\0\0\0\0";
+    let pages = [
+        page(2, 0, 0, head),
+        page(0, 0, 1, b"OpusTags\0\0\0\0\0\0\0\0"),
+        page(0, 1920, 2, &[8, 0]),
+        page(4, i64::MIN, 3, &[8, 0]),
+    ];
+    let source = Box::new(std::io::Cursor::new(pages.concat()));
+    let ogg = Ogg::new(MediaSourceStream::new(source, Default::default())).expect("an Ogg file");
+    assert_eq!(ogg.tracks()[0].num_frames, None);
 }
