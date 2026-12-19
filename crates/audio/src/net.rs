@@ -332,7 +332,7 @@ impl Read for Http {
                 {
                     self.net.moved.notify_one();
                 }
-                if pos == 0 && out.get(4..8) != Some(b"ftyp") {
+                if pos == 0 && out[..n].get(4..8).is_some_and(|tag| tag != b"ftyp") {
                     buffer.probed = None;
                 }
                 if let Some(probed) = &mut buffer.probed {

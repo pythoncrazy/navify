@@ -98,6 +98,9 @@ impl Preload {
         let source = opened.map(Ok).unwrap_or_else(|| {
             Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD))
         });
+        if source.is_err() && stopped() {
+            *slot = Some(Preload::new(preload.track.clone(), preload.at));
+        }
         Some(source.map(|source| source.with_track(preload.track)))
     }
 }

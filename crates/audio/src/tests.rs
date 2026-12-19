@@ -23,6 +23,26 @@ fn assert_passes_through(data: &[u8]) {
 }
 
 #[test]
+fn a_short_first_read_keeps_the_mp4_head() {
+    let net = Net::new(AHEAD);
+    let mut buffer = net.buffer();
+    (buffer.len, buffer.probed) = (Some(12), Some(Vec::new()));
+    buffer.data = b"\0\0\0\x0c".to_vec();
+    drop(buffer);
+    let mut http = Http {
+        net: net.clone(),
+        pos: 0,
+        _tasks: Default::default(),
+    };
+    let mut out = [0; 12];
+    assert_eq!(http.read(&mut out).expect("read"), 4);
+    net.buffer().data.extend(b"ftypM4A ");
+    assert_eq!(http.read(&mut out).expect("read"), 8);
+    let head = net.buffer().probed.clone();
+    assert_eq!(head.as_deref(), Some(&b"\0\0\0\x0cftypM4A "[..]));
+}
+
+#[test]
 fn short_ogg_pages_pass_through_without_a_rewrite() {
     let mut data = b"OggS\0\x02".to_vec();
     data.resize(26, 0);
@@ -195,6 +215,22 @@ fn a_file_that_is_not_audio_gives_a_clear_error() {
 }
 
 #[test]
+fn a_broken_download_gives_the_network_error() {
+    let url = common::proxy(|req| {
+        let (head, body) = common::part(&[b'x'; 9000], req);
+        (head, body[..body.len().min(100)].to_vec())
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("broken download");
+    assert_eq!(error.to_string(), "error decoding response body");
+}
+
+#[test]
 #[ignore = "needs FFmpeg"]
 fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     let data = common::encode(
@@ -249,6 +285,24 @@ async fn old_audio_does_not_undo_a_new_seek() {
     turns.send_modify(|turn| turn.seek += 1);
     engine.report();
     assert_eq!(shared.now(), 7.997);
+}
+
+#[test]
+fn an_interrupted_open_keeps_the_next_track() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url: "http://127.0.0.1:1/".into(),
+        ..Default::default()
+    };
+    let (_seek, turns) = watch::channel(Turn { play: 0, seek: 1 });
+    INTERRUPT.set(Some((turns, Turn::default())));
+    let mut next = Some(Preload::new(track.clone(), 0.0));
+    let source = Preload::take(&mut next, &io).expect("a preload");
+    INTERRUPT.set(None);
+    assert!(source.is_err());
+    assert_eq!(next.map(|p| p.track), Some(track));
 }
 
 #[test]
