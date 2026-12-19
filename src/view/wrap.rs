@@ -66,9 +66,7 @@ impl Focusable for State {
 impl State {
     fn hold(&mut self, event: &Event, scroll_y: f32, shell: &mut Shell) -> bool {
         match event {
-            Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {
-                (self.due, self.scrolls) = (None, false);
-            }
+            Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {}
             Event::Window(RedrawRequested(now)) => {
                 let old = std::mem::replace(&mut self.scroll_y, scroll_y);
                 if (scroll_y - old).abs() > 1e-3 {
@@ -81,10 +79,10 @@ impl State {
                     shell.request_redraw_at(due);
                     return true;
                 }
-                (self.due, self.scrolls) = (None, false);
             }
-            _ => {}
+            _ => return false,
         }
+        (self.due, self.scrolls) = (None, false);
         false
     }
     fn press(&mut self, event: &Event, area: Rectangle, at: Cursor, shell: &mut Shell) -> bool {
