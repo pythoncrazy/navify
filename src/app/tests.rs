@@ -1969,6 +1969,7 @@ async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
 
 #[tokio::test]
 async fn lyrics_search_finds_the_songs_with_the_words() {
+    let _disk = DISK.lock().await;
     let url = serve(|head| {
         let lyric = |text: &str| {
             let lines = text.split('|').enumerate();
@@ -2431,4 +2432,35 @@ async fn a_submenu_opens_level_with_its_item() {
         unreachable!()
     };
     assert_eq!(rate_sub - first_sub, rate - first);
+}
+
+#[tokio::test]
+async fn an_index_check_during_a_lyrics_load_does_not_start_it_again() {
+    let _disk = DISK.lock().await;
+    let loads = Arc::new(AtomicU32::new(0));
+    let count = loads.clone();
+    let url = serve(move |head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => {
+                std::thread::sleep(Duration::from_millis(300));
+                let status = json!({"scanning": false, "lastScan": "L"});
+                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+            }
+            _ if head.contains("_sort=id") => {
+                count.fetch_add(1, Relaxed);
+                std::thread::sleep(Duration::from_millis(900));
+                let lyrics = json!([{"line": [{"value": "Hold on"}]}]).to_string();
+                json!([{"id": "a", "lyrics": lyrics}])
+            }
+            _ => json!([]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("L\n\n".into(), (vec![], vec![], songs("a"))));
+    let _ = std::fs::remove_file(crate::api::cache_dir("lyrics"));
+    let t = Task::batch([a.load_lyrics(), a.check_index()].into_iter().flatten());
+    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    assert_eq!(loads.load(Relaxed), 1);
 }

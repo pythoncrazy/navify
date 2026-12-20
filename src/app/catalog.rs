@@ -335,7 +335,13 @@ impl App {
     }
 
     pub(super) fn load_lyrics(&mut self) -> Effect {
+        let head = self.lyrics_head();
+        let head = head.filter(|_| self.cfg.settings.lyrics_search);
+        if head.as_ref() == Some(&self.lyrics.2) {
+            return None;
+        }
         self.lyrics.1 += 1;
+        self.lyrics.2 = head.clone().unwrap_or_default();
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.1);
         let drop_parts = || {
             let dir = crate::api::cache_dir("");
@@ -351,7 +357,7 @@ impl App {
             let remove = move || (drop_parts(), std::fs::remove_file(path));
             return Some(Task::future(off(remove)).discard());
         }
-        let Some(head) = self.lyrics_head() else {
+        let Some(head) = head else {
             self.lyrics.0 = "The lyrics load after the library index.".into();
             return None;
         };
@@ -363,6 +369,7 @@ impl App {
             })
         };
         self.ask(read, move |a, songs| match songs {
+            _ if turn != a.lyrics.1 => None,
             Some(songs) => a.lyrics_ready(songs),
             None => a.lyrics_step(turn, None, 0, 0),
         })
@@ -370,6 +377,7 @@ impl App {
 
     fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.lyrics.0 = format!("The lyrics of {songs} songs are ready.");
+        self.lyrics.2.clear();
         self.cache.retain(|key, _| !key.starts_with("words:"));
         Some(self.request_all(self.page_keys()))
     }
@@ -381,7 +389,13 @@ impl App {
         start: usize,
         songs: usize,
     ) -> Effect {
-        let head = self.lyrics_head().filter(|_| turn == self.lyrics.1)?;
+        if turn != self.lyrics.1 {
+            return None;
+        }
+        let Some(head) = self.lyrics_head() else {
+            self.lyrics.2.clear();
+            return None;
+        };
         let path = crate::api::cache_dir("lyrics");
         let part = path.with_extension(format!("part{turn}"));
         let file = part.clone();
@@ -408,6 +422,7 @@ impl App {
                 Ok(step) => Some(step),
                 Err(e) => {
                     a.lyrics.0 = format!("Could not load the lyrics. {e}");
+                    a.lyrics.2.clear();
                     None
                 }
             };
@@ -431,6 +446,7 @@ impl App {
                 Ok(()) => a.lyrics_ready(songs),
                 Err(e) => {
                     a.lyrics.0 = format!("Could not save the lyrics. {e}");
+                    a.lyrics.2.clear();
                     None
                 }
             })
