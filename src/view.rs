@@ -278,7 +278,8 @@ fn keycaps<'a>(combo: &str, size: f32, color: Color) -> Row<'a, Message> {
         let key = key.padding([0, 6]).center_y(size * 1.75);
         key.style(move |_| style).into()
     };
-    Row::with_children(combo.split('+').map(keycap)).spacing(4)
+    let keys = combo.split('+').filter(|key| !key.is_empty());
+    Row::with_children(keys.chain(combo.ends_with('+').then_some("+")).map(keycap)).spacing(4)
 }
 
 pub fn tip<'a>(content: impl Into<El<'a>>, label: &'a str, side: Position) -> El<'a> {

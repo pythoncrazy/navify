@@ -2293,3 +2293,15 @@ fn a_banner_in_a_narrow_pane_keeps_a_crop_with_pixels() {
     };
     assert!(width > 0 && height > 0, "{key} {width}x{height}");
 }
+
+#[tokio::test]
+async fn the_shortcuts_dialog_shows_the_plus_key() {
+    let mut a = test_app();
+    a.cfg
+        .settings
+        .keys
+        .insert("search".into(), "C+Shift++".into());
+    send(&mut a, [key("C+/")]);
+    let mut dialog = iced_test::simulator(crate::view::view(&a));
+    dialog.find("+").expect("a keycap for the plus key");
+}
