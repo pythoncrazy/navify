@@ -167,7 +167,10 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             "Connection: keep-alive\r\nContent-Length: 4",
         ),
     ];
-    let mut replies = cases.into_iter();
+    let retry = ("2-3/4", "cd", closed);
+    let mut replies = cases
+        .into_iter()
+        .flat_map(move |case| std::iter::once(case).chain((case.1 == "ab").then_some(retry)));
     let url = common::proxy(move |_| {
         let (range, body, headers) = replies.next().expect("a request");
         let head = format!("206 Partial Content\r\nContent-Range: bytes {range}\r\n{headers}");
@@ -190,7 +193,7 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             url: url.clone(),
         };
         let done = tokio::time::timeout(Duration::from_secs(2), remote.fetch(r)).await;
-        if body == "abcd" {
+        if matches!(body, "ab" | "abcd") {
             assert!(done.is_err(), "The download waits for the reader.");
             assert_eq!(net.buffer().data, b"abcd");
         } else {
@@ -216,9 +219,12 @@ fn a_file_that_is_not_audio_gives_a_clear_error() {
 
 #[test]
 fn a_broken_download_gives_the_network_error() {
-    let url = common::proxy(|req| {
+    let mut sent = 0;
+    let url = common::proxy(move |req| {
         let (head, body) = common::part(&[b'x'; 9000], req);
-        (head, body[..body.len().min(100)].to_vec())
+        let end = 100usize.saturating_sub(sent).min(body.len());
+        sent += end;
+        (head, body[..end].to_vec())
     });
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let track = Track {
@@ -228,6 +234,35 @@ fn a_broken_download_gives_the_network_error() {
     let io = (rt.handle().clone(), common::client());
     let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("broken download");
     assert_eq!(error.to_string(), "error decoding response body");
+}
+
+#[test]
+fn a_download_that_breaks_early_starts_again() {
+    let mut wav = [&b"RIFF"[..], &(36 + 576_000u32).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    wav.extend([&b"data"[..], &576_000u32.to_le_bytes()].concat());
+    wav.extend((0..576_000u32).map(|i| (i % 251) as u8));
+    let mut first = true;
+    let url = common::proxy(move |req| {
+        let (head, mut body) = common::part(&wav, req);
+        if std::mem::take(&mut first) {
+            body.truncate(40_000);
+        }
+        (head, body)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, vec![track], 48_000, 0.0, 0.0).expect("the download starts again");
+    assert_eq!(pcm.len(), 288_000);
 }
 
 #[test]
