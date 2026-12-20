@@ -285,7 +285,7 @@ pub struct App {
 
     pub search_text: String,
     pub search_tab: usize,
-    pub lyrics: (String, u64, String),
+    pub lyrics: LyricsLoad,
     search_stop: [Timer; 3],
     pub quick_text: Option<String>,
     pub quick_row: usize,
@@ -470,7 +470,7 @@ impl App {
             }
         };
         let lyrics = task(|a| {
-            a.lyrics.2.clear();
+            a.lyrics.head.clear();
             a.load_lyrics()
         });
         let size = self.cache_size(None).chain(Task::done(lyrics));

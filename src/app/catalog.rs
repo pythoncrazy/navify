@@ -33,6 +33,13 @@ impl Lib {
     }
 }
 
+#[derive(Default)]
+pub struct LyricsLoad {
+    pub status: String,
+    turn: u64,
+    pub(super) head: String,
+}
+
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
     pub(super) scan: String,
@@ -337,12 +344,12 @@ impl App {
     pub(super) fn load_lyrics(&mut self) -> Effect {
         let head = self.lyrics_head();
         let head = head.filter(|_| self.cfg.settings.lyrics_search);
-        if head.as_ref() == Some(&self.lyrics.2) {
+        if head.as_ref() == Some(&self.lyrics.head) {
             return None;
         }
-        self.lyrics.1 += 1;
-        self.lyrics.2 = head.clone().unwrap_or_default();
-        let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.1);
+        self.lyrics.turn += 1;
+        self.lyrics.head = head.clone().unwrap_or_default();
+        let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.turn);
         let drop_parts = || {
             let dir = crate::api::cache_dir("");
             for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -353,12 +360,12 @@ impl App {
             }
         };
         if !self.cfg.settings.lyrics_search {
-            self.lyrics.0.clear();
+            self.lyrics.status.clear();
             let remove = move || (drop_parts(), std::fs::remove_file(path));
             return Some(Task::future(off(remove)).discard());
         }
         let Some(head) = head else {
-            self.lyrics.0 = "The lyrics load after the library index.".into();
+            self.lyrics.status = "The lyrics load after the library index.".into();
             return None;
         };
         let read = move |_| {
@@ -369,15 +376,15 @@ impl App {
             })
         };
         self.ask(read, move |a, songs| match songs {
-            _ if turn != a.lyrics.1 => None,
+            _ if turn != a.lyrics.turn => None,
             Some(songs) => a.lyrics_ready(songs),
             None => a.lyrics_step(turn, None, 0, 0),
         })
     }
 
     fn lyrics_ready(&mut self, songs: usize) -> Effect {
-        self.lyrics.0 = format!("The lyrics of {songs} songs are ready.");
-        self.lyrics.2.clear();
+        self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
+        self.lyrics.head.clear();
         self.cache.retain(|key, _| !key.starts_with("words:"));
         Some(self.request_all(self.page_keys()))
     }
@@ -389,11 +396,11 @@ impl App {
         start: usize,
         songs: usize,
     ) -> Effect {
-        if turn != self.lyrics.1 {
+        if turn != self.lyrics.turn {
             return None;
         }
         let Some(head) = self.lyrics_head() else {
-            self.lyrics.2.clear();
+            self.lyrics.head.clear();
             return None;
         };
         let path = crate::api::cache_dir("lyrics");
@@ -420,11 +427,11 @@ impl App {
         self.ask(load, move |a, result| {
             let remove = |part| Task::future(off(move || std::fs::remove_file(part))).discard();
             let (out, rows, total, found) = match result {
-                _ if turn != a.lyrics.1 => return Some(remove(part)),
+                _ if turn != a.lyrics.turn => return Some(remove(part)),
                 Ok(step) => step,
                 Err(e) => {
-                    a.lyrics.0 = format!("Could not load the lyrics. {e}");
-                    a.lyrics.2.clear();
+                    a.lyrics.status = format!("Could not load the lyrics. {e}");
+                    a.lyrics.head.clear();
                     let mut renew = None;
                     if is_expired(&e) {
                         a.index_due = Some(Instant::now());
@@ -435,7 +442,7 @@ impl App {
             };
             let (start, songs) = (start + rows, songs + found);
             if rows == 500 {
-                a.lyrics.0 = format!("Loading the lyrics: {start} of {total} songs.");
+                a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
                 return a.lyrics_step(turn, Some(out), start, songs);
             }
             let finish = move |_| {
@@ -446,11 +453,11 @@ impl App {
                 })
             };
             a.ask(finish, move |a, done| match done {
-                _ if turn != a.lyrics.1 => None,
+                _ if turn != a.lyrics.turn => None,
                 Ok(()) => a.lyrics_ready(songs),
                 Err(e) => {
-                    a.lyrics.0 = format!("Could not save the lyrics. {e}");
-                    a.lyrics.2.clear();
+                    a.lyrics.status = format!("Could not save the lyrics. {e}");
+                    a.lyrics.head.clear();
                     None
                 }
             })

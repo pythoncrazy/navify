@@ -2026,8 +2026,8 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     let left = file.with_extension("part9");
     config::write(&left, b"a load that stopped at quit", false).expect("a part file");
     let t = a.load_lyrics();
-    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
-    assert_eq!(a.lyrics.0, "The lyrics of 5 songs are ready.");
+    drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
+    assert_eq!(a.lyrics.status, "The lyrics of 5 songs are ready.");
     assert!(file.exists() && !left.exists());
     let show = |(_, _, line): &LyricHit| {
         let words = line
@@ -2096,7 +2096,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     a.cfg.settings.lyrics_search = false;
     let t = a.load_lyrics();
     drain(&mut a, t, |_| false).await;
-    assert!(!file.exists() && a.lyrics.0.is_empty());
+    assert!(!file.exists() && a.lyrics.status.is_empty());
 }
 
 #[test]
@@ -2232,7 +2232,7 @@ async fn a_cache_clear_loads_the_lyrics_again() {
     a.cfg.settings.lyrics_search = true;
     a.catalog = Some(Catalog::new("S\n\n".into(), (vec![], vec![], songs("a"))));
     let t = a.load_lyrics();
-    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
     let t = a.clear_cache();
     drain_all(&mut a, t, |_| false).await;
     let t = a.request("words:hello", 0);
@@ -2527,7 +2527,7 @@ async fn an_index_check_during_a_lyrics_load_does_not_start_it_again() {
     a.catalog = Some(Catalog::new("L\n\n".into(), (vec![], vec![], songs("a"))));
     let _ = std::fs::remove_file(crate::api::cache_dir("lyrics"));
     let t = Task::batch([a.load_lyrics(), a.check_index()].into_iter().flatten());
-    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
     assert_eq!(loads.load(Relaxed), 1);
 }
 
@@ -2540,7 +2540,7 @@ async fn an_expired_session_during_the_lyrics_load_causes_a_new_login() {
     a.catalog = Some(Catalog::new("L\n\n".into(), (vec![], vec![], songs("a"))));
     let _ = std::fs::remove_file(crate::api::cache_dir("lyrics"));
     let t = a.load_lyrics();
-    drain_all(&mut a, t, |a| !a.lyrics.0.is_empty()).await;
+    drain_all(&mut a, t, |a| !a.lyrics.status.is_empty()).await;
     assert_eq!(a.renewal.keys, ["lib"]);
     assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }

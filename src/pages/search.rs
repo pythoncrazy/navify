@@ -182,7 +182,7 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
     let (found, shown) = match app.data::<LyricHits>(words) {
         Some((_, found, shown)) if !found.is_empty() => (found, shown),
         Some(_) => return note("No lyrics contain these words.", 16.0, [0.0, PAD]),
-        None => return note(&app.lyrics.0, 16.0, [0.0, PAD]),
+        None => return note(&app.lyrics.status, 16.0, [0.0, PAD]),
     };
     let columns = columns(app, true, false, found, 0);
     let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
