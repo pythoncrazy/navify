@@ -3252,3 +3252,21 @@ fn an_opaque_png_becomes_a_jpeg_also_when_its_color_is_known() {
         assert_eq!(std::fs::read(&file).expect("a file"), *jpeg);
     }
 }
+
+#[tokio::test]
+async fn a_click_on_a_skipped_last_row_plays_the_next_song_of_the_full_list() {
+    let url = serve(|head| {
+        let rows = "abcdef".chars().filter(|_| head.contains("songOffset=0"));
+        let rows: Vec<_> = rows
+            .map(|id| json!({"id": id.to_string(), "title": id.to_string()}))
+            .collect();
+        let found = json!({"status": "ok", "searchResult3": {"song": rows}});
+        ("200 OK", json!({"subsonic-response": found}).to_string())
+    });
+    let mut a = server_app(url, false);
+    (a.cfg.settings.scrobble, a.cfg.settings.queue_skip) = (false, "c".into());
+    loaded(&mut a, "songs", (songs("abc"), 6usize));
+    let play = a.update(Message::PlayAt("songs".into(), 2));
+    drain(&mut a, play, |_| false).await;
+    assert_eq!((queue(&a).as_str(), playing(&a)), ("abdef", "d"));
+}

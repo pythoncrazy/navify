@@ -448,7 +448,8 @@ impl App {
                 }
             }
             let partial = self.next_offset(&key).is_some();
-            let needs_all = shuffled && row.is_none() || !list.iter().any(self.kept());
+            let needs_all =
+                shuffled && row.is_none() || !list.iter().skip(row.unwrap_or(0)).any(self.kept());
             if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
