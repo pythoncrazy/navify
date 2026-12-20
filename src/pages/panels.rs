@@ -107,7 +107,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let body = body.padding(Padding::new(16.0).top(0));
     let source = either(app.queue_name.is_empty(), &*song.album, &*app.queue_name);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
-    down![0; panel_head(source, panel::PLAYING), side(app, body)].into()
+    down![0; panel_head(source, panel::PLAYING), side_scroll(app, body)].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -196,7 +196,7 @@ pub fn device_panel(app: &App) -> El<'_> {
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
     let head = panel_head(bold("Connect", 16.0), panel::DEVICES);
-    down![0; head, side(app, body.padding(padding::bottom(16)))].into()
+    down![0; head, side_scroll(app, body.padding(padding::bottom(16)))].into()
 }
 
 pub fn add_panel(app: &App) -> El<'_> {
@@ -220,7 +220,7 @@ pub fn add_panel(app: &App) -> El<'_> {
         container(line).padding([0, 8]).into()
     });
     let list = down![0; label, Column::with_children(rows)].padding(padding::bottom(16));
-    down![0; head, field.padding([8, 16]), side(app, list)].into()
+    down![0; head, field.padding([8, 16]), side_scroll(app, list)].into()
 }
 
 pub fn queue_panel(app: &App) -> El<'_> {
@@ -263,7 +263,7 @@ pub fn queue_panel(app: &App) -> El<'_> {
     down![0; head, list].into()
 }
 
-fn side<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
+fn side_scroll<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
     scroll(content).id(SIDE).on_scroll(|v| {
         app.side_at().set(v.absolute_offset().y);
         Message::Noop

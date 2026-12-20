@@ -202,7 +202,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
 fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El<'a> {
     let all = app.popular_all;
     let width = app.main_w() - 2.0 * PAD;
-    let cut = latest.map_or(0.0, |_| 3.0 * (width + PAD) / latest_parts(app));
+    let cut = latest.map_or(0.0, |_| 3.0 * (width + PAD) / artist_columns(app));
     let room = width - cut;
     let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
     let mut columns = columns(app, false, false, 0);
@@ -230,7 +230,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     row![popular, latest].padding(padding::top(5)).into()
 }
 
-fn latest_parts(app: &App) -> f32 {
+fn artist_columns(app: &App) -> f32 {
     ((app.main_w() - PAD) / 204.0).floor()
 }
 
@@ -301,7 +301,7 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
     let songs = songs.map_or(&[][..], |songs| songs);
     let info = app.data::<Info>(&format!("info:{id}"));
     let columns = app.grid().0;
-    let latest = albums.first().filter(|_| latest_parts(app) >= 6.0);
+    let latest = albums.first().filter(|_| artist_columns(app) >= 6.0);
     let popular = (!songs.is_empty()).then(|| popular(app, songs, latest));
     let releases = (!albums.is_empty()).then(|| releases_shelf(app, id, albums));
     let similar = info.into_iter().flat_map(|i| &i.similar).take(columns);
