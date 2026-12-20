@@ -101,8 +101,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let (name, songs) = folder.or(stations).unwrap_or(("Folders", &[]));
     let columns = columns(app, false, false, songs.len());
     let count = artists.len() + songs.len();
-    let (offset, view) = app.scroll();
-    let list = long_list((offset - DIR_Y, view), row_height, count, 6, |n| {
+    let list = long_list(app.list_window(DIR_Y), row_height, count, 6, |n| {
         let Some(n) = n.checked_sub(artists.len()) else {
             let artist = &artists[n];
             return line(icon::FOLDER, &artist.name, "", go("folder", &artist.id));

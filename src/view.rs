@@ -423,14 +423,19 @@ fn full_screen(app: &App) -> El<'_> {
 
 fn main_page(app: &App) -> El<'_> {
     let (page, sticky) = pages::route(app);
-    let ((old_y, old_height), row_height) = (app.scroll(), app.row_h());
+    let (old_y, old_height) = app.scroll();
+    let every = either(
+        app.route.starts_with("discography:"),
+        app.row_h(),
+        pages::SCROLL_STEP,
+    );
     let steps = [
         pages::grid_y(app) - 120.0,
         pages::hero_h(app) - 24.0,
         pages::banner_h(app) - 24.0,
         pages::list_y(app) - pages::HEAD - 64.0,
     ];
-    let state = move |y: f32| ((y / row_height) as usize, steps.map(|step| y > step));
+    let state = move |y: f32| ((y / every) as usize, steps.map(|step| y > step));
     let fixed = matches!(app.route.as_str(), "lyrics" | "settings");
     let page = scroll(page).id(SCROLL).height(Fill).on_scroll(move |v| {
         let (y, height) = (v.absolute_offset().y, v.bounds().height);

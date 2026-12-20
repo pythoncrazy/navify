@@ -219,8 +219,8 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: 
     let headers = app.disc_headers(key);
     let (has_numbers, discs) = headers.as_deref().map_or((false, &[][..]), |h| (h.0, &h.1));
     columns.has_numbers = has_numbers;
-    let (count, (offset, view)) = (songs.len() + discs.len(), app.scroll());
-    let list = long_list((offset - top, view), app.row_h(), count, 6, |line| {
+    let count = songs.len() + discs.len();
+    let list = long_list(app.list_window(top), app.row_h(), count, 6, |line| {
         let before = discs.partition_point(|(at, _)| *at < line);
         let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
             return track(app, songs.at(line - before), line - before, key, columns);

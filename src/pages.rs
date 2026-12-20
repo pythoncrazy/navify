@@ -39,6 +39,7 @@ const GRID_Y: f32 = 184.0;
 pub const DIR_Y: f32 = 138.0;
 const BAR: f32 = 104.0;
 pub const HEAD: f32 = 54.0;
+pub const SCROLL_STEP: f32 = 224.0;
 const CARD_TEXT: f32 = 52.0;
 const LIKED: Color = color!(0x5038a0);
 pub const DOT: &str = " \u{2022} ";
@@ -248,8 +249,7 @@ fn grid<'a>(
     cell: impl Fn(usize) -> El<'a>,
 ) -> El<'a> {
     let lines = count.div_ceil(columns);
-    let (offset, view) = app.scroll();
-    let list = long_list((offset - top, view), height, lines, 1, |line| {
+    let list = long_list(app.list_window(top), height, lines, 1, |line| {
         let first = line * columns;
         Row::with_children((first..(first + columns).min(count)).map(&cell)).into()
     });
