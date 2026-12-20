@@ -3094,3 +3094,30 @@ async fn a_next_song_that_fails_to_start_becomes_the_current_song() {
     let _ = a.audio_event(0, Failed("b".into(), "down".into()));
     assert_eq!((playing(&a), a.playing), ("c", true));
 }
+
+#[test]
+fn two_crops_of_one_photo_on_screen_keep_their_own_images() {
+    let mut a = test_app();
+    a.route = "artist:ar".into();
+    let artist: Artist = item(json!({"id": "ar", "name": "A", "coverArt": "ar#h"}));
+    put(&mut a, "artist:ar", (artist, Vec::<Album>::new()));
+    put(
+        &mut a,
+        "info:ar",
+        item::<Info>(json!({"biography": "Text"})),
+    );
+    a.modal = Some(("ar".into(), modal::ARTIST));
+    drop(a.view(iced::window::Id::unique()));
+    let _ = a.handle(Message::Covers);
+    let crops = a.covers.shown.iter().filter(|(id, _)| id.starts_with('b'));
+    let crops: Vec<(String, u32)> = crops.cloned().collect();
+    assert_eq!(crops.len(), 2, "{:?}", a.covers.shown);
+    let images: Vec<_> = crops.iter().map(|_| cover(100)).collect();
+    for ((id, size), image) in crops.iter().zip(&images) {
+        a.covers.insert(id.clone(), *size, image.clone());
+    }
+    for ((id, size), image) in crops.iter().zip(&images) {
+        let shown = a.covers.get(id, *size).map(|handle| handle.id());
+        assert_eq!(shown, Some(image.1.id()), "{id}");
+    }
+}

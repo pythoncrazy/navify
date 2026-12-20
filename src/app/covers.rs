@@ -102,7 +102,9 @@ impl Covers {
     pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
-            let other = |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url);
+            let shown = |key: &str| self.shown.iter().any(|(id, _)| bare(id) == key);
+            let other =
+                |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url) && !shown(key);
             let old = self.map.extract_if(other);
             let slots = old.flat_map(|(_, entry)| entry.slots).flatten();
             self.bytes -= slots.map(|slot| slot.bytes).sum::<usize>();
