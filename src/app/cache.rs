@@ -180,16 +180,16 @@ async fn fetch(
     s: Session,
     key: String,
     offset: usize,
-    old: Option<AnyData>,
+    known: Option<AnyData>,
     artist: Option<Arc<str>>,
 ) -> anyhow::Result<AnyData> {
     let (kind, arg) = key.split_once(':').unwrap_or((&key, ""));
     let sort = |default: &'static str| if arg.is_empty() { default } else { arg };
     Ok(match kind {
         "home" => {
-            let old = old.as_ref().and_then(|old| old.downcast_ref::<Home>());
+            let home = known.as_ref().and_then(|k| k.downcast_ref::<Home>());
             let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0);
-            let indexed = async |i: usize, sort| match old {
+            let indexed = async |i: usize, sort| match home {
                 Some(home) => Ok(home[i].clone()),
                 None => list(sort).await,
             };
@@ -200,7 +200,7 @@ async fn fetch(
         }
         "lib" => {
             let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
-            let old = old.as_ref().and_then(|old| old.downcast_ref::<Lib>());
+            let old = known.as_ref().and_then(|k| k.downcast_ref::<Lib>());
             let mut lib = match old {
                 Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
                 _ => {
@@ -252,9 +252,9 @@ async fn fetch(
         "song" => Arc::new(s.song(arg).await?),
         "search" => Arc::new(s.search(arg, SEARCH_HITS).await?),
         "words" => {
-            let old = old.and_then(|old| old.downcast::<(Arc<Trio>, String)>().ok());
+            let known = known.and_then(|k| k.downcast::<(Arc<Trio>, String)>().ok());
             let (data, head) =
-                Arc::unwrap_or_clone(old.context("The library index did not load.")?);
+                Arc::unwrap_or_clone(known.context("The library index did not load.")?);
             let query = crate::api::fold(arg);
             Arc::new(off(move || search_lyrics(&data, &head, &query)).await?)
         }
@@ -429,7 +429,7 @@ impl App {
         {
             self.asked.insert(key.into(), Some(p.changed.clone()));
         }
-        let old = match key {
+        let known = match key {
             "lib" => self.cache.get(key).map(|(_, page)| page.clone()),
             "home" => self.catalog.as_ref().map(|c| {
                 let top = |key| {
@@ -448,7 +448,7 @@ impl App {
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
         let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
-        let load = move |s| fetch(s, wanted, offset, old, artist);
+        let load = move |s| fetch(s, wanted, offset, known, artist);
         self.ask(load, move |a, page| match page {
             Err(e) if is_expired(&e) => a.renew_session(key, sent),
             page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
@@ -531,8 +531,8 @@ impl App {
         if key == "lib" && self.catalog.is_some() {
             self.stars = Default::default();
         }
-        let old = key == "lib" && self.index_due.is_some_and(|due| Instant::now() >= due);
-        let index = old.then(|| self.check_index()).flatten();
+        let due = key == "lib" && self.index_due.is_some_and(|due| Instant::now() >= due);
+        let index = due.then(|| self.check_index()).flatten();
         let pages = (key == "lib").then(|| self.refresh_pages(false));
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
@@ -596,7 +596,7 @@ impl App {
         let dir = crate::api::cache_dir("");
         let scan = move || {
             let (files, covers) = (crate::api::cache_files(&dir), dir.join("covers"));
-            let total = files.iter().map(|file| file.2).sum::<u64>();
+            let total = files.iter().map(|(_, _, size)| size).sum::<u64>();
             let covers = files.into_iter().filter(|file| file.0.starts_with(&covers));
             total - cover_limit.map_or(0, |limit| crate::api::prune(covers.collect(), limit))
         };

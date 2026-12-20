@@ -591,8 +591,8 @@ impl App {
             "genres" => {
                 let names = albums.iter().rev().flat_map(Album::genre_names);
                 let names: BTreeMap<_, _> = names.map(|name| (name.to_lowercase(), name)).collect();
-                let names = names.into_iter().filter(|(_, name)| !name.is_empty());
-                let genres = names.map(|(_, name)| crate::api::Genre { name: name.into() });
+                let names = names.into_values().filter(|name| !name.is_empty());
+                let genres = names.map(|name| crate::api::Genre { name: name.into() });
                 Arc::new(genres.collect::<Vec<_>>())
             }
             "genre" => {
