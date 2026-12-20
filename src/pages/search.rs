@@ -71,8 +71,7 @@ pub struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
-    fn new(app: &'a App, key: &str, lists: Lists<'a>, (kind, row): Hit) -> Self {
-        let (artists, albums, songs) = lists;
+    fn new(app: &'a App, key: &str, (artists, albums, songs): Lists<'a>, (kind, row): Hit) -> Self {
         let (cover, name, by, id, starred): (_, _, _, &str, _) = match kind {
             ARTIST => {
                 let a = &artists[row];
@@ -209,11 +208,8 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
 }
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
-    let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
-    (
-        &TABS[..either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB)],
-        left,
-    )
+    let count = either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB);
+    (&TABS[..count], ((app.main_w() - WIDTH) / 2.0).max(PAD))
 }
 
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
@@ -236,12 +232,11 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let cards = container(card_grid(app, count, card));
         cards.padding(Padding::from([0, 12]).top(27)).into()
     };
-    let none = |label: &'a str| note(label, 16.0, [0.0, PAD]);
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
     let body: El = match app.search_tab {
         LYRICS_TAB => lyric_results(app, &format!("words:{find}")),
         0 if nothing => no_results(find),
-        tab if counts[tab.min(4)] == 0 => none("There are no results to show."),
+        tab if counts[tab.min(4)] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
         1 => {
             let columns = columns(app, true, false, songs, 0);
             let rows = song_rows(app, songs, columns).padding([0.0, PAD]);

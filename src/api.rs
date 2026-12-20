@@ -64,16 +64,11 @@ pub struct Session {
 pub trait Data: DeserializeOwned + Default {}
 impl<T: DeserializeOwned + Default> Data for T {}
 
-pub(crate) fn off<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> impl Future<Output = T> + Send {
-    let work = tokio::task::spawn_blocking(f);
-    async {
-        match work.await {
-            Ok(v) => v,
-            Err(e) if e.is_cancelled() => std::future::pending().await,
-            Err(e) => std::panic::resume_unwind(e.into_panic()),
-        }
+pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) if e.is_cancelled() => std::future::pending().await,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
 

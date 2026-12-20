@@ -448,7 +448,8 @@ impl App {
                 }
             }
             let partial = self.next_offset(&key).is_some();
-            let needs_all = shuffled && row.is_none() || !list.iter().any(self.kept());
+            let needs_all =
+                shuffled && row.is_none() || !list.iter().skip(row.unwrap_or(0)).any(self.kept());
             if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
@@ -537,7 +538,9 @@ impl App {
         }
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
         let (songs, _) = self.songs_of(artist.as_deref().unwrap_or(key))?;
-        let song = songs.get(row).filter(|s| s.url.is_empty())?;
+        let kept = self.kept();
+        let song = songs.iter().skip(row).find(|s| kept(s));
+        let song = song.filter(|s| s.url.is_empty())?;
         let (track, target) = (self.track(song), Some(target.clone()));
         self.warm.aim.take_if(|_| on_row);
         self.warm.opened.clone_from(&target);

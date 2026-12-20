@@ -800,6 +800,67 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     }
 }
 
+#[tokio::test]
+async fn failed_unlikes_keep_library_order_in_each_undo_order() {
+    let liked = ["a", "b", "c", "d"].map(|id| json!({"id": id, "starred": true}));
+    let lib = json!({"songs": liked, "artists": liked, "albums": liked});
+    let lib: Lib = serde_json::from_value(lib).expect("liked items");
+    let shown = |a: &App, kind| -> String {
+        let l = a.data::<Lib>("lib").expect("library");
+        match kind {
+            ARTIST => l.artists.iter().map(|x| &*x.id).collect(),
+            ALBUM => l.albums.iter().map(|x| &*x.id).collect(),
+            _ => ids(l.songs.iter()),
+        }
+    };
+    let only_b = serve(|head| {
+        let status = either(
+            head.contains("id=b") || head.contains("Id=b"),
+            "ok",
+            "failed",
+        );
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 0}}});
+        ("200 OK", reply.to_string())
+    });
+    for (url, saved) in [("http://127.0.0.1:9".into(), ' '), (only_b.clone(), 'b')] {
+        for kind in [ARTIST, ALBUM, SONG] {
+            for order in ["abc", "acb", "bac", "bca", "cab", "cba"] {
+                let mut a = server_app(url.clone(), false);
+                put(&mut a, "lib", lib.clone());
+                let mut tasks: HashMap<char, _> = "abc"
+                    .chars()
+                    .map(|id| (id, a.update(star(kind, &[&id.to_string()], false))))
+                    .collect();
+                let mut back = String::new();
+                for id in order.chars() {
+                    back.push(id);
+                    drain(&mut a, tasks.remove(&id).expect("a task"), |_| false).await;
+                    let kept = |c: &char| *c == 'd' || back.contains(*c) && *c != saved;
+                    let want: String = "abcd".chars().filter(kept).collect();
+                    assert_eq!(
+                        shown(&a, kind),
+                        want,
+                        "kind {kind}, order {order}, saved {saved}"
+                    );
+                }
+            }
+        }
+    }
+    for (kind, want) in [(ARTIST, "acdb"), (ALBUM, "acdb"), (SONG, "bacd")] {
+        let mut a = server_app(only_b.clone(), false);
+        let all = (lib.artists.clone(), lib.albums.clone(), lib.songs.to_vec());
+        a.catalog = Some(Catalog::new("scan".into(), all));
+        put(&mut a, "lib", lib.clone());
+        let fail = a.update(star(kind, &["a"], false));
+        for on in [false, true] {
+            let t = a.update(star(kind, &["b"], on));
+            drain(&mut a, t, |_| false).await;
+        }
+        drain(&mut a, fail, |_| false).await;
+        assert_eq!(shown(&a, kind), want, "kind {kind}");
+    }
+}
+
 fn playlist_app(rules: serde_json::Value) -> App {
     let mut a = test_app();
     let p = playlist("p", "");
@@ -1094,6 +1155,13 @@ async fn the_active_server_keeps_its_new_token() {
 }
 
 #[tokio::test]
+async fn a_dropped_task_does_not_start_its_blocking_work() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(off(move || tx.send(())));
+    assert!(rx.recv().is_err());
+}
+
+#[tokio::test]
 async fn a_restart_keeps_the_shuffle_order() {
     let url = serve(|_| {
         let entry: Vec<_> = "abcde"
@@ -1109,7 +1177,11 @@ async fn a_restart_keeps_the_shuffle_order() {
     (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
     let _disk = DISK.lock().await;
     let save = a.save();
-    drain(&mut a, save, |_| false).await;
+    let saved = |_: &App| {
+        let order = super::cache::read_snapshot::<(u64, Vec<u32>)>("order", "x", 0);
+        order.is_some_and(|o| o.data.1 == [2, 4, 0, 1, 3])
+    };
+    drain(&mut a, save, saved).await;
     (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
     let restore = a.restore();
     drain(&mut a, restore, |a| !a.queue.is_empty()).await;
@@ -1129,8 +1201,9 @@ async fn the_lyrics_stay_on_disk_after_a_restart() {
     };
     put(&mut a, "lyrics:e", vec![lyrics]);
     let save = a.save();
-    drain(&mut a, save, |_| false).await;
-    let pages = super::cache::load_pages("x").expect("saved pages");
+    let saved = |_: &App| super::cache::load_pages("x").filter(|p| p.contains_key("lyrics:e"));
+    drain(&mut a, save, |a| saved(a).is_some()).await;
+    let pages = saved(&a).expect("saved pages");
     let (_, page) = &pages["lyrics:e"];
     let saved = page
         .downcast_ref::<Vec<crate::api::Lyrics>>()
@@ -3238,5 +3311,41 @@ fn an_opaque_png_becomes_a_jpeg_also_when_its_color_is_known() {
             "{color:?}"
         );
         assert_eq!(std::fs::read(&file).expect("a file"), *jpeg);
+    }
+}
+
+#[tokio::test]
+async fn a_click_on_a_skipped_last_row_plays_the_next_song_of_the_full_list() {
+    let url = serve(|head| {
+        let rows = "abcdef".chars().filter(|_| head.contains("songOffset=0"));
+        let rows: Vec<_> = rows
+            .map(|id| json!({"id": id.to_string(), "title": id.to_string()}))
+            .collect();
+        let found = json!({"status": "ok", "searchResult3": {"song": rows}});
+        ("200 OK", json!({"subsonic-response": found}).to_string())
+    });
+    let mut a = server_app(url, false);
+    (a.cfg.settings.scrobble, a.cfg.settings.queue_skip) = (false, "c".into());
+    loaded(&mut a, "songs", (songs("abc"), 6usize));
+    let play = a.update(Message::PlayAt("songs".into(), 2));
+    drain(&mut a, play, |_| false).await;
+    assert_eq!((queue(&a).as_str(), playing(&a)), ("abdef", "d"));
+}
+
+#[tokio::test]
+async fn a_hover_opens_no_song_that_the_queue_filter_skips() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    for (skip, aim, hover, opens) in [
+        ("c", None, Some("album:a1#2"), false),
+        ("c", None, Some("album:a1#1"), true),
+        ("a,b,c", Some("album:a1"), None, false),
+        ("a", Some("album:a1"), None, true),
+    ] {
+        a.cfg.settings.queue_skip = skip.into();
+        (a.warm.aim, a.warm.opened) = (aim.map(String::from), None);
+        a.hover = hover.map(String::from);
+        let _ = a.update(Message::Noop);
+        assert_eq!(a.warm.opened.is_some(), opens, "{skip} {hover:?}");
     }
 }

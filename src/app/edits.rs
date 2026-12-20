@@ -8,8 +8,7 @@ const RATINGS: usize = 3;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
 type ItemKey = (usize, Id);
-type Placed<T> = Vec<(usize, T)>;
-type StarItems = (Placed<Artist>, Placed<Album>, Placed<Song>);
+type StarItems = (Vec<Artist>, Vec<Album>, Vec<Song>);
 type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
 
 pub(super) struct PlaylistEdit {
@@ -25,24 +24,32 @@ pub(super) struct ItemEdit {
     last: watch::Receiver<()>,
 }
 
-fn star_rows<T>(rows: &mut Vec<T>, items: &mut Placed<T>, ids: &[Id], on: bool, id: fn(&T) -> &Id) {
+fn star_rows<T>(
+    rows: &mut Vec<T>,
+    items: &mut Vec<T>,
+    order: &mut Vec<Id>,
+    new: usize,
+    ids: &[Id],
+    on: bool,
+    id: fn(&T) -> &Id,
+) {
+    if order.is_empty() {
+        order.extend(rows.iter().map(id).cloned());
+    }
     let selected: HashSet<&Id> = ids.iter().collect();
     if !on {
-        let old = std::mem::take(rows).into_iter().enumerate();
-        let (gone, kept): (Vec<_>, Vec<_>) = old.partition(|(_, row)| selected.contains(id(row)));
+        let old = std::mem::take(rows).into_iter();
+        let (gone, kept): (Vec<_>, _) = old.partition(|row| selected.contains(id(row)));
         items.extend(gone);
-        rows.extend(kept.into_iter().map(|(_, row)| row));
+        *rows = kept;
         return;
     }
     let present: HashSet<&Id> = rows.iter().map(id).collect();
-    items.retain(|(_, item)| selected.contains(id(item)) && !present.contains(id(item)));
-    let mut kept = std::mem::take(rows).into_iter();
-    rows.reserve_exact(kept.len() + items.len());
-    for (at, item) in items.drain(..) {
-        rows.extend(kept.by_ref().take(at.saturating_sub(rows.len())));
-        rows.push(item);
-    }
-    rows.extend(kept);
+    items.retain(|item| selected.contains(id(item)) && !present.contains(id(item)));
+    let at = new.min(rows.len());
+    rows.splice(at..at, items.drain(..));
+    let rank: HashMap<&Id, usize> = order.iter().zip(1..).collect();
+    rows.sort_by_key(|row| rank.get(id(row)).copied().unwrap_or(new));
 }
 
 impl App {
@@ -329,21 +336,20 @@ impl App {
         ids.retain(|id| seen.insert(id.clone()));
         let mut items = StarItems::default();
         macro_rules! flags {
-            ($found:expr, $items:expr, $at:expr) => {{
+            ($found:expr, $items:expr) => {{
                 let flag = $found.map(|item| {
                     let mut item = item?.clone();
                     let was = std::mem::replace(&mut item.starred, true);
-                    $items.extend(on.then_some(($at, item)));
+                    $items.extend(on.then_some(item));
                     Some(was)
                 });
                 flag.collect()
             }};
         }
-        let end = usize::MAX;
         let flags: Vec<Option<bool>> = match kind {
-            ARTIST => flags!(ids.iter().map(|id| self.find_artist(id)), items.0, end),
-            ALBUM => flags!(ids.iter().map(|id| self.find_album(id)), items.1, end),
-            _ => flags!(self.find_songs(&ids).into_iter(), items.2, 0),
+            ARTIST => flags!(ids.iter().map(|id| self.find_artist(id)), items.0),
+            ALBUM => flags!(ids.iter().map(|id| self.find_album(id)), items.1),
+            _ => flags!(self.find_songs(&ids).into_iter(), items.2),
         };
         items.2.reverse();
         let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));
@@ -354,6 +360,10 @@ impl App {
         let edited = ids.iter().zip(flags);
         let edited = edited.map(|(id, flag)| ((kind, id.clone()), Some(was(id, flag).into())));
         let edited = edited.collect();
+        let group = self.busy.keys().any(|(k, _)| *k == kind);
+        let liked = liked.unwrap_or_default();
+        let kept = |id: &Id| group && (!on || !seen.contains(id) || liked.contains(id));
+        self.star_order[kind].retain(kept);
         self.star(kind, &ids, on, &mut items);
         let mut kinds: [Vec<Id>; 3] = Default::default();
         kinds[SONG - kind] = ids;
@@ -374,18 +384,21 @@ impl App {
             self.hover.take_if(|h| h.starts_with("liked#"));
         }
         self.stars[kind].extend(ids.iter().map(|id| (id.clone(), on)));
+        let mut old = std::mem::take(&mut self.star_order[kind]);
+        let (order, end) = (&mut old, usize::MAX);
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
             match kind {
-                ARTIST => star_rows(&mut l.artists, &mut items.0, ids, on, |a| &a.id),
-                ALBUM => star_rows(&mut l.albums, &mut items.1, ids, on, |a| &a.id),
+                ARTIST => star_rows(&mut l.artists, &mut items.0, order, end, ids, on, |a| &a.id),
+                ALBUM => star_rows(&mut l.albums, &mut items.1, order, end, ids, on, |a| &a.id),
                 _ => {
                     l.duration.take();
                     let songs = Arc::make_mut(&mut l.songs);
-                    star_rows(songs, &mut items.2, ids, on, |s| &s.id)
+                    star_rows(songs, &mut items.2, order, 0, ids, on, |s| &s.id)
                 }
             }
         });
+        self.star_order[kind] = old;
     }
 
     pub(crate) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {

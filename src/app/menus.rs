@@ -38,6 +38,22 @@ impl App {
         task
     }
 
+    pub(crate) fn open_account(&mut self) -> Task<Message> {
+        self.menu = None;
+        let url = self.session.as_ref().map_or("", |s| &s.server.url);
+        let (command, args): (&str, &[&str]) = match std::env::consts::OS {
+            "windows" => ("cmd", &["/c", "start", ""]),
+            "macos" => ("open", &[]),
+            _ => ("xdg-open", &[]),
+        };
+        let mut command = std::process::Command::new(command);
+        match command.args(args).arg(url).spawn() {
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(error) => return self.toast(&format!("Could not open the browser. {error}")),
+        }
+        Task::none()
+    }
+
     pub(super) fn close_layer(&mut self) -> Effect {
         if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
             if self.full {

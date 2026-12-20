@@ -34,11 +34,13 @@ pub use {panels::*, search::*, settings::*, tracks::*};
 type SongsPage = (Vec<Song>, usize);
 
 const PAD: f32 = 24.0;
+const HEADER_TOP: f32 = 72.0;
 pub const PAGE: f32 = 1955.0;
 const GRID_Y: f32 = 184.0;
 pub const DIR_Y: f32 = 138.0;
 const BAR: f32 = 104.0;
-pub const HEAD: f32 = 54.0;
+const HEAD: f32 = 54.0;
+const TITLE_BAR: f32 = 64.0;
 pub const SCROLL_STEP: f32 = 224.0;
 const CARD_TEXT: f32 = 52.0;
 const LIKED: Color = color!(0x5038a0);
@@ -64,7 +66,7 @@ fn head_color(app: &App, id: &str) -> Color {
 }
 
 pub fn list_y(app: &App) -> f32 {
-    let has_tools = own_playlist(app).is_some_and(|(p, s)| !s.is_empty() || p.song_count > 0);
+    let has_tools = own_playlist(app).is_some_and(has_songs);
     let below_hero = BAR + HEAD + either(has_tools, 42.0, 0.0);
     match route_kind(app) {
         "search" => 64.0 + HEAD,
@@ -310,9 +312,9 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let (kind, arg) = route.split_once(':').unwrap_or((route, ""));
     let is_search = matches!(kind, "search" | "genres");
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
-    if (!is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some()))
-        && let Some(state) = load_state(app, &app.key_of(route))
-    {
+    let genres_failed = app.data::<String>("genres").is_some();
+    let loads = !is_plain || is_search && (!arg.is_empty() || genres_failed);
+    if loads && let Some(state) = load_state(app, &app.key_of(route)) {
         return (state, None);
     }
     let mut header = None;

@@ -66,7 +66,8 @@ pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
         let chips = theme::chips(ALBUM_SORTS.map(chip));
         (down![16; bold("Albums", 32.0), chips], album_grid(app))
     };
-    down![0; head.padding(Padding::new(PAD).top(72).bottom(0)).height(grid_y(app)), cards].into()
+    let head = head.padding(Padding::new(PAD).top(HEADER_TOP).bottom(0));
+    down![0; head.height(grid_y(app)), cards].into()
 }
 
 pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
@@ -117,7 +118,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
         let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
         line(icon::RADIO, &song.title, &song.url, play)
     });
-    let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(72));
+    let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(HEADER_TOP));
     let list = container(list).padding(Padding::new(PAD).top(0));
     down![0; title.width(Fill).height(DIR_Y), list].into()
 }
