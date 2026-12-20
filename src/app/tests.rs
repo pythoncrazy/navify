@@ -2744,3 +2744,43 @@ fn a_long_word_wraps_in_the_lyrics_preview() {
         "{at:?} {full} {right}"
     );
 }
+
+#[test]
+fn a_menu_and_its_submenu_stay_in_a_small_window() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let lists = (0..20).map(|n| playlist(&n.to_string(), "c")).collect();
+    put(&mut a, "lib", lib(lists, vec![]));
+    let found = item(json!({"id": "a", "title": "t", "artistId": "ar", "albumId": "al"}));
+    let remove = Some(("Remove from queue", Message::Noop));
+    let kind = MenuKind::Song(vec![found], remove);
+    for (sub, label) in [(0, "Add to playlist"), (1, "New playlist")] {
+        a.menu = Some(Menu {
+            x: 300.0,
+            y: 200.0,
+            kind: kind.clone(),
+            sub,
+            ..Default::default()
+        });
+        let mut ui = window_ui(&a);
+        let at = ui.find(label).expect("a menu item").bounds().center();
+        let mut bottom = 0.0f32;
+        let _ = ui.find(|found: Candidate<'_>| {
+            if let Candidate::Scrollable {
+                visible_bounds: Some(shown),
+                ..
+            } = found
+                && shown.contains(at)
+            {
+                bottom = bottom.max(shown.y + shown.height);
+            }
+            None::<()>
+        });
+        let limit = a.view_size().1 - 8.0;
+        assert!(
+            bottom > 0.0 && bottom.round() <= limit.round(),
+            "{label} {bottom} {limit}"
+        );
+    }
+}
