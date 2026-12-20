@@ -2,6 +2,8 @@ use super::*;
 use crate::pages::Found;
 use iced::widget::text::{Rich, Span};
 
+pub const QUICK_ROW: f32 = 64.0;
+
 pub(super) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     match kind {
         modal::SHORTCUTS => shortcuts(app),
@@ -48,7 +50,7 @@ fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool, width: f32) -> El
     let shades = [either(chosen, 0.1, 0.0), 0.1, 0.1].map(tint);
     let open = task(move |a| close_and(a, Some(found.open.clone())));
     let line = press(line, [0, 17], theme::btn(shades, [TEXT; 3], 4.0), open);
-    line.width(width).height(64).into()
+    line.width(width).height(QUICK_ROW).into()
 }
 
 fn close_and(app: &mut App, message: Option<Message>) -> iced::Task<Message> {

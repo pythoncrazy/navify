@@ -10,6 +10,7 @@ use super::*;
 pub(super) const COVER_CAP: usize = 8 * 1024 * 1024;
 pub(super) const SIZES: [u32; 4] = [128, 192, 300, LARGE];
 pub const LARGE: u32 = 640;
+const BANNER: u32 = 1280;
 pub(super) const MEDIA_ART: f32 = 56.0;
 
 type Visible = Mutex<HashMap<String, String>>;
@@ -173,7 +174,7 @@ pub(super) fn decode(
     let paint = color.is_none() && size >= LARGE;
     let round = key.starts_with("o:");
     let (size, aspect) = match crate::api::crop(key) {
-        Some((tenths, _)) => (1280, Some(tenths / 10.0)),
+        Some((tenths, _)) => (BANNER, Some(tenths / 10.0)),
         None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
     };
     let plain = aspect.is_none() && !round;
