@@ -2169,6 +2169,14 @@ fn a_shortcut_from_version_0_1_keeps_its_keys() {
 }
 
 #[test]
+fn a_settings_paste_from_version_0_1_keeps_its_keys() {
+    let copy = r#"{"zoom": 1.25, "keys": {"lib_find": "C+Alt+G"}}"#;
+    let pasted = crate::pages::parse_settings(copy, &config::Settings::default());
+    let keys = pasted.expect("settings").keys;
+    assert_eq!(keys, [("library_search".into(), "C+Alt+G".into())].into());
+}
+
+#[test]
 fn a_cache_clear_drops_the_media_art_file() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let handle = rt.handle().clone();

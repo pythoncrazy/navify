@@ -16,7 +16,9 @@ pub struct Config {
     pub settings: Settings,
 }
 
-fn renamed_keys<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
+pub(crate) fn renamed_keys<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<Settings, D::Error> {
     let mut settings = Settings::deserialize(data)?;
     let keys = &mut settings.keys;
     if let Some(combo) = keys.remove("lib_find") {
