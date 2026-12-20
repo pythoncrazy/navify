@@ -180,7 +180,10 @@ impl Glide {
             }
             Event::Mouse(ButtonReleased(Button::Left)) => DOWN.store(false, Relaxed),
             Event::Keyboard(ModifiersChanged(mods)) => self.mods = *mods,
-            Event::Keyboard(KeyPressed { modifiers, .. }) => MODS.store(modifiers.bits(), Relaxed),
+            Event::Keyboard(KeyPressed { modifiers, .. }) => {
+                self.stop();
+                MODS.store(modifiers.bits(), Relaxed);
+            }
             Event::Window(Unfocused) => self.mods = Modifiers::empty(),
             Event::Window(Resized(_)) => self.line = None,
             _ => {}
