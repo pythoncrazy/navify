@@ -2889,3 +2889,24 @@ fn the_search_chips_wrap_in_a_narrow_pane() {
         assert!(fits && at.y + at.height <= head, "{label} {at:?} {head}");
     }
 }
+
+#[test]
+fn the_discography_chips_wrap_in_a_narrow_pane() {
+    use iced::font::Weight::Medium;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let _ = a.update(Message::Nav("artist:ar".into()));
+    let releases = json!([
+        {"id": "a", "name": "A"}, {"id": "s", "name": "S", "releaseTypes": ["single"]},
+        {"id": "c", "name": "C", "isCompilation": true}
+    ]);
+    let artist = item::<Artist>(json!({"id": "ar", "name": "N"}));
+    put(&mut a, "artist:ar", (artist, item::<Vec<Album>>(releases)));
+    let mut ui = window_ui(&a);
+    for label in ["Popular releases", "Singles and EPs", "Compilations"] {
+        let at = ui.find(label).expect("a release chip").bounds();
+        let full = crate::theme::width(label, 14.0, Medium);
+        let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
+        assert!(fits, "{label} {at:?}");
+    }
+}
