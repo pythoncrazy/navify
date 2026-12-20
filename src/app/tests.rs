@@ -3442,3 +3442,19 @@ async fn a_hover_opens_no_song_that_the_queue_filter_skips() {
         assert_eq!(a.warm.opened.is_some(), opens, "{skip} {hover:?}");
     }
 }
+
+#[test]
+fn all_library_rows_show_in_a_tall_window() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 1600.0);
+    let names = (0..14).map(|n| format!("List {n:02}"));
+    let lists = names.map(|name| Playlist {
+        name: name.as_str().into(),
+        ..playlist(&name, "v1")
+    });
+    put(&mut a, "lib", lib(lists.collect(), vec![]));
+    put(&mut a, "home", Home::default());
+    let mut ui = window_ui(&a);
+    let (_, last) = text_with(&mut ui, "List 13");
+    assert!(last.y + last.height < a.view_size().1 - BARS, "{last:?}");
+}
