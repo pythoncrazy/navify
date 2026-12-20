@@ -40,6 +40,7 @@ pub(super) fn key_event(
     let combo = held.chain([&*name]).collect::<String>();
     let alt = mods.alt() && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
     match status {
+        _ if PICKED.swap(false, Relaxed) => None,
         _ if combo == "Escape" => Some(Message::MenuClose),
         iced::event::Status::Captured if !alt => None,
         _ => Some(Message::Key(combo, repeat)),
@@ -199,6 +200,7 @@ keys! {
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);
 pub static STILL: AtomicBool = AtomicBool::new(false);
+pub static PICKED: AtomicBool = AtomicBool::new(false);
 pub static MODS: AtomicU32 = AtomicU32::new(0);
 pub fn pressed_mods() -> Modifiers {
     Modifiers::from_bits_truncate(MODS.load(Relaxed))

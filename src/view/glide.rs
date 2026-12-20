@@ -34,7 +34,13 @@ impl Child<'_> {
         let (widget, clipboard, view) = (&mut *self.widget, &mut *self.clipboard, self.view);
         widget.update(tree, event, layout, cursor, r, clipboard, shell, view);
     }
-    fn send(&mut self, event: &Event, at: Cursor, shell: &mut Shell, glide: bool) -> bool {
+    pub(super) fn send(
+        &mut self,
+        event: &Event,
+        at: Cursor,
+        shell: &mut Shell,
+        glide: bool,
+    ) -> bool {
         let mut messages = Vec::new();
         let mut inner = Shell::new(&mut messages);
         self.update(event, at, &mut inner);

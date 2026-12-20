@@ -35,7 +35,7 @@ fn choice_box<'a, T: Clone + Send + Sync + 'static>(
     let pick = pick.placeholder("The saved value is not available");
     let pick = pick.padding(Padding::from([7, 12]).left(16)).text_size(14);
     let pick = pick.style(theme::pick(false)).menu_style(theme::pick_menu);
-    pick.width(271).into()
+    wrap(pick.width(271), Mode::Pick)
 }
 
 fn number_box<'a>(

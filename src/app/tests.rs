@@ -2331,3 +2331,32 @@ async fn a_key_press_ends_the_wheel_glide() {
     ui.simulate(frames.map(|at| Event::Window(RedrawRequested(at))));
     assert!(first > 0.0 && a.at.get() == first, "{first} {}", a.at.get());
 }
+
+#[tokio::test]
+async fn a_key_press_closes_an_open_settings_list() {
+    use iced::keyboard::key::Named::Escape;
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("settings".into()));
+    a.playlist_search = Some("zoom".into());
+    let size = (1280.0, 800.0);
+    a.cfg.settings.window = size;
+    for key in [false, true] {
+        a.cfg.settings.zoom = 1.0;
+        let view = a.view(window::Id::unique());
+        let mut ui = iced_test::Simulator::with_size(Default::default(), size, view);
+        let click = |ui: &mut iced_test::Simulator<_>, y| {
+            let position = iced::Point::new(1056.0, y);
+            ui.point_at(position);
+            let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+            ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+        };
+        click(&mut ui, 221.0);
+        if key {
+            assert_eq!(ui.tap_key(Escape), iced::event::Status::Captured);
+            assert!(PICKED.swap(false, Relaxed));
+        }
+        click(&mut ui, 253.0);
+        ui.into_messages().for_each(|m| drop(a.update(m)));
+        assert_eq!(a.cfg.settings.zoom, either(key, 1.0, 0.8));
+    }
+}
