@@ -3,6 +3,7 @@ use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize, SupportedSt
 use rtrb::{Consumer, Producer, RingBuffer};
 
 const SILENT: f32 = 1e-4;
+pub const RAMP_PER_SECOND: f32 = 1000.0;
 
 pub struct Output {
     pub stream: cpal::Stream,
@@ -104,7 +105,7 @@ impl Speaker {
         self.gap += period;
         let out = &mut out[cut..];
 
-        let ramp = 1000.0 / self.rate as f32;
+        let ramp = RAMP_PER_SECOND / self.rate as f32;
         let suspending = self.shared.suspending.load(Relaxed);
         let paused = self.shared.paused.load(Relaxed) || suspending;
         let mut len = out.len();
