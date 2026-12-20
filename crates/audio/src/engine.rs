@@ -305,8 +305,13 @@ impl Engine {
         }
         self.device.wanted_rate = rate;
         match Output::open(&self.device.id, rate, &self.shared, &self.events) {
-            Ok(output) => {
-                if let Err(e) = output.stream.play() {
+            Ok(mut output) => {
+                self.shared.heard.store(0, Relaxed);
+                self.shared.flush_to.store(0, Relaxed);
+                output.running = self.mixer.current.is_none();
+                if output.running
+                    && let Err(e) = output.stream.play()
+                {
                     self.fail(e.to_string());
                 }
                 let device = &mut self.device;
@@ -316,8 +321,6 @@ impl Engine {
                 self.mixer.rate = self.shared.rate.load(Relaxed);
                 (device.output, device.idle_since, device.cleanup_due) = (Some(output), None, true);
                 (device.written, device.rebase_pos, device.resync_source) = (0, true, !new_play);
-                self.shared.heard.store(0, Relaxed);
-                self.shared.flush_to.store(0, Relaxed);
             }
             Err(_) if !new_play && (self.paused || self.mixer.current.is_none()) => {
                 self.device.warm_failed = true;

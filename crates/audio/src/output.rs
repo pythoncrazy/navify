@@ -65,7 +65,7 @@ impl Output {
         Ok(Output {
             stream,
             ring,
-            running: true,
+            running: false,
         })
     }
 }
