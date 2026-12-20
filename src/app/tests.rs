@@ -2784,3 +2784,38 @@ fn a_menu_and_its_submenu_stay_in_a_small_window() {
         );
     }
 }
+
+#[test]
+fn a_long_device_name_stays_in_the_connect_panel() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    a.panel = panel::DEVICES;
+    let (word, words) = ("W".repeat(80), "Words of a long device name ".repeat(4));
+    put(
+        &mut a,
+        "devices",
+        vec![("x".to_string(), word.clone()), ("y".into(), words)],
+    );
+    a.cfg.settings.device = word;
+    let mut ui = window_ui(&a);
+    let right = 16.0 + a.library_width() + a.pane_w() + 8.0 + a.right_w();
+    let mut names = Vec::new();
+    let _ = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Text {
+            content, bounds, ..
+        } if content.starts_with('W') => {
+            names.push((content.to_string(), bounds));
+            None::<()>
+        }
+        _ => None,
+    });
+    assert_eq!(names.len(), 3);
+    for (name, at) in names {
+        let shown = crate::theme::width(&name, 16.0, iced::font::Weight::Medium);
+        let lines = at.height / (16.0 * 1.3);
+        assert!(
+            at.x + shown <= right - 8.0 && lines < 1.5,
+            "{name} {at:?} {right}"
+        );
+    }
+}
