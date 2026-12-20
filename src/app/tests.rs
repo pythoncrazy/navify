@@ -169,6 +169,15 @@ async fn drain_all(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> 
 }
 
 fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static) -> String {
+    serve_bytes(move |head| {
+        let (status, body) = reply(head);
+        (status, "application/json", body.into_bytes())
+    })
+}
+
+fn serve_bytes(
+    reply: impl Fn(&str) -> (&'static str, &'static str, Vec<u8>) + Send + Clone + 'static,
+) -> String {
     let server = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", server.local_addr().expect("address"));
     std::thread::spawn(move || {
@@ -177,11 +186,11 @@ fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static
             std::thread::spawn(move || {
                 let mut head = [0; 4096];
                 let n = client.read(&mut head).expect("request");
-                let (status, body) = reply(&String::from_utf8_lossy(&head[..n]));
+                let (status, kind, body) = reply(&String::from_utf8_lossy(&head[..n]));
                 let n = body.len();
                 let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {n}");
-                let kind = "Content-Type: application/json";
-                write!(client, "{head}\r\n{kind}\r\n\r\n{body}").expect("reply");
+                write!(client, "{head}\r\nContent-Type: {kind}\r\n\r\n").expect("reply");
+                client.write_all(&body).expect("reply");
             });
         }
     });
@@ -3166,4 +3175,32 @@ fn a_scaled_cover_keeps_the_turn_of_its_exif_orientation() {
     };
     let scaled = ::image::load_from_memory(&scaled).expect("a scaled cover");
     assert_eq!((scaled.width(), scaled.height()), (96, 192));
+}
+
+#[tokio::test]
+async fn covers_that_share_a_file_load_it_with_one_request() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    use std::sync::atomic::AtomicUsize;
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let _disk = DISK.lock().await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(64, 64, Rgb([8, 120, 176]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let png = png.into_inner();
+    let url = serve_bytes(move |head| {
+        assert!(head.contains("getCoverArt"), "{head}");
+        ASKED.fetch_add(1, Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        ("200 OK", "image/png", png.clone())
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "shared-file".into();
+    let keys = [("o:ar#h".into(), LARGE), ("b11:o:ar#h".into(), LARGE)];
+    let load = a.want_covers(&keys);
+    let done = |a: &App| {
+        keys.iter()
+            .all(|(id, size)| a.covers.get(id, *size).is_some())
+    };
+    drain_all(&mut a, load, |a| done(a) && a.covers.want.is_empty()).await;
+    assert_eq!(ASKED.load(Relaxed), 1);
 }
