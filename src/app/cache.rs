@@ -398,7 +398,7 @@ impl App {
             return None;
         }
         if key == "lib" && self.writes > 0 {
-            self.asked.insert(key.into(), None);
+            self.outdated.insert(key.into());
             return None;
         }
         if let Some(edit) = self.dirty.get_mut(key) {
@@ -427,7 +427,7 @@ impl App {
             && let Some(id) = key.strip_prefix("playlist:")
             && let Some(p) = self.playlist(id)
         {
-            self.asked.insert(key.into(), Some(p.changed.clone()));
+            self.asked.insert(key.into(), p.changed.clone());
         }
         let known = match key {
             "lib" => self.cache.get(key).map(|(_, page)| page.clone()),
@@ -470,7 +470,7 @@ impl App {
                 return None;
             }
         }
-        if offset == 0 && self.asked.get(&key) == Some(&None) {
+        if offset == 0 && self.outdated.remove(&key) {
             self.asked.remove(&key);
             if self.dirty.contains_key(&key) {
                 return None;
@@ -501,7 +501,7 @@ impl App {
         self.last_warning = None;
         self.stale.remove(&key);
         if let Some((playlist, songs)) = page.downcast_ref::<PlaylistPage>()
-            && let Some(changed) = self.asked.remove(&key).flatten()
+            && let Some(changed) = self.asked.remove(&key)
         {
             let lists = self.cache.entry("lists".into());
             let (_, lists) = lists.or_insert_with(|| (Instant::now(), Arc::new(Lists::new())));

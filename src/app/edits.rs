@@ -233,7 +233,7 @@ impl App {
         let old_cover = self.playlist(&id).map(|p| p.cover.clone());
         let loading = self.pending.contains(&format!("{key}#0"));
         if loading {
-            self.asked.insert(key.clone(), None);
+            self.outdated.insert(key.clone());
         }
         let (earlier, again, checks, mut undos) = match self.dirty.remove(&key) {
             Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
@@ -441,12 +441,12 @@ impl App {
         self.session.as_ref()?;
         self.writes += 1;
         if self.pending.contains("lib#0") {
-            self.asked.insert("lib".into(), None);
+            self.outdated.insert("lib".into());
         }
         self.ask(send, move |a, result| {
             a.writes -= 1;
             let done = done(a, result);
-            if a.writes > 0 || a.pending.contains("lib#0") || a.asked.remove("lib").is_none() {
+            if a.writes > 0 || a.pending.contains("lib#0") || !a.outdated.remove("lib") {
                 return done;
             }
             a.stale.insert("lib".into());
