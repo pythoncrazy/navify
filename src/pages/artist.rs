@@ -183,7 +183,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let songs = app.data::<AlbumPage>(key).map(|(_, songs)| &songs[..]);
     let songs = songs.filter(|songs| !songs.is_empty());
     let count = songs.map_or(album.song_count as usize, <[Song]>::len);
-    let mut columns = columns(app, true, false, count);
+    let mut columns = columns(app, true, false, songs.unwrap_or_default(), count);
     columns.has_numbers = songs.is_some_and(|songs| songs.iter().all(|s| s.track > 0));
     let (top, (offset, view)) = (y + RELEASE_HEAD, app.scroll());
     let rows = long_list((offset - top, view), app.row_h(), count, 6, |n| {
@@ -205,10 +205,10 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let cut = latest.map_or(0.0, |_| 3.0 * (width + PAD) / artist_columns(app));
     let room = width - cut;
     let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
-    let mut columns = columns(app, false, false, 0);
+    let shown = &songs[..songs.len().min(either(all, 10, 5))];
+    let mut columns = columns(app, false, false, shown, 0);
     (columns.title, columns.second) = (plays_end - 186.0, 120.0);
     let right = either(latest.is_some(), 0.0, PAD);
-    let shown = &songs[..songs.len().min(either(all, 10, 5))];
     let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
     let more = (songs.len() > 5).then(|| {
         let label = bold(either(all, "Show less", "See more"), 14.0);

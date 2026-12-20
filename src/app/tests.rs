@@ -2663,3 +2663,17 @@ fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
     let kind = ui.find("Album").expect("the kind tag").bounds();
     assert!(right <= kind.x, "{at:?} {right} {kind:?}");
 }
+#[test]
+fn a_song_of_ten_hours_keeps_its_length_in_the_duration_column() {
+    let mut a = test_app();
+    let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 39600});
+    let rows = json!([{"id": "a", "duration": 36000}, {"id": "b", "duration": 3600}]);
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), item::<Vec<Song>>(rows)));
+    let mut ui = window_ui(&a);
+    for length in ["10:00:00", "1:00:00"] {
+        let full = crate::theme::width(length, 14.0, iced::font::Weight::Normal);
+        let at = ui.find(length).expect("a song length").bounds();
+        assert!(at.width >= full.floor(), "{length} {at:?} {full}");
+    }
+}

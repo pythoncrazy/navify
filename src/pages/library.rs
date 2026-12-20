@@ -21,7 +21,7 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
     let cards = artists.iter().take(count).map(|a| artist_card(app, a));
     let cards = Row::with_children(cards).padding([0, 12]);
     let top_artists = down![8; head("Top artists", None), cards];
-    let rows = song_rows(app, songs, columns(app, true, false, songs.len())).padding([0.0, PAD]);
+    let rows = song_rows(app, songs, columns(app, true, false, songs, 0)).padding([0.0, PAD]);
     let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
     let cards = public(app).take(count).map(|p| playlist_card(app, p));
     let body = down![0;
@@ -99,7 +99,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let folder = app.data::<(String, Vec<Song>)>(key);
     let folder = folder.map(|(name, songs)| (&**name, &songs[..]));
     let (name, songs) = folder.or(stations).unwrap_or(("Folders", &[]));
-    let columns = columns(app, false, false, songs.len());
+    let columns = columns(app, false, false, songs, 0);
     let count = artists.len() + songs.len();
     let list = long_list(app.list_window(DIR_Y), row_height, count, 6, |n| {
         let Some(n) = n.checked_sub(artists.len()) else {
