@@ -506,3 +506,19 @@ async fn a_play_queue_with_a_number_as_the_current_id_keeps_the_current_song() -
     assert_eq!((songs.len(), index, position), (3, 1, 500));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_login_works_with_a_server_of_api_version_1_15() {
+    let url = serve(|path| {
+        let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");
+        let v = url.query_pairs().find(|p| p.0 == "v").expect("a version").1;
+        let minor = v.split('.').nth(1).and_then(|m| m.parse::<u32>().ok());
+        let error = json!({"code": 30, "message": "Server must upgrade."});
+        let status = match minor > Some(15) {
+            true => json!({"status": "failed", "error": error}),
+            false => json!({"status": "ok"}),
+        };
+        ok(&json!({"subsonic-response": status}).to_string())
+    });
+    Session::login(&url, "u", "p").await.expect("a login");
+}
