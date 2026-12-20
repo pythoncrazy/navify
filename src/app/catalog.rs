@@ -89,8 +89,8 @@ impl Catalog {
             "albums:newest" => by_key(albums, range(albums.len()), |a| Reverse(&a.created)),
             "albums:name" => by_text(albums, range(albums.len()), |a| (&a.name, true)),
             "albums:artist" => {
-                let by_year = by_key(albums, range(albums.len()), |a| a.year);
-                by_text(albums, by_year, |a| (&a.artist, true))
+                let by_artist = by_text(albums, by("albums:name"), |a| (&a.artist, true));
+                by_key(albums, by_artist, |a| a.compilation)
             }
             "albums:year" => by_key(albums, by("albums:name"), |a| a.year),
             "albums:random" => by_key(albums, range(albums.len()), |a| SEED.hash_one(&a.id)),

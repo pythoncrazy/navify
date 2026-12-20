@@ -2057,6 +2057,19 @@ fn index_sorts_ignore_accents_and_articles_as_the_server() {
 }
 
 #[test]
+fn the_artist_sort_of_the_index_puts_compilations_last_as_the_server() {
+    let albums = json!([
+        {"id": "0", "name": "Beta", "artist": "Zed", "year": 2001},
+        {"id": "1", "name": "Alpha", "artist": "Zed", "year": 2010},
+        {"id": "2", "name": "Mix", "artist": "Various Artists", "isCompilation": true},
+        {"id": "3", "name": "Omega", "artist": "Abe", "year": 2010},
+    ]);
+    let c = Catalog::new("scan".into(), (vec![], item(albums), vec![]));
+    let order = c.order("albums:artist").expect("an order");
+    assert_eq!(order.iter().map(u32::to_string).collect::<String>(), "3102");
+}
+
+#[test]
 fn the_album_sort_keeps_albums_with_the_same_name_apart() {
     let track = |album: &str, track| Song {
         album: "Hits".into(),
