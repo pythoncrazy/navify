@@ -2396,3 +2396,15 @@ fn a_menu_item_for_the_shown_page_closes_the_menu() {
     let _ = a.update(Message::Nav("profile".into()));
     assert!(a.menu.is_none() && a.history.len() == pages);
 }
+
+#[tokio::test]
+async fn back_to_search_does_not_use_the_offset_of_another_tab() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("search:x".into()));
+    let _ = a.show_tab(1);
+    a.at.set(900.0);
+    let _ = a.update(Message::Scrolled(900.0, 600.0, 3000.0));
+    let _ = a.update(Message::Nav("settings".into()));
+    let _ = a.update(Message::Back);
+    assert_eq!((a.search_tab, a.scrolls.get("search:x")), (0, None));
+}

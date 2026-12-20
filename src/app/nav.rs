@@ -36,6 +36,9 @@ impl App {
             let scroll = (self.at.get(), height);
             self.scrolls.insert(self.route.clone(), scroll);
         }
+        if !route.starts_with("search") && std::mem::take(&mut self.search_tab) != 0 {
+            self.scrolls.remove(&self.route);
+        }
         (self.route, self.playlist_search, self.song_finder) = (route.clone(), None, None);
         self.covers.wait = false;
         if !self.covers.failed.is_empty() {
@@ -54,9 +57,6 @@ impl App {
             self.disc_order.take();
         }
         self.headers.take();
-        if !route.starts_with("search") {
-            self.search_tab = 0;
-        }
         let query = route.strip_prefix("search:").unwrap_or("");
         if self.search_text.trim() != query {
             self.search_text = query.into();
