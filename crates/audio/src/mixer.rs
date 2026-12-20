@@ -85,7 +85,13 @@ impl Mixer {
         };
         out[filled * 2..].fill(0.0);
         if self.incoming.is_some() {
-            return Ok((filled.max(self.mix_incoming(io, out)?), event));
+            return match (self.mix_incoming(io, out), event) {
+                (Err(e), Some(Event::Started(id))) if !stopped() => {
+                    (self.incoming, self.next_error) = (None, Some((id, e.to_string())));
+                    Ok((filled, None))
+                }
+                (mixed, event) => Ok((filled.max(mixed?), event)),
+            };
         }
         if filled == out.len() / 2 {
             return Ok((filled, event));
@@ -100,7 +106,8 @@ impl Mixer {
             Some((id, Ok(mut source))) => {
                 let more = match source.fill(&mut out[filled * 2..], rate) {
                     Err(_) if stopped() => 0,
-                    more => more?,
+                    Err(e) => return Ok((filled, Some(Event::Failed(id, e.to_string())))),
+                    Ok(more) => more,
                 };
                 self.current = Some(source);
                 Ok((filled + more, Some(Event::Started(id))))
