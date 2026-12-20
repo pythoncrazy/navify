@@ -23,9 +23,10 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
     let fits = |t: u64| t as i64 - lyrics.offset <= end + 1000;
     let synced = lyrics.synced && (end <= 0 || times.all(fits));
     let is_past = |(time, _): &(Option<u64>, String)| time.is_some_and(|t| at(t) <= now);
-    let line = lyrics.lines.iter().rposition(is_past).filter(|_| synced);
-    let mut rest = lyrics.lines[line.map_or(0, |n| n + 1)..].iter();
+    let last = lyrics.lines.iter().rposition(is_past).filter(|_| synced);
+    let mut rest = lyrics.lines[last.map_or(0, |n| n + 1)..].iter();
     let wait = rest.find_map(|(time, _)| *time).map(|t| at(t) - now);
+    let line = last.and_then(|n| lyrics.lines.iter().position(|l| l.0 == lyrics.lines[n].0));
     Some((lyrics, line, synced, wait))
 }
 
@@ -55,9 +56,10 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
     let pale = theme::pale(color);
     let is_gap = |n: usize| !synced && lyrics.lines.get(n).is_some_and(|(_, text)| text.is_empty());
     let lines = lyrics.lines.iter().enumerate().filter(|(n, _)| !is_gap(*n));
+    let now = line.map(|n| lyrics.lines[n].0);
     let lines = lines.map(|(n, (time, text))| {
         let color = match line {
-            _ if !synced || Some(n) == line => TEXT,
+            _ if !synced || now == Some(*time) => TEXT,
             Some(line) if n < line => pale.scale_alpha(0.5),
             _ => pale,
         };

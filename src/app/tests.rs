@@ -1724,6 +1724,25 @@ fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
 }
 
 #[test]
+fn lines_with_the_same_time_are_all_current() {
+    use crate::pages::{lyric_line, lyric_wait};
+    let mut a = test_app();
+    (a.queue, a.panel) = (songs("a").into(), panel::PLAYING);
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lines = [(1000, "Sung one"), (1000, "Sung two"), (3000, "Next one")];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.map(|(ms, text)| (Some(ms), text.into())).into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    a.position = 1.5;
+    assert_eq!((lyric_line(&a), lyric_wait(&a)), (0, Some(1509)));
+    let _ = a.update(Message::Nav("home".into()));
+    assert!(window_ui(&a).find("Sung one").is_ok());
+}
+
+#[test]
 fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;
