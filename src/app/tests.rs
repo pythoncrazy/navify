@@ -2305,3 +2305,29 @@ async fn the_shortcuts_dialog_shows_the_plus_key() {
     let mut dialog = iced_test::simulator(crate::view::view(&a));
     dialog.find("+").expect("a keycap for the plus key");
 }
+
+#[tokio::test]
+async fn a_key_press_ends_the_wheel_glide() {
+    use iced::mouse::{Event::CursorMoved, Event::WheelScrolled, ScrollDelta};
+    use iced::{Event, window::Event::RedrawRequested};
+    let mut a = test_app();
+    let rows = songs("abcdefghijklmnopqrstuvwxyz0123456789");
+    loaded(&mut a, "songs", (rows, 36usize));
+    let _ = a.update(Message::Nav("songs".into()));
+    let size = (1280.0, 800.0);
+    a.cfg.settings.window = size;
+    let mut ui =
+        iced_test::Simulator::with_size(Default::default(), size, a.view(window::Id::unique()));
+    let position = iced::Point::new(700.0, 500.0);
+    ui.point_at(position);
+    let delta = ScrollDelta::Lines { x: 0.0, y: -5.0 };
+    ui.simulate([CursorMoved { position }, WheelScrolled { delta }].map(Event::Mouse));
+    let (first, start) = (a.at.get(), std::time::Instant::now());
+    ui.simulate([iced_test::simulator::press_key(
+        iced::keyboard::key::Named::Escape,
+        None,
+    )]);
+    let frames = (1..40).map(|n| start + std::time::Duration::from_millis(16 * n));
+    ui.simulate(frames.map(|at| Event::Window(RedrawRequested(at))));
+    assert!(first > 0.0 && a.at.get() == first, "{first} {}", a.at.get());
+}
