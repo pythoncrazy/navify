@@ -102,7 +102,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let is_current = app.current_song().is_some() && is_within(&app.queue_page, &route);
     let color = either(is_current, ACCENT, TEXT);
     let plays = is_current && app.playing;
-    let playable = !matches!(route.as_str(), "folders" | "radio");
+    let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
     let play = (playable && hovered(app, &tag)).then(|| play_cover(app, &route, plays));
     let art = stack![art, play];
     let speaker = plays.then(|| icon(icon::VOL2, 16.0).color(ACCENT));
@@ -231,18 +231,17 @@ fn lib_list(app: &App) -> El<'_> {
         lib_item(app, art, name, "Library".into(), route.into())
     };
     let total = pins.len() + order.len();
-    let shown = (app.lib_scroll.get(), app.lib_height.max(600.0));
+    let shown = (app.lib_scroll.get(), app.view_size().1);
     let list = pages::long_list(shown, height, total.div_ceil(columns), 6, |line| {
         let cells = (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
         Row::with_children(cells.map(|cell| container(cell).width(Fill).into())).into()
     });
-    let (old_y, old_view) = (app.lib_scroll.get(), app.lib_height);
+    let old_y = app.lib_scroll.get();
     let line = move |y: f32| (y / height) as usize;
     let on_scroll = move |v: iced::widget::scrollable::Viewport| {
-        let (y, view) = (v.absolute_offset().y, v.bounds().height);
+        let y = v.absolute_offset().y;
         app.lib_scroll.set(y);
-        let moved = line(y) != line(old_y) || (view - old_view).abs() > 0.5;
-        either(moved, act(move |a| a.lib_height = view), Message::Noop)
+        either(line(y) != line(old_y), act(|_| {}), Message::Noop)
     };
     let list = scroll(list).id("library").height(Fill);
     list.on_scroll(on_scroll).into()

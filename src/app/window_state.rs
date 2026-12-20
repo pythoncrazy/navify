@@ -119,7 +119,7 @@ impl App {
         for (_, view_height) in self.scrolls.values_mut() {
             *view_height = height - BARS;
         }
-        Some(self.disc_load())
+        Some(self.load_near())
     }
 
     pub(super) fn hide(&mut self) -> Effect {

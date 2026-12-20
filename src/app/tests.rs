@@ -1654,6 +1654,13 @@ fn settings_check_rejects_values_out_of_range() {
 }
 
 #[test]
+fn a_saved_library_sort_out_of_range_is_an_error_at_load() {
+    let saved = json!({"settings": {"lib_sort": 3}});
+    let error = serde_json::from_value::<Config>(saved).expect_err("a load error");
+    assert!(error.to_string().contains("out of range"), "{error}");
+}
+
+#[test]
 fn lyrics_follow_the_position() {
     use crate::pages::{lyric_line, lyric_wait};
     let mut a = test_app();
@@ -2047,6 +2054,19 @@ fn index_sorts_ignore_accents_and_articles_as_the_server() {
     assert_eq!(order("artists"), "3120");
     assert_eq!(order("albums:name"), "2130");
     assert_eq!(order("songs:name"), "210");
+}
+
+#[test]
+fn the_artist_sort_of_the_index_puts_compilations_last_as_the_server() {
+    let albums = json!([
+        {"id": "0", "name": "Beta", "artist": "Zed", "year": 2001},
+        {"id": "1", "name": "Alpha", "artist": "Zed", "year": 2010},
+        {"id": "2", "name": "Mix", "artist": "Various Artists", "isCompilation": true},
+        {"id": "3", "name": "Omega", "artist": "Abe", "year": 2010},
+    ]);
+    let c = Catalog::new("scan".into(), (vec![], item(albums), vec![]));
+    let order = c.order("albums:artist").expect("an order");
+    assert_eq!(order.iter().map(u32::to_string).collect::<String>(), "3102");
 }
 
 #[test]
@@ -2647,7 +2667,7 @@ async fn back_to_search_does_not_use_the_offset_of_another_tab() {
     let _ = a.update(Message::Nav("search:x".into()));
     let _ = a.show_tab(1);
     a.at.set(900.0);
-    let _ = a.update(Message::Scrolled(900.0, 600.0, 3000.0));
+    let _ = a.update(Message::Scrolled(900.0, 600.0));
     let _ = a.update(Message::Nav("settings".into()));
     let _ = a.update(Message::Back);
     assert_eq!((a.search_tab, a.scrolls.get("search:x")), (0, None));
@@ -3440,5 +3460,96 @@ async fn a_hover_opens_no_song_that_the_queue_filter_skips() {
         a.hover = hover.map(String::from);
         let _ = a.update(Message::Noop);
         assert_eq!(a.warm.opened.is_some(), opens, "{skip} {hover:?}");
+    }
+}
+
+#[test]
+fn all_library_rows_show_in_a_tall_window() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 1600.0);
+    let names = (0..14).map(|n| format!("List {n:02}"));
+    let lists = names.map(|name| Playlist {
+        name: name.as_str().into(),
+        ..playlist(&name, "v1")
+    });
+    put(&mut a, "lib", lib(lists.collect(), vec![]));
+    put(&mut a, "home", Home::default());
+    let mut ui = window_ui(&a);
+    let (_, last) = text_with(&mut ui, "List 13");
+    assert!(last.y + last.height < a.view_size().1 - BARS, "{last:?}");
+}
+
+#[tokio::test]
+async fn the_cover_of_all_albums_in_your_library_opens_the_page() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![], vec![]));
+    put(&mut a, "home", Home::default());
+    (a.lib_filter, a.hover) = (2, Some("lib:albums".into()));
+    let mut ui = window_ui(&a);
+    let (_, name) = text_with(&mut ui, "All albums");
+    let position = iced::Point::new(name.x - 36.0, name.center_y());
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    let opens = |m: &Message| matches!(m, Message::Nav(route) if route == "albums");
+    let plays = |m: &Message| matches!(m, Message::PlayPage(..));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.iter().any(plays), "plays");
+    assert!(messages.iter().any(opens), "opens");
+}
+
+#[tokio::test]
+async fn the_genres_from_the_server_are_in_name_order_as_from_the_index() {
+    let url = serve(|_| {
+        let genres = json!([{"value": "Pop"}, {"value": "rock"}, {"value": "Jazz"}]);
+        let reply = json!({"subsonic-response": {"status": "ok", "genres": {"genre": genres}}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    let t = a.request("genres", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("genres")).await;
+    let genres: &Vec<crate::api::Genre> = a.data("genres").expect("the genres");
+    let names: Vec<_> = genres.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Jazz", "Pop", "rock"]);
+}
+
+#[tokio::test]
+async fn a_tall_window_loads_the_pages_that_fill_it_with_no_scroll() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let offset = head
+            .split(['?', '&', ' '])
+            .find_map(|p| p.strip_prefix("offset="));
+        let offset: usize = offset.and_then(|n| n.parse().ok()).expect("an offset");
+        log.lock().expect("a log").push(offset);
+        let ids = offset..(offset + PAGE).min(250);
+        let albums: Vec<_> = ids.map(|n| json!({"id": n.to_string()})).collect();
+        let list = json!({"status": "ok", "albumList2": {"album": albums}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let all = &[0, 100, 200, 250][..];
+    let cases = [
+        (800.0, false, &[0][..]),
+        (4000.0, false, &[0, 100]),
+        (8000.0, false, all),
+    ];
+    for (height, index, sent) in cases.into_iter().chain([(8000.0, true, &[][..])]) {
+        let mut a = server_app(url.clone(), false);
+        a.cfg.settings.window = (1280.0, height);
+        a.catalog = catalog(albums(0..250), vec![]).filter(|_| index);
+        put(&mut a, "lib", lib(vec![], vec![]));
+        asked.lock().expect("a log").clear();
+        let t = a.update(Message::Nav("albums".into()));
+        drain_all(&mut a, t, |_| false).await;
+        assert_eq!(*asked.lock().expect("a log"), sent, "{height} {index}");
+    }
+    for (height, more) in [(800.0, false), (2400.0, true)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.route) = ((1280.0, height), "songs".into());
+        let rows = (0..PAGE).map(|n| song(&n.to_string())).collect::<Vec<_>>();
+        loaded(&mut a, "songs", (rows, 500_usize));
+        assert_eq!(a.pending.contains("songs#100"), more, "{height}");
     }
 }

@@ -21,6 +21,7 @@ fn saved_settings<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings,
     let keys = settings.keys.values_mut();
     keys.filter(|combo| crate::app::fixed(combo))
         .for_each(String::clear);
+    settings.check().map_err(serde::de::Error::custom)?;
     Ok(settings)
 }
 

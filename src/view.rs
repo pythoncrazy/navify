@@ -448,7 +448,7 @@ fn main_page(app: &App) -> El<'_> {
         let (y, height) = (v.absolute_offset().y, v.bounds().height);
         app.at.set(y);
         let moved = state(y) != state(old_y) || (height - old_height).abs() > 0.5;
-        let scrolled = Message::Scrolled(y, height, v.content_bounds().height);
+        let scrolled = Message::Scrolled(y, height);
         either(moved && !fixed, scrolled, Message::Noop)
     });
     let page = container(stack![page].extend(sticky));

@@ -65,7 +65,7 @@ fn release_sorts<'a>(app: &App) -> Vec<El<'a>> {
         let on = app.disc_name == by_name;
         let select = task(move |a| {
             (a.menu, a.disc_old, a.disc_name) = (None, on && !a.disc_old, by_name);
-            a.disc_load()
+            a.load_near()
         });
         choice(label, None, on, arrow, select)
     });
