@@ -1985,6 +1985,39 @@ fn select_all_on_an_artist_page_picks_only_the_shown_songs() {
     assert_eq!(a.picked.len(), 10);
 }
 
+#[tokio::test]
+async fn show_less_keeps_no_hidden_popular_song_in_the_selection() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 2000.0);
+    let artist = Artist {
+        id: "x".into(),
+        name: "X".into(),
+        ..Default::default()
+    };
+    loaded(&mut a, "artist:x", (artist, Vec::<Album>::new()));
+    loaded(&mut a, "top:x", songs("abcdefghijkl"));
+    let _ = a.update(Message::Nav("artist:x".into()));
+    a.popular_all = true;
+    send(&mut a, [key("C+A")]);
+    let mut ui = window_ui(&a);
+    let (_, less) = text_with(&mut ui, "Show less");
+    ui.point_at(less.center());
+    let moved = iced::mouse::Event::CursorMoved {
+        position: less.center(),
+    };
+    let moved = std::iter::once(iced::Event::Mouse(moved));
+    ui.simulate(moved.chain(iced_test::simulator::click()));
+    let messages: Vec<_> = ui.into_messages().collect();
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    assert!(!a.popular_all);
+    let _ = a.update(Message::RowMenu("artist:x".into(), 0));
+    let Some(MenuKind::Song(picked, _)) = a.menu.map(|menu| menu.kind) else {
+        panic!("no song menu");
+    };
+    assert_eq!(ids(&picked), "a");
+}
+
 #[test]
 fn the_all_tab_of_search_keeps_no_hidden_selection() {
     let mut a = test_app();

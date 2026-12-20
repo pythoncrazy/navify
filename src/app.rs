@@ -486,7 +486,9 @@ impl App {
         let task = self.handle(m);
         let selection = self.selection.as_ref();
         let search = selection.is_some_and(|s| s.0.starts_with("search"));
-        if search && self.search_tab == 0 && self.menu.is_none() {
+        let last = self.picked.last().copied().unwrap_or_default();
+        let hidden = selection.is_some_and(|s| last >= self.shown_rows(&s.0));
+        if search && self.search_tab == 0 && self.menu.is_none() || hidden {
             self.deselect();
         }
         self.trim_cache();
