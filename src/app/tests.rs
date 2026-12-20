@@ -2910,3 +2910,34 @@ fn the_discography_chips_wrap_in_a_narrow_pane() {
         assert!(fits, "{label} {at:?}");
     }
 }
+
+#[tokio::test]
+async fn a_click_in_the_queue_keeps_the_load_of_the_full_list() {
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    let url = serve(move |head| {
+        count.fetch_add(1, Relaxed);
+        let rows = "abcdef".chars().filter(|_| head.contains("songOffset=0"));
+        let rows: Vec<_> = rows.map(|id| json!({"id": id.to_string()})).collect();
+        let found = json!({"status": "ok", "searchResult3": {"song": rows}});
+        ("200 OK", json!({"subsonic-response": found}).to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.scrobble = false;
+    let other = Message::Play(songs("xy"), 0, String::new(), 0.0);
+    let clear = task(App::q_clear);
+    let clicks = [
+        (Message::PlayQueue(2), "abcdef c"),
+        (other, "xy x"),
+        (clear, ""),
+    ];
+    for (click, want) in clicks {
+        loaded(&mut a, "songs", (songs("abc"), 6usize));
+        let rest = a.update(Message::PlayAt("songs".into(), 1));
+        let _ = a.update(click);
+        drain(&mut a, rest, |_| false).await;
+        let now = a.current_song().map_or("", |s| &s.id);
+        assert_eq!(format!("{} {now}", queue(&a)).trim(), want);
+        assert_eq!(asked.swap(0, Relaxed) > 0, want.len() > 4, "{want}");
+    }
+}

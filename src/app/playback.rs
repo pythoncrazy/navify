@@ -103,6 +103,7 @@ impl App {
             queue.order().retain(|&row| kept(&songs[row as usize]));
         }
         (self.queue, self.queue_name, self.listening.sent) = (queue, source, true);
+        self.queue_rest = None;
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
@@ -446,8 +447,8 @@ impl App {
                 }
                 let fail = "Could not load all the songs of the list.";
                 let complete = |a: &mut App, songs, _| a.complete_queue(songs);
-                let rest = self.load_songs(key, true, false, NOTHING_TO_PLAY, fail, complete);
-                return batch![now, rest];
+                let rest = self.load_songs(key, false, false, NOTHING_TO_PLAY, fail, complete);
+                return batch![now, rest.map(|rest| stoppable(rest, &mut self.queue_rest))];
             }
         } else if row.is_some() {
             return self.handle(Message::PlayPage(key, 0));
