@@ -91,9 +91,8 @@ impl Covers {
 
     pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
         let slots = self.entry(id)?.slots.iter().zip(SIZES);
-        let images =
-            slots.filter_map(|(slot, px)| Some((px.abs_diff(size), &slot.as_ref()?.image)));
-        images.min_by_key(|x| x.0).map(|x| x.1.clone())
+        let images = slots.filter_map(|(slot, px)| Some((px.abs_diff(size), slot.as_ref()?)));
+        images.min_by_key(|x| x.0).map(|x| x.1.image.clone())
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
