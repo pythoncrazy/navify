@@ -1713,6 +1713,17 @@ fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
 }
 
 #[test]
+fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
+    let mut a = test_app();
+    let song = Song {
+        album: "Album A".into(),
+        ..song("a")
+    };
+    (a.queue, a.index, a.full) = (vec![song].into(), 0, true);
+    assert!(window_ui(&a).find("Album A").is_ok());
+}
+
+#[test]
 fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;

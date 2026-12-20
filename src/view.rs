@@ -417,7 +417,10 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
 fn full_screen(app: &App) -> El<'_> {
     let song = app.current_song();
     let color = song.and_then(|s| app.covers.color(&s.cover));
-    let source = song.map(|_| down![4; txt("Playing from", 12.0), bold(&app.queue_name, 14.0)]);
+    let source = song.map(|s| {
+        let name = either(app.queue_name.is_empty(), &*s.album, &*app.queue_name);
+        down![4; txt("Playing from", 12.0), bold(name, 14.0)]
+    });
     let info = song.map(|s| {
         let (view_width, view_height) = app.view_size();
         let source_h = 4.0 + theme::LINE * (12.0 + 14.0);
