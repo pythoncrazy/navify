@@ -55,6 +55,10 @@ pub(super) fn own_playlist(app: &App) -> Option<&PlaylistPage> {
     page.filter(|(playlist, _)| app.owns(playlist))
 }
 
+pub(super) fn has_songs((playlist, songs): &PlaylistPage) -> bool {
+    !songs.is_empty() || playlist.song_count > 0
+}
+
 pub(super) fn finder_text(app: &App) -> &str {
     app.song_finder.as_deref().unwrap_or("").trim()
 }
@@ -151,7 +155,7 @@ pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
     let songs = app.data::<SongsPage>(&app.route);
     let index = app.data::<Vec<u32>>(&app.route);
     let liked = app.data::<Lib>("lib").filter(|_| app.route == "liked");
-    let is_empty = playlist.is_some_and(|(p, songs)| songs.is_empty() && p.song_count == 0)
+    let is_empty = playlist.is_some_and(|playlist| !has_songs(playlist))
         || songs.is_some_and(|(_, total)| *total == 0)
         || index.is_some_and(Vec::is_empty)
         || liked.is_some_and(|lib| lib.songs.is_empty());
@@ -225,11 +229,12 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     (page, Rows(songs, None), columns)
 }
 
-fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> TrackList<'a> {
+fn playlist_list<'a>(app: &'a App, page: &'a PlaylistPage) -> TrackList<'a> {
+    let (playlist, songs) = page;
     let count = plural(playlist.song_count, "song");
     let rest = format!("{DOT}{count}, {}", fmt_long(playlist.duration));
     let rest = either(playlist.song_count > 0, rest, String::new());
-    let find = (!songs.is_empty() || playlist.song_count > 0).then(|| {
+    let find = has_songs(page).then(|| {
         let open = |message| tool_btn(icon(icon::SEARCH, 20.0), message).into();
         find_box(app, "Search in playlist", "plfind", 220.0, open)
     });
@@ -372,7 +377,7 @@ pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> 
     let loaded = liked || app.cache.contains_key(&app.route);
     let own = own_playlist(app);
     let edits = app.owns_playlist(&app.route);
-    let is_new = edits && own.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
+    let is_new = edits && own.is_some_and(|own| !has_songs(own));
     let tool = |glyph, label, on, message| {
         let label = across![8; icon(glyph, 16.0), bold(label, 14.0)];
         let shades = either(on, [TEXT; 3], [0.1, 0.2, 0.2].map(tint));

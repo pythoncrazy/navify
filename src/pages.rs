@@ -66,7 +66,7 @@ fn head_color(app: &App, id: &str) -> Color {
 }
 
 pub fn list_y(app: &App) -> f32 {
-    let has_tools = own_playlist(app).is_some_and(|(p, s)| !s.is_empty() || p.song_count > 0);
+    let has_tools = own_playlist(app).is_some_and(has_songs);
     let below_hero = BAR + HEAD + either(has_tools, 42.0, 0.0);
     match route_kind(app) {
         "search" => 64.0 + HEAD,
