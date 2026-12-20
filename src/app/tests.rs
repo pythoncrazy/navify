@@ -3710,3 +3710,21 @@ async fn the_quick_search_keeps_the_chosen_row_in_view_in_a_small_window() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_changed_search_text_shows_the_results_from_the_top() {
+    let mut a = test_app();
+    for query in ["abc", "abcd"] {
+        let found: Trio = (vec![], vec![], songs("abcdefghijkl"));
+        put(&mut a, &format!("search:{query}"), found);
+    }
+    let _ = a.type_search("abc".into(), 0, false);
+    a.at.set(900.0);
+    let _ = a.update(Message::Scrolled(900.0, 600.0));
+    let _ = a.type_search("abcd".into(), 0, false);
+    let _ = a.type_search("abc".into(), 0, false);
+    assert_eq!((a.route.as_str(), a.at.get()), ("search:abc", 0.0));
+    let _ = a.update(Message::Nav("home".into()));
+    let _ = a.type_search("abc".into(), 0, false);
+    assert_eq!((a.route.as_str(), a.at.get()), ("search:abc", 0.0));
+}

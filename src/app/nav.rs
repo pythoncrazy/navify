@@ -95,6 +95,7 @@ impl App {
         if route == self.route {
             return self.request(&self.key_of(&route), 0);
         }
+        self.scrolls.remove(&route);
         if !self.route.starts_with("search") {
             return self.nav(route);
         }
