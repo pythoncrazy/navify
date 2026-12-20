@@ -2492,9 +2492,9 @@ fn window_ui(a: &App) -> iced_test::Simulator<'_, Message> {
 fn text_with(ui: &mut iced_test::Simulator<'_, Message>, start: &str) -> (String, iced::Rectangle) {
     use iced_test::selector::Candidate;
     let text = ui.find(|found: Candidate<'_>| match found {
-        Candidate::Text { content, bounds, .. } if content.starts_with(start) => {
-            Some((content.to_string(), bounds))
-        }
+        Candidate::Text {
+            content, bounds, ..
+        } if content.starts_with(start) => Some((content.to_string(), bounds)),
         _ => None,
     });
     text.expect(start)
@@ -2551,9 +2551,32 @@ fn the_top_search_result_cuts_a_long_artist_name() {
     let mut a = test_app();
     let _ = a.update(Message::Nav("search:x".into()));
     let found: Song = item(json!({"id": "s", "title": "x", "artist": "W".repeat(300)}));
-    put(&mut a, "search:x", (Vec::<Artist>::new(), Vec::<Album>::new(), vec![found]));
+    put(
+        &mut a,
+        "search:x",
+        (Vec::<Artist>::new(), Vec::<Album>::new(), vec![found]),
+    );
     let mut ui = window_ui(&a);
     let (line, at) = text_with(&mut ui, &format!("Song{}", crate::pages::DOT));
     let width = crate::theme::width(&line, 14.0, iced::font::Weight::Normal);
     assert!(at.x + width <= pane_right(&a), "{at:?} {width}");
+}
+
+#[test]
+fn the_top_bar_keeps_its_buttons_in_a_small_window() {
+    use crate::theme::icon::{LEFT, RIGHT, SETTINGS};
+    for zoom in [1.0, 1.25, 1.5] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        let mut ui = window_ui(&a);
+        for glyph in [LEFT, RIGHT, SETTINGS] {
+            let at = ui
+                .find(glyph.to_string())
+                .expect("a top bar button")
+                .bounds();
+            assert!(at.width >= 32.0, "{zoom} {glyph:?} {at:?}");
+        }
+        let avatar = ui.find("?").expect("the avatar").bounds().center_x() + 24.0;
+        assert!(avatar <= a.view_size().0 - 8.0, "{zoom} {avatar}");
+    }
 }

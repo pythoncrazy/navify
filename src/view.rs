@@ -304,11 +304,12 @@ fn search_bar(app: &App) -> El<'_> {
     let is_open = app.route.starts_with("search");
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
+    let width = (app.view_size().0 - 272.0).min(474.0);
     let field = big_search(&app.search_text, "search", 0)
         .on_submit(task(|a| a.update(Message::Search(a.search_text.clone()))))
         .style(style)
         .padding(Padding::new(13.0).left(12.0).right(100.0))
-        .width(474);
+        .width(width);
     let open = Message::Nav("search".into());
     let click = either(empty && !is_open, open.clone(), Message::Noop);
     let clear = Message::Search(String::new());
@@ -321,7 +322,8 @@ fn search_bar(app: &App) -> El<'_> {
     let tools = right_center(tools.padding(padding::right(16)));
     let field = stack![mouse_area(field).on_release(click), tools].clip(true);
     let keys = app.binding("search");
-    let keys = (empty && !keys.is_empty()).then(|| keycaps(&key_label(keys), 14.0, SUB));
+    let shown = empty && width == 474.0 && !keys.is_empty();
+    let keys = shown.then(|| keycaps(&key_label(keys), 14.0, SUB));
     let left = 62.0 + theme::width(HINT, 16.0, Medium);
     let keys = container(keys).padding(padding::left(left)).center_y(48);
     track_hover(mouse_area(hover(field, keys)), "search".into()).into()
