@@ -37,9 +37,9 @@ pub const TEXT: Color = color!(0xffffff);
 pub const SUB: Color = color!(0xb3b3b3);
 pub const DIM: Color = color!(0x7c7c7c);
 pub const ACCENT: Color = color!(0x1ed760);
-pub const GREEN: Color = color!(0x1db954);
+const GREEN: Color = color!(0x1db954);
 pub const ACCENT_HOVER: Color = color!(0x3be477);
-pub const ACCENT_LIGHT: Color = color!(0x1fdf64);
+const ACCENT_LIGHT: Color = color!(0x1fdf64);
 pub const ACCENT_DARK: Color = color!(0x1abc54);
 pub const GREY: Color = color!(0x535353);
 pub const TRACK: Color = color!(0x4d4d4d);
@@ -62,8 +62,8 @@ pub fn dim(c: Color) -> Color {
 }
 
 pub const HEAD: f32 = 0.2927;
-pub const BASE: f32 = 0.068;
-pub const DEEP: f32 = 0.0232;
+const BASE: f32 = 0.068;
+const DEEP: f32 = 0.0232;
 
 type Matrix = [[f32; 3]; 3];
 
