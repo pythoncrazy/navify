@@ -55,10 +55,12 @@ impl Source {
         if track.transcoded && track.duration <= 0.0 {
             at = 0.0;
         }
+        let past_end = track.transcoded && track.duration > 0.0 && at >= track.duration;
+        let offset = if past_end { track.duration - 1.0 } else { at };
         let mut url: Url = track.url.parse().map_err(|_| "invalid stream url")?;
-        if track.transcoded && at >= 1.0 {
+        if track.transcoded && offset >= 1.0 {
             url.query_pairs_mut()
-                .append_pair("timeOffset", &(at as u32).to_string());
+                .append_pair("timeOffset", &(offset as u32).to_string());
         }
         let mut tasks = JoinSet::new();
         let remote = Remote {
@@ -136,7 +138,7 @@ impl Source {
             played: 0,
             skip: delay as usize + (base.fract() * rate).round() as usize,
             skip_until: (matroska && delay == 0).then(|| base.fract()),
-            eof: false,
+            eof: past_end,
             pcm: Vec::new(),
             converted: Vec::new(),
         };

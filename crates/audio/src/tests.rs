@@ -745,3 +745,31 @@ fn a_broken_transcoded_stream_opens_again_during_a_crossfade() {
     let secs = pcm.len() as f32 / 2.0 / 48_000.0;
     assert!((secs - 7.0).abs() < 0.05, "{secs} s");
 }
+
+#[test]
+fn a_transcoded_song_that_opens_past_its_end_ends() {
+    let url = common::proxy(move |req| {
+        let at = req.split("timeOffset=").nth(1);
+        let at = at.map_or(0.0, |at| {
+            let at = at.split([' ', '&']).next().expect("an offset");
+            at.parse().expect("a time")
+        });
+        let song = if at < 6.0 { sine_wav(at) } else { Vec::new() };
+        let head = format!(
+            "200 OK\r\nConnection: close\r\nContent-Length: {}",
+            song.len()
+        );
+        (head, song)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url: format!("{url}?a=1"),
+        gain: 1.0,
+        duration: 6.0,
+        transcoded: true,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, vec![track], 48_000, 6.5, 0.0).expect("an end and no error");
+    assert!(pcm.is_empty());
+}
