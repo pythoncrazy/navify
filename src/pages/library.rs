@@ -117,9 +117,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
         let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
         line(icon::RADIO, &song.title, &song.url, play)
     });
-    let title = container(ell(name, width, 32.0, Bold))
-        .width(Fill)
-        .height(DIR_Y);
+    let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(72));
     let list = container(list).padding(Padding::new(PAD).top(0));
-    down![0; title.padding(Padding::new(PAD).top(72)), list].into()
+    down![0; title.width(Fill).height(DIR_Y), list].into()
 }
