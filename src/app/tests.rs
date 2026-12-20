@@ -2727,3 +2727,20 @@ fn the_full_screen_cover_stays_square_in_a_small_window() {
     let cover = cover.expect("the cover");
     assert_eq!(cover.width.round(), cover.height.round(), "{cover:?}");
 }
+
+#[test]
+fn a_long_word_wraps_in_the_lyrics_preview() {
+    let mut a = test_app();
+    (a.queue, a.index, a.panel) = (songs("a").into(), 0, panel::PLAYING);
+    let word = "W".repeat(40);
+    let line = json!([{"line": [{"value": word}]}]);
+    put(&mut a, "lyrics:a", item::<Vec<crate::api::Lyrics>>(line));
+    let mut ui = window_ui(&a);
+    let at = ui.find(word.as_str()).expect("the lyrics line").bounds();
+    let full = crate::theme::width(&word, 24.0, iced::font::Weight::Bold);
+    let right = 16.0 + a.library_width() + a.pane_w() + 8.0 + a.right_w() - 32.0;
+    assert!(
+        at.height >= 2.0 * 24.0 * 1.3 - 1.0 && at.x + at.width <= right,
+        "{at:?} {full} {right}"
+    );
+}

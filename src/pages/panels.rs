@@ -68,7 +68,10 @@ fn lyrics_preview<'a>(app: &'a App, song: &'a Song) -> Option<El<'a>> {
     let lines = lines.filter(|(_, text)| !text.is_empty()).take(3);
     let color = head_color(app, &song.cover);
     let (pale, low) = (theme::pale(color), theme::deep(color));
-    let lines = lines.map(|(_, text)| bold(text, 24.0).color(pale).into());
+    let lines = lines.map(|(_, line)| {
+        let line = bold(line, 24.0).wrapping(text::Wrapping::WordOrGlyph);
+        line.color(pale).into()
+    });
     let shade = bands(&[(0.0, low.scale_alpha(0.0)), (1.0, low)]);
     let shade = container(container(shade).height(32)).align_bottom(Fill);
     let lines = stack![Column::with_children(lines).spacing(8), shade];
