@@ -238,10 +238,10 @@ async fn fetch(
             Arc::new(s.artists(offset, n).await?)
         }
         "songs" => Arc::new(s.songs(sort("name"), offset, Some(PAGE)).await?),
-        "genre" => Arc::new(
-            s.albums("newest", &[("genre", arg)], offset, PAGE, true)
-                .await?,
-        ),
+        "genre" => {
+            let genre = [("genre", arg)];
+            Arc::new(s.albums("newest", &genre, offset, PAGE, true).await?)
+        }
         "genres" => Arc::new(s.genres().await?),
         "folders" => Arc::new(s.indexes().await?),
         "radio" => Arc::new(s.radios().await?),
