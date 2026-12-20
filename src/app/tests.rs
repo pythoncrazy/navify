@@ -2202,6 +2202,31 @@ fn a_cache_clear_drops_the_media_art_file() {
 }
 
 #[tokio::test]
+async fn a_cache_clear_loads_the_lyrics_again() {
+    let _disk = DISK.lock().await;
+    let url = serve(|head| {
+        let lyrics = json!([{"line": [{"value": "Hello"}]}]).to_string();
+        let rows = either(
+            head.contains("_start=0"),
+            json!([{"id": "a", "lyrics": lyrics}]),
+            json!([]),
+        );
+        ("200 OK", rows.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("S\n\n".into(), (vec![], vec![], songs("a"))));
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    let t = a.clear_cache();
+    drain_all(&mut a, t, |_| false).await;
+    let t = a.request("words:hello", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:hello")).await;
+    let (_, found, _) = a.data::<LyricHits>("words:hello").expect("lyrics hits");
+    assert_eq!(ids(found), "a");
+}
+
+#[tokio::test]
 async fn an_expired_session_during_the_index_check_checks_the_index_again() {
     let scan = r#"{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"1"}}}"#;
     let url = serve(move |head| match head.contains("/api/") {
