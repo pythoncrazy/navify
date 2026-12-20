@@ -2866,3 +2866,26 @@ fn the_album_sort_chips_wrap_in_a_narrow_pane() {
         }
     }
 }
+
+#[test]
+fn the_search_chips_wrap_in_a_narrow_pane() {
+    use iced::font::Weight::Medium;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    a.cfg.settings.lyrics_search = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x"}));
+    put(
+        &mut a,
+        "search:x",
+        (Vec::<Artist>::new(), Vec::<Album>::new(), vec![found]),
+    );
+    let mut ui = window_ui(&a);
+    let head = 64.0 + crate::pages::grid_y(&a);
+    for label in ["All", "Playlists", "Lyrics"] {
+        let at = ui.find(label).expect("a search chip").bounds();
+        let full = crate::theme::width(label, 14.0, Medium);
+        let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
+        assert!(fits && at.y + at.height <= head, "{label} {at:?} {head}");
+    }
+}
