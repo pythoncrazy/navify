@@ -77,8 +77,10 @@ impl App {
             }
             let taken = KEYS.iter().filter(|k| self.binding(k.0) == combo);
             let taken: Vec<_> = taken.map(|k| (k.0.into(), String::new())).collect();
-            self.cfg.settings.keys.extend(taken);
-            self.cfg.settings.keys.insert(action.into(), combo);
+            let keys = &mut self.cfg.settings.keys;
+            keys.extend(taken);
+            keys.insert(action.into(), combo);
+            keys.retain(|id, combo| KEYS.iter().all(|k| k.0 != id || k.2 != combo));
             return Some(self.persist());
         }
         let open = self.session.is_some() && self.modal.is_none();

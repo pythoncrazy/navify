@@ -2176,6 +2176,19 @@ fn a_settings_paste_from_version_0_1_keeps_its_keys() {
     assert_eq!(keys, [("library_search".into(), "C+Alt+G".into())].into());
 }
 
+#[tokio::test]
+async fn a_shortcut_with_its_default_keys_is_not_saved() {
+    let mut a = test_app();
+    a.recording = Some("quick");
+    let _ = a.update(key("C+K"));
+    assert!(a.cfg.settings.keys.is_empty());
+    a.recording = Some("next");
+    let _ = a.update(key("C+K"));
+    a.recording = Some("quick");
+    let _ = a.update(key("C+K"));
+    assert_eq!(a.cfg.settings.keys, [("next".into(), String::new())].into());
+}
+
 #[test]
 fn a_cache_clear_drops_the_media_art_file() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
