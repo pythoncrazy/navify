@@ -34,6 +34,7 @@ pub use {panels::*, search::*, settings::*, tracks::*};
 type SongsPage = (Vec<Song>, usize);
 
 const PAD: f32 = 24.0;
+const HEADER_TOP: f32 = 72.0;
 pub const PAGE: f32 = 1955.0;
 const GRID_Y: f32 = 184.0;
 pub const DIR_Y: f32 = 138.0;

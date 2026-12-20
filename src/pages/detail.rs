@@ -38,7 +38,7 @@ fn info_w(app: &App) -> f32 {
 }
 
 pub fn hero_h(app: &App) -> f32 {
-    art_px(app) + PAD + 72.0
+    art_px(app) + PAD + HEADER_TOP
 }
 
 pub fn sticky_steps(app: &App) -> [f32; 4] {
@@ -135,7 +135,7 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
     let info = down![0; (!page.kind.is_empty()).then(kind), edit(title.into()), meta];
     let art = container(edit(page.art)).padding(padding::bottom(2));
     let hero = row![art, info].spacing(PAD - 2.0).align_y(iced::Bottom);
-    let hero = hero.padding(Padding::new(PAD).top(72.0).bottom(22));
+    let hero = hero.padding(Padding::new(PAD).top(HEADER_TOP).bottom(22));
     centered(hero.width(Fill).height(hero_h(app)))
 }
 
