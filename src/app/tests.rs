@@ -2580,3 +2580,18 @@ fn the_top_bar_keeps_its_buttons_in_a_small_window() {
         assert!(avatar <= a.view_size().0 - 8.0, "{zoom} {avatar}");
     }
 }
+
+#[test]
+fn a_long_lyrics_word_wraps_in_the_column() {
+    let mut a = test_app();
+    (a.queue, a.index) = (songs("a").into(), 0);
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let word = "W".repeat(40);
+    let line = json!([{"line": [{"value": word}, {"value": "after"}]}]);
+    put(&mut a, "lyrics:a", item::<Vec<crate::api::Lyrics>>(line));
+    let mut ui = window_ui(&a);
+    let at = ui.find(word.as_str()).expect("the lyrics line").bounds();
+    let size = a.cfg.settings.lyrics_size * 1.5;
+    let lines = (crate::theme::width(&word, size, iced::font::Weight::Bold) / at.width).ceil();
+    assert!(at.height >= lines * size * 1.2 - 1.0, "{at:?} {lines}");
+}
