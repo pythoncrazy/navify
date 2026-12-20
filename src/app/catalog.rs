@@ -71,18 +71,21 @@ impl Catalog {
         let by = |key| Vec::clone(&self.order(key).expect("catalog order"));
         let by_album = || self.songs_by_album.clone();
         let order = Arc::new(match key {
-            "songs:name" => by_text(songs, all_songs(), |s| (&s.title, false), |_| ()),
-            "songs:album" => by_text(songs, by_album(), |s| (&s.album, true), |_| ()),
-            "songs:artist" => by_text(songs, by("songs:album"), |s| (&s.artist, true), |_| ()),
+            "songs:name" => by_text(songs, all_songs(), |s| (&s.title, false)),
+            "songs:album" => by_text(songs, by_album(), |s| (&s.album, true)),
+            "songs:artist" => by_text(songs, by("songs:album"), |s| (&s.artist, true)),
             "songs:year" => by_key(songs, by("songs:album"), |s| s.year),
             "songs:newest" => by_key(songs, all_songs(), |s| Reverse(&s.created)),
             "songs:random" => by_key(songs, all_songs(), |s| SEED.hash_one(&s.id)),
             "albums:newest" => by_key(albums, all_albums(), |a| Reverse(&a.created)),
-            "albums:name" => by_text(albums, all_albums(), |a| (&a.name, true), |_| ()),
-            "albums:artist" => by_text(albums, all_albums(), |a| (&a.artist, true), |a| a.year),
+            "albums:name" => by_text(albums, all_albums(), |a| (&a.name, true)),
+            "albums:artist" => {
+                let by_year = by_key(albums, all_albums(), |a| a.year);
+                by_text(albums, by_year, |a| (&a.artist, true))
+            }
             "albums:year" => by_key(albums, by("albums:name"), |a| a.year),
             "albums:random" => by_key(albums, all_albums(), |a| SEED.hash_one(&a.id)),
-            "artists" => by_text(artists, range(artists.len()), |a| (&a.name, true), |_| ()),
+            "artists" => by_text(artists, range(artists.len()), |a| (&a.name, true)),
             _ => return None,
         });
         self.orders.borrow_mut().insert(key.into(), order.clone());
@@ -114,12 +117,7 @@ fn by_key<'a, T, K: Ord>(rows: &'a [T], mut order: Vec<u32>, key: impl Fn(&'a T)
     order
 }
 
-fn by_text<T, K: Ord>(
-    rows: &[T],
-    mut order: Vec<u32>,
-    field: impl Fn(&T) -> (&str, bool),
-    then: impl Fn(&T) -> K,
-) -> Vec<u32> {
+fn by_text<T>(rows: &[T], mut order: Vec<u32>, field: impl Fn(&T) -> (&str, bool)) -> Vec<u32> {
     let mut text = Vec::new();
     let mut ends = Vec::with_capacity(rows.len() + 1);
     ends.push(0u32);
@@ -146,11 +144,8 @@ fn by_text<T, K: Ord>(
         }
         ends.push(u32::try_from(text.len()).expect("catalog key size"));
     }
-    let key = |i: usize| {
-        let text = &text[ends[i] as usize..ends[i + 1] as usize];
-        (text, then(&rows[i]))
-    };
-    order.sort_by(|&a, &b| key(a as usize).cmp(&key(b as usize)));
+    let key = |i: u32| &text[ends[i as usize] as usize..ends[i as usize + 1] as usize];
+    order.sort_by(|&a, &b| key(a).cmp(key(b)));
     order
 }
 
