@@ -52,6 +52,21 @@ fn star_rows<T>(
     rows.sort_by_key(|row| rank.get(id(row)).copied().unwrap_or(new));
 }
 
+fn star_copies<'a, T: Clone + 'a>(
+    found: impl Iterator<Item = Option<&'a T>>,
+    copies: &mut Vec<T>,
+    on: bool,
+    starred: fn(&mut T) -> &mut bool,
+) -> Vec<Option<bool>> {
+    let flag = |item: Option<&T>| {
+        let mut item = item?.clone();
+        let was = replace(starred(&mut item), true);
+        copies.extend(on.then_some(item));
+        Some(was)
+    };
+    found.map(flag).collect()
+}
+
 impl App {
     pub fn playlist(&self, id: &str) -> Option<&Playlist> {
         let lib = self.data::<Lib>("lib");
@@ -139,12 +154,12 @@ impl App {
         self.cache.remove(&route);
         self.dirty.remove(&route);
         let leave = (self.route == route).then(|| self.nav("home".into()));
-        let later = self.history.split_off(self.history_at + 1);
+        let forward = self.history.split_off(self.history_at + 1);
         self.history.retain(|shown| *shown != route);
         self.history.dedup();
         self.history_at = self.history.len() - 1;
-        let later = later.into_iter().filter(|shown| *shown != route);
-        self.history.extend(later);
+        let forward = forward.into_iter().filter(|shown| *shown != route);
+        self.history.extend(forward);
         self.history.dedup();
         let delete = |s: Session| async move { s.playlist_delete(&id).await };
         let sent = self.write(delete, |a, result| {
@@ -312,7 +327,6 @@ impl App {
     }
 
     fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
-        let hash = |cover: &Arc<str>| cover.split('#').nth(1).map(str::to_owned);
         let check = move |a: &mut App, playlists: Vec<Playlist>| {
             let key = format!("playlist:{id}");
             let busy = a.dirty.contains_key(&key);
@@ -321,7 +335,8 @@ impl App {
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
                 a.edit_playlist(&id, |p| p.clone_from(new));
             }
-            let same = busy || new.is_some_and(|p| hash(&p.cover) == hash(&old));
+            let hash = old.split('#').nth(1);
+            let same = busy || new.is_some_and(|p| p.cover.split('#').nth(1) == hash);
             let again = a.session.clone().filter(|_| tries > 0 && same);
             let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
             Some(later(2.0, check))
@@ -335,21 +350,19 @@ impl App {
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
         let mut items = StarItems::default();
-        macro_rules! flags {
-            ($found:expr, $items:expr) => {{
-                let flag = $found.map(|item| {
-                    let mut item = item?.clone();
-                    let was = std::mem::replace(&mut item.starred, true);
-                    $items.extend(on.then_some(item));
-                    Some(was)
-                });
-                flag.collect()
-            }};
-        }
-        let flags: Vec<Option<bool>> = match kind {
-            ARTIST => flags!(ids.iter().map(|id| self.find_artist(id)), items.0),
-            ALBUM => flags!(ids.iter().map(|id| self.find_album(id)), items.1),
-            _ => flags!(self.find_songs(&ids).into_iter(), items.2),
+        let flags = match kind {
+            ARTIST => {
+                let found = ids.iter().map(|id| self.find_artist(id));
+                star_copies(found, &mut items.0, on, |a| &mut a.starred)
+            }
+            ALBUM => {
+                let found = ids.iter().map(|id| self.find_album(id));
+                star_copies(found, &mut items.1, on, |a| &mut a.starred)
+            }
+            _ => {
+                let found = self.find_songs(&ids).into_iter();
+                star_copies(found, &mut items.2, on, |s| &mut s.starred)
+            }
         };
         items.2.reverse();
         let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));

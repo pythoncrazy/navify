@@ -210,10 +210,10 @@ impl App {
         if songs.is_empty() {
             return Some(self.toast("The queue filter removed all the songs."));
         }
-        let (len, added) = (self.queue.len(), songs.len());
+        let added = songs.len();
         let at = match self.current_song() {
             Some(_) if next => self.real_at(self.index) + 1,
-            _ => len,
+            _ => self.queue.len(),
         };
         self.queue.insert(at, songs);
         if let Some(order) = &mut self.shuffle {
@@ -240,8 +240,8 @@ impl App {
         self.queue.remove(removed);
         if let Some(order) = &mut self.shuffle {
             order.remove(i);
-            let later = order.iter_mut().filter(|row| **row > row32(removed));
-            later.for_each(|row| *row -= 1);
+            let after = order.iter_mut().filter(|row| **row > row32(removed));
+            after.for_each(|row| *row -= 1);
         }
         self.index -= usize::from(i < self.index);
         self.queue_edited()
@@ -348,11 +348,13 @@ impl App {
                 a.queue = songs.into();
                 if a.shuffle.is_some() {
                     let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
-                    let order = order.filter(|(saved, order)| *saved == hash && order.len() == n);
-                    let at = |order: &Vec<u32>| order.iter().position(|&row| row as usize == index);
-                    let order = order.and_then(|(_, order)| Some((at(&order)?, order)));
-                    let order = order.unwrap_or_else(|| (0, shuffle(0..n, index)));
-                    (a.index, a.shuffle) = (order.0, Some(order.1));
+                    let saved = order.filter(|(saved, order)| *saved == hash && order.len() == n);
+                    let found = saved.and_then(|(_, order)| {
+                        let at = order.iter().position(|&row| row as usize == index)?;
+                        Some((at, order))
+                    });
+                    let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
+                    (a.index, a.shuffle) = (at, Some(order));
                 }
                 a.ready(false);
             }

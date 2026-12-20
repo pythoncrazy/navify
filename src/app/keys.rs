@@ -97,7 +97,7 @@ impl App {
             (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
                 let count = crate::pages::quick(self).len().max(1);
                 self.quick_row = (self.quick_row + either(key == "ArrowUp", count - 1, 1)) % count;
-                let y = (self.quick_row as f32 * 64.0 - 200.0).max(0.0);
+                let y = (self.quick_row as f32 * crate::view::dialog::QUICK_ROW - 200.0).max(0.0);
                 return Some(scroll_list("quick list", y));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),

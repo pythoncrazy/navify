@@ -10,6 +10,7 @@ use super::*;
 pub(super) const COVER_CAP: usize = 8 * 1024 * 1024;
 pub(super) const SIZES: [u32; 4] = [128, 192, 300, LARGE];
 pub const LARGE: u32 = 640;
+const BANNER: u32 = 1280;
 pub(super) const MEDIA_ART: f32 = 56.0;
 
 type Visible = Mutex<HashMap<String, String>>;
@@ -173,7 +174,7 @@ pub(super) fn decode(
     let paint = color.is_none() && size >= LARGE;
     let round = key.starts_with("o:");
     let (size, aspect) = match crate::api::crop(key) {
-        Some((tenths, _)) => (1280, Some(tenths / 10.0)),
+        Some((tenths, _)) => (BANNER, Some(tenths / 10.0)),
         None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
     };
     let plain = aspect.is_none() && !round;
@@ -247,6 +248,19 @@ pub(super) fn decode(
     Ok(cover)
 }
 
+fn read_colors(file: &Path) -> HashMap<String, Color> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    if text.len() > 1 << 20 {
+        let _ = std::fs::remove_file(file);
+    }
+    let parse = |line: &str| {
+        let (id, color) = line.strip_suffix('\n')?.rsplit_once(' ')?;
+        let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
+        Some((id.to_string(), Color::from_rgb8(r, g, b)))
+    };
+    text.split_inclusive('\n').filter_map(parse).collect()
+}
+
 async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
     static ONE: Semaphore = Semaphore::const_new(1);
     static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> =
@@ -260,19 +274,7 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
         let file = s.cover_file("", 0).with_file_name("colors");
         let mut colors = COLORS.lock().expect("color lock");
         if colors.0 != file {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            if text.len() > 1 << 20 {
-                let _ = std::fs::remove_file(&file);
-            }
-            let parse = |line: &str| {
-                let (id, color) = line.strip_suffix('\n')?.rsplit_once(' ')?;
-                let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
-                Some((id.to_string(), Color::from_rgb8(r, g, b)))
-            };
-            *colors = (
-                file.clone(),
-                text.split_inclusive('\n').filter_map(parse).collect(),
-            );
+            *colors = (file.clone(), read_colors(&file));
         }
         let mut added = String::new();
         let decode = |(key, raw): Loaded<Bytes>| {
