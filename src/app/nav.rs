@@ -13,6 +13,7 @@ pub(super) struct Warm {
 
 impl App {
     pub(super) fn nav(&mut self, route: String) -> Effect {
+        self.menu = None;
         if route == self.route {
             return None;
         }

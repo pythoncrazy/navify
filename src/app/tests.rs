@@ -2386,3 +2386,13 @@ async fn a_click_with_no_drag_starts_no_drag() {
         }
     }
 }
+
+#[test]
+fn a_menu_item_for_the_shown_page_closes_the_menu() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("profile".into()));
+    let pages = a.history.len();
+    let _ = a.update(Message::Menu(Box::new(MenuKind::User)));
+    let _ = a.update(Message::Nav("profile".into()));
+    assert!(a.menu.is_none() && a.history.len() == pages);
+}
