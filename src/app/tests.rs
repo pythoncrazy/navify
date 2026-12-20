@@ -4068,3 +4068,16 @@ async fn a_log_out_stops_the_cover_prefetch() {
         .expect("no panic");
     assert_eq!(asked.load(Relaxed), 6);
 }
+
+#[tokio::test]
+async fn a_saved_server_clears_the_login_form() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.take().expect("a session").server];
+    a.login = Login {
+        pass: "secret".into(),
+        error: "The server reported error 40: Wrong username or password.".into(),
+        ..Default::default()
+    };
+    send(&mut a, [Message::UseServer("x".into()), Message::LogOut]);
+    assert!(a.login.pass.is_empty() && a.login.error.is_empty());
+}

@@ -145,7 +145,7 @@ impl App {
         let saved = self.persist();
         let server = self.cfg.servers.iter().find(|s| s.id == id).cloned()?;
         let reset = self.reset();
-        (self.session, self.login.busy) = (Some(Session::new(server)), false);
+        (self.session, self.login) = (Some(Session::new(server)), Login::default());
         batch![reset, saved, self.open_session()]
     }
 
