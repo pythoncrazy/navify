@@ -3661,3 +3661,52 @@ fn the_search_tabs_without_song_rows_keep_no_hidden_selection() {
         assert!(a.queue.is_empty(), "{tab}");
     }
 }
+
+struct Offset(f32);
+
+impl iced::advanced::widget::operation::Scrollable for Offset {
+    fn snap_to(&mut self, _: iced::widget::operation::RelativeOffset<Option<f32>>) {}
+    fn scroll_to(&mut self, offset: AbsoluteOffset<Option<f32>>) {
+        self.0 = offset.y.unwrap_or(self.0);
+    }
+    fn scroll_by(&mut self, _: AbsoluteOffset, _: iced::Rectangle, _: iced::Rectangle) {}
+}
+
+#[tokio::test]
+async fn the_quick_search_keeps_the_chosen_row_in_view_in_a_small_window() {
+    use iced::futures::StreamExt;
+    use iced_test::{runtime::Action, selector::Candidate};
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    put(&mut a, "home", [albums(0..12), vec![], vec![], vec![]]);
+    let _ = a.update(key("C+K"));
+    let list = window_ui(&a).find(|found: Candidate<'_>| match found {
+        Candidate::Scrollable {
+            id,
+            bounds,
+            content_bounds,
+            ..
+        } if id == Some(&"quick list".into()) => Some((bounds, content_bounds)),
+        _ => None,
+    });
+    let (view, content) = list.expect("the quick list");
+    let mut at = Offset(0.0);
+    let steps = (1..12).map(|row| ("ArrowDown", row));
+    for (combo, row) in steps.chain([("ArrowDown", 0), ("ArrowUp", 11)]) {
+        let task = a.update(key(combo));
+        let mut actions = iced_test::runtime::task::into_stream(task).expect("a scroll");
+        while let Some(action) = actions.next().await {
+            if let Action::Widget(mut op) = action {
+                let shift = iced::Vector::new(0.0, at.0);
+                op.scrollable(Some(&"quick list".into()), view, content, shift, &mut at);
+            }
+        }
+        let top = row as f32 * crate::view::dialog::QUICK_ROW - at.0;
+        let bottom = top + crate::view::dialog::QUICK_ROW;
+        assert_eq!(a.quick_row, row);
+        assert!(
+            top.round() >= 0.0 && bottom.round() <= view.height.round(),
+            "{row} {top} {view:?}"
+        );
+    }
+}
