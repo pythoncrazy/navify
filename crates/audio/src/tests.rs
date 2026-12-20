@@ -260,6 +260,31 @@ fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     assert_eq!(read(&mut late), first);
 }
 
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_second_matroska_seek_before_a_read_finds_its_time() {
+    let noise = "anoisesrc=d=20:r=48000:a=0.2:seed=1";
+    let data = common::encode(noise, "-ac 2 -c:a flac -f matroska");
+    let url = common::proxy(move |req| common::part(&data, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let t = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let open = |at| Source::open(t.clone(), &io, at, Net::new(AHEAD)).expect("open");
+    let read = |s: &mut Source| {
+        let mut out = vec![0.0; 96_000];
+        assert_eq!(s.fill(&mut out, 48_000).expect("read"), 48_000);
+        out
+    };
+    let mut twice = open(13.0);
+    twice.seek(10.0).expect("seek");
+    assert!(read(&mut twice) == read(&mut open(10.0)));
+}
+
 #[tokio::test]
 async fn old_audio_does_not_undo_a_new_seek() {
     let (_commands, receiver) = std::sync::mpsc::channel();

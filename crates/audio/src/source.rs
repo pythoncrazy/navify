@@ -163,7 +163,11 @@ impl Source {
         let mut tracks = self.demux.tracks().iter();
         let track = tracks.find(|t| t.id == codec.track_id);
         let first = track.ok_or("invalid track")?.start_ts;
+        let mut queued = matroska && self.skip_until.is_some();
         let mut seek_before = |back: f64| -> Result<f64, Error> {
+            if std::mem::replace(&mut queued, matroska) {
+                let _ = self.demux.next_packet();
+            }
             if let Some(flac) = &self.flac {
                 let at;
                 (self.demux, at) = flac.seek((target * codec.rate).round())?;
