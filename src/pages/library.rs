@@ -50,11 +50,12 @@ fn album_grid(app: &App) -> Option<El<'_>> {
     Some(card_grid(app, albums.len(), card))
 }
 
+pub(super) const ALBUM_SORTS: [(&str, &str); 7] = pairs! {
+    "newest" => "Recently added", "recent" => "Recently played", "frequent" => "Most played",
+    "name" => "Name", "artist" => "Artist", "year" => "Year", "random" => "Random"
+};
+
 pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
-    const SORTS: [(&str, &str); 7] = pairs! {
-        "newest" => "Recently added", "recent" => "Recently played", "frequent" => "Most played",
-        "name" => "Name", "artist" => "Artist", "year" => "Year", "random" => "Random"
-    };
     let (head, cards) = if kind == "artists" {
         let artists = app.listed(&app.route, |(artists, _, _): &Trio| artists);
         let cards = artists.map(|a| card_grid(app, a.len(), |n| artist_card(app, a.at(n))));
@@ -62,7 +63,8 @@ pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
     } else {
         let sort = either(sort.is_empty(), "newest", sort);
         let chip = |(id, label)| theme::chip_btn(label, sort == id, go("albums", id));
-        let chips = Row::with_children(SORTS.map(chip)).spacing(8);
+        let chips = Row::with_children(ALBUM_SORTS.map(chip)).spacing(8);
+        let chips = chips.wrap().vertical_spacing(8);
         (down![16; bold("Albums", 32.0), chips], album_grid(app))
     };
     down![0; head.padding(Padding::new(PAD).top(72).bottom(0)).height(grid_y(app)), cards].into()

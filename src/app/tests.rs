@@ -2840,3 +2840,29 @@ fn the_radio_title_stays_left_with_no_stations() {
     });
     assert_eq!(lefts[0], lefts[1]);
 }
+
+#[test]
+fn the_album_sort_chips_wrap_in_a_narrow_pane() {
+    use iced::font::Weight::Medium;
+    for (width, panel) in [(800.0, 0), (1280.0, panel::PLAYING), (1280.0, 0)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.panel) = ((width, 800.0), panel);
+        let _ = a.update(Message::Nav("albums".into()));
+        put(
+            &mut a,
+            "albums",
+            (Vec::<Artist>::new(), albums(0..3), Vec::<Song>::new()),
+        );
+        let mut ui = window_ui(&a);
+        let head = 64.0 + crate::pages::grid_y(&a);
+        for label in ["Recently added", "Most played", "Random"] {
+            let at = ui.find(label).expect("a sort chip").bounds();
+            let full = crate::theme::width(label, 14.0, Medium);
+            let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
+            assert!(
+                fits && at.y + at.height <= head,
+                "{width} {label} {at:?} {head}"
+            );
+        }
+    }
+}

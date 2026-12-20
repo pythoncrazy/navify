@@ -99,6 +99,16 @@ pub fn grid_y(app: &App) -> f32 {
         "artists" => GRID_Y - 40.0,
         "discography" => GRID_Y - 16.0,
         "search" => 91.0,
+        "albums" => {
+            let (room, gap) = (app.main_w() - 2.0 * PAD, 8.0);
+            let chips = ALBUM_SORTS.map(|(_, label)| theme::width(label, 14.0, Medium) + 24.0);
+            let flow = |(lines, x): (f32, f32), chip: &f32| {
+                let next = x + gap + chip;
+                either(x >= 0.0 && next > room, (lines + 1.0, *chip), (lines, next))
+            };
+            let lines = chips.iter().fold((1.0, -gap), flow).0;
+            GRID_Y + (lines - 1.0) * (14.0 * 1.3 + 12.0 + gap)
+        }
         _ => GRID_Y,
     }
 }
