@@ -2,6 +2,9 @@ use super::*;
 use iced::widget::tooltip;
 use std::ops::RangeInclusive;
 
+const CONTROL: f32 = 271.0;
+const MIN_LABEL: f32 = 160.0;
+
 pub(super) fn devices(app: &App) -> Vec<(String, String)> {
     let found = app.data::<Vec<(String, String)>>("devices");
     let default = (String::new(), "System default".into());
@@ -35,7 +38,7 @@ fn choice_box<'a, T: Clone + Send + Sync + 'static>(
     let pick = pick.placeholder("The saved value is not available");
     let pick = pick.padding(Padding::from([7, 12]).left(16)).text_size(14);
     let pick = pick.style(theme::pick(false)).menu_style(theme::pick_menu);
-    wrap(pick.width(271), Mode::Pick)
+    wrap(pick.width(CONTROL), Mode::Pick)
 }
 
 fn number_box<'a>(
@@ -133,7 +136,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
         find: find.to_lowercase(),
         section: None,
         rows: Vec::new(),
-        narrow: app.pane_w() - 64.0 < 431.0,
+        narrow: app.pane_w() - 2.0 * 32.0 < MIN_LABEL + CONTROL,
     };
     macro_rules! number {
         ($label:expr, $field:ident, $range:expr, $unit:expr) => {
@@ -171,7 +174,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     toggle! { "Ask before you replace the queue", confirm_queue }
     let skip = text_input("live, remix, intro", &settings.queue_skip);
     let skip = skip.on_input(|words| set(|s, words| s.queue_skip = words, words));
-    let skip = skip.on_submit(Message::Noop).width(271);
+    let skip = skip.on_submit(Message::Noop).width(CONTROL);
     let skip = skip.style(theme::input([ELEVATED; 2], [GREY; 2], [0.0, 1.0], 4.0));
     let skip = skip.padding([7, 12]).size(14);
     form.line("Do not add songs with these words (use commas)", skip);
