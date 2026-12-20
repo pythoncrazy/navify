@@ -2819,3 +2819,24 @@ fn a_long_device_name_stays_in_the_connect_panel() {
         );
     }
 }
+
+#[test]
+fn the_radio_title_stays_left_with_no_stations() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("radio".into()));
+    let station: Song = item(json!({"id": "r", "name": "Station", "streamUrl": "http://x"}));
+    let lefts = [vec![station], vec![]].map(|stations| {
+        put(&mut a, "radio", stations);
+        let mut ui = window_ui(&a);
+        let pane = 16.0 + a.library_width();
+        let title = ui.find(|found: Candidate<'_>| match found {
+            Candidate::Text {
+                content, bounds, ..
+            } if content == "Radio stations" && bounds.x > pane => Some(bounds.x),
+            _ => None,
+        });
+        title.expect("the page title").round()
+    });
+    assert_eq!(lefts[0], lefts[1]);
+}
