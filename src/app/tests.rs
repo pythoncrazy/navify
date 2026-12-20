@@ -2408,3 +2408,27 @@ async fn back_to_search_does_not_use_the_offset_of_another_tab() {
     let _ = a.update(Message::Back);
     assert_eq!((a.search_tab, a.scrolls.get("search:x")), (0, None));
 }
+
+#[tokio::test]
+async fn a_submenu_opens_level_with_its_item() {
+    use iced::mouse::Event::CursorMoved;
+    let mut a = test_app();
+    let size = (1280.0, 800.0);
+    a.cfg.settings.window = size;
+    let _ = a.open_menu(MenuKind::Song(songs("a"), None));
+    let mut label_y = Vec::new();
+    for label in ["Add to playlist", "Rate"] {
+        let view = a.view(window::Id::unique());
+        let mut ui = iced_test::Simulator::with_size(Default::default(), size, view);
+        let bounds = ui.find(label).expect("a menu item").bounds();
+        let position = bounds.center();
+        ui.point_at(position);
+        ui.simulate([iced::Event::Mouse(CursorMoved { position })]);
+        ui.into_messages().for_each(|m| drop(a.update(m)));
+        label_y.push((bounds.y, a.menu.as_ref().expect("an open menu").sub_y));
+    }
+    let [(first, first_sub), (rate, rate_sub)] = label_y[..] else {
+        unreachable!()
+    };
+    assert_eq!(rate_sub - first_sub, rate - first);
+}

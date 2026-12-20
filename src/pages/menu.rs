@@ -396,7 +396,10 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
     let height = either(level == MAIN, height, height.min(400.0));
     let mut top = 0.0;
     let rows = items.into_iter().map(|item| {
-        let Some(item) = item else { return rule() };
+        let Some(item) = item else {
+            top += 1.0;
+            return rule();
+        };
         let at = top;
         top += ROW;
         let room = width - 36.0 - signs(&item);
