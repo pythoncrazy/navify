@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::Data;
 
-const PARAGRAPHS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
+const PARAGRAPHS: fn(char) -> bool = |c| matches!(c, '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
 
 fn normalize(value: &mut Value) {
     let map = match value {
