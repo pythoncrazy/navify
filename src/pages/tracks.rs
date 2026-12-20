@@ -21,8 +21,8 @@ pub struct Columns {
     pub(super) second: f32,
     pub(super) added: f32,
     pub(super) number: f32,
-    pub(super) length: f32,
-    pub(super) has_numbers: bool,
+    length: f32,
+    has_numbers: bool,
 }
 
 pub(super) fn in_album(app: &App) -> bool {
