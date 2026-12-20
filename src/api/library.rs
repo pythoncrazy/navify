@@ -315,8 +315,8 @@ impl Session {
 
     pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
         let (query, path) = (json!({"id": id}), ["directory", "child"]);
-        let (folder, songs) = self.list("getMusicDirectory", query, path).await?;
-        Ok((folder["name"].as_str().unwrap_or_default().into(), songs))
+        let (mut folder, songs) = self.list("getMusicDirectory", query, path).await?;
+        Ok((parse(folder["name"].take())?, songs))
     }
 
     pub async fn similar_songs(&self, id: &str, count: usize) -> Result<Vec<Song>> {

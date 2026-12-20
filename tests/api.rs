@@ -180,6 +180,12 @@ fn artist_text_shows_the_separate_artists() -> Result<()> {
     }
     let one = json!({"id": "s", "artist": "AC/DC", "artistId": "x"});
     assert_eq!(&*api::parse::<Song>(one)?.artist, "AC/DC");
+    let empty = json!({"id": "s", "artist": "A", "artistId": "x", "artists": []});
+    let artists = api::parse::<Song>(empty)?.artists;
+    assert_eq!(
+        (artists.len(), &*artists[0].id, &*artists[0].name),
+        (1, "x", "A")
+    );
     Ok(())
 }
 
@@ -479,4 +485,12 @@ fn local_search_preserves_rank_and_stable_ties() {
     assert_eq!(ids("cafe", 2), "fd");
     assert_eq!(ids("cafe x", 20), "a");
     assert!(ids("?!", 3).is_empty() && ids("cafe", 0).is_empty());
+}
+
+#[tokio::test]
+async fn a_folder_name_has_no_paragraph_marks() -> Result<()> {
+    let body = r#"{"subsonic-response":{"status":"ok","directory":{"name":"a\u2029\u05d0"}}}"#;
+    let s = fixture(false, move |_| ok(body));
+    assert_eq!(s.directory("d").await?.0, "a \u{5d0}");
+    Ok(())
 }

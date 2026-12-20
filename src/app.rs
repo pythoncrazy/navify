@@ -164,8 +164,6 @@ fn stoppable(task: Task<Message>, timer: &mut Timer) -> Task<Message> {
     task
 }
 
-static SEED: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
-
 type Receiver = Mutex<Option<UnboundedReceiver<Message>>>;
 static CH: LazyLock<(UnboundedSender<Message>, Receiver)> = LazyLock::new(|| {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();

@@ -65,24 +65,26 @@ impl Catalog {
         if let Some(order) = self.orders.borrow().get(key) {
             return Some(order.clone());
         }
-        use std::hash::BuildHasher;
+        use std::hash::{BuildHasher, RandomState};
+        static SEED: LazyLock<RandomState> = LazyLock::new(Default::default);
         let (artists, albums, songs) = &*self.data;
-        let (all_albums, all_songs) = (|| range(albums.len()), || range(songs.len()));
         let by = |key| Vec::clone(&self.order(key).expect("catalog order"));
-        let by_album = || self.songs_by_album.clone();
         let order = Arc::new(match key {
-            "songs:name" => by_text(songs, all_songs(), |s| (&s.title, false), |_| ()),
-            "songs:album" => by_text(songs, by_album(), |s| (&s.album, true), |_| ()),
-            "songs:artist" => by_text(songs, by("songs:album"), |s| (&s.artist, true), |_| ()),
+            "songs:name" => by_text(songs, range(songs.len()), |s| (&s.title, false)),
+            "songs:album" => by_text(songs, self.songs_by_album.clone(), |s| (&s.album, true)),
+            "songs:artist" => by_text(songs, by("songs:album"), |s| (&s.artist, true)),
             "songs:year" => by_key(songs, by("songs:album"), |s| s.year),
-            "songs:newest" => by_key(songs, all_songs(), |s| Reverse(&s.created)),
-            "songs:random" => by_key(songs, all_songs(), |s| SEED.hash_one(&s.id)),
-            "albums:newest" => by_key(albums, all_albums(), |a| Reverse(&a.created)),
-            "albums:name" => by_text(albums, all_albums(), |a| (&a.name, true), |_| ()),
-            "albums:artist" => by_text(albums, all_albums(), |a| (&a.artist, true), |a| a.year),
+            "songs:newest" => by_key(songs, range(songs.len()), |s| Reverse(&s.created)),
+            "songs:random" => by_key(songs, range(songs.len()), |s| SEED.hash_one(&s.id)),
+            "albums:newest" => by_key(albums, range(albums.len()), |a| Reverse(&a.created)),
+            "albums:name" => by_text(albums, range(albums.len()), |a| (&a.name, true)),
+            "albums:artist" => {
+                let by_year = by_key(albums, range(albums.len()), |a| a.year);
+                by_text(albums, by_year, |a| (&a.artist, true))
+            }
             "albums:year" => by_key(albums, by("albums:name"), |a| a.year),
-            "albums:random" => by_key(albums, all_albums(), |a| SEED.hash_one(&a.id)),
-            "artists" => by_text(artists, range(artists.len()), |a| (&a.name, true), |_| ()),
+            "albums:random" => by_key(albums, range(albums.len()), |a| SEED.hash_one(&a.id)),
+            "artists" => by_text(artists, range(artists.len()), |a| (&a.name, true)),
             _ => return None,
         });
         self.orders.borrow_mut().insert(key.into(), order.clone());
@@ -114,12 +116,7 @@ fn by_key<'a, T, K: Ord>(rows: &'a [T], mut order: Vec<u32>, key: impl Fn(&'a T)
     order
 }
 
-fn by_text<T, K: Ord>(
-    rows: &[T],
-    mut order: Vec<u32>,
-    field: impl Fn(&T) -> (&str, bool),
-    then: impl Fn(&T) -> K,
-) -> Vec<u32> {
+fn by_text<T>(rows: &[T], mut order: Vec<u32>, field: impl Fn(&T) -> (&str, bool)) -> Vec<u32> {
     let mut text = Vec::new();
     let mut ends = Vec::with_capacity(rows.len() + 1);
     ends.push(0u32);
@@ -146,11 +143,8 @@ fn by_text<T, K: Ord>(
         }
         ends.push(u32::try_from(text.len()).expect("catalog key size"));
     }
-    let key = |i: usize| {
-        let text = &text[ends[i] as usize..ends[i + 1] as usize];
-        (text, then(&rows[i]))
-    };
-    order.sort_by(|&a, &b| key(a as usize).cmp(&key(b as usize)));
+    let key = |i: u32| &text[ends[i as usize] as usize..ends[i as usize + 1] as usize];
+    order.sort_by(|&a, &b| key(a).cmp(key(b)));
     order
 }
 
@@ -218,7 +212,7 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
     }
     let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
     let mut found: Vec<Song> = found.cloned().collect();
-    found.sort_by_key(|s| (!hits[&*s.id].0, std::cmp::Reverse(s.play_count)));
+    found.sort_by_key(|s| (!hits[&*s.id].0, Reverse(s.play_count)));
     found.truncate(50);
     let mut shown = Vec::new();
     for song in &found {

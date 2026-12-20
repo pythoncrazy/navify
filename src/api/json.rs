@@ -25,7 +25,7 @@ fn normalize(value: &mut Value) {
             map.extend(roles.remove(role).map(|list| (key.to_string(), list)));
         }
     }
-    match ["artists", "artistId", "artist"].map(|key| map.get(key)) {
+    match ["artists", "artistId", "artist"].map(|key| map.get(key).filter(|v| **v != json!([]))) {
         [None, id, Some(Value::String(name))] if !name.is_empty() => {
             let id = id.and_then(Value::as_str).unwrap_or_default();
             map.insert("artists".into(), json!([{"id": id, "name": name}]));
