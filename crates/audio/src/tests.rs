@@ -773,3 +773,131 @@ fn a_transcoded_song_that_opens_past_its_end_ends() {
     let pcm = render(io, vec![track], 48_000, 6.5, 0.0).expect("an end and no error");
     assert!(pcm.is_empty());
 }
+
+#[test]
+fn a_next_song_that_cannot_open_fails_with_its_id() {
+    let old = flat_wav(4_800, 0x1000);
+    let url = common::proxy(move |req| match req.contains("/bad") {
+        true => common::part(&[b'x'; 9000], req),
+        false => common::part(&old, req),
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = |id: &str| Track {
+        id: id.into(),
+        url: format!("{url}{id}"),
+        gain: 1.0,
+        duration: 1.0,
+        ..Default::default()
+    };
+    for crossfade in [0.0, 1.0] {
+        let old = Source::open(track("old"), &io, 0.0, Net::new(AHEAD)).expect("open");
+        let mut mixer = Mixer::default();
+        (mixer.rate, mixer.current) = (48_000, Some(old));
+        mixer.next = Some(Preload::new(track("bad"), 0.0));
+        let mut chunk = [0.0; CHUNK * 2];
+        let event = loop {
+            while mixer
+                .next
+                .as_ref()
+                .is_some_and(|n| n.opening.is_some() && !n.is_open())
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            if let (_, Some(event)) = mixer.step(&io, &mut chunk, crossfade).expect("a step") {
+                break event;
+            }
+        };
+        let error = "Navify cannot play this audio format.".into();
+        assert_eq!(
+            event,
+            Event::Failed("bad".into(), error),
+            "crossfade {crossfade}"
+        );
+    }
+}
+
+#[test]
+fn a_next_song_that_breaks_at_its_first_read_fails_after_the_old_song() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    for crossfade in [0.0, 1.0] {
+        let (song, mut sent) = (flat_wav(4_800, 0x1000), 0);
+        let url = common::proxy(move |req| {
+            let (head, body) = common::part(&song, req);
+            if !req.contains("/bad") {
+                return (head, body);
+            }
+            let end = 100usize.saturating_sub(sent).min(body.len());
+            sent += end;
+            (head, body[..end].to_vec())
+        });
+        let track = |id: &str| Track {
+            id: id.into(),
+            url: format!("{url}{id}"),
+            gain: 1.0,
+            ..Default::default()
+        };
+        let old = Source::open(track("old"), &io, 0.0, Net::new(AHEAD)).expect("open");
+        let mut mixer = Mixer::default();
+        (mixer.rate, mixer.current) = (48_000, Some(old));
+        mixer.next = Some(Preload::new(track("bad"), 0.0));
+        let (mut chunk, mut frames) = ([0.0; CHUNK * 2], 0);
+        let event = loop {
+            while mixer
+                .next
+                .as_ref()
+                .is_some_and(|n| n.opening.is_some() && !n.is_open())
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let step = mixer.step(&io, &mut chunk, crossfade);
+            let step = step.unwrap_or_else(|e| panic!("crossfade {crossfade}: {e}"));
+            frames += step.0;
+            if let Some(event) = step.1 {
+                break event;
+            }
+        };
+        let error = "error decoding response body".into();
+        assert_eq!(
+            event,
+            Event::Failed("bad".into(), error),
+            "crossfade {crossfade}"
+        );
+        assert_eq!(frames, 4_800, "crossfade {crossfade}");
+    }
+}
+
+#[test]
+fn a_seek_before_the_failed_next_song_keeps_the_old_song() {
+    let wav = flat_wav(48_000, 0x1000);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let (commands, receiver) = std::sync::mpsc::channel();
+    let (events, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_turns, turn_receiver) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let mut engine =
+        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let source = Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("open");
+    (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
+    engine.marks.push_back(engine::Mark {
+        at: 120_000,
+        pos: None,
+        event: Some(Event::Failed("bad".into(), "down".into())),
+    });
+    shared.rate.store(48_000, Relaxed);
+    let seek = engine::Command::Seek(0.5, Turn { play: 0, seek: 1 });
+    commands.send(seek).expect("send");
+    engine.read_commands().expect("commands");
+    assert_eq!(sent.try_recv().ok(), None);
+    assert!(engine.mixer.current.is_some(), "The old song stays.");
+}

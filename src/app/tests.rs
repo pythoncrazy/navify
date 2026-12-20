@@ -3003,3 +3003,30 @@ async fn a_hover_opens_no_song_that_the_click_does_not_play() {
         assert_eq!(a.warm.opened.is_some(), opens, "mode {mode}");
     }
 }
+
+#[tokio::test]
+async fn a_next_song_that_fails_to_start_becomes_the_current_song() {
+    use navify_audio::Event::Failed;
+    let mut a = test_app();
+    let _ = a.update(Message::Play(songs("abcd"), 0, String::new(), 0.0));
+    a.position = 59.5;
+    let _ = a.audio_event(0, Failed("b".into(), "down".into()));
+    assert_eq!(
+        (playing(&a), a.position, a.playing, a.loaded),
+        ("b", 0.0, false, false)
+    );
+    assert!(
+        a.toast
+            .as_ref()
+            .is_some_and(|(_, note)| note.contains("down"))
+    );
+    let _ = a.update(Message::Toggle);
+    assert_eq!((playing(&a), a.position, a.playing), ("b", 0.0, true));
+    let _ = a.audio_event(0, Failed("c".into(), "down".into()));
+    let _ = a.update(Message::Next(true));
+    assert_eq!((playing(&a), a.playing), ("d", true));
+    let play = Message::Play(songs("abc"), 0, String::new(), 0.0);
+    send(&mut a, [play, Message::RemoveFromQueue(1)]);
+    let _ = a.audio_event(0, Failed("b".into(), "down".into()));
+    assert_eq!((playing(&a), a.playing), ("c", true));
+}

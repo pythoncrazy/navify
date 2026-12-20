@@ -160,7 +160,7 @@ impl Engine {
         let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
         while let Some(mut command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
             let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
-            let change = matches!(events.next(), Some(Event::Started(_) | Event::Ended));
+            let change = !matches!(events.next(), None | Some(Event::Error(_)));
             let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
             let previous_is_audible = kept && change && events.next().is_none();
             if previous_is_audible

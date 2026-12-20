@@ -51,6 +51,7 @@ pub enum Event {
     Started(String),
     Ended,
     Error(String),
+    Failed(String, String),
 }
 
 pub fn devices() -> Result<Vec<(String, String)>, String> {
