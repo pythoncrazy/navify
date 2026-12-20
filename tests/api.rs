@@ -494,3 +494,15 @@ async fn a_folder_name_has_no_paragraph_marks() -> Result<()> {
     assert_eq!(s.directory("d").await?.0, "a \u{5d0}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_play_queue_with_a_number_as_the_current_id_keeps_the_current_song() -> Result<()> {
+    let s = fixture(false, |_| {
+        let entries = json!([{"id": "7"}, {"id": "8"}, {"id": "9"}]);
+        let queue = json!({"current": 8, "position": 500, "entry": entries});
+        ok(&json!({"subsonic-response": {"status": "ok", "playQueue": queue}}).to_string())
+    });
+    let (songs, index, position) = s.play_queue().await?;
+    assert_eq!((songs.len(), index, position), (3, 1, 500));
+    Ok(())
+}
