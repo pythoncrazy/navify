@@ -65,7 +65,8 @@ impl Catalog {
         if let Some(order) = self.orders.borrow().get(key) {
             return Some(order.clone());
         }
-        use std::hash::BuildHasher;
+        use std::hash::{BuildHasher, RandomState};
+        static SEED: LazyLock<RandomState> = LazyLock::new(Default::default);
         let (artists, albums, songs) = &*self.data;
         let (all_albums, all_songs) = (|| range(albums.len()), || range(songs.len()));
         let by = |key| Vec::clone(&self.order(key).expect("catalog order"));
