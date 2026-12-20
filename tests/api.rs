@@ -180,6 +180,12 @@ fn artist_text_shows_the_separate_artists() -> Result<()> {
     }
     let one = json!({"id": "s", "artist": "AC/DC", "artistId": "x"});
     assert_eq!(&*api::parse::<Song>(one)?.artist, "AC/DC");
+    let empty = json!({"id": "s", "artist": "A", "artistId": "x", "artists": []});
+    let artists = api::parse::<Song>(empty)?.artists;
+    assert_eq!(
+        (artists.len(), &*artists[0].id, &*artists[0].name),
+        (1, "x", "A")
+    );
     Ok(())
 }
 
