@@ -234,7 +234,7 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
         let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
         shown.push(best_lyric(lines, query, &words));
     }
-    Ok(("Lyrics".to_string(), found, shown))
+    Ok((found, shown))
 }
 
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
@@ -250,7 +250,7 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let best = spans.rev().max_by_key(|&(n, (_, w))| score(n, w));
     let (first, best) = best.map(|(_, w)| w).unwrap_or_default();
     let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
-    let nth = (0..first).filter(|&n| fold(n) == fold(first)).count();
+    let copy = (0..first).filter(|&n| fold(n) == fold(first)).count();
     let text = join(best, " / ");
     let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
     let line: Vec<&str> = text.split(' ').collect();
@@ -270,8 +270,11 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
         let starts = |f: &String| words.iter().any(|w| f.starts_with(w));
         marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
     }
-    let marked = line.into_iter().map(String::from).zip(marks).collect();
-    (ms.map(|ms| ms / 1000.0), nth, marked)
+    LyricHit {
+        time: ms.map(|ms| ms / 1000.0),
+        copy,
+        words: line.into_iter().map(String::from).zip(marks).collect(),
+    }
 }
 
 impl App {

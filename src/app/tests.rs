@@ -2285,8 +2285,9 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
     assert_eq!(a.lyrics.status, "The lyrics of 5 songs are ready.");
     assert!(file.exists() && !left.exists());
-    let show = |(_, _, line): &LyricHit| {
-        let words = line
+    let show = |hit: &LyricHit| {
+        let words = hit
+            .words
             .iter()
             .map(|(word, hit)| either(*hit, format!("[{word}]"), word.clone()));
         words.collect::<Vec<_>>().join(" ")
@@ -2309,13 +2310,13 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         let key = format!("words:{words}");
         let t = a.request(&key, 0);
         drain(&mut a, t, |a| a.cache.contains_key(&key)).await;
-        let (_, songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
+        let (songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
         assert_eq!(ids(songs), found);
         assert_eq!(shown.iter().map(show).collect::<Vec<_>>().join(", "), lines);
     }
     let key = "words:old friend";
-    let (_, found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
-    assert_eq!((&*found[1].id, shown[1].0), ("d", Some(1.0)));
+    let (found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
+    assert_eq!((&*found[1].id, shown[1].time), ("d", Some(1.0)));
     a.cfg.settings.lyrics_offset = 0.25;
     let _ = a.update(task(move |a| a.play_line(key, 1, true)));
     assert!(playing(&a) == "d" && a.position == 1.25 && a.route == "lyrics");
@@ -2343,7 +2344,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     std::fs::write(&file, format!("{head}\n{rest}")).expect("a new head");
     let t = a.request("words:light", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:light")).await;
-    let (_, found, _) = a.data::<LyricHits>("words:light").expect("lyrics hits");
+    let (found, _) = a.data::<LyricHits>("words:light").expect("lyrics hits");
     assert_eq!(ids(found), "b");
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
     let t = a.request("words:my", 0);
@@ -2493,7 +2494,7 @@ async fn a_cache_clear_loads_the_lyrics_again() {
     drain_all(&mut a, t, |_| false).await;
     let t = a.request("words:hello", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:hello")).await;
-    let (_, found, _) = a.data::<LyricHits>("words:hello").expect("lyrics hits");
+    let (found, _) = a.data::<LyricHits>("words:hello").expect("lyrics hits");
     assert_eq!(ids(found), "a");
 }
 
@@ -3886,8 +3887,13 @@ async fn a_lyric_line_opens_the_lyrics_page_after_the_queue_question() {
     let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
     a.cfg.settings.confirm_queue = true;
     let _ = a.update(Message::Nav("search:x".into()));
-    let hit: LyricHit = (Some(2.0), 0, vec![("x".into(), true)]);
-    put(&mut a, "words:x", (String::new(), songs("a"), vec![hit]));
+    let words = vec![("x".into(), true)];
+    let hit = LyricHit {
+        time: Some(2.0),
+        copy: 0,
+        words,
+    };
+    put(&mut a, "words:x", (songs("a"), vec![hit]));
     for answer in [Message::MenuClose, Message::Confirm] {
         assert_eq!((queue(&a), a.route.as_str()), ("q".into(), "search:x"));
         let _ = a.update(task(|a| a.play_line("words:x", 0, true)));

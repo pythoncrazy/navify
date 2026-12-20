@@ -19,11 +19,17 @@ pub(super) type Page<T> = (Vec<T>, usize);
 pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
-pub(crate) type LyricHits = (String, Vec<Song>, Vec<LyricHit>);
-pub(crate) type LyricHit = (Option<f32>, usize, Vec<(String, bool)>);
+pub(crate) type LyricHits = (Vec<Song>, Vec<LyricHit>);
 pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
+
+#[derive(Clone)]
+pub(crate) struct LyricHit {
+    pub(crate) time: Option<f32>,
+    pub(crate) copy: usize,
+    pub(crate) words: Vec<(String, bool)>,
+}
 
 #[derive(Default)]
 pub(super) struct PlaylistView {
@@ -270,7 +276,7 @@ pub(super) fn song_list(page: &AnyData) -> Option<(&[Song], &str)> {
         Page<Song>, (songs, _) => (songs, "Songs");
         Trio, (_, _, songs) => (songs, "Search");
         (String, Vec<Song>), (name, songs) => (songs, name);
-        LyricHits, (name, songs, _) => (songs, name);
+        LyricHits, (songs, _) => (songs, "Lyrics");
         Vec<Song>, songs => (songs, "Popular");
         (Vec<Artist>, Vec<Song>), (_, songs) => (songs, "Top tracks");
     }

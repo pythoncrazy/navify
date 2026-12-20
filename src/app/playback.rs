@@ -221,9 +221,9 @@ impl App {
     }
 
     pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
-        let (source, songs, shown) = self.data::<LyricHits>(key)?.clone();
-        let (song, &(at, nth, ref words)) = (songs.get(row)?.clone(), shown.get(row)?);
-        let words = words.iter().map(|(word, _)| word.as_str());
+        let (songs, shown) = self.data::<LyricHits>(key)?.clone();
+        let (song, hit) = (songs.get(row)?.clone(), shown.get(row)?);
+        let words = hit.words.iter().map(|(word, _)| word.as_str());
         let text = words.collect::<Vec<_>>().join(" ");
         let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
         let lyrics = format!("lyrics:{}", song.id);
@@ -241,12 +241,12 @@ impl App {
             let lines: Vec<_> = lines.collect();
             let top = lines.iter().map(|l| l.1).max().filter(|top| top.1 > 0);
             let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
-            let time = match at {
+            let time = match hit.time {
                 Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
-                None => hits.clone().nth(nth).or_else(|| hits.next_back()),
+                None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
             };
             time.map(|time| (time as i64 - pane.offset) as f32 / 1000.0 + lag)
-        } else if all.is_none() && at.is_none() && wait {
+        } else if all.is_none() && hit.time.is_none() && wait {
             let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
             let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
             let load = |s: Session| async move { s.lyrics(&id).await };
@@ -258,7 +258,7 @@ impl App {
                 batch![put, same.then(|| a.play_line(&key, row, false)).flatten()]
             });
         } else {
-            at.map(|at| at + lag)
+            hit.time.map(|at| at + lag)
         };
         let at = at.map(|at| at.max(0.0));
         let free = self.modal.is_none();
@@ -266,7 +266,12 @@ impl App {
             let seek = at.and_then(|at| self.seek(at));
             batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
         } else {
-            self.handle(Message::Play(songs, row, source, at.unwrap_or(0.0)))
+            self.handle(Message::Play(
+                songs,
+                row,
+                "Lyrics".into(),
+                at.unwrap_or(0.0),
+            ))
         };
         if free && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
             let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);
