@@ -2139,6 +2139,18 @@ fn a_settings_paste_changes_only_the_given_settings() {
 }
 
 #[test]
+fn a_settings_paste_cannot_give_a_fixed_key_to_a_shortcut() {
+    let old = config::Settings::default();
+    for combo in "Tab Escape Enter Shift+Delete ArrowLeft Shift+ArrowUp".split(' ') {
+        let text = format!(r#"{{"keys": {{"toggle": "{combo}"}}}}"#);
+        let pasted = crate::pages::parse_settings(&text, &old);
+        assert!(pasted.is_err(), "{combo}");
+    }
+    let text = r#"{"keys": {"toggle": "Shift+ArrowRight", "seek_fwd": ""}}"#;
+    assert!(crate::pages::parse_settings(text, &old).is_ok());
+}
+
+#[test]
 fn a_shortcut_from_version_0_1_keeps_its_keys() {
     let text = r#"{"settings": {"keys": {"lib_find": "C+Alt+G"}}}"#;
     let cfg: Config = serde_json::from_str(text).expect("a config");

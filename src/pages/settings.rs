@@ -98,8 +98,8 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     combos.sort_unstable();
     combos.dedup();
     let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.0 != id));
-    if unknown || combos.len() < count {
-        return Err("Two shortcuts use the same keys, or a shortcut is not known.".into());
+    if unknown || combos.len() < count || combos.iter().any(|c| crate::app::fixed(c)) {
+        return Err("Two shortcuts use the same keys, or a shortcut is not known or fixed.".into());
     }
     (new.window, new.maximized) = (old.window, old.maximized);
     (new.shuffle, new.repeat) = (old.shuffle, old.repeat);
