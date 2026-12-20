@@ -248,7 +248,7 @@ fn selected(action: impl Fn(Vec<Song>, Message) -> Message + Send + Sync + 'stat
     })
 }
 
-fn playlist_items(app: &App, menu: &Menu) -> Items {
+fn add_to_playlist_items(app: &App, menu: &Menu) -> Items {
     let (route, skip) = match &menu.kind {
         MenuKind::Album(album) => (Some(format!("album:{}", album.id)), ""),
         MenuKind::Playlist(p) => (Some(format!("playlist:{}", p.id)), &*p.id),
@@ -265,7 +265,9 @@ fn playlist_items(app: &App, menu: &Menu) -> Items {
     let mut playlists = matching_playlists(app, &menu.find);
     playlists.retain(|(_, p)| app.edits(p) && &*p.id != skip);
     let mut items = vec![item(icon::PLUS, "New playlist", add(Id::from("")))];
-    items.extend(playlists.first().map(|_| None));
+    if !playlists.is_empty() {
+        items.push(None);
+    }
     let playlists = playlists.into_iter();
     items.extend(playlists.map(|(_, p)| item(None, &*p.name, add(p.id.clone()))));
     items
@@ -349,7 +351,7 @@ fn artist_items(app: &App, artist: &Artist) -> Items {
     vec![follow, radio, pin_item(app, "artist", &artist.id)]
 }
 
-fn own_playlist_items(app: &App, playlist: &Playlist) -> Items {
+fn playlist_items(app: &App, playlist: &Playlist) -> Items {
     let queue = Message::PlayPage(format!("playlist:{}", playlist.id), 2);
     let mut items = vec![item(icon::LISTPLUS, "Add to queue", queue), None];
     if app.owns(playlist) {
@@ -434,12 +436,12 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8) -> MenuPanel<'a> {
         MenuKind::Columns => return columns_menu(app),
         MenuKind::Song(s, _) if level == RATE && s.len() == 1 => return rating_menu(app, &s[0]),
         MenuKind::User => user_items(app),
-        _ if level == PLAYLISTS => playlist_items(app, menu),
+        _ if level == PLAYLISTS => add_to_playlist_items(app, menu),
         MenuKind::Song(..) if level == SLEEP => sleep_items(app),
         MenuKind::Song(songs, remove) => song_items(app, songs, remove.as_ref().map(|r| r.0)),
         MenuKind::Album(album) => album_items(app, album),
         MenuKind::Artist(artist) => artist_items(app, artist),
-        MenuKind::Playlist(playlist) => own_playlist_items(app, playlist),
+        MenuKind::Playlist(playlist) => playlist_items(app, playlist),
     };
     item_list(menu, level, items)
 }

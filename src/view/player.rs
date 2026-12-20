@@ -91,7 +91,7 @@ fn controls(app: &App) -> El<'_> {
 fn tools(app: &App, room: f32) -> El<'_> {
     let song = app.current_song();
     let glyph = |glyph| icon(glyph, 16.0);
-    let panel = |glyph: Text<'static>, panel: u8, label| {
+    let panel_btn = |glyph: Text<'static>, panel: u8, label| {
         bar_btn(glyph, app.panel == panel, label, Message::Panel(panel))
     };
     let on_lyrics = app.route == "lyrics";
@@ -102,7 +102,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     };
     let idle = either(hovered(app, "queue"), TEXT, SUB);
     let queue = glyph(icon::LINES).color(either(app.panel == panel::QUEUE, ACCENT, idle));
-    let queue = mouse_area(panel(queue, panel::QUEUE, "Queue"));
+    let queue = mouse_area(panel_btn(queue, panel::QUEUE, "Queue"));
     let pages = (!app.full).then(|| {
         let lyrics = song.map(|_| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
         row![lyrics, track_hover(queue, "queue".into())]
@@ -111,7 +111,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let has_device = free >= 56.0;
     let free = either(has_device, free, free + 36.0);
     let device = glyph(icon::DEVICE);
-    let device = has_device.then(|| panel(device, panel::DEVICES, "Connect to a device"));
+    let device = has_device.then(|| panel_btn(device, panel::DEVICES, "Connect to a device"));
     let volume = either(app.muted, 0.0, app.volume);
     let speaker = match volume {
         0.5.. => icon::VOL2,
