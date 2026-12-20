@@ -55,8 +55,7 @@ fn is_blank(id: &str) -> bool {
 }
 
 fn crop_of(id: &str) -> Option<&str> {
-    let (tenths, url) = id.strip_prefix('b')?.split_once(':')?;
-    tenths.parse::<f32>().is_ok().then_some(url)
+    crate::api::crop(id).map(|(_, url)| url)
 }
 
 fn superseded(id: &str, current: Option<&String>) -> bool {
@@ -170,10 +169,8 @@ pub(super) fn decode(
     static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
     let paint = color.is_none() && size >= LARGE;
     let round = key.starts_with("o:");
-    let banner = key.strip_prefix('b').and_then(|key| key.split_once(':'));
-    let banner = banner.and_then(|(tenths, _)| tenths.parse::<f32>().ok());
-    let (size, aspect) = match banner {
-        Some(tenths) => (1280, Some(tenths / 10.0)),
+    let (size, aspect) = match crate::api::crop(key) {
+        Some((tenths, _)) => (1280, Some(tenths / 10.0)),
         None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
     };
     let plain = aspect.is_none() && !round;

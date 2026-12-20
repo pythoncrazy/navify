@@ -98,13 +98,16 @@ pub fn prune(mut files: Vec<(PathBuf, SystemTime, u64)>, max_bytes: u64) -> u64 
     all - total
 }
 
+pub fn crop(key: &str) -> Option<(f32, &str)> {
+    let (tenths, id) = key.strip_prefix('b')?.split_once(':')?;
+    Some((tenths.parse().ok()?, id))
+}
+
 fn cover_id(key: &str) -> &str {
     if let Some(start) = key.find("https://") {
         return &key[start..];
     }
-    let banner = key.strip_prefix('b').and_then(|rest| rest.split_once(':'));
-    let banner = banner.filter(|(aspect, _)| aspect.parse::<f32>().is_ok());
-    let id = banner.map_or(key, |(_, id)| id);
+    let id = crop(key).map_or(key, |(_, id)| id);
     let id = id.strip_prefix("w:").unwrap_or(id);
     id.strip_prefix("o:").unwrap_or(id)
 }
