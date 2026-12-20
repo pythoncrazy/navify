@@ -176,6 +176,36 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
     none.padding(80).into()
 }
 
+fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
+    let (found, shown) = match app.data::<LyricHits>(words) {
+        Some((_, found, shown)) if !found.is_empty() => (found, shown),
+        Some(_) => return note("No lyrics contain these words.", 16.0, [0.0, PAD]),
+        None => return note(&app.lyrics.0, 16.0, [0.0, PAD]),
+    };
+    let columns = columns(app, true, false, found.len());
+    let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
+    let word = |(word, hit): &(String, bool)| {
+        let font = theme::figtree(either(*hit, Medium, Normal));
+        let word = span::<(), _>(format!("{word} ")).font(font);
+        word.color(either(*hit, TEXT, SUB))
+    };
+    let rows = found.iter().zip(shown).enumerate();
+    let rows = rows.map(|(n, (song, (_, _, line)))| {
+        let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
+        let lyric = container(lyric.size(14).line_height(1.4));
+        let key = words.to_string();
+        let jump = task(move |a| a.play_line(&key, n, true));
+        let lyrics = format!("lyrics:{}", song.id);
+        let load = task(move |a| a.request(&lyrics, 0));
+        let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
+        let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
+        let lyric = container(lyric).padding(padding::left(left).right(18).bottom(10));
+        down![0; track(app, song, n, words, columns), lyric].into()
+    });
+    let rows = Column::with_children(rows).padding([0.0, PAD]);
+    down![0; table_head(app, columns, 16.0), rows].into()
+}
+
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
     if find.is_empty() {
@@ -201,36 +231,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     };
     let none = |label: &'a str| note(label, 16.0, [0.0, PAD]);
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
-    let words = format!("words:{find}");
     let body: El = match app.search_tab {
-        5 => match app.data::<LyricHits>(&words) {
-            Some((_, found, shown)) if !found.is_empty() => {
-                let columns = columns(app, true, false, found.len());
-                let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
-                let word = |(word, hit): &(String, bool)| {
-                    let font = theme::figtree(either(*hit, Medium, Normal));
-                    let word = span::<(), _>(format!("{word} ")).font(font);
-                    word.color(either(*hit, TEXT, SUB))
-                };
-                let rows = found.iter().zip(shown).enumerate();
-                let rows = rows.map(|(n, (song, (_, _, line)))| {
-                    let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
-                    let lyric = container(lyric.size(14).line_height(1.4));
-                    let key = words.clone();
-                    let jump = task(move |a| a.play_line(&key, n, true));
-                    let lyrics = format!("lyrics:{}", song.id);
-                    let load = task(move |a| a.request(&lyrics, 0));
-                    let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
-                    let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
-                    let lyric = container(lyric).padding(padding::left(left).right(18).bottom(10));
-                    down![0; track(app, song, n, &words, columns), lyric].into()
-                });
-                let rows = Column::with_children(rows).padding([0.0, PAD]);
-                down![0; table_head(app, columns, 16.0), rows].into()
-            }
-            Some(_) => none("No lyrics contain these words."),
-            None => none(&app.lyrics.0),
-        },
+        5 => lyric_results(app, &format!("words:{find}")),
         0 if nothing => no_results(find),
         tab if counts[tab.min(4)] == 0 => none("There are no results to show."),
         1 => {
