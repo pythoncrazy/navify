@@ -43,16 +43,12 @@ impl App {
                 _ => (0, false),
             })
         });
-        let opened = handle.map(move |(hwnd, stays)| {
-            task(move |a| {
-                a.window.stays = stays;
-                a.opened(id, hwnd, minimize)
-            })
-        });
+        let opened = handle.map(move |handle| task(move |a| a.opened(id, handle, minimize)));
         opened.chain(scrolls)
     }
 
-    fn opened(&mut self, id: window::Id, hwnd: isize, minimize: bool) -> Effect {
+    fn opened(&mut self, id: window::Id, (hwnd, stays): (isize, bool), minimize: bool) -> Effect {
+        self.window.stays = stays;
         if self.window.id != Some(id) {
             return None;
         }
