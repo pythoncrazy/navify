@@ -3865,3 +3865,17 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
         .find(a.playlist_name.as_str())
         .expect("the new name");
 }
+
+#[test]
+fn a_shortcut_closes_the_open_menu() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    let _ = a.update(Message::Nav("songs".into()));
+    for combo in ["C+/", "C+A"] {
+        a.modal = None;
+        let _ = a.update(Message::RowMenu("songs".into(), 1));
+        assert!(a.menu.is_some(), "{combo}");
+        let _ = a.update(key(combo));
+        assert!(a.menu.is_none(), "{combo}");
+    }
+}
