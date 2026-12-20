@@ -24,7 +24,7 @@ mod pool;
 mod search;
 
 pub use {
-    covers::{THUMB, cache_dir, cache_files, prune},
+    covers::{THUMB, cache_dir, cache_files, crop, prune},
     json::parse,
     models::*,
     search::{Hay, find, fold, hay, rank},

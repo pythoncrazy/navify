@@ -185,7 +185,7 @@ fn item(icon: impl Into<Option<char>>, label: impl Into<String>, message: Messag
     Some(Item(icon.into(), label.into(), message, false))
 }
 
-fn opener(submenu: u8) -> Message {
+fn open_submenu(submenu: u8) -> Message {
     act(move |a| {
         let y = crate::app::cursor().1;
         let menu = a.menu.iter_mut().filter(|menu| menu.sub != submenu);
@@ -194,7 +194,7 @@ fn opener(submenu: u8) -> Message {
 }
 
 fn submenu(glyph: char, label: &str, level: u8) -> Option<Item> {
-    Some(Item(Some(glyph), label.into(), opener(level), true))
+    Some(Item(Some(glyph), label.into(), open_submenu(level), true))
 }
 
 fn pin_item(app: &App, kind: &str, id: &str) -> Option<Item> {
@@ -412,7 +412,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
         });
         let (first, last) = if is_user { (None, sign) } else { (sign, None) };
         let arrow = opens.then(|| icon(icon::PLAY, 12.0));
-        let enter = either(opens, message.clone(), opener(MAIN));
+        let enter = either(opens, message.clone(), open_submenu(MAIN));
         let entry = entry(across![12; first, label, last, arrow], message, ROW);
         match level {
             MAIN => mouse_area(entry).on_enter(enter).into(),

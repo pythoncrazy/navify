@@ -35,9 +35,9 @@ use self::wrap::Wrap;
 pub const SCROLL: &str = "main-scroll";
 pub const SIDE: &str = "side-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
-pub const PLAYER_BAR: f32 = 88.0;
+const PLAYER_BAR: f32 = 88.0;
 const TOP_BAR: f32 = 64.0;
-pub const LAYER: &str = "layer";
+const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
 const HINT: &str = "What do you want to play?";
 

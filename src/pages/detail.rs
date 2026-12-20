@@ -12,7 +12,7 @@ pub(super) struct Page<'a> {
     pub(super) tools: Vec<El<'a>>,
 }
 
-pub fn art_px(app: &App) -> f32 {
+pub(super) fn art_px(app: &App) -> f32 {
     (128.0 + (app.main_w() - 600.0) * 104.0 / 424.0).clamp(128.0, 232.0)
 }
 
@@ -59,7 +59,7 @@ pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input
     field.on_submit(submit)
 }
 
-pub fn find_field<'a>(hint: &str, find: &str, color: Color, radius: f32) -> Input<'a> {
+pub(super) fn find_field<'a>(hint: &str, find: &str, color: Color, radius: f32) -> Input<'a> {
     let field = text_input(hint, find).on_submit(Message::Noop).size(14);
     let field = field.icon(theme::glass(16.0, 8.0));
     field.style(theme::input([color; 2], [color; 2], [0.0; 2], radius))

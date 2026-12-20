@@ -40,7 +40,7 @@ pub struct Covers {
     pub(super) want: HashSet<CoverId>,
     pub(super) failed: HashSet<String>,
     pub wait: bool,
-    pub(super) disk: usize,
+    pub(super) disk_reads: usize,
     pub(super) frame: RefCell<Vec<CoverId>>,
     pub(super) shown: Vec<CoverId>,
     visible: Arc<Visible>,
@@ -55,8 +55,7 @@ fn is_blank(id: &str) -> bool {
 }
 
 fn crop_of(id: &str) -> Option<&str> {
-    let (tenths, url) = id.strip_prefix('b')?.split_once(':')?;
-    tenths.parse::<f32>().is_ok().then_some(url)
+    crate::api::crop(id).map(|(_, url)| url)
 }
 
 fn superseded(id: &str, current: Option<&String>) -> bool {
@@ -76,7 +75,7 @@ pub(super) fn larger_first(size: u32) -> impl Iterator<Item = u32> {
 impl Covers {
     pub(crate) fn loading(&self) -> bool {
         let missing = |(id, size): &CoverId| self.get(id, *size).is_none();
-        self.disk > 0 || self.frame.borrow().iter().any(missing)
+        self.disk_reads > 0 || self.frame.borrow().iter().any(missing)
     }
 
     fn entry(&self, id: &str) -> Option<&Entry> {
@@ -89,7 +88,7 @@ impl Covers {
         self.map.get(id).or_else(other)
     }
 
-    pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
+    pub(super) fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
         let slots = self.entry(id)?.slots.iter().zip(SIZES);
         let images = slots.filter_map(|(slot, px)| Some((px.abs_diff(size), slot.as_ref()?)));
         images.min_by_key(|x| x.0).map(|x| x.1.image.clone())
@@ -99,7 +98,7 @@ impl Covers {
         self.entry(id)?.color
     }
 
-    pub fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
+    pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
             let other = |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url);
@@ -170,10 +169,8 @@ pub(super) fn decode(
     static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
     let paint = color.is_none() && size >= LARGE;
     let round = key.starts_with("o:");
-    let banner = key.strip_prefix('b').and_then(|key| key.split_once(':'));
-    let banner = banner.and_then(|(tenths, _)| tenths.parse::<f32>().ok());
-    let (size, aspect) = match banner {
-        Some(tenths) => (1280, Some(tenths / 10.0)),
+    let (size, aspect) = match crate::api::crop(key) {
+        Some((tenths, _)) => (1280, Some(tenths / 10.0)),
         None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
     };
     let plain = aspect.is_none() && !round;
@@ -338,7 +335,7 @@ impl App {
         size.unwrap_or(LARGE)
     }
 
-    pub fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
+    pub(super) fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
         let album = self.catalog.as_ref().and_then(|c| c.album(id));
         album.map_or(id, |a| &*a.cover)
     }
@@ -398,7 +395,7 @@ impl App {
         drop(visible);
         let load = self.want_covers(&ids);
         self.covers.shown = ids;
-        self.covers.wait &= self.covers.disk > 0;
+        self.covers.wait &= self.covers.disk_reads > 0;
         load
     }
 
@@ -434,12 +431,12 @@ impl App {
         if wanted.is_empty() {
             return None;
         }
-        self.covers.disk += 1;
+        self.covers.disk_reads += 1;
         let visible = self.covers.visible.clone();
         let read = |s| read_covers(s, wanted);
         self.ask(read, move |a, (covers, missing)| {
-            a.covers.disk = a.covers.disk.saturating_sub(1);
-            a.covers.wait &= a.covers.disk > 0;
+            a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
+            a.covers.wait &= a.covers.disk_reads > 0;
             let shown = a.add_covers(covers);
             let load = missing.into_iter().filter_map(|(key, was_visible)| {
                 let visible = visible.clone();

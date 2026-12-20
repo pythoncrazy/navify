@@ -68,7 +68,7 @@ impl App {
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
         let window = self.full.then(|| self.set_full(false)).flatten();
         let discs = self.disc_load();
-        let system = || Task::batch([scan_devices(), self.disk(None)]);
+        let system = || Task::batch([scan_devices(), self.cache_size(None)]);
         let system = (route == "settings").then(system);
         batch![pages, window, discs, scroll, system]
     }

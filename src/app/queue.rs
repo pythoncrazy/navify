@@ -247,7 +247,7 @@ impl App {
         self.queue_edited()
     }
 
-    pub fn q_drop(&mut self) -> Effect {
+    pub(super) fn q_drop(&mut self) -> Effect {
         let (from, to) = self.queue_drag.take()?;
         let (first, last) = (from.min(to), from.max(to));
         if from == to || first <= self.index || last >= self.queue.len() {

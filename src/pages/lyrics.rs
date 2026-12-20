@@ -34,7 +34,7 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         return container(hint).center_x(Fill).into();
     };
     if song.url.is_empty()
-        && let Some(state) = state(app, &format!("lyrics:{}", song.id))
+        && let Some(state) = load_state(app, &format!("lyrics:{}", song.id))
     {
         return state;
     }

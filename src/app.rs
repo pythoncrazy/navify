@@ -141,8 +141,10 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
 
 static SAVES: AtomicU64 = AtomicU64::new(1);
 
-fn save_newest<E>(file: usize, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    const FILES: [&str; 4] = ["config", "index", "data", "order"];
     static SAVED: [Mutex<u64>; 4] = [const { Mutex::new(0) }; 4];
+    let file = FILES.iter().position(|f| *f == file).expect("a known file");
     let mut saved = SAVED[file].lock().expect("save lock");
     if n > *saved {
         save()?;
@@ -245,7 +247,7 @@ pub struct App {
     index_due: Option<Instant>,
     home_wait: Option<bool>,
 
-    pub player: Option<navify_audio::Player>,
+    player: Option<navify_audio::Player>,
     pub queue: Queue,
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,
@@ -253,7 +255,7 @@ pub struct App {
     pub queue_name: String,
     pub queue_page: String,
     pub playing: bool,
-    pub loaded: bool,
+    loaded: bool,
     pub position: f32,
     pub seek_preview: Option<f32>,
     pub volume: f32,
@@ -275,7 +277,7 @@ pub struct App {
     pub hidden: bool,
     pub full: bool,
 
-    pub stars: [HashMap<Id, bool>; 3],
+    stars: [HashMap<Id, bool>; 3],
     pub ratings: HashMap<Id, u8>,
     pub plays: HashMap<Id, u32>,
     writes: usize,
@@ -290,9 +292,9 @@ pub struct App {
     pub quick_row: usize,
 
     pub panel: u8,
-    pub drag: Option<u8>,
+    drag: Option<u8>,
     pub queue_drag: Option<(usize, usize)>,
-    pub(crate) queue_y: [Cell<f32>; 2],
+    queue_y: [Cell<f32>; 2],
     pub recent_tab: bool,
     pub lyric: bool,
     pub lib_filter: u8,
@@ -382,8 +384,8 @@ impl App {
             app.show()
         };
         app.covers.wait = !app.stale.is_empty();
-        let tasks = [app.disk(Some(300 << 20)), open].into_iter().chain(start);
-        (app, Task::batch(tasks))
+        let tasks = [app.cache_size(Some(300 << 20)), open];
+        (app, Task::batch(tasks.into_iter().chain(start)))
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
@@ -413,7 +415,7 @@ impl App {
             (saved.jwt, saved.native) = (jwt, native);
         }
         let (cfg, n) = (self.cfg.clone(), SAVES.fetch_add(1, Relaxed));
-        let save = move || save_newest(0, n, || cfg.save());
+        let save = move || save_newest("config", n, || cfg.save());
         blocking("Could not save the settings. ", save)
     }
 
@@ -468,7 +470,7 @@ impl App {
                 _ => return Ok(()),
             }
         };
-        blocking("Could not clear the cache. ", remove).chain(self.disk(None))
+        blocking("Could not clear the cache. ", remove).chain(self.cache_size(None))
     }
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
@@ -653,7 +655,7 @@ impl App {
         self.covers.frame.borrow_mut().clear();
         let body = crate::view::view(self);
         let new_covers = *self.covers.frame.borrow() != self.covers.shown;
-        let changed = new_covers || (self.covers.wait && self.covers.disk == 0);
+        let changed = new_covers || (self.covers.wait && self.covers.disk_reads == 0);
         let load = !self.hidden && self.session.is_some() && changed;
         let line = crate::pages::lyric_line(self);
         let mode = crate::view::Mode::Root(self.cfg.settings.smooth, line, load);

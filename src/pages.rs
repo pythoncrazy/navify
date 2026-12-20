@@ -33,11 +33,11 @@ pub use {panels::*, search::*, settings::*, tracks::*};
 
 type SongsPage = (Vec<Song>, usize);
 
-pub const PAD: f32 = 24.0;
+const PAD: f32 = 24.0;
 pub const PAGE: f32 = 1955.0;
 const GRID_Y: f32 = 184.0;
 pub const DIR_Y: f32 = 138.0;
-pub const BAR: f32 = 104.0;
+const BAR: f32 = 104.0;
 pub const HEAD: f32 = 54.0;
 const CARD_TEXT: f32 = 52.0;
 const LIKED: Color = color!(0x5038a0);
@@ -257,7 +257,7 @@ fn grid<'a>(
     container(list).padding(around).into()
 }
 
-fn state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
+fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
     if let Some(error) = app.data::<String>(key) {
         let title = bold("Could not load this page.", 24.0);
         let body = down![16; title, sub(error, 14.0), pill("Try again", task(App::retry))];
@@ -304,7 +304,7 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let is_search = matches!(kind, "search" | "genres");
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
     if (!is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some()))
-        && let Some(state) = state(app, &app.key_of(route))
+        && let Some(state) = load_state(app, &app.key_of(route))
     {
         return (state, None);
     }

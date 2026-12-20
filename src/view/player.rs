@@ -1,6 +1,6 @@
 use super::*;
 
-fn toggle<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message) -> El<'a> {
+fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message) -> El<'a> {
     let dot = theme::block(4, 4, ACCENT, 2.0);
     let dot = lit.then(|| container(dot).center_x(Fill).align_bottom(Fill));
     let content = stack![container(glyph).center(Fill), dot];
@@ -12,7 +12,7 @@ fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
     let on = app.is_starred(&song.id, song.starred);
     let label = either(on, "Remove from Liked Songs", "Add to Liked Songs");
     let like = Message::Star(SONG, vec![song.id.clone()], !on);
-    let like = || toggle(theme::saved(on, 16.0), false, label, like);
+    let like = || bar_btn(theme::saved(on, 16.0), false, label, like);
     let like = song.url.is_empty().then(like);
     let art = cover(app, &song.cover, 56.0, false);
     let title = theme::ulink(&*song.title, width, 14.0, Medium, TEXT, album_of(song));
@@ -69,11 +69,11 @@ fn controls(app: &App) -> El<'_> {
         _ => (icon::REPEAT1, "Disable repeat"),
     };
     let buttons = across![8;
-        toggle(glyph(icon::SHUFFLE), shuffles, shuffle, Message::Shuffle),
-        toggle(glyph(icon::PREV), false, "Previous", Message::Prev),
+        bar_btn(glyph(icon::SHUFFLE), shuffles, shuffle, Message::Shuffle),
+        bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
         container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, 8]),
-        toggle(glyph(icon::NEXT), false, "Next", Message::Next(true)),
-        toggle(glyph(repeat), app.repeat > 0, repeat_label, act(App::repeat))
+        bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),
+        bar_btn(glyph(repeat), app.repeat > 0, repeat_label, act(App::repeat))
     ];
     let progress = match song.filter(|s| s.url.is_empty()) {
         Some(song) => progress(app, song.duration),
@@ -92,7 +92,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let song = app.current_song();
     let glyph = |glyph| icon(glyph, 16.0);
     let panel = |glyph: Text<'static>, panel: u8, label| {
-        toggle(glyph, app.panel == panel, label, Message::Panel(panel))
+        bar_btn(glyph, app.panel == panel, label, Message::Panel(panel))
     };
     let on_lyrics = app.route == "lyrics";
     let flip_lyrics = match on_lyrics {
@@ -104,7 +104,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let queue = glyph(icon::LINES).color(either(app.panel == panel::QUEUE, ACCENT, idle));
     let queue = mouse_area(panel(queue, panel::QUEUE, "Queue"));
     let pages = (!app.full).then(|| {
-        let lyrics = song.map(|_| toggle(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
+        let lyrics = song.map(|_| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
         row![lyrics, track_hover(queue, "queue".into())]
     });
     let free = room - either(app.full, 108.0, 184.0);
@@ -119,7 +119,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
         _ => icon::MUTE,
     };
     let mute = either(app.muted, "Unmute", "Mute");
-    let mute = toggle(glyph(speaker), false, mute, act(|a| a.muted = !a.muted));
+    let mute = bar_btn(glyph(speaker), false, mute, act(|a| a.muted = !a.muted));
     let volume = slider(0.0..=1.0, volume, Message::Volume).step(0.01f32);
     let volume = volume.width(free.min(93.0)).style(theme::seek);
     let volume = mouse_area(volume).on_scroll(|delta| match delta {
@@ -129,7 +129,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let label = either(app.full, "Exit full screen", "Full screen");
     let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
     let full = match app.full || song.is_some() {
-        true => toggle(full, false, label, task(|a| a.set_full(!a.full))),
+        true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
         false => El::from(container(full.color(SUB.scale_alpha(0.3))).center(32)),
     };
     across![0; pages, device, mute, volume, Space::new().width(8), full].into()
