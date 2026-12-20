@@ -364,8 +364,11 @@ impl App {
         self.covers.get(id, size)
     }
 
-    pub(super) fn prefetch(&self) -> Effect {
+    pub(super) fn prefetch(&mut self) -> Effect {
         use iced::futures::{StreamExt, stream};
+        if self.prefetch.is_some() {
+            return None;
+        }
         let (s, catalog) = (self.session.clone()?, self.catalog.as_ref()?);
         let (disk, data) = (s.clone(), catalog.data.clone());
         let missing = off(move || {
@@ -382,7 +385,8 @@ impl App {
             covers.for_each_concurrent(6, download).await;
             crate::api::trim();
         };
-        Some(Task::perform(load, |()| Message::Noop))
+        let load = Task::perform(load, |()| act(|a| a.prefetch = None));
+        Some(stoppable(load, &mut self.prefetch))
     }
 
     pub fn lead_artist(&self) -> Option<&str> {

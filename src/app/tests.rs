@@ -4017,3 +4017,54 @@ async fn song_radio_asks_before_it_loads_and_replaces_the_queue() {
     drain_all(&mut a, t, |a| queue(a) == "rs").await;
     assert!(a.modal.is_none() && playing(&a) == "r");
 }
+
+#[tokio::test]
+async fn a_new_index_check_keeps_the_running_cover_prefetch() {
+    let url = serve_bytes(|_| ("200 OK", "image/jpeg", vec![1]));
+    let mut a = server_app(url, true);
+    let covers = (0..3).map(|id| json!({"id": id.to_string(), "coverArt": format!("k{id}")}));
+    a.catalog = catalog(item(covers.collect()), vec![]);
+    let first = a.prefetch();
+    assert!(first.is_some() && a.prefetch().is_none());
+    let t = first.expect("a prefetch");
+    drain_all(&mut a, t, |a| a.prefetch.is_none()).await;
+    assert!(a.prefetch().is_some());
+}
+
+#[tokio::test]
+async fn a_log_out_stops_the_cover_prefetch() {
+    use iced::futures::StreamExt;
+    let (asked, open) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (count, gate) = (asked.clone(), open.clone());
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        while !gate.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ("200 OK", "image/jpeg", vec![1])
+    });
+    let mut a = server_app(url, true);
+    a.session.as_mut().expect("a session").server.id = "prefetch".into();
+    let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("prefetch"));
+    let covers = (0..30).map(|id| json!({"id": id.to_string(), "coverArt": format!("c{id}")}));
+    a.catalog = catalog(item(covers.collect()), vec![]);
+    let mut load = iced_test::runtime::task::into_stream(a.prefetch().expect("a prefetch"));
+    let load =
+        tokio::spawn(
+            async move { while load.as_mut().expect("a stream").next().await.is_some() {} },
+        );
+    let limit = Instant::now() + Duration::from_secs(5);
+    while asked.load(Relaxed) < 6 && Instant::now() < limit {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(a.update(Message::LogOut));
+    open.store(true, Relaxed);
+    tokio::time::timeout(Duration::from_secs(5), load)
+        .await
+        .expect("an end")
+        .expect("no panic");
+    assert_eq!(asked.load(Relaxed), 6);
+}
