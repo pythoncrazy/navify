@@ -63,8 +63,7 @@ pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
     } else {
         let sort = either(sort.is_empty(), "newest", sort);
         let chip = |(id, label)| theme::chip_btn(label, sort == id, go("albums", id));
-        let chips = Row::with_children(ALBUM_SORTS.map(chip)).spacing(8);
-        let chips = chips.wrap().vertical_spacing(8);
+        let chips = theme::chips(ALBUM_SORTS.map(chip));
         (down![16; bold("Albums", 32.0), chips], album_grid(app))
     };
     down![0; head.padding(Padding::new(PAD).top(72).bottom(0)).height(grid_y(app)), cards].into()

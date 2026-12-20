@@ -4,7 +4,7 @@ use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::overlay::menu;
 use iced::widget::button::Status;
-use iced::widget::{Button, Container, Space, Text, button, container, text};
+use iced::widget::{Button, Container, Row, Space, Text, button, container, text};
 use iced::widget::{pick_list, scrollable, slider, text_input};
 use iced::{Background, Border, Color, Element, Font, Length, Padding, Theme, color};
 
@@ -380,6 +380,23 @@ pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
     let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);
     let style = solid(shades, either(on, BG, TEXT));
     press(txt(label, 14.0), [6, 12], style, message).into()
+}
+
+const CHIP_GAP: f32 = 8.0;
+
+pub fn chips<'a>(chips: impl IntoIterator<Item = El<'a>>) -> Container<'a, Message> {
+    let chips = Row::with_children(chips).spacing(CHIP_GAP).wrap();
+    container(chips.vertical_spacing(CHIP_GAP))
+}
+
+pub fn chips_wrap_h(labels: &[&str], room: f32) -> f32 {
+    let flow = |(lines, x): (f32, f32), label: &&str| {
+        let chip = width(label, 14.0, Weight::Medium) + 2.0 * 12.0;
+        let next = x + CHIP_GAP + chip;
+        either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
+    };
+    let lines = labels.iter().fold((1.0, -CHIP_GAP), flow).0;
+    (lines - 1.0) * (14.0 * LINE + 2.0 * 6.0 + CHIP_GAP)
 }
 
 pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -> container::Style {

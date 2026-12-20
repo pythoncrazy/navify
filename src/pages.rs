@@ -99,27 +99,15 @@ pub fn grid_y(app: &App) -> f32 {
         "artists" => GRID_Y - 40.0,
         "discography" => GRID_Y - 16.0,
         "search" => {
-            let left = ((app.main_w() - search::WIDTH) / 2.0).max(PAD);
-            let tabs = &search::TABS[..either(app.cfg.settings.lyrics_search, 6, 5)];
-            91.0 + chip_lines(tabs, app.main_w() - left - PAD)
+            let (tabs, left) = search_tabs(app);
+            91.0 + theme::chips_wrap_h(tabs, app.main_w() - left - PAD)
         }
         "albums" => {
             let sorts = ALBUM_SORTS.map(|(_, label)| label);
-            GRID_Y + chip_lines(&sorts, app.main_w() - 2.0 * PAD)
+            GRID_Y + theme::chips_wrap_h(&sorts, app.main_w() - 2.0 * PAD)
         }
         _ => GRID_Y,
     }
-}
-
-fn chip_lines(labels: &[&str], room: f32) -> f32 {
-    let gap = 8.0;
-    let flow = |(lines, x): (f32, f32), label: &&str| {
-        let chip = theme::width(label, 14.0, Medium) + 24.0;
-        let next = x + gap + chip;
-        either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
-    };
-    let lines = labels.iter().fold((1.0, -gap), flow).0;
-    (lines - 1.0) * (14.0 * theme::LINE + 12.0 + gap)
 }
 
 fn fade<'a>(top: Color, height: f32, body: impl Into<El<'a>>) -> El<'a> {
