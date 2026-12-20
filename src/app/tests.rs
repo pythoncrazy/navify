@@ -3805,3 +3805,17 @@ fn a_playlist_with_the_search_name_is_the_top_result_of_all() {
     let (_, song) = text_with(&mut window_ui(&a), "Trip on the road");
     assert!(list.y < song.y, "{list:?} {song:?}");
 }
+
+#[test]
+fn the_lyrics_chip_asks_for_no_lyrics_before_they_are_ready() {
+    for (indexed, loading) in [(false, false), (true, true), (true, false)] {
+        let mut a = test_app();
+        a.cfg.settings.lyrics_search = true;
+        a.catalog = catalog(vec![], songs("ab")).filter(|_| indexed);
+        a.lyrics.head = either(loading, "a lyrics load", "").into();
+        let _ = a.update(Message::Nav("search:x".into()));
+        let _ = a.show_tab(LYRICS_TAB);
+        let asked = a.pending.contains("words:x#0");
+        assert_eq!(asked, indexed && !loading, "{indexed} {loading}");
+    }
+}
