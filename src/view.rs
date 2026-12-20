@@ -300,11 +300,12 @@ fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
 }
 
 fn search_bar(app: &App) -> El<'_> {
+    const WIDTH: f32 = 474.0;
     let empty = app.search_text.is_empty();
     let is_open = app.route.starts_with("search");
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
-    let width = (app.view_size().0 - 272.0).min(474.0);
+    let width = (app.view_size().0 - 272.0).min(WIDTH);
     let field = big_search(&app.search_text, "search", 0)
         .on_submit(task(|a| a.update(Message::Search(a.search_text.clone()))))
         .style(style)
@@ -322,7 +323,7 @@ fn search_bar(app: &App) -> El<'_> {
     let tools = right_center(tools.padding(padding::right(16)));
     let field = stack![mouse_area(field).on_release(click), tools].clip(true);
     let keys = app.binding("search");
-    let shown = empty && width == 474.0 && !keys.is_empty();
+    let shown = empty && width == WIDTH && !keys.is_empty();
     let keys = shown.then(|| keycaps(&key_label(keys), 14.0, SUB));
     let left = 62.0 + theme::width(HINT, 16.0, Medium);
     let keys = container(keys).padding(padding::left(left)).center_y(48);
@@ -435,11 +436,8 @@ fn full_screen(app: &App) -> El<'_> {
 fn main_page(app: &App) -> El<'_> {
     let (page, sticky) = pages::route(app);
     let (old_y, old_height) = app.scroll();
-    let every = either(
-        app.route.starts_with("discography:"),
-        app.row_h(),
-        pages::SCROLL_STEP,
-    );
+    let discography = app.route.starts_with("discography:");
+    let every = either(discography, app.row_h(), pages::SCROLL_STEP);
     let steps = [
         pages::grid_y(app) - 120.0,
         pages::hero_h(app) - 24.0,
