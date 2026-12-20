@@ -1591,7 +1591,10 @@ fn lyrics_follow_the_position() {
     a.lyric = false;
     assert_eq!(lyric_line(&a), usize::MAX - 1);
     let _ = a.update(Message::Seek(1.6));
-    assert_eq!(state(&a), (1, Some(1000)));
+    assert_eq!(state(&a), (1, Some(2408)));
+    let _ = a.update(Message::Nav("home".into()));
+    assert_eq!(state(&a), (usize::MAX, Some(2408)));
+    let _ = a.update(Message::Nav("lyrics".into()));
     a.position = 5.0;
     assert_eq!(state(&a), (2, None));
 }

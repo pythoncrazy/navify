@@ -99,10 +99,6 @@ pub fn lyric_wait(app: &App) -> Option<u64> {
     let (_, line, true, Some(wait)) = lyric_place(app, app.current_song()?)? else {
         return None;
     };
-    let wait = wait + 8;
-    if wait > 1250 || app.route != "lyrics" {
-        return Some(1000);
-    }
     let next_line = line.map_or(0, |n| n + 1) as u64;
-    Some(wait.max(250) as u64 & !1 | next_line & 1)
+    Some((wait + 8).max(250) as u64 & !1 | next_line & 1)
 }

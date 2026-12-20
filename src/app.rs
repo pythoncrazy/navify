@@ -720,7 +720,7 @@ impl App {
             })
         });
         let lyrics = self.route == "lyrics" || self.panel == panel::PLAYING;
-        let visible = self.playing && !self.hidden && lyrics;
+        let visible = self.playing && !self.hidden && !self.full && lyrics;
         let wait = || crate::pages::lyric_wait(self);
         let tick = visible.then(wait).flatten().map(|ms| {
             iced::time::every(Duration::from_millis(ms)).map(|_| act(|a| a.position = a.pos()))
