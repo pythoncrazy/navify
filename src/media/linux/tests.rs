@@ -7,7 +7,9 @@ use crate::power::tests::{Bus, bus, channel};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn service() -> (Bus, MediaControls, Connection) {
+fn service(
+    handler: impl Fn(MediaControlEvent) + Send + 'static,
+) -> (Bus, MediaControls, Connection) {
     let bus = bus();
     let config = PlatformConfig {
         display_name: "navify",
@@ -15,7 +17,7 @@ fn service() -> (Bus, MediaControls, Connection) {
         hwnd: None,
     };
     let mut controls = MediaControls::new(config).expect("the media controls");
-    let serve = controls.serve(channel(&bus.1), |_| {});
+    let serve = controls.serve(channel(&bus.1), handler);
     serve.expect("the media controls start");
     let client = Connection::from(channel(&bus.1));
     (bus, controls, client)
@@ -23,7 +25,7 @@ fn service() -> (Bus, MediaControls, Connection) {
 
 #[test]
 fn a_status_that_does_not_change_sends_no_signal() {
-    let (_bus, mut controls, client) = service();
+    let (_bus, mut controls, client) = service(|_| {});
     let (tx, signals) = mpsc::channel();
     let rule = MatchRule::new().with_path(PATH);
     client.add_match_no_cb(&rule.match_str()).expect("a match");
@@ -54,7 +56,7 @@ fn a_status_that_does_not_change_sends_no_signal() {
 #[test]
 fn the_player_names_its_desktop_entry() {
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
-    let (_bus, _controls, client) = service();
+    let (_bus, _controls, client) = service(|_| {});
     let player = client.with_proxy("org.mpris.MediaPlayer2.navify", PATH, WAIT);
     let read = |name| -> String {
         let value = player.get("org.mpris.MediaPlayer2", name);
@@ -68,4 +70,19 @@ fn the_player_names_its_desktop_entry() {
     let entry = std::fs::read_to_string(&file).expect("the desktop entry");
     let name = format!("\nName={}\n", read("Identity"));
     assert!(entry.contains(&name), "{name} is not in {file}");
+}
+
+#[test]
+fn a_seek_of_zero_does_nothing() {
+    let (tx, events) = mpsc::channel();
+    let (_bus, _controls, client) = service(move |event| drop(tx.send(event)));
+    let player = client.with_proxy("org.mpris.MediaPlayer2.navify", PATH, WAIT);
+    for offset in [0, 1_000_000_i64] {
+        let () = player
+            .method_call(PLAYER, "Seek", (offset,))
+            .expect("a seek");
+    }
+    let event = events.recv_timeout(WAIT).expect("an event");
+    let second = MediaControlEvent::SeekBy(Forward, Duration::from_secs(1));
+    assert_eq!(format!("{event:?}"), format!("{second:?}"));
 }

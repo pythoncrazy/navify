@@ -344,8 +344,10 @@ fn register(state: Shared) -> Crossroads {
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, state, (offset,): (i64,)| {
             let direction = if offset > 0 { Forward } else { Backward };
-            let offset = Duration::from_micros(offset.unsigned_abs());
-            (lock(state).handler)(MediaControlEvent::SeekBy(direction, offset));
+            let time = Duration::from_micros(offset.unsigned_abs());
+            if offset != 0 {
+                (lock(state).handler)(MediaControlEvent::SeekBy(direction, time));
+            }
             Ok(())
         });
         let set_position = |_: &mut _, state: &mut Shared, (track, at): (dbus::Path, i64)| {
