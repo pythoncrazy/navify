@@ -212,7 +212,7 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
     }
     let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
     let mut found: Vec<Song> = found.cloned().collect();
-    found.sort_by_key(|s| (!hits[&*s.id].0, std::cmp::Reverse(s.play_count)));
+    found.sort_by_key(|s| (!hits[&*s.id].0, Reverse(s.play_count)));
     found.truncate(50);
     let mut shown = Vec::new();
     for song in &found {
