@@ -89,7 +89,7 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
 }
 
 pub fn lyric_line(app: &App) -> usize {
-    let follows = app.route == "lyrics" && app.cfg.settings.lyrics_follow;
+    let follows = app.route == "lyrics" && !app.full && app.cfg.settings.lyrics_follow;
     let song = app.current_song().filter(|_| follows);
     match song.and_then(|song| lyric_place(app, song)) {
         Some((_, line, true, _)) if app.lyric => line.unwrap_or(0),

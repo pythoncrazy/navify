@@ -1743,6 +1743,26 @@ fn lines_with_the_same_time_are_all_current() {
 }
 
 #[test]
+fn the_lyrics_follow_starts_again_after_full_screen() {
+    use crate::pages::{LYRIC_OFF, lyric_line};
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: [(Some(1000), "a".into()), (Some(2000), "b".into())].into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    a.position = 2.5;
+    assert_eq!(lyric_line(&a), 1);
+    let _ = a.set_full(true);
+    assert_eq!(lyric_line(&a), LYRIC_OFF);
+    let _ = a.set_full(false);
+    assert_eq!(lyric_line(&a), 1);
+}
+
+#[test]
 fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;
