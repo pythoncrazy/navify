@@ -141,8 +141,10 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
 
 static SAVES: AtomicU64 = AtomicU64::new(1);
 
-fn save_newest<E>(file: usize, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    const FILES: [&str; 4] = ["config", "index", "data", "order"];
     static SAVED: [Mutex<u64>; 4] = [const { Mutex::new(0) }; 4];
+    let file = FILES.iter().position(|f| *f == file).expect("a known file");
     let mut saved = SAVED[file].lock().expect("save lock");
     if n > *saved {
         save()?;
@@ -413,7 +415,7 @@ impl App {
             (saved.jwt, saved.native) = (jwt, native);
         }
         let (cfg, n) = (self.cfg.clone(), SAVES.fetch_add(1, Relaxed));
-        let save = move || save_newest(0, n, || cfg.save());
+        let save = move || save_newest("config", n, || cfg.save());
         blocking("Could not save the settings. ", save)
     }
 
