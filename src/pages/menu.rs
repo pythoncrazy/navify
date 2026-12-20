@@ -11,7 +11,7 @@ const SLEEP: u8 = 3;
 type MenuPanel<'a> = (El<'a>, Size);
 type Change = fn(&mut Settings, bool);
 type Items = Vec<Option<Item>>;
-struct Item(Option<char>, String, Message, bool);
+struct Item(Option<char>, String, Message, u8);
 
 fn panel<'a>(content: impl Into<El<'a>>, radius: f32, width: f32, height: f32) -> MenuPanel<'a> {
     let content = container(content).padding(4).width(width).height(height);
@@ -182,19 +182,11 @@ fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
 }
 
 fn item(icon: impl Into<Option<char>>, label: impl Into<String>, message: Message) -> Option<Item> {
-    Some(Item(icon.into(), label.into(), message, false))
-}
-
-fn open_submenu(submenu: u8) -> Message {
-    act(move |a| {
-        let y = crate::app::cursor().1;
-        let menu = a.menu.iter_mut().filter(|menu| menu.sub != submenu);
-        menu.for_each(|menu| (menu.sub, menu.sub_y) = (submenu, y));
-    })
+    Some(Item(icon.into(), label.into(), message, MAIN))
 }
 
 fn submenu(glyph: char, label: &str, level: u8) -> Option<Item> {
-    Some(Item(Some(glyph), label.into(), open_submenu(level), true))
+    Some(Item(Some(glyph), label.into(), Message::Noop, level))
 }
 
 fn pin_item(app: &App, kind: &str, id: &str) -> Option<Item> {
@@ -384,7 +376,7 @@ fn own_playlist_items(app: &App, playlist: &Playlist) -> Items {
 fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
     let is_user = matches!(menu.kind, MenuKind::User);
     let part = |on: bool| either(on, 28.0, 0.0);
-    let signs = |Item(glyph, _, _, opens): &Item| part(*opens) + part(glyph.is_some());
+    let signs = |Item(glyph, _, _, opens): &Item| part(*opens > MAIN) + part(glyph.is_some());
     let label_width = |item: &Item| theme::width(&item.1, 14.0, Medium) + 37.0 + signs(item);
     let widths = items.iter().flatten().map(label_width);
     let least = either(is_user, 328.0, 250.0);
@@ -400,8 +392,11 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
     let rows = items.len() - lines + usize::from(find.is_some());
     let height = rows as f32 * ROW + lines as f32 + AROUND;
     let height = either(level == MAIN, height, height.min(400.0));
+    let mut top = 0.0;
     let rows = items.into_iter().map(|item| {
         let Some(item) = item else { return rule() };
+        let at = top;
+        top += ROW;
         let room = width - 36.0 - signs(&item);
         let Item(glyph, label, message, opens) = item;
         let label = ell(label, room, 14.0, Medium).width(Fill);
@@ -411,8 +406,12 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
             _ => icon(glyph, 16.0).into(),
         });
         let (first, last) = if is_user { (None, sign) } else { (sign, None) };
-        let arrow = opens.then(|| icon(icon::PLAY, 12.0));
-        let enter = either(opens, message.clone(), open_submenu(MAIN));
+        let arrow = (opens > MAIN).then(|| icon(icon::PLAY, 12.0));
+        let enter = act(move |a| {
+            let menu = a.menu.iter_mut().filter(|menu| menu.sub != opens);
+            menu.for_each(|menu| (menu.sub, menu.sub_y) = (opens, at));
+        });
+        let message = either(opens > MAIN, enter.clone(), message);
         let entry = entry(across![12; first, label, last, arrow], message, ROW);
         match level {
             MAIN => mouse_area(entry).on_enter(enter).into(),

@@ -379,8 +379,7 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
         let (sub, size) = pages::menu(app, menu, menu.sub);
         let fits = x + width + size.width + 4.0 <= view_width;
         let left = x + either(fits, width - 4.0, 4.0 - size.width);
-        let row = ((menu.sub_y - y - 4.0) / 40.0).floor();
-        let top = (y + row * 40.0).min(max_y - size.height).max(GAP);
+        let top = (y + menu.sub_y).min(max_y - size.height).max(GAP);
         container(shield(sub, Message::Noop)).padding(padding::top(top).left(left.max(GAP)))
     });
     let panel = container(shield(panel, Message::Noop)).padding(padding::top(y).left(x));
