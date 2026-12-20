@@ -27,6 +27,7 @@ pub struct Shared {
     pub broken: AtomicBool,
     pub rate: AtomicU32,
     pub heard: AtomicU64,
+    pub read: AtomicU64,
     pub lag: AtomicU64,
     pub flush_to: AtomicU64,
     pub next_event: AtomicU64,

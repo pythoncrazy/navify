@@ -348,6 +348,49 @@ async fn old_audio_does_not_undo_a_new_seek() {
 }
 
 #[test]
+fn a_new_next_song_keeps_the_audio_that_the_device_did_not_read() {
+    let mut wav = [&b"RIFF"[..], &(36 + 19_200u32).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    wav.extend([&b"data"[..], &19_200u32.to_le_bytes()].concat());
+    wav.resize(wav.len() + 19_200, 0);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let (commands, receiver) = std::sync::mpsc::channel();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (_turns, turn_receiver) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let mut engine =
+        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let source = Source::open(track.clone(), &io, 0.0, Net::new(AHEAD)).expect("open");
+    (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
+    engine.marks.push_back(engine::Mark {
+        at: 120_000,
+        pos: None,
+        event: Some(Event::Ended),
+    });
+    shared.rate.store(48_000, Relaxed);
+    shared.set_pos(59.4, 0);
+    shared.lag.store(24_000, Relaxed);
+    shared.read.store(4_800, Relaxed);
+    shared.paused.store(true, Relaxed);
+    commands
+        .send(engine::Command::Next(Some(track)))
+        .expect("send");
+    engine.read_commands().expect("commands");
+    assert_eq!(shared.pos.get(), 59.4 + 0.05);
+}
+
+#[test]
 fn an_interrupted_open_keeps_the_next_track() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let _runtime = rt.enter();

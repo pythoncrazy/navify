@@ -19,7 +19,7 @@ pub enum Command {
 }
 
 #[derive(Default)]
-struct Batch {
+pub(super) struct Batch {
     play: Option<(Preload, Option<Source>)>,
     seek: Option<f32>,
     warm_rate: u32,
@@ -62,7 +62,7 @@ pub struct Engine {
     turns: watch::Receiver<Turn>,
     turn: Turn,
     device: Device,
-    mixer: Mixer,
+    pub(super) mixer: Mixer,
     paused: bool,
     pub(super) marks: VecDeque<Mark>,
 }
@@ -153,7 +153,7 @@ impl Engine {
         self.mixer.current = moved.and_then(|source| source.map_err(|e| self.fail(e)).ok());
     }
 
-    fn read_commands(&mut self) -> Option<Batch> {
+    pub(super) fn read_commands(&mut self) -> Option<Batch> {
         let mut batch = Batch::default();
         let paused = self.shared.paused.load(Relaxed);
         let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
@@ -173,8 +173,11 @@ impl Engine {
                     source.track.gain = next.gain;
                     continue;
                 }
-                let lag = self.shared.lag.load(Relaxed) as f32 / 2.0 / self.mixer.rate as f32;
-                let seek = Command::Seek(self.shared.now() + lag, self.turn);
+                let shared = &self.shared;
+                let [read, base] = [&shared.read, &shared.pos_base].map(|a| a.load(Relaxed));
+                let at = shared.pos.get()
+                    + read.saturating_sub(base) as f32 / 2.0 / self.mixer.rate as f32;
+                let seek = Command::Seek(at, self.turn);
                 queued = Some(std::mem::replace(&mut command, seek));
             }
             match command {
@@ -307,6 +310,7 @@ impl Engine {
         match Output::open(&self.device.id, rate, &self.shared, &self.events) {
             Ok(mut output) => {
                 self.shared.heard.store(0, Relaxed);
+                self.shared.read.store(0, Relaxed);
                 self.shared.flush_to.store(0, Relaxed);
                 output.running = self.mixer.current.is_none();
                 if output.running

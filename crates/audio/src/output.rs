@@ -144,6 +144,7 @@ impl Speaker {
         let heard = self.read.saturating_sub(lag);
         self.shared.lag.store(lag, Relaxed);
         self.shared.heard.store(heard, Relaxed);
+        self.shared.read.store(self.read, Relaxed);
         if self.read > before && self.samples.slots() < half_ring
             || heard >= self.shared.next_event.load(Relaxed)
         {
