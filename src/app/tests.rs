@@ -1116,7 +1116,11 @@ async fn a_restart_keeps_the_shuffle_order() {
     (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
     let _disk = DISK.lock().await;
     let save = a.save();
-    drain(&mut a, save, |_| false).await;
+    let saved = |_: &App| {
+        let order = super::cache::read_snapshot::<(u64, Vec<u32>)>("order", "x", 0);
+        order.is_some_and(|o| o.data.1 == [2, 4, 0, 1, 3])
+    };
+    drain(&mut a, save, saved).await;
     (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
     let restore = a.restore();
     drain(&mut a, restore, |a| !a.queue.is_empty()).await;
@@ -1136,8 +1140,9 @@ async fn the_lyrics_stay_on_disk_after_a_restart() {
     };
     put(&mut a, "lyrics:e", vec![lyrics]);
     let save = a.save();
-    drain(&mut a, save, |_| false).await;
-    let pages = super::cache::load_pages("x").expect("saved pages");
+    let saved = |_: &App| super::cache::load_pages("x").filter(|p| p.contains_key("lyrics:e"));
+    drain(&mut a, save, |a| saved(a).is_some()).await;
+    let pages = saved(&a).expect("saved pages");
     let (_, page) = &pages["lyrics:e"];
     let saved = page
         .downcast_ref::<Vec<crate::api::Lyrics>>()
