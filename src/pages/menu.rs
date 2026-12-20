@@ -262,11 +262,8 @@ fn playlist_items(app: &App, menu: &Menu) -> Items {
         MenuKind::Playlist(p) => (Some(format!("playlist:{}", p.id)), &*p.id),
         _ => (None, ""),
     };
-    let add = |playlist: Id| match &route {
-        Some(route) => {
-            let route = route.clone();
-            task(move |a| a.add_page(route.clone(), playlist.clone()))
-        }
+    let add = |playlist: Id| match route.clone() {
+        Some(route) => task(move |a| a.add_page(route.clone(), playlist.clone())),
         None => selected(move |songs, _| match &songs[..] {
             _ if !playlist.is_empty() => Message::AddToPlaylist(playlist.clone(), song_ids(songs)),
             [song] => Message::CreatePlaylist(song.title.to_string(), song_ids(songs)),
