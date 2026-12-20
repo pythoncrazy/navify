@@ -116,7 +116,10 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
     };
     b.method("GetLayout", args, ("revision", "layout"), layout);
     let args = ("ids", "propertyNames");
-    let group = move |_: &mut _, _: &mut _, (ids, _): (Ids, Vec<String>)| {
+    let group = move |_: &mut _, _: &mut _, (mut ids, _): (Ids, Vec<String>)| {
+        if ids.is_empty() {
+            ids = (0..=MENU.len() as i32).collect();
+        }
         Ok((ids.into_iter().filter_map(properties).collect::<Vec<_>>(),))
     };
     b.method("GetGroupProperties", args, ("properties",), group);
@@ -136,3 +139,6 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
     let outputs = ("updatesNeeded", "idErrors");
     b.method("AboutToShowGroup", ("ids",), outputs, about_group);
 }
+
+#[cfg(test)]
+mod tests;
