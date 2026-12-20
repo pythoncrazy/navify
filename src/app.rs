@@ -180,7 +180,7 @@ pub enum Message {
     Nav(String),
     Back,
     Forward,
-    Scrolled(f32, f32, f32),
+    Scrolled(f32, f32),
     Search(String),
     Play(Vec<Song>, usize, String, f32),
     PlayQueue(usize),
@@ -562,7 +562,7 @@ impl App {
                 self.history_at = history_at;
                 self.show()
             }
-            Message::Scrolled(offset, height, content) => self.scrolled(offset, height, content),
+            Message::Scrolled(offset, height) => self.scrolled(offset, height),
             Message::Search(text) => self.search(text),
             Message::Warm(route) => self.warm_page(route),
             Message::Panel(panel) => {

@@ -68,21 +68,15 @@ impl App {
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
         let window = self.full.then(|| self.set_full(false)).flatten();
-        let discs = self.disc_load();
+        let near = self.load_near();
         let system = || Task::batch([scan_devices(), self.cache_size(None)]);
         let system = (route == "settings").then(system);
-        batch![pages, window, discs, scroll, system]
+        batch![pages, window, near, scroll, system]
     }
 
-    pub(super) fn scrolled(&mut self, offset: f32, height: f32, content: f32) -> Effect {
-        let (key, row_h) = (self.route.clone(), self.row_h() as usize);
-        let old = self.scrolls.insert(key.clone(), (offset, height));
-        let (old_offset, old_height) = old.unwrap_or_default();
-        let moved = old_offset as usize / row_h != offset as usize / row_h || old_height != height;
-        let near_end = content > 0.0 && offset + height * 3.0 >= content;
-        let next = self.next_offset(&key).filter(|_| near_end);
-        let more = next.and_then(|offset| self.request(&key, offset));
-        batch![more, moved.then(|| self.disc_load())]
+    pub(super) fn scrolled(&mut self, offset: f32, height: f32) -> Effect {
+        self.scrolls.insert(self.route.clone(), (offset, height));
+        Some(self.load_near())
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {

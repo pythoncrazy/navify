@@ -537,7 +537,7 @@ impl App {
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
-        batch![index, pages, banner, self.disc_load()]
+        batch![index, pages, banner, self.load_near()]
     }
 
     pub(super) fn trim_cache(&mut self) {
@@ -604,8 +604,14 @@ impl App {
         Task::perform(off(scan), done)
     }
 
-    pub fn disc_load(&mut self) -> Task<Message> {
-        self.request_all(crate::pages::disc_keys(self))
+    pub fn load_near(&mut self) -> Task<Message> {
+        let key = self.key_of(&self.route);
+        let (offset, view) = self.scroll();
+        let near = |rows: &usize| offset + view * 3.0 >= crate::pages::rows_end(self, *rows);
+        let next = self.next_offset(&key).filter(near);
+        let more = next.and_then(|rows| self.request(&key, rows));
+        let discs = self.request_all(crate::pages::disc_keys(self));
+        Task::batch(more.into_iter().chain([discs]))
     }
 
     pub fn key_of(&self, route: &str) -> String {

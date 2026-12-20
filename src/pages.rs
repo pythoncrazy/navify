@@ -112,6 +112,14 @@ pub fn grid_y(app: &App) -> f32 {
     }
 }
 
+pub fn rows_end(app: &App, rows: usize) -> f32 {
+    if route_kind(app) == "songs" {
+        return list_y(app) + rows as f32 * app.row_h();
+    }
+    let (columns, width) = app.grid();
+    grid_y(app) + rows.div_ceil(columns) as f32 * (width + CARD_TEXT)
+}
+
 fn fade<'a>(top: Color, height: f32, body: impl Into<El<'a>>) -> El<'a> {
     let stops = [(0.0, top), (1.0, theme::PANEL)];
     back(&stops, Some(height), centered(body))

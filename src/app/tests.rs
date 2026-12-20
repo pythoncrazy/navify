@@ -2667,7 +2667,7 @@ async fn back_to_search_does_not_use_the_offset_of_another_tab() {
     let _ = a.update(Message::Nav("search:x".into()));
     let _ = a.show_tab(1);
     a.at.set(900.0);
-    let _ = a.update(Message::Scrolled(900.0, 600.0, 3000.0));
+    let _ = a.update(Message::Scrolled(900.0, 600.0));
     let _ = a.update(Message::Nav("settings".into()));
     let _ = a.update(Message::Back);
     assert_eq!((a.search_tab, a.scrolls.get("search:x")), (0, None));
@@ -3512,4 +3512,44 @@ async fn the_genres_from_the_server_are_in_name_order_as_from_the_index() {
     let genres: &Vec<crate::api::Genre> = a.data("genres").expect("the genres");
     let names: Vec<_> = genres.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["Jazz", "Pop", "rock"]);
+}
+
+#[tokio::test]
+async fn a_tall_window_loads_the_pages_that_fill_it_with_no_scroll() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let offset = head
+            .split(['?', '&', ' '])
+            .find_map(|p| p.strip_prefix("offset="));
+        let offset: usize = offset.and_then(|n| n.parse().ok()).expect("an offset");
+        log.lock().expect("a log").push(offset);
+        let ids = offset..(offset + PAGE).min(250);
+        let albums: Vec<_> = ids.map(|n| json!({"id": n.to_string()})).collect();
+        let list = json!({"status": "ok", "albumList2": {"album": albums}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let all = &[0, 100, 200, 250][..];
+    let cases = [
+        (800.0, false, &[0][..]),
+        (4000.0, false, &[0, 100]),
+        (8000.0, false, all),
+    ];
+    for (height, index, sent) in cases.into_iter().chain([(8000.0, true, &[][..])]) {
+        let mut a = server_app(url.clone(), false);
+        a.cfg.settings.window = (1280.0, height);
+        a.catalog = catalog(albums(0..250), vec![]).filter(|_| index);
+        put(&mut a, "lib", lib(vec![], vec![]));
+        asked.lock().expect("a log").clear();
+        let t = a.update(Message::Nav("albums".into()));
+        drain_all(&mut a, t, |_| false).await;
+        assert_eq!(*asked.lock().expect("a log"), sent, "{height} {index}");
+    }
+    for (height, more) in [(800.0, false), (2400.0, true)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.route) = ((1280.0, height), "songs".into());
+        let rows = (0..PAGE).map(|n| song(&n.to_string())).collect::<Vec<_>>();
+        loaded(&mut a, "songs", (rows, 500_usize));
+        assert_eq!(a.pending.contains("songs#100"), more, "{height}");
+    }
 }
