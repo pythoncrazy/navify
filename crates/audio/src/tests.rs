@@ -495,25 +495,26 @@ fn a_jump_after_a_broken_download_loads_the_new_place() {
     drop(stop);
 }
 
+fn sine_wav(from: f64) -> Vec<u8> {
+    let frames = ((6.0 - from) * 48_000.0) as u32;
+    let mut out = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
+    out.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    out.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
+    for n in 0..frames {
+        let t = from + f64::from(n) / 48_000.0;
+        let v = ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16;
+        out.extend([v.to_le_bytes(), v.to_le_bytes()].concat());
+    }
+    out
+}
+
 #[test]
 fn a_broken_transcoded_stream_opens_again_at_the_position() {
-    let wav = |from: f64| {
-        let frames = ((6.0 - from) * 48_000.0) as u32;
-        let mut out = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
-        out.extend(
-            [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
-                .map(u32::to_le_bytes)
-                .concat(),
-        );
-        out.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
-        for n in 0..frames {
-            let t = from + f64::from(n) / 48_000.0;
-            let v = ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16;
-            out.extend([v.to_le_bytes(), v.to_le_bytes()].concat());
-        }
-        out
-    };
-    let whole = wav(0.0);
+    let whole = sine_wav(0.0);
     let url = common::proxy(move |req| match req.split("timeOffset=").nth(1) {
         None => {
             let head = format!(
@@ -524,7 +525,7 @@ fn a_broken_transcoded_stream_opens_again_at_the_position() {
         }
         Some(rest) => {
             let at = rest.split([' ', '&']).next().expect("an offset");
-            let rest = wav(at.parse().expect("a time"));
+            let rest = sine_wav(at.parse().expect("a time"));
             (
                 format!(
                     "200 OK\r\nConnection: close\r\nContent-Length: {}",
@@ -703,4 +704,44 @@ fn a_late_crossfade_ends_with_the_old_song() {
     let io = (rt.handle().clone(), common::client());
     let pcm = render(io, tracks.into(), 48_000, 0.98, 1.0).expect("render");
     assert!(largest_step(&pcm) < 0.01, "step {}", largest_step(&pcm));
+}
+
+#[test]
+fn a_broken_transcoded_stream_opens_again_during_a_crossfade() {
+    let (old, mut first) = (flat_wav(96_000, 0x2000), true);
+    let url = common::proxy(move |req| {
+        if req.contains("/old") {
+            return common::part(&old, req);
+        }
+        let at = req.split("timeOffset=").nth(1);
+        let at = at.map_or(0.0, |at| {
+            at.split([' ', '&'])
+                .next()
+                .expect("an offset")
+                .parse()
+                .expect("a time")
+        });
+        let mut new = sine_wav(at);
+        let head = format!(
+            "200 OK\r\nConnection: close\r\nContent-Length: {}",
+            new.len()
+        );
+        if std::mem::take(&mut first) {
+            new.truncate(96_044);
+        }
+        (head, new)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let tracks =
+        [("old", 2.0, false), ("new", 6.0, true)].map(|(name, duration, transcoded)| Track {
+            url: format!("{url}{name}"),
+            gain: 1.0,
+            duration,
+            transcoded,
+            ..Default::default()
+        });
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, tracks.into(), 48_000, 0.0, 1.0).expect("the new song opens again");
+    let secs = pcm.len() as f32 / 2.0 / 48_000.0;
+    assert!((secs - 7.0).abs() < 0.05, "{secs} s");
 }
