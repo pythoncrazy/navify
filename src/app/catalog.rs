@@ -68,24 +68,22 @@ impl Catalog {
         use std::hash::{BuildHasher, RandomState};
         static SEED: LazyLock<RandomState> = LazyLock::new(Default::default);
         let (artists, albums, songs) = &*self.data;
-        let (all_albums, all_songs) = (|| range(albums.len()), || range(songs.len()));
         let by = |key| Vec::clone(&self.order(key).expect("catalog order"));
-        let by_album = || self.songs_by_album.clone();
         let order = Arc::new(match key {
-            "songs:name" => by_text(songs, all_songs(), |s| (&s.title, false)),
-            "songs:album" => by_text(songs, by_album(), |s| (&s.album, true)),
+            "songs:name" => by_text(songs, range(songs.len()), |s| (&s.title, false)),
+            "songs:album" => by_text(songs, self.songs_by_album.clone(), |s| (&s.album, true)),
             "songs:artist" => by_text(songs, by("songs:album"), |s| (&s.artist, true)),
             "songs:year" => by_key(songs, by("songs:album"), |s| s.year),
-            "songs:newest" => by_key(songs, all_songs(), |s| Reverse(&s.created)),
-            "songs:random" => by_key(songs, all_songs(), |s| SEED.hash_one(&s.id)),
-            "albums:newest" => by_key(albums, all_albums(), |a| Reverse(&a.created)),
-            "albums:name" => by_text(albums, all_albums(), |a| (&a.name, true)),
+            "songs:newest" => by_key(songs, range(songs.len()), |s| Reverse(&s.created)),
+            "songs:random" => by_key(songs, range(songs.len()), |s| SEED.hash_one(&s.id)),
+            "albums:newest" => by_key(albums, range(albums.len()), |a| Reverse(&a.created)),
+            "albums:name" => by_text(albums, range(albums.len()), |a| (&a.name, true)),
             "albums:artist" => {
-                let by_year = by_key(albums, all_albums(), |a| a.year);
+                let by_year = by_key(albums, range(albums.len()), |a| a.year);
                 by_text(albums, by_year, |a| (&a.artist, true))
             }
             "albums:year" => by_key(albums, by("albums:name"), |a| a.year),
-            "albums:random" => by_key(albums, all_albums(), |a| SEED.hash_one(&a.id)),
+            "albums:random" => by_key(albums, range(albums.len()), |a| SEED.hash_one(&a.id)),
             "artists" => by_text(artists, range(artists.len()), |a| (&a.name, true)),
             _ => return None,
         });
