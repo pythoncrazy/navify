@@ -10,7 +10,8 @@ use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transfor
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. A partial redraw thus keeps the covers that are on screen but
 // outside the damage area. Full-size pixels are dropped after each frame,
-// because a window at rest draws no next frame.
+// because a window at rest draws no next frame. A new entry reads only the
+// image size, so a layout decodes no pixels for images off the screen.
 const AGE: u64 = 30;
 
 #[derive(Debug, Default)]
@@ -124,10 +125,17 @@ impl Pipeline {
 impl Cache {
     fn entry(&mut self, handle: &Handle) -> Result<&mut Entry, Error> {
         let load = || {
-            let pixels = decode(handle)?;
+            let (size, pixels) = match handle {
+                Handle::Rgba { width, height, .. } => (Size::new(*width, *height), None),
+                Handle::Bytes(_, bytes) => (measure(bytes)?, None),
+                Handle::Path(..) => {
+                    let pixels = decode(handle)?;
+                    (Size::new(pixels.width(), pixels.height()), Some(pixels))
+                }
+            };
             Some(Entry {
-                size: Size::new(pixels.width(), pixels.height()),
-                pixels: Some(pixels),
+                size,
+                pixels,
                 scaled: Vec::new(),
                 keep: false,
             })
@@ -189,6 +197,21 @@ fn smooth(opacity: f32) -> PixmapPaint {
         opacity,
         ..Default::default()
     }
+}
+
+// The same size as `decode` gives: EXIF orientations 5 to 8 turn the image.
+fn measure(bytes: &[u8]) -> Option<Size<u32>> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    let (width, height) = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
+    let exif = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes));
+    let field = exif.ok().and_then(|exif| {
+        let field = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
+        field.value.get_uint(0)
+    });
+    Some(match field {
+        Some(5..=8) => Size::new(height, width),
+        _ => Size::new(width, height),
+    })
 }
 
 fn decode(handle: &Handle) -> Option<Pixmap> {

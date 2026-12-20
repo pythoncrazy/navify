@@ -12,6 +12,13 @@ impl App {
         scroll.unwrap_or((0.0, self.view_size().1 - BARS))
     }
 
+    pub fn list_window(&self, top: f32) -> (f32, f32) {
+        let (offset, view) = self.scroll();
+        let step = crate::pages::SCROLL_STEP;
+        let start = (offset / step).floor() * step;
+        (start - top, view + step)
+    }
+
     pub fn scale(&self) -> f32 {
         self.cfg.settings.zoom
     }
