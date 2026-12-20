@@ -687,3 +687,20 @@ fn a_gain_change_does_not_make_a_step_in_the_sound() {
     assert!(largest_step(&pcm) < 0.01, "step {}", largest_step(&pcm));
     assert!((pcm[pcm.len() - 1] - 0.25).abs() < 1e-3);
 }
+
+#[test]
+fn a_late_crossfade_ends_with_the_old_song() {
+    let songs = [0x4000, 0x2000].map(|level| flat_wav(48_000, level));
+    let url =
+        common::proxy(move |req| common::part(&songs[usize::from(req.contains("/new"))], req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let tracks = ["old", "new"].map(|name| Track {
+        url: format!("{url}{name}"),
+        gain: 1.0,
+        duration: 1.0,
+        ..Default::default()
+    });
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, tracks.into(), 48_000, 0.98, 1.0).expect("render");
+    assert!(largest_step(&pcm) < 0.01, "step {}", largest_step(&pcm));
+}

@@ -66,7 +66,8 @@ impl Mixer {
                 Some(Ok(source)) => {
                     event = Some(Event::Started(source.track.id.clone()));
                     self.fade_pos = 0;
-                    self.fade_len = (left.max(0.05) * f64::from(rate)) as usize;
+                    let secs = if left > 0.0 { left } else { 0.05 };
+                    self.fade_len = ((secs * f64::from(rate)) as usize).max(1);
                     self.incoming = Some(source);
                 }
                 Some(Err(e)) if !stopped() => self.next_error = Some(e),
