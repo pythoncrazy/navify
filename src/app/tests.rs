@@ -2108,6 +2108,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     );
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let file = crate::api::cache_dir("lyrics");
+    let _ = std::fs::remove_file(&file);
     let left = file.with_extension("part9");
     config::write(&left, b"a load that stopped at quit", false).expect("a part file");
     let t = a.load_lyrics();
