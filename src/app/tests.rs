@@ -3819,3 +3819,49 @@ fn the_lyrics_chip_asks_for_no_lyrics_before_they_are_ready() {
         assert_eq!(asked, indexed && !loading, "{indexed} {loading}");
     }
 }
+
+#[tokio::test]
+async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running() {
+    use iced::advanced::{Clipboard, clipboard::Kind, renderer::Headless};
+    use iced::keyboard::Event::{KeyPressed, ModifiersChanged};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    struct Copied;
+    impl Clipboard for Copied {
+        fn read(&self, _: Kind) -> Option<String> {
+            Some("b\u{2029}\u{5d1}".into())
+        }
+        fn write(&mut self, _: Kind, _: String) {}
+    }
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    let _ = a.update(Message::Modal("p".into(), modal::EDIT));
+    a.playlist_name = "zz".into();
+    let field = window_ui(&a)
+        .find("zz")
+        .expect("the name field")
+        .bounds()
+        .center();
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (view, size) = (a.view(window::Id::unique()), a.view_size().into());
+    let mut ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
+    let mut paste = iced_test::simulator::press_key(Key::Character("v".into()), None);
+    if let iced::Event::Keyboard(KeyPressed { modifiers, .. }) = &mut paste {
+        *modifiers = Modifiers::CTRL;
+    }
+    let ctrl = iced::Event::Keyboard(ModifiersChanged(Modifiers::CTRL));
+    let typed = iced_test::simulator::typewrite("\u{2029}\u{5d0}");
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: field });
+    let click = std::iter::once(moved).chain(iced_test::simulator::click());
+    let events: Vec<_> = click.chain(typed).chain([ctrl, paste]).collect();
+    let mut messages = Vec::new();
+    let cursor = iced::mouse::Cursor::Available(field);
+    let _ = ui.update(&events, cursor, &mut renderer, &mut Copied, &mut messages);
+    drop(ui);
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    assert_eq!(a.playlist_name, "zz \u{5d0}b \u{5d1}");
+    window_ui(&a)
+        .find(a.playlist_name.as_str())
+        .expect("the new name");
+}
