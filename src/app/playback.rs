@@ -328,29 +328,38 @@ impl App {
         if self.player.as_ref().is_some_and(|p| p.plays() != plays) {
             return None;
         }
-        match event {
-            Event::Started(id) => {
-                let done = self.listen(false);
+        let (id, error) = match event {
+            Event::Started(id) => (Some(id), None),
+            Event::Failed(id, e) => (Some(id), Some(e)),
+            Event::Error(e) => (None, Some(e)),
+            Event::Ended if self.sleep == Some(None) => {
+                let next = self.next_index(false).unwrap_or(0);
+                self.sleep = None;
+                return self.stop_at(next);
+            }
+            Event::Ended => return self.handle(Message::Next(false)),
+        };
+        let done = self.listen(false);
+        let started = match id {
+            Some(id) => {
                 let song = |i: usize| self.queue.get(self.real_at(i));
                 let same = |i: &usize| song(*i).is_some_and(|s| *s.id == *id);
                 let Some(index) = self.next_index(false).filter(same) else {
                     return batch![done, self.handle(Message::Next(false))];
                 };
                 self.index = index;
-                batch![done, self.track_started(), self.listen(self.playing)]
+                self.track_started()
             }
-            Event::Ended if self.sleep == Some(None) => {
-                let next = self.next_index(false).unwrap_or(0);
-                self.sleep = None;
-                self.stop_at(next)
+            None => {
+                self.position = self.pos();
+                None
             }
-            Event::Ended => self.handle(Message::Next(false)),
-            Event::Error(e) => {
-                let done = self.listen(false);
-                (self.position, self.playing, self.loaded) = (self.pos(), false, false);
-                batch![done, self.toast(&format!("Playback failed. {e}"))]
-            }
-        }
+        };
+        let Some(e) = error else {
+            return batch![done, started, self.listen(self.playing)];
+        };
+        (self.playing, self.loaded) = (false, false);
+        batch![done, started, self.toast(&format!("Playback failed. {e}"))]
     }
 
     pub(super) fn load_songs(

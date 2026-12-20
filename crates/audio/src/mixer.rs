@@ -10,7 +10,7 @@ pub struct Mixer {
     pub incoming: Option<Source>,
     pub previous: Option<Source>,
     pub next: Option<Preload>,
-    pub next_error: Option<String>,
+    pub next_error: Option<(String, String)>,
     pub warm: Option<Preload>,
     fade_pos: usize,
     fade_len: usize,
@@ -62,15 +62,16 @@ impl Mixer {
         let in_fade = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
         let next_is_open = self.next.as_ref().is_some_and(Preload::is_open);
         if in_fade && self.incoming.is_none() && next_is_open {
-            match Preload::take(&mut self.next, io) {
-                Some(Ok(source)) => {
-                    event = Some(Event::Started(source.track.id.clone()));
+            let id = self.next.as_ref().map(|next| next.track.id.clone());
+            match id.zip(Preload::take(&mut self.next, io)) {
+                Some((id, Ok(source))) => {
+                    event = Some(Event::Started(id));
                     self.fade_pos = 0;
                     let secs = if left > 0.0 { left } else { 0.05 };
                     self.fade_len = ((secs * f64::from(rate)) as usize).max(1);
                     self.incoming = Some(source);
                 }
-                Some(Err(e)) if !stopped() => self.next_error = Some(e),
+                Some((id, Err(e))) if !stopped() => self.next_error = Some((id, e)),
                 _ => self.next_error = None,
             }
         }
@@ -90,23 +91,25 @@ impl Mixer {
             return Ok((filled, event));
         }
         self.previous = self.current.take();
-        let error = self.next_error.take().map(Err);
-        let next = error.or_else(|| Preload::take(&mut self.next, io));
+        let id = self.next.as_ref().map(|next| next.track.id.clone());
+        let next = match self.next_error.take() {
+            Some((id, e)) => Some((id, Err(e))),
+            None => id.zip(Preload::take(&mut self.next, io)),
+        };
         match next {
-            Some(Ok(mut source)) => {
+            Some((id, Ok(mut source))) => {
                 let more = match source.fill(&mut out[filled * 2..], rate) {
                     Err(_) if stopped() => 0,
                     more => more?,
                 };
-                let id = source.track.id.clone();
                 self.current = Some(source);
                 Ok((filled + more, Some(Event::Started(id))))
             }
-            Some(Err(_)) if stopped() => {
+            Some((_, Err(_))) if stopped() => {
                 self.current = self.previous.take();
                 Ok((filled, None))
             }
-            Some(Err(e)) => Ok((filled, Some(Event::Error(e)))),
+            Some((id, Err(e))) => Ok((filled, Some(Event::Failed(id, e)))),
             None => Ok((filled, Some(Event::Ended))),
         }
     }
@@ -174,7 +177,7 @@ pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) ->
         }
         let (frames, event) = mixer.step(&io, &mut chunk, crossfade)?;
         match event {
-            Some(Event::Error(e)) => Err(e)?,
+            Some(Event::Error(e) | Event::Failed(_, e)) => Err(e)?,
             Some(Event::Started(_)) => mixer.next = upcoming.next(),
             _ => {}
         }

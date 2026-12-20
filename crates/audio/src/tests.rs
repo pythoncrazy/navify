@@ -773,3 +773,47 @@ fn a_transcoded_song_that_opens_past_its_end_ends() {
     let pcm = render(io, vec![track], 48_000, 6.5, 0.0).expect("an end and no error");
     assert!(pcm.is_empty());
 }
+
+#[test]
+fn a_next_song_that_cannot_open_fails_with_its_id() {
+    let old = flat_wav(4_800, 0x1000);
+    let url = common::proxy(move |req| match req.contains("/bad") {
+        true => common::part(&[b'x'; 9000], req),
+        false => common::part(&old, req),
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = |id: &str| Track {
+        id: id.into(),
+        url: format!("{url}{id}"),
+        gain: 1.0,
+        duration: 1.0,
+        ..Default::default()
+    };
+    for crossfade in [0.0, 1.0] {
+        let old = Source::open(track("old"), &io, 0.0, Net::new(AHEAD)).expect("open");
+        let mut mixer = Mixer::default();
+        (mixer.rate, mixer.current) = (48_000, Some(old));
+        mixer.next = Some(Preload::new(track("bad"), 0.0));
+        let mut chunk = [0.0; CHUNK * 2];
+        let event = loop {
+            while mixer
+                .next
+                .as_ref()
+                .is_some_and(|n| n.opening.is_some() && !n.is_open())
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            if let (_, Some(event)) = mixer.step(&io, &mut chunk, crossfade).expect("a step") {
+                break event;
+            }
+        };
+        let error = "Navify cannot play this audio format.".into();
+        assert_eq!(
+            event,
+            Event::Failed("bad".into(), error),
+            "crossfade {crossfade}"
+        );
+    }
+}
