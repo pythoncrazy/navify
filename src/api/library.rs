@@ -132,8 +132,7 @@ impl Session {
             let query = filtered(json!({"type": list_type, "size": count, "offset": start,
                 "fromYear": by_year.then_some(0), "toYear": by_year.then_some(9999)}));
             let path = ["albumList2", "album"];
-            let (_, albums) = self.list("getAlbumList2", query, path).await?;
-            Ok((albums, 0))
+            Ok((self.list("getAlbumList2", query, path).await?.1, 0))
         };
         if !fill || list_type == "random" {
             let (albums, _) = load(start, count).await?;
