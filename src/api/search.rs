@@ -134,7 +134,7 @@ pub fn rank(row: &str, query: &str) -> Option<u8> {
     };
     Some(match () {
         _ if starts_a_word(query) => 2,
-        _ if query.split(' ').all(starts_a_word) => 3,
+        _ if query.contains(' ') && query.split(' ').all(starts_a_word) => 3,
         _ => 4 + u8::from(!name.contains(query)),
     })
 }
