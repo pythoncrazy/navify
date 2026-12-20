@@ -258,7 +258,7 @@ impl Session {
             ("s", &server.salt),
             ("t", &server.token),
             ("u", &server.user),
-            ("v", "1.16.1"),
+            ("v", "1.13.0"),
         ];
         let url = format!("{}/rest/{method}", server.url);
         let mut url = Url::parse_with_params(&url, auth).expect("the server URL is valid");

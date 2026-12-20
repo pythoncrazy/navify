@@ -51,9 +51,11 @@ impl Session {
         };
         let load = self.list(method, Value::Null, [key, "entry"]);
         let (queue, songs): (_, Vec<Song>) = POOL.scope(Default::default(), load).await?;
+        let id = &queue["current"];
+        let current = id.as_str().map_or_else(|| id.to_string(), Into::into);
         let index = match queue["currentIndex"].as_u64() {
             Some(index) => Some(index as usize).filter(|&i| i < songs.len()),
-            None => songs.iter().position(|s| queue["current"] == *s.id),
+            None => songs.iter().position(|s| *s.id == *current),
         };
         let position = queue["position"].as_u64().unwrap_or_default();
         Ok((songs, index.unwrap_or(0), position))
