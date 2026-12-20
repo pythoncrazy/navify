@@ -3,14 +3,15 @@ use crate::core::{Rectangle, Size, Transformation};
 use crate::engine::{clipped, into_pixel, into_transform, round, rounded};
 use crate::graphics::{self, Image};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 // Entries and copies that were not used in the last `AGE` frames are
-// dropped. A partial redraw thus keeps the covers that are on screen but
-// outside the damage area. Full-size pixels are dropped after each frame,
-// because a window at rest draws no next frame. A new entry reads only the
+// dropped. The copies of an image that is not in the frame are dropped at
+// once, because a window at rest draws no next frame. A partial redraw thus
+// keeps the covers that are on screen but outside the damage area.
+// Full-size pixels are dropped after each frame. A new entry reads only the
 // image size, so a layout decodes no pixels for images off the screen.
 const AGE: u64 = 30;
 
@@ -107,11 +108,20 @@ impl Pipeline {
         });
     }
 
-    pub fn trim_cache(&mut self) {
+    pub fn trim_cache<'a>(&mut self, shown: impl Iterator<Item = &'a Image>) {
+        let shown: FxHashSet<Id> = shown
+            .filter_map(|item| match item {
+                Image::Raster { image, .. } => Some(image.handle.id()),
+                _ => None,
+            })
+            .collect();
         let Cache { entries, frame } = self.cache.get_mut();
-        entries.retain(|_, (seen, entry)| {
+        entries.retain(|id, (seen, entry)| {
             if let Some(entry) = entry {
-                entry.scaled.retain(|(used, _)| used + AGE > *frame);
+                match shown.contains(id) {
+                    true => entry.scaled.retain(|(used, _)| used + AGE > *frame),
+                    false => entry.scaled.clear(),
+                }
                 if !std::mem::take(&mut entry.keep) {
                     entry.pixels = None;
                 }

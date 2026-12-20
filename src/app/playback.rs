@@ -4,6 +4,9 @@ use navify_audio::{Event, Player, Track};
 use super::*;
 
 const NOTHING_TO_PLAY: &str = "Nothing to play.";
+const RECENT: usize = 50;
+const SCROBBLE_MAX: f32 = 240.0;
+const WARM_WAIT: f32 = 0.3;
 
 #[derive(Default)]
 pub(super) struct Listening {
@@ -146,7 +149,7 @@ impl App {
         let song = self.current_song().cloned()?;
         self.recent.retain(|s| s.id != song.id);
         self.recent.insert(0, song.clone());
-        self.recent.truncate(50);
+        self.recent.truncate(RECENT);
         let scrobble = self.cfg.settings.scrobble && song.url.is_empty();
         let sent = scrobble.then(|| {
             let id = song.id.clone();
@@ -181,7 +184,7 @@ impl App {
         let settings = &self.cfg.settings;
         let counts = |s: &&Song| settings.scrobble && !sent && s.duration > 0.0 && s.url.is_empty();
         let song = self.current_song().filter(counts)?;
-        let part = (song.duration * settings.scrobble_pct / 100.0).min(240.0);
+        let part = (song.duration * settings.scrobble_pct / 100.0).min(SCROBBLE_MAX);
         let target = either(settings.scrobble_by_time, settings.scrobble_secs, part);
         let end = song.duration - settings.crossfade_secs.min(song.duration / 2.0);
         let left = target.min(end) - heard;
@@ -549,6 +552,6 @@ impl App {
             open(self);
             return None;
         }
-        Some(stoppable(later(0.3, act(open)), &mut self.warm.timer))
+        Some(stoppable(later(WARM_WAIT, act(open)), &mut self.warm.timer))
     }
 }

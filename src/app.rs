@@ -50,6 +50,10 @@ pub const ALBUM: usize = 1;
 pub const SONG: usize = 2;
 pub const PLAYLIST: usize = 3;
 
+pub const LYRICS_TAB: usize = 5;
+const COVER_DISK: u64 = 300 << 20;
+const RESTART_SECS: f32 = 3.0;
+
 pub mod panel {
     pub const PLAYING: u8 = 1;
     pub const QUEUE: u8 = 2;
@@ -285,7 +289,7 @@ pub struct App {
 
     pub search_text: String,
     pub search_tab: usize,
-    pub lyrics: (String, u64, String),
+    pub lyrics: LyricsLoad,
     search_stop: [Timer; 3],
     pub quick_text: Option<String>,
     pub quick_row: usize,
@@ -383,7 +387,7 @@ impl App {
             app.show()
         };
         app.covers.wait = !app.stale.is_empty();
-        let tasks = [app.cache_size(Some(300 << 20)), open];
+        let tasks = [app.cache_size(Some(COVER_DISK)), open];
         (app, Task::batch(tasks.into_iter().chain(start)))
     }
 
@@ -470,7 +474,7 @@ impl App {
             }
         };
         let lyrics = task(|a| {
-            a.lyrics.2.clear();
+            a.lyrics.head.clear();
             a.load_lyrics()
         });
         let size = self.cache_size(None).chain(Task::done(lyrics));
@@ -589,7 +593,7 @@ impl App {
             Message::Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
                 match self.index.checked_sub(1) {
-                    Some(previous) if !track || self.pos() <= 3.0 => self.play_index(previous, 0.0),
+                    Some(i) if !track || self.pos() <= RESTART_SECS => self.play_index(i, 0.0),
                     _ => self.seek(0.0),
                 }
             }
@@ -716,7 +720,7 @@ impl App {
             })
         });
         let lyrics = self.route == "lyrics" || self.panel == panel::PLAYING;
-        let visible = self.playing && !self.hidden && lyrics;
+        let visible = self.playing && !self.hidden && !self.full && lyrics;
         let wait = || crate::pages::lyric_wait(self);
         let tick = visible.then(wait).flatten().map(|ms| {
             iced::time::every(Duration::from_millis(ms)).map(|_| act(|a| a.position = a.pos()))
