@@ -185,7 +185,7 @@ impl Source {
         if !past_end {
             let late = |at: f64| matroska && at > target + 0.1;
             let mut found = seek_before(if matroska { 6.0 } else { 0.0 });
-            if found.as_ref().is_ok_and(|at| late(*at)) {
+            if found.as_ref().map_or(matroska, |at| late(*at)) {
                 found = seek_before(33.0);
             }
             self.skip_until = matroska.then_some(target);
