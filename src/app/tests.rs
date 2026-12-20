@@ -3728,3 +3728,53 @@ async fn a_changed_search_text_shows_the_results_from_the_top() {
     let _ = a.type_search("abc".into(), 0, false);
     assert_eq!((a.route.as_str(), a.at.get()), ("search:abc", 0.0));
 }
+
+#[test]
+fn the_top_search_result_shows_a_short_name_in_a_narrow_pane() {
+    use iced::font::Weight::Bold;
+    let found = |title: &str| item::<Song>(json!({"id": "s", "title": title, "artist": "A"}));
+    for (title, cut) in [("Hit", false), (&*"Words of a long name ".repeat(4), true)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+        let _ = a.update(Message::Nav("search:x".into()));
+        let page = (
+            Vec::<Artist>::new(),
+            Vec::<Album>::new(),
+            vec![found(title)],
+        );
+        put(&mut a, "search:x", page);
+        let mut ui = window_ui(&a);
+        let (shown, at) = text_with(&mut ui, &title[..1]);
+        assert_eq!(shown.ends_with('\u{2026}'), cut, "{shown}");
+        let heart = ui.find(crate::theme::icon::SAVE.to_string());
+        let heart = heart.expect("the heart button").bounds();
+        let right = at.x + crate::theme::width(&shown, 24.0, Bold);
+        assert!(
+            right.round() <= heart.x.round(),
+            "{shown} {right} {heart:?}"
+        );
+    }
+}
+
+#[test]
+fn the_top_search_result_keeps_a_long_artist_name_left_of_the_follow_button() {
+    use iced::font::Weight::Bold;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((1280.0, 800.0), 1.0);
+    let _ = a.update(Message::Nav("search:x".into()));
+    let name = "Words of a long name ".repeat(4);
+    let artists = item::<Vec<Artist>>(json!([{"id": "ar", "name": name}]));
+    put(
+        &mut a,
+        "search:x",
+        (artists, Vec::<Album>::new(), Vec::<Song>::new()),
+    );
+    let mut ui = window_ui(&a);
+    let (shown, at) = text_with(&mut ui, "Words");
+    let follow = ui.find("Follow").expect("the follow button").bounds();
+    let right = at.x + crate::theme::width(&shown, 24.0, Bold);
+    assert!(
+        right.round() <= follow.x.round(),
+        "{shown} {right} {follow:?}"
+    );
+}

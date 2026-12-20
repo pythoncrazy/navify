@@ -123,16 +123,20 @@ impl<'a> Found<'a> {
 }
 
 fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
-    let line = ell(found.line(), width - 324.0, 14.0, Normal).color(SUB);
-    let lines = down![2; ell(found.name, width - 324.0, 24.0, Bold), line];
+    let [edge, art, gap, play, tool, pill_x] = [16.0, 72.0, 24.0, 48.0, 32.0, 15.0];
+    let follow = theme::width("Following", 14.0, Bold) + 2.0 * pill_x;
+    let heart_w = either(found.kind == ARTIST, follow, tool);
+    let room = width - 3.0 * edge - art - 2.0 * gap - play - heart_w;
+    let line = ell(found.line(), room, 14.0, Normal).color(SUB);
+    let lines = down![2; ell(found.name, room, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
-    let play = square(glyph, 48.0, theme::accent(1.0), found.play.clone());
+    let play = square(glyph, play, theme::accent(1.0), found.play.clone());
     let heart = heart_btn(app, found.kind, found.id, found.starred, 16.0);
-    let tools = across![16; heart, grow(play, 1.0)];
-    let art = cover(app, found.cover, 72.0, found.kind == ARTIST);
-    let line = across![24; art, lines.width(Fill), tools];
+    let tools = across![edge; heart, grow(play, 1.0)];
+    let art = cover(app, found.cover, art, found.kind == ARTIST);
+    let line = across![gap; art, lines.width(Fill), tools];
     let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);
-    let card = press(line, 16, style, found.open);
+    let card = press(line, edge, style, found.open);
     mouse_area(card).on_right_press(found.menu).into()
 }
 
