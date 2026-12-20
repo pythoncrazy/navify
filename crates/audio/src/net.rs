@@ -194,11 +194,12 @@ impl Remote {
         while let Err(e) = self.download(first.take()).await {
             let mut buffer = self.net.buffer();
             let left = buffer.end().saturating_sub(buffer.wanted);
-            if !buffer.jump && (buffer.len.is_none() || left < RETRY) {
+            let thin = left < RETRY && buffer.byte_rate == 0.0;
+            if !buffer.jump && (buffer.len.is_none() || thin) {
                 buffer.error = Some(e);
                 break;
             }
-            (buffer.refill_below, buffer.byte_rate) = (left / 2, 0.0);
+            (buffer.refill_below, buffer.byte_rate) = ((left / 2).max(RETRY), 0.0);
         }
         self.net.arrived.notify_one();
     }

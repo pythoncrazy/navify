@@ -292,6 +292,18 @@ fn matroska_seeks_find_the_correct_time() {
 
 #[test]
 #[ignore = "needs FFmpeg"]
+fn matroska_seeks_find_the_time_in_long_clusters() {
+    let noise = "anoisesrc=d=40:r=48000:a=0.2:seed=1";
+    let args = "-ac 2 -c:a flac -cluster_time_limit 15000 -cluster_size_limit 50M -f matroska";
+    let data = encode(noise, args);
+    let full = play(&data, 0.0);
+    for secs in [25.0, 37.0] {
+        assert_seek(&data, &full, secs as usize * RATE);
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
 fn a_broken_end_of_a_song_does_not_stop_the_crossfade() {
     let songs = [1, 2].map(|seed| {
         let source = format!("anoisesrc=d=8:r=48000:a=0.2:seed={seed}");

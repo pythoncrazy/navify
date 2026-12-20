@@ -167,7 +167,10 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             "Connection: keep-alive\r\nContent-Length: 4",
         ),
     ];
-    let mut replies = cases.into_iter();
+    let retry = ("2-3/4", "cd", closed);
+    let mut replies = cases
+        .into_iter()
+        .flat_map(move |case| std::iter::once(case).chain((case.1 == "ab").then_some(retry)));
     let url = common::proxy(move |_| {
         let (range, body, headers) = replies.next().expect("a request");
         let head = format!("206 Partial Content\r\nContent-Range: bytes {range}\r\n{headers}");
@@ -190,7 +193,7 @@ async fn partial_audio_requires_matching_bounds_and_bytes() {
             url: url.clone(),
         };
         let done = tokio::time::timeout(Duration::from_secs(2), remote.fetch(r)).await;
-        if body == "abcd" {
+        if matches!(body, "ab" | "abcd") {
             assert!(done.is_err(), "The download waits for the reader.");
             assert_eq!(net.buffer().data, b"abcd");
         } else {
@@ -216,9 +219,12 @@ fn a_file_that_is_not_audio_gives_a_clear_error() {
 
 #[test]
 fn a_broken_download_gives_the_network_error() {
-    let url = common::proxy(|req| {
+    let mut sent = 0;
+    let url = common::proxy(move |req| {
         let (head, body) = common::part(&[b'x'; 9000], req);
-        (head, body[..body.len().min(100)].to_vec())
+        let end = 100usize.saturating_sub(sent).min(body.len());
+        sent += end;
+        (head, body[..end].to_vec())
     });
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let track = Track {
@@ -228,6 +234,35 @@ fn a_broken_download_gives_the_network_error() {
     let io = (rt.handle().clone(), common::client());
     let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("broken download");
     assert_eq!(error.to_string(), "error decoding response body");
+}
+
+#[test]
+fn a_download_that_breaks_early_starts_again() {
+    let mut wav = [&b"RIFF"[..], &(36 + 576_000u32).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    wav.extend([&b"data"[..], &576_000u32.to_le_bytes()].concat());
+    wav.extend((0..576_000u32).map(|i| (i % 251) as u8));
+    let mut first = true;
+    let url = common::proxy(move |req| {
+        let (head, mut body) = common::part(&wav, req);
+        if std::mem::take(&mut first) {
+            body.truncate(40_000);
+        }
+        (head, body)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, vec![track], 48_000, 0.0, 0.0).expect("the download starts again");
+    assert_eq!(pcm.len(), 288_000);
 }
 
 #[test]
@@ -260,6 +295,31 @@ fn a_rewind_of_a_long_mp3_gives_the_first_samples() {
     assert_eq!(read(&mut late), first);
 }
 
+#[test]
+#[ignore = "needs FFmpeg"]
+fn a_second_matroska_seek_before_a_read_finds_its_time() {
+    let noise = "anoisesrc=d=20:r=48000:a=0.2:seed=1";
+    let data = common::encode(noise, "-ac 2 -c:a flac -f matroska");
+    let url = common::proxy(move |req| common::part(&data, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let t = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let open = |at| Source::open(t.clone(), &io, at, Net::new(AHEAD)).expect("open");
+    let read = |s: &mut Source| {
+        let mut out = vec![0.0; 96_000];
+        assert_eq!(s.fill(&mut out, 48_000).expect("read"), 48_000);
+        out
+    };
+    let mut twice = open(13.0);
+    twice.seek(10.0).expect("seek");
+    assert!(read(&mut twice) == read(&mut open(10.0)));
+}
+
 #[tokio::test]
 async fn old_audio_does_not_undo_a_new_seek() {
     let (_commands, receiver) = std::sync::mpsc::channel();
@@ -285,6 +345,49 @@ async fn old_audio_does_not_undo_a_new_seek() {
     turns.send_modify(|turn| turn.seek += 1);
     engine.report();
     assert_eq!(shared.now(), 7.997);
+}
+
+#[test]
+fn a_new_next_song_keeps_the_audio_that_the_device_did_not_read() {
+    let mut wav = [&b"RIFF"[..], &(36 + 19_200u32).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    wav.extend([&b"data"[..], &19_200u32.to_le_bytes()].concat());
+    wav.resize(wav.len() + 19_200, 0);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let (commands, receiver) = std::sync::mpsc::channel();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (_turns, turn_receiver) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let mut engine =
+        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let source = Source::open(track.clone(), &io, 0.0, Net::new(AHEAD)).expect("open");
+    (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
+    engine.marks.push_back(engine::Mark {
+        at: 120_000,
+        pos: None,
+        event: Some(Event::Ended),
+    });
+    shared.rate.store(48_000, Relaxed);
+    shared.set_pos(59.4, 0);
+    shared.lag.store(24_000, Relaxed);
+    shared.read.store(4_800, Relaxed);
+    shared.paused.store(true, Relaxed);
+    commands
+        .send(engine::Command::Next(Some(track)))
+        .expect("send");
+    engine.read_commands().expect("commands");
+    assert_eq!(shared.pos.get(), 59.4 + 0.05);
 }
 
 #[test]
