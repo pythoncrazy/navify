@@ -304,10 +304,7 @@ impl App {
         let state = either(secs.is_some(), "on", "off");
         let note = self.toast(&format!("The sleep timer is {state}."));
         let stop = task(move |a| {
-            if a.sleep != Some(at) {
-                return None;
-            }
-            a.sleep = None;
+            a.sleep.take_if(|sleep| *sleep == at)?;
             a.playing.then(|| a.toggle()).flatten()
         });
         batch![note, wait.map(|s| later(s, stop))]
