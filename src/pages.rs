@@ -312,9 +312,9 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let (kind, arg) = route.split_once(':').unwrap_or((route, ""));
     let is_search = matches!(kind, "search" | "genres");
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
-    if (!is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some()))
-        && let Some(state) = load_state(app, &app.key_of(route))
-    {
+    let genres_failed = app.data::<String>("genres").is_some();
+    let loads = !is_plain || is_search && (!arg.is_empty() || genres_failed);
+    if loads && let Some(state) = load_state(app, &app.key_of(route)) {
         return (state, None);
     }
     let mut header = None;
