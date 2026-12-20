@@ -869,3 +869,35 @@ fn a_next_song_that_breaks_at_its_first_read_fails_after_the_old_song() {
         assert_eq!(frames, 4_800, "crossfade {crossfade}");
     }
 }
+
+#[test]
+fn a_seek_before_the_failed_next_song_keeps_the_old_song() {
+    let wav = flat_wav(48_000, 0x1000);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let (commands, receiver) = std::sync::mpsc::channel();
+    let (events, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_turns, turn_receiver) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let mut engine =
+        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let source = Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("open");
+    (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
+    engine.marks.push_back(engine::Mark {
+        at: 120_000,
+        pos: None,
+        event: Some(Event::Failed("bad".into(), "down".into())),
+    });
+    shared.rate.store(48_000, Relaxed);
+    let seek = engine::Command::Seek(0.5, Turn { play: 0, seek: 1 });
+    commands.send(seek).expect("send");
+    engine.read_commands().expect("commands");
+    assert_eq!(sent.try_recv().ok(), None);
+    assert!(engine.mixer.current.is_some(), "The old song stays.");
+}
