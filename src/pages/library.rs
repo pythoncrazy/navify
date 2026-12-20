@@ -37,6 +37,7 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
         kind: "Profile",
         title: user,
         meta: sub(count, 14.0).color(TEXT).into(),
+        note: "",
         color: initial(user).1,
         tools: vec![tip(settings, "Go to settings", Top)],
     };
@@ -71,7 +72,7 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
     let genres = app.data::<Vec<Genre>>("genres");
     let place = genres.and_then(|genres| genres.iter().position(|g| g.name == name));
     let color = theme::hue(place.unwrap_or_else(|| name.bytes().map(usize::from).sum()));
-    let title = container(huge(name, app.main_w() - 2.0 * PAD)).padding(PAD);
+    let title = container(huge(name, app.main_w() - 2.0 * PAD, f32::INFINITY)).padding(PAD);
     let title = title.width(Fill).align_bottom(grid_y(app) - PAD - 40.0);
     let stops = [(0.0, color), (1.0, theme::deep(color))];
     let head = container(heading("Albums", None)).height(32);

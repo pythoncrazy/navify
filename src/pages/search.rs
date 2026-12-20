@@ -122,7 +122,8 @@ impl<'a> Found<'a> {
 }
 
 fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
-    let lines = down![2; ell(found.name, width - 324.0, 24.0, Bold), sub(found.line(), 14.0)];
+    let line = ell(found.line(), width - 324.0, 14.0, Normal).color(SUB);
+    let lines = down![2; ell(found.name, width - 324.0, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
     let play = square(glyph, 48.0, theme::accent(1.0), found.play.clone());
     let heart = heart_btn(app, found.kind, found.id, found.starred, 16.0);

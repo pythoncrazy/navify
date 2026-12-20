@@ -2483,3 +2483,183 @@ async fn an_expired_session_during_the_lyrics_load_causes_a_new_login() {
     assert_eq!(a.renewal.keys, ["lib"]);
     assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }
+
+fn window_ui(a: &App) -> iced_test::Simulator<'_, Message> {
+    let view = a.view(window::Id::unique());
+    iced_test::Simulator::with_size(Default::default(), a.view_size(), view)
+}
+
+fn text_with(ui: &mut iced_test::Simulator<'_, Message>, start: &str) -> (String, iced::Rectangle) {
+    use iced_test::selector::Candidate;
+    let text = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Text {
+            content, bounds, ..
+        } if content.starts_with(start) => Some((content.to_string(), bounds)),
+        _ => None,
+    });
+    text.expect(start)
+}
+
+fn pane_right(a: &App) -> f32 {
+    16.0 + a.library_width() + a.pane_w()
+}
+
+#[test]
+fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
+    let mut a = test_app();
+    let name = "W".repeat(300);
+    let album = json!({"id": "al", "name": "A", "artist": name, "songCount": 2, "duration": 120});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let mut ui = window_ui(&a);
+    let facts = format!("{}2 songs, 2 min 0 sec", crate::pages::DOT);
+    let full = crate::theme::width(&facts, 14.0, iced::font::Weight::Normal);
+    let facts = ui.find(facts.as_str()).expect("the album facts").bounds();
+    let right = pane_right(&a);
+    assert!(
+        facts.width >= full.floor() && facts.x + facts.width <= right,
+        "{facts:?} {full}"
+    );
+}
+
+#[test]
+fn the_playlist_header_shows_the_owner_line_with_any_description() {
+    let words = "Words of a long description ";
+    for (width, comment, repeat) in [(800.0, "", 0), (1280.0, words, 9), (1280.0, "W", 300)] {
+        let mut a = test_app();
+        a.cfg.settings.window = (width, 800.0);
+        let mut list = playlist("p", "c");
+        (list.owner, list.song_count, list.duration) = ("Owner".into(), 2, 120.0);
+        list.comment = comment.repeat(repeat);
+        let _ = a.update(Message::Nav("playlist:p".into()));
+        put(&mut a, "playlist:p", (list, songs("ab")));
+        let mut ui = window_ui(&a);
+        let facts = format!("{}2 songs, 2 min 0 sec", crate::pages::DOT);
+        let full = crate::theme::width(&facts, 14.0, iced::font::Weight::Normal);
+        let facts = ui.find(facts.as_str()).expect("the facts").bounds();
+        let bottom = 64.0 + crate::pages::hero_h(&a);
+        let fits = facts.y + facts.height <= bottom && facts.x + facts.width <= pane_right(&a);
+        assert!(
+            fits && facts.width >= full.floor(),
+            "{width} {facts:?} {bottom}"
+        );
+    }
+}
+
+#[test]
+fn the_top_search_result_cuts_a_long_artist_name() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x", "artist": "W".repeat(300)}));
+    put(
+        &mut a,
+        "search:x",
+        (Vec::<Artist>::new(), Vec::<Album>::new(), vec![found]),
+    );
+    let mut ui = window_ui(&a);
+    let (line, at) = text_with(&mut ui, &format!("Song{}", crate::pages::DOT));
+    let width = crate::theme::width(&line, 14.0, iced::font::Weight::Normal);
+    assert!(at.x + width <= pane_right(&a), "{at:?} {width}");
+}
+
+#[test]
+fn the_top_bar_keeps_its_buttons_in_a_small_window() {
+    use crate::theme::icon::{LEFT, RIGHT, SETTINGS};
+    for zoom in [1.0, 1.25, 1.5] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        let mut ui = window_ui(&a);
+        for glyph in [LEFT, RIGHT, SETTINGS] {
+            let at = ui
+                .find(glyph.to_string())
+                .expect("a top bar button")
+                .bounds();
+            assert!(at.width >= 32.0, "{zoom} {glyph:?} {at:?}");
+        }
+        let avatar = ui.find("?").expect("the avatar").bounds().center_x() + 24.0;
+        assert!(avatar <= a.view_size().0 - 8.0, "{zoom} {avatar}");
+    }
+}
+
+#[test]
+fn a_long_lyrics_word_wraps_in_the_column() {
+    let mut a = test_app();
+    (a.queue, a.index) = (songs("a").into(), 0);
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let word = "W".repeat(40);
+    let line = json!([{"line": [{"value": word}, {"value": "after"}]}]);
+    put(&mut a, "lyrics:a", item::<Vec<crate::api::Lyrics>>(line));
+    let mut ui = window_ui(&a);
+    let at = ui.find(word.as_str()).expect("the lyrics line").bounds();
+    let size = a.cfg.settings.lyrics_size * 1.5;
+    let lines = (crate::theme::width(&word, size, iced::font::Weight::Bold) / at.width).ceil();
+    assert!(at.height >= lines * size * 1.2 - 1.0, "{at:?} {lines}");
+}
+#[tokio::test]
+async fn the_settings_labels_do_not_overlap_the_controls_in_a_narrow_pane() {
+    use iced::font::Weight::Normal;
+    for (width, panel) in [
+        (800.0, panel::PLAYING),
+        (800.0, 0),
+        (1100.0, panel::PLAYING),
+    ] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.panel) = ((width, 600.0), panel);
+        let _ = a.update(Message::Nav("settings".into()));
+        let mut ui = window_ui(&a);
+        for label in ["ReplayGain", "Gain for tracks without ReplayGain"] {
+            let at = ui.find(label).expect("a settings label").bounds();
+            let words = label
+                .split(' ')
+                .map(|word| crate::theme::width(word, 14.0, Normal));
+            let lines = (crate::theme::width(label, 14.0, Normal) / at.width).ceil();
+            let tall = at.height >= lines * 14.0 * 1.3 - 1.0;
+            assert!(
+                tall && words.fold(0.0, f32::max) <= at.width,
+                "{width} {panel} {label} {at:?}"
+            );
+        }
+    }
+}
+#[test]
+fn a_long_artist_name_wraps_in_the_now_playing_cards() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let name = "W".repeat(60);
+    let artists = json!([{"id": "ar", "name": name}, {"id": "b", "name": "B"}]);
+    let found = json!({"id": "s", "title": "t", "artist": name, "artists": artists});
+    (a.queue, a.index, a.panel) = (vec![item(found)].into(), 0, panel::PLAYING);
+    let mut ui = window_ui(&a);
+    let mut names = Vec::new();
+    let _ = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Text {
+            content, bounds, ..
+        } if content == name => {
+            names.push(bounds);
+            None::<()>
+        }
+        _ => None,
+    });
+    let full = crate::theme::width(&name, 16.0, iced::font::Weight::Normal);
+    assert_eq!(names.len(), 2);
+    for at in names {
+        assert!(
+            full > at.width && at.height >= 2.0 * 16.0 * 1.3,
+            "{at:?} {full}"
+        );
+    }
+}
+#[test]
+fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let name = "Words of a long album name ".repeat(4);
+    let album = item::<Album>(json!({"id": "al", "name": name}));
+    put(&mut a, "home", [vec![album], vec![], vec![], vec![]]);
+    (a.modal, a.quick_text) = (Some(("".into(), modal::QUICK)), Some(String::new()));
+    let mut ui = window_ui(&a);
+    let (shown, at) = text_with(&mut ui, "Words");
+    let right = at.x + crate::theme::width(&shown, 16.0, iced::font::Weight::Medium);
+    let kind = ui.find("Album").expect("the kind tag").bounds();
+    assert!(right <= kind.x, "{at:?} {right} {kind:?}");
+}

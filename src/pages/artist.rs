@@ -326,6 +326,7 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
         kind: "",
         title: &artist.name,
         meta: sub(counts.join(DOT), 14.0).color(TEXT).into(),
+        note: "",
         color: head_color(app, banner.as_deref().unwrap_or(&artist.cover)),
         tools: vec![follow, dots(format!("artist:{}", artist.id))],
     };

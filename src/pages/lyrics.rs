@@ -63,6 +63,7 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         let words = if text.is_empty() { "\u{266a}" } else { text };
         let balanced = theme::balance(words, width, size, Bold);
         let words = bold(words, size).line_height(1.2).width(balanced);
+        let words = words.wrapping(text::Wrapping::WordOrGlyph);
         let first = text.chars().find(|c| c.is_alphabetic()).unwrap_or(' ') as u32;
         let natural = matches!(first, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
         let words = words.align_x(either(natural, text::Alignment::Default, align.into()));

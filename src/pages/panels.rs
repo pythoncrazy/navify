@@ -54,7 +54,8 @@ fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
     let main = song.artists.first().map(|a| &a.id);
     let rows = song.artists.iter().take(5).map(|a| {
         let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
-        let name = btn(txt(&*a.name, 16.0), go("artist", &a.id));
+        let name = txt(&*a.name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+        let name = btn(name, go("artist", &a.id));
         across![8; down![0; name, sub(role, 14.0)].width(Fill), follow_small(app, &a.id)].into()
     });
     let head = across![0; bold("Credits", 16.0).width(Fill), all];
@@ -92,7 +93,8 @@ pub fn now_playing(app: &App) -> El<'_> {
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-8.0))];
     let lead_name = song.artists.first().map_or(&*song.artist, |a| &*a.name);
     let about = app.lead_artist().map(|id| {
-        let name = btn(bold(lead_name, 16.0), go("artist", id));
+        let name = bold(lead_name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+        let name = btn(name, go("artist", id));
         about_artist(app, id, name.into(), width)
     });
     let next = app.next_index(true).map(|at| {
