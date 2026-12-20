@@ -2169,6 +2169,21 @@ fn a_shortcut_from_version_0_1_keeps_its_keys() {
 }
 
 #[test]
+fn a_saved_shortcut_on_a_fixed_key_is_not_set() {
+    let text = r#"{"settings": {"keys": {"next": "Shift+Enter", "prev": "C+J"}}}"#;
+    let cfg: Config = serde_json::from_str(text).expect("a config");
+    let old = &cfg.settings;
+    let keys = [
+        ("next".into(), String::new()),
+        ("prev".into(), "C+J".into()),
+    ];
+    assert_eq!(old.keys, keys.into());
+    let copy = serde_json::to_string(old).expect("settings are JSON");
+    let pasted = crate::pages::parse_settings(&copy, old);
+    assert!(pasted.is_ok(), "{pasted:?}");
+}
+
+#[test]
 fn a_settings_paste_from_version_0_1_keeps_its_keys() {
     let copy = r#"{"zoom": 1.25, "keys": {"lib_find": "C+Alt+G"}}"#;
     let pasted = crate::pages::parse_settings(copy, &config::Settings::default());
