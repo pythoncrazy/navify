@@ -315,14 +315,13 @@ fn song_list(app: &App) -> Option<TrackList<'_>> {
 }
 
 pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
-    let key = app.route.as_str();
-    let album = app.data(key).map(|page| album_list(app, page));
-    let playlist = || app.data(key).map(|page| playlist_list(app, page));
-    album.or_else(playlist).or_else(|| match route_kind(app) {
+    match route_kind(app) {
+        "album" => app.data(&app.route).map(|page| album_list(app, page)),
+        "playlist" => app.data(&app.route).map(|page| playlist_list(app, page)),
         "liked" => liked_list(app),
         "songs" => song_list(app),
         _ => None,
-    })
+    }
 }
 
 fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
