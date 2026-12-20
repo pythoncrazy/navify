@@ -2910,3 +2910,96 @@ fn the_discography_chips_wrap_in_a_narrow_pane() {
         assert!(fits, "{label} {at:?}");
     }
 }
+
+#[tokio::test]
+async fn a_click_in_the_queue_keeps_the_load_of_the_full_list() {
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    let url = serve(move |head| {
+        count.fetch_add(1, Relaxed);
+        let rows = "abcdef".chars().filter(|_| head.contains("songOffset=0"));
+        let rows: Vec<_> = rows.map(|id| json!({"id": id.to_string()})).collect();
+        let found = json!({"status": "ok", "searchResult3": {"song": rows}});
+        ("200 OK", json!({"subsonic-response": found}).to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.scrobble = false;
+    let other = Message::Play(songs("xy"), 0, String::new(), 0.0);
+    let clear = task(App::q_clear);
+    let clicks = [
+        (Message::PlayQueue(2), "abcdef c"),
+        (other, "xy x"),
+        (clear, ""),
+    ];
+    for (click, want) in clicks {
+        loaded(&mut a, "songs", (songs("abc"), 6usize));
+        let rest = a.update(Message::PlayAt("songs".into(), 1));
+        let _ = a.update(click);
+        drain(&mut a, rest, |_| false).await;
+        let now = a.current_song().map_or("", |s| &s.id);
+        assert_eq!(format!("{} {now}", queue(&a)).trim(), want);
+        assert_eq!(asked.swap(0, Relaxed) > 0, want.len() > 4, "{want}");
+    }
+}
+
+#[tokio::test]
+async fn a_song_that_fades_into_the_next_song_counts_as_played() {
+    for (by_time, part) in [(true, 50.0), (false, 100.0)] {
+        let mut a = test_app();
+        let settings = &mut a.cfg.settings;
+        (settings.scrobble, settings.scrobble_by_time) = (true, by_time);
+        (settings.scrobble_pct, settings.crossfade_secs) = (part, 6.0);
+        let long = Song {
+            duration: 180.0,
+            ..song("a")
+        };
+        let _ = a.update(Message::Play(vec![long, song("b")], 0, String::new(), 0.0));
+        a.listening.heard = 173.0;
+        drop(a.listen(true));
+        assert!(!a.plays.contains_key("a"));
+        a.listening.heard = 174.3;
+        let _ = a.audio_event(0, navify_audio::Event::Started("b".into()));
+        assert_eq!((playing(&a), a.plays.get("a")), ("b", Some(&1)));
+    }
+}
+
+#[tokio::test]
+async fn a_new_play_of_the_last_song_at_a_line_counts_again() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = vec![Song {
+        duration: 600.0,
+        ..song("a")
+    }];
+    let _ = a.update(Message::Play(long.clone(), 0, String::new(), 0.0));
+    a.listening.heard = 100.0;
+    let _ = a.update(Message::Play(songs("b"), 0, String::new(), 0.0));
+    assert!(a.plays.is_empty());
+    let _ = a.update(Message::Play(long.clone(), 0, String::new(), 0.0));
+    a.listening.heard = 300.0;
+    drop(a.listen(true));
+    let _ = a.audio_event(0, navify_audio::Event::Ended);
+    assert!(!a.loaded && a.plays["a"] == 1);
+    let _ = a.update(Message::Play(long, 0, String::new(), 60.0));
+    a.listening.heard = 300.0;
+    drop(a.listen(true));
+    assert_eq!((a.position, a.plays["a"]), (60.0, 2));
+}
+
+#[tokio::test]
+async fn a_hover_opens_no_song_that_the_click_does_not_play() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    for (mode, aim, hover, opens) in [
+        (2, None, Some("album:a1#1"), false),
+        (1, Some("album:a1"), None, false),
+        (1, None, Some("album:a1#1"), true),
+        (0, Some("album:a1"), None, true),
+    ] {
+        a.cfg.settings.play_mode = mode;
+        (a.warm.aim, a.warm.opened) = (aim.map(String::from), None);
+        a.hover = hover.map(String::from);
+        let _ = a.update(Message::Noop);
+        assert_eq!(a.warm.opened.is_some(), opens, "mode {mode}");
+    }
+}

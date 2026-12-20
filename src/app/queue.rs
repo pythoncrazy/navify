@@ -264,6 +264,7 @@ impl App {
     }
 
     pub fn q_clear(&mut self) -> Effect {
+        self.queue_rest = None;
         self.replace_play();
         let done = self.halt();
         (self.queue, self.index, self.position, self.queue_y) = Default::default();
@@ -273,6 +274,7 @@ impl App {
     }
 
     fn queue_edited(&mut self) -> Effect {
+        self.queue_rest = None;
         if self.play_stop.is_some() {
             self.replace_play();
         }

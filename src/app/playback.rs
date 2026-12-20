@@ -102,7 +102,8 @@ impl App {
             let songs = all.base();
             queue.order().retain(|&row| kept(&songs[row as usize]));
         }
-        (self.queue, self.queue_name, self.listening.sent) = (queue, source, true);
+        (self.queue, self.queue_name, self.listening) = (queue, source, Default::default());
+        self.queue_rest = None;
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
@@ -182,7 +183,8 @@ impl App {
         let song = self.current_song().filter(counts)?;
         let part = (song.duration * settings.scrobble_pct / 100.0).min(240.0);
         let target = either(settings.scrobble_by_time, settings.scrobble_secs, part);
-        let left = target.min(song.duration) - heard;
+        let end = song.duration - settings.crossfade_secs.min(song.duration / 2.0);
+        let left = target.min(end) - heard;
         if left > 0.0 {
             let check = task(|a| a.listen(a.listening.since.is_some()));
             return on.then(|| stoppable(later(left, check), &mut self.listening.timer));
@@ -446,8 +448,8 @@ impl App {
                 }
                 let fail = "Could not load all the songs of the list.";
                 let complete = |a: &mut App, songs, _| a.complete_queue(songs);
-                let rest = self.load_songs(key, true, false, NOTHING_TO_PLAY, fail, complete);
-                return batch![now, rest];
+                let rest = self.load_songs(key, false, false, NOTHING_TO_PLAY, fail, complete);
+                return batch![now, rest.map(|rest| stoppable(rest, &mut self.queue_rest))];
             }
         } else if row.is_some() {
             return self.handle(Message::PlayPage(key, 0));
@@ -509,12 +511,14 @@ impl App {
 
     pub(super) fn warm_track(&mut self) -> Effect {
         self.player.as_ref()?;
-        let row = self.hover.as_ref().and_then(|hover| {
+        let mode = self.cfg.settings.play_mode;
+        let row = self.hover.as_ref().filter(|_| mode < 2).and_then(|hover| {
             let (key, row) = hover.rsplit_once('#')?;
             Some((hover, key, row.parse().ok()?))
         });
         let on_row = row.is_some();
-        let aim = self.warm.aim.as_ref().filter(|_| self.shuffle.is_none());
+        let first = mode == 0 && self.shuffle.is_none();
+        let aim = self.warm.aim.as_ref().filter(|_| first);
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
         if self.warm.opened.as_ref() == Some(target) {
             return None;
