@@ -102,7 +102,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let is_current = app.current_song().is_some() && is_within(&app.queue_page, &route);
     let color = either(is_current, ACCENT, TEXT);
     let plays = is_current && app.playing;
-    let playable = !matches!(route.as_str(), "folders" | "radio");
+    let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
     let play = (playable && hovered(app, &tag)).then(|| play_cover(app, &route, plays));
     let art = stack![art, play];
     let speaker = plays.then(|| icon(icon::VOL2, 16.0).color(ACCENT));

@@ -3465,3 +3465,23 @@ fn all_library_rows_show_in_a_tall_window() {
     let (_, last) = text_with(&mut ui, "List 13");
     assert!(last.y + last.height < a.view_size().1 - BARS, "{last:?}");
 }
+
+#[tokio::test]
+async fn the_cover_of_all_albums_in_your_library_opens_the_page() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![], vec![]));
+    put(&mut a, "home", Home::default());
+    (a.lib_filter, a.hover) = (2, Some("lib:albums".into()));
+    let mut ui = window_ui(&a);
+    let (_, name) = text_with(&mut ui, "All albums");
+    let position = iced::Point::new(name.x - 36.0, name.center_y());
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    let opens = |m: &Message| matches!(m, Message::Nav(route) if route == "albums");
+    let plays = |m: &Message| matches!(m, Message::PlayPage(..));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.iter().any(plays), "plays");
+    assert!(messages.iter().any(opens), "opens");
+}
