@@ -84,7 +84,7 @@ impl Speaker {
     fn fill(&mut self, out: &mut [f32], delay: Duration) {
         let period = out.len() as u64;
         let lag = (delay.as_secs_f64() * f64::from(self.rate)) as u64 * 2 + period;
-        let (before, half_ring) = (self.read, self.rate as usize / 2);
+        let (before, quarter_second) = (self.read, self.rate as usize / 2);
         let flush_to = self.shared.flush_to.load(Relaxed);
         let (stale, mut cut) = (flush_to.saturating_sub(self.read) as usize, 0);
         if stale > 0 {
@@ -119,7 +119,7 @@ impl Speaker {
         }
         let ready = self.samples.slots();
         if self.read == flush_to
-            && ready < (len * 2).min(half_ring)
+            && ready < (len * 2).min(quarter_second)
             && self.shared.next_event.load(Relaxed) > self.read + ready as u64
         {
             len = 0;
@@ -145,7 +145,7 @@ impl Speaker {
         self.shared.lag.store(lag, Relaxed);
         self.shared.heard.store(heard, Relaxed);
         self.shared.read.store(self.read, Relaxed);
-        if self.read > before && self.samples.slots() < half_ring
+        if self.read > before && self.samples.slots() < quarter_second
             || heard >= self.shared.next_event.load(Relaxed)
         {
             self.engine.unpark();
