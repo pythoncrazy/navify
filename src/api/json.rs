@@ -91,10 +91,8 @@ fn normalize(value: &mut Value) {
         }
         map.remove("coverArt");
     }
-    let owner = match map.get("hasCoverArt") == Some(&false.into()) {
-        true => "albumId",
-        false => "id",
-    };
+    let own_cover = map.get("hasCoverArt") != Some(&false.into());
+    let owner = if own_cover { "id" } else { "albumId" };
     let id = map.get(owner).filter(|id| id.is_string()).cloned();
     let id = id.filter(|_| !map.contains_key("cover"));
     let hash = map.remove("imageHash");
