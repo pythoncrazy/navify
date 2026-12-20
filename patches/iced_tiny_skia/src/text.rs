@@ -246,10 +246,12 @@ pub(crate) fn blit(
     for row in y0..y1 {
         let s = ((row - y) * iw + x0 - x) as usize * 4;
         let d = (row * w + x0) as usize * 4;
-        let pairs = src[s..s + n]
-            .chunks_exact(4)
-            .zip(dst[d..d + n].chunks_exact_mut(4));
-        for (s, d) in pairs {
+        let (from, to) = (&src[s..s + n], &mut dst[d..d + n]);
+        if scale == 256 && from.chunks_exact(4).all(|pixel| pixel[3] == 255) {
+            to.copy_from_slice(from);
+            continue;
+        }
+        for (s, d) in from.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
             match (s[3], scale) {
                 (0, _) => {}
                 (255, 256) => d.copy_from_slice(s),
