@@ -109,21 +109,21 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
             let error = (x - l).hypot(y - a).hypot(z - b);
             (clipped, rgb == clipped || error < 0.02)
         };
-        let fit = |(low, high), _| match (low + high) / 2.0 {
-            k if scaled(k).1 => (k, high),
-            k => (low, k),
-        };
         let [r, g, b] = match scaled(1.0) {
             (whole, true) => whole,
-            _ => scaled((0..12).fold((0.0, 1.0), fit).0).0,
+            _ => scaled(bisect(12, (0.0, 1.0), |k| scaled(k).1).0).0,
         };
         Color::from_linear_rgba(r, g, b, 1.0)
     };
-    let halve = |(low, high), _| match (low + high) / 2.0 {
-        l if luma(with_lightness(l)) > max_luma => (low, l),
-        l => (l, high),
+    with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0)
+}
+
+fn bisect(steps: u32, range: (f32, f32), raise: impl Fn(f32) -> bool) -> (f32, f32) {
+    let step = |(low, high), _| match (low + high) / 2.0 {
+        middle if raise(middle) => (middle, high),
+        middle => (low, middle),
     };
-    with_lightness((0..16).fold((0.0, 1.0), halve).0)
+    (0..steps).fold(range, step)
 }
 
 pub fn limit(c: Color, y: f32) -> Color {
@@ -259,11 +259,8 @@ pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 
     let most = lines(max_width);
     let widths = words.iter().map(|(left, right)| right - left);
     let least = widths.fold(0.0, f32::max).min(max_width);
-    let halve = |(low, high), _| match (low + high) / 2.0 {
-        middle if lines(middle) > most => (middle, high),
-        middle => (low, middle),
-    };
-    (0..12).fold((least, max_width), halve).1.ceil() + 1.0
+    let (_, fits) = bisect(12, (least, max_width), |width| lines(width) > most);
+    fits.ceil() + 1.0
 }
 
 pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
