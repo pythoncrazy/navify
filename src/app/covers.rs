@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use ::image::{ImageFormat, ImageReader, RgbaImage};
+use ::image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbaImage};
 use bytes::Bytes;
 use tokio::sync::Semaphore;
 
@@ -199,7 +199,14 @@ pub(super) fn decode(
         }
         return Ok(cover);
     }
-    let mut img = ::image::load_from_memory(&raw).map_err(|e| e.to_string())?;
+    let decoded = reader().map_err(ImageError::IoError).and_then(|reader| {
+        let mut decoder = reader.into_decoder()?;
+        let orientation = decoder.orientation()?;
+        let mut img = DynamicImage::from_decoder(decoder)?;
+        img.apply_orientation(orientation);
+        Ok(img)
+    });
+    let mut img = decoded.map_err(|e| e.to_string())?;
     if let Some(aspect) = aspect {
         let h = ((img.width() as f32 / aspect) as u32).min(img.height());
         let w = ((h as f32 * aspect) as u32).min(img.width());

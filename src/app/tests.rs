@@ -3147,3 +3147,23 @@ async fn a_cut_line_in_the_colors_file_gives_no_color() {
     let color = a.covers.color("al#h").map(Color::into_rgba8);
     assert_eq!(color, Some([8, 120, 176, 255]));
 }
+
+#[test]
+fn a_scaled_cover_keeps_the_turn_of_its_exif_orientation() {
+    use ::image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder};
+    let img = RgbImage::from_pixel(400, 200, Rgb([200, 40, 40]));
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new(&mut jpeg);
+    let turn_right = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    encoder
+        .set_exif_metadata(turn_right.to_vec())
+        .expect("EXIF");
+    encoder.encode_image(&img).expect("a JPEG");
+    let file = config::dir("cache").join("turned");
+    let (_, image, _) = decode(jpeg.into(), "x", 192, None, &file).expect("a cover");
+    let image::Handle::Bytes(_, scaled) = image else {
+        panic!("a compressed cover")
+    };
+    let scaled = ::image::load_from_memory(&scaled).expect("a scaled cover");
+    assert_eq!((scaled.width(), scaled.height()), (96, 192));
+}
