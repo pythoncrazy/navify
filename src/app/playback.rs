@@ -511,12 +511,14 @@ impl App {
 
     pub(super) fn warm_track(&mut self) -> Effect {
         self.player.as_ref()?;
-        let row = self.hover.as_ref().and_then(|hover| {
+        let mode = self.cfg.settings.play_mode;
+        let row = self.hover.as_ref().filter(|_| mode < 2).and_then(|hover| {
             let (key, row) = hover.rsplit_once('#')?;
             Some((hover, key, row.parse().ok()?))
         });
         let on_row = row.is_some();
-        let aim = self.warm.aim.as_ref().filter(|_| self.shuffle.is_none());
+        let first = mode == 0 && self.shuffle.is_none();
+        let aim = self.warm.aim.as_ref().filter(|_| first);
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
         if self.warm.opened.as_ref() == Some(target) {
             return None;

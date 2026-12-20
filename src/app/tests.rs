@@ -2985,3 +2985,21 @@ async fn a_new_play_of_the_last_song_at_a_line_counts_again() {
     drop(a.listen(true));
     assert_eq!((a.position, a.plays["a"]), (60.0, 2));
 }
+
+#[tokio::test]
+async fn a_hover_opens_no_song_that_the_click_does_not_play() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    for (mode, aim, hover, opens) in [
+        (2, None, Some("album:a1#1"), false),
+        (1, Some("album:a1"), None, false),
+        (1, None, Some("album:a1#1"), true),
+        (0, Some("album:a1"), None, true),
+    ] {
+        a.cfg.settings.play_mode = mode;
+        (a.warm.aim, a.warm.opened) = (aim.map(String::from), None);
+        a.hover = hover.map(String::from);
+        let _ = a.update(Message::Noop);
+        assert_eq!(a.warm.opened.is_some(), opens, "mode {mode}");
+    }
+}
