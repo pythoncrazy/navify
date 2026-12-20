@@ -86,7 +86,21 @@ impl Speaker {
         let lag = (delay.as_secs_f64() * f64::from(self.rate)) as u64 * 2 + period;
         let (before, half_ring) = (self.read, self.rate as usize / 2);
         let flush_to = self.shared.flush_to.load(Relaxed);
-        let cut = self.cut(out, flush_to);
+        let (stale, mut cut) = (flush_to.saturating_sub(self.read) as usize, 0);
+        if stale > 0 {
+            let old = self.samples.read_chunk(stale.min(self.samples.slots()));
+            let old = old.expect("samples in the ring buffer");
+            if self.gap == 0 {
+                let old = old.as_slices().0;
+                cut = old.len().min(out.len()).min(self.rate as usize / 100) & !1;
+                for (i, (out, old)) in out[..cut].iter_mut().zip(old).enumerate() {
+                    *out = old * self.volume * (1.0 - (i / 2 * 2) as f32 / cut as f32);
+                }
+            }
+            self.volume = 0.0;
+            self.read += old.len() as u64;
+            old.commit_all();
+        }
         self.gap += period;
         let out = &mut out[cut..];
 
@@ -135,26 +149,5 @@ impl Speaker {
         {
             self.engine.unpark();
         }
-    }
-
-    fn cut(&mut self, out: &mut [f32], flush_to: u64) -> usize {
-        let stale = flush_to.saturating_sub(self.read) as usize;
-        if stale == 0 {
-            return 0;
-        }
-        let old = self.samples.read_chunk(stale.min(self.samples.slots()));
-        let old = old.expect("samples in the ring buffer");
-        let mut len = 0;
-        if self.gap == 0 {
-            let old = old.as_slices().0;
-            len = old.len().min(out.len()).min(self.rate as usize / 100) & !1;
-            for (i, (out, old)) in out[..len].iter_mut().zip(old).enumerate() {
-                *out = old * self.volume * (1.0 - (i / 2 * 2) as f32 / len as f32);
-            }
-        }
-        self.volume = 0.0;
-        self.read += old.len() as u64;
-        old.commit_all();
-        len
     }
 }
