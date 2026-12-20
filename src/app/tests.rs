@@ -502,6 +502,31 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
 }
 
 #[tokio::test]
+async fn a_remove_from_an_old_playlist_page_checks_the_server_order() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let call = head.split(['/', '?']).nth(2).unwrap_or_default();
+        log.lock().expect("a log").push(call.to_string());
+        let entry = json!([{"id": "x"}, {"id": "b"}, {"id": "c"}]);
+        let list = json!({"status": "ok", "playlist": {"id": "p", "entry": entry}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    put(&mut a, MIX, (playlist("p", "v1"), songs("abc")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let old = Instant::now().checked_sub(STALE + Duration::from_secs(1));
+    a.cache.get_mut(MIX).expect("the playlist").0 = old.expect("an old time");
+    let t = a.update(Message::RemoveFromPlaylist(vec![(0, "a".into())]));
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(*asked.lock().expect("a log"), ["getPlaylist"]);
+    assert_eq!(rows(&a, MIX), "abc");
+    let (_, note) = a.toast.expect("a note");
+    assert!(note.contains("changed on the server"), "{note}");
+}
+
+#[tokio::test]
 async fn only_pending_queue_changes_need_a_save_before_playback() {
     let mut a = test_app();
     assert!(is_empty(a.save_queue()));

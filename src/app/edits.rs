@@ -292,7 +292,9 @@ impl App {
         let (count, missing) = (add.len() as u32, songs.len() < add.len());
         let duration: f32 = songs.iter().map(|s| s.duration).sum();
         let (songs, unknown) = either(missing, (Vec::new(), (count, duration)), (songs, (0, 0.0)));
+        let age = self.cache.get(&key).map(|(at, _)| at.elapsed());
         let old = self.stale.contains(&key) || self.pending.contains(&format!("{key}#0"));
+        let old = old || age.is_some_and(|age| age >= STALE);
         let page = self.data::<PlaylistPage>(&key);
         let page = page.filter(|_| old && !rm.is_empty());
         let expected: Option<Vec<Id>> = page.map(|p| p.1.iter().map(|s| s.id.clone()).collect());
