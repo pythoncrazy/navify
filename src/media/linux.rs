@@ -149,7 +149,14 @@ impl MediaControls {
         &mut self,
         handler: impl Fn(MediaControlEvent) + Send + 'static,
     ) -> Result<(), Error> {
-        let mut channel = Channel::get_private(BusType::Session)?;
+        self.serve(Channel::get_private(BusType::Session)?, handler)
+    }
+
+    fn serve(
+        &mut self,
+        mut channel: Channel,
+        handler: impl Fn(MediaControlEvent) + Send + 'static,
+    ) -> Result<(), Error> {
         channel.set_watch_enabled(true);
         let conn = Connection::from(channel);
         if conn.request_name(&self.bus_name, false, true, true)? != PrimaryOwner {
@@ -180,13 +187,16 @@ impl MediaControls {
     }
 
     pub fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), Error> {
+        let status = match playback {
+            MediaPlayback::Playing { .. } => "Playing",
+            MediaPlayback::Paused { .. } => "Paused",
+            MediaPlayback::Stopped => "Stopped",
+        };
         self.update(|state| {
-            state.status = match playback {
-                MediaPlayback::Playing { .. } => "Playing",
-                MediaPlayback::Paused { .. } => "Paused",
-                MediaPlayback::Stopped => "Stopped",
-            };
-            state.change("PlaybackStatus", state.status.to_owned());
+            if state.status != status {
+                state.status = status;
+                state.change("PlaybackStatus", status.to_owned());
+            }
         })
     }
 
@@ -389,3 +399,6 @@ fn a_song_with_no_id_is_no_track() {
     let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
     assert_eq!(track.0.as_str(), no_track);
 }
+
+#[cfg(test)]
+mod tests;
