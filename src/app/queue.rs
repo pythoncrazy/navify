@@ -240,8 +240,8 @@ impl App {
         self.queue.remove(removed);
         if let Some(order) = &mut self.shuffle {
             order.remove(i);
-            let later = order.iter_mut().filter(|row| **row > row32(removed));
-            later.for_each(|row| *row -= 1);
+            let after = order.iter_mut().filter(|row| **row > row32(removed));
+            after.for_each(|row| *row -= 1);
         }
         self.index -= usize::from(i < self.index);
         self.queue_edited()

@@ -154,12 +154,12 @@ impl App {
         self.cache.remove(&route);
         self.dirty.remove(&route);
         let leave = (self.route == route).then(|| self.nav("home".into()));
-        let later = self.history.split_off(self.history_at + 1);
+        let forward = self.history.split_off(self.history_at + 1);
         self.history.retain(|shown| *shown != route);
         self.history.dedup();
         self.history_at = self.history.len() - 1;
-        let later = later.into_iter().filter(|shown| *shown != route);
-        self.history.extend(later);
+        let forward = forward.into_iter().filter(|shown| *shown != route);
+        self.history.extend(forward);
         self.history.dedup();
         let delete = |s: Session| async move { s.playlist_delete(&id).await };
         let sent = self.write(delete, |a, result| {
