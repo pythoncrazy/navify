@@ -1654,6 +1654,13 @@ fn settings_check_rejects_values_out_of_range() {
 }
 
 #[test]
+fn a_saved_library_sort_out_of_range_is_an_error_at_load() {
+    let saved = json!({"settings": {"lib_sort": 3}});
+    let error = serde_json::from_value::<Config>(saved).expect_err("a load error");
+    assert!(error.to_string().contains("out of range"), "{error}");
+}
+
+#[test]
 fn lyrics_follow_the_position() {
     use crate::pages::{lyric_line, lyric_wait};
     let mut a = test_app();
