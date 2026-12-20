@@ -145,10 +145,8 @@ fn queue_menu(song: &Song, place: Option<usize>) -> Message {
 fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32) -> El<'a> {
     let is_playing = || app.current_song().is_some_and(|s| s.id == song.id);
     let current = place.map_or_else(is_playing, |n| n == app.index);
-    let tag = place.map_or_else(
-        || format!("q:{song:p}"),
-        |n| format!("q{}", n as isize - app.index as isize),
-    );
+    let shift = place.map(|n| n as isize - app.index as isize);
+    let tag = shift.map_or_else(|| format!("q:{song:p}"), |n| format!("q{n}"));
     let again = || Message::Play(vec![song.clone()], 0, "Recently played".into(), 0.0);
     let play = place.map_or_else(again, Message::PlayQueue);
     let play = either(current, Message::Toggle, play);
