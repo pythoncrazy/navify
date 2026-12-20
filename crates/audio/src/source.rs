@@ -28,7 +28,7 @@ pub struct Source {
     demux: Box<dyn FormatReader>,
     flac: Option<Flac>,
     converter: Option<Converter>,
-    delay: f64,
+    delay_secs: f64,
     has_end_trim: bool,
     level: f32,
     toc: Vec<u8>,
@@ -135,7 +135,7 @@ impl Source {
             flac,
             duration,
             converter: None,
-            delay: if matroska { 0.0 } else { delay as f64 / rate },
+            delay_secs: if matroska { 0.0 } else { delay as f64 / rate },
             has_end_trim,
             toc: toc.flatten().unwrap_or_default(),
             base,
@@ -154,7 +154,7 @@ impl Source {
 
     pub fn seek(&mut self, secs: f32) -> Res<()> {
         let secs = f64::from(secs);
-        let (target, preroll) = (secs + self.delay, self.codec.preroll);
+        let (target, preroll) = (secs + self.delay_secs, self.codec.preroll);
         let loaded = {
             let buffer = self.net.buffer();
             let len = buffer.len.unwrap_or(0);
@@ -202,7 +202,7 @@ impl Source {
                 Ok(at) => {
                     let skip = (target - at.max(0.0)) * codec.rate;
                     self.skip = skip.round().max(0.0) as usize;
-                    base = base.max(at - shift - self.delay);
+                    base = base.max(at - shift - self.delay_secs);
                 }
                 Err(Error::SeekError(SeekErrorKind::OutOfRange)) => past_end = true,
                 Err(e) => Err(e)?,
