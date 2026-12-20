@@ -3270,3 +3270,21 @@ async fn a_click_on_a_skipped_last_row_plays_the_next_song_of_the_full_list() {
     drain(&mut a, play, |_| false).await;
     assert_eq!((queue(&a).as_str(), playing(&a)), ("abdef", "d"));
 }
+
+#[tokio::test]
+async fn a_hover_opens_no_song_that_the_queue_filter_skips() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    for (skip, aim, hover, opens) in [
+        ("c", None, Some("album:a1#2"), false),
+        ("c", None, Some("album:a1#1"), true),
+        ("a,b,c", Some("album:a1"), None, false),
+        ("a", Some("album:a1"), None, true),
+    ] {
+        a.cfg.settings.queue_skip = skip.into();
+        (a.warm.aim, a.warm.opened) = (aim.map(String::from), None);
+        a.hover = hover.map(String::from);
+        let _ = a.update(Message::Noop);
+        assert_eq!(a.warm.opened.is_some(), opens, "{skip} {hover:?}");
+    }
+}
