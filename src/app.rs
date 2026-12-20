@@ -500,15 +500,15 @@ impl App {
     }
 
     fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
-        let st = &self.cfg.settings;
+        let settings = &self.cfg.settings;
         let replaces = match m {
             Message::Play(..) => true,
             Message::PlayAt(key, row) => {
                 let songs = self.songs_of(key).map(|(songs, _)| songs);
                 let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);
-                st.play_mode < 2 && *key != self.queue_page && songs.is_none_or(playable)
+                settings.play_mode < 2 && *key != self.queue_page && songs.is_none_or(playable)
             }
-            Message::PlayPage(key, 0) => st.play_mode < 2 && *key != self.queue_page,
+            Message::PlayPage(key, 0) => settings.play_mode < 2 && *key != self.queue_page,
             Message::PlayPage(key, 1) => *key != self.queue_page,
             Message::AddToPlaylist(id, ids) => {
                 let (_, songs) = self.data::<PlaylistPage>(&format!("playlist:{id}"))?;
@@ -518,7 +518,7 @@ impl App {
             }
             _ => false,
         };
-        let ask = replaces && st.confirm_queue && !self.queue.is_empty();
+        let ask = replaces && settings.confirm_queue && !self.queue.is_empty();
         ask.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
     }
 
