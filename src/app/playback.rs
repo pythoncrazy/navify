@@ -102,7 +102,7 @@ impl App {
             let songs = all.base();
             queue.order().retain(|&row| kept(&songs[row as usize]));
         }
-        (self.queue, self.queue_name, self.listening.sent) = (queue, source, true);
+        (self.queue, self.queue_name, self.listening) = (queue, source, Default::default());
         self.queue_rest = None;
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));

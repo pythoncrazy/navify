@@ -2962,3 +2962,26 @@ async fn a_song_that_fades_into_the_next_song_counts_as_played() {
         assert_eq!((playing(&a), a.plays.get("a")), ("b", Some(&1)));
     }
 }
+
+#[tokio::test]
+async fn a_new_play_of_the_last_song_at_a_line_counts_again() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = vec![Song {
+        duration: 600.0,
+        ..song("a")
+    }];
+    let _ = a.update(Message::Play(long.clone(), 0, String::new(), 0.0));
+    a.listening.heard = 100.0;
+    let _ = a.update(Message::Play(songs("b"), 0, String::new(), 0.0));
+    assert!(a.plays.is_empty());
+    let _ = a.update(Message::Play(long.clone(), 0, String::new(), 0.0));
+    a.listening.heard = 300.0;
+    drop(a.listen(true));
+    let _ = a.audio_event(0, navify_audio::Event::Ended);
+    assert!(!a.loaded && a.plays["a"] == 1);
+    let _ = a.update(Message::Play(long, 0, String::new(), 60.0));
+    a.listening.heard = 300.0;
+    drop(a.listen(true));
+    assert_eq!((a.position, a.plays["a"]), (60.0, 2));
+}
