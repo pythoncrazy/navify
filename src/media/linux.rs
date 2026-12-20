@@ -321,7 +321,9 @@ fn add_method(b: &mut IfaceBuilder<Shared>, name: &'static str, event: MediaCont
 fn register(state: Shared) -> Crossroads {
     let mut crossroads = Crossroads::new();
     let root = crossroads.register("org.mpris.MediaPlayer2", |b: &mut IfaceBuilder<Shared>| {
-        b.property("Identity").get(|_, _| Ok("navify".to_owned()));
+        for (name, value) in [("Identity", "Navify"), ("DesktopEntry", "navify")] {
+            b.property(name).get(move |_, _| Ok(value.to_owned()));
+        }
         b.property("HasTracklist").get(|_, _| Ok(false));
         for name in ["CanQuit", "CanRaise"] {
             b.property(name).get(|_, _| Ok(true));

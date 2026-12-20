@@ -50,3 +50,22 @@ fn a_status_that_does_not_change_sends_no_signal() {
     controls.set_clock(Box::new(|| 1.0), true).expect("a seek");
     assert_eq!(next(), "Seeked");
 }
+
+#[test]
+fn the_player_names_its_desktop_entry() {
+    use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+    let (_bus, _controls, client) = service();
+    let player = client.with_proxy("org.mpris.MediaPlayer2.navify", PATH, WAIT);
+    let read = |name| -> String {
+        let value = player.get("org.mpris.MediaPlayer2", name);
+        value.expect("the property has a value")
+    };
+    let file = format!(
+        "{}/assets/{}.desktop",
+        env!("CARGO_MANIFEST_DIR"),
+        read("DesktopEntry")
+    );
+    let entry = std::fs::read_to_string(&file).expect("the desktop entry");
+    let name = format!("\nName={}\n", read("Identity"));
+    assert!(entry.contains(&name), "{name} is not in {file}");
+}
