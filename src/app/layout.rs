@@ -65,12 +65,8 @@ impl App {
     pub(super) fn drag_divider(&mut self, x: f32) {
         let (width, st) = (self.view_size().0, &mut self.cfg.settings);
         match self.drag {
-            Some(0) => {
-                st.lib_collapsed = x < 208.0;
-                if !st.lib_collapsed {
-                    st.panels.0 = (x - 12.0).clamp(280.0, 480.0);
-                }
-            }
+            Some(0) if x < 208.0 => st.lib_collapsed = true,
+            Some(0) => (st.lib_collapsed, st.panels.0) = (false, (x - 12.0).clamp(280.0, 480.0)),
             Some(_) => st.panels.1 = (width - 12.0 - x).clamp(280.0, 420.0),
             None => {}
         }
