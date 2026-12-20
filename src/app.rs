@@ -516,7 +516,7 @@ impl App {
     fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
         let settings = &self.cfg.settings;
         let replaces = match m {
-            Message::Play(..) => true,
+            Message::Play(..) | Message::Radio(_) => true,
             Message::PlayAt(key, row) => {
                 let songs = self.songs_of(key).map(|(songs, _)| songs);
                 let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);

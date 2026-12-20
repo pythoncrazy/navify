@@ -3993,3 +3993,21 @@ async fn the_artist_dialog_shows_that_it_loads() {
     let mut ui = window_ui(&a);
     assert!(ui.find("Albums").is_ok() && ui.find("Loading the artist details.").is_err());
 }
+
+#[tokio::test]
+async fn song_radio_asks_before_it_loads_and_replaces_the_queue() {
+    let similar = json!({"status": "ok", "similarSongs2": {"song": [{"id": "r"}, {"id": "s"}]}});
+    let body = json!({ "subsonic-response": similar }).to_string();
+    let url = serve(move |_| ("200 OK", body.clone()));
+    let mut a = player_app();
+    a.session = server_app(url, false).session;
+    let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
+    a.cfg.settings.confirm_queue = true;
+    let _ = a.update(Message::Radio("q".into()));
+    assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+    let _ = a.update(Message::MenuClose);
+    let _ = a.update(Message::Radio("q".into()));
+    let t = a.update(Message::Confirm);
+    drain_all(&mut a, t, |a| queue(a) == "rs").await;
+    assert!(a.modal.is_none() && playing(&a) == "r");
+}

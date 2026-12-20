@@ -522,7 +522,11 @@ impl App {
         let play = move |a: &mut App, songs: Vec<Song>| match songs.is_empty() {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),
-            false => a.handle(Message::Play(songs, 0, "Radio".into(), 0.0)),
+            false => {
+                let shuffled = a.shuffle.is_some();
+                a.queue_page.clear();
+                a.start(songs.into(), "Radio".into(), Some(0), shuffled, 0.0)
+            }
         };
         self.call(load, "Could not start the radio.", play)
     }
