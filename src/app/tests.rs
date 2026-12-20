@@ -3899,3 +3899,23 @@ async fn a_lyric_line_opens_the_lyrics_page_after_the_queue_question() {
         ("a", "lyrics", 2.0)
     );
 }
+
+#[test]
+fn each_button_of_the_playlist_dialog_takes_the_keyboard_focus() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    let _ = a.update(Message::Modal("p".into(), modal::EDIT));
+    let mut ui = window_ui(&a);
+    for label in ["Make public", "Save"] {
+        let at = ui.find(label).expect("a button").bounds().center();
+        let layer = iced::widget::Id::from("layer");
+        let focus = ui.find(|found: Candidate<'_>| match found {
+            Candidate::Focusable { id, bounds, .. } if id == Some(&layer) => {
+                bounds.contains(at).then_some(())
+            }
+            _ => None,
+        });
+        assert!(focus.is_ok(), "{label}");
+    }
+}

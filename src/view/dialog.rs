@@ -297,8 +297,9 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let glyph = either(public, icon::LOCK, icon::GLOBE);
     let label = either(public, "Make private", "Make public");
     let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
-    let flip = theme::pill_btn(label, act(|a| a.playlist_public ^= true));
-    let flip = flip.padding(Padding::new(6.0).left(11).right(15));
+    let flip = act(|a| a.playlist_public ^= true);
+    let pill = theme::pill_btn(label, flip.clone()).padding(Padding::new(6.0).left(11).right(15));
+    let flip = layer_btn(pill, flip, 500.0);
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
     let buttons = across![0; grow(flip, 0.0), horizontal(), answer("Save", white, BG, 32, save)];
     let body = down![8; top, buttons.padding(padding::right(9))].width(524);
