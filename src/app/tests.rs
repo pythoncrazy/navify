@@ -3646,3 +3646,18 @@ fn the_search_song_rows_start_at_the_list_top_when_the_chips_wrap() {
     };
     assert_eq!(row_at((800.0, 600.0), true), row_at((1400.0, 800.0), false));
 }
+
+#[test]
+fn the_search_tabs_without_song_rows_keep_no_hidden_selection() {
+    for tab in 2..=LYRICS_TAB {
+        let mut a = test_app();
+        a.cfg.settings.lyrics_search = true;
+        let found: Trio = (vec![], albums(0..2), songs("abc"));
+        loaded(&mut a, "search:a", found);
+        let _ = a.update(Message::Nav("search:a".into()));
+        let _ = a.show_tab(tab);
+        send(&mut a, [key("C+A"), key("Enter")]);
+        assert!(a.selection.is_none() && a.picked.is_empty(), "{tab}");
+        assert!(a.queue.is_empty(), "{tab}");
+    }
+}

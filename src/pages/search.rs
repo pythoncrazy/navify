@@ -238,7 +238,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         LYRICS_TAB => lyric_results(app, &format!("words:{find}")),
         0 if nothing => no_results(find),
         tab if counts[tab.min(4)] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
-        1 => {
+        SONGS_TAB => {
             let columns = columns(app, true, false, songs, 0);
             let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
             down![0; table_head(app, columns, 16.0), rows].into()

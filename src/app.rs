@@ -50,6 +50,7 @@ pub const ALBUM: usize = 1;
 pub const SONG: usize = 2;
 pub const PLAYLIST: usize = 3;
 
+pub const SONGS_TAB: usize = 1;
 pub const LYRICS_TAB: usize = 5;
 const COVER_DISK: u64 = 300 << 20;
 const RESTART_SECS: f32 = 3.0;
@@ -488,7 +489,7 @@ impl App {
         let search = selection.is_some_and(|s| s.0.starts_with("search"));
         let last = self.picked.last().copied().unwrap_or_default();
         let hidden = selection.is_some_and(|s| last >= self.shown_rows(&s.0));
-        if search && self.search_tab == 0 && self.menu.is_none() || hidden {
+        if search && self.search_tab != SONGS_TAB && self.menu.is_none() || hidden {
             self.deselect();
         }
         self.trim_cache();
