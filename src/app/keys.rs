@@ -116,11 +116,10 @@ impl App {
         (repeats || !repeat).then(|| self.handle(message)).flatten()
     }
 
-    fn open_quick_search(&mut self) -> Task<Message> {
+    fn open_quick_search(&mut self) -> Effect {
         (self.menu, self.modal) = (None, Some((Arc::from(""), modal::QUICK)));
         (self.quick_text, self.quick_row) = (Some(String::new()), 0);
-        let home = self.request("home", 0);
-        Task::batch([op::focus("layer")].into_iter().chain(home))
+        batch![op::focus("layer"), self.request("home", 0)]
     }
 
     fn focus_search(&mut self) -> Effect {
