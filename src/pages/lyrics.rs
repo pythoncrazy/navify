@@ -20,7 +20,8 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
     let end = (song.duration * 1000.0) as i64;
     let at = |time: u64| line_ms(app, lyrics, time);
     let mut times = lyrics.lines.iter().filter_map(|(time, _)| *time);
-    let synced = lyrics.synced && (end <= 0 || times.all(|t| at(t) <= end + 1000));
+    let fits = |t: u64| t as i64 - lyrics.offset <= end + 1000;
+    let synced = lyrics.synced && (end <= 0 || times.all(fits));
     let is_past = |(time, _): &(Option<u64>, String)| time.is_some_and(|t| at(t) <= now);
     let line = lyrics.lines.iter().rposition(is_past).filter(|_| synced);
     let mut rest = lyrics.lines[line.map_or(0, |n| n + 1)..].iter();

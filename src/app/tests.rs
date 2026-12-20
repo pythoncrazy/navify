@@ -1682,6 +1682,22 @@ fn lyrics_follow_the_position() {
 }
 
 #[test]
+fn a_lyrics_offset_keeps_the_last_line_synced() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lines = [(1000, "a"), (59_500, "b")];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.map(|(ms, text)| (Some(ms), text.into())).into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    (a.cfg.settings.lyrics_offset, a.position) = (2.0, 3.5);
+    assert_eq!(crate::pages::lyric_line(&a), 0);
+}
+
+#[test]
 fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;
