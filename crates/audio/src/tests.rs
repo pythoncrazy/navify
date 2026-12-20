@@ -495,25 +495,26 @@ fn a_jump_after_a_broken_download_loads_the_new_place() {
     drop(stop);
 }
 
+fn sine_wav(from: f64) -> Vec<u8> {
+    let frames = ((6.0 - from) * 48_000.0) as u32;
+    let mut out = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
+    out.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    out.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
+    for n in 0..frames {
+        let t = from + f64::from(n) / 48_000.0;
+        let v = ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16;
+        out.extend([v.to_le_bytes(), v.to_le_bytes()].concat());
+    }
+    out
+}
+
 #[test]
 fn a_broken_transcoded_stream_opens_again_at_the_position() {
-    let wav = |from: f64| {
-        let frames = ((6.0 - from) * 48_000.0) as u32;
-        let mut out = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
-        out.extend(
-            [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
-                .map(u32::to_le_bytes)
-                .concat(),
-        );
-        out.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
-        for n in 0..frames {
-            let t = from + f64::from(n) / 48_000.0;
-            let v = ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16;
-            out.extend([v.to_le_bytes(), v.to_le_bytes()].concat());
-        }
-        out
-    };
-    let whole = wav(0.0);
+    let whole = sine_wav(0.0);
     let url = common::proxy(move |req| match req.split("timeOffset=").nth(1) {
         None => {
             let head = format!(
@@ -524,7 +525,7 @@ fn a_broken_transcoded_stream_opens_again_at_the_position() {
         }
         Some(rest) => {
             let at = rest.split([' ', '&']).next().expect("an offset");
-            let rest = wav(at.parse().expect("a time"));
+            let rest = sine_wav(at.parse().expect("a time"));
             (
                 format!(
                     "200 OK\r\nConnection: close\r\nContent-Length: {}",
@@ -648,4 +649,127 @@ fn a_wide_flac_frame_with_samples_out_of_range_is_damaged() {
         .chain(bytes)
         .collect();
     assert_eq!(decode_wide(&packet), None);
+}
+
+fn flat_wav(frames: u32, level: i16) -> Vec<u8> {
+    let mut wav = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    wav.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
+    wav.extend(level.to_le_bytes().repeat(frames as usize * 2));
+    wav
+}
+
+fn largest_step(pcm: &[f32]) -> f32 {
+    let steps = pcm.as_chunks::<2>().0.windows(2);
+    steps.map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_gain_change_does_not_make_a_step_in_the_sound() {
+    let wav = flat_wav(48_000, 0x4000);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let mut source = Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("open");
+    let mut pcm = vec![0.0; CHUNK * 8];
+    source.fill(&mut pcm[..CHUNK * 2], 48_000).expect("fill");
+    source.track.gain = 0.5;
+    source.fill(&mut pcm[CHUNK * 2..], 48_000).expect("fill");
+    assert!(largest_step(&pcm) < 0.01, "step {}", largest_step(&pcm));
+    assert!((pcm[pcm.len() - 1] - 0.25).abs() < 1e-3);
+}
+
+#[test]
+fn a_late_crossfade_ends_with_the_old_song() {
+    let songs = [0x4000, 0x2000].map(|level| flat_wav(48_000, level));
+    let url =
+        common::proxy(move |req| common::part(&songs[usize::from(req.contains("/new"))], req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let tracks = ["old", "new"].map(|name| Track {
+        url: format!("{url}{name}"),
+        gain: 1.0,
+        duration: 1.0,
+        ..Default::default()
+    });
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, tracks.into(), 48_000, 0.98, 1.0).expect("render");
+    assert!(largest_step(&pcm) < 0.01, "step {}", largest_step(&pcm));
+}
+
+#[test]
+fn a_broken_transcoded_stream_opens_again_during_a_crossfade() {
+    let (old, mut first) = (flat_wav(96_000, 0x2000), true);
+    let url = common::proxy(move |req| {
+        if req.contains("/old") {
+            return common::part(&old, req);
+        }
+        let at = req.split("timeOffset=").nth(1);
+        let at = at.map_or(0.0, |at| {
+            at.split([' ', '&'])
+                .next()
+                .expect("an offset")
+                .parse()
+                .expect("a time")
+        });
+        let mut new = sine_wav(at);
+        let head = format!(
+            "200 OK\r\nConnection: close\r\nContent-Length: {}",
+            new.len()
+        );
+        if std::mem::take(&mut first) {
+            new.truncate(96_044);
+        }
+        (head, new)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let tracks =
+        [("old", 2.0, false), ("new", 6.0, true)].map(|(name, duration, transcoded)| Track {
+            url: format!("{url}{name}"),
+            gain: 1.0,
+            duration,
+            transcoded,
+            ..Default::default()
+        });
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, tracks.into(), 48_000, 0.0, 1.0).expect("the new song opens again");
+    let secs = pcm.len() as f32 / 2.0 / 48_000.0;
+    assert!((secs - 7.0).abs() < 0.05, "{secs} s");
+}
+
+#[test]
+fn a_transcoded_song_that_opens_past_its_end_ends() {
+    let url = common::proxy(move |req| {
+        let at = req.split("timeOffset=").nth(1);
+        let at = at.map_or(0.0, |at| {
+            let at = at.split([' ', '&']).next().expect("an offset");
+            at.parse().expect("a time")
+        });
+        let song = if at < 6.0 { sine_wav(at) } else { Vec::new() };
+        let head = format!(
+            "200 OK\r\nConnection: close\r\nContent-Length: {}",
+            song.len()
+        );
+        (head, song)
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url: format!("{url}?a=1"),
+        gain: 1.0,
+        duration: 6.0,
+        transcoded: true,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let pcm = render(io, vec![track], 48_000, 6.5, 0.0).expect("an end and no error");
+    assert!(pcm.is_empty());
 }

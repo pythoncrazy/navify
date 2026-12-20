@@ -66,7 +66,8 @@ impl Mixer {
                 Some(Ok(source)) => {
                     event = Some(Event::Started(source.track.id.clone()));
                     self.fade_pos = 0;
-                    self.fade_len = (left.max(0.05) * f64::from(rate)) as usize;
+                    let secs = if left > 0.0 { left } else { 0.05 };
+                    self.fade_len = ((secs * f64::from(rate)) as usize).max(1);
                     self.incoming = Some(source);
                 }
                 Some(Err(e)) if !stopped() => self.next_error = Some(e),
@@ -75,21 +76,15 @@ impl Mixer {
         }
         let filled = match current.fill(out, rate) {
             Err(_) if self.incoming.is_some() && !stopped() => 0,
-            Err(e) if current.track.transcoded && !stopped() => {
-                let at = (current.track.id.clone(), current.pos());
-                if self.reopened.as_ref() == Some(&at) {
-                    return Err(e);
-                }
-                let source = self.current.take().expect("a current track");
-                self.current = Some(source.moved_to(io, at.1)?);
-                self.reopened = Some(at);
+            Err(e) => {
+                self.reopen(io, false, e)?;
                 return self.step(io, out, crossfade as f32);
             }
-            filled => filled?,
+            Ok(filled) => filled,
         };
         out[filled * 2..].fill(0.0);
         if self.incoming.is_some() {
-            return Ok((filled.max(self.mix_incoming(out)?), event));
+            return Ok((filled.max(self.mix_incoming(io, out)?), event));
         }
         if filled == out.len() / 2 {
             return Ok((filled, event));
@@ -116,10 +111,33 @@ impl Mixer {
         }
     }
 
-    fn mix_incoming(&mut self, out: &mut [f32]) -> Res<usize> {
+    fn reopen(&mut self, io: &Io, incoming: bool, e: Box<dyn Error>) -> Res<()> {
+        let slot = if incoming {
+            &mut self.incoming
+        } else {
+            &mut self.current
+        };
+        let source = slot.as_ref().expect("an open track");
+        let at = (source.track.id.clone(), source.pos());
+        if !source.track.transcoded || stopped() || self.reopened.as_ref() == Some(&at) {
+            return Err(e);
+        }
+        let source = slot.take().expect("an open track");
+        *slot = Some(source.moved_to(io, at.1)?);
+        self.reopened = Some(at);
+        Ok(())
+    }
+
+    fn mix_incoming(&mut self, io: &Io, out: &mut [f32]) -> Res<usize> {
         let incoming = self.incoming.as_mut().expect("an incoming track");
         self.incoming_samples.resize(out.len(), 0.0);
-        let filled = incoming.fill(&mut self.incoming_samples, self.rate)?;
+        let filled = match incoming.fill(&mut self.incoming_samples, self.rate) {
+            Err(e) => {
+                self.reopen(io, true, e)?;
+                return self.mix_incoming(io, out);
+            }
+            Ok(filled) => filled,
+        };
         self.incoming_samples[filled * 2..].fill(0.0);
         let samples = self.incoming_samples.as_chunks::<2>().0;
         let frames = out.as_chunks_mut::<2>().0.iter_mut().zip(samples);
