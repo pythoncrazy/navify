@@ -11,6 +11,7 @@ pub(super) struct Window {
     pub(super) stays: bool,
     in_tray: bool,
     pub(super) size: Option<(f32, f32)>,
+    pub(super) scale: Option<f32>,
 }
 
 impl App {
@@ -86,7 +87,13 @@ impl App {
                 return Some(check.map(minimized));
             }
             E::CloseRequested => return self.close_window(),
-            E::Opened { size, .. } | E::Resized(size) => {
+            E::Opened { size, .. } => {
+                let set = move |scale| act(move |a| a.window.scale = Some(scale));
+                let scale = window::scale_factor(id).map(set);
+                return batch![scale, self.window_event(id, E::Resized(size))];
+            }
+            E::Rescaled(scale) => self.window.scale = Some(scale),
+            E::Resized(size) => {
                 let resize =
                     move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
                 return Some(window::is_maximized(id).map(resize));

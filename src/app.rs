@@ -687,7 +687,8 @@ impl App {
                 | W::Unfocused
                 | W::CloseRequested
                 | W::Opened { .. }
-                | W::Resized(_)),
+                | W::Resized(_)
+                | W::Rescaled(_)),
             ) => Some(Message::Window(id, event)),
             Event::Keyboard(KeyPressed {
                 key,

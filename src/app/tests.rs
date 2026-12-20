@@ -3204,3 +3204,16 @@ async fn covers_that_share_a_file_load_it_with_one_request() {
     drain_all(&mut a, load, |a| done(a) && a.covers.want.is_empty()).await;
     assert_eq!(ASKED.load(Relaxed), 1);
 }
+
+#[test]
+fn a_cover_bucket_follows_the_scale_of_the_screen() {
+    let mut a = test_app();
+    let id = iced::window::Id::unique();
+    a.window.id = Some(id);
+    assert_eq!(a.bucket(192.0), 192);
+    drop(a.update(Message::Window(id, iced::window::Event::Rescaled(2.0))));
+    assert_eq!((a.bucket(56.0), a.bucket(192.0)), (128, LARGE));
+    a.cfg.settings.zoom = 1.25;
+    drop(a.update(Message::Window(id, iced::window::Event::Rescaled(1.5))));
+    assert_eq!((a.bucket(56.0), a.bucket(192.0)), (128, LARGE));
+}
