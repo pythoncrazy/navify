@@ -60,6 +60,7 @@ struct Form<'a> {
     find: String,
     section: Option<&'static str>,
     rows: Vec<El<'a>>,
+    narrow: bool,
 }
 
 impl<'a> Form<'a> {
@@ -74,8 +75,12 @@ impl<'a> Form<'a> {
     fn line(&mut self, label: impl Into<Cow<'a, str>>, control: impl Into<El<'a>>) {
         let label = label.into();
         if contains(&label, &self.find) {
-            let label = sub(label, 14.0).width(Fill).height(24).align_y(Center);
-            self.push(across![0; label, control.into()].padding([4, 0]));
+            let (label, control) = (sub(label, 14.0).width(Fill), control.into());
+            let line: El = match self.narrow {
+                true => down![8; label, control].into(),
+                false => across![0; label, control, Space::new().height(24)].into(),
+            };
+            self.push(container(line).padding([4, 0]));
         }
     }
 }
@@ -128,6 +133,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
         find: find.to_lowercase(),
         section: None,
         rows: Vec::new(),
+        narrow: app.pane_w() - 64.0 < 431.0,
     };
     macro_rules! number {
         ($label:expr, $field:ident, $range:expr, $unit:expr) => {

@@ -2595,3 +2595,29 @@ fn a_long_lyrics_word_wraps_in_the_column() {
     let lines = (crate::theme::width(&word, size, iced::font::Weight::Bold) / at.width).ceil();
     assert!(at.height >= lines * size * 1.2 - 1.0, "{at:?} {lines}");
 }
+#[tokio::test]
+async fn the_settings_labels_do_not_overlap_the_controls_in_a_narrow_pane() {
+    use iced::font::Weight::Normal;
+    for (width, panel) in [
+        (800.0, panel::PLAYING),
+        (800.0, 0),
+        (1100.0, panel::PLAYING),
+    ] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.panel) = ((width, 600.0), panel);
+        let _ = a.update(Message::Nav("settings".into()));
+        let mut ui = window_ui(&a);
+        for label in ["ReplayGain", "Gain for tracks without ReplayGain"] {
+            let at = ui.find(label).expect("a settings label").bounds();
+            let words = label
+                .split(' ')
+                .map(|word| crate::theme::width(word, 14.0, Normal));
+            let lines = (crate::theme::width(label, 14.0, Normal) / at.width).ceil();
+            let tall = at.height >= lines * 14.0 * 1.3 - 1.0;
+            assert!(
+                tall && words.fold(0.0, f32::max) <= at.width,
+                "{width} {panel} {label} {at:?}"
+            );
+        }
+    }
+}
