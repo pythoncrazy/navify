@@ -184,12 +184,10 @@ impl Session {
             query["artists_id"] = id.into();
             return Ok(self.nd("song", query).await?.0);
         }
-        let query = if self.server.supports("topSongsByArtistId") {
-            json!({"id": id, "count": 20})
-        } else if let Some(name) = name.filter(|n| !n.is_empty()) {
-            json!({"artist": name, "count": 20})
-        } else {
-            json!({"artist": self.artist(id).await?.0.name, "count": 20})
+        let query = match name.filter(|n| !n.is_empty()) {
+            _ if self.server.supports("topSongsByArtistId") => json!({"id": id, "count": 20}),
+            Some(name) => json!({"artist": name, "count": 20}),
+            None => json!({"artist": self.artist(id).await?.0.name, "count": 20}),
         };
         self.get("getTopSongs", query, "/topSongs/song").await
     }
