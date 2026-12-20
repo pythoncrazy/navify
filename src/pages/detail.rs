@@ -187,10 +187,10 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let mut room = info_w(app) - used;
     let links = names.iter().enumerate().map_while(|(n, (id, name))| {
         let dot = either(n > 0, DOT, "");
+        let label = ell(format!("{dot}{name}"), room, 14.0, Bold);
         let left = room - width(dot);
         let line = width(name).min(left);
         room = left - line;
-        let label = ell(format!("{dot}{name}"), width(dot) + left, 14.0, Bold);
         let link = link_btn(label, TEXT, go("artist", id));
         (left >= 14.0).then(|| theme::underline(link, width(dot), line, 14.0))
     });
