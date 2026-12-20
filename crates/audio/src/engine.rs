@@ -5,6 +5,7 @@ use std::sync::mpsc::Receiver;
 const CLOSE_AFTER: Duration = Duration::from_secs(30);
 const KEEP_AWAKE: Duration = Duration::from_secs(3);
 const WAKE_SECS: f64 = 0.5;
+const PAUSE_MARGIN_SECS: f64 = 0.06;
 const WARM_DELAY: Duration = Duration::from_millis(80);
 
 pub enum Command {
@@ -410,7 +411,7 @@ impl Engine {
     fn wait_for_work(&mut self) {
         let playing = !self.paused && (self.mixer.current.is_some() || !self.marks.is_empty());
         let lag = self.shared.lag.load(Relaxed) as f64;
-        let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + 0.06;
+        let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + PAUSE_MARGIN_SECS;
         let device = &mut self.device;
         let quiet_at = || Instant::now() + Duration::from_secs_f64(lag);
         device.quiet_at = (!playing).then(|| device.quiet_at.unwrap_or_else(quiet_at));

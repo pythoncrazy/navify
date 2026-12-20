@@ -12,6 +12,8 @@ use tokio::sync::Notify;
 const TAIL: u64 = 64 << 10;
 const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
+const NEAR: u64 = 64 << 10;
+const NEAR_UNMEASURED: u64 = 16 << 10;
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 
@@ -353,8 +355,8 @@ impl Read for Http {
             }
             if !in_tail {
                 let near = match buffer.byte_rate > 0.0 {
-                    true => buffer.byte_rate * buffer.latency + 65536.0,
-                    false => 16384.0,
+                    true => buffer.byte_rate * buffer.latency + NEAR as f64,
+                    false => NEAR_UNMEASURED as f64,
                 };
                 let far = pos.wrapping_sub(buffer.end()) as f64 > near;
                 buffer.jump |= buffer.len.is_some() && far;

@@ -4,6 +4,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
+const PERIODS_PER_SECOND: u32 = 20;
 
 pub struct Output {
     pub stream: cpal::Stream,
@@ -31,7 +32,7 @@ impl Output {
         shared.rate.store(rate, Relaxed);
         let mut config = supported.config();
         if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
-            config.buffer_size = BufferSize::Fixed((rate / 20).clamp(min, max));
+            config.buffer_size = BufferSize::Fixed((rate / PERIODS_PER_SECOND).clamp(min, max));
         }
         let (ring, samples) = RingBuffer::new(rate as usize * 2);
         let mut speaker = Speaker {

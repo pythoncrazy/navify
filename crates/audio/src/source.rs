@@ -9,6 +9,10 @@ use symphonia::core::io::{MediaSourceStream, ReadBytes, SeekBuffered};
 use symphonia::core::units::Time;
 
 pub const CHUNK: usize = 512;
+const ACCURATE_MARGIN: u64 = 256 << 10;
+const MATROSKA_BACK: f64 = 6.0;
+const MATROSKA_FAR_BACK: f64 = 33.0;
+const MATROSKA_LATE: f64 = 0.1;
 
 struct Converter {
     resampler: Async<f32>,
@@ -155,7 +159,7 @@ impl Source {
             let buffer = self.net.buffer();
             let len = buffer.len.unwrap_or(0);
             let needed = (len as f64 * secs / self.duration) as u64;
-            buffer.start == 0 && buffer.end() >= needed.saturating_add(256 << 10).min(len)
+            buffer.start == 0 && buffer.end() >= needed.saturating_add(ACCURATE_MARGIN).min(len)
         };
         let (mode, shift) = match loaded {
             true => (SeekMode::Accurate, 0.0),
@@ -187,10 +191,10 @@ impl Source {
         let mut base = secs;
         let mut past_end = self.duration > 0.0 && secs >= self.duration;
         if !past_end {
-            let late = |at: f64| matroska && at > target + 0.1;
-            let mut found = seek_before(if matroska { 6.0 } else { 0.0 });
+            let late = |at: f64| matroska && at > target + MATROSKA_LATE;
+            let mut found = seek_before(if matroska { MATROSKA_BACK } else { 0.0 });
             if found.as_ref().map_or(matroska, |at| late(*at)) {
-                found = seek_before(33.0);
+                found = seek_before(MATROSKA_FAR_BACK);
             }
             self.skip_until = matroska.then_some(target);
             match found {

@@ -32,6 +32,7 @@ const CONTINUED: u8 = 1;
 const FIRST: u8 = 2;
 const LAST: u8 = 4;
 const NO_PACKET_ENDS: i64 = -1;
+const GUESSES: usize = 3;
 
 #[derive(Default)]
 struct Page {
@@ -378,7 +379,7 @@ impl FormatReader for Ogg<'_> {
             let rate = span as f64 / (to - from).max(1) as f64;
             let at = match step {
                 _ if scan => low,
-                0..3 if to > from => {
+                0..GUESSES if to > from => {
                     let ahead = (target - from) as f64 * rate - (near / 4) as f64;
                     low + (ahead as u64).min(span - near / 2)
                 }
@@ -407,7 +408,7 @@ impl FormatReader for Ogg<'_> {
                 (high, to) = (at, times.start);
             } else {
                 (low, from) = (at, times.end);
-                if step < 3 && ((target - from) as f64 * rate) < (near / 2) as f64 {
+                if step < GUESSES && ((target - from) as f64 * rate) < (near / 2) as f64 {
                     break;
                 }
             }
