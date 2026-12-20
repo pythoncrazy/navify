@@ -3919,3 +3919,27 @@ fn each_button_of_the_playlist_dialog_takes_the_keyboard_focus() {
         assert!(focus.is_ok(), "{label}");
     }
 }
+
+#[test]
+fn each_view_of_the_library_sort_menu_takes_the_keyboard_focus() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let _ = a.open_menu(MenuKind::LibSort);
+    let mut ui = window_ui(&a);
+    let layer = iced::widget::Id::from("layer");
+    for glyph in crate::pages::LIB_VIEWS.map(String::from) {
+        let (mut glyph_at, mut focus) = (None, Vec::new());
+        let _ = ui.find(|found: Candidate<'_>| {
+            match found {
+                Candidate::Text {
+                    content, bounds, ..
+                } if *content == glyph => glyph_at = Some(bounds.center()),
+                Candidate::Focusable { id, bounds, .. } if id == Some(&layer) => focus.push(bounds),
+                _ => {}
+            }
+            None::<()>
+        });
+        let at = glyph_at.expect("a view button");
+        assert!(focus.iter().any(|f| f.contains(at)), "{glyph}");
+    }
+}
