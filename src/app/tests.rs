@@ -2704,3 +2704,26 @@ fn a_large_track_number_stays_left_of_the_title() {
         );
     }
 }
+
+#[test]
+fn the_full_screen_cover_stays_square_in_a_small_window() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
+    let mut ui = window_ui(&a);
+    let glyph = ui.find(crate::theme::icon::MUSIC.to_string());
+    let glyph = glyph.expect("the cover glyph").bounds();
+    let mut cover: Option<iced::Rectangle> = None;
+    let _ = ui.find(|found: Candidate<'_>| {
+        if let Candidate::Container { bounds, .. } = found
+            && bounds.contains(glyph.center())
+            && cover.is_none_or(|c| bounds.width * bounds.height < c.width * c.height)
+        {
+            cover = Some(bounds);
+        }
+        None::<()>
+    });
+    let cover = cover.expect("the cover");
+    assert_eq!(cover.width.round(), cover.height.round(), "{cover:?}");
+}

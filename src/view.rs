@@ -410,10 +410,13 @@ fn full_screen(app: &App) -> El<'_> {
     let color = song.and_then(|s| app.covers.color(&s.cover));
     let source = song.map(|_| down![4; txt("Playing from", 12.0), bold(&app.queue_name, 14.0)]);
     let info = song.map(|s| {
-        let width = app.view_size().0 - 428.0;
+        let (view_width, view_height) = app.view_size();
+        let source = 4.0 + 1.3 * (12.0 + 14.0);
+        let side = (view_height - 2.0 * 48.0 - source - player::BAR).min(300.0);
+        let width = view_width - 2.0 * 48.0 - 32.0 - side;
         let artists = artists_line(&s.artists, 24.0, width, TEXT);
         let lines = down![8; ell(&*s.title, width, 64.0, Black), artists];
-        let cover = large_cover(app, &s.cover, 300.0, false);
+        let cover = large_cover(app, &s.cover, side, false);
         row![cover, lines].spacing(32).align_y(iced::Bottom)
     });
     let body = down![0; source, vertical(), info].padding(48);
