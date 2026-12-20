@@ -183,8 +183,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let songs = app.data::<AlbumPage>(key).map(|(_, songs)| &songs[..]);
     let songs = songs.filter(|songs| !songs.is_empty());
     let count = songs.map_or(album.song_count as usize, <[Song]>::len);
-    let mut columns = columns(app, true, false, songs.unwrap_or_default(), count);
-    columns.has_numbers = songs.is_some_and(|songs| songs.iter().all(|s| s.track > 0));
+    let columns = columns(app, true, false, songs.unwrap_or_default(), count);
     let (top, (offset, view)) = (y + RELEASE_HEAD, app.scroll());
     let rows = long_list((offset - top, view), app.row_h(), count, 6, |n| {
         let Some(songs) = songs else {

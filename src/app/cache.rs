@@ -20,7 +20,7 @@ pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
 pub(crate) type LyricHits = (String, Vec<Song>, Vec<LyricHit>);
 pub(crate) type LyricHit = (Option<f32>, usize, Vec<(String, bool)>);
 pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
-pub(crate) type DiscHeaders = (bool, Vec<(usize, usize)>);
+pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
 
 #[derive(Default)]
@@ -337,7 +337,7 @@ impl App {
             if headers.len() == 1 {
                 headers.clear();
             }
-            ((), (songs.iter().all(|s| s.track > 0), headers))
+            ((), headers)
         };
         Some(Self::page_index(page, &self.headers, |()| true, build))
     }

@@ -2669,11 +2669,38 @@ fn a_song_of_ten_hours_keeps_its_length_in_the_duration_column() {
     let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 39600});
     let rows = json!([{"id": "a", "duration": 36000}, {"id": "b", "duration": 3600}]);
     let _ = a.update(Message::Nav("album:al".into()));
-    put(&mut a, "album:al", (item::<Album>(album), item::<Vec<Song>>(rows)));
+    put(
+        &mut a,
+        "album:al",
+        (item::<Album>(album), item::<Vec<Song>>(rows)),
+    );
     let mut ui = window_ui(&a);
     for length in ["10:00:00", "1:00:00"] {
         let full = crate::theme::width(length, 14.0, iced::font::Weight::Normal);
         let at = ui.find(length).expect("a song length").bounds();
         assert!(at.width >= full.floor(), "{length} {at:?} {full}");
+    }
+}
+
+#[test]
+fn a_large_track_number_stays_left_of_the_title() {
+    let mut a = test_app();
+    let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 120});
+    let rows = json!([{"id": "a", "title": "one", "track": 99999}, {"id": "b", "title": "two", "track": 100000}]);
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(
+        &mut a,
+        "album:al",
+        (item::<Album>(album), item::<Vec<Song>>(rows)),
+    );
+    let mut ui = window_ui(&a);
+    for (number, title) in [("99999", "one"), ("100000", "two")] {
+        let full = crate::theme::width(number, 16.0, iced::font::Weight::Normal);
+        let at = ui.find(number).expect("a track number").bounds();
+        let title = ui.find(title).expect("a title").bounds();
+        assert!(
+            at.center_x() + full / 2.0 <= title.x,
+            "{number} {at:?} {title:?}"
+        );
     }
 }

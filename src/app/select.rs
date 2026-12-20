@@ -99,7 +99,7 @@ impl App {
         let next_page = next_page.filter(|&loaded| row + LOAD_AHEAD >= loaded);
         let more = next_page.and_then(|offset| self.request(&key, offset));
         let headers = self.disc_headers(&key);
-        let headers = headers.map_or(0, |h| h.1.partition_point(|&(_, first)| first <= row));
+        let headers = headers.map_or(0, |h| h.partition_point(|&(_, first)| first <= row));
         let list = match key.split(':').next() {
             Some("folder") => crate::pages::DIR_Y,
             _ => crate::pages::list_y(self),

@@ -36,7 +36,12 @@ pub(super) fn columns(
     songs: &[Song],
     count: usize,
 ) -> Columns {
-    let number = 18.0 + 8.0 * count.max(songs.len()).max(1).ilog10().saturating_sub(1) as f32;
+    let has_numbers = in_album(app) && songs.iter().all(|s| s.track > 0);
+    let tracks = songs
+        .iter()
+        .map(|s| either(has_numbers, s.track as usize, 0));
+    let top = tracks.fold(count.max(songs.len()), usize::max);
+    let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let settings = &app.cfg.settings;
@@ -57,7 +62,7 @@ pub(super) fn columns(
         added,
         number,
         length,
-        has_numbers: false,
+        has_numbers,
     }
 }
 
@@ -228,11 +233,10 @@ pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Colum
     Column::with_children(rows.map(|(n, song)| track(app, song, n, &app.route, columns)))
 }
 
-pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: Columns) -> El<'a> {
+pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Columns) -> El<'a> {
     let (key, top) = (app.route.as_str(), list_y(app));
     let headers = app.disc_headers(key);
-    let (has_numbers, discs) = headers.as_deref().map_or((false, &[][..]), |h| (h.0, &h.1));
-    columns.has_numbers = has_numbers;
+    let discs = headers.as_deref().map_or(&[][..], Vec::as_slice);
     let count = songs.len() + discs.len();
     let list = long_list(app.list_window(top), app.row_h(), count, 6, |line| {
         let before = discs.partition_point(|(at, _)| *at < line);
