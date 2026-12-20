@@ -52,6 +52,21 @@ fn star_rows<T>(
     rows.sort_by_key(|row| rank.get(id(row)).copied().unwrap_or(new));
 }
 
+fn star_copies<'a, T: Clone + 'a>(
+    found: impl Iterator<Item = Option<&'a T>>,
+    copies: &mut Vec<T>,
+    on: bool,
+    starred: fn(&mut T) -> &mut bool,
+) -> Vec<Option<bool>> {
+    let flag = |item: Option<&T>| {
+        let mut item = item?.clone();
+        let was = replace(starred(&mut item), true);
+        copies.extend(on.then_some(item));
+        Some(was)
+    };
+    found.map(flag).collect()
+}
+
 impl App {
     pub fn playlist(&self, id: &str) -> Option<&Playlist> {
         let lib = self.data::<Lib>("lib");
@@ -335,21 +350,19 @@ impl App {
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
         let mut items = StarItems::default();
-        macro_rules! flags {
-            ($found:expr, $items:expr) => {{
-                let flag = $found.map(|item| {
-                    let mut item = item?.clone();
-                    let was = std::mem::replace(&mut item.starred, true);
-                    $items.extend(on.then_some(item));
-                    Some(was)
-                });
-                flag.collect()
-            }};
-        }
-        let flags: Vec<Option<bool>> = match kind {
-            ARTIST => flags!(ids.iter().map(|id| self.find_artist(id)), items.0),
-            ALBUM => flags!(ids.iter().map(|id| self.find_album(id)), items.1),
-            _ => flags!(self.find_songs(&ids).into_iter(), items.2),
+        let flags = match kind {
+            ARTIST => {
+                let found = ids.iter().map(|id| self.find_artist(id));
+                star_copies(found, &mut items.0, on, |a| &mut a.starred)
+            }
+            ALBUM => {
+                let found = ids.iter().map(|id| self.find_album(id));
+                star_copies(found, &mut items.1, on, |a| &mut a.starred)
+            }
+            _ => {
+                let found = self.find_songs(&ids).into_iter();
+                star_copies(found, &mut items.2, on, |s| &mut s.starred)
+            }
         };
         items.2.reverse();
         let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));
