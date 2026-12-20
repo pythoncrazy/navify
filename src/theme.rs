@@ -48,6 +48,7 @@ pub const ERR: Color = color!(0xf3727f);
 pub const RED: Color = color!(0xed2c3f);
 pub const CLEAR: Color = Color::TRANSPARENT;
 pub const LUCIDE: Font = Font::with_name("lucide");
+pub const LINE: f32 = 1.3;
 
 pub fn either<T>(on: bool, yes: T, no: T) -> T {
     if on { yes } else { no }
@@ -213,7 +214,7 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     let shape = || {
         let mut fonts = font_system().write().expect("font system");
         let fonts = fonts.raw();
-        let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * 1.3));
+        let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * LINE));
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
         let lines = ct::LineIter::new(content).map(|line| line.0.start);

@@ -119,7 +119,7 @@ fn chip_lines(labels: &[&str], room: f32) -> f32 {
         either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
     };
     let lines = labels.iter().fold((1.0, -gap), flow).0;
-    (lines - 1.0) * (14.0 * 1.3 + 12.0 + gap)
+    (lines - 1.0) * (14.0 * theme::LINE + 12.0 + gap)
 }
 
 fn fade<'a>(top: Color, height: f32, body: impl Into<El<'a>>) -> El<'a> {
@@ -422,7 +422,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tiles = Column::with_children(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
     let (columns, width) = app.grid();
-    let full_height = width + CARD_TEXT + 8.0 + 24.0 * 1.3;
+    let full_height = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
     let (offset, view) = app.scroll();
     let near = offset - full_height - SPACING..offset + view + full_height + SPACING;
     let albums = TITLES.into_iter().zip(home).map(|((title, sort), albums)| {

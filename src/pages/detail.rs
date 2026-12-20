@@ -115,7 +115,7 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
     };
     let kind = || container(txt(page.kind, 14.0)).padding(padding::left(2).bottom(6));
     let note = (!page.note.is_empty()).then(|| ell(page.note, info_w(app) - 2.0, 14.0, Normal));
-    let line = 14.0 * 1.3;
+    let line = 14.0 * theme::LINE;
     let kind_h = either(page.kind.is_empty(), 0.0, line + 6.0);
     let meta_h = 13.0 + 24.0 + either(note.is_some(), line + 8.0, 0.0);
     let title = huge(page.title, info_w(app), art_px(app) + 2.0 - kind_h - meta_h);

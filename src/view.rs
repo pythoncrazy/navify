@@ -419,8 +419,8 @@ fn full_screen(app: &App) -> El<'_> {
     let source = song.map(|_| down![4; txt("Playing from", 12.0), bold(&app.queue_name, 14.0)]);
     let info = song.map(|s| {
         let (view_width, view_height) = app.view_size();
-        let source = 4.0 + 1.3 * (12.0 + 14.0);
-        let side = (view_height - 2.0 * 48.0 - source - player::BAR).min(300.0);
+        let source_h = 4.0 + theme::LINE * (12.0 + 14.0);
+        let side = (view_height - 2.0 * 48.0 - source_h - player::BAR).min(300.0);
         let width = view_width - 2.0 * 48.0 - 32.0 - side;
         let artists = artists_line(&s.artists, 24.0, width, TEXT);
         let lines = down![8; ell(&*s.title, width, 64.0, Black), artists];
