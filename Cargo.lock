@@ -2234,6 +2234,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "md5",
+ "memchr",
  "navify-audio",
  "notify-rust",
  "reqwest",
