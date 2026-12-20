@@ -97,8 +97,8 @@ impl App {
             (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
                 let count = crate::pages::quick(self).len().max(1);
                 self.quick_row = (self.quick_row + either(key == "ArrowUp", count - 1, 1)) % count;
-                let y = (self.quick_row as f32 * crate::view::dialog::QUICK_ROW - 200.0).max(0.0);
-                return Some(scroll_list("quick list", y));
+                let top = self.quick_row as f32 * crate::view::dialog::QUICK_ROW;
+                return Some(iced::advanced::widget::operate(Reveal(top)));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
             (_, "ArrowUp" | "ArrowDown") if open => {
@@ -156,6 +156,32 @@ impl App {
         let song = self.current_song().filter(|s| s.url.is_empty())?;
         let like = !self.is_starred(&song.id, song.starred);
         self.set_starred(SONG, vec![song.id.clone()], like)
+    }
+}
+
+struct Reveal(f32);
+
+impl iced::advanced::widget::Operation<Message> for Reveal {
+    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>)) {
+        f(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        view: iced::Rectangle,
+        _: iced::Rectangle,
+        at: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&"quick list".into()) {
+            let bottom = self.0 + crate::view::dialog::QUICK_ROW - view.height;
+            let y = at.y.min(self.0).max(bottom);
+            state.scroll_to(AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            });
+        }
     }
 }
 

@@ -640,7 +640,8 @@ impl App {
             keys.extend(artist.map(Artist::banner_key));
         }
         let find = self.route.strip_prefix("search:");
-        let find = find.filter(|_| self.search_tab == LYRICS_TAB);
+        let ready = self.catalog.is_some() && self.lyrics.head.is_empty();
+        let find = find.filter(|_| self.search_tab == LYRICS_TAB && ready);
         keys.extend(find.map(|find| format!("words:{find}")));
         keys
     }

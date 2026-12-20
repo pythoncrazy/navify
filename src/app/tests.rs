@@ -3626,3 +3626,196 @@ async fn a_tall_window_loads_the_pages_that_fill_it_with_no_scroll() {
         assert_eq!(a.pending.contains("songs#100"), more, "{height}");
     }
 }
+
+#[test]
+fn the_search_song_rows_start_at_the_list_top_when_the_chips_wrap() {
+    let row_at = |window, lyrics_search| {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = (window, 1.5);
+        a.cfg.settings.lyrics_search = lyrics_search;
+        let _ = a.update(Message::Nav("search:x".into()));
+        let found: Vec<Song> = item(json!([{"id": "s", "title": "Found"}]));
+        put(
+            &mut a,
+            "search:x",
+            (Vec::<Artist>::new(), Vec::<Album>::new(), found),
+        );
+        let _ = a.show_tab(1);
+        let (_, at) = text_with(&mut window_ui(&a), "Found");
+        (at.y - crate::pages::list_y(&a)).round()
+    };
+    assert_eq!(row_at((800.0, 600.0), true), row_at((1400.0, 800.0), false));
+}
+
+#[test]
+fn the_search_tabs_without_song_rows_keep_no_hidden_selection() {
+    for tab in 2..=LYRICS_TAB {
+        let mut a = test_app();
+        a.cfg.settings.lyrics_search = true;
+        let found: Trio = (vec![], albums(0..2), songs("abc"));
+        loaded(&mut a, "search:a", found);
+        let _ = a.update(Message::Nav("search:a".into()));
+        let _ = a.show_tab(tab);
+        send(&mut a, [key("C+A"), key("Enter")]);
+        assert!(a.selection.is_none() && a.picked.is_empty(), "{tab}");
+        assert!(a.queue.is_empty(), "{tab}");
+    }
+}
+
+struct Offset(f32);
+
+impl iced::advanced::widget::operation::Scrollable for Offset {
+    fn snap_to(&mut self, _: iced::widget::operation::RelativeOffset<Option<f32>>) {}
+    fn scroll_to(&mut self, offset: AbsoluteOffset<Option<f32>>) {
+        self.0 = offset.y.unwrap_or(self.0);
+    }
+    fn scroll_by(&mut self, _: AbsoluteOffset, _: iced::Rectangle, _: iced::Rectangle) {}
+}
+
+#[tokio::test]
+async fn the_quick_search_keeps_the_chosen_row_in_view_in_a_small_window() {
+    use iced::futures::StreamExt;
+    use iced_test::{runtime::Action, selector::Candidate};
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    put(&mut a, "home", [albums(0..12), vec![], vec![], vec![]]);
+    let _ = a.update(key("C+K"));
+    let list = window_ui(&a).find(|found: Candidate<'_>| match found {
+        Candidate::Scrollable {
+            id,
+            bounds,
+            content_bounds,
+            ..
+        } if id == Some(&"quick list".into()) => Some((bounds, content_bounds)),
+        _ => None,
+    });
+    let (view, content) = list.expect("the quick list");
+    let mut at = Offset(0.0);
+    let steps = (1..12).map(|row| ("ArrowDown", row));
+    for (combo, row) in steps.chain([("ArrowDown", 0), ("ArrowUp", 11)]) {
+        let task = a.update(key(combo));
+        let mut actions = iced_test::runtime::task::into_stream(task).expect("a scroll");
+        while let Some(action) = actions.next().await {
+            if let Action::Widget(mut op) = action {
+                let shift = iced::Vector::new(0.0, at.0);
+                op.scrollable(Some(&"quick list".into()), view, content, shift, &mut at);
+            }
+        }
+        let top = row as f32 * crate::view::dialog::QUICK_ROW - at.0;
+        let bottom = top + crate::view::dialog::QUICK_ROW;
+        assert_eq!(a.quick_row, row);
+        assert!(
+            top.round() >= 0.0 && bottom.round() <= view.height.round(),
+            "{row} {top} {view:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_changed_search_text_shows_the_results_from_the_top() {
+    let mut a = test_app();
+    for query in ["abc", "abcd"] {
+        let found: Trio = (vec![], vec![], songs("abcdefghijkl"));
+        put(&mut a, &format!("search:{query}"), found);
+    }
+    let _ = a.type_search("abc".into(), 0, false);
+    a.at.set(900.0);
+    let _ = a.update(Message::Scrolled(900.0, 600.0));
+    let _ = a.type_search("abcd".into(), 0, false);
+    let _ = a.type_search("abc".into(), 0, false);
+    assert_eq!((a.route.as_str(), a.at.get()), ("search:abc", 0.0));
+    let _ = a.update(Message::Nav("home".into()));
+    let _ = a.type_search("abc".into(), 0, false);
+    assert_eq!((a.route.as_str(), a.at.get()), ("search:abc", 0.0));
+}
+
+#[test]
+fn the_top_search_result_shows_a_short_name_in_a_narrow_pane() {
+    use iced::font::Weight::Bold;
+    let found = |title: &str| item::<Song>(json!({"id": "s", "title": title, "artist": "A"}));
+    for (title, cut) in [("Hit", false), (&*"Words of a long name ".repeat(4), true)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+        let _ = a.update(Message::Nav("search:x".into()));
+        let page = (
+            Vec::<Artist>::new(),
+            Vec::<Album>::new(),
+            vec![found(title)],
+        );
+        put(&mut a, "search:x", page);
+        let mut ui = window_ui(&a);
+        let (shown, at) = text_with(&mut ui, &title[..1]);
+        assert_eq!(shown.ends_with('\u{2026}'), cut, "{shown}");
+        let heart = ui.find(crate::theme::icon::SAVE.to_string());
+        let heart = heart.expect("the heart button").bounds();
+        let right = at.x + crate::theme::width(&shown, 24.0, Bold);
+        assert!(
+            right.round() <= heart.x.round(),
+            "{shown} {right} {heart:?}"
+        );
+    }
+}
+
+#[test]
+fn the_top_search_result_keeps_a_long_artist_name_left_of_the_follow_button() {
+    use iced::font::Weight::Bold;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((1280.0, 800.0), 1.0);
+    let _ = a.update(Message::Nav("search:x".into()));
+    let name = "Words of a long name ".repeat(4);
+    let artists = item::<Vec<Artist>>(json!([{"id": "ar", "name": name}]));
+    put(
+        &mut a,
+        "search:x",
+        (artists, Vec::<Album>::new(), Vec::<Song>::new()),
+    );
+    let mut ui = window_ui(&a);
+    let (shown, at) = text_with(&mut ui, "Words");
+    let follow = ui.find("Follow").expect("the follow button").bounds();
+    let right = at.x + crate::theme::width(&shown, 24.0, Bold);
+    assert!(
+        right.round() <= follow.x.round(),
+        "{shown} {right} {follow:?}"
+    );
+}
+
+#[test]
+fn a_playlist_with_the_search_name_is_the_top_result_of_all() {
+    let mut a = test_app();
+    let trip = Playlist {
+        name: "Road Trip".into(),
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![trip], vec![]));
+    let _ = a.update(Message::Nav("search:road trip".into()));
+    let found: Vec<Song> = item(json!([{"id": "s", "title": "Trip on the road"}]));
+    put(
+        &mut a,
+        "search:road trip",
+        (Vec::<Artist>::new(), Vec::<Album>::new(), found),
+    );
+    let left = 16.0 + a.library_width();
+    let list = window_ui(&a).find(|found: iced_test::selector::Candidate<'_>| match found {
+        iced_test::selector::Candidate::Text {
+            content, bounds, ..
+        } if content == "Road Trip" && bounds.x > left => Some(bounds),
+        _ => None,
+    });
+    let list = list.expect("the playlist in the results");
+    let (_, song) = text_with(&mut window_ui(&a), "Trip on the road");
+    assert!(list.y < song.y, "{list:?} {song:?}");
+}
+
+#[test]
+fn the_lyrics_chip_asks_for_no_lyrics_before_they_are_ready() {
+    for (indexed, loading) in [(false, false), (true, true), (true, false)] {
+        let mut a = test_app();
+        a.cfg.settings.lyrics_search = true;
+        a.catalog = catalog(vec![], songs("ab")).filter(|_| indexed);
+        a.lyrics.head = either(loading, "a lyrics load", "").into();
+        let _ = a.update(Message::Nav("search:x".into()));
+        let _ = a.show_tab(LYRICS_TAB);
+        let asked = a.pending.contains("words:x#0");
+        assert_eq!(asked, indexed && !loading, "{indexed} {loading}");
+    }
+}
