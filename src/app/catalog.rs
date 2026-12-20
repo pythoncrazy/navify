@@ -386,34 +386,33 @@ impl App {
         let part = path.with_extension(format!("part{turn}"));
         let file = part.clone();
         let load = move |s: Session| async move {
-            let open = move || {
-                std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
-                let mut out = BufWriter::new(File::create(file)?);
-                writeln!(out, "{head}")?;
-                std::io::Result::Ok(out)
-            };
-            let mut out = match out {
-                Some(out) => out,
-                None => off(open).await?,
-            };
             let (lines, rows, total) = s.lyrics_page(start, 500).await?;
             let write = move || {
+                let mut out = match out {
+                    Some(out) => out,
+                    None => {
+                        std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
+                        let mut out = BufWriter::new(File::create(file)?);
+                        writeln!(out, "{head}")?;
+                        out
+                    }
+                };
                 lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
-                std::io::Result::Ok((out, lines.len()))
+                std::io::Result::Ok((out, rows, total, lines.len()))
             };
-            let (out, found) = off(write).await?;
-            anyhow::Ok((out, rows, total, found))
+            anyhow::Ok(off(write).await?)
         };
         self.ask(load, move |a, result| {
-            let stale = turn != a.lyrics.1;
-            let (out, rows, total, found) = match result {
-                Ok(step) if !stale => step,
-                result => {
-                    if !stale && let Err(e) = result {
-                        a.lyrics.0 = format!("Could not load the lyrics. {e}");
-                    }
-                    return Some(Task::future(off(move || std::fs::remove_file(part))).discard());
+            let step = match result {
+                _ if turn != a.lyrics.1 => None,
+                Ok(step) => Some(step),
+                Err(e) => {
+                    a.lyrics.0 = format!("Could not load the lyrics. {e}");
+                    None
                 }
+            };
+            let Some((out, rows, total, found)) = step else {
+                return Some(Task::future(off(move || std::fs::remove_file(part))).discard());
             };
             let (start, songs) = (start + rows, songs + found);
             if rows == 500 {
@@ -469,11 +468,11 @@ impl App {
                     let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
                     let rows: HashMap<_, _> = rows.collect();
                     let mut data = Trio::clone(&data);
-                    for song in &mut data.2 {
-                        if let Some(row) = rows.get(&*song.id) {
-                            song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
-                            song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
-                        }
+                    let songs = data.2.iter_mut();
+                    let songs = songs.filter_map(|s| Some((rows.get(&*s.id)?, s)));
+                    for (row, song) in songs {
+                        song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
+                        song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
                     }
                     data
                 }

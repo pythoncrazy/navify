@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::Album;
 
 #[test]
 fn sidebar_caches_sorted_filtered_rows() {

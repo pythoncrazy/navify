@@ -78,7 +78,7 @@ impl Mixer {
             Err(_) if self.incoming.is_some() && !stopped() => 0,
             Err(e) => {
                 self.reopen(io, false, e)?;
-                return self.step(io, out, crossfade as f32);
+                return self.step(io, out, secs);
             }
             Ok(filled) => filled,
         };

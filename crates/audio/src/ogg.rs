@@ -114,7 +114,7 @@ pub struct Ogg<'s> {
     reader: MediaSourceStream<'s>,
     info: MediaInfo,
     metadata: MetadataLog,
-    track: [formats::Track; 1],
+    track: formats::Track,
     timing: Timing,
     page: Page,
     packets: VecDeque<Packet>,
@@ -133,7 +133,7 @@ impl<'s> Ogg<'s> {
             page: Page::default(),
             info: Default::default(),
             metadata: Default::default(),
-            track: [formats::Track::new(0)],
+            track: formats::Track::new(0),
             timing: Timing::Flac,
             packets: Default::default(),
             part: Vec::new(),
@@ -155,7 +155,7 @@ impl<'s> Ogg<'s> {
             serials.push(serial);
             let head = self.page.packets().next().filter(|_| !found);
             if let Some((timing, track)) = head.and_then(|head| identify(serial, head)) {
-                (self.timing, self.track, found) = (timing, [track], true);
+                (self.timing, self.track, found) = (timing, track, true);
                 if matches!(timing, Timing::Opus) {
                     skip_tags(&mut self.reader, serial)?;
                 }
@@ -169,11 +169,11 @@ impl<'s> Ogg<'s> {
         self.zero = None;
         let mut start = self.bytes.start;
         loop {
-            if self.page.serial == self.track[0].id {
+            if self.page.serial == self.track.id {
                 self.read_packets()?;
             }
             if let Some(first) = self.packets.front() {
-                self.track[0].start_ts = first.pts;
+                self.track.start_ts = first.pts;
                 break;
             }
             start = self.reader.pos();
@@ -183,7 +183,7 @@ impl<'s> Ogg<'s> {
             self.page.read(&mut self.reader)?;
         }
         self.find_end(start, &serials)?;
-        self.info = MediaInfo::from_track(&self.track[0]);
+        self.info = MediaInfo::from_track(&self.track);
         Ok(())
     }
 
@@ -193,7 +193,7 @@ impl<'s> Ogg<'s> {
             return Ok(());
         };
         let back = reader.pos();
-        let (span, id) = (serials.len() as u64 * MAX_PAGE, self.track[0].id);
+        let (span, id) = (serials.len() as u64 * MAX_PAGE, self.track.id);
         let (mut low, mut high) = (len.saturating_sub(span).max(start), len);
         go_to(reader, low)?;
         let mut read = |reader: &mut MediaSourceStream<'_>| {
@@ -219,7 +219,7 @@ impl<'s> Ogg<'s> {
             let frames = granule.zip(self.zero);
             let frames = frames.and_then(|(end, zero)| end.checked_sub(zero));
             if let Some(Ok(frames)) = frames.map(u64::try_from) {
-                self.track[0].num_frames = Some(frames);
+                self.track.num_frames = Some(frames);
             }
             self.bytes.end = reader.pos();
         }
@@ -261,7 +261,7 @@ impl<'s> Ogg<'s> {
                 if let Timing::Vorbis(_, modes) = &mut self.timing
                     && data.starts_with(b"\x05vorbis")
                 {
-                    let params = self.track[0].codec_params.as_mut();
+                    let params = self.track.codec_params.as_mut();
                     let params = params.and_then(CodecParameters::audio_mut);
                     let head = &mut params.expect("Vorbis parameters").extra_data;
                     *head = Some([&head.take().unwrap_or_default(), &*data].concat().into());
@@ -311,7 +311,7 @@ impl<'s> Ogg<'s> {
         let samples = packets.map(|p| self.timing.samples(p, &mut last_size).0);
         let end = self.page.granule.saturating_sub(self.zero.unwrap_or(0));
         let start = end.saturating_sub(samples.sum());
-        start.max(self.track[0].start_ts.get())..end
+        start.max(self.track.start_ts.get())..end
     }
 }
 
@@ -329,7 +329,7 @@ impl FormatReader for Ogg<'_> {
     }
 
     fn tracks(&self) -> &[formats::Track] {
-        &self.track
+        std::slice::from_ref(&self.track)
     }
 
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
@@ -349,7 +349,7 @@ impl FormatReader for Ogg<'_> {
                 self.open_stream()?;
                 return reset_error();
             }
-            if self.page.serial == self.track[0].id {
+            if self.page.serial == self.track.id {
                 self.read_packets()?;
             }
         }
@@ -360,8 +360,8 @@ impl FormatReader for Ogg<'_> {
         let (SeekTo::Timestamp { ts, track_id }, false) = (to, self.bytes.is_empty()) else {
             return seek_error(SeekErrorKind::Unseekable);
         };
-        let first = self.track[0].start_ts.get();
-        let frames = self.track[0].num_frames.map(|n| n as i64);
+        let first = self.track.start_ts.get();
+        let frames = self.track.num_frames.map(|n| n as i64);
         if ts.get() < first || frames.is_some_and(|n| ts.get() > n) {
             return seek_error(SeekErrorKind::OutOfRange);
         }
