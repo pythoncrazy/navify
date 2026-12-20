@@ -327,7 +327,6 @@ impl App {
     }
 
     fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
-        let hash = |cover: &Arc<str>| cover.split('#').nth(1).map(str::to_owned);
         let check = move |a: &mut App, playlists: Vec<Playlist>| {
             let key = format!("playlist:{id}");
             let busy = a.dirty.contains_key(&key);
@@ -336,7 +335,8 @@ impl App {
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
                 a.edit_playlist(&id, |p| p.clone_from(new));
             }
-            let same = busy || new.is_some_and(|p| hash(&p.cover) == hash(&old));
+            let hash = old.split('#').nth(1);
+            let same = busy || new.is_some_and(|p| p.cover.split('#').nth(1) == hash);
             let again = a.session.clone().filter(|_| tries > 0 && same);
             let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
             Some(later(2.0, check))
