@@ -19,7 +19,7 @@ pub(super) fn art_px(app: &App) -> f32 {
     (128.0 + (app.main_w() - 600.0) * 104.0 / 424.0).clamp(128.0, 232.0)
 }
 
-pub fn banner_h(app: &App) -> f32 {
+pub(super) fn banner_h(app: &App) -> f32 {
     (app.view_size().1 * 0.4).clamp(340.0, 500.0).round()
 }
 
@@ -39,6 +39,15 @@ fn info_w(app: &App) -> f32 {
 
 pub fn hero_h(app: &App) -> f32 {
     art_px(app) + PAD + 72.0
+}
+
+pub fn sticky_steps(app: &App) -> [f32; 4] {
+    [
+        grid_y(app) - 120.0,
+        hero_h(app) - 24.0,
+        banner_h(app) - 24.0,
+        list_y(app) - HEAD - TITLE_BAR,
+    ]
 }
 
 pub(super) fn own_playlist(app: &App) -> Option<&PlaylistPage> {
@@ -411,7 +420,7 @@ pub(super) fn empty_state<'a>(
 }
 
 fn sticky_bar<'a>(content: impl Into<El<'a>>, color: Color) -> El<'a> {
-    let content = container(content).padding([0, 16]).center_y(64);
+    let content = container(content).padding([0, 16]).center_y(TITLE_BAR);
     let style = fill(theme::deep(color), 0.0);
     container(centered(content.width(Fill))).style(style).into()
 }
@@ -431,11 +440,12 @@ pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<
         let show = container(show).center_x(Fill).align_bottom(Fill);
         return Some(show.padding(24).into());
     }
+    let [grid, hero, banner_end, list] = sticky_steps(app);
     if let Some(discography) = Discography::of(app) {
-        let shown = (offset > grid_y(app) - 120.0).then_some(discography);
+        let shown = (offset > grid).then_some(discography);
         return shown.and_then(|discography| discography.sticky(app, offset));
     }
-    if offset <= hero_h(app) - 24.0 {
+    if offset <= hero {
         return None;
     }
     if app.route == "profile" {
@@ -446,12 +456,11 @@ pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<
         let banner = banner(app);
         let color = head_color(app, banner.as_deref().unwrap_or(&artist.cover));
         let bar = || title_bar(app, &app.route, &artist.name, color, true);
-        let height = either(banner.is_some(), banner_h(app), hero_h(app));
-        return (offset > height - 24.0).then(bar);
+        return (offset > either(banner.is_some(), banner_end, hero)).then(bar);
     }
     let (title, color, columns) = header?;
     let bar = title_bar(app, &app.route, title, color, columns.is_some());
-    let columns = columns.filter(|_| offset > list_y(app) - HEAD - 64.0);
+    let columns = columns.filter(|_| offset > list);
     let head = columns.map(|columns| centered(table_head(app, columns, 0.0)));
     Some(down![0; bar, head.map(|head| container(head).style(fill(ELEVATED, 0.0)))].into())
 }

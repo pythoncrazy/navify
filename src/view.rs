@@ -438,12 +438,7 @@ fn main_page(app: &App) -> El<'_> {
     let (old_y, old_height) = app.scroll();
     let discography = app.route.starts_with("discography:");
     let every = either(discography, app.row_h(), pages::SCROLL_STEP);
-    let steps = [
-        pages::grid_y(app) - 120.0,
-        pages::hero_h(app) - 24.0,
-        pages::banner_h(app) - 24.0,
-        pages::list_y(app) - pages::HEAD - 64.0,
-    ];
+    let steps = pages::sticky_steps(app);
     let state = move |y: f32| ((y / every) as usize, steps.map(|step| y > step));
     let fixed = matches!(app.route.as_str(), "lyrics" | "settings");
     let page = scroll(page).id(SCROLL).height(Fill).on_scroll(move |v| {
