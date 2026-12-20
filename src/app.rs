@@ -245,7 +245,7 @@ pub struct App {
     index_due: Option<Instant>,
     home_wait: Option<bool>,
 
-    pub player: Option<navify_audio::Player>,
+    player: Option<navify_audio::Player>,
     pub queue: Queue,
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,
@@ -253,7 +253,7 @@ pub struct App {
     pub queue_name: String,
     pub queue_page: String,
     pub playing: bool,
-    pub loaded: bool,
+    loaded: bool,
     pub position: f32,
     pub seek_preview: Option<f32>,
     pub volume: f32,
@@ -275,7 +275,7 @@ pub struct App {
     pub hidden: bool,
     pub full: bool,
 
-    pub stars: [HashMap<Id, bool>; 3],
+    stars: [HashMap<Id, bool>; 3],
     pub ratings: HashMap<Id, u8>,
     pub plays: HashMap<Id, u32>,
     writes: usize,
@@ -290,9 +290,9 @@ pub struct App {
     pub quick_row: usize,
 
     pub panel: u8,
-    pub drag: Option<u8>,
+    drag: Option<u8>,
     pub queue_drag: Option<(usize, usize)>,
-    pub(crate) queue_y: [Cell<f32>; 2],
+    queue_y: [Cell<f32>; 2],
     pub recent_tab: bool,
     pub lyric: bool,
     pub lib_filter: u8,

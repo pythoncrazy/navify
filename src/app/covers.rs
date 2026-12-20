@@ -88,7 +88,7 @@ impl Covers {
         self.map.get(id).or_else(other)
     }
 
-    pub fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
+    pub(super) fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
         let slots = self.entry(id)?.slots.iter().zip(SIZES);
         let images = slots.filter_map(|(slot, px)| Some((px.abs_diff(size), slot.as_ref()?)));
         images.min_by_key(|x| x.0).map(|x| x.1.image.clone())
@@ -98,7 +98,7 @@ impl Covers {
         self.entry(id)?.color
     }
 
-    pub fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
+    pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
             let other = |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url);
@@ -335,7 +335,7 @@ impl App {
         size.unwrap_or(LARGE)
     }
 
-    pub fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
+    pub(super) fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
         let album = self.catalog.as_ref().and_then(|c| c.album(id));
         album.map_or(id, |a| &*a.cover)
     }
