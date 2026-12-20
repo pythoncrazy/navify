@@ -1094,6 +1094,13 @@ async fn the_active_server_keeps_its_new_token() {
 }
 
 #[tokio::test]
+async fn a_dropped_task_does_not_start_its_blocking_work() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(off(move || tx.send(())));
+    assert!(rx.recv().is_err());
+}
+
+#[tokio::test]
 async fn a_restart_keeps_the_shuffle_order() {
     let url = serve(|_| {
         let entry: Vec<_> = "abcde"
