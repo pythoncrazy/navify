@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use ::image::{ImageFormat, ImageReader, RgbaImage};
+use ::image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbaImage};
 use bytes::Bytes;
 use tokio::sync::Semaphore;
 
@@ -102,7 +102,9 @@ impl Covers {
     pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
-            let other = |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url);
+            let shown = |key: &str| self.shown.iter().any(|(id, _)| bare(id) == key);
+            let other =
+                |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url) && !shown(key);
             let old = self.map.extract_if(other);
             let slots = old.flat_map(|(_, entry)| entry.slots).flatten();
             self.bytes -= slots.map(|slot| slot.bytes).sum::<usize>();
@@ -179,7 +181,7 @@ pub(super) fn decode(
     let png = raw.starts_with(b"\x89PNG");
     if plain
         && !paint
-        && (color.is_some() || !png)
+        && !png
         && let Some((w, h)) = reader().ok().and_then(|r| r.into_dimensions().ok())
         && w <= size
         && h <= size
@@ -197,7 +199,14 @@ pub(super) fn decode(
         }
         return Ok(cover);
     }
-    let mut img = ::image::load_from_memory(&raw).map_err(|e| e.to_string())?;
+    let decoded = reader().map_err(ImageError::IoError).and_then(|reader| {
+        let mut decoder = reader.into_decoder()?;
+        let orientation = decoder.orientation()?;
+        let mut img = DynamicImage::from_decoder(decoder)?;
+        img.apply_orientation(orientation);
+        Ok(img)
+    });
+    let mut img = decoded.map_err(|e| e.to_string())?;
     if let Some(aspect) = aspect {
         let h = ((img.width() as f32 / aspect) as u32).min(img.height());
         let w = ((h as f32 * aspect) as u32).min(img.width());
@@ -256,11 +265,14 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
                 let _ = std::fs::remove_file(&file);
             }
             let parse = |line: &str| {
-                let (id, color) = line.rsplit_once(' ')?;
+                let (id, color) = line.strip_suffix('\n')?.rsplit_once(' ')?;
                 let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
                 Some((id.to_string(), Color::from_rgb8(r, g, b)))
             };
-            *colors = (file.clone(), text.lines().filter_map(parse).collect());
+            *colors = (
+                file.clone(),
+                text.split_inclusive('\n').filter_map(parse).collect(),
+            );
         }
         let mut added = String::new();
         let decode = |(key, raw): Loaded<Bytes>| {
@@ -331,7 +343,7 @@ async fn download(s: Session, key: CoverId, was_visible: bool, visible: Arc<Visi
 
 impl App {
     pub fn bucket(&self, px: f32) -> u32 {
-        let need = px * self.scale();
+        let need = px * self.scale() * self.window.scale.unwrap_or(1.0);
         let size = SIZES.into_iter().find(|&size| size as f32 >= need);
         size.unwrap_or(LARGE)
     }

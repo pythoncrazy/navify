@@ -169,6 +169,15 @@ async fn drain_all(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> 
 }
 
 fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static) -> String {
+    serve_bytes(move |head| {
+        let (status, body) = reply(head);
+        (status, "application/json", body.into_bytes())
+    })
+}
+
+fn serve_bytes(
+    reply: impl Fn(&str) -> (&'static str, &'static str, Vec<u8>) + Send + Clone + 'static,
+) -> String {
     let server = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", server.local_addr().expect("address"));
     std::thread::spawn(move || {
@@ -177,11 +186,11 @@ fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static
             std::thread::spawn(move || {
                 let mut head = [0; 4096];
                 let n = client.read(&mut head).expect("request");
-                let (status, body) = reply(&String::from_utf8_lossy(&head[..n]));
+                let (status, kind, body) = reply(&String::from_utf8_lossy(&head[..n]));
                 let n = body.len();
                 let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {n}");
-                let kind = "Content-Type: application/json";
-                write!(client, "{head}\r\n{kind}\r\n\r\n{body}").expect("reply");
+                write!(client, "{head}\r\nContent-Type: {kind}\r\n\r\n").expect("reply");
+                client.write_all(&body).expect("reply");
             });
         }
     });
@@ -3093,4 +3102,141 @@ async fn a_next_song_that_fails_to_start_becomes_the_current_song() {
     send(&mut a, [play, Message::RemoveFromQueue(1)]);
     let _ = a.audio_event(0, Failed("b".into(), "down".into()));
     assert_eq!((playing(&a), a.playing), ("c", true));
+}
+
+#[test]
+fn two_crops_of_one_photo_on_screen_keep_their_own_images() {
+    let mut a = test_app();
+    a.route = "artist:ar".into();
+    let artist: Artist = item(json!({"id": "ar", "name": "A", "coverArt": "ar#h"}));
+    put(&mut a, "artist:ar", (artist, Vec::<Album>::new()));
+    put(
+        &mut a,
+        "info:ar",
+        item::<Info>(json!({"biography": "Text"})),
+    );
+    a.modal = Some(("ar".into(), modal::ARTIST));
+    drop(a.view(iced::window::Id::unique()));
+    let _ = a.handle(Message::Covers);
+    let crops = a.covers.shown.iter().filter(|(id, _)| id.starts_with('b'));
+    let crops: Vec<(String, u32)> = crops.cloned().collect();
+    assert_eq!(crops.len(), 2, "{:?}", a.covers.shown);
+    let images: Vec<_> = crops.iter().map(|_| cover(100)).collect();
+    for ((id, size), image) in crops.iter().zip(&images) {
+        a.covers.insert(id.clone(), *size, image.clone());
+    }
+    for ((id, size), image) in crops.iter().zip(&images) {
+        let shown = a.covers.get(id, *size).map(|handle| handle.id());
+        assert_eq!(shown, Some(image.1.id()), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_line_in_the_colors_file_gives_no_color() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let _disk = DISK.lock().await;
+    let server = Server {
+        id: "cut-colors".into(),
+        url: "http://127.0.0.1:9".into(),
+        ..Default::default()
+    };
+    let s = Session::new(server);
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(64, 64, Rgb([8, 120, 176]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let colors = s.cover_file("", 0).with_file_name("colors");
+    config::write(&s.cover_file("al#h", LARGE), png.get_ref(), false).expect("a cover");
+    config::write(&colors, b"al#h 1a2", false).expect("a colors file");
+    let mut a = App {
+        session: Some(s),
+        ..Default::default()
+    };
+    let load = a.want_covers(&[("al#h".into(), LARGE)]);
+    drain(&mut a, load, |a| a.covers.get("al#h", LARGE).is_some()).await;
+    let color = a.covers.color("al#h").map(Color::into_rgba8);
+    assert_eq!(color, Some([8, 120, 176, 255]));
+}
+
+#[test]
+fn a_scaled_cover_keeps_the_turn_of_its_exif_orientation() {
+    use ::image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder};
+    let img = RgbImage::from_pixel(400, 200, Rgb([200, 40, 40]));
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new(&mut jpeg);
+    let turn_right = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    encoder
+        .set_exif_metadata(turn_right.to_vec())
+        .expect("EXIF");
+    encoder.encode_image(&img).expect("a JPEG");
+    let file = config::dir("cache").join("turned");
+    let (_, image, _) = decode(jpeg.into(), "x", 192, None, &file).expect("a cover");
+    let image::Handle::Bytes(_, scaled) = image else {
+        panic!("a compressed cover")
+    };
+    let scaled = ::image::load_from_memory(&scaled).expect("a scaled cover");
+    assert_eq!((scaled.width(), scaled.height()), (96, 192));
+}
+
+#[tokio::test]
+async fn covers_that_share_a_file_load_it_with_one_request() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    use std::sync::atomic::AtomicUsize;
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let _disk = DISK.lock().await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(64, 64, Rgb([8, 120, 176]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let png = png.into_inner();
+    let url = serve_bytes(move |head| {
+        assert!(head.contains("getCoverArt"), "{head}");
+        ASKED.fetch_add(1, Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        ("200 OK", "image/png", png.clone())
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "shared-file".into();
+    let keys = [("o:ar#h".into(), LARGE), ("b11:o:ar#h".into(), LARGE)];
+    let load = a.want_covers(&keys);
+    let done = |a: &App| {
+        keys.iter()
+            .all(|(id, size)| a.covers.get(id, *size).is_some())
+    };
+    drain_all(&mut a, load, |a| done(a) && a.covers.want.is_empty()).await;
+    assert_eq!(ASKED.load(Relaxed), 1);
+}
+
+#[test]
+fn a_cover_bucket_follows_the_scale_of_the_screen() {
+    let mut a = test_app();
+    let id = iced::window::Id::unique();
+    a.window.id = Some(id);
+    assert_eq!(a.bucket(192.0), 192);
+    drop(a.update(Message::Window(id, iced::window::Event::Rescaled(2.0))));
+    assert_eq!((a.bucket(56.0), a.bucket(192.0)), (128, LARGE));
+    a.cfg.settings.zoom = 1.25;
+    drop(a.update(Message::Window(id, iced::window::Event::Rescaled(1.5))));
+    assert_eq!((a.bucket(56.0), a.bucket(192.0)), (128, LARGE));
+}
+
+#[test]
+fn an_opaque_png_becomes_a_jpeg_also_when_its_color_is_known() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let noise = |x: u32, y: u32| (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)) as u8;
+    let img = RgbImage::from_fn(192, 192, |x, y| Rgb([noise(x, y), noise(y, x), 99]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let raw = bytes::Bytes::from(png.into_inner());
+    let file = config::dir("cache").join("known-color");
+    for color in [None, Some(Color::BLACK)] {
+        config::write(&file, &raw, false).expect("a cover");
+        let (_, image, bytes) = decode(raw.clone(), "x", 192, color, &file).expect("a cover");
+        let image::Handle::Bytes(_, jpeg) = image else {
+            panic!("a compressed cover")
+        };
+        assert!(
+            jpeg.starts_with(b"\xff\xd8") && bytes < raw.len(),
+            "{color:?}"
+        );
+        assert_eq!(std::fs::read(&file).expect("a file"), *jpeg);
+    }
 }
