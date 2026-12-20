@@ -2215,6 +2215,17 @@ async fn a_late_login_reply_after_a_new_submit_is_dropped() {
     );
 }
 
+#[tokio::test]
+async fn a_login_ignores_the_spaces_around_the_username() {
+    let url = serve(|head| {
+        let status = either(head.contains("&u=u&"), "ok", "failed");
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 40}}});
+        ("200 OK", reply.to_string())
+    });
+    let session = Session::login(&url, " u ", "").await.expect("a login");
+    assert_eq!(session.server.user, "u");
+}
+
 #[test]
 fn the_genre_list_shows_a_genre_one_time_in_any_case() {
     let mut a = test_app();

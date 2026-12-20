@@ -188,7 +188,7 @@ impl Session {
     }
 
     pub async fn login(address: &str, user: &str, password: &str) -> Result<Session> {
-        let (url, name) = server_address(address)?;
+        let ((url, name), user) = (server_address(address)?, user.trim());
         let id = BuildHasherDefault::<DefaultHasher>::default().hash_one((&url, user));
         let [a, b] = [1, 2].map(|n| RandomState::new().hash_one(n));
         let salt = format!("{a:016x}{b:016x}");
