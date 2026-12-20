@@ -12,10 +12,10 @@ use iced::widget::{slider, stack, text, text_editor, text_input, tooltip};
 use iced::{Background, Center, Color, ContentFit, Element, Fill, FillPortion, Padding, Size};
 use iced::{border, border::Radius, color, padding};
 
-use crate::api::{Album, Artist, Info, Playlist, Song};
+use crate::api::{Artist, Info, Song};
 use crate::app::{
-    ARTIST, App, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, contains, key_label, modal,
-    panel, pressed_mods, set, task,
+    ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, PlaylistPage, SONG, act,
+    contains, key_label, modal, panel, pressed_mods, set, task,
 };
 use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};

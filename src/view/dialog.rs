@@ -19,8 +19,8 @@ fn card<'a>(body: impl Into<El<'a>>, color: Color, radius: f32, size: [f32; 2]) 
 }
 
 fn close_btn<'a>(size: f32) -> El<'a> {
-    let close = || Message::MenuClose;
-    layer_btn(tool_btn(icon(icon::X, size), close()), close(), 16.0)
+    let close = Message::MenuClose;
+    layer_btn(tool_btn(icon(icon::X, size), close.clone()), close, 16.0)
 }
 
 fn answer<'a>(
@@ -128,7 +128,7 @@ fn shortcuts(app: &App) -> El<'_> {
 
 fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     const PHOTO_HEIGHT: f32 = 432.0;
-    let Some((artist, _)) = app.data::<(Artist, Vec<Album>)>(&format!("artist:{id}")) else {
+    let Some((artist, _)) = app.data::<ArtistPage>(&format!("artist:{id}")) else {
         return Space::new().into();
     };
     let info = app.data::<Info>(&format!("info:{id}"));
@@ -210,7 +210,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let cancel = ("Cancel", Message::MenuClose);
     let (title, message, cancel, accept) = match (kind, &app.held_message) {
         (modal::DUPLICATE, Some(Message::AddToPlaylist(playlist, ids))) => {
-            let saved = app.data::<(Playlist, Vec<Song>)>(&format!("playlist:{playlist}"));
+            let saved = app.data::<PlaylistPage>(&format!("playlist:{playlist}"));
             let songs = saved.map_or(&[][..], |(_, songs)| songs);
             let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
             let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();

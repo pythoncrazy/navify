@@ -21,7 +21,8 @@ fn follow_small<'a>(app: &App, id: &str) -> El<'a> {
 
 fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'a> {
     let head = container(bold("About the artist", 16.0)).padding(16);
-    let photo = format!("w:{}", app.artist_cover(id));
+    let face = app.artist_cover(id);
+    let photo = format!("w:{face}");
     let photo = app.image(&photo, app.bucket(width));
     let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
     let (top, face): (El, _) = if let Some(handle) = photo {
@@ -29,7 +30,7 @@ fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'
         let shadow = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
         (stack![photo, head.width(Fill).style(shadow)].into(), None)
     } else {
-        let face = cover(app, app.artist_cover(id), 80.0, true);
+        let face = cover(app, face, 80.0, true);
         let face = container(face).padding(padding::bottom(8));
         (head.into(), Some(face))
     };
@@ -89,10 +90,9 @@ pub fn now_playing(app: &App) -> El<'_> {
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
     let heart = (!is_station).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-8.0))];
-    let lead = song.artists.first().map(|lead| (&lead.id, &*lead.name));
-    let (lead_id, lead_name) = lead.unwrap_or((&song.artist_id, &song.artist));
+    let lead_name = song.artists.first().map_or(&*song.artist, |a| &*a.name);
     let about = app.lead_artist().map(|id| {
-        let name = btn(bold(lead_name, 16.0), go("artist", lead_id));
+        let name = btn(bold(lead_name, 16.0), go("artist", id));
         about_artist(app, id, name.into(), width)
     });
     let next = app.next_index(true).map(|at| {
