@@ -1,5 +1,6 @@
 use super::*;
 use iced::widget::Scrollable;
+use std::sync::atomic::Ordering::Relaxed;
 
 const QUEUE_ROW: f32 = 64.0;
 
@@ -173,7 +174,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let enter = act(move |a| {
         (a.hover, a.queue_drag) = (Some(tag.clone()), a.queue_drag.map(|(from, _)| (from, n)));
     });
-    let drag = act(move |a| a.queue_drag = Some((n, n)));
+    let drag = act(move |a| a.queue_drag = crate::app::DOWN.load(Relaxed).then_some((n, n)));
     line.on_enter(enter).on_press(drag).into()
 }
 

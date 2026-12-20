@@ -611,6 +611,12 @@ def case_warm():
     expected = ["s0", "s1", "s0", "s1"] + [f"s{i}" for i in range(2, TOTAL_SONGS)]
     assert saves[-1] == ("s1", expected), saves[-1]
     xdo("key", "Escape", "sleep", 0.2)
+    right_click(*FIRST_ROW)
+    beside = "100x20+760+230"
+    shut = pixels(beside)
+    xdo(*PARK, "key", "Down", "Return", "sleep", 0.3)
+    assert pixels(beside) != shut, "The submenu did not open next to its item."
+    xdo("key", "Escape", "sleep", 0.2)
 
     for _ in range(22):
         if ("getCoverArt", "s70") in requests:

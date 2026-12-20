@@ -1,6 +1,6 @@
 use super::glide::{Child, FRAME, Glide, Shell};
 use super::{El, GLOW, Message, fmt_dur};
-use crate::app::{ANCHOR, DOWN, SHIFT, bits, cursor, point};
+use crate::app::{ANCHOR, DOWN, PICKED, SHIFT, bits, cursor, point};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
 use iced::advanced::image::{Handle, Image, Renderer as _};
 use iced::advanced::layout::{Limits, Node};
@@ -11,7 +11,7 @@ use iced::advanced::{Clipboard, Layout, Renderer as _, overlay};
 use iced::font::Weight::Medium;
 use iced::keyboard::{Event::KeyPressed, Key, key::Named};
 use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved};
-use iced::mouse::{Cursor, Interaction};
+use iced::mouse::{Button, Cursor, Interaction};
 use iced::window::Event::RedrawRequested;
 use iced::{Border, Color, Event, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 use iced::{Transformation, Vector, border, color};
@@ -32,6 +32,7 @@ pub enum Mode<'a> {
     Grow(f32),
     Rise(Build<'a>, bool),
     Scrub(f32, f32),
+    Pick,
 }
 
 pub(super) struct Wrap<'a> {
@@ -404,6 +405,17 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 if state.press(event, bounds, cursor, shell) {
                     message.iter().for_each(|m| shell.publish(m.clone()));
                 }
+            }
+            Mode::Pick => {
+                let modifier = [Named::Shift, Named::Control, Named::Alt, Named::Super];
+                let click = Event::Mouse(ButtonPressed(Button::Left));
+                if let Event::Keyboard(KeyPressed { key, .. }) = event
+                    && !modifier.iter().any(|m| *key == Key::Named(*m))
+                    && child.send(&click, Cursor::Unavailable, shell, false)
+                {
+                    return PICKED.store(true, Relaxed);
+                }
+                child.update(event, cursor, shell);
             }
             _ => child.update(event, cursor, shell),
         }

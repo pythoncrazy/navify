@@ -261,8 +261,8 @@ fn song_list(app: &App) -> Option<TrackList<'_>> {
             go("songs", sort.expect("a sort label").0)
         };
         let sort = pick_list(SORTS.map(|(_, label)| label), saved, open);
-        let sort = sort.text_size(14).padding([8, 12]);
-        sort.style(theme::pick(true)).menu_style(theme::pick_menu)
+        let sort = sort.text_size(14).padding([8, 12]).style(theme::pick(true));
+        wrap(sort.menu_style(theme::pick_menu), Mode::Pick)
     });
     let glyph = icon(icon::MUSIC, 0.0).color(ACCENT);
     let page = Page {
