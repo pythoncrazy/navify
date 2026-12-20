@@ -33,11 +33,11 @@ pub use {panels::*, search::*, settings::*, tracks::*};
 
 type SongsPage = (Vec<Song>, usize);
 
-pub const PAD: f32 = 24.0;
+const PAD: f32 = 24.0;
 pub const PAGE: f32 = 1955.0;
 const GRID_Y: f32 = 184.0;
 pub const DIR_Y: f32 = 138.0;
-pub const BAR: f32 = 104.0;
+const BAR: f32 = 104.0;
 pub const HEAD: f32 = 54.0;
 const CARD_TEXT: f32 = 52.0;
 const LIKED: Color = color!(0x5038a0);
