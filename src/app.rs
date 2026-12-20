@@ -297,7 +297,8 @@ pub struct App {
     pub lyric: bool,
     pub lib_filter: u8,
     pub library_search: Option<String>,
-    pub lib_scroll: (Cell<f32>, f32),
+    pub lib_scroll: Cell<f32>,
+    pub lib_height: f32,
     pub(crate) sidebar: PageIndex<Sidebar, Vec<usize>>,
 
     pub menu: Option<Menu>,

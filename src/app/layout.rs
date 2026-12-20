@@ -55,7 +55,7 @@ impl App {
     }
 
     pub fn lib_top(&self) -> Task<Message> {
-        self.lib_scroll.0.set(0.0);
+        self.lib_scroll.set(0.0);
         scroll_list("library", 0.0)
     }
 
@@ -111,7 +111,7 @@ impl App {
     }
 
     pub(super) fn keep_scrolls(&self) -> Task<Message> {
-        let library = scroll_list("library", self.lib_scroll.0.get());
+        let library = scroll_list("library", self.lib_scroll.get());
         Task::batch([self.scroll_to(self.at.get()), library, self.scroll_side()])
     }
 
