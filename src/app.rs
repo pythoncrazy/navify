@@ -382,8 +382,8 @@ impl App {
             app.show()
         };
         app.covers.wait = !app.stale.is_empty();
-        let tasks = [app.disk(Some(300 << 20)), open].into_iter().chain(start);
-        (app, Task::batch(tasks))
+        let tasks = [app.cache_size(Some(300 << 20)), open];
+        (app, Task::batch(tasks.into_iter().chain(start)))
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
@@ -468,7 +468,7 @@ impl App {
                 _ => return Ok(()),
             }
         };
-        blocking("Could not clear the cache. ", remove).chain(self.disk(None))
+        blocking("Could not clear the cache. ", remove).chain(self.cache_size(None))
     }
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
@@ -653,7 +653,7 @@ impl App {
         self.covers.frame.borrow_mut().clear();
         let body = crate::view::view(self);
         let new_covers = *self.covers.frame.borrow() != self.covers.shown;
-        let changed = new_covers || (self.covers.wait && self.covers.disk == 0);
+        let changed = new_covers || (self.covers.wait && self.covers.disk_reads == 0);
         let load = !self.hidden && self.session.is_some() && changed;
         let line = crate::pages::lyric_line(self);
         let mode = crate::view::Mode::Root(self.cfg.settings.smooth, line, load);

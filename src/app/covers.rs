@@ -40,7 +40,7 @@ pub struct Covers {
     pub(super) want: HashSet<CoverId>,
     pub(super) failed: HashSet<String>,
     pub wait: bool,
-    pub(super) disk: usize,
+    pub(super) disk_reads: usize,
     pub(super) frame: RefCell<Vec<CoverId>>,
     pub(super) shown: Vec<CoverId>,
     visible: Arc<Visible>,
@@ -75,7 +75,7 @@ pub(super) fn larger_first(size: u32) -> impl Iterator<Item = u32> {
 impl Covers {
     pub(crate) fn loading(&self) -> bool {
         let missing = |(id, size): &CoverId| self.get(id, *size).is_none();
-        self.disk > 0 || self.frame.borrow().iter().any(missing)
+        self.disk_reads > 0 || self.frame.borrow().iter().any(missing)
     }
 
     fn entry(&self, id: &str) -> Option<&Entry> {
@@ -395,7 +395,7 @@ impl App {
         drop(visible);
         let load = self.want_covers(&ids);
         self.covers.shown = ids;
-        self.covers.wait &= self.covers.disk > 0;
+        self.covers.wait &= self.covers.disk_reads > 0;
         load
     }
 
@@ -431,12 +431,12 @@ impl App {
         if wanted.is_empty() {
             return None;
         }
-        self.covers.disk += 1;
+        self.covers.disk_reads += 1;
         let visible = self.covers.visible.clone();
         let read = |s| read_covers(s, wanted);
         self.ask(read, move |a, (covers, missing)| {
-            a.covers.disk = a.covers.disk.saturating_sub(1);
-            a.covers.wait &= a.covers.disk > 0;
+            a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
+            a.covers.wait &= a.covers.disk_reads > 0;
             let shown = a.add_covers(covers);
             let load = missing.into_iter().filter_map(|(key, was_visible)| {
                 let visible = visible.clone();

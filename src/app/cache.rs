@@ -676,7 +676,7 @@ impl App {
         Some(blocking("Could not save the cache. ", save))
     }
 
-    pub(super) fn disk(&self, cover_limit: Option<u64>) -> Task<Message> {
+    pub(super) fn cache_size(&self, cover_limit: Option<u64>) -> Task<Message> {
         let dir = crate::api::cache_dir("");
         let scan = move || {
             let (files, covers) = (crate::api::cache_files(&dir), dir.join("covers"));
