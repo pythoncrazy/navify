@@ -469,7 +469,12 @@ impl App {
                 _ => return Ok(()),
             }
         };
-        blocking("Could not clear the cache. ", remove).chain(self.cache_size(None))
+        let lyrics = task(|a| {
+            a.lyrics.2.clear();
+            a.load_lyrics()
+        });
+        let size = self.cache_size(None).chain(Task::done(lyrics));
+        blocking("Could not clear the cache. ", remove).chain(size)
     }
 
     pub fn update(&mut self, m: Message) -> Task<Message> {

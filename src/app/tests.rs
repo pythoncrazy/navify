@@ -2169,6 +2169,42 @@ fn a_shortcut_from_version_0_1_keeps_its_keys() {
 }
 
 #[test]
+fn a_saved_shortcut_on_a_fixed_key_is_not_set() {
+    let text = r#"{"settings": {"keys": {"next": "Shift+Enter", "prev": "C+J"}}}"#;
+    let cfg: Config = serde_json::from_str(text).expect("a config");
+    let old = &cfg.settings;
+    let keys = [
+        ("next".into(), String::new()),
+        ("prev".into(), "C+J".into()),
+    ];
+    assert_eq!(old.keys, keys.into());
+    let copy = serde_json::to_string(old).expect("settings are JSON");
+    let pasted = crate::pages::parse_settings(&copy, old);
+    assert!(pasted.is_ok(), "{pasted:?}");
+}
+
+#[test]
+fn a_settings_paste_from_version_0_1_keeps_its_keys() {
+    let copy = r#"{"zoom": 1.25, "keys": {"lib_find": "C+Alt+G"}}"#;
+    let pasted = crate::pages::parse_settings(copy, &config::Settings::default());
+    let keys = pasted.expect("settings").keys;
+    assert_eq!(keys, [("library_search".into(), "C+Alt+G".into())].into());
+}
+
+#[tokio::test]
+async fn a_shortcut_with_its_default_keys_is_not_saved() {
+    let mut a = test_app();
+    a.recording = Some("quick");
+    let _ = a.update(key("C+K"));
+    assert!(a.cfg.settings.keys.is_empty());
+    a.recording = Some("next");
+    let _ = a.update(key("C+K"));
+    a.recording = Some("quick");
+    let _ = a.update(key("C+K"));
+    assert_eq!(a.cfg.settings.keys, [("next".into(), String::new())].into());
+}
+
+#[test]
 fn a_cache_clear_drops_the_media_art_file() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let handle = rt.handle().clone();
@@ -2178,6 +2214,31 @@ fn a_cache_clear_drops_the_media_art_file() {
     a.os.art = Some("file:///covers/a".into());
     let _ = a.clear_cache();
     assert!(a.os.art.is_none());
+}
+
+#[tokio::test]
+async fn a_cache_clear_loads_the_lyrics_again() {
+    let _disk = DISK.lock().await;
+    let url = serve(|head| {
+        let lyrics = json!([{"line": [{"value": "Hello"}]}]).to_string();
+        let rows = either(
+            head.contains("_start=0"),
+            json!([{"id": "a", "lyrics": lyrics}]),
+            json!([]),
+        );
+        ("200 OK", rows.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("S\n\n".into(), (vec![], vec![], songs("a"))));
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
+    let t = a.clear_cache();
+    drain_all(&mut a, t, |_| false).await;
+    let t = a.request("words:hello", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("words:hello")).await;
+    let (_, found, _) = a.data::<LyricHits>("words:hello").expect("lyrics hits");
+    assert_eq!(ids(found), "a");
 }
 
 #[tokio::test]

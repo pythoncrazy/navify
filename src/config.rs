@@ -12,11 +12,21 @@ use crate::api::Server;
 pub struct Config {
     pub servers: Vec<Server>,
     pub active: Option<String>,
-    #[serde(deserialize_with = "renamed_keys")]
+    #[serde(deserialize_with = "saved_settings")]
     pub settings: Settings,
 }
 
-fn renamed_keys<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
+fn saved_settings<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
+    let mut settings = renamed_keys(data)?;
+    let keys = settings.keys.values_mut();
+    keys.filter(|combo| crate::app::fixed(combo))
+        .for_each(String::clear);
+    Ok(settings)
+}
+
+pub(crate) fn renamed_keys<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<Settings, D::Error> {
     let mut settings = Settings::deserialize(data)?;
     let keys = &mut settings.keys;
     if let Some(combo) = keys.remove("lib_find") {
