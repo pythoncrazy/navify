@@ -502,6 +502,31 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
 }
 
 #[tokio::test]
+async fn a_remove_from_an_old_playlist_page_checks_the_server_order() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let call = head.split(['/', '?']).nth(2).unwrap_or_default();
+        log.lock().expect("a log").push(call.to_string());
+        let entry = json!([{"id": "x"}, {"id": "b"}, {"id": "c"}]);
+        let list = json!({"status": "ok", "playlist": {"id": "p", "entry": entry}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    put(&mut a, MIX, (playlist("p", "v1"), songs("abc")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let old = Instant::now().checked_sub(STALE + Duration::from_secs(1));
+    a.cache.get_mut(MIX).expect("the playlist").0 = old.expect("an old time");
+    let t = a.update(Message::RemoveFromPlaylist(vec![(0, "a".into())]));
+    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(*asked.lock().expect("a log"), ["getPlaylist"]);
+    assert_eq!(rows(&a, MIX), "abc");
+    let (_, note) = a.toast.expect("a note");
+    assert!(note.contains("changed on the server"), "{note}");
+}
+
+#[tokio::test]
 async fn only_pending_queue_changes_need_a_save_before_playback() {
     let mut a = test_app();
     assert!(is_empty(a.save_queue()));
@@ -1985,6 +2010,39 @@ fn select_all_on_an_artist_page_picks_only_the_shown_songs() {
     assert_eq!(a.picked.len(), 10);
 }
 
+#[tokio::test]
+async fn show_less_keeps_no_hidden_popular_song_in_the_selection() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 2000.0);
+    let artist = Artist {
+        id: "x".into(),
+        name: "X".into(),
+        ..Default::default()
+    };
+    loaded(&mut a, "artist:x", (artist, Vec::<Album>::new()));
+    loaded(&mut a, "top:x", songs("abcdefghijkl"));
+    let _ = a.update(Message::Nav("artist:x".into()));
+    a.popular_all = true;
+    send(&mut a, [key("C+A")]);
+    let mut ui = window_ui(&a);
+    let (_, less) = text_with(&mut ui, "Show less");
+    ui.point_at(less.center());
+    let moved = iced::mouse::Event::CursorMoved {
+        position: less.center(),
+    };
+    let moved = std::iter::once(iced::Event::Mouse(moved));
+    ui.simulate(moved.chain(iced_test::simulator::click()));
+    let messages: Vec<_> = ui.into_messages().collect();
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    assert!(!a.popular_all);
+    let _ = a.update(Message::RowMenu("artist:x".into(), 0));
+    let Some(MenuKind::Song(picked, _)) = a.menu.map(|menu| menu.kind) else {
+        panic!("no song menu");
+    };
+    assert_eq!(ids(&picked), "a");
+}
+
 #[test]
 fn the_all_tab_of_search_keeps_no_hidden_selection() {
     let mut a = test_app();
@@ -2779,6 +2837,21 @@ fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
         facts.width >= full.floor() && facts.x + facts.width <= right,
         "{facts:?} {full}"
     );
+}
+
+#[test]
+fn more_by_names_the_artist_of_the_shown_albums() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 2000.0);
+    let ann = json!({"id": "a", "name": "Ann"});
+    let album = json!({"id": "al", "name": "Pair", "artist": "Ann • Bo", "artistId": "a",
+        "artists": [ann, {"id": "b", "name": "Bo"}], "songCount": 2, "duration": 120});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let other = item::<Album>(json!({"id": "o", "name": "Other", "artistId": "a"}));
+    put(&mut a, "artist:a", (item::<Artist>(ann), vec![other]));
+    let mut ui = window_ui(&a);
+    assert_eq!(text_with(&mut ui, "More by").0, "More by Ann");
 }
 
 #[test]

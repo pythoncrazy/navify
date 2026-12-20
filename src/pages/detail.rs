@@ -359,6 +359,7 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
     });
     let notes = down![2; day.or(year).map(|day| sub(day, 14.0)), label];
     let page = app.data::<ArtistPage>(&format!("artist:{}", album.artist_id));
+    let artist = page.map_or("", |(artist, _)| &*artist.name);
     let albums = page.into_iter().flat_map(|(_, albums)| albums);
     let more = albums.filter(|a| a.id != album.id).take(app.grid().0);
     let more = more.map(|a| {
@@ -366,7 +367,7 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
         album_card(app, a, year)
     });
     let all = Some(format!("discography:{}", album.artist_id));
-    let more = shelf(format!("More by {}", album.artist), all, more);
+    let more = shelf(format!("More by {artist}"), all, more);
     let notes = notes.padding(Padding::from([0.0, PAD]).top(9));
     down![66; notes, more].padding(padding::bottom(PAD)).into()
 }
