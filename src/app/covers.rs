@@ -181,7 +181,7 @@ pub(super) fn decode(
     let png = raw.starts_with(b"\x89PNG");
     if plain
         && !paint
-        && (color.is_some() || !png)
+        && !png
         && let Some((w, h)) = reader().ok().and_then(|r| r.into_dimensions().ok())
         && w <= size
         && h <= size

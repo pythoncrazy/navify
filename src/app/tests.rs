@@ -3217,3 +3217,26 @@ fn a_cover_bucket_follows_the_scale_of_the_screen() {
     drop(a.update(Message::Window(id, iced::window::Event::Rescaled(1.5))));
     assert_eq!((a.bucket(56.0), a.bucket(192.0)), (128, LARGE));
 }
+
+#[test]
+fn an_opaque_png_becomes_a_jpeg_also_when_its_color_is_known() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let noise = |x: u32, y: u32| (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)) as u8;
+    let img = RgbImage::from_fn(192, 192, |x, y| Rgb([noise(x, y), noise(y, x), 99]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let raw = bytes::Bytes::from(png.into_inner());
+    let file = config::dir("cache").join("known-color");
+    for color in [None, Some(Color::BLACK)] {
+        config::write(&file, &raw, false).expect("a cover");
+        let (_, image, bytes) = decode(raw.clone(), "x", 192, color, &file).expect("a cover");
+        let image::Handle::Bytes(_, jpeg) = image else {
+            panic!("a compressed cover")
+        };
+        assert!(
+            jpeg.starts_with(b"\xff\xd8") && bytes < raw.len(),
+            "{color:?}"
+        );
+        assert_eq!(std::fs::read(&file).expect("a file"), *jpeg);
+    }
+}
