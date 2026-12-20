@@ -92,7 +92,8 @@ fn playlist_sorts<'a>(app: &App) -> Vec<El<'a>> {
 }
 
 fn view_menu<'a>(app: &App) -> MenuPanel<'a> {
-    let (settings, list) = (&app.cfg.settings, ("List", icon::LIST, false));
+    let settings = &app.cfg.settings;
+    let list = ("List", icon::LIST, false);
     let (grid, compact) = (("Grid", icon::GRID, true), ("Compact", icon::COMPACT, true));
     let of_grid: (_, _, Change) = ([list, grid], settings.disc_grid, |s, on| s.disc_grid = on);
     let of_rows: (_, _, Change) = ([compact, list], settings.compact, |s, on| s.compact = on);
@@ -143,7 +144,7 @@ fn release_menu<'a>(shown: Discography) -> MenuPanel<'a> {
 }
 
 fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
-    let (s, is_album) = (&app.cfg.settings, in_album(app));
+    let (settings, is_album) = (&app.cfg.settings, in_album(app));
     let has_dates = matches!(route_kind(app), "playlist" | "liked" | "songs");
     let check = |(_, label, on, change): (bool, _, bool, Change)| {
         let mark = container(on.then(|| icon(icon::CHECK, 12.0).color(BG))).center(16);
@@ -159,12 +160,12 @@ fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
     let album_plays: Change = |s, on| s.hide_plays = !on;
     let duration: Change = |s, on| s.hide_duration = !on;
     let rows: [(bool, &str, bool, Change); 6] = [
-        (!is_album, "Album", !s.hide_album, album),
-        (has_dates, "Date added", !s.hide_added, added),
-        (is_album, "Plays", !s.hide_plays, album_plays),
-        (true, "Rating", s.ratings, |s, on| s.ratings = on),
-        (!is_album, "Plays", s.plays, |s, on| s.plays = on),
-        (true, "Duration", !s.hide_duration, duration),
+        (!is_album, "Album", !settings.hide_album, album),
+        (has_dates, "Date added", !settings.hide_added, added),
+        (is_album, "Plays", !settings.hide_plays, album_plays),
+        (true, "Rating", settings.ratings, |s, on| s.ratings = on),
+        (!is_album, "Plays", settings.plays, |s, on| s.plays = on),
+        (true, "Duration", !settings.hide_duration, duration),
     ];
     let rows = rows.into_iter().filter(|(is_shown, ..)| *is_shown);
     choices([("Columns", rows.map(check).collect())], 48.0)
