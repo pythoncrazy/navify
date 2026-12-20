@@ -26,6 +26,7 @@ pub struct Source {
     converter: Option<Converter>,
     delay: f64,
     has_end_trim: bool,
+    level: f32,
     toc: Vec<u8>,
     base: f64,
     played: u64,
@@ -120,6 +121,7 @@ impl Source {
             flac = Some(seeker);
         }
         let mut source = Source {
+            level: track.gain,
             track,
             net,
             codec,
@@ -280,9 +282,12 @@ impl Source {
             if n == 0 {
                 break;
             }
-            for (out, sample) in out[filled..].iter_mut().zip(samples.drain(..n)) {
-                *out = sample * self.track.gain;
+            let frames = out[filled..filled + n].as_chunks_mut::<2>().0;
+            for (out, frame) in frames.iter_mut().zip(samples[..n].as_chunks::<2>().0) {
+                self.level += (self.track.gain - self.level) * 1000.0 / out_rate as f32;
+                *out = frame.map(|s| s * self.level);
             }
+            samples.drain(..n);
             filled += n;
             if !is_converted {
                 self.played += n as u64 / 2;

@@ -649,3 +649,41 @@ fn a_wide_flac_frame_with_samples_out_of_range_is_damaged() {
         .collect();
     assert_eq!(decode_wide(&packet), None);
 }
+
+fn flat_wav(frames: u32, level: i16) -> Vec<u8> {
+    let mut wav = [&b"RIFF"[..], &(36 + frames * 4).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16, 0x0002_0001, 48_000, 192_000, 0x0010_0004]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    wav.extend([&b"data"[..], &(frames * 4).to_le_bytes()].concat());
+    wav.extend(level.to_le_bytes().repeat(frames as usize * 2));
+    wav
+}
+
+fn largest_step(pcm: &[f32]) -> f32 {
+    let steps = pcm.as_chunks::<2>().0.windows(2);
+    steps.map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_gain_change_does_not_make_a_step_in_the_sound() {
+    let wav = flat_wav(48_000, 0x4000);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url,
+        gain: 1.0,
+        ..Default::default()
+    };
+    let mut source = Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("open");
+    let mut pcm = vec![0.0; CHUNK * 8];
+    source.fill(&mut pcm[..CHUNK * 2], 48_000).expect("fill");
+    source.track.gain = 0.5;
+    source.fill(&mut pcm[CHUNK * 2..], 48_000).expect("fill");
+    assert!(largest_step(&pcm) < 0.01, "step {}", largest_step(&pcm));
+    assert!((pcm[pcm.len() - 1] - 0.25).abs() < 1e-3);
+}
