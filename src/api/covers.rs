@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail, ensure};
 use bytes::Bytes;
@@ -72,10 +72,7 @@ pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let files = entries.flat_map(|entry| match (entry.path(), entry.metadata()) {
         (path, Ok(meta)) if meta.is_dir() => cache_files(&path),
-        (path, Ok(meta)) => {
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            vec![(path, modified, meta.len())]
-        }
+        (path, Ok(meta)) => vec![(path, meta.modified().unwrap_or(UNIX_EPOCH), meta.len())],
         _ => Vec::new(),
     });
     files.collect()
