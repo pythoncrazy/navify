@@ -2621,3 +2621,31 @@ async fn the_settings_labels_do_not_overlap_the_controls_in_a_narrow_pane() {
         }
     }
 }
+#[test]
+fn a_long_artist_name_wraps_in_the_now_playing_cards() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let name = "W".repeat(60);
+    let artists = json!([{"id": "ar", "name": name}, {"id": "b", "name": "B"}]);
+    let found = json!({"id": "s", "title": "t", "artist": name, "artists": artists});
+    (a.queue, a.index, a.panel) = (vec![item(found)].into(), 0, panel::PLAYING);
+    let mut ui = window_ui(&a);
+    let mut names = Vec::new();
+    let _ = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Text {
+            content, bounds, ..
+        } if content == name => {
+            names.push(bounds);
+            None::<()>
+        }
+        _ => None,
+    });
+    let full = crate::theme::width(&name, 16.0, iced::font::Weight::Normal);
+    assert_eq!(names.len(), 2);
+    for at in names {
+        assert!(
+            full > at.width && at.height >= 2.0 * 16.0 * 1.3,
+            "{at:?} {full}"
+        );
+    }
+}
