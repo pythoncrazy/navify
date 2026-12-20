@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use dbus::arg::{PropMap, RefArg, Variant};
 use dbus::blocking::Connection;
+use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::channel::{MatchingReceiver, Sender as _};
 use dbus::message::{MatchRule, Message as Packet};
 use dbus_crossroads::{Crossroads, IfaceBuilder};
@@ -13,6 +14,9 @@ use crate::app::{Message, task};
 
 const BUS: &str = "org.freedesktop.DBus";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const ROOT: &str = "/StatusNotifierWatcher";
+const NO_OWNER: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+const WAIT: Duration = Duration::from_secs(2);
 
 type Value = Variant<Box<dyn RefArg>>;
 type MenuEvent = (i32, String, Value, u32);
@@ -20,7 +24,10 @@ type Ids = Vec<i32>;
 type Sender = UnboundedSender<Message>;
 
 pub fn spawn(tx: Sender) -> Tray {
-    let conn = Connection::new_session()?;
+    serve(Connection::new_session()?, tx)
+}
+
+fn serve(conn: Connection, tx: Sender) -> Tray {
     let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
     conn.request_name(&name, false, true, false)?;
     let mut crossroads = Crossroads::new();
@@ -29,36 +36,57 @@ pub fn spawn(tx: Sender) -> Tray {
     let menu = crossroads.register("com.canonical.dbusmenu", add_menu);
     crossroads.insert("/Menu", &[menu], tx.clone());
     let announce = move |conn: &Connection| {
-        let path = "/StatusNotifierWatcher";
-        let call = Packet::new_method_call(WATCHER, path, WATCHER, "RegisterStatusNotifierItem");
+        let call = Packet::new_method_call(WATCHER, ROOT, WATCHER, "RegisterStatusNotifierItem");
         conn.send(call.expect("the D-Bus names are valid").append1(&name))
     };
-    let rule = format!("type='signal',sender='{BUS}',member='NameOwnerChanged',arg0='{WATCHER}'");
-    conn.add_match_no_cb(&rule)?;
-    let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", Duration::from_secs(2));
+    let hosts = [
+        "StatusNotifierHostRegistered",
+        "StatusNotifierHostUnregistered",
+    ];
+    let hosts = hosts.map(|member| MatchRule::new_signal(WATCHER, member));
+    let owner = format!("type='signal',sender='{BUS}',member='NameOwnerChanged',arg0='{WATCHER}'");
+    for rule in hosts.iter().map(MatchRule::match_str).chain([owner]) {
+        conn.add_match_no_cb(&rule)?;
+    }
+    let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", WAIT);
     let (has_host,): (bool,) = bus.method_call(BUS, "NameHasOwner", (WATCHER,))?;
     if has_host {
         announce(&conn).map_err(|()| anyhow!("Cannot register the tray icon."))?;
     }
+    let hosted = |conn: &Connection| {
+        let watcher = conn.with_proxy(WATCHER, ROOT, WAIT);
+        let hosted = watcher.get(WATCHER, "IsStatusNotifierHostRegistered");
+        hosted.unwrap_or_else(|e: dbus::Error| e.name() != Some(NO_OWNER))
+    };
+    let host = tx.clone();
     let host_changed = move |signal: Packet, conn: &Connection| {
-        let owners = signal.read3::<&str, &str, &str>();
-        let has_host = owners.is_ok_and(|(_, _, new)| !new.is_empty());
-        if has_host {
+        let owner = signal.read3::<&str, &str, &str>().ok();
+        let owner = owner.map(|(_, _, new)| !new.is_empty());
+        if owner == Some(true) {
             let _ = announce(conn);
         }
-        tx.send(task(move |app| app.tray_host_changed(has_host)))
+        let has_host = owner != Some(false) && hosted(conn);
+        host.send(task(move |app| app.tray_host_changed(has_host)))
             .is_ok()
     };
-    let owner_rule = MatchRule::new_signal(BUS, "NameOwnerChanged");
-    conn.start_receive(owner_rule, Box::new(host_changed));
+    for rule in hosts
+        .into_iter()
+        .chain([MatchRule::new_signal(BUS, "NameOwnerChanged")])
+    {
+        conn.start_receive(rule, Box::new(host_changed.clone()));
+    }
     conn.start_receive(
         MatchRule::new_method_call(),
         Box::new(move |call, conn| crossroads.handle_message(call, conn).is_ok()),
     );
     let forever = Duration::from_millis(i32::MAX as u64);
-    std::thread::Builder::new()
-        .name("tray".into())
-        .spawn(move || while conn.process(forever).is_ok() {})?;
+    let run = move || {
+        if has_host && !hosted(&conn) {
+            drop(tx.send(task(|app| app.tray_host_changed(false))));
+        }
+        while conn.process(forever).is_ok() {}
+    };
+    std::thread::Builder::new().name("tray".into()).spawn(run)?;
     Ok((Box::new(()), has_host))
 }
 
