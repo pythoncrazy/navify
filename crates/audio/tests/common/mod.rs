@@ -11,7 +11,9 @@ pub fn client() -> reqwest::Client {
 
 pub fn encode(source: &str, args: &str) -> Vec<u8> {
     let id = (std::process::id(), std::thread::current().id());
-    let path = std::env::temp_dir().join(format!("navify-decode-{id:?}"));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    std::fs::create_dir_all(&folder).expect("the test folder");
+    let path = folder.join(format!("navify-decode-{id:?}"));
     let run = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", source])
         .args(args.split(' '))
