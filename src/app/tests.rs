@@ -2649,3 +2649,17 @@ fn a_long_artist_name_wraps_in_the_now_playing_cards() {
         );
     }
 }
+#[test]
+fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let name = "Words of a long album name ".repeat(4);
+    let album = item::<Album>(json!({"id": "al", "name": name}));
+    put(&mut a, "home", [vec![album], vec![], vec![], vec![]]);
+    (a.modal, a.quick_text) = (Some(("".into(), modal::QUICK)), Some(String::new()));
+    let mut ui = window_ui(&a);
+    let (shown, at) = text_with(&mut ui, "Words");
+    let right = at.x + crate::theme::width(&shown, 16.0, iced::font::Weight::Medium);
+    let kind = ui.find("Album").expect("the kind tag").bounds();
+    assert!(right <= kind.x, "{at:?} {right} {kind:?}");
+}

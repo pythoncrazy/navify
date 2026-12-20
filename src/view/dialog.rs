@@ -35,10 +35,10 @@ fn answer<'a>(
     layer_btn(answer, message, 500.0)
 }
 
-fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool) -> El<'a> {
-    const WIDTH: f32 = 675.0 - 17.0 - 40.0 - 16.0 - 100.0;
-    let name = ell(found.name, WIDTH, 16.0, Medium).color(either(found.live, ACCENT, TEXT));
-    let by = (!found.by.is_empty()).then(|| ell(found.by, WIDTH, 14.0, Normal).color(SUB));
+fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool, width: f32) -> El<'a> {
+    let room = width - 17.0 - 40.0 - 16.0 - 100.0;
+    let name = ell(found.name, room, 16.0, Medium).color(either(found.live, ACCENT, TEXT));
+    let by = (!found.by.is_empty()).then(|| ell(found.by, room, 14.0, Normal).color(SUB));
     let kind = ["Artist", "Album", "Track", "Playlist"][found.kind];
     let line = across![16;
         cover(app, found.cover, 40.0, found.kind == ARTIST), down![0; name, by].width(Fill),
@@ -48,7 +48,7 @@ fn quick_row<'a>(app: &'a App, found: Found<'a>, chosen: bool) -> El<'a> {
     let shades = [either(chosen, 0.1, 0.0), 0.1, 0.1].map(tint);
     let open = task(move |a| close_and(a, Some(found.open.clone())));
     let line = press(line, [0, 17], theme::btn(shades, [TEXT; 3], 4.0), open);
-    line.width(675).height(64).into()
+    line.width(width).height(64).into()
 }
 
 fn close_and(app: &mut App, message: Option<Message>) -> iced::Task<Message> {
@@ -87,14 +87,15 @@ fn quick_search(app: &App) -> El<'_> {
     let searched = !text.is_empty() && app.cache.contains_key(&format!("search:{text}"));
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
-    let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_row));
-    let list = Column::with_children(rows.chain(none)).width(706);
+    let width = app.view_size().0.min(722.0);
+    let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_row, width - 47.0));
+    let list = Column::with_children(rows.chain(none)).width(width - 16.0);
     let list = scroll(list).id("quick list");
     let head = down![16; field, container(hints).padding([0, 16])];
     let body = down![16; head.padding(padding::right(16)), list.height(Fill)];
     let height = (app.view_size().1 - 64.0).min(800.0);
     let body = body.padding(padding::top(16).left(16));
-    card(body, color!(0x181818), 8.0, [722.0, height])
+    card(body, color!(0x181818), 8.0, [width, height])
 }
 
 fn shortcuts(app: &App) -> El<'_> {
