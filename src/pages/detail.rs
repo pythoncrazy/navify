@@ -8,6 +8,7 @@ pub(super) struct Page<'a> {
     pub(super) kind: &'static str,
     pub(super) title: &'a str,
     pub(super) meta: El<'a>,
+    pub(super) note: &'a str,
     pub(super) color: Color,
     pub(super) tools: Vec<El<'a>>,
 }
@@ -28,6 +29,10 @@ pub fn banner(app: &App) -> Option<String> {
     };
     let aspect = (app.pane_w() / banner_h(app) * 10.0).round().max(1.0);
     (!url.is_empty()).then(|| format!("b{aspect}:{url}"))
+}
+
+fn info_w(app: &App) -> f32 {
+    app.main_w() - 3.0 * PAD - art_px(app)
 }
 
 pub fn hero_h(app: &App) -> f32 {
@@ -94,7 +99,7 @@ fn banner_hero<'a>(app: &App, key: &str, title: &'a str, meta: El<'a>, under: El
     let photo = photo.map(|handle| wide_photo(handle, height, 0.0));
     let shade = |alpha| BG.scale_alpha(alpha);
     let shade = bands(&[(0.0, CLEAR), (0.5, shade(0.1)), (1.0, shade(0.6))]);
-    let title = down![8; huge(title, app.main_w() - 2.0 * PAD), meta];
+    let title = down![8; huge(title, app.main_w() - 2.0 * PAD, f32::INFINITY), meta];
     let title = container(title).padding(PAD).width(Fill);
     let under = container(under).width(Fill).height(height);
     stack![under, photo, shade, centered(title.align_bottom(height))].into()
@@ -109,8 +114,13 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
         edit.interaction(iced::mouse::Interaction::Pointer).into()
     };
     let kind = || container(txt(page.kind, 14.0)).padding(padding::left(2).bottom(6));
-    let title = huge(page.title, app.main_w() - 3.0 * PAD - art_px(app));
-    let meta = container(page.meta).padding(padding::left(2).top(13));
+    let note = (!page.note.is_empty()).then(|| ell(page.note, info_w(app) - 2.0, 14.0, Normal));
+    let line = 14.0 * 1.3;
+    let kind_h = either(page.kind.is_empty(), 0.0, line + 6.0);
+    let meta_h = 13.0 + 24.0 + either(note.is_some(), line + 8.0, 0.0);
+    let title = huge(page.title, info_w(app), art_px(app) + 2.0 - kind_h - meta_h);
+    let meta = down![8; note.map(|note| note.color(SUB)), page.meta];
+    let meta = container(meta).padding(padding::left(2).top(13));
     let info = down![0; (!page.kind.is_empty()).then(kind), edit(title.into()), meta];
     let art = container(edit(page.art)).padding(padding::bottom(2));
     let hero = row![art, info].spacing(PAD - 2.0).align_y(iced::Bottom);
@@ -152,8 +162,12 @@ pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
     down![0; hero, fade(Color::from_rgb(r, g, b), 173.0, down![0; bar, body])].into()
 }
 
-fn owner_line<'a>(user: &'a str, rest: String) -> El<'a> {
-    across![0; across![8; avatar(user, 24.0), bold(user, 14.0)], sub(rest, 14.0)].into()
+fn owner_line<'a>(app: &App, user: &'a str, rest: String) -> El<'a> {
+    let room = info_w(app) - 34.0;
+    let facts = theme::width(&rest, 14.0, Normal).min(room);
+    let name = theme::width(user, 14.0, Bold).min(room - facts);
+    let user = across![8; avatar(user, 24.0), ell(user, room - facts, 14.0, Bold)];
+    across![0; user, ell(rest, room - name, 14.0, Normal).color(SUB)].into()
 }
 
 fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> {
@@ -168,7 +182,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let rest = format!("{DOT}{}{count}, {}", year(album), fmt_long(album.duration));
     let width = |label: &str| theme::width(label, 14.0, Bold);
     let used = either(face.is_some(), 34.0, 2.0) + theme::width(&rest, 14.0, Normal);
-    let mut room = app.main_w() - 3.0 * PAD - art_px(app) - used;
+    let mut room = info_w(app) - used;
     let links = names.iter().enumerate().map_while(|(n, (id, name))| {
         let dot = either(n > 0, DOT, "");
         let left = room - width(dot);
@@ -187,6 +201,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         kind: release_kind(album).0,
         title: &album.name,
         meta: across![0; lead, sub(rest, 14.0)].into(),
+        note: "",
         color: head_color(app, &album.cover),
         tools: vec![heart, dots, horizontal().into()],
     };
@@ -203,8 +218,6 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
     let count = plural(playlist.song_count, "song");
     let rest = format!("{DOT}{count}, {}", fmt_long(playlist.duration));
     let rest = either(playlist.song_count > 0, rest, String::new());
-    let comment = (!playlist.comment.is_empty()).then(|| sub(&playlist.comment, 14.0));
-    let meta = down![0; comment, owner_line(&playlist.owner, rest)];
     let find = (!songs.is_empty() || playlist.song_count > 0).then(|| {
         let open = |message| tool_btn(icon(icon::SEARCH, 20.0), message).into();
         find_box(app, "Search in playlist", "plfind", 220.0, open)
@@ -215,7 +228,8 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
         art: wrap(art, Mode::Glow),
         kind: either(playlist.public, "Public Playlist", "Private Playlist"),
         title: &playlist.name,
-        meta: meta.spacing(8).into(),
+        meta: owner_line(app, &playlist.owner, rest),
+        note: &playlist.comment,
         color: head_color(app, &playlist.cover),
         tools: vec![dots, horizontal().into(), find.into()],
     };
@@ -237,7 +251,8 @@ fn liked_list(app: &App) -> Option<TrackList<'_>> {
         art: wrap(liked_art(art_px(app)), Mode::Glow),
         kind: "Playlist",
         title: "Liked Songs",
-        meta: owner_line(user(app), rest),
+        meta: owner_line(app, user(app), rest),
+        note: "",
         color: LIKED,
         tools: vec![horizontal().into()],
     };
@@ -274,7 +289,8 @@ fn song_list(app: &App) -> Option<TrackList<'_>> {
         art: wrap(art(art_px(app), glyph, SONGS_BG), Mode::Glow),
         kind: "Library",
         title: "Songs",
-        meta: owner_line(user(app), rest.unwrap_or_default()),
+        meta: owner_line(app, user(app), rest.unwrap_or_default()),
+        note: "",
         color: color!(0x1e6b52),
         tools: vec![horizontal().into(), sort.into()],
     };

@@ -2510,3 +2510,27 @@ fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
         "{facts:?} {full}"
     );
 }
+
+#[test]
+fn the_playlist_header_shows_the_owner_line_with_any_description() {
+    let words = "Words of a long description ";
+    for (width, comment, repeat) in [(800.0, "", 0), (1280.0, words, 9), (1280.0, "W", 300)] {
+        let mut a = test_app();
+        a.cfg.settings.window = (width, 800.0);
+        let mut list = playlist("p", "c");
+        (list.owner, list.song_count, list.duration) = ("Owner".into(), 2, 120.0);
+        list.comment = comment.repeat(repeat);
+        let _ = a.update(Message::Nav("playlist:p".into()));
+        put(&mut a, "playlist:p", (list, songs("ab")));
+        let mut ui = window_ui(&a);
+        let facts = format!("{}2 songs, 2 min 0 sec", crate::pages::DOT);
+        let full = crate::theme::width(&facts, 14.0, iced::font::Weight::Normal);
+        let facts = ui.find(facts.as_str()).expect("the facts").bounds();
+        let bottom = 64.0 + crate::pages::hero_h(&a);
+        let fits = facts.y + facts.height <= bottom && facts.x + facts.width <= pane_right(&a);
+        assert!(
+            fits && facts.width >= full.floor(),
+            "{width} {facts:?} {bottom}"
+        );
+    }
+}

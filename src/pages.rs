@@ -86,8 +86,8 @@ fn bone<'a>(width: f32, height: f32, radius: f32) -> El<'a> {
     theme::block(width, height, theme::CHIP, radius).into()
 }
 
-fn huge(title: &str, width: f32) -> Text<'_> {
-    let fits = |size: &f32| theme::width(title, *size, Black) <= width;
+fn huge(title: &str, width: f32, height: f32) -> Text<'_> {
+    let fits = |size: &f32| theme::width(title, *size, Black) <= width && size * 1.1 <= height;
     let size = [96.0, 72.0, 48.0].into_iter().find(fits).unwrap_or(32.0);
     ell(title, width, size, Black).line_height(1.1)
 }
