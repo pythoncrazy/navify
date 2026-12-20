@@ -1783,6 +1783,17 @@ async fn a_maximized_window_keeps_its_size_after_the_tray_hides_it() {
     assert_eq!(a.view_size(), (1600.0, 900.0));
 }
 
+#[tokio::test]
+async fn the_now_playing_panel_loads_the_new_song_after_the_tray_hides_full_screen() {
+    let mut a = test_app();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    (a.queue, a.panel) = (songs("ab").into(), panel::PLAYING);
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Next(true));
+    let _ = a.hide();
+    assert!(!a.full && a.pending.contains("lyrics:b#0"));
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_window_shows_when_the_tray_host_stops() {

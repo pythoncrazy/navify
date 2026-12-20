@@ -139,7 +139,8 @@ impl App {
             })
         };
         let hide = window::is_maximized(id).map(keep).chain(hide);
-        batch![Some(hide), self.keep_scrolls(), self.save()]
+        let about = full.then(|| self.about());
+        batch![Some(hide), self.keep_scrolls(), self.save(), about]
     }
 
     #[cfg(target_os = "linux")]
