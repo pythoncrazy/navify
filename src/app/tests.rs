@@ -2483,3 +2483,30 @@ async fn an_expired_session_during_the_lyrics_load_causes_a_new_login() {
     assert_eq!(a.renewal.keys, ["lib"]);
     assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }
+
+fn window_ui(a: &App) -> iced_test::Simulator<'_, Message> {
+    let view = a.view(window::Id::unique());
+    iced_test::Simulator::with_size(Default::default(), a.view_size(), view)
+}
+
+fn pane_right(a: &App) -> f32 {
+    16.0 + a.library_width() + a.pane_w()
+}
+
+#[test]
+fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
+    let mut a = test_app();
+    let name = "W".repeat(300);
+    let album = json!({"id": "al", "name": "A", "artist": name, "songCount": 2, "duration": 120});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let mut ui = window_ui(&a);
+    let facts = format!("{}2 songs, 2 min 0 sec", crate::pages::DOT);
+    let full = crate::theme::width(&facts, 14.0, iced::font::Weight::Normal);
+    let facts = ui.find(facts.as_str()).expect("the album facts").bounds();
+    let right = pane_right(&a);
+    assert!(
+        facts.width >= full.floor() && facts.x + facts.width <= right,
+        "{facts:?} {full}"
+    );
+}
