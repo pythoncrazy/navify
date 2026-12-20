@@ -9,8 +9,8 @@ pub(super) const ORDER: [&str; 7] = [
     "Release date",
     "Duration",
 ];
-pub(super) const SORT_KEY: u8 = 15;
-pub(super) const SORT_DOWN: u8 = 16;
+pub(crate) const SORT_KEY: u8 = 15;
+pub(crate) const SORT_DOWN: u8 = 16;
 const MONTHS: &str = "January February March April May June July August September October \
                       November December";
 pub(super) const COMPACT_ROW: f32 = 56.0;

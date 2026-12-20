@@ -686,14 +686,14 @@ impl App {
         let texts = |i| [&*song(i).title, &song(i).artist, &song(i).album];
         let mut rows = range(songs.len());
         rows.retain(|&i| texts(i).iter().any(|text| contains(text, &query)));
-        match usize::from(self.playlist_sort & 15) {
+        match usize::from(self.playlist_sort & crate::pages::SORT_KEY) {
             n @ 1..=3 => rows.sort_by_cached_key(|&i| texts(i)[n - 1].to_lowercase()),
             4 => rows.sort_by_key(|&i| &song(i).created),
             5 => rows.sort_by_key(|&i| song(i).year),
             6 => rows.sort_by_key(|&i| (song(i).duration * 1000.0) as u32),
             _ => {}
         }
-        if self.playlist_sort & 16 != 0 {
+        if self.playlist_sort & crate::pages::SORT_DOWN != 0 {
             rows.reverse();
         }
         Some(rows)
