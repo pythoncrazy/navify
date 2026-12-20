@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use SeekDirection::{Backward, Forward};
 use dbus::arg::{PropMap, RefArg, Variant, prop_cast};
 use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::PropertiesPropertiesChanged;
@@ -330,10 +331,7 @@ fn register(state: Shared) -> Crossroads {
         add_method(b, "Play", MediaControlEvent::Play);
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, state, (offset,): (i64,)| {
-            let direction = match offset > 0 {
-                true => SeekDirection::Forward,
-                false => SeekDirection::Backward,
-            };
+            let direction = if offset > 0 { Forward } else { Backward };
             let offset = Duration::from_micros(offset.unsigned_abs());
             (lock(state).handler)(MediaControlEvent::SeekBy(direction, offset));
             Ok(())

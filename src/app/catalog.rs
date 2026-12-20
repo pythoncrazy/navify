@@ -262,9 +262,19 @@ impl App {
     pub(super) fn load_lyrics(&mut self) -> Effect {
         self.lyrics.1 += 1;
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.1);
+        let drop_parts = || {
+            let dir = crate::api::cache_dir("");
+            for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = file.file_name();
+                if name.to_string_lossy().starts_with("lyrics.part") {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+        };
         if !self.cfg.settings.lyrics_search {
             self.lyrics.0.clear();
-            return Some(Task::future(off(move || std::fs::remove_file(path))).discard());
+            let remove = move || (drop_parts(), std::fs::remove_file(path));
+            return Some(Task::future(off(remove)).discard());
         }
         let Some(head) = self.lyrics_head() else {
             self.lyrics.0 = "The lyrics load after the library index.".into();
@@ -272,6 +282,7 @@ impl App {
         };
         let read = move |_| {
             off(move || {
+                drop_parts();
                 let mut lines = BufReader::new(std::fs::File::open(path).ok()?).lines();
                 (lines.next()?.ok()? == head).then(|| lines.count())
             })

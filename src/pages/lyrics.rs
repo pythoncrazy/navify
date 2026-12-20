@@ -66,11 +66,9 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         let first = text.chars().find(|c| c.is_alphabetic()).unwrap_or(' ') as u32;
         let natural = matches!(first, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
         let words = words.align_x(either(natural, text::Alignment::Default, align.into()));
-        let words: El = match time.filter(|_| synced) {
-            Some(time) => {
-                let start = line_ms(app, lyrics, time).max(0) as f32 / 1000.0;
-                link_btn(words, color, Message::Seek(start)).into()
-            }
+        let ms = time.filter(|_| synced).map(|t| line_ms(app, lyrics, t));
+        let words: El = match ms {
+            Some(ms) => link_btn(words, color, Message::Seek(ms.max(0) as f32 / 1000.0)).into(),
             None => words.color(color).into(),
         };
         let words = match n == line.unwrap_or(0) {

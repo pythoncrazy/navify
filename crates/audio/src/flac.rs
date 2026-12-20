@@ -170,7 +170,11 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
                 };
                 let past = out.iter().rev().zip(&weights);
                 let guess: i64 = past.map(|(sample, weight)| sample * weight).sum();
-                out.push((guess >> shift) + rest);
+                let sample = (guess >> shift) + rest;
+                if sample.unsigned_abs() >> width != 0 {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                out.push(sample);
             }
         }
     }

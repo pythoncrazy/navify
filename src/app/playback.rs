@@ -256,12 +256,11 @@ impl App {
             at.map(|at| at + lag)
         };
         let at = at.map(|at| at.max(0.0));
-        let play = match self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
-            true => {
-                let seek = at.and_then(|at| self.seek(at));
-                batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
-            }
-            false => self.handle(Message::Play(songs, row, source, at.unwrap_or(0.0))),
+        let play = if self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
+            let seek = at.and_then(|at| self.seek(at));
+            batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
+        } else {
+            self.handle(Message::Play(songs, row, source, at.unwrap_or(0.0)))
         };
         let nav = self.modal.is_none().then(|| self.nav("lyrics".into()));
         batch![play, nav.flatten()]
@@ -304,10 +303,7 @@ impl App {
         let state = either(secs.is_some(), "on", "off");
         let note = self.toast(&format!("The sleep timer is {state}."));
         let stop = task(move |a| {
-            if a.sleep != Some(at) {
-                return None;
-            }
-            a.sleep = None;
+            a.sleep.take_if(|sleep| *sleep == at)?;
             a.playing.then(|| a.toggle()).flatten()
         });
         batch![note, wait.map(|s| later(s, stop))]

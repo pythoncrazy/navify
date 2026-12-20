@@ -46,6 +46,12 @@ pub(super) fn key_event(
     }
 }
 
+pub fn fixed(combo: &str) -> bool {
+    let keys = "Escape Tab Enter Delete Backspace ArrowUp ArrowDown".split(' ');
+    let bare = combo.strip_prefix("Shift+").unwrap_or(combo);
+    combo.starts_with("Arrow") || keys.into_iter().any(|key| key == bare)
+}
+
 pub fn key_label(combo: &str) -> String {
     let command = either(cfg!(target_os = "macos"), "Cmd+", "Ctrl+");
     combo
@@ -65,9 +71,7 @@ impl App {
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
         if let Some(action) = self.recording.take() {
-            let fixed = "Tab Enter Delete Backspace ArrowUp ArrowDown".split(' ');
-            let bare = combo.strip_prefix("Shift+").unwrap_or(&combo);
-            if combo.starts_with("Arrow") || fixed.into_iter().any(|key| key == bare) {
+            if fixed(&combo) {
                 return None;
             }
             let taken = KEYS.iter().filter(|k| self.binding(k.0) == combo);
@@ -112,11 +116,10 @@ impl App {
         (repeats || !repeat).then(|| self.handle(message)).flatten()
     }
 
-    fn open_quick_search(&mut self) -> Task<Message> {
+    fn open_quick_search(&mut self) -> Effect {
         (self.menu, self.modal) = (None, Some((Arc::from(""), modal::QUICK)));
         (self.quick_text, self.quick_row) = (Some(String::new()), 0);
-        let home = self.request("home", 0);
-        Task::batch([op::focus("layer")].into_iter().chain(home))
+        batch![op::focus("layer"), self.request("home", 0)]
     }
 
     fn focus_search(&mut self) -> Effect {

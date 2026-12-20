@@ -2021,10 +2021,12 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     );
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let file = crate::api::cache_dir("lyrics");
+    let left = file.with_extension("part9");
+    config::write(&left, b"a load that stopped at quit", false).expect("a part file");
     let t = a.load_lyrics();
     drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
     assert_eq!(a.lyrics.0, "The lyrics of 5 songs are ready.");
-    assert!(file.exists());
+    assert!(file.exists() && !left.exists());
     let show = |(_, _, line): &LyricHit| {
         let words = line
             .iter()
@@ -2139,6 +2141,18 @@ fn a_settings_paste_changes_only_the_given_settings() {
 }
 
 #[test]
+fn a_settings_paste_cannot_give_a_fixed_key_to_a_shortcut() {
+    let old = config::Settings::default();
+    for combo in "Tab Escape Enter Shift+Delete ArrowLeft Shift+ArrowUp".split(' ') {
+        let text = format!(r#"{{"keys": {{"toggle": "{combo}"}}}}"#);
+        let pasted = crate::pages::parse_settings(&text, &old);
+        assert!(pasted.is_err(), "{combo}");
+    }
+    let text = r#"{"keys": {"toggle": "Shift+ArrowRight", "seek_fwd": ""}}"#;
+    assert!(crate::pages::parse_settings(text, &old).is_ok());
+}
+
+#[test]
 fn a_shortcut_from_version_0_1_keeps_its_keys() {
     let text = r#"{"settings": {"keys": {"lib_find": "C+Alt+G"}}}"#;
     let cfg: Config = serde_json::from_str(text).expect("a config");
@@ -2199,6 +2213,17 @@ async fn a_late_login_reply_after_a_new_submit_is_dropped() {
         "{}",
         a.login.error
     );
+}
+
+#[tokio::test]
+async fn a_login_ignores_the_spaces_around_the_username() {
+    let url = serve(|head| {
+        let status = either(head.contains("&u=u&"), "ok", "failed");
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 40}}});
+        ("200 OK", reply.to_string())
+    });
+    let session = Session::login(&url, " u ", "").await.expect("a login");
+    assert_eq!(session.server.user, "u");
 }
 
 #[test]

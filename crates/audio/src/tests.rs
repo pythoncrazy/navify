@@ -530,3 +530,19 @@ fn an_ogg_file_with_a_bad_last_granule_has_no_length() {
     let ogg = Ogg::new(MediaSourceStream::new(source, Default::default())).expect("an Ogg file");
     assert_eq!(ogg.tracks()[0].num_frames, None);
 }
+
+#[test]
+fn a_wide_flac_frame_with_samples_out_of_range_is_damaged() {
+    let (high, weight) = (i32::MAX, i16::MAX);
+    let lpc = format!("01000000{high:032b}111100000{weight:016b}000000111100000");
+    let bits = format!("{lpc}00000000{:032b}", 0);
+    let bytes = bits.as_bytes().chunks(8).map(|byte| {
+        let byte = std::str::from_utf8(byte).expect("binary digits");
+        u8::from_str_radix(byte, 2).expect("a byte")
+    });
+    let packet: Vec<u8> = [0xff, 0xf8, 0x10, 0x10, 0, 0]
+        .into_iter()
+        .chain(bytes)
+        .collect();
+    assert_eq!(decode_wide(&packet), None);
+}
