@@ -109,6 +109,10 @@ pub(crate) fn draw_quad(
     let transform = into_transform(scale);
     let limit = quad.bounds.width.min(quad.bounds.height) / 2.0;
     let border = quad.border.width.min(limit);
+    let clear = matches!(background, Background::Color(color) if color.a == 0.0);
+    if clear && border <= 0.0 {
+        return;
+    }
     let radii = <[f32; 4]>::from(quad.border.radius);
     let corners = radii.map(|r| r.min(limit));
     let solid = matches!(background, Background::Color(_)) && corners == [0.0; 4];
@@ -138,7 +142,7 @@ pub(crate) fn draw_quad(
                     .expect("Create linear gradient")
             }
         };
-        if matches!(background, Background::Color(color) if color.a == 0.0) {
+        if clear {
         } else if solid {
             let rect = Rect::from_xywh(near.x, near.y, near.width, near.height);
             if let Some(rect) = rect {
