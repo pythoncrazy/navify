@@ -258,11 +258,14 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
                 let _ = std::fs::remove_file(&file);
             }
             let parse = |line: &str| {
-                let (id, color) = line.rsplit_once(' ')?;
+                let (id, color) = line.strip_suffix('\n')?.rsplit_once(' ')?;
                 let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
                 Some((id.to_string(), Color::from_rgb8(r, g, b)))
             };
-            *colors = (file.clone(), text.lines().filter_map(parse).collect());
+            *colors = (
+                file.clone(),
+                text.split_inclusive('\n').filter_map(parse).collect(),
+            );
         }
         let mut added = String::new();
         let decode = |(key, raw): Loaded<Bytes>| {

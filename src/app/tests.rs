@@ -3121,3 +3121,29 @@ fn two_crops_of_one_photo_on_screen_keep_their_own_images() {
         assert_eq!(shown, Some(image.1.id()), "{id}");
     }
 }
+
+#[tokio::test]
+async fn a_cut_line_in_the_colors_file_gives_no_color() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let _disk = DISK.lock().await;
+    let server = Server {
+        id: "cut-colors".into(),
+        url: "http://127.0.0.1:9".into(),
+        ..Default::default()
+    };
+    let s = Session::new(server);
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(64, 64, Rgb([8, 120, 176]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let colors = s.cover_file("", 0).with_file_name("colors");
+    config::write(&s.cover_file("al#h", LARGE), png.get_ref(), false).expect("a cover");
+    config::write(&colors, b"al#h 1a2", false).expect("a colors file");
+    let mut a = App {
+        session: Some(s),
+        ..Default::default()
+    };
+    let load = a.want_covers(&[("al#h".into(), LARGE)]);
+    drain(&mut a, load, |a| a.covers.get("al#h", LARGE).is_some()).await;
+    let color = a.covers.color("al#h").map(Color::into_rgba8);
+    assert_eq!(color, Some([8, 120, 176, 255]));
+}
