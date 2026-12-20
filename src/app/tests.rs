@@ -800,6 +800,67 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     }
 }
 
+#[tokio::test]
+async fn failed_unlikes_keep_library_order_in_each_undo_order() {
+    let liked = ["a", "b", "c", "d"].map(|id| json!({"id": id, "starred": true}));
+    let lib = json!({"songs": liked, "artists": liked, "albums": liked});
+    let lib: Lib = serde_json::from_value(lib).expect("liked items");
+    let shown = |a: &App, kind| -> String {
+        let l = a.data::<Lib>("lib").expect("library");
+        match kind {
+            ARTIST => l.artists.iter().map(|x| &*x.id).collect(),
+            ALBUM => l.albums.iter().map(|x| &*x.id).collect(),
+            _ => ids(l.songs.iter()),
+        }
+    };
+    let only_b = serve(|head| {
+        let status = either(
+            head.contains("id=b") || head.contains("Id=b"),
+            "ok",
+            "failed",
+        );
+        let reply = json!({"subsonic-response": {"status": status, "error": {"code": 0}}});
+        ("200 OK", reply.to_string())
+    });
+    for (url, saved) in [("http://127.0.0.1:9".into(), ' '), (only_b.clone(), 'b')] {
+        for kind in [ARTIST, ALBUM, SONG] {
+            for order in ["abc", "acb", "bac", "bca", "cab", "cba"] {
+                let mut a = server_app(url.clone(), false);
+                put(&mut a, "lib", lib.clone());
+                let mut tasks: HashMap<char, _> = "abc"
+                    .chars()
+                    .map(|id| (id, a.update(star(kind, &[&id.to_string()], false))))
+                    .collect();
+                let mut back = String::new();
+                for id in order.chars() {
+                    back.push(id);
+                    drain(&mut a, tasks.remove(&id).expect("a task"), |_| false).await;
+                    let kept = |c: &char| *c == 'd' || back.contains(*c) && *c != saved;
+                    let want: String = "abcd".chars().filter(kept).collect();
+                    assert_eq!(
+                        shown(&a, kind),
+                        want,
+                        "kind {kind}, order {order}, saved {saved}"
+                    );
+                }
+            }
+        }
+    }
+    for (kind, want) in [(ARTIST, "acdb"), (ALBUM, "acdb"), (SONG, "bacd")] {
+        let mut a = server_app(only_b.clone(), false);
+        let all = (lib.artists.clone(), lib.albums.clone(), lib.songs.to_vec());
+        a.catalog = Some(Catalog::new("scan".into(), all));
+        put(&mut a, "lib", lib.clone());
+        let fail = a.update(star(kind, &["a"], false));
+        for on in [false, true] {
+            let t = a.update(star(kind, &["b"], on));
+            drain(&mut a, t, |_| false).await;
+        }
+        drain(&mut a, fail, |_| false).await;
+        assert_eq!(shown(&a, kind), want, "kind {kind}");
+    }
+}
+
 fn playlist_app(rules: serde_json::Value) -> App {
     let mut a = test_app();
     let p = playlist("p", "");

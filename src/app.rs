@@ -281,6 +281,7 @@ pub struct App {
     pub full: bool,
 
     stars: [HashMap<Id, bool>; 3],
+    star_order: [Vec<Id>; 3],
     pub ratings: HashMap<Id, u8>,
     pub plays: HashMap<Id, u32>,
     writes: usize,
