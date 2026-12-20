@@ -9,6 +9,9 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 use super::*;
 
 const INDEX_VERSION: u32 = 6;
+const LYRICS_VERSION: u32 = 5;
+const LYRICS_PAGE: usize = 500;
+const LYRIC_HITS: usize = 50;
 const ARTICLES: &str = "the el la los las le les os as o a";
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -220,7 +223,7 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
     let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
     let mut found: Vec<Song> = found.cloned().collect();
     found.sort_by_key(|s| (!hits[&*s.id].0, Reverse(s.play_count)));
-    found.truncate(50);
+    found.truncate(LYRIC_HITS);
     let mut shown = Vec::new();
     for song in &found {
         let (_, start, len) = hits[&*song.id];
@@ -338,7 +341,7 @@ impl App {
     pub(super) fn lyrics_head(&self) -> Option<String> {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
         let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
-        Some(format!("5\t{}\t{scan}", s.server.id))
+        Some(format!("{LYRICS_VERSION}\t{}\t{scan}", s.server.id))
     }
 
     pub(super) fn load_lyrics(&mut self) -> Effect {
@@ -407,7 +410,7 @@ impl App {
         let part = path.with_extension(format!("part{turn}"));
         let file = part.clone();
         let load = move |s: Session| async move {
-            let (lines, rows, total) = s.lyrics_page(start, 500).await?;
+            let (lines, rows, total) = s.lyrics_page(start, LYRICS_PAGE).await?;
             let write = move || {
                 let mut out = match out {
                     Some(out) => out,
@@ -441,7 +444,7 @@ impl App {
                 }
             };
             let (start, songs) = (start + rows, songs + found);
-            if rows == 500 {
+            if rows == LYRICS_PAGE {
                 a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
                 return a.lyrics_step(turn, Some(out), start, songs);
             }
@@ -574,7 +577,7 @@ impl App {
         Some(match kind {
             "search" => {
                 let text = &catalog.search_text;
-                Arc::new(crate::api::find(&catalog.data, text, arg, 20))
+                Arc::new(crate::api::find(&catalog.data, text, arg, SEARCH_HITS))
             }
             "playlist" => {
                 let playlist = self.playlist(arg).filter(|p| p.rules.is_null())?;

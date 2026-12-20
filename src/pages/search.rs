@@ -210,7 +210,10 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
     let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
-    (&TABS[..either(app.cfg.settings.lyrics_search, 6, 5)], left)
+    (
+        &TABS[..either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB)],
+        left,
+    )
 }
 
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
@@ -236,7 +239,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let none = |label: &'a str| note(label, 16.0, [0.0, PAD]);
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
     let body: El = match app.search_tab {
-        5 => lyric_results(app, &format!("words:{find}")),
+        LYRICS_TAB => lyric_results(app, &format!("words:{find}")),
         0 if nothing => no_results(find),
         tab if counts[tab.min(4)] == 0 => none("There are no results to show."),
         1 => {

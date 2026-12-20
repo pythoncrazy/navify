@@ -50,6 +50,10 @@ pub const ALBUM: usize = 1;
 pub const SONG: usize = 2;
 pub const PLAYLIST: usize = 3;
 
+pub const LYRICS_TAB: usize = 5;
+const COVER_DISK: u64 = 300 << 20;
+const RESTART_SECS: f32 = 3.0;
+
 pub mod panel {
     pub const PLAYING: u8 = 1;
     pub const QUEUE: u8 = 2;
@@ -383,7 +387,7 @@ impl App {
             app.show()
         };
         app.covers.wait = !app.stale.is_empty();
-        let tasks = [app.cache_size(Some(300 << 20)), open];
+        let tasks = [app.cache_size(Some(COVER_DISK)), open];
         (app, Task::batch(tasks.into_iter().chain(start)))
     }
 
@@ -589,7 +593,7 @@ impl App {
             Message::Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
                 match self.index.checked_sub(1) {
-                    Some(previous) if !track || self.pos() <= 3.0 => self.play_index(previous, 0.0),
+                    Some(i) if !track || self.pos() <= RESTART_SECS => self.play_index(i, 0.0),
                     _ => self.seek(0.0),
                 }
             }

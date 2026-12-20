@@ -9,9 +9,9 @@ use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
-    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Home, LARGE, Lib, Login, LyricHits, Menu, MenuKind,
-    Message, PLAYLIST, PlaylistPage, Rows, SONG, act, contains, modal, panel, pressed_mods, set,
-    task,
+    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Home, LARGE, LYRICS_TAB, Lib, Login, LyricHits,
+    Menu, MenuKind, Message, PLAYLIST, PlaylistPage, Rows, SONG, act, contains, modal, panel,
+    pressed_mods, set, task,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
