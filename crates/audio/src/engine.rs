@@ -174,9 +174,7 @@ impl Engine {
                     continue;
                 }
                 let shared = &self.shared;
-                let [read, base] = [&shared.read, &shared.pos_base].map(|a| a.load(Relaxed));
-                let at = shared.pos.get()
-                    + read.saturating_sub(base) as f32 / 2.0 / self.mixer.rate as f32;
+                let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
                 let seek = Command::Seek(at, self.turn);
                 queued = Some(std::mem::replace(&mut command, seek));
             }
