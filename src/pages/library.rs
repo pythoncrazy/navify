@@ -63,8 +63,7 @@ pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
     } else {
         let sort = either(sort.is_empty(), "newest", sort);
         let chip = |(id, label)| theme::chip_btn(label, sort == id, go("albums", id));
-        let chips = Row::with_children(ALBUM_SORTS.map(chip)).spacing(8);
-        let chips = chips.wrap().vertical_spacing(8);
+        let chips = theme::chips(ALBUM_SORTS.map(chip));
         (down![16; bold("Albums", 32.0), chips], album_grid(app))
     };
     down![0; head.padding(Padding::new(PAD).top(72).bottom(0)).height(grid_y(app)), cards].into()
@@ -118,9 +117,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
         let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
         line(icon::RADIO, &song.title, &song.url, play)
     });
-    let title = container(ell(name, width, 32.0, Bold))
-        .width(Fill)
-        .height(DIR_Y);
+    let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(72));
     let list = container(list).padding(Padding::new(PAD).top(0));
-    down![0; title.padding(Padding::new(PAD).top(72)), list].into()
+    down![0; title.width(Fill).height(DIR_Y), list].into()
 }

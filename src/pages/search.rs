@@ -2,8 +2,8 @@ use super::*;
 
 const KINDS: [&str; 4] = ["Artist", "Album", "Song", "Playlist"];
 const ROUTES: [&str; 4] = ["artist", "album", "", "playlist"];
-pub(super) const WIDTH: f32 = 1152.0;
-pub(super) const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
+const WIDTH: f32 = 1152.0;
+const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
 
 type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
@@ -208,6 +208,11 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
     down![0; table_head(app, columns, 16.0), rows].into()
 }
 
+pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
+    let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
+    (&TABS[..either(app.cfg.settings.lyrics_search, 6, 5)], left)
+}
+
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     if find.is_empty() {
         return browse(app);
@@ -219,14 +224,11 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     if nothing && !app.cfg.settings.lyrics_search {
         return Some(no_results(find));
     }
-    let tabs = &TABS[..either(app.cfg.settings.lyrics_search, 6, 5)];
+    let (tabs, left) = search_tabs(app);
     let chips = tabs.iter().enumerate().map(|(n, label)| {
         theme::chip_btn(label, app.search_tab == n, task(move |a| a.show_tab(n)))
     });
-    let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
-    let chips = Row::with_children(chips).spacing(8).wrap();
-    let chips = container(chips.vertical_spacing(8));
-    let chips = chips.padding(Padding::new(16.0).left(left).right(PAD));
+    let chips = theme::chips(chips).padding(Padding::new(16.0).left(left).right(PAD));
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
         let cards = container(card_grid(app, count, card));
         cards.padding(Padding::from([0, 12]).top(27)).into()

@@ -4,7 +4,7 @@ use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::overlay::menu;
 use iced::widget::button::Status;
-use iced::widget::{Button, Container, Space, Text, button, container, text};
+use iced::widget::{Button, Container, Row, Space, Text, button, container, text};
 use iced::widget::{pick_list, scrollable, slider, text_input};
 use iced::{Background, Border, Color, Element, Font, Length, Padding, Theme, color};
 
@@ -48,6 +48,7 @@ pub const ERR: Color = color!(0xf3727f);
 pub const RED: Color = color!(0xed2c3f);
 pub const CLEAR: Color = Color::TRANSPARENT;
 pub const LUCIDE: Font = Font::with_name("lucide");
+pub const LINE: f32 = 1.3;
 
 pub fn either<T>(on: bool, yes: T, no: T) -> T {
     if on { yes } else { no }
@@ -213,7 +214,7 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     let shape = || {
         let mut fonts = font_system().write().expect("font system");
         let fonts = fonts.raw();
-        let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * 1.3));
+        let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * LINE));
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
         let lines = ct::LineIter::new(content).map(|line| line.0.start);
@@ -379,6 +380,23 @@ pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
     let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);
     let style = solid(shades, either(on, BG, TEXT));
     press(txt(label, 14.0), [6, 12], style, message).into()
+}
+
+const CHIP_GAP: f32 = 8.0;
+
+pub fn chips<'a>(chips: impl IntoIterator<Item = El<'a>>) -> Container<'a, Message> {
+    let chips = Row::with_children(chips).spacing(CHIP_GAP).wrap();
+    container(chips.vertical_spacing(CHIP_GAP))
+}
+
+pub fn chips_wrap_h(labels: &[&str], room: f32) -> f32 {
+    let flow = |(lines, x): (f32, f32), label: &&str| {
+        let chip = width(label, 14.0, Weight::Medium) + 2.0 * 12.0;
+        let next = x + CHIP_GAP + chip;
+        either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
+    };
+    let lines = labels.iter().fold((1.0, -CHIP_GAP), flow).0;
+    (lines - 1.0) * (14.0 * LINE + 2.0 * 6.0 + CHIP_GAP)
 }
 
 pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -> container::Style {

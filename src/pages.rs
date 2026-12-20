@@ -99,27 +99,15 @@ pub fn grid_y(app: &App) -> f32 {
         "artists" => GRID_Y - 40.0,
         "discography" => GRID_Y - 16.0,
         "search" => {
-            let left = ((app.main_w() - search::WIDTH) / 2.0).max(PAD);
-            let tabs = &search::TABS[..either(app.cfg.settings.lyrics_search, 6, 5)];
-            91.0 + chip_lines(tabs, app.main_w() - left - PAD)
+            let (tabs, left) = search_tabs(app);
+            91.0 + theme::chips_wrap_h(tabs, app.main_w() - left - PAD)
         }
         "albums" => {
             let sorts = ALBUM_SORTS.map(|(_, label)| label);
-            GRID_Y + chip_lines(&sorts, app.main_w() - 2.0 * PAD)
+            GRID_Y + theme::chips_wrap_h(&sorts, app.main_w() - 2.0 * PAD)
         }
         _ => GRID_Y,
     }
-}
-
-fn chip_lines(labels: &[&str], room: f32) -> f32 {
-    let gap = 8.0;
-    let flow = |(lines, x): (f32, f32), label: &&str| {
-        let chip = theme::width(label, 14.0, Medium) + 24.0;
-        let next = x + gap + chip;
-        either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
-    };
-    let lines = labels.iter().fold((1.0, -gap), flow).0;
-    (lines - 1.0) * (14.0 * 1.3 + 12.0 + gap)
 }
 
 fn fade<'a>(top: Color, height: f32, body: impl Into<El<'a>>) -> El<'a> {
@@ -422,7 +410,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tiles = Column::with_children(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
     let (columns, width) = app.grid();
-    let full_height = width + CARD_TEXT + 8.0 + 24.0 * 1.3;
+    let full_height = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
     let (offset, view) = app.scroll();
     let near = offset - full_height - SPACING..offset + view + full_height + SPACING;
     let albums = TITLES.into_iter().zip(home).map(|((title, sort), albums)| {

@@ -21,8 +21,8 @@ pub struct Columns {
     pub(super) second: f32,
     pub(super) added: f32,
     pub(super) number: f32,
-    pub(super) length: f32,
-    pub(super) has_numbers: bool,
+    length: f32,
+    has_numbers: bool,
 }
 
 pub(super) fn in_album(app: &App) -> bool {
@@ -37,10 +37,9 @@ pub(super) fn columns(
     count: usize,
 ) -> Columns {
     let has_numbers = in_album(app) && songs.iter().all(|s| s.track > 0);
-    let tracks = songs
-        .iter()
-        .map(|s| either(has_numbers, s.track as usize, 0));
-    let top = tracks.fold(count.max(songs.len()), usize::max);
+    let rows = count.max(songs.len());
+    let tracks = songs.iter().map(|s| s.track as usize);
+    let top = either(has_numbers, tracks.fold(rows, usize::max), rows);
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
@@ -183,12 +182,8 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     let count = (settings.plays && !is_popular && !is_album).then(|| plays(64.0));
     let heart = hot || starred && key != "liked";
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
-    let length = || {
-        sub(fmt_dur(song.duration), 14.0)
-            .width(columns.length)
-            .align_x(Right)
-    };
-    let length = (!settings.hide_duration).then(length);
+    let length = (!settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
+    let length = length.map(|length| length.width(columns.length).align_x(Right));
     let more = hot.then(|| {
         let dot = || theme::block(3, 3, TEXT, 1.5);
         let open = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), n)), 0.0, 8.0);

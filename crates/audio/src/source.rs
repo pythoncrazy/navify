@@ -286,7 +286,7 @@ impl Source {
             }
             let frames = out[filled..filled + n].as_chunks_mut::<2>().0;
             for (out, frame) in frames.iter_mut().zip(samples[..n].as_chunks::<2>().0) {
-                self.level += (self.track.gain - self.level) * 1000.0 / out_rate as f32;
+                self.level += (self.track.gain - self.level) * RAMP_PER_SECOND / out_rate as f32;
                 *out = frame.map(|s| s * self.level);
             }
             samples.drain(..n);

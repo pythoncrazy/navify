@@ -264,13 +264,9 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
         };
         album_card(app, album, line)
     });
-    let chips = Row::with_children(chips)
-        .spacing(8)
-        .wrap()
-        .vertical_spacing(8);
     let all = format!("discography:{id}:{}", GROUPS[selected].0);
     let cards = Row::with_children(cards).padding(Padding::from([0, 12]).top(4));
-    let chips = container(chips).padding([0.0, PAD]);
+    let chips = theme::chips(chips).padding([0.0, PAD]);
     down![14; heading("Discography", Some(all)), chips, cards].into()
 }
 
