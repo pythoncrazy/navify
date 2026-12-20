@@ -2489,6 +2489,17 @@ fn window_ui(a: &App) -> iced_test::Simulator<'_, Message> {
     iced_test::Simulator::with_size(Default::default(), a.view_size(), view)
 }
 
+fn text_with(ui: &mut iced_test::Simulator<'_, Message>, start: &str) -> (String, iced::Rectangle) {
+    use iced_test::selector::Candidate;
+    let text = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Text { content, bounds, .. } if content.starts_with(start) => {
+            Some((content.to_string(), bounds))
+        }
+        _ => None,
+    });
+    text.expect(start)
+}
+
 fn pane_right(a: &App) -> f32 {
     16.0 + a.library_width() + a.pane_w()
 }
@@ -2533,4 +2544,16 @@ fn the_playlist_header_shows_the_owner_line_with_any_description() {
             "{width} {facts:?} {bottom}"
         );
     }
+}
+
+#[test]
+fn the_top_search_result_cuts_a_long_artist_name() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x", "artist": "W".repeat(300)}));
+    put(&mut a, "search:x", (Vec::<Artist>::new(), Vec::<Album>::new(), vec![found]));
+    let mut ui = window_ui(&a);
+    let (line, at) = text_with(&mut ui, &format!("Song{}", crate::pages::DOT));
+    let width = crate::theme::width(&line, 14.0, iced::font::Weight::Normal);
+    assert!(at.x + width <= pane_right(&a), "{at:?} {width}");
 }
