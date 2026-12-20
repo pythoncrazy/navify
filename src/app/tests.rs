@@ -2782,6 +2782,21 @@ fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
 }
 
 #[test]
+fn more_by_names_the_artist_of_the_shown_albums() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 2000.0);
+    let ann = json!({"id": "a", "name": "Ann"});
+    let album = json!({"id": "al", "name": "Pair", "artist": "Ann • Bo", "artistId": "a",
+        "artists": [ann, {"id": "b", "name": "Bo"}], "songCount": 2, "duration": 120});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let other = item::<Album>(json!({"id": "o", "name": "Other", "artistId": "a"}));
+    put(&mut a, "artist:a", (item::<Artist>(ann), vec![other]));
+    let mut ui = window_ui(&a);
+    assert_eq!(text_with(&mut ui, "More by").0, "More by Ann");
+}
+
+#[test]
 fn the_playlist_header_shows_the_owner_line_with_any_description() {
     let words = "Words of a long description ";
     for (width, comment, repeat) in [(800.0, "", 0), (1280.0, words, 9), (1280.0, "W", 300)] {
