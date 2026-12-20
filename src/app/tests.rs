@@ -3973,3 +3973,23 @@ fn a_wide_user_menu_stays_under_the_avatar() {
         "{right} {view_width}"
     );
 }
+
+#[tokio::test]
+async fn the_artist_dialog_shows_that_it_loads() {
+    let mut a = test_app();
+    let _ = a.update(Message::Modal("ar".into(), modal::ARTIST));
+    assert!(matches!(a.modal, Some((_, modal::ARTIST))));
+    window_ui(&a)
+        .find("Loading the artist details.")
+        .expect("a note");
+    put(
+        &mut a,
+        "artist:ar",
+        (
+            item::<Artist>(json!({"id": "ar", "albumCount": 3})),
+            albums(0..3),
+        ),
+    );
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Albums").is_ok() && ui.find("Loading the artist details.").is_err());
+}
