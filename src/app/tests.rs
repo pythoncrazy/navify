@@ -3879,3 +3879,23 @@ fn a_shortcut_closes_the_open_menu() {
         assert!(a.menu.is_none(), "{combo}");
     }
 }
+
+#[tokio::test]
+async fn a_lyric_line_opens_the_lyrics_page_after_the_queue_question() {
+    let mut a = player_app();
+    let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
+    a.cfg.settings.confirm_queue = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    let hit: LyricHit = (Some(2.0), 0, vec![("x".into(), true)]);
+    put(&mut a, "words:x", (String::new(), songs("a"), vec![hit]));
+    for answer in [Message::MenuClose, Message::Confirm] {
+        assert_eq!((queue(&a), a.route.as_str()), ("q".into(), "search:x"));
+        let _ = a.update(task(|a| a.play_line("words:x", 0, true)));
+        assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+        let _ = a.update(answer);
+    }
+    assert_eq!(
+        (playing(&a), a.route.as_str(), a.position),
+        ("a", "lyrics", 2.0)
+    );
+}

@@ -261,12 +261,17 @@ impl App {
             at.map(|at| at + lag)
         };
         let at = at.map(|at| at.max(0.0));
+        let free = self.modal.is_none();
         let play = if self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
             let seek = at.and_then(|at| self.seek(at));
             batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
         } else {
             self.handle(Message::Play(songs, row, source, at.unwrap_or(0.0)))
         };
+        if free && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
+            let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);
+            self.held_message = Some(open);
+        }
         let nav = self.modal.is_none().then(|| self.nav("lyrics".into()));
         batch![play, nav.flatten()]
     }
