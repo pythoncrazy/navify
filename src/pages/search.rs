@@ -116,6 +116,10 @@ impl<'a> Found<'a> {
             menu,
         }
     }
+    fn heart(&self, app: &App) -> Option<El<'a>> {
+        let like = || heart_btn(app, self.kind, self.id, self.starred, 16.0);
+        (self.kind != PLAYLIST).then(like)
+    }
     fn line(&self) -> String {
         let dot = either(self.by.is_empty(), "", DOT);
         format!("{}{dot}{}", KINDS[self.kind], self.by)
@@ -124,14 +128,17 @@ impl<'a> Found<'a> {
 
 fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let [edge, art, gap, play, tool, pill_x] = [16.0, 72.0, 24.0, 48.0, 32.0, 15.0];
-    let follow = theme::width("Following", 14.0, Bold) + 2.0 * pill_x;
-    let heart_w = either(found.kind == ARTIST, follow, tool);
-    let room = width - 3.0 * edge - art - 2.0 * gap - play - heart_w;
+    let heart_w = match found.kind {
+        ARTIST => theme::width("Following", 14.0, Bold) + 2.0 * pill_x + edge,
+        PLAYLIST => 0.0,
+        _ => tool + edge,
+    };
+    let room = width - 2.0 * edge - art - 2.0 * gap - play - heart_w;
     let line = ell(found.line(), room, 14.0, Normal).color(SUB);
     let lines = down![2; ell(found.name, room, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
     let play = square(glyph, play, theme::accent(1.0), found.play.clone());
-    let heart = heart_btn(app, found.kind, found.id, found.starred, 16.0);
+    let heart = found.heart(app);
     let tools = across![edge; heart, grow(play, 1.0)];
     let art = cover(app, found.cover, art, found.kind == ARTIST);
     let line = across![gap; art, lines.width(Fill), tools];
@@ -155,7 +162,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
         focus_btn(icon_btn(icon::DOTS, 16.0, open.clone()), open, 16.0)
     });
-    let heart = heart_btn(app, found.kind, found.id, found.starred, 16.0);
+    let heart = found.heart(app);
     let tools = container(across![8; dots, heart]).align_right(80);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(FillPortion(7));
     let line = across![16; lead.width(FillPortion(30)), kind, tools].height(80);
@@ -256,13 +263,11 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             cards(playlists.len(), &|n| playlist_card(app, playlists[n].1))
         }
         _ => {
-            let lists: Lists = (artists, albums, songs);
-            let (top, mix) = search_hits(lists, find);
             let width = (app.main_w() - 2.0 * PAD).min(WIDTH);
-            let found = |hit| Found::new(app, &app.route, lists, hit);
-            let top = top.map(|hit| top_result(app, found(hit), width));
-            let rows = mix.into_iter().enumerate();
-            let rows = rows.map(|(n, hit)| found_row(app, n, found(hit), width));
+            let mut found = ranked(app, &app.route, (artists, albums, songs), find).into_iter();
+            let top = found.next().map(|top| top_result(app, top, width));
+            let rows = found.enumerate();
+            let rows = rows.map(|(n, found)| found_row(app, n, found, width));
             container(container(down![16; top, Column::with_children(rows)]).width(width))
                 .padding(Padding::new(PAD).top(0).left(left))
                 .into()
@@ -274,20 +279,24 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
 pub fn quick(app: &App) -> Vec<Found<'_>> {
     let find = app.quick_text.as_deref().unwrap_or("").trim();
     let key = format!("search:{find}");
-    let mut lists: Lists = (&[], &[], &[]);
-    let mut hits = Vec::new();
     if find.is_empty() {
-        lists.1 = app.data::<Home>("home").map_or(&[], |home| &home[0]);
-        hits.extend((0..lists.1.len()).map(|row| (ALBUM, row)));
-    } else if let Some((artists, albums, songs)) = app.data::<Trio>(&key) {
-        lists = (artists, albums, songs);
-        let (top, mix) = search_hits(lists, find);
-        let playlists = matching_playlists(app, find).into_iter().take(3);
-        let playlists = playlists.map(|(row, _)| (PLAYLIST, row));
-        hits.extend(top.into_iter().chain(playlists).chain(mix));
+        let albums = app.data::<Home>("home").map_or(&[][..], |home| &home[0]);
+        let found = |row| Found::new(app, &key, (&[], albums, &[]), (ALBUM, row));
+        return (0..albums.len()).map(found).collect();
     }
-    let found = |hit| Found::new(app, &key, lists, hit);
-    let mut found: Vec<_> = hits.into_iter().map(found).collect();
+    let lists = app.data::<Trio>(&key);
+    lists.map_or_else(Vec::new, |(artists, albums, songs)| {
+        ranked(app, &key, (artists, albums, songs), find)
+    })
+}
+
+fn ranked<'a>(app: &'a App, key: &str, lists: Lists<'a>, find: &str) -> Vec<Found<'a>> {
+    let (top, mix) = search_hits(lists, find);
+    let playlists = matching_playlists(app, find).into_iter().take(3);
+    let playlists = playlists.map(|(row, _)| (PLAYLIST, row));
+    let hits = top.into_iter().chain(playlists).chain(mix);
+    let found = hits.map(|hit| Found::new(app, key, lists, hit));
+    let mut found: Vec<_> = found.collect();
     found.sort_by_cached_key(|f| match_class(f.kind, f.name, find));
     found
 }

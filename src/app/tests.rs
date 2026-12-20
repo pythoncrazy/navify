@@ -3778,3 +3778,30 @@ fn the_top_search_result_keeps_a_long_artist_name_left_of_the_follow_button() {
         "{shown} {right} {follow:?}"
     );
 }
+
+#[test]
+fn a_playlist_with_the_search_name_is_the_top_result_of_all() {
+    let mut a = test_app();
+    let trip = Playlist {
+        name: "Road Trip".into(),
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![trip], vec![]));
+    let _ = a.update(Message::Nav("search:road trip".into()));
+    let found: Vec<Song> = item(json!([{"id": "s", "title": "Trip on the road"}]));
+    put(
+        &mut a,
+        "search:road trip",
+        (Vec::<Artist>::new(), Vec::<Album>::new(), found),
+    );
+    let left = 16.0 + a.library_width();
+    let list = window_ui(&a).find(|found: iced_test::selector::Candidate<'_>| match found {
+        iced_test::selector::Candidate::Text {
+            content, bounds, ..
+        } if content == "Road Trip" && bounds.x > left => Some(bounds),
+        _ => None,
+    });
+    let list = list.expect("the playlist in the results");
+    let (_, song) = text_with(&mut window_ui(&a), "Trip on the road");
+    assert!(list.y < song.y, "{list:?} {song:?}");
+}
