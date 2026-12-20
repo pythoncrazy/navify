@@ -200,26 +200,11 @@ fn pin_item(app: &App, kind: &str, id: &str) -> Option<Item> {
 }
 
 fn user_items(app: &App) -> Items {
-    let account = task(|a| {
-        a.menu = None;
-        let url = a.session.as_ref().map_or("", |s| &s.server.url);
-        let (command, args): (&str, &[&str]) = match std::env::consts::OS {
-            "windows" => ("cmd", &["/c", "start", ""]),
-            "macos" => ("open", &[]),
-            _ => ("xdg-open", &[]),
-        };
-        let mut command = std::process::Command::new(command);
-        match command.args(args).arg(url).spawn() {
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(error) => return a.toast(&format!("Could not open the browser. {error}")),
-        }
-        iced::Task::none()
-    });
     let page = |label: &str, route: &str| item(None, label, Message::Nav(route.into()));
     let others = app.cfg.servers.iter();
     let others = others.filter(|s| app.cfg.active.as_ref() != Some(&s.id));
     let mut items = vec![
-        item(icon::EXTERNAL, "Account", account),
+        item(icon::EXTERNAL, "Account", task(App::open_account)),
         page("Profile", "profile"),
         page("Recents", "albums:recent"),
         page("Settings", "settings"),
