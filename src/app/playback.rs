@@ -183,7 +183,8 @@ impl App {
         let song = self.current_song().filter(counts)?;
         let part = (song.duration * settings.scrobble_pct / 100.0).min(240.0);
         let target = either(settings.scrobble_by_time, settings.scrobble_secs, part);
-        let left = target.min(song.duration) - heard;
+        let end = song.duration - settings.crossfade_secs.min(song.duration / 2.0);
+        let left = target.min(end) - heard;
         if left > 0.0 {
             let check = task(|a| a.listen(a.listening.since.is_some()));
             return on.then(|| stoppable(later(left, check), &mut self.listening.timer));

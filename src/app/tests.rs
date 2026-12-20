@@ -2941,3 +2941,24 @@ async fn a_click_in_the_queue_keeps_the_load_of_the_full_list() {
         assert_eq!(asked.swap(0, Relaxed) > 0, want.len() > 4, "{want}");
     }
 }
+
+#[tokio::test]
+async fn a_song_that_fades_into_the_next_song_counts_as_played() {
+    for (by_time, part) in [(true, 50.0), (false, 100.0)] {
+        let mut a = test_app();
+        let settings = &mut a.cfg.settings;
+        (settings.scrobble, settings.scrobble_by_time) = (true, by_time);
+        (settings.scrobble_pct, settings.crossfade_secs) = (part, 6.0);
+        let long = Song {
+            duration: 180.0,
+            ..song("a")
+        };
+        let _ = a.update(Message::Play(vec![long, song("b")], 0, String::new(), 0.0));
+        a.listening.heard = 173.0;
+        drop(a.listen(true));
+        assert!(!a.plays.contains_key("a"));
+        a.listening.heard = 174.3;
+        let _ = a.audio_event(0, navify_audio::Event::Started("b".into()));
+        assert_eq!((playing(&a), a.plays.get("a")), ("b", Some(&1)));
+    }
+}
