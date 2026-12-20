@@ -564,7 +564,7 @@ impl App {
                 batch![self.about(), self.panel_changed(), devices, find]
             }
             Message::Drag(divider) => {
-                self.drag = divider;
+                self.drag = divider.filter(|_| DOWN.load(Relaxed));
                 divider.is_none().then(|| self.persist())
             }
 

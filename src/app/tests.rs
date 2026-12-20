@@ -2360,3 +2360,29 @@ async fn a_key_press_closes_an_open_settings_list() {
         assert_eq!(a.cfg.settings.zoom, either(key, 1.0, 0.8));
     }
 }
+
+#[tokio::test]
+async fn a_click_with_no_drag_starts_no_drag() {
+    use iced::mouse::{Button::Left, Event::*};
+    let mut a = test_app();
+    (a.queue, a.panel) = (songs("abcdef").into(), panel::QUEUE);
+    let size = (1280.0, 800.0);
+    a.cfg.settings.window = size;
+    for (x, y) in [(312.0, 400.0), (1060.0, 308.0)] {
+        for release in [false, true] {
+            let view = a.view(window::Id::unique());
+            let mut ui = iced_test::Simulator::with_size(Default::default(), size, view);
+            let position = iced::Point::new(x, y);
+            ui.point_at(position);
+            let up = release.then_some(ButtonReleased(Left));
+            let events = [CursorMoved { position }, ButtonPressed(Left)]
+                .into_iter()
+                .chain(up);
+            ui.simulate(events.map(iced::Event::Mouse));
+            ui.into_messages().for_each(|m| drop(a.update(m)));
+            let dragged = a.drag.is_some() || a.queue_drag.is_some();
+            assert_eq!(dragged, !release, "{x} {release}");
+            (a.drag, a.queue_drag) = (None, None);
+        }
+    }
+}
