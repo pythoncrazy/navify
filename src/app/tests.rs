@@ -3943,3 +3943,33 @@ fn each_view_of_the_library_sort_menu_takes_the_keyboard_focus() {
         assert!(focus.iter().any(|f| f.contains(at)), "{glyph}");
     }
 }
+
+#[test]
+fn a_wide_user_menu_stays_under_the_avatar() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let other = Server {
+        id: "y".into(),
+        name: "navidrome.music-library.home-server.example.org".into(),
+        ..Default::default()
+    };
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone(), other];
+    a.cfg.active = Some("x".into());
+    let _ = a.update(Message::Menu(Box::new(MenuKind::User)));
+    let mut ui = window_ui(&a);
+    let at = ui.find("Log out").expect("a menu item").bounds().center();
+    let mut right = 0.0f32;
+    let _ = ui.find(|found: Candidate<'_>| {
+        if let Candidate::Scrollable { bounds, .. } = found
+            && bounds.contains(at)
+        {
+            right = bounds.x + bounds.width;
+        }
+        None::<()>
+    });
+    let (view_width, _) = a.view_size();
+    assert!(
+        right >= view_width - 16.0 && right <= view_width,
+        "{right} {view_width}"
+    );
+}
