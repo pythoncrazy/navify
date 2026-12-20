@@ -3498,3 +3498,18 @@ async fn the_cover_of_all_albums_in_your_library_opens_the_page() {
     assert!(!messages.iter().any(plays), "plays");
     assert!(messages.iter().any(opens), "opens");
 }
+
+#[tokio::test]
+async fn the_genres_from_the_server_are_in_name_order_as_from_the_index() {
+    let url = serve(|_| {
+        let genres = json!([{"value": "Pop"}, {"value": "rock"}, {"value": "Jazz"}]);
+        let reply = json!({"subsonic-response": {"status": "ok", "genres": {"genre": genres}}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    let t = a.request("genres", 0);
+    drain(&mut a, t, |a| a.cache.contains_key("genres")).await;
+    let genres: &Vec<crate::api::Genre> = a.data("genres").expect("the genres");
+    let names: Vec<_> = genres.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Jazz", "Pop", "rock"]);
+}

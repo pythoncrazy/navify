@@ -282,7 +282,9 @@ impl Session {
     }
 
     pub async fn genres(&self) -> Result<Vec<Genre>> {
-        self.get("getGenres", (), "/genres/genre").await
+        let mut genres: Vec<Genre> = self.get("getGenres", (), "/genres/genre").await?;
+        genres.sort_by_cached_key(|g| g.name.to_lowercase());
+        Ok(genres)
     }
 
     pub async fn extensions(&self) -> Result<Vec<String>> {
