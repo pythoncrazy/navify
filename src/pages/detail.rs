@@ -205,7 +205,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         color: head_color(app, &album.cover),
         tools: vec![heart, dots, horizontal().into()],
     };
-    let mut columns = columns(app, true, false, songs.len().max(album.song_count as usize));
+    let mut columns = columns(app, true, false, songs, album.song_count as usize);
     if columns.second > 0.0 {
         let both = columns.title + columns.second;
         let part = (app.main_w() - 2.0 * PAD - 80.0 - columns.number) / 7.0;
@@ -235,8 +235,8 @@ fn playlist_list<'a>(app: &'a App, (playlist, songs): &'a PlaylistPage) -> Track
     };
     let rows = app.songs_of(&app.route);
     let songs = rows.map_or(Rows(songs, None), |(rows, _)| rows);
-    let count = songs.len().max(playlist.song_count as usize);
-    (page, songs, columns(app, true, true, count))
+    let columns = columns(app, true, true, songs.0, playlist.song_count as usize);
+    (page, songs, columns)
 }
 
 fn liked_list(app: &App) -> Option<TrackList<'_>> {
@@ -256,7 +256,7 @@ fn liked_list(app: &App) -> Option<TrackList<'_>> {
         color: LIKED,
         tools: vec![horizontal().into()],
     };
-    let columns = columns(app, true, true, songs.len());
+    let columns = columns(app, true, true, songs.0, 0);
     Some((page, songs, columns))
 }
 
@@ -294,7 +294,8 @@ fn song_list(app: &App) -> Option<TrackList<'_>> {
         color: color!(0x1e6b52),
         tools: vec![horizontal().into(), sort.into()],
     };
-    Some((page, songs, columns(app, true, true, count)))
+    let columns = columns(app, true, true, songs.0, count);
+    Some((page, songs, columns))
 }
 
 pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {

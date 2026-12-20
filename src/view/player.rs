@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const BAR: f32 = 72.0;
+
 fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message) -> El<'a> {
     let dot = theme::block(4, 4, ACCENT, 2.0);
     let dot = lit.then(|| container(dot).center_x(Fill).align_bottom(Fill));
@@ -144,5 +146,5 @@ pub(super) fn player_bar(app: &App) -> El<'_> {
         info.width(FillPortion(3)), container(controls(app)).center_x(FillPortion(4)),
         container(tools(app, room)).align_right(FillPortion(3))
     ];
-    bar.padding([0, 8]).height(72).into()
+    bar.padding([0, 8]).height(BAR).into()
 }

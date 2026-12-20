@@ -2,7 +2,8 @@ use super::*;
 
 const KINDS: [&str; 4] = ["Artist", "Album", "Song", "Playlist"];
 const ROUTES: [&str; 4] = ["artist", "album", "", "playlist"];
-const WIDTH: f32 = 1152.0;
+pub(super) const WIDTH: f32 = 1152.0;
+pub(super) const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
 
 type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
@@ -183,7 +184,7 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
         Some(_) => return note("No lyrics contain these words.", 16.0, [0.0, PAD]),
         None => return note(&app.lyrics.0, 16.0, [0.0, PAD]),
     };
-    let columns = columns(app, true, false, found.len());
+    let columns = columns(app, true, false, found, 0);
     let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
     let word = |(word, hit): &(String, bool)| {
         let font = theme::figtree(either(*hit, Medium, Normal));
@@ -208,7 +209,6 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
 }
 
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
-    const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
     if find.is_empty() {
         return browse(app);
     }
@@ -224,7 +224,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         theme::chip_btn(label, app.search_tab == n, task(move |a| a.show_tab(n)))
     });
     let left = ((app.main_w() - WIDTH) / 2.0).max(PAD);
-    let chips = Row::with_children(chips).spacing(8);
+    let chips = Row::with_children(chips).spacing(8).wrap();
+    let chips = container(chips.vertical_spacing(8));
     let chips = chips.padding(Padding::new(16.0).left(left).right(PAD));
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
         let cards = container(card_grid(app, count, card));
@@ -237,7 +238,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         0 if nothing => no_results(find),
         tab if counts[tab.min(4)] == 0 => none("There are no results to show."),
         1 => {
-            let columns = columns(app, true, false, songs.len());
+            let columns = columns(app, true, false, songs, 0);
             let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
             down![0; table_head(app, columns, 16.0), rows].into()
         }

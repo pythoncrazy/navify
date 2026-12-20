@@ -68,7 +68,10 @@ fn lyrics_preview<'a>(app: &'a App, song: &'a Song) -> Option<El<'a>> {
     let lines = lines.filter(|(_, text)| !text.is_empty()).take(3);
     let color = head_color(app, &song.cover);
     let (pale, low) = (theme::pale(color), theme::deep(color));
-    let lines = lines.map(|(_, text)| bold(text, 24.0).color(pale).into());
+    let lines = lines.map(|(_, line)| {
+        let line = bold(line, 24.0).wrapping(text::Wrapping::WordOrGlyph);
+        line.color(pale).into()
+    });
     let shade = bands(&[(0.0, low.scale_alpha(0.0)), (1.0, low)]);
     let shade = container(container(shade).height(32)).align_bottom(Fill);
     let lines = stack![Column::with_children(lines).spacing(8), shade];
@@ -185,7 +188,8 @@ pub fn device_panel(app: &App) -> El<'_> {
     let mut others = devices(app);
     let current = others.iter().position(|(id, _)| id == selected);
     let name = current.map_or_else(|| selected.clone(), |n| others.remove(n).1);
-    let name = txt(name, 16.0);
+    let room = app.right_w() - 2.0 * 8.0 - 24.0 - 12.0;
+    let name = ell(name, room - 2.0 * 20.0, 16.0, Medium);
     let current = across![12; icon(icon::LAPTOP, 24.0).color(ACCENT), name.color(ACCENT)];
     let current = container(current.padding([0, 20]).height(64).width(Fill));
     let current = current.style(fill(ELEVATED, 8.0));
@@ -193,7 +197,8 @@ pub fn device_panel(app: &App) -> El<'_> {
     let title = either(empty, "No other devices found", "Select another device");
     let title = container(bold(title, 16.0)).padding(Padding::new(20.0).top(24).bottom(12));
     let rows = others.into_iter().map(|(id, name)| {
-        let line = across![12; icon(icon::DEVICE, 24.0), txt(name, 16.0)].width(Fill);
+        let name = ell(name, room - 2.0 * 12.0, 16.0, Medium);
+        let line = across![12; icon(icon::DEVICE, 24.0), name].width(Fill);
         press(line, 12, theme::track(), set(|s, id| s.device = id, id)).into()
     });
     let rows = Column::with_children(rows).padding([0, 8]);

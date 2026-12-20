@@ -21,7 +21,7 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
     let cards = artists.iter().take(count).map(|a| artist_card(app, a));
     let cards = Row::with_children(cards).padding([0, 12]);
     let top_artists = down![8; head("Top artists", None), cards];
-    let rows = song_rows(app, songs, columns(app, true, false, songs.len())).padding([0.0, PAD]);
+    let rows = song_rows(app, songs, columns(app, true, false, songs, 0)).padding([0.0, PAD]);
     let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
     let cards = public(app).take(count).map(|p| playlist_card(app, p));
     let body = down![0;
@@ -50,11 +50,12 @@ fn album_grid(app: &App) -> Option<El<'_>> {
     Some(card_grid(app, albums.len(), card))
 }
 
+pub(super) const ALBUM_SORTS: [(&str, &str); 7] = pairs! {
+    "newest" => "Recently added", "recent" => "Recently played", "frequent" => "Most played",
+    "name" => "Name", "artist" => "Artist", "year" => "Year", "random" => "Random"
+};
+
 pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
-    const SORTS: [(&str, &str); 7] = pairs! {
-        "newest" => "Recently added", "recent" => "Recently played", "frequent" => "Most played",
-        "name" => "Name", "artist" => "Artist", "year" => "Year", "random" => "Random"
-    };
     let (head, cards) = if kind == "artists" {
         let artists = app.listed(&app.route, |(artists, _, _): &Trio| artists);
         let cards = artists.map(|a| card_grid(app, a.len(), |n| artist_card(app, a.at(n))));
@@ -62,7 +63,8 @@ pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
     } else {
         let sort = either(sort.is_empty(), "newest", sort);
         let chip = |(id, label)| theme::chip_btn(label, sort == id, go("albums", id));
-        let chips = Row::with_children(SORTS.map(chip)).spacing(8);
+        let chips = Row::with_children(ALBUM_SORTS.map(chip)).spacing(8);
+        let chips = chips.wrap().vertical_spacing(8);
         (down![16; bold("Albums", 32.0), chips], album_grid(app))
     };
     down![0; head.padding(Padding::new(PAD).top(72).bottom(0)).height(grid_y(app)), cards].into()
@@ -99,7 +101,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let folder = app.data::<(String, Vec<Song>)>(key);
     let folder = folder.map(|(name, songs)| (&**name, &songs[..]));
     let (name, songs) = folder.or(stations).unwrap_or(("Folders", &[]));
-    let columns = columns(app, false, false, songs.len());
+    let columns = columns(app, false, false, songs, 0);
     let count = artists.len() + songs.len();
     let list = long_list(app.list_window(DIR_Y), row_height, count, 6, |n| {
         let Some(n) = n.checked_sub(artists.len()) else {
@@ -116,7 +118,9 @@ pub(super) fn folders(app: &App) -> El<'_> {
         let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
         line(icon::RADIO, &song.title, &song.url, play)
     });
-    let title = container(ell(name, width, 32.0, Bold)).height(DIR_Y);
+    let title = container(ell(name, width, 32.0, Bold))
+        .width(Fill)
+        .height(DIR_Y);
     let list = container(list).padding(Padding::new(PAD).top(0));
     down![0; title.padding(Padding::new(PAD).top(72)), list].into()
 }

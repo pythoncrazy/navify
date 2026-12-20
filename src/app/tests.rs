@@ -2663,3 +2663,250 @@ fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
     let kind = ui.find("Album").expect("the kind tag").bounds();
     assert!(right <= kind.x, "{at:?} {right} {kind:?}");
 }
+#[test]
+fn a_song_of_ten_hours_keeps_its_length_in_the_duration_column() {
+    let mut a = test_app();
+    let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 39600});
+    let rows = json!([{"id": "a", "duration": 36000}, {"id": "b", "duration": 3600}]);
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(
+        &mut a,
+        "album:al",
+        (item::<Album>(album), item::<Vec<Song>>(rows)),
+    );
+    let mut ui = window_ui(&a);
+    for length in ["10:00:00", "1:00:00"] {
+        let full = crate::theme::width(length, 14.0, iced::font::Weight::Normal);
+        let at = ui.find(length).expect("a song length").bounds();
+        assert!(at.width >= full.floor(), "{length} {at:?} {full}");
+    }
+}
+
+#[test]
+fn a_large_track_number_stays_left_of_the_title() {
+    let mut a = test_app();
+    let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 120});
+    let rows = json!([{"id": "a", "title": "one", "track": 99999}, {"id": "b", "title": "two", "track": 100000}]);
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(
+        &mut a,
+        "album:al",
+        (item::<Album>(album), item::<Vec<Song>>(rows)),
+    );
+    let mut ui = window_ui(&a);
+    for (number, title) in [("99999", "one"), ("100000", "two")] {
+        let full = crate::theme::width(number, 16.0, iced::font::Weight::Normal);
+        let at = ui.find(number).expect("a track number").bounds();
+        let title = ui.find(title).expect("a title").bounds();
+        assert!(
+            at.center_x() + full / 2.0 <= title.x,
+            "{number} {at:?} {title:?}"
+        );
+    }
+}
+
+#[test]
+fn the_full_screen_cover_stays_square_in_a_small_window() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
+    let mut ui = window_ui(&a);
+    let glyph = ui.find(crate::theme::icon::MUSIC.to_string());
+    let glyph = glyph.expect("the cover glyph").bounds();
+    let mut cover: Option<iced::Rectangle> = None;
+    let _ = ui.find(|found: Candidate<'_>| {
+        if let Candidate::Container { bounds, .. } = found
+            && bounds.contains(glyph.center())
+            && cover.is_none_or(|c| bounds.width * bounds.height < c.width * c.height)
+        {
+            cover = Some(bounds);
+        }
+        None::<()>
+    });
+    let cover = cover.expect("the cover");
+    assert_eq!(cover.width.round(), cover.height.round(), "{cover:?}");
+}
+
+#[test]
+fn a_long_word_wraps_in_the_lyrics_preview() {
+    let mut a = test_app();
+    (a.queue, a.index, a.panel) = (songs("a").into(), 0, panel::PLAYING);
+    let word = "W".repeat(40);
+    let line = json!([{"line": [{"value": word}]}]);
+    put(&mut a, "lyrics:a", item::<Vec<crate::api::Lyrics>>(line));
+    let mut ui = window_ui(&a);
+    let at = ui.find(word.as_str()).expect("the lyrics line").bounds();
+    let full = crate::theme::width(&word, 24.0, iced::font::Weight::Bold);
+    let right = 16.0 + a.library_width() + a.pane_w() + 8.0 + a.right_w() - 32.0;
+    assert!(
+        at.height >= 2.0 * 24.0 * 1.3 - 1.0 && at.x + at.width <= right,
+        "{at:?} {full} {right}"
+    );
+}
+
+#[test]
+fn a_menu_and_its_submenu_stay_in_a_small_window() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let lists = (0..20).map(|n| playlist(&n.to_string(), "c")).collect();
+    put(&mut a, "lib", lib(lists, vec![]));
+    let found = item(json!({"id": "a", "title": "t", "artistId": "ar", "albumId": "al"}));
+    let remove = Some(("Remove from queue", Message::Noop));
+    let kind = MenuKind::Song(vec![found], remove);
+    for (sub, label) in [(0, "Add to playlist"), (1, "New playlist")] {
+        a.menu = Some(Menu {
+            x: 300.0,
+            y: 200.0,
+            kind: kind.clone(),
+            sub,
+            ..Default::default()
+        });
+        let mut ui = window_ui(&a);
+        let at = ui.find(label).expect("a menu item").bounds().center();
+        let mut bottom = 0.0f32;
+        let _ = ui.find(|found: Candidate<'_>| {
+            if let Candidate::Scrollable {
+                visible_bounds: Some(shown),
+                ..
+            } = found
+                && shown.contains(at)
+            {
+                bottom = bottom.max(shown.y + shown.height);
+            }
+            None::<()>
+        });
+        let limit = a.view_size().1 - 8.0;
+        assert!(
+            bottom > 0.0 && bottom.round() <= limit.round(),
+            "{label} {bottom} {limit}"
+        );
+    }
+}
+
+#[test]
+fn a_long_device_name_stays_in_the_connect_panel() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    a.panel = panel::DEVICES;
+    let (word, words) = ("W".repeat(80), "Words of a long device name ".repeat(4));
+    put(
+        &mut a,
+        "devices",
+        vec![("x".to_string(), word.clone()), ("y".into(), words)],
+    );
+    a.cfg.settings.device = word;
+    let mut ui = window_ui(&a);
+    let right = 16.0 + a.library_width() + a.pane_w() + 8.0 + a.right_w();
+    let mut names = Vec::new();
+    let _ = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Text {
+            content, bounds, ..
+        } if content.starts_with('W') => {
+            names.push((content.to_string(), bounds));
+            None::<()>
+        }
+        _ => None,
+    });
+    assert_eq!(names.len(), 3);
+    for (name, at) in names {
+        let shown = crate::theme::width(&name, 16.0, iced::font::Weight::Medium);
+        let lines = at.height / (16.0 * 1.3);
+        assert!(
+            at.x + shown <= right - 8.0 && lines < 1.5,
+            "{name} {at:?} {right}"
+        );
+    }
+}
+
+#[test]
+fn the_radio_title_stays_left_with_no_stations() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("radio".into()));
+    let station: Song = item(json!({"id": "r", "name": "Station", "streamUrl": "http://x"}));
+    let lefts = [vec![station], vec![]].map(|stations| {
+        put(&mut a, "radio", stations);
+        let mut ui = window_ui(&a);
+        let pane = 16.0 + a.library_width();
+        let title = ui.find(|found: Candidate<'_>| match found {
+            Candidate::Text {
+                content, bounds, ..
+            } if content == "Radio stations" && bounds.x > pane => Some(bounds.x),
+            _ => None,
+        });
+        title.expect("the page title").round()
+    });
+    assert_eq!(lefts[0], lefts[1]);
+}
+
+#[test]
+fn the_album_sort_chips_wrap_in_a_narrow_pane() {
+    use iced::font::Weight::Medium;
+    for (width, panel) in [(800.0, 0), (1280.0, panel::PLAYING), (1280.0, 0)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.panel) = ((width, 800.0), panel);
+        let _ = a.update(Message::Nav("albums".into()));
+        put(
+            &mut a,
+            "albums",
+            (Vec::<Artist>::new(), albums(0..3), Vec::<Song>::new()),
+        );
+        let mut ui = window_ui(&a);
+        let head = 64.0 + crate::pages::grid_y(&a);
+        for label in ["Recently added", "Most played", "Random"] {
+            let at = ui.find(label).expect("a sort chip").bounds();
+            let full = crate::theme::width(label, 14.0, Medium);
+            let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
+            assert!(
+                fits && at.y + at.height <= head,
+                "{width} {label} {at:?} {head}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_search_chips_wrap_in_a_narrow_pane() {
+    use iced::font::Weight::Medium;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    a.cfg.settings.lyrics_search = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x"}));
+    put(
+        &mut a,
+        "search:x",
+        (Vec::<Artist>::new(), Vec::<Album>::new(), vec![found]),
+    );
+    let mut ui = window_ui(&a);
+    let head = 64.0 + crate::pages::grid_y(&a);
+    for label in ["All", "Playlists", "Lyrics"] {
+        let at = ui.find(label).expect("a search chip").bounds();
+        let full = crate::theme::width(label, 14.0, Medium);
+        let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
+        assert!(fits && at.y + at.height <= head, "{label} {at:?} {head}");
+    }
+}
+
+#[test]
+fn the_discography_chips_wrap_in_a_narrow_pane() {
+    use iced::font::Weight::Medium;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let _ = a.update(Message::Nav("artist:ar".into()));
+    let releases = json!([
+        {"id": "a", "name": "A"}, {"id": "s", "name": "S", "releaseTypes": ["single"]},
+        {"id": "c", "name": "C", "isCompilation": true}
+    ]);
+    let artist = item::<Artist>(json!({"id": "ar", "name": "N"}));
+    put(&mut a, "artist:ar", (artist, item::<Vec<Album>>(releases)));
+    let mut ui = window_ui(&a);
+    for label in ["Popular releases", "Singles and EPs", "Compilations"] {
+        let at = ui.find(label).expect("a release chip").bounds();
+        let full = crate::theme::width(label, 14.0, Medium);
+        let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
+        assert!(fits, "{label} {at:?}");
+    }
+}

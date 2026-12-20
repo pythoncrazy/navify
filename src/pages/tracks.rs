@@ -21,6 +21,7 @@ pub struct Columns {
     pub(super) second: f32,
     pub(super) added: f32,
     pub(super) number: f32,
+    pub(super) length: f32,
     pub(super) has_numbers: bool,
 }
 
@@ -28,13 +29,26 @@ pub(super) fn in_album(app: &App) -> bool {
     matches!(route_kind(app), "album" | "discography")
 }
 
-pub(super) fn columns(app: &App, second: bool, added: bool, count: usize) -> Columns {
-    let number = 18.0 + 8.0 * count.max(1).ilog10().saturating_sub(1) as f32;
+pub(super) fn columns(
+    app: &App,
+    second: bool,
+    added: bool,
+    songs: &[Song],
+    count: usize,
+) -> Columns {
+    let has_numbers = in_album(app) && songs.iter().all(|s| s.track > 0);
+    let tracks = songs
+        .iter()
+        .map(|s| either(has_numbers, s.track as usize, 0));
+    let top = tracks.fold(count.max(songs.len()), usize::max);
+    let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
+    let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
+    let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let settings = &app.cfg.settings;
     let plays = settings.plays && !in_album(app) && route_kind(app) != "artist";
     let extra = 106.0 * f32::from(settings.ratings) + 80.0 * f32::from(plays)
-        - 58.0 * f32::from(settings.hide_duration);
-    let room = app.main_w() - 2.0 * PAD - 168.0 - number - extra;
+        - (length + 12.0) * f32::from(settings.hide_duration);
+    let room = app.main_w() - 2.0 * PAD - 122.0 - length - number - extra;
     let hidden = either(in_album(app), settings.hide_plays, settings.hide_album);
     let second = f32::from(second && !hidden && room > 480.0);
     let added = f32::from(added && !settings.hide_added && room > 640.0);
@@ -47,7 +61,8 @@ pub(super) fn columns(app: &App, second: bool, added: bool, count: usize) -> Col
         second,
         added,
         number,
-        has_numbers: false,
+        length,
+        has_numbers,
     }
 }
 
@@ -61,7 +76,7 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
     };
     let hidden = settings.hide_duration;
     let clock = (!hidden).then(|| icon(icon::CLOCK, 16.0).color(SUB));
-    let clock = container(clock).align_right(either(hidden, 44.0, 102.0));
+    let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + columns.length));
     let number = container(sub("#", 16.0)).center_x(columns.number + 6.0);
     let second = label(either(is_album, "Plays", "Album"), columns.second);
     let second = second.map(|label| match is_album {
@@ -168,7 +183,11 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     let count = (settings.plays && !is_popular && !is_album).then(|| plays(64.0));
     let heart = hot || starred && key != "liked";
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
-    let length = || sub(fmt_dur(song.duration), 14.0).width(46).align_x(Right);
+    let length = || {
+        sub(fmt_dur(song.duration), 14.0)
+            .width(columns.length)
+            .align_x(Right)
+    };
     let length = (!settings.hide_duration).then(length);
     let more = hot.then(|| {
         let dot = || theme::block(3, 3, TEXT, 1.5);
@@ -214,11 +233,10 @@ pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Colum
     Column::with_children(rows.map(|(n, song)| track(app, song, n, &app.route, columns)))
 }
 
-pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, mut columns: Columns) -> El<'a> {
+pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Columns) -> El<'a> {
     let (key, top) = (app.route.as_str(), list_y(app));
     let headers = app.disc_headers(key);
-    let (has_numbers, discs) = headers.as_deref().map_or((false, &[][..]), |h| (h.0, &h.1));
-    columns.has_numbers = has_numbers;
+    let discs = headers.as_deref().map_or(&[][..], Vec::as_slice);
     let count = songs.len() + discs.len();
     let list = long_list(app.list_window(top), app.row_h(), count, 6, |line| {
         let before = discs.partition_point(|(at, _)| *at < line);
