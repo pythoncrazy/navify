@@ -13,6 +13,8 @@ pub(super) struct Page<'a> {
     pub(super) tools: Vec<El<'a>>,
 }
 
+const FACE: f32 = 24.0;
+
 pub(super) fn art_px(app: &App) -> f32 {
     (128.0 + (app.main_w() - 600.0) * 104.0 / 424.0).clamp(128.0, 232.0)
 }
@@ -117,7 +119,7 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
     let note = (!page.note.is_empty()).then(|| ell(page.note, info_w(app) - 2.0, 14.0, Normal));
     let line = 14.0 * theme::LINE;
     let kind_h = either(page.kind.is_empty(), 0.0, line + 6.0);
-    let meta_h = 13.0 + 24.0 + either(note.is_some(), line + 8.0, 0.0);
+    let meta_h = 13.0 + FACE + either(note.is_some(), line + 8.0, 0.0);
     let title = huge(page.title, info_w(app), art_px(app) + 2.0 - kind_h - meta_h);
     let meta = down![8; note.map(|note| note.color(SUB)), page.meta];
     let meta = container(meta).padding(padding::left(2).top(13));
@@ -163,10 +165,10 @@ pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
 }
 
 fn owner_line<'a>(app: &App, user: &'a str, rest: String) -> El<'a> {
-    let room = info_w(app) - 34.0;
+    let room = info_w(app) - (2.0 + FACE + 8.0);
     let facts = theme::width(&rest, 14.0, Normal).min(room);
     let name = theme::width(user, 14.0, Bold).min(room - facts);
-    let user = across![8; avatar(user, 24.0), ell(user, room - facts, 14.0, Bold)];
+    let user = across![8; avatar(user, FACE), ell(user, room - facts, 14.0, Bold)];
     across![0; user, ell(rest, room - name, 14.0, Normal).color(SUB)].into()
 }
 
@@ -177,11 +179,11 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     }
     let face = album.artists.first().map(|a| &*a.cover);
     let face = face.filter(|id| !id.is_empty()).unwrap_or(&album.artist_id);
-    let face = (names.len() == 1).then(|| cover(app, face, 24.0, true));
+    let face = (names.len() == 1).then(|| cover(app, face, FACE, true));
     let count = plural(album.song_count, "song");
     let rest = format!("{DOT}{}{count}, {}", year(album), fmt_long(album.duration));
     let width = |label: &str| theme::width(label, 14.0, Bold);
-    let used = either(face.is_some(), 34.0, 2.0) + theme::width(&rest, 14.0, Normal);
+    let used = 2.0 + either(face.is_some(), FACE + 8.0, 0.0) + theme::width(&rest, 14.0, Normal);
     let mut room = info_w(app) - used;
     let links = names.iter().enumerate().map_while(|(n, (id, name))| {
         let dot = either(n > 0, DOT, "");
@@ -192,7 +194,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         let link = link_btn(label, TEXT, go("artist", id));
         (left >= 14.0).then(|| theme::underline(link, width(dot), line, 14.0))
     });
-    let lead = across![8; face, Row::with_children(links).height(24).align_y(Center)];
+    let lead = across![8; face, Row::with_children(links).height(FACE).align_y(Center)];
     let heart = heart_btn(app, ALBUM, &album.id, album.starred, 32.0);
     let art = large_cover(app, &album.cover, art_px(app), false);
     let dots = dots(format!("album:{}", album.id));
