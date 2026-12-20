@@ -69,7 +69,10 @@ pub fn list_y(app: &App) -> f32 {
     let has_tools = own_playlist(app).is_some_and(has_songs);
     let below_hero = BAR + HEAD + either(has_tools, 42.0, 0.0);
     match route_kind(app) {
-        "search" => 64.0 + HEAD,
+        "search" => {
+            let (tabs, left) = search_tabs(app);
+            64.0 + theme::chips_wrap_h(tabs, app.main_w() - left - PAD) + HEAD
+        }
         "artist" if banner(app).is_some() => banner_h(app) + below_hero,
         "profile" => {
             let top = app.data::<(Vec<Artist>, Vec<Song>)>("profile");
@@ -100,10 +103,7 @@ pub fn grid_y(app: &App) -> f32 {
         "genre" => (0.4 * app.view_size().1).round() + PAD + 40.0,
         "artists" => GRID_Y - 40.0,
         "discography" => GRID_Y - 16.0,
-        "search" => {
-            let (tabs, left) = search_tabs(app);
-            91.0 + theme::chips_wrap_h(tabs, app.main_w() - left - PAD)
-        }
+        "search" => list_y(app) - HEAD + CARDS_TOP,
         "albums" => {
             let sorts = ALBUM_SORTS.map(|(_, label)| label);
             GRID_Y + theme::chips_wrap_h(&sorts, app.main_w() - 2.0 * PAD)

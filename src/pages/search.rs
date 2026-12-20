@@ -3,6 +3,7 @@ use super::*;
 const KINDS: [&str; 4] = ["Artist", "Album", "Song", "Playlist"];
 const ROUTES: [&str; 4] = ["artist", "album", "", "playlist"];
 const WIDTH: f32 = 1152.0;
+pub(super) const CARDS_TOP: f32 = 27.0;
 const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
 
 type Hit = (usize, usize);
@@ -230,7 +231,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let chips = theme::chips(chips).padding(Padding::new(16.0).left(left).right(PAD));
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
         let cards = container(card_grid(app, count, card));
-        cards.padding(Padding::from([0, 12]).top(27)).into()
+        cards.padding(Padding::from([0, 12]).top(CARDS_TOP)).into()
     };
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
     let body: El = match app.search_tab {

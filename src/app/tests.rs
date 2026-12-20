@@ -3626,3 +3626,23 @@ async fn a_tall_window_loads_the_pages_that_fill_it_with_no_scroll() {
         assert_eq!(a.pending.contains("songs#100"), more, "{height}");
     }
 }
+
+#[test]
+fn the_search_song_rows_start_at_the_list_top_when_the_chips_wrap() {
+    let row_at = |window, lyrics_search| {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = (window, 1.5);
+        a.cfg.settings.lyrics_search = lyrics_search;
+        let _ = a.update(Message::Nav("search:x".into()));
+        let found: Vec<Song> = item(json!([{"id": "s", "title": "Found"}]));
+        put(
+            &mut a,
+            "search:x",
+            (Vec::<Artist>::new(), Vec::<Album>::new(), found),
+        );
+        let _ = a.show_tab(1);
+        let (_, at) = text_with(&mut window_ui(&a), "Found");
+        (at.y - crate::pages::list_y(&a)).round()
+    };
+    assert_eq!(row_at((800.0, 600.0), true), row_at((1400.0, 800.0), false));
+}
