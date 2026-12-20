@@ -235,7 +235,7 @@ fn the_cover_prune_keeps_the_thumbnails() {
             .and_then(|()| file.set_modified(age))
             .expect("a size");
     }
-    crate::api::prune(&dir, 1500);
+    crate::api::prune(crate::api::cache_files(&dir), 1500);
     let left = std::fs::read_dir(&server).expect("files").count();
     let thumb = server.join("al-1-192").exists();
     std::fs::remove_dir_all(&dir).expect("removed");

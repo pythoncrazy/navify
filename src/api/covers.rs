@@ -80,12 +80,12 @@ pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
 
 pub const THUMB: u32 = 192;
 
-pub fn prune(dir: &Path, max_bytes: u64) {
-    let mut files = cache_files(dir);
+pub fn prune(mut files: Vec<(PathBuf, SystemTime, u64)>, max_bytes: u64) -> u64 {
     let thumb = format!("-{THUMB}");
     files.sort_by_key(|(path, modified, _)| (path.to_string_lossy().ends_with(&thumb), *modified));
     let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-    let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
+    let all: u64 = files.iter().map(|(_, _, size)| size).sum();
+    let mut total = all;
     for (path, modified, size) in files {
         let remove = match path.extension() == Some("tmp".as_ref()) {
             true => modified < hour_ago,
@@ -95,6 +95,7 @@ pub fn prune(dir: &Path, max_bytes: u64) {
             total -= size;
         }
     }
+    all - total
 }
 
 fn cover_id(key: &str) -> &str {

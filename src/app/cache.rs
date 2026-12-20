@@ -679,11 +679,10 @@ impl App {
     pub(super) fn disk(&self, cover_limit: Option<u64>) -> Task<Message> {
         let dir = crate::api::cache_dir("");
         let scan = move || {
-            if let Some(limit) = cover_limit {
-                crate::api::prune(&dir.join("covers"), limit);
-            }
-            let files = crate::api::cache_files(&dir);
-            files.iter().map(|file| file.2).sum::<u64>()
+            let (files, covers) = (crate::api::cache_files(&dir), dir.join("covers"));
+            let total = files.iter().map(|file| file.2).sum::<u64>();
+            let covers = files.into_iter().filter(|file| file.0.starts_with(&covers));
+            total - cover_limit.map_or(0, |limit| crate::api::prune(covers.collect(), limit))
         };
         let done = |bytes| Message::Loaded("disk".into(), 0, Ok(Arc::new(bytes)));
         Task::perform(off(scan), done)
