@@ -1698,6 +1698,21 @@ fn a_lyrics_offset_keeps_the_last_line_synced() {
 }
 
 #[test]
+fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
+    let mut a = test_app();
+    let by = |id| Song {
+        artist_id: "ar".into(),
+        ..song(id)
+    };
+    (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Next(true));
+    assert!(!a.pending.contains("lyrics:b#0"));
+    let _ = a.update(Message::MenuClose);
+    assert!(!a.full && a.pending.contains("lyrics:b#0") && a.pending.contains("info:ar#0"));
+}
+
+#[test]
 fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;

@@ -197,7 +197,7 @@ impl App {
         self.full = on;
         self.window.size.take_if(|_| !on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
-        let lists = (!on).then(|| self.keep_scrolls());
+        let lists = (!on).then(|| Task::batch([self.keep_scrolls(), self.about()]));
         batch![self.window.id.map(|id| set_mode(id, mode)), lists]
     }
 }
