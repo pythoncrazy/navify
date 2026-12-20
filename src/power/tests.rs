@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 
 use dbus::arg::{RefArg, Variant};
@@ -7,15 +7,16 @@ use dbus::blocking::Connection;
 use dbus::channel::Channel;
 use dbus_crossroads::Crossroads;
 
-fn connect(address: &str) -> Connection {
-    let mut channel = Channel::open_private(address).expect("the test bus accepts a connection");
-    channel
-        .register()
-        .expect("the test bus registers the connection");
-    channel.into()
+pub(crate) struct Bus(Child, pub(crate) String);
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        self.0.kill().expect("the test bus stops");
+        self.0.wait().expect("the test bus stops");
+    }
 }
 
-fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
+pub(crate) fn bus() -> Bus {
     let mut daemon = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])
         .stdout(Stdio::piped())
@@ -26,13 +27,25 @@ fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
     BufReader::new(out)
         .read_line(&mut address)
         .expect("dbus-daemon prints its address");
-    let address = address.trim().to_string();
-    let client = connect(&address);
+    Bus(daemon, address.trim().to_string())
+}
+
+pub(crate) fn channel(address: &str) -> Channel {
+    let mut channel = Channel::open_private(address).expect("the test bus accepts a connection");
+    channel
+        .register()
+        .expect("the test bus registers the connection");
+    channel
+}
+
+fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
+    let bus = bus();
+    let client = Connection::from(channel(&bus.1));
     assert!(super::cursor(&client).is_empty());
     let (ready, started) = mpsc::channel();
-    let server = address.clone();
+    let server = bus.1.clone();
     std::thread::spawn(move || {
-        let server = connect(&server);
+        let server = Connection::from(channel(&server));
         server
             .request_name("org.freedesktop.portal.Desktop", false, false, false)
             .unwrap();
@@ -61,10 +74,7 @@ fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
         crossroads.serve(&server)
     });
     started.recv().unwrap();
-    let read = super::cursor(&client);
-    daemon.kill().expect("the test bus stops");
-    daemon.wait().expect("the test bus stops");
-    read
+    super::cursor(&client)
 }
 
 #[test]

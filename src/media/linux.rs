@@ -149,7 +149,14 @@ impl MediaControls {
         &mut self,
         handler: impl Fn(MediaControlEvent) + Send + 'static,
     ) -> Result<(), Error> {
-        let mut channel = Channel::get_private(BusType::Session)?;
+        self.serve(Channel::get_private(BusType::Session)?, handler)
+    }
+
+    fn serve(
+        &mut self,
+        mut channel: Channel,
+        handler: impl Fn(MediaControlEvent) + Send + 'static,
+    ) -> Result<(), Error> {
         channel.set_watch_enabled(true);
         let conn = Connection::from(channel);
         if conn.request_name(&self.bus_name, false, true, true)? != PrimaryOwner {
@@ -180,13 +187,16 @@ impl MediaControls {
     }
 
     pub fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), Error> {
+        let status = match playback {
+            MediaPlayback::Playing { .. } => "Playing",
+            MediaPlayback::Paused { .. } => "Paused",
+            MediaPlayback::Stopped => "Stopped",
+        };
         self.update(|state| {
-            state.status = match playback {
-                MediaPlayback::Playing { .. } => "Playing",
-                MediaPlayback::Paused { .. } => "Paused",
-                MediaPlayback::Stopped => "Stopped",
-            };
-            state.change("PlaybackStatus", state.status.to_owned());
+            if state.status != status {
+                state.status = status;
+                state.change("PlaybackStatus", status.to_owned());
+            }
         })
     }
 
@@ -311,7 +321,9 @@ fn add_method(b: &mut IfaceBuilder<Shared>, name: &'static str, event: MediaCont
 fn register(state: Shared) -> Crossroads {
     let mut crossroads = Crossroads::new();
     let root = crossroads.register("org.mpris.MediaPlayer2", |b: &mut IfaceBuilder<Shared>| {
-        b.property("Identity").get(|_, _| Ok("navify".to_owned()));
+        for (name, value) in [("Identity", "Navify"), ("DesktopEntry", "navify")] {
+            b.property(name).get(move |_, _| Ok(value.to_owned()));
+        }
         b.property("HasTracklist").get(|_, _| Ok(false));
         for name in ["CanQuit", "CanRaise"] {
             b.property(name).get(|_, _| Ok(true));
@@ -332,8 +344,10 @@ fn register(state: Shared) -> Crossroads {
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, state, (offset,): (i64,)| {
             let direction = if offset > 0 { Forward } else { Backward };
-            let offset = Duration::from_micros(offset.unsigned_abs());
-            (lock(state).handler)(MediaControlEvent::SeekBy(direction, offset));
+            let time = Duration::from_micros(offset.unsigned_abs());
+            if offset != 0 {
+                (lock(state).handler)(MediaControlEvent::SeekBy(direction, time));
+            }
             Ok(())
         });
         let set_position = |_: &mut _, state: &mut Shared, (track, at): (dbus::Path, i64)| {
@@ -389,3 +403,6 @@ fn a_song_with_no_id_is_no_track() {
     let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
     assert_eq!(track.0.as_str(), no_track);
 }
+
+#[cfg(test)]
+mod tests;

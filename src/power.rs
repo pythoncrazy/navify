@@ -64,7 +64,7 @@ mod platform {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(windows)]
 mod platform {

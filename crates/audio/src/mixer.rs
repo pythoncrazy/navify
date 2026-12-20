@@ -2,6 +2,7 @@ use super::*;
 use std::f32::consts::FRAC_PI_2;
 
 const LOAD_FULL_SECS: f64 = 30.0;
+const LATE_FADE_SECS: f64 = 0.05;
 
 #[derive(Default)]
 pub struct Mixer {
@@ -67,7 +68,7 @@ impl Mixer {
                 Some((id, Ok(source))) => {
                     event = Some(Event::Started(id));
                     self.fade_pos = 0;
-                    let secs = if left > 0.0 { left } else { 0.05 };
+                    let secs = if left > 0.0 { left } else { LATE_FADE_SECS };
                     self.fade_len = ((secs * f64::from(rate)) as usize).max(1);
                     self.incoming = Some(source);
                 }

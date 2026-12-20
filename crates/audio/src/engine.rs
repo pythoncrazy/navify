@@ -5,6 +5,7 @@ use std::sync::mpsc::Receiver;
 const CLOSE_AFTER: Duration = Duration::from_secs(30);
 const KEEP_AWAKE: Duration = Duration::from_secs(3);
 const WAKE_SECS: f64 = 0.5;
+const PAUSE_MARGIN_SECS: f64 = 0.06;
 const WARM_DELAY: Duration = Duration::from_millis(80);
 
 pub enum Command {
@@ -158,33 +159,30 @@ impl Engine {
         let paused = self.shared.paused.load(Relaxed);
         let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
         let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
-        while let Some(mut command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
+        while let Some(command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
             let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
             let change = !matches!(events.next(), None | Some(Event::Error(_)));
             let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
             let previous_is_audible = kept && change && events.next().is_none();
-            if previous_is_audible
-                && let Command::Next(next) = &command
-                && (next.is_some() || self.mixer.latest().is_some())
-            {
-                if let Some(source) = self.mixer.latest_mut()
-                    && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
-                {
-                    source.track.gain = next.gain;
-                    continue;
-                }
-                let shared = &self.shared;
-                let [read, base] = [&shared.read, &shared.pos_base].map(|a| a.load(Relaxed));
-                let at = shared.pos.get()
-                    + read.saturating_sub(base) as f32 / 2.0 / self.mixer.rate as f32;
-                let seek = Command::Seek(at, self.turn);
-                queued = Some(std::mem::replace(&mut command, seek));
-            }
             match command {
                 Command::Play { track, at, turn } => {
                     self.flush();
                     self.turn = turn;
                     self.plan_play(&mut batch, track, at);
+                }
+                Command::Next(next)
+                    if previous_is_audible && (next.is_some() || self.mixer.latest().is_some()) =>
+                {
+                    if let Some(source) = self.mixer.latest_mut()
+                        && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
+                    {
+                        source.track.gain = next.gain;
+                        continue;
+                    }
+                    let shared = &self.shared;
+                    let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
+                    self.plan_seek(&mut batch, at, self.turn, true);
+                    queued = Some(Command::Next(next));
                 }
                 Command::Next(track) => match (&mut self.mixer.next, track) {
                     (Some(next), Some(track)) if next.track.url == track.url => next.track = track,
@@ -412,7 +410,7 @@ impl Engine {
     fn wait_for_work(&mut self) {
         let playing = !self.paused && (self.mixer.current.is_some() || !self.marks.is_empty());
         let lag = self.shared.lag.load(Relaxed) as f64;
-        let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + 0.06;
+        let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + PAUSE_MARGIN_SECS;
         let device = &mut self.device;
         let quiet_at = || Instant::now() + Duration::from_secs_f64(lag);
         device.quiet_at = (!playing).then(|| device.quiet_at.unwrap_or_else(quiet_at));

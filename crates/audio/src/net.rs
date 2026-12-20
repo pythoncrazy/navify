@@ -12,6 +12,8 @@ use tokio::sync::Notify;
 const TAIL: u64 = 64 << 10;
 const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
+const NEAR: u64 = 64 << 10;
+const NEAR_UNMEASURED: u64 = 16 << 10;
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 
@@ -208,10 +210,10 @@ impl Remote {
         if let Some(response) = first {
             self.receive(response).await?;
         }
+        let Some(len) = self.net.buffer().len else {
+            return Ok(());
+        };
         let next_range = |buffer: &mut Buffer| {
-            let Some(len) = buffer.len else {
-                return Some(None);
-            };
             if std::mem::take(&mut buffer.jump) {
                 (buffer.start, buffer.data, buffer.refill_below) =
                     (buffer.wanted, Vec::new(), AHEAD);
@@ -220,9 +222,10 @@ impl Remote {
             let refill_below = buffer.refill_below.min(buffer.ahead / 2);
             let ahead = if wanted >= from { AHEAD } else { buffer.ahead };
             (from < len && from < wanted.saturating_add(refill_below))
-                .then(|| Some((from, len.min(wanted.saturating_add(ahead)) - 1)))
+                .then(|| (from, len.min(wanted.saturating_add(ahead)) - 1))
         };
-        while let Some((from, to)) = self.net.wait_until(next_range).await {
+        loop {
+            let (from, to) = self.net.wait_until(next_range).await;
             let started = Instant::now();
             let response = tokio::select! {
                 response = self.get(Some(format!("{from}-{to}"))) => response,
@@ -230,15 +233,13 @@ impl Remote {
             };
             self.net.buffer().latency = started.elapsed().as_secs_f64();
             let response = response.map_err(|e| e.to_string())?;
-            let len = self.net.buffer().len;
             if !content_range(&response).is_some_and(|(bytes, total)| {
-                bytes.start == from && bytes.end <= to + 1 && Some(total) == len
+                bytes.start == from && bytes.end <= to + 1 && total == len
             }) {
                 return Err("The server does not support range requests.".into());
             }
             self.receive(response).await?;
         }
-        Ok(())
     }
 
     async fn receive(&self, mut response: Response) -> Result<(), String> {
@@ -353,8 +354,8 @@ impl Read for Http {
             }
             if !in_tail {
                 let near = match buffer.byte_rate > 0.0 {
-                    true => buffer.byte_rate * buffer.latency + 65536.0,
-                    false => 16384.0,
+                    true => buffer.byte_rate * buffer.latency + NEAR as f64,
+                    false => NEAR_UNMEASURED as f64,
                 };
                 let far = pos.wrapping_sub(buffer.end()) as f64 > near;
                 buffer.jump |= buffer.len.is_some() && far;

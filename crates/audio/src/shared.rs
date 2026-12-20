@@ -36,9 +36,12 @@ pub struct Shared {
 
 impl Shared {
     pub fn now(&self) -> f32 {
-        let [heard, base] = [&self.heard, &self.pos_base].map(|a| a.load(Relaxed));
-        let ahead = heard.saturating_sub(base);
-        self.pos.get() + ahead as f32 / 2.0 / self.rate.load(Relaxed).max(1) as f32
+        self.pos_at(self.heard.load(Relaxed), self.rate.load(Relaxed).max(1))
+    }
+
+    pub fn pos_at(&self, samples: u64, rate: u32) -> f32 {
+        let ahead = samples.saturating_sub(self.pos_base.load(Relaxed));
+        self.pos.get() + ahead as f32 / 2.0 / rate as f32
     }
 
     pub fn set_pos(&self, secs: f32, base: u64) {

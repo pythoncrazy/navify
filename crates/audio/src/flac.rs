@@ -8,6 +8,7 @@ use symphonia::core::io::{
 use symphonia::default::formats::FlacReader;
 
 const NEAR: f64 = 262_144.0;
+const BISECT_EVERY: u32 = 3;
 
 pub struct Flac {
     http: Http,
@@ -65,7 +66,7 @@ impl Flac {
             step += 1;
             let bytes = (high.0 - low.0) as f64;
             let rate = bytes / (high.1 - low.1);
-            let ahead = match step % 3 {
+            let ahead = match step % BISECT_EVERY {
                 0 => bytes / 2.0,
                 _ => (target - low.1) * rate - NEAR / 4.0,
             };

@@ -1682,6 +1682,87 @@ fn lyrics_follow_the_position() {
 }
 
 #[test]
+fn a_lyrics_offset_keeps_the_last_line_synced() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lines = [(1000, "a"), (59_500, "b")];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.map(|(ms, text)| (Some(ms), text.into())).into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    (a.cfg.settings.lyrics_offset, a.position) = (2.0, 3.5);
+    assert_eq!(crate::pages::lyric_line(&a), 0);
+}
+
+#[test]
+fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
+    let mut a = test_app();
+    let by = |id| Song {
+        artist_id: "ar".into(),
+        ..song(id)
+    };
+    (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Next(true));
+    assert!(!a.pending.contains("lyrics:b#0"));
+    let _ = a.update(Message::MenuClose);
+    assert!(!a.full && a.pending.contains("lyrics:b#0") && a.pending.contains("info:ar#0"));
+}
+
+#[test]
+fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
+    let mut a = test_app();
+    let song = Song {
+        album: "Album A".into(),
+        ..song("a")
+    };
+    (a.queue, a.index, a.full) = (vec![song].into(), 0, true);
+    assert!(window_ui(&a).find("Album A").is_ok());
+}
+
+#[test]
+fn lines_with_the_same_time_are_all_current() {
+    use crate::pages::{lyric_line, lyric_wait};
+    let mut a = test_app();
+    (a.queue, a.panel) = (songs("a").into(), panel::PLAYING);
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lines = [(1000, "Sung one"), (1000, "Sung two"), (3000, "Next one")];
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.map(|(ms, text)| (Some(ms), text.into())).into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    a.position = 1.5;
+    assert_eq!((lyric_line(&a), lyric_wait(&a)), (0, Some(1509)));
+    let _ = a.update(Message::Nav("home".into()));
+    assert!(window_ui(&a).find("Sung one").is_ok());
+}
+
+#[test]
+fn the_lyrics_follow_starts_again_after_full_screen() {
+    use crate::pages::{LYRIC_OFF, lyric_line};
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: [(Some(1000), "a".into()), (Some(2000), "b".into())].into(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    a.position = 2.5;
+    assert_eq!(lyric_line(&a), 1);
+    let _ = a.set_full(true);
+    assert_eq!(lyric_line(&a), LYRIC_OFF);
+    let _ = a.set_full(false);
+    assert_eq!(lyric_line(&a), 1);
+}
+
+#[test]
 fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
     let mut a = App::default();
     a.cfg.settings.zoom = 1.25;
@@ -1720,6 +1801,17 @@ async fn a_maximized_window_keeps_its_size_after_the_tray_hides_it() {
     let _ = a.hide();
     let _ = a.show_window();
     assert_eq!(a.view_size(), (1600.0, 900.0));
+}
+
+#[tokio::test]
+async fn the_now_playing_panel_loads_the_new_song_after_the_tray_hides_full_screen() {
+    let mut a = test_app();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    (a.queue, a.panel) = (songs("ab").into(), panel::PLAYING);
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Next(true));
+    let _ = a.hide();
+    assert!(!a.full && a.pending.contains("lyrics:b#0"));
 }
 
 #[cfg(target_os = "linux")]

@@ -11,6 +11,8 @@ use symphonia::core::units::Timestamp;
 
 const OPUS_RATE: i32 = 48_000;
 const OPUS_MAX_FRAMES: usize = 5760;
+const OPUS_PREROLL: f64 = 0.08;
+const MPEG_PREROLL: f64 = 4608.0;
 
 pub enum Decoder {
     Opus(Box<OpusDecoder>, f32),
@@ -40,9 +42,9 @@ impl Codec {
         let time_base = track.time_base.or(TimeBase::try_from_recip(rate));
         let rate = f64::from(rate);
         let (preroll, max_trim_end) = match params.codec {
-            CODEC_ID_OPUS => (0.08, u64::MAX),
-            CODEC_ID_MP3 => (4608.0 / rate, track.padding.unwrap_or(0).into()),
-            CODEC_ID_AAC => (4608.0 / rate, u64::MAX),
+            CODEC_ID_OPUS => (OPUS_PREROLL, u64::MAX),
+            CODEC_ID_MP3 => (MPEG_PREROLL / rate, track.padding.unwrap_or(0).into()),
+            CODEC_ID_AAC => (MPEG_PREROLL / rate, u64::MAX),
             _ => (0.0, u64::MAX),
         };
         let mut delay = 0;

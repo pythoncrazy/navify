@@ -24,3 +24,55 @@ fn an_empty_id_list_gives_the_properties_of_all_menu_items() {
     let ids: Vec<i32> = items.iter().map(|item| item.0).collect();
     assert_eq!(ids, (0..=MENU.len() as i32).collect::<Vec<_>>());
 }
+
+#[tokio::test]
+async fn the_app_knows_when_the_watcher_has_a_host() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let bus = crate::power::tests::bus();
+    let watcher = Connection::from(crate::power::tests::channel(&bus.1));
+    watcher
+        .request_name(WATCHER, false, false, false)
+        .expect("the watcher name");
+    let host = std::sync::Arc::new(AtomicBool::new(false));
+    let mut crossroads = Crossroads::new();
+    let iface = crossroads.register(WATCHER, |b: &mut IfaceBuilder<()>| {
+        let hosted = host.clone();
+        b.property("IsStatusNotifierHostRegistered")
+            .get(move |_, _| Ok(hosted.load(Relaxed)));
+        b.method(
+            "RegisterStatusNotifierItem",
+            ("service",),
+            (),
+            |_, _, _: (String,)| Ok(()),
+        );
+    });
+    crossroads.insert(ROOT, &[iface], ());
+    std::thread::spawn(move || crossroads.serve(&watcher));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let conn = Connection::from(crate::power::tests::channel(&bus.1));
+    let (_tray, has_host) = serve(conn, tx).expect("the tray icon");
+    let mut app = crate::app::App::default();
+    app.tray_host = has_host;
+    let client = crate::power::tests::channel(&bus.1);
+    for (on, member) in [
+        (false, ""),
+        (true, "StatusNotifierHostRegistered"),
+        (false, "StatusNotifierHostUnregistered"),
+    ] {
+        host.store(on, Relaxed);
+        if !member.is_empty() {
+            let signal = Packet::new_signal(ROOT, WATCHER, member).expect("a signal");
+            client.send(signal).expect("the signal goes out");
+        }
+        let change = async {
+            while app.tray_host != on {
+                let Some(Message::Do(change)) = rx.recv().await else {
+                    panic!("the tray thread stopped");
+                };
+                drop(change(&mut app));
+            }
+        };
+        let wait = tokio::time::timeout(Duration::from_secs(5), change).await;
+        wait.unwrap_or_else(|_| panic!("the app does not know that the host is {on}"));
+    }
+}
