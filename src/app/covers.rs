@@ -51,7 +51,8 @@ fn bare(id: &str) -> &str {
 }
 
 fn is_blank(id: &str) -> bool {
-    bare(id).rsplit(':').next().is_none_or(str::is_empty)
+    let id = bare(id);
+    id.is_empty() || id.ends_with(':')
 }
 
 fn crop_of(id: &str) -> Option<&str> {
