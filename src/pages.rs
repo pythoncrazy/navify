@@ -35,7 +35,7 @@ type SongsPage = (Vec<Song>, usize);
 
 pub const PAD: f32 = 24.0;
 pub const PAGE: f32 = 1955.0;
-pub const GRID_Y: f32 = 184.0;
+const GRID_Y: f32 = 184.0;
 pub const DIR_Y: f32 = 138.0;
 pub const BAR: f32 = 104.0;
 pub const HEAD: f32 = 54.0;

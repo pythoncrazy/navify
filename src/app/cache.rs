@@ -253,91 +253,93 @@ async fn fetch(
             let old = old.and_then(|old| old.downcast::<(Arc<Trio>, String)>().ok());
             let (data, head) =
                 Arc::unwrap_or_clone(old.context("The library index did not load.")?);
-            let (path, query) = (crate::api::cache_dir("lyrics"), crate::api::fold(arg));
-            let words: Vec<String> = query.split(' ').map(String::from).collect();
-            let find = move || -> anyhow::Result<LyricHits> {
-                use std::io::{BufRead, Read, Seek, SeekFrom};
-                let has = |text: &str| words.iter().filter(|w| text.contains(w.as_str())).count();
-                let file = std::fs::File::open(&path).context("The lyrics are not ready.")?;
-                let mut file = std::io::BufReader::new(file);
-                let (mut buf, mut at) = (Vec::new(), 0);
-                let mut hits = HashMap::new();
-                while file.read_until(b'\n', &mut buf)? > 0 {
-                    let start = at;
-                    at += buf.len() as u64;
-                    let mut parts = buf.splitn(3, |&b| b == b'\t');
-                    match (start, parts.next(), parts.next()) {
-                        (0, ..) => anyhow::ensure!(
-                            buf.strip_suffix(b"\n").unwrap_or(&buf) == head.as_bytes(),
-                            "The lyrics are not ready."
-                        ),
-                        (_, Some(id), Some(text)) => {
-                            let text = std::str::from_utf8(text)?;
-                            if has(text) == words.len() {
-                                let id = std::str::from_utf8(id)?.to_owned();
-                                hits.insert(id, (text.contains(&query), start, buf.len()));
-                            }
-                        }
-                        _ => anyhow::bail!("A bad lyrics file"),
-                    }
-                    buf.clear();
-                }
-                let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
-                let mut found: Vec<Song> = found.cloned().collect();
-                found.sort_by_key(|s| (!hits[&*s.id].0, std::cmp::Reverse(s.play_count)));
-                found.truncate(50);
-                let mut shown = Vec::new();
-                for song in &found {
-                    let (_, start, len) = hits[&*song.id];
-                    file.seek(SeekFrom::Start(start))?;
-                    buf.resize(len, 0);
-                    file.read_exact(&mut buf)?;
-                    let text = std::str::from_utf8(&buf)?.trim_end();
-                    let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
-                    let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
-                    let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
-                    let spans =
-                        (1..=2).flat_map(|n| lines.windows(n).enumerate().map(move |w| (n, w)));
-                    let join = |w: &[(&str, &str)], gap| {
-                        w.iter().map(|l| l.1).collect::<Vec<_>>().join(gap)
-                    };
-                    let score = |n: usize, w: &[(&str, &str)]| {
-                        let text = crate::api::fold(&join(w, " "));
-                        (text.contains(&query), has(&text), 2 - n)
-                    };
-                    let best = spans.rev().max_by_key(|&(n, (_, w))| score(n, w));
-                    let (first, best) = best.map(|(_, w)| w).unwrap_or_default();
-                    let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
-                    let nth = (0..first).filter(|&n| fold(n) == fold(first)).count();
-                    let text = join(best, " / ");
-                    let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
-                    let line: Vec<&str> = text.split(' ').collect();
-                    let folds: Vec<String> = line.iter().map(|w| crate::api::fold(w)).collect();
-                    let joined = |r: std::ops::RangeInclusive<usize>| {
-                        let folds = folds[r].iter().filter(|f| !f.is_empty());
-                        folds.map(String::as_str).collect::<Vec<_>>().join(" ")
-                    };
-                    let mut marks = vec![false; line.len()];
-                    for i in 0..line.len() {
-                        let end = (i..line.len()).find(|&j| joined(i..=j).contains(&query));
-                        if let Some(end) = end.filter(|&j| !joined(i + 1..=j).contains(&query)) {
-                            marks[i..=end].fill(true);
-                        }
-                    }
-                    if !marks.contains(&true) {
-                        let starts = |f: &String| words.iter().any(|w| f.starts_with(w.as_str()));
-                        marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
-                    }
-                    let marked = line.into_iter().map(String::from).zip(marks).collect();
-                    shown.push((ms.map(|ms| ms / 1000.0), nth, marked));
-                }
-                Ok(("Lyrics".to_string(), found, shown))
-            };
-            Arc::new(off(find).await?)
+            let query = crate::api::fold(arg);
+            Arc::new(off(move || search_lyrics(&data, &head, &query)).await?)
         }
         "profile" => Arc::new(s.top().await?),
         _ => anyhow::bail!("unknown key {key}"),
     })
+}
+
+fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Result<LyricHits> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+    let words: Vec<&str> = query.split(' ').collect();
+    let file = std::fs::File::open(crate::api::cache_dir("lyrics"));
+    let mut file = std::io::BufReader::new(file.context("The lyrics are not ready.")?);
+    let (mut buf, mut at) = (Vec::new(), 0);
+    let mut hits = HashMap::new();
+    while file.read_until(b'\n', &mut buf)? > 0 {
+        let start = at;
+        at += buf.len() as u64;
+        let mut parts = buf.splitn(3, |&b| b == b'\t');
+        match (start, parts.next(), parts.next()) {
+            (0, ..) => anyhow::ensure!(
+                buf.strip_suffix(b"\n").unwrap_or(&buf) == head.as_bytes(),
+                "The lyrics are not ready."
+            ),
+            (_, Some(id), Some(text)) => {
+                let text = std::str::from_utf8(text)?;
+                if words.iter().all(|w| text.contains(w)) {
+                    let id = std::str::from_utf8(id)?.to_owned();
+                    hits.insert(id, (text.contains(query), start, buf.len()));
+                }
+            }
+            _ => anyhow::bail!("A bad lyrics file"),
+        }
+        buf.clear();
+    }
+    let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
+    let mut found: Vec<Song> = found.cloned().collect();
+    found.sort_by_key(|s| (!hits[&*s.id].0, std::cmp::Reverse(s.play_count)));
+    found.truncate(50);
+    let mut shown = Vec::new();
+    for song in &found {
+        let (_, start, len) = hits[&*song.id];
+        file.seek(SeekFrom::Start(start))?;
+        buf.resize(len, 0);
+        file.read_exact(&mut buf)?;
+        let text = std::str::from_utf8(&buf)?.trim_end();
+        let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
+        shown.push(best_lyric(lines, query, &words));
+    }
+    Ok(("Lyrics".to_string(), found, shown))
+}
+
+fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
+    let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
+    let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
+    let spans = (1..=2).flat_map(|n| lines.windows(n).enumerate().map(move |w| (n, w)));
+    let join = |w: &[(&str, &str)], gap| w.iter().map(|l| l.1).collect::<Vec<_>>().join(gap);
+    let score = |n: usize, w: &[(&str, &str)]| {
+        let text = crate::api::fold(&join(w, " "));
+        let has = words.iter().filter(|w| text.contains(*w)).count();
+        (text.contains(query), has, 2 - n)
+    };
+    let best = spans.rev().max_by_key(|&(n, (_, w))| score(n, w));
+    let (first, best) = best.map(|(_, w)| w).unwrap_or_default();
+    let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
+    let nth = (0..first).filter(|&n| fold(n) == fold(first)).count();
+    let text = join(best, " / ");
+    let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
+    let line: Vec<&str> = text.split(' ').collect();
+    let folds: Vec<String> = line.iter().map(|w| crate::api::fold(w)).collect();
+    let joined = |r: std::ops::RangeInclusive<usize>| {
+        let folds = folds[r].iter().filter(|f| !f.is_empty());
+        folds.map(String::as_str).collect::<Vec<_>>().join(" ")
+    };
+    let mut marks = vec![false; line.len()];
+    for i in 0..line.len() {
+        let end = (i..line.len()).find(|&j| joined(i..=j).contains(query));
+        if let Some(end) = end.filter(|&j| !joined(i + 1..=j).contains(query)) {
+            marks[i..=end].fill(true);
+        }
+    }
+    if !marks.contains(&true) {
+        let starts = |f: &String| words.iter().any(|w| f.starts_with(w));
+        marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
+    }
+    let marked = line.into_iter().map(String::from).zip(marks).collect();
+    (ms.map(|ms| ms / 1000.0), nth, marked)
 }
 
 pub(super) fn song_list(page: &AnyData) -> Option<(&[Song], &str)> {
@@ -677,11 +679,10 @@ impl App {
     pub(super) fn disk(&self, cover_limit: Option<u64>) -> Task<Message> {
         let dir = crate::api::cache_dir("");
         let scan = move || {
-            if let Some(limit) = cover_limit {
-                crate::api::prune(&dir.join("covers"), limit);
-            }
-            let files = crate::api::cache_files(&dir);
-            files.iter().map(|file| file.2).sum::<u64>()
+            let (files, covers) = (crate::api::cache_files(&dir), dir.join("covers"));
+            let total = files.iter().map(|file| file.2).sum::<u64>();
+            let covers = files.into_iter().filter(|file| file.0.starts_with(&covers));
+            total - cover_limit.map_or(0, |limit| crate::api::prune(covers.collect(), limit))
         };
         let done = |bytes| Message::Loaded("disk".into(), 0, Ok(Arc::new(bytes)));
         Task::perform(off(scan), done)

@@ -235,7 +235,7 @@ fn the_cover_prune_keeps_the_thumbnails() {
             .and_then(|()| file.set_modified(age))
             .expect("a size");
     }
-    crate::api::prune(&dir, 1500);
+    crate::api::prune(crate::api::cache_files(&dir), 1500);
     let left = std::fs::read_dir(&server).expect("files").count();
     let thumb = server.join("al-1-192").exists();
     std::fs::remove_dir_all(&dir).expect("removed");
@@ -2292,4 +2292,16 @@ fn a_banner_in_a_narrow_pane_keeps_a_crop_with_pixels() {
         panic!("a cropped banner has pixels")
     };
     assert!(width > 0 && height > 0, "{key} {width}x{height}");
+}
+
+#[tokio::test]
+async fn the_shortcuts_dialog_shows_the_plus_key() {
+    let mut a = test_app();
+    a.cfg
+        .settings
+        .keys
+        .insert("search".into(), "C+Shift++".into());
+    send(&mut a, [key("C+/")]);
+    let mut dialog = iced_test::simulator(crate::view::view(&a));
+    dialog.find("+").expect("a keycap for the plus key");
 }

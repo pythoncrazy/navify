@@ -35,15 +35,16 @@ impl Index {
         limit: usize,
         plays: impl Fn(&T) -> u32,
     ) -> Vec<T> {
-        let last_word = query.rsplit(' ').next().unwrap_or_default();
-        if !self.text.contains(last_word) {
-            return Vec::new();
-        }
-        let ranks = self.ends.iter().scan(0, |start, &end| {
-            let row = std::mem::replace(start, end) as usize..end as usize;
-            Some(rank(&self.text[row], query))
+        let word = query.split(' ').max_by_key(|w| w.len()).unwrap_or(query);
+        let (finder, mut at) = (memchr::memmem::Finder::new(word), 0);
+        let found = std::iter::from_fn(|| {
+            let found = at + finder.find(&self.text.as_bytes()[at..])?;
+            let row = self.ends.partition_point(|&end| end as usize <= found);
+            let start = row.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+            at = self.ends[row] as usize;
+            Some((row, rank(&self.text[start..at], query)))
         });
-        let hits = top(rows, limit, ranks, plays);
+        let hits = top(rows, limit, found.filter_map(|(i, r)| Some((i, r?))), plays);
         hits.map(|i| rows[i].clone()).collect()
     }
 }
@@ -102,13 +103,12 @@ pub fn hay((artists, albums, songs): &Trio) -> Hay {
 pub(crate) fn top<T>(
     rows: &[T],
     limit: usize,
-    ranks: impl Iterator<Item = Option<u8>>,
+    ranks: impl Iterator<Item = (usize, u8)>,
     plays: impl Fn(&T) -> u32,
 ) -> impl Iterator<Item = usize> {
     let mut hits = BinaryHeap::new();
-    for (i, (row, rank)) in rows.iter().zip(ranks).enumerate() {
-        let Some(rank) = rank else { continue };
-        let hit = (rank, Reverse(plays(row)), i);
+    for (i, rank) in ranks {
+        let hit = (rank, Reverse(plays(&rows[i])), i);
         if hits.len() < limit {
             hits.push(hit);
         } else if let Some(mut worst) = hits.peek_mut()
@@ -134,7 +134,7 @@ pub fn rank(row: &str, query: &str) -> Option<u8> {
     };
     Some(match () {
         _ if starts_a_word(query) => 2,
-        _ if query.split(' ').all(starts_a_word) => 3,
+        _ if query.contains(' ') && query.split(' ').all(starts_a_word) => 3,
         _ => 4 + u8::from(!name.contains(query)),
     })
 }

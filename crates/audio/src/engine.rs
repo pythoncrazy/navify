@@ -192,37 +192,10 @@ impl Engine {
                 },
                 Command::Warm(track, at) => {
                     batch.warm_rate = track.rate;
-                    let mixer = &mut self.mixer;
-                    let same = |t: &Track| t.url == track.url;
-                    let preloads = [&mixer.next, &mixer.warm];
-                    let known = mixer.current.as_ref().is_some_and(|s| same(&s.track))
-                        || preloads.into_iter().flatten().any(|p| same(&p.track));
-                    if track.transcoded || track.url.is_empty() || known {
-                        continue;
-                    }
-                    let mut warm = Preload::new(track, at);
-                    warm.start(&self.io, WARM_DELAY);
-                    mixer.warm = Some(warm);
+                    self.warm(track, at);
                 }
-                Command::Seek(mut secs, turn) => {
-                    if previous_is_audible {
-                        self.mixer.undo_transition(&self.io);
-                    } else {
-                        let marks = std::mem::take(&mut self.marks);
-                        for event in marks.into_iter().filter_map(|mark| mark.event) {
-                            if matches!(event, Event::Started(_)) {
-                                secs = 0.0;
-                            }
-                            self.emit(event);
-                        }
-                    }
-                    self.flush();
-                    self.turn = turn;
-                    self.shared.hold_pos(secs);
-                    match &mut batch.play {
-                        Some((target, _)) => (target.at, target.opening) = (secs, None),
-                        None => batch.seek = Some(secs),
-                    }
+                Command::Seek(secs, turn) => {
+                    self.plan_seek(&mut batch, secs, turn, previous_is_audible);
                 }
                 Command::Gain(gain) => {
                     let planned = batch.play.as_mut().map(|(target, _)| &mut target.track);
@@ -256,6 +229,41 @@ impl Engine {
         self.shared.flush_to.store(self.device.written, Relaxed);
         self.marks.clear();
         (self.device.rebase_pos, self.device.resync_source) = (true, false);
+    }
+
+    fn warm(&mut self, track: Track, at: f32) {
+        let mixer = &mut self.mixer;
+        let same = |t: &Track| t.url == track.url;
+        let preloads = [&mixer.next, &mixer.warm];
+        let known = mixer.current.as_ref().is_some_and(|s| same(&s.track))
+            || preloads.into_iter().flatten().any(|p| same(&p.track));
+        if track.transcoded || track.url.is_empty() || known {
+            return;
+        }
+        let mut warm = Preload::new(track, at);
+        warm.start(&self.io, WARM_DELAY);
+        mixer.warm = Some(warm);
+    }
+
+    fn plan_seek(&mut self, batch: &mut Batch, mut secs: f32, turn: Turn, undo: bool) {
+        if undo {
+            self.mixer.undo_transition(&self.io);
+        } else {
+            let marks = std::mem::take(&mut self.marks);
+            for event in marks.into_iter().filter_map(|mark| mark.event) {
+                if matches!(event, Event::Started(_)) {
+                    secs = 0.0;
+                }
+                self.emit(event);
+            }
+        }
+        self.flush();
+        self.turn = turn;
+        self.shared.hold_pos(secs);
+        match &mut batch.play {
+            Some((target, _)) => (target.at, target.opening) = (secs, None),
+            None => batch.seek = Some(secs),
+        }
     }
 
     fn plan_play(&mut self, batch: &mut Batch, track: Track, at: f32) {

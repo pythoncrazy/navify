@@ -19,13 +19,13 @@ impl App {
         let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
         let (width, height) = (png.width(), png.height());
         let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), width, height);
-        let st = &self.cfg.settings;
-        let size = Size::new(st.window.0, st.window.1).max(MIN_SIZE);
+        let settings = &self.cfg.settings;
+        let size = Size::new(settings.window.0, settings.window.1).max(MIN_SIZE);
         let (id, open) = window::open(window::Settings {
             size: size * (1.0 / self.scale()),
             min_size: Some(MIN_SIZE),
             exit_on_close_request: false,
-            visible: !(minimize && (st.tray || st.min_tray)),
+            visible: !(minimize && (settings.tray || settings.min_tray)),
             icon: Some(icon.expect("the bundled icon has a valid size")),
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
@@ -60,8 +60,8 @@ impl App {
         }
         let no_media = self.media.is_none();
         let media = no_media.then(|| self.media_init(hwnd)).flatten();
-        let st = &self.cfg.settings;
-        let to_tray = self.tray_host && (st.tray || st.min_tray);
+        let settings = &self.cfg.settings;
+        let to_tray = self.tray_host && (settings.tray || settings.min_tray);
         let minimize = minimize.then(|| {
             if to_tray {
                 return self.hide();

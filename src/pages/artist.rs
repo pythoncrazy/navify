@@ -247,7 +247,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
         let rows = if selected > 0 {
             rows.filter(in_group).take(columns).collect()
         } else {
-            let ranks = rows.map(|i| Some(u8::from(i != 0)));
+            let ranks = rows.map(|i| (i, u8::from(i != 0)));
             crate::api::top(albums, columns, ranks, |a| a.play_count).collect()
         };
         (options, (groups, rows))

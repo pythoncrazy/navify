@@ -16,25 +16,25 @@ pub(super) struct Listening {
 
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
-        let (st, rg) = (&self.cfg.settings, &song.rg);
+        let (settings, rg) = (&self.cfg.settings, &song.rg);
         let track = (rg.track_gain, rg.track_peak);
         let album = (rg.album_gain, rg.album_peak);
-        let (first, other) = match st.replaygain.as_str() {
+        let (first, other) = match settings.replaygain.as_str() {
             "track" => (track, album),
             "album" => (album, track),
             _ => return 1.0,
         };
-        let gain = first.0.or(other.0).unwrap_or(st.fallback_db) + st.preamp_db;
+        let gain = first.0.or(other.0).unwrap_or(settings.fallback_db) + settings.preamp_db;
         let gain = 10f32.powf(gain / 20.0);
         let peak = first.1.or(other.1).unwrap_or(1.0).max(1e-3);
-        gain.min(either(st.rg_clip, 1.0 / peak, f32::MAX))
+        gain.min(either(settings.rg_clip, 1.0 / peak, f32::MAX))
     }
 
     pub(super) fn track(&self, song: &Song) -> Track {
-        let st = &self.cfg.settings;
+        let settings = &self.cfg.settings;
         let s = self.session.as_ref().expect("playback needs a session");
-        let format = Some(st.transcode_format.as_str()).filter(|f| !f.is_empty());
-        let (url, transcoded) = s.stream_url(song, format, st.transcode_max_bitrate);
+        let format = Some(settings.transcode_format.as_str()).filter(|f| !f.is_empty());
+        let (url, transcoded) = s.stream_url(song, format, settings.transcode_max_bitrate);
         Track {
             id: song.id.to_string(),
             url,
@@ -177,11 +177,11 @@ impl App {
         let since = std::mem::replace(&mut listening.since, on.then(Instant::now));
         listening.heard += since.map_or(0.0, |t| t.elapsed().as_secs_f32());
         let (heard, sent) = (listening.heard, listening.sent);
-        let st = &self.cfg.settings;
-        let counts = |s: &&Song| st.scrobble && !sent && s.duration > 0.0 && s.url.is_empty();
+        let settings = &self.cfg.settings;
+        let counts = |s: &&Song| settings.scrobble && !sent && s.duration > 0.0 && s.url.is_empty();
         let song = self.current_song().filter(counts)?;
-        let part = (song.duration * st.scrobble_pct / 100.0).min(240.0);
-        let target = either(st.scrobble_by_time, st.scrobble_secs, part);
+        let part = (song.duration * settings.scrobble_pct / 100.0).min(240.0);
+        let target = either(settings.scrobble_by_time, settings.scrobble_secs, part);
         let left = target.min(song.duration) - heard;
         if left > 0.0 {
             let check = task(|a| a.listen(a.listening.since.is_some()));

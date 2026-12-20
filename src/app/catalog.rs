@@ -510,7 +510,7 @@ impl App {
                 let own = albums.iter().filter(|a| a.by(arg));
                 let own: HashSet<&str> = own.map(|a| &*a.id).collect();
                 let by = |s: &Song| has_artist(&s) || own.contains(&*s.album_id);
-                let ranks = songs.iter().map(|s| by(s).then_some(0));
+                let ranks = (0..songs.len()).filter(|&i| by(&songs[i])).map(|i| (i, 0));
                 let top = crate::api::top(songs, 10, ranks, |s| s.play_count);
                 Arc::new(top.map(|i| songs[i].clone()).collect::<Vec<_>>())
             }
