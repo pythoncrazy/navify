@@ -2464,3 +2464,17 @@ async fn an_index_check_during_a_lyrics_load_does_not_start_it_again() {
     drain_all(&mut a, t, |a| a.lyrics.0.contains("ready")).await;
     assert_eq!(loads.load(Relaxed), 1);
 }
+
+#[tokio::test]
+async fn an_expired_session_during_the_lyrics_load_causes_a_new_login() {
+    let _disk = DISK.lock().await;
+    let url = serve(|_| ("401 Unauthorized", String::new()));
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("L\n\n".into(), (vec![], vec![], songs("a"))));
+    let _ = std::fs::remove_file(crate::api::cache_dir("lyrics"));
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| !a.lyrics.0.is_empty()).await;
+    assert_eq!(a.renewal.keys, ["lib"]);
+    assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
+}

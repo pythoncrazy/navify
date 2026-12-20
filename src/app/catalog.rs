@@ -416,18 +416,25 @@ impl App {
             };
             anyhow::Ok(off(write).await?)
         };
+        let sent = Instant::now();
         self.ask(load, move |a, result| {
+            let mut renew = None;
             let step = match result {
                 _ if turn != a.lyrics.1 => None,
                 Ok(step) => Some(step),
                 Err(e) => {
                     a.lyrics.0 = format!("Could not load the lyrics. {e}");
                     a.lyrics.2.clear();
+                    if is_expired(&e) {
+                        a.index_due = Some(Instant::now());
+                        renew = a.renew_session("lib".into(), sent);
+                    }
                     None
                 }
             };
             let Some((out, rows, total, found)) = step else {
-                return Some(Task::future(off(move || std::fs::remove_file(part))).discard());
+                let remove = Task::future(off(move || std::fs::remove_file(part)));
+                return batch![remove.discard(), renew];
             };
             let (start, songs) = (start + rows, songs + found);
             if rows == 500 {
