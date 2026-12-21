@@ -23,7 +23,7 @@ impl App {
         let settings = &self.cfg.settings;
         let size = Size::new(settings.window.0, settings.window.1).max(MIN_SIZE);
         let (id, open) = window::open(window::Settings {
-            size: size * (1.0 / self.scale()),
+            size: size * (1.0 / settings.zoom),
             min_size: Some(MIN_SIZE),
             exit_on_close_request: false,
             visible: !(minimize && (settings.tray || settings.min_tray)),
@@ -98,8 +98,8 @@ impl App {
                     move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
                 let left = |mode| {
                     task(move |a| {
-                        let left = a.full && mode != Mode::Fullscreen;
-                        left.then(|| a.set_full(false)).flatten()
+                        let windowed = mode != Mode::Fullscreen;
+                        windowed.then(|| a.set_full(false)).flatten()
                     })
                 };
                 let left = window::mode(id).map(left);
@@ -114,7 +114,8 @@ impl App {
         if width <= 100.0 || height <= 100.0 {
             return None;
         }
-        let size = (width * self.scale(), height * self.scale());
+        let zoom = self.cfg.settings.zoom;
+        let size = (width * zoom, height * zoom);
         self.cfg.settings.maximized = either(self.full, self.cfg.settings.maximized, maximized);
         if self.full || maximized {
             self.window.size = Some(size);
@@ -159,8 +160,7 @@ impl App {
         let Some(id) = self.window.id else {
             return self.open(false);
         };
-        let show = self.window.stays && !self.full;
-        Task::batch(show.then(|| set_mode(id, Mode::Windowed)))
+        Task::batch((self.window.stays && !self.full).then(|| set_mode(id, Mode::Windowed)))
             .chain(window::minimize(id, false))
             .chain(Task::batch(self.maximize(id)))
             .chain(window::gain_focus(id))
@@ -202,6 +202,9 @@ impl App {
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {
+        if self.full == on {
+            return None;
+        }
         self.full = on;
         if on {
             self.deselect();

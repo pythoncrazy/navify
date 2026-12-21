@@ -3042,6 +3042,38 @@ fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
 }
 
 #[test]
+fn the_album_header_keeps_the_artist_in_a_narrow_pane() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let name = "Long artist name ".repeat(4);
+    let album = json!({"id": "al", "name": "A", "artist": name, "songCount": 24, "duration": 5000, "year": 2000});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let mut ui = window_ui(&a);
+    let (facts, at) = text_with(&mut ui, crate::pages::DOT);
+    let (artist, by) = text_with(&mut ui, "Long artist");
+    let ink = crate::theme::width(&facts, 14.0, iced::font::Weight::Normal);
+    assert!(
+        by.y == at.y && by.x < at.x,
+        "{artist} {by:?} {facts} {at:?}"
+    );
+    assert!(at.x + ink <= pane_right(&a), "{facts} {at:?}");
+}
+
+#[test]
+fn the_right_panel_gives_way_to_the_page_in_a_small_window() {
+    for (zoom, shown) in [(1.0, true), (1.1, false), (1.5, false)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        a.panel = panel::QUEUE;
+        let mut ui = window_ui(&a);
+        assert_eq!(ui.find("Recently played").is_ok(), shown, "{zoom}");
+        assert!(ui.find("Show Now Playing view").is_err(), "{zoom}");
+        assert!(a.pane_w() >= 360.0, "{zoom} {}", a.pane_w());
+    }
+}
+
+#[test]
 fn more_by_names_the_artist_of_the_shown_albums() {
     let mut a = test_app();
     a.cfg.settings.window = (1280.0, 2000.0);
@@ -3114,6 +3146,54 @@ fn the_top_search_result_cuts_a_long_artist_name() {
     let (line, at) = text_with(&mut ui, &format!("Song{}", crate::pages::DOT));
     let width = crate::theme::width(&line, 14.0, iced::font::Weight::Normal);
     assert!(at.x + width <= pane_right(&a), "{at:?} {width}");
+}
+
+#[test]
+fn the_kind_tags_of_the_search_results_keep_their_text_in_a_narrow_pane() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 0.9);
+    a.panel = panel::QUEUE;
+    put(
+        &mut a,
+        "lib",
+        lib(vec![playlist("p", "v1"), playlist("q", "v1")], vec![]),
+    );
+    let _ = a.update(Message::Nav("search:mix".into()));
+    put(&mut a, "search:mix", (vec![], vec![], songs("ab")) as Trio);
+    let mut tags = Vec::new();
+    let _ = window_ui(&a).find(|found: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = found
+            && ["Playlist", "Song"].contains(&content)
+            && bounds.height < 16.0
+        {
+            tags.push((content.to_owned(), bounds));
+        }
+        None::<()>
+    });
+    assert!(tags.iter().any(|(tag, _)| tag == "Playlist"), "{tags:?}");
+    for (tag, at) in tags {
+        let ink = crate::theme::width(&tag, 12.0, iced::font::Weight::Bold);
+        assert!(at.width >= ink, "{tag} {at:?} {ink}");
+    }
+}
+
+#[test]
+fn the_view_button_of_a_playlist_stays_in_a_narrow_pane() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.panel) = ((800.0, 600.0), panel::QUEUE);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    let _ = a.update(Message::Nav(MIX.into()));
+    put(&mut a, MIX, (playlist("p", "v1"), songs("ab")));
+    let mut ui = window_ui(&a);
+    let glyph = crate::theme::icon::LIST.to_string();
+    let at = ui.find(glyph.as_str()).expect("the view button").bounds();
+    assert!(
+        at.width >= 16.0 && at.x + at.width <= pane_right(&a),
+        "{at:?}"
+    );
 }
 
 #[test]
@@ -5694,4 +5774,127 @@ async fn a_counted_play_loads_the_open_song_details_again() {
     };
     drain_all(&mut a, sent, counted).await;
     assert!(counted(&a));
+}
+
+fn lyric_hits(a: &mut App, count: usize) {
+    a.cfg.settings.lyrics_search = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    a.search_tab = LYRICS_TAB;
+    put(a, "search:x", (vec![], vec![], songs("abc")) as Trio);
+    let found: Vec<Song> = (0..count).map(|n| song(&format!("song{n:02}"))).collect();
+    let hit = |n: usize| LyricHit {
+        time: None,
+        copy: 0,
+        words: vec![("x ".repeat(1 + n % 4 * 60), true)],
+    };
+    put(
+        a,
+        "words:x",
+        (found, (0..count).map(hit).collect::<Vec<_>>()),
+    );
+}
+#[test]
+fn select_all_on_the_lyrics_chip_selects_the_shown_songs() {
+    let mut a = test_app();
+    lyric_hits(&mut a, 3);
+    let _ = a.update(key("C+A"));
+    assert!(a.selected("words:x") && a.picked == [0, 1, 2].into());
+}
+#[tokio::test]
+async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Outcome, Scrollable};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::futures::StreamExt;
+    use iced::{Rectangle, Vector};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use iced_test::runtime::{Action, task::into_stream};
+    struct Seen(String, Option<Rectangle>, Option<(Rectangle, f32)>);
+    impl Operation for Seen {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            view: Rectangle,
+            _: Rectangle,
+            at: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            if id == Some(&crate::view::SCROLL.into()) {
+                self.2 = Some((view, at.y));
+            }
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.1 = self.1.or((text == self.0).then_some(bounds));
+        }
+    }
+    let mut a = test_app();
+    lyric_hits(&mut a, 30);
+    a.pick("words:x".into(), 0, Modifiers::empty());
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    let presses = std::iter::repeat_n("ArrowDown", 29).chain(std::iter::repeat_n("ArrowUp", 29));
+    for combo in presses {
+        let task = a.update(key(combo));
+        let view = a.view(window::Id::unique());
+        let mut ui = UserInterface::build(view, size.into(), cache, &mut renderer);
+        let mut actions = iced::futures::stream::iter(into_stream(task)).flatten();
+        let mut out = Vec::new();
+        while let Some(action) = actions.next().await {
+            let mut op = match action {
+                Action::Widget(op) => Some(op),
+                Action::Output(m) => {
+                    out.push(m);
+                    None
+                }
+                _ => None,
+            };
+            while let Some(mut now) = op.take() {
+                ui.operate(&renderer, now.as_mut());
+                op = match now.finish() {
+                    Outcome::Chain(next) => Some(next),
+                    _ => None,
+                };
+            }
+        }
+        let row = a.selection.as_ref().expect("a selection").1;
+        let mut seen = Seen(format!("song{row:02}"), None, None);
+        ui.operate(&renderer, &mut seen);
+        let (row, (view, at)) = (seen.1.expect("the row"), seen.2.expect("the page"));
+        let top = row.y - at;
+        assert!(
+            top >= view.y && top + row.height <= view.y + view.height,
+            "{combo} {row:?} {at} {view:?}"
+        );
+        cache = ui.into_cache();
+        out.into_iter().for_each(|m| drop(a.handle(m)));
+    }
+}
+#[tokio::test]
+async fn a_pause_while_a_play_loads_opens_the_song_paused() {
+    let url = serve(|_| {
+        let found = json!([{"id": "x"}, {"id": "y"}]);
+        let album = json!({"id": "a1", "name": "A", "song": found});
+        let reply = json!({"status": "ok", "album": album, "similarSongs2": {"song": found}});
+        ("200 OK", json!({"subsonic-response": reply}).to_string())
+    });
+    let mut a = App {
+        session: server_app(url, false).session,
+        ..player_app()
+    };
+    for play in [
+        Message::PlayPage("album:a1".into(), 0),
+        Message::Radio("a".into()),
+    ] {
+        let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
+        let t = a.update(play);
+        let _ = a.update(Message::Toggle);
+        drain(&mut a, Some(t), |a| queue(a) == "xy").await;
+        assert!(playing(&a) == "x" && !a.playing && a.position == 0.0);
+        let _ = a.update(Message::Toggle);
+        assert!(playing(&a) == "x" && a.playing);
+    }
 }

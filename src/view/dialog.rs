@@ -104,7 +104,7 @@ fn shortcuts(app: &App) -> El<'_> {
         let keys = key_label(app.binding(id));
         keycaps(if keys.is_empty() { "Not set" } else { &keys }, 16.0, TEXT)
     };
-    let line = |&(id, label, ..): &crate::app::KeyAction| {
+    let line = |&crate::app::KeyAction { id, label, .. }| {
         let line = across![0; txt(label, 16.0).width(Fill), keys(id)];
         line.height(32).into()
     };

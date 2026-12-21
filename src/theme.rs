@@ -251,9 +251,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         }
         let key = hash.finish();
         let kept = old.remove(&key);
-        new.entry(key)
-            .or_insert_with(|| kept.unwrap_or_else(shape))
-            .clone()
+        let glyphs = new.entry(key).or_insert_with(|| kept.unwrap_or_else(shape));
+        glyphs.clone()
     })
 }
 
@@ -298,8 +297,7 @@ pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weigh
     if glyphs.last().is_some_and(|g| g.right > max) {
         let room = max - width("\u{2026}", size, weight);
         let end = glyphs.iter().take_while(|g| g.right <= room).last();
-        let end = end.map_or(0, |g| g.end);
-        content = format!("{}\u{2026}", content[..end].trim_end()).into();
+        content = format!("{}\u{2026}", content[..end.map_or(0, |g| g.end)].trim_end()).into();
     }
     let label = txt(content, size).font(figtree(weight));
     label.wrapping(text::Wrapping::None)

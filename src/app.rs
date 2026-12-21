@@ -268,6 +268,7 @@ pub struct App {
     saving: QueueSave,
     play_seq: u64,
     play_stop: Timer,
+    held: bool,
     queue_rest: Timer,
 
     media: Option<media::MediaControls>,
@@ -590,7 +591,7 @@ impl App {
             Message::Panel(panel) => {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);
-                let window = self.full.then(|| self.set_full(false)).flatten();
+                let window = self.set_full(false);
                 self.song_finder.take_if(|_| self.panel != panel::ADD);
                 let devices = (self.panel == panel::DEVICES).then(scan_devices);
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
@@ -742,7 +743,7 @@ impl App {
                 matches!(event, Event::Mouse(ButtonReleased(_))).then(|| task(App::drop_queue_row))
             })
         });
-        let lyrics = self.route == "lyrics" || self.panel == panel::PLAYING;
+        let lyrics = self.route == "lyrics" || self.side() == panel::PLAYING;
         let visible = self.playing && !self.hidden && !self.full && lyrics;
         let wait = || crate::pages::lyric_wait(self);
         let tick = visible.then(wait).flatten().map(|ms| {

@@ -4,7 +4,7 @@ use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
 use iced::widget::{Column, Container, Row, Space, Text, container, text, text_input};
 use iced::widget::{mouse_area, pick_list, rich_text, right_center, row, slider, span, stack};
-use iced::{Center, Color, ContentFit, Fill, FillPortion, Padding, Right, Shrink, Size};
+use iced::{Center, Color, ContentFit, Fill, Padding, Right, Shrink, Size};
 use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};

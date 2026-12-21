@@ -310,8 +310,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     }
     fn diff(&self, tree: &mut Tree) {
         if let Mode::Rows(first) = self.mode {
-            let state = tree.state.downcast_mut::<State>();
-            let old = std::mem::replace(&mut state.first_row, first);
+            let old = std::mem::replace(&mut tree.state.downcast_mut::<State>().first_row, first);
             let rows = &mut tree.children[0].children;
             let (count, moved) = (rows.len().saturating_sub(2), first.abs_diff(old));
             if moved < count {
@@ -464,8 +463,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         view: &Rectangle,
         renderer: &Renderer,
     ) -> Interaction {
-        let state = tree.state.downcast_ref::<State>();
-        if state.scrolls || matches!(self.mode, Mode::Rise(..)) {
+        if tree.state.downcast_ref::<State>().scrolls || matches!(self.mode, Mode::Rise(..)) {
             return Interaction::None;
         }
         let content = self.content.as_widget();

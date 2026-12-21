@@ -17,6 +17,27 @@ pub(super) struct Listening {
     timer: Timer,
 }
 
+fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
+    let words = hit.words.iter().map(|(word, _)| word.as_str());
+    let text = words.collect::<Vec<_>>().join(" ");
+    let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
+    let likeness = |line: &str| {
+        let line = crate::api::fold(line);
+        let common = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
+        (line == want, common.count())
+    };
+    let lines = lyrics.lines.iter();
+    let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
+    let lines: Vec<_> = lines.collect();
+    let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
+    let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
+    let time = match hit.time {
+        Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
+        None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
+    };
+    time.map(|time| (time as i64 - lyrics.offset) as f32 / 1000.0)
+}
+
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (settings, rg) = (&self.cfg.settings, &song.rg);
@@ -95,9 +116,9 @@ impl App {
         mut at: f32,
     ) -> Effect {
         let filtered = !queue.is_empty();
+        let held = self.held && self.play_stop.is_none();
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
-        let has_dirs = queue.base().iter().any(|s| s.is_dir);
-        if has_dirs || !self.cfg.settings.queue_skip.is_empty() {
+        if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             let (kept, all) = (self.kept(), queue.clone());
             at = either(all.iter().nth(first).is_some_and(|s| !kept(s)), 0.0, at);
             first -= all.iter().take(first).filter(|s| !kept(s)).count();
@@ -119,7 +140,11 @@ impl App {
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
-        batch![done, self.play_index(either(shuffled, 0, first), at)]
+        let first = either(shuffled, 0, first);
+        match held {
+            true => batch![done, self.stop_at(first)],
+            false => batch![done, self.play_index(first, at)],
+        }
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
@@ -220,6 +245,7 @@ impl App {
     }
 
     pub(super) fn toggle(&mut self) -> Effect {
+        self.held = self.loaded && self.playing && self.play_stop.is_some();
         if !self.loaded {
             return self.play_index(self.index, self.position);
         }
@@ -236,29 +262,12 @@ impl App {
     pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
         let (songs, shown) = self.data::<LyricHits>(key)?.clone();
         let (song, hit) = (songs.get(row)?.clone(), shown.get(row)?);
-        let words = hit.words.iter().map(|(word, _)| word.as_str());
-        let text = words.collect::<Vec<_>>().join(" ");
-        let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
         let lyrics = format!("lyrics:{}", song.id);
         let all = self.data::<Vec<Lyrics>>(&lyrics);
-        let pane = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
+        let synced = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
         let lag = self.cfg.settings.lyrics_offset;
-        let at = if let Some(pane) = pane {
-            let likeness = |line: &str| {
-                let line = crate::api::fold(line);
-                let common = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
-                (line == want, common.count())
-            };
-            let lines = pane.lines.iter();
-            let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
-            let lines: Vec<_> = lines.collect();
-            let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
-            let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
-            let time = match hit.time {
-                Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
-                None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
-            };
-            time.map(|time| (time as i64 - pane.offset) as f32 / 1000.0 + lag)
+        let at = if let Some(synced) = synced {
+            hit_time(synced, hit).map(|at| at + lag)
         } else if all.is_none() && hit.time.is_none() && wait {
             let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
             let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
@@ -442,7 +451,7 @@ impl App {
                 if a.play_seq != seq {
                     return None;
                 }
-                a.play_stop = None;
+                a.play_stop.take_if(|_| !songs.is_empty());
             }
             use_songs(a, songs, name)
         };
@@ -454,7 +463,7 @@ impl App {
     }
 
     pub(super) fn replace_play(&mut self) -> u64 {
-        self.play_stop = None;
+        (self.play_stop, self.held) = (None, false);
         self.play_seq += 1;
         self.play_seq
     }
@@ -476,8 +485,7 @@ impl App {
             if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
-                let source = (source.to_owned(), key.clone());
-                let now = self.start(queue, source, row, shuffled, 0.0);
+                let now = self.start(queue, (source.to_owned(), key.clone()), row, shuffled, 0.0);
                 if !partial {
                     return now;
                 }
@@ -545,12 +553,13 @@ impl App {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),
             false => {
-                let shuffled = a.shuffle.is_some();
                 let source = ("Radio".into(), String::new());
-                a.start(songs.into(), source, Some(0), shuffled, 0.0)
+                a.play_stop = None;
+                a.start(songs.into(), source, Some(0), a.shuffle.is_some(), 0.0)
             }
         };
-        self.call(load, "Could not start the radio.", play)
+        let radio = self.call(load, "Could not start the radio.", play)?;
+        Some(stoppable(radio, &mut self.play_stop))
     }
 
     pub(super) fn warm_track(&mut self) -> Effect {

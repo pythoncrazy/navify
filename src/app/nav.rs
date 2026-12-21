@@ -15,7 +15,7 @@ impl App {
     pub(super) fn nav(&mut self, route: String) -> Effect {
         self.menu = None;
         if route == self.route {
-            return self.full.then(|| self.set_full(false)).flatten();
+            return self.set_full(false);
         }
         self.history.truncate(self.history_at + 1);
         self.history.push(route);
@@ -65,7 +65,7 @@ impl App {
         self.seeds.extend(self.seed(&key).map(|page| (key, page)));
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
-        let window = self.full.then(|| self.set_full(false)).flatten();
+        let window = self.set_full(false);
         let near = self.load_near();
         let system = || Task::batch([scan_devices(), self.cache_size(None)]);
         let system = (route == "settings").then(system);

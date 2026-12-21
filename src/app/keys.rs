@@ -66,9 +66,9 @@ pub fn key_label(combo: &str) -> String {
 
 impl App {
     pub fn binding(&self, id: &str) -> &str {
-        let (_, _, default, _) = KEYS.iter().find(|k| k.0 == id).expect("a known action");
+        let key = KEYS.iter().find(|k| k.id == id).expect("a known action");
         let changed = self.cfg.settings.keys.get(id);
-        changed.map_or(default, String::as_str)
+        changed.map_or(key.combo, String::as_str)
     }
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
@@ -79,26 +79,26 @@ impl App {
         if let Some(action) = self.recording.take()
             && !fixed(&combo)
         {
-            let taken = KEYS.iter().filter(|k| self.binding(k.0) == combo);
-            let taken: Vec<_> = taken.map(|k| (k.0.into(), String::new())).collect();
+            let taken = KEYS.iter().filter(|key| self.binding(key.id) == combo);
+            let taken: Vec<_> = taken.map(|key| (key.id.into(), String::new())).collect();
             self.recorded.clone_from(&combo);
             let keys = &mut self.cfg.settings.keys;
             keys.extend(taken);
             keys.insert(action.into(), combo);
-            keys.retain(|id, combo| KEYS.iter().all(|k| k.0 != id || k.2 != combo));
+            keys.retain(|id, combo| KEYS.iter().all(|key| key.id != id || key.combo != combo));
             return Some(self.persist());
         }
         let open = self.session.is_some() && self.modal.is_none();
         let no_layer = open && self.menu.is_none();
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
-        let action = KEYS.iter().find(|(id, ..)| {
-            let allowed = open || matches!(*id, "close" | "quit") || help && *id == "shortcuts";
+        let action = KEYS.iter().find(|&&KeyAction { id, .. }| {
+            let allowed = open || matches!(id, "close" | "quit") || help && id == "shortcuts";
             allowed && self.binding(id) == combo
         });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
         let message = match (action, key) {
-            (Some((.., message)), _) => {
+            (Some(KeyAction { message, .. }), _) => {
                 self.menu = None;
                 message()
             }
@@ -149,8 +149,7 @@ impl App {
         self.playlist_search.get_or_insert_default();
         let height = self.scroll().1;
         self.scrolls.insert(self.route.clone(), (0.0, height));
-        let window = self.full.then(|| self.set_full(false)).flatten();
-        batch![window, self.scroll_to(0.0), op::focus(id)]
+        batch![self.set_full(false), self.scroll_to(0.0), op::focus(id)]
     }
 
     fn focus_library(&mut self) -> Effect {
@@ -160,8 +159,7 @@ impl App {
             return None;
         }
         self.library_search.get_or_insert_default();
-        let window = self.full.then(|| self.set_full(false)).flatten();
-        batch![window, op::focus("libfind")]
+        batch![self.set_full(false), op::focus("libfind")]
     }
 
     fn toggle_shortcuts(&mut self) {
@@ -176,13 +174,20 @@ impl App {
     }
 }
 
-pub type KeyAction = (&'static str, &'static str, &'static str, fn() -> Message);
+pub struct KeyAction {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub combo: &'static str,
+    pub message: fn() -> Message,
+}
+
 pub const KEY_GROUPS: [(&str, usize); 4] =
     crate::theme::pairs! { "Basic" => 11, "Playback" => 10, "Navigation" => 4, "Layout" => 3 };
 
 macro_rules! keys {
     ($($id:literal, $label:literal, $combo:literal => $message:expr;)+) => {
-        pub const KEYS: [KeyAction; 28] = [$(($id, $label, $combo, || $message)),+];
+        pub const KEYS: [KeyAction; 28] =
+            [$(KeyAction { id: $id, label: $label, combo: $combo, message: || $message }),+];
     };
 }
 

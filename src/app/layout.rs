@@ -15,17 +15,12 @@ impl App {
     pub fn list_window(&self, top: f32) -> (f32, f32) {
         let (offset, view) = self.scroll();
         let step = crate::pages::SCROLL_STEP;
-        let start = (offset / step).floor() * step;
-        (start - top, view + step)
-    }
-
-    pub fn scale(&self) -> f32 {
-        self.cfg.settings.zoom
+        ((offset / step).floor() * step - top, view + step)
     }
 
     pub fn view_size(&self) -> (f32, f32) {
         let (w, h) = self.window.size.unwrap_or(self.cfg.settings.window);
-        let s = self.scale();
+        let s = self.cfg.settings.zoom;
         (w / s, h / s)
     }
 
@@ -87,8 +82,13 @@ impl App {
         self.cfg.settings.panels.1
     }
 
+    pub fn side(&self) -> u8 {
+        let page = self.view_size().0 - 24.0 - 72.0 - 8.0 - self.right_w();
+        either(page < 360.0, 0, self.panel)
+    }
+
     fn panel_space(&self) -> f32 {
-        either(self.panel > 0, self.right_w() + 8.0, 40.0)
+        either(self.side() > 0, self.right_w() + 8.0, 40.0)
     }
 
     pub fn main_w(&self) -> f32 {

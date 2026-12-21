@@ -87,7 +87,7 @@ fn main() -> iced::Result {
     std::thread::spawn(iced::advanced::graphics::text::font_system);
     let app = iced::daemon(App::boot, App::update, App::view)
         .subscription(App::subscription)
-        .scale_factor(|a: &App, _| a.scale())
+        .scale_factor(|a: &App, _| a.cfg.settings.zoom)
         .theme(|_: &App, _| Theme::Dark)
         .style(|_, _| iced::theme::Style {
             background_color: navify::theme::PANEL,

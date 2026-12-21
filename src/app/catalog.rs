@@ -282,6 +282,19 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     }
 }
 
+fn with_new_counts(data: &Trio, played: &[serde_json::Value], rated: &[serde_json::Value]) -> Trio {
+    let rows = played.iter().chain(rated);
+    let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
+    let rows: HashMap<_, _> = rows.collect();
+    let mut data = data.clone();
+    let songs = data.2.iter_mut();
+    for (row, song) in songs.filter_map(|s| Some((rows.get(&*s.id)?, s))) {
+        song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
+        song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
+    }
+    data
+}
+
 impl App {
     pub(super) fn find_songs<'a>(&'a self, ids: &'a [Id]) -> Vec<Option<&'a Song>> {
         let wanted: HashSet<&Id> = ids.iter().collect();
@@ -499,19 +512,7 @@ impl App {
             let data = match (data, old) {
                 (Some(data), _) => data,
                 (None, Some((old_marks, _))) if old_marks == marks => return Ok(None),
-                (None, Some((_, data))) if !rescanned => {
-                    let rows = played.iter().chain(&rated);
-                    let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
-                    let rows: HashMap<_, _> = rows.collect();
-                    let mut data = Trio::clone(&data);
-                    let songs = data.2.iter_mut();
-                    let songs = songs.filter_map(|s| Some((rows.get(&*s.id)?, s)));
-                    for (row, song) in songs {
-                        song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
-                        song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
-                    }
-                    data
-                }
+                (None, Some((_, data))) if !rescanned => with_new_counts(&data, &played, &rated),
                 _ => s.everything().await?,
             };
             Ok(Some(off(move || Catalog::new(marks, data)).await))
