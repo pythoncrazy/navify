@@ -154,10 +154,9 @@ impl App {
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
-        let (earlier, undos) = match self.dirty.remove(&route) {
-            Some(edit) => (Some(edit.result), edit.undo),
-            None => (None, Vec::new()),
-        };
+        let edit = self.dirty.remove(&route);
+        let edit = edit.map(|edit| (Some(edit.result), edit.undo));
+        let (earlier, undos) = edit.unwrap_or_default();
         let leave = (self.route == route).then(|| self.nav("home".into()));
         let forward = self.history.split_off(self.history_at + 1);
         self.history.retain(|shown| *shown != route);
@@ -168,9 +167,7 @@ impl App {
         self.history.dedup();
         let delete = |s: Session| async move {
             let failed = match earlier {
-                Some(earlier) => earlier
-                    .await
-                    .map_or(Some(0), |done| done.err().map(|e| e.0)),
+                Some(earlier) => earlier.await.map_or(Some(0), |done| Some(done.err()?.0)),
                 None => None,
             };
             anyhow::Ok((failed, s.playlist_delete(&id).await))
@@ -254,10 +251,9 @@ impl App {
         if loading {
             self.outdated.insert(key.clone());
         }
-        let (earlier, again, checks, mut undos) = match self.dirty.remove(&key) {
-            Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
-            None => (None, false, 0, Vec::new()),
-        };
+        let edit = self.dirty.remove(&key);
+        let edit = edit.map(|edit| (Some(edit.result), edit.reload, edit.cover_checks, edit.undo));
+        let (earlier, again, checks, mut undos) = edit.unwrap_or_default();
         let step = undos.len();
         undos.push(undo);
         let (done, result) = oneshot::channel();
