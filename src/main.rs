@@ -2,7 +2,7 @@
 
 use iced::{Font, Theme};
 
-use navify::app::App;
+use navify::{app::App, theme::FONTS};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -62,15 +62,6 @@ mod linux {
         Ok(())
     }
 }
-
-const FONTS: [&[u8]; 6] = [
-    include_bytes!("../assets/fonts/Figtree-Regular.ttf"),
-    include_bytes!("../assets/fonts/Figtree-Medium.ttf"),
-    include_bytes!("../assets/fonts/Figtree-Bold.ttf"),
-    include_bytes!("../assets/fonts/Figtree-Black.ttf"),
-    include_bytes!("../assets/fonts/lucide.ttf"),
-    include_bytes!("../assets/fonts/phosphor-fill.ttf"),
-];
 
 fn main() -> iced::Result {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

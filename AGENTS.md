@@ -53,6 +53,7 @@ Spotify-lookalike desktop client for Navidrome / any OpenSubsonic server. Rust, 
 - Dependencies: only versions published ≥7 days ago.
 - Tools: install all developer tools with `cargo install --locked` (not uv, pip, or system packages).
 - Desktop tests (Linux): `/usr/bin/python3 tests/desktop.py target/debug/navify` runs the app on Xvfb with a fake server, real keys, and real clicks. CI runs it. To run some cases, change the `for case in` list. The case `expired` needs `cold` before it, `show` needs `tray` before it, and `sound` must be the last case.
+- Layout tests: make each iced simulator with `ui` or `window_ui` (`src/app/tests.rs`). They load the bundled fonts and set Figtree as the default font, as `main` does. `theme::glyphs` also loads the fonts before it measures. Without them, the tests measured with system fonts (Medium "All" at 14 px: 25.2 px in place of 15.97 px).
 - Test directories: unit tests use a folder in `target/tmp` (`config::dir`) and remove the folders that are older than 1 hour. Before, each test run left a folder in the system temporary directory. An integration test must set `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` before it makes an `App` or a `Session`. A test must not write to the files of the user.
 - Linux run-time libraries: the binary loads the X11, xkbcommon, and Wayland libraries with `dlopen`, so `ldd` does not show them. Keep the `depends` lists in `Cargo.toml` correct.
 - Linux build deps: `libasound2-dev libdbus-1-dev pkg-config mold` (Arch: `alsa-lib dbus pkgconf mold`).
