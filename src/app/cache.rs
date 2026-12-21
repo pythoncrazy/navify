@@ -540,7 +540,8 @@ impl App {
             }
             let due = self.index_due.is_some_and(|due| Instant::now() >= due);
             let index = due.then(|| self.check_index()).flatten();
-            batch![index, self.refresh_pages(false)]
+            let restore = std::mem::take(&mut self.saving.restore).then(|| self.restore());
+            batch![index, self.refresh_pages(false), restore.flatten()]
         });
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");

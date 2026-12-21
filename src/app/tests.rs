@@ -1093,6 +1093,30 @@ async fn an_album_from_the_index_stays_after_a_failed_load() {
 }
 
 #[tokio::test]
+async fn a_queue_restore_that_failed_runs_again_when_the_server_answers() {
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let away = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(away, false);
+    let t = a.restore();
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert!(a.queue.is_empty());
+    let url = serve(|_| {
+        let queue = json!({"entry": [{"id": "a"}], "current": "a"});
+        let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
+        ("200 OK", reply.to_string())
+    });
+    a.session.as_mut().expect("a session").server.url = url;
+    let t = a.update(Message::Loaded(
+        "lib".into(),
+        0,
+        Ok(Arc::new(Lib::default())),
+    ));
+    drain_all(&mut a, t, |a| !a.queue.is_empty()).await;
+    assert_eq!(queue(&a), "a");
+}
+
+#[tokio::test]
 async fn a_restored_queue_waits_for_the_last_save() {
     let saved = Arc::new(AtomicBool::new(false));
     let url = serve(move |head| {
