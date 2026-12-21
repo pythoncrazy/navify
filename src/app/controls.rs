@@ -181,10 +181,9 @@ impl App {
         };
         blocking("Could not show a notification. ", move || {
             let mut shown = SHOWN.lock().expect("the notification lock");
-            show().or_else(|e| match std::mem::replace(&mut *shown, e.clone()) == e {
-                true => Ok(()),
-                false => Err(e),
-            })
+            let error = show().err();
+            let new = error.filter(|e| std::mem::replace(&mut *shown, e.clone()) != *e);
+            new.map_or(Ok(()), Err)
         })
     }
 }

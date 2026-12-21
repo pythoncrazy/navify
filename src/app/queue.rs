@@ -345,8 +345,15 @@ impl App {
             let order = off(move || read_snapshot::<(u64, Vec<u32>)>("order", &id, 0)).await;
             anyhow::Ok((s.play_queue().await?, order.map(|saved| saved.data)))
         };
-        type Saved = ((Vec<Song>, usize, u64), Option<(u64, Vec<u32>)>);
-        let set = move |a: &mut App, ((songs, index, position), order): Saved| {
+        self.ask(load, move |a, saved| {
+            let away = saved.as_ref().err().and_then(error_kind);
+            a.saving.restore = away == Some(std::io::ErrorKind::NotConnected);
+            let ((songs, index, position), order) = match saved {
+                Ok(saved) => saved,
+                Err(e) => {
+                    return Some(a.toast(&format!("Could not restore the play queue. {e:#}")));
+                }
+            };
             if seq != a.play_seq || !a.cfg.settings.queue_sync {
                 return None;
             }
@@ -366,14 +373,6 @@ impl App {
                 a.warm_current(false);
             }
             Some(a.about())
-        };
-        self.ask(load, move |a, saved| {
-            let away = saved.as_ref().err().and_then(error_kind);
-            a.saving.restore = away == Some(std::io::ErrorKind::NotConnected);
-            match saved {
-                Ok(saved) => set(a, saved),
-                Err(e) => Some(a.toast(&format!("Could not restore the play queue. {e:#}"))),
-            }
         })
     }
 }
