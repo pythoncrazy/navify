@@ -901,3 +901,64 @@ fn a_seek_before_the_failed_next_song_keeps_the_old_song() {
     assert_eq!(sent.try_recv().ok(), None);
     assert!(engine.mixer.current.is_some(), "The old song stays.");
 }
+
+#[test]
+fn a_seek_at_the_start_of_a_crossfade_keeps_the_event_of_the_new_song() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    for stalled in ["old", "new"] {
+        let serve = |id: &'static str| {
+            let song = flat_wav(48_000, 0x1000);
+            common::proxy(move |req| {
+                let first = req.contains("bytes=0-");
+                match (id == stalled, id) {
+                    (true, "new") if first => {
+                        let head = "206 Partial Content\r\nConnection: close\r\n\
+                                    Content-Length: 1024\r\nContent-Range: bytes 0-1023/192044";
+                        return (head.into(), song[..1024].to_vec());
+                    }
+                    (true, "new") => thread::sleep(Duration::from_secs(10)),
+                    (true, _) if req.contains("bytes=98000-") => {
+                        thread::sleep(Duration::from_secs(10));
+                    }
+                    _ => {}
+                }
+                common::part(&song, req)
+            })
+        };
+        let track = |id: &'static str| Track {
+            id: id.into(),
+            url: format!("{}{id}", serve(id)),
+            gain: 1.0,
+            duration: 1.0,
+            ..Default::default()
+        };
+        let ahead = if stalled == "old" { 98_000 } else { AHEAD };
+        let old = Source::open(track("old"), &io, 0.0, Net::new(ahead)).expect("open");
+        let mut mixer = Mixer::default();
+        (mixer.rate, mixer.current) = (48_000, Some(old));
+        mixer.next = Some(Preload::new(track("new"), 0.0));
+        let mut chunk = [0.0; CHUNK * 2];
+        while mixer.current.as_ref().expect("the old song").pos() < 0.5 {
+            let (_, event) = mixer.step(&io, &mut chunk, 1.0).expect("a step");
+            assert_eq!(event, None);
+        }
+        while mixer.next.as_ref().is_some_and(|n| !n.is_open()) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let (stop, turns) = watch::channel(Turn::default());
+        INTERRUPT.set(Some((turns, Turn::default())));
+        let seek = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            stop.send_replace(Turn { play: 0, seek: 1 });
+            stop
+        });
+        let step = mixer.step(&io, &mut chunk, 1.0);
+        INTERRUPT.set(None);
+        drop(seek.join());
+        let event = step.map_err(|e| e.to_string()).map(|(_, event)| event);
+        let started = Ok(Some(Event::Started("new".into())));
+        assert_eq!(event, started, "The {stalled} song stalls.");
+    }
+}

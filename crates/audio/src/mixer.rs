@@ -47,6 +47,7 @@ impl Mixer {
         let current = self.current.as_mut().expect("an open track");
         let filled = match current.fill(out, self.rate) {
             Err(_) if self.incoming.is_some() && !stopped() => 0,
+            Err(_) if event.is_some() => return Ok((0, event)),
             Err(e) => {
                 self.reopen(io, false, e)?;
                 return self.step(io, out, secs);
@@ -60,6 +61,7 @@ impl Mixer {
                     (self.incoming, self.next_error) = (None, Some((id, e.to_string())));
                     Ok((filled, None))
                 }
+                (Err(_), event @ Some(_)) => Ok((filled, event)),
                 (mixed, event) => Ok((filled.max(mixed?), event)),
             };
         }
