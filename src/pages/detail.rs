@@ -197,8 +197,10 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let count = plural(album.song_count, "song");
     let rest = format!("{DOT}{}{count}, {}", year(album), fmt_long(album.duration));
     let width = |label: &str| theme::width(label, 14.0, Bold);
-    let used = 2.0 + either(face.is_some(), FACE + 8.0, 0.0) + theme::width(&rest, 14.0, Normal);
-    let (mut room, mut links) = (info_w(app) - used, Row::new());
+    let meta_w = info_w(app) - 2.0 - either(face.is_some(), FACE + 8.0, 0.0);
+    let first = width(names[0].1).min(meta_w / 2.0);
+    let names_w = (meta_w - theme::width(&rest, 14.0, Normal)).max(first);
+    let (mut room, mut links) = (names_w, Row::new());
     for (n, (id, name)) in names.iter().enumerate() {
         let dot = either(n > 0, DOT, "");
         let left = room - width(dot);
@@ -219,7 +221,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         art: wrap(art, Mode::Glow),
         kind: release_kind(album),
         title: &album.name,
-        meta: across![0; lead, sub(rest, 14.0)].into(),
+        meta: across![0; lead, ell(rest, meta_w - names_w + room, 14.0, Normal).color(SUB)].into(),
         color: head_color(app, &album.cover),
         tools: vec![heart, dots, horizontal().into()],
     };

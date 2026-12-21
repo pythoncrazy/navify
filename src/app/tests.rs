@@ -3042,6 +3042,25 @@ fn a_long_album_artist_keeps_the_album_facts_in_the_header() {
 }
 
 #[test]
+fn the_album_header_keeps_the_artist_in_a_narrow_pane() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let name = "Long artist name ".repeat(4);
+    let album = json!({"id": "al", "name": "A", "artist": name, "songCount": 24, "duration": 5000, "year": 2000});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let mut ui = window_ui(&a);
+    let (facts, at) = text_with(&mut ui, crate::pages::DOT);
+    let (artist, by) = text_with(&mut ui, "Long artist");
+    let ink = crate::theme::width(&facts, 14.0, iced::font::Weight::Normal);
+    assert!(
+        by.y == at.y && by.x < at.x,
+        "{artist} {by:?} {facts} {at:?}"
+    );
+    assert!(at.x + ink <= pane_right(&a), "{facts} {at:?}");
+}
+
+#[test]
 fn more_by_names_the_artist_of_the_shown_albums() {
     let mut a = test_app();
     a.cfg.settings.window = (1280.0, 2000.0);
