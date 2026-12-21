@@ -3091,6 +3091,40 @@ fn a_large_track_number_stays_left_of_the_title() {
 }
 
 #[test]
+fn a_home_shelf_above_the_view_shows_when_the_page_scrolls_up_in_one_step() {
+    use crate::pages::SCROLL_STEP;
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    put(
+        &mut a,
+        "home",
+        [albums(0..8), albums(8..16), vec![], vec![]],
+    );
+    put(&mut a, "lib", lib(vec![], vec![]));
+    let _ = a.update(Message::Nav("home".into()));
+    let mut ui = window_ui(&a);
+    let page = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Scrollable { id, bounds, .. } if id == Some(&crate::view::SCROLL.into()) => {
+            Some(bounds)
+        }
+        _ => None,
+    });
+    let (page, view) = (page.expect("the page"), a.scroll().1);
+    let [first, second] = ["Recently played", "Recently added"]
+        .map(|title| ui.find(title).expect("a shelf").bounds().y - page.y);
+    let bottom = second - 40.0;
+    let step = ((bottom - 1.0) / SCROLL_STEP).floor() * SCROLL_STEP;
+    let stored = step + SCROLL_STEP - 1.0;
+    assert!(
+        first < stored - (bottom - first) - 40.0,
+        "{first} {bottom} {stored}"
+    );
+    drop(ui);
+    a.scrolls.insert("home".into(), (stored, view));
+    assert!(window_ui(&a).find("Recently played").is_ok(), "{stored}");
+}
+
+#[test]
 fn the_full_screen_cover_stays_square_in_a_small_window() {
     use iced_test::selector::Candidate;
     let mut a = test_app();
