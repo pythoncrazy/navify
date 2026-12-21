@@ -309,8 +309,7 @@ pub fn login(app: &App) -> El<'_> {
     });
     let flip = || act(|a| a.login.remember = !a.login.remember);
     let switch = theme::switch(login.remember, flip());
-    let remember = across![12; switch, txt("Remember password", 14.0)];
-    let remember = btn(remember, flip());
+    let remember = btn(across![12; switch, txt("Remember password", 14.0)], flip());
     let submit = (!login.busy).then(|| task(App::submit_login));
     let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
     let label = label.color(BG).center().width(Fill);

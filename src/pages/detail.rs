@@ -332,8 +332,7 @@ fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
         return container(more).padding([16.0, PAD]).into();
     }
     let title = bold("Find songs for your playlist", 24.0).width(Fill);
-    let close = act(|a| a.song_finder = None);
-    let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), close));
+    let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), act(|a| a.song_finder = None)));
     let field = song_finder(app, "plmore", 4.0).width(360);
     let width = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
     let count = either(finder_text(app).is_empty(), 0, 10);
