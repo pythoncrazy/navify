@@ -208,8 +208,8 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
 fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El<'a> {
     let all = app.popular_all;
     let width = app.main_w() - 2.0 * PAD;
-    let cut = latest.map_or(0.0, |_| 3.0 * (width + PAD) / artist_columns(app));
-    let room = width - cut;
+    let latest_width = latest.map_or(0.0, |_| 3.0 * (width + PAD) / artist_columns(app));
+    let room = width - latest_width;
     let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
     let shown = &songs[..songs.len().min(either(all, 10, 5))];
     let mut columns = columns(app, false, false, shown, 0);
@@ -225,14 +225,14 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let popular = down![18; heading("Popular", None), down![0; rows, more]];
     let latest = latest.map(|album| {
         let size = app.grid().1 - 24.0;
-        let name = ell(&*album.name, cut - size - 40.0, 16.0, Bold);
+        let name = ell(&*album.name, latest_width - size - 40.0, 16.0, Bold);
         let lines = down![4; name, sub(year_kind(album), 14.0)];
         let line = across![16; cover(app, &album.cover, size, false), lines];
         let card = press(line, 12, theme::track(), go("album", &album.id));
         let card = container(card.width(Fill)).padding([0.0, PAD - 12.0]);
         down![8; heading("Latest release", None), card].width(Fill)
     });
-    let popular = popular.width(width + PAD + right - cut);
+    let popular = popular.width(width + PAD + right - latest_width);
     row![popular, latest].padding(padding::top(5)).into()
 }
 
@@ -279,7 +279,8 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
 
 fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
     let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
-    let key = format!("b{}:{}", (width / 51.6).round(), artist.cover);
+    let aspect = (width / (ABOUT_HEIGHT / 10.0)).round();
+    let key = format!("b{aspect}:{}", artist.cover);
     let photo = app.image(&key, LARGE);
     let photo = photo.map(|handle| wide_photo(handle, ABOUT_HEIGHT, 8.0));
     let shadow = theme::gradient(PI, CLEAR, BG.scale_alpha(0.7));
