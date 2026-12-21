@@ -6,7 +6,7 @@ const SEARCH_DELAY: f32 = 0.12;
 #[derive(Default)]
 pub(super) struct Warm {
     pub(super) aim: Option<String>,
-    pub(super) opened: Option<String>,
+    pub(super) opened: Option<(String, Id)>,
     pub(super) cursor: u64,
     pub(super) timer: Timer,
 }
@@ -28,7 +28,7 @@ impl App {
         self.recording = None;
         let route = self.history[self.history_at].clone();
         self.warm.aim.take_if(|aim| *aim != route);
-        if self.warm.timer.is_some() && self.warm.opened.as_ref() != Some(&route) {
+        if self.warm.timer.is_some() && self.warm.opened.as_ref().is_none_or(|o| o.0 != route) {
             (self.warm.timer, self.warm.opened) = (None, None);
         }
         let (offset, height) = self.scroll();

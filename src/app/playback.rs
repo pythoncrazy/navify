@@ -579,15 +579,16 @@ impl App {
         let first = mode == 0 && self.shuffle.is_none();
         let aim = self.warm.aim.as_ref().filter(|_| first);
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
-        if self.warm.opened.as_ref() == Some(target) {
-            return None;
-        }
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
         let (songs, _) = self.songs_of(artist.as_deref().unwrap_or(key))?;
         let kept = self.kept();
         let song = songs.iter().skip(row).find(|s| kept(s));
         let song = song.filter(|s| s.url.is_empty())?;
-        let (track, target) = (self.track(song), Some(target.clone()));
+        let target = Some((target.clone(), song.id.clone()));
+        if self.warm.opened == target {
+            return None;
+        }
+        let track = self.track(song);
         self.warm.aim.take_if(|_| on_row);
         self.warm.opened.clone_from(&target);
         let open = move |a: &mut App| {

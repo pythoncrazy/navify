@@ -6273,3 +6273,14 @@ fn a_playlist_sort_or_filter_keeps_the_selected_songs() {
         (Some((MIX.into(), 0)), [0].into())
     );
 }
+
+#[tokio::test]
+async fn a_hover_opens_the_song_that_a_reload_puts_under_the_pointer() {
+    let mut a = player_app();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    a.hover = Some("album:a1#1".into());
+    let _ = a.update(Message::Noop);
+    loaded(&mut a, "album:a1", (Album::default(), songs("xabc")));
+    let opened = a.warm.opened.as_ref().map(|(row, id)| (&**row, &**id));
+    assert_eq!(opened, Some(("album:a1#1", "a")));
+}
