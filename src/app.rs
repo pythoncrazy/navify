@@ -294,7 +294,7 @@ pub struct App {
     pub lyrics: LyricsLoad,
     search_stop: [Timer; 3],
     pub quick_text: Option<String>,
-    pub quick_row: usize,
+    pub quick_pick: Option<(usize, String)>,
 
     pub panel: u8,
     drag: Option<u8>,

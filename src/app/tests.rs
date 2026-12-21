@@ -1234,7 +1234,7 @@ fn quick_search_folds_the_playlist_names() {
     put(&mut a, "lib", lib(vec![cafe], vec![]));
     put(&mut a, "search:cafe", Trio::default());
     a.quick_text = Some("cafe".into());
-    let found = crate::pages::quick(&a);
+    let (found, _) = crate::pages::quick(&a);
     assert_eq!(found.first().map(|f| f.name), Some("Café Jazz"));
 }
 
@@ -4247,7 +4247,7 @@ async fn the_quick_search_keeps_the_chosen_row_in_view_in_a_small_window() {
         }
         let top = row as f32 * crate::view::dialog::QUICK_ROW - at.0;
         let bottom = top + crate::view::dialog::QUICK_ROW;
-        assert_eq!(a.quick_row, row);
+        assert_eq!(crate::pages::quick(&a).1, row);
         assert!(
             top.round() >= 0.0 && bottom.round() <= view.height.round(),
             "{row} {top} {view:?}"
@@ -6283,4 +6283,18 @@ async fn a_hover_opens_the_song_that_a_reload_puts_under_the_pointer() {
     loaded(&mut a, "album:a1", (Album::default(), songs("xabc")));
     let opened = a.warm.opened.as_ref().map(|(row, id)| (&**row, &**id));
     assert_eq!(opened, Some(("album:a1#1", "a")));
+}
+
+#[test]
+fn the_quick_search_keeps_the_chosen_album_when_the_list_changes() {
+    let mut a = test_app();
+    let home = |ids: [&str; 3]| {
+        let albums = ids.map(|id| json!({"id": id, "name": id}));
+        [item::<Vec<Album>>(json!(albums)), vec![], vec![], vec![]]
+    };
+    put(&mut a, "home", home(["Zero", "One", "Two"]));
+    send(&mut a, [key("C+K"), key("ArrowDown")]);
+    loaded(&mut a, "home", home(["Two", "Zero", "One"]));
+    let (rows, at) = crate::pages::quick(&a);
+    assert_eq!(rows[at].name, "One");
 }

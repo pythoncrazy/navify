@@ -58,8 +58,8 @@ fn close_and(app: &mut App, message: Option<Message>) -> iced::Task<Message> {
 }
 
 fn quick_search(app: &App) -> El<'_> {
-    let rows = pages::quick(app);
-    let chosen = rows.get(app.quick_row);
+    let (rows, at) = pages::quick(app);
+    let chosen = rows.get(at);
     let chosen = chosen.map(|found| (found.open.clone(), found.play.clone()));
     let submit = task(move |a| {
         let chosen = chosen.clone();
@@ -89,7 +89,7 @@ fn quick_search(app: &App) -> El<'_> {
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
     let width = (app.view_size().0 - 32.0).min(722.0);
-    let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_row, width - 47.0));
+    let rows = rows.map(|(n, found)| quick_row(app, found, n == at, width - 47.0));
     let list = Column::with_children(rows.chain(none)).width(width - 16.0);
     let list = scroll(list).id("quick list");
     let head = down![16; field, container(hints).padding([0, 16])];

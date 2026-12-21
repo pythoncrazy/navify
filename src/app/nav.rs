@@ -117,7 +117,7 @@ impl App {
             _ => self.quick_text.get_or_insert_default(),
         };
         field.clone_from(&text);
-        (self.search_stop[i], self.quick_row) = (None, 0);
+        (self.search_stop[i], self.quick_pick) = (None, None);
         let top = (i == 2).then(|| scroll_list("quick list", 0.0));
         let query = text.trim();
         if i > 0 && query.is_empty() {
