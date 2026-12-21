@@ -133,3 +133,42 @@ fn a_blit_of_two_channels_at_a_time_gives_the_bytes_of_one_channel_at_a_time() {
         assert!(old == new, "{opacity}");
     }
 }
+
+#[test]
+fn a_flat_path_in_the_rows_of_the_clip_area_gives_the_same_pixels() {
+    use crate::core::{border, renderer::Quad};
+    let mut seed = 10u32;
+    let mut next = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % below
+    };
+    for case in 0..600 {
+        let scale = [1.0, 1.25, 1.5, 2.0, 1.1][case % 5];
+        let mut at = |below| next(below) as f32 + next(8) as f32 / 8.0;
+        let bounds = Rectangle::new(Point::new(at(30), at(30)), Size::new(at(40) + 4.0, at(40) + 4.0));
+        let radius = next(1 + bounds.width.min(bounds.height) as u32 / 2) as f32 + 0.5;
+        let quad = Quad {
+            bounds,
+            border: border::rounded(radius),
+            ..Quad::default()
+        };
+        let alpha = [1.0, 0.6][case % 2];
+        let color = Color::from_rgba(0.1, 0.7, 0.4, alpha).into();
+        let mut old = tiny_skia::Pixmap::new(96, 96).expect("frame");
+        old.data_mut().iter_mut().for_each(|b| *b = next(256) as u8);
+        let scale = Transformation::scale(scale);
+        let mut full = old.clone();
+        let frame = Rectangle::new(Point::ORIGIN, Size::new(96.0, 96.0));
+        crate::engine::draw_quad(&quad, &color, scale, &mut full.as_mut(), frame);
+        let (x, y) = (next(90) as f32, next(90) as f32);
+        let size = Size::new(1.0 + next(96 - x as u32) as f32, 1.0 + next(96 - y as u32) as f32);
+        let clip = Rectangle::new(Point::new(x, y), size);
+        let mut part = old.clone();
+        crate::engine::draw_quad(&quad, &color, scale, &mut part.as_mut(), clip);
+        for (i, pixel) in part.pixels().iter().enumerate() {
+            let inside = clip.contains(Point::new((i % 96) as f32, (i / 96) as f32));
+            let want = if inside { full.pixels()[i] } else { old.pixels()[i] };
+            assert!(*pixel == want, "case {case} {quad:?} {clip:?} pixel {i}");
+        }
+    }
+}
