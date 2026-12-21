@@ -478,15 +478,17 @@ fn panels(app: &App) -> Row<'_, Message> {
         grip.on_press(Message::Drag(Some(n)))
     };
     let panels = row![gap(), library::lib_panel(app), grip(0), main_page(app)];
-    let panel = match app.panel {
+    let panel = match app.side() {
         panel::PLAYING => pages::now_playing(app),
         panel::QUEUE => pages::queue_panel(app),
         panel::DEVICES => pages::device_panel(app),
         panel::ADD => pages::add_panel(app),
         _ => {
             let show = icon_btn(icon::LEFT, 16.0, Message::Panel(panel::PLAYING));
-            let show = container(tip(show, "Show Now Playing view", Left));
-            return panels.push(gap()).push(show.center_x(40).center_y(Fill));
+            let show = (app.panel == 0).then(|| tip(show, "Show Now Playing view", Left));
+            return panels
+                .push(gap())
+                .push(container(show).center_x(40).center_y(Fill));
         }
     };
     let panel = container(panel).width(app.right_w()).height(Fill);
@@ -500,7 +502,7 @@ fn corners(app: &App) -> El<'_> {
         down![0; pair(0, 1), vertical(), pair(2, 3)].width(width)
     };
     let gap = || Space::new().width(GAP);
-    let right = match app.panel {
+    let right = match app.side() {
         0 => container(corners(48.0)).width(40).clip(true),
         _ => container(corners(app.right_w())),
     };

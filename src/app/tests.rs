@@ -3061,6 +3061,19 @@ fn the_album_header_keeps_the_artist_in_a_narrow_pane() {
 }
 
 #[test]
+fn the_right_panel_gives_way_to_the_page_in_a_small_window() {
+    for (zoom, shown) in [(1.0, true), (1.1, false), (1.5, false)] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        a.panel = panel::QUEUE;
+        let mut ui = window_ui(&a);
+        assert_eq!(ui.find("Recently played").is_ok(), shown, "{zoom}");
+        assert!(ui.find("Show Now Playing view").is_err(), "{zoom}");
+        assert!(a.pane_w() >= 360.0, "{zoom} {}", a.pane_w());
+    }
+}
+
+#[test]
 fn more_by_names_the_artist_of_the_shown_albums() {
     let mut a = test_app();
     a.cfg.settings.window = (1280.0, 2000.0);

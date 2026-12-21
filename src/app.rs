@@ -743,7 +743,7 @@ impl App {
                 matches!(event, Event::Mouse(ButtonReleased(_))).then(|| task(App::drop_queue_row))
             })
         });
-        let lyrics = self.route == "lyrics" || self.panel == panel::PLAYING;
+        let lyrics = self.route == "lyrics" || self.side() == panel::PLAYING;
         let visible = self.playing && !self.hidden && !self.full && lyrics;
         let wait = || crate::pages::lyric_wait(self);
         let tick = visible.then(wait).flatten().map(|ms| {
