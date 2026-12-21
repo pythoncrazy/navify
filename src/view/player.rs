@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) const BAR: f32 = 72.0;
+const OFF: Color = Color { a: 0.3, ..SUB };
 
 fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message) -> El<'a> {
     let dot = theme::block(4, 4, ACCENT, 2.0);
@@ -23,10 +24,9 @@ fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
 }
 
 fn progress(app: &App, duration: f32) -> El<'_> {
-    let length = duration.max(1.0);
+    let (known, length) = (duration > 0.0, duration.max(1.0));
     let remaining = app.cfg.settings.remaining;
     let build = move |position: f32| -> El<'_> {
-        let known = duration > 0.0;
         let now = either(known, position.min(length), position);
         let position = either(known, now, 0.0);
         let (sign, total) = either(remaining && known, ("-", length - position), ("", duration));
@@ -57,8 +57,7 @@ fn progress(app: &App, duration: f32) -> El<'_> {
 
 fn controls(app: &App) -> El<'_> {
     let song = app.current_song();
-    let glyph =
-        |glyph| icon(glyph, 16.0).color_maybe(song.is_none().then_some(SUB.scale_alpha(0.3)));
+    let glyph = |glyph| icon(glyph, 16.0).color_maybe(song.is_none().then_some(OFF));
     let play = icon(either(app.playing, icon::PAUSE, icon::PLAY), 16.0);
     let style = theme::solid([either(song.is_some(), TEXT, tint(0.3)); 3], BG);
     let play = square(play.color(BG).center(), 32.0, style, Message::Toggle);
@@ -132,7 +131,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
     let full = match app.full || song.is_some() {
         true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
-        false => El::from(container(full.color(SUB.scale_alpha(0.3))).center(32)),
+        false => El::from(container(full.color(OFF)).center(32)),
     };
     across![0; pages, device, mute, volume, Space::new().width(8), full].into()
 }
