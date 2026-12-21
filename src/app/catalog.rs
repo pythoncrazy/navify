@@ -438,12 +438,11 @@ impl App {
                 Err(e) => {
                     a.lyrics.status = format!("Could not load the lyrics. {e}");
                     a.lyrics.head.clear();
-                    let mut renew = None;
-                    if is_expired(&e) {
+                    let renew = is_expired(&e).then(|| {
                         a.index_due = Some(Instant::now());
-                        renew = a.renew_session("lib".into(), sent);
-                    }
-                    return batch![remove(part), renew];
+                        a.renew_session("lib".into(), sent)
+                    });
+                    return batch![remove(part), renew.flatten()];
                 }
             };
             let (start, songs) = (start + rows, songs + found);
