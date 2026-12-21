@@ -23,6 +23,7 @@ pub struct Columns {
     pub(super) number: f32,
     length: f32,
     has_numbers: bool,
+    plays: bool,
 }
 
 pub(super) fn in_album(app: &App) -> bool {
@@ -63,6 +64,7 @@ pub(super) fn columns(
         number,
         length,
         has_numbers,
+        plays,
     }
 }
 
@@ -84,7 +86,8 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
         false => container(label),
     });
     let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(90);
-    let plays = (settings.plays && !is_album).then(|| sub("Plays", 14.0).width(64).align_x(Right));
+    let plays = sub("Plays", 14.0).width(64).align_x(Right);
+    let plays = columns.plays.then_some(plays);
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", columns.added),
         settings.ratings.then(star), plays, clock.padding(padding::right(32))
@@ -180,7 +183,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
             square(star, 18.0, style, rate(song, rating, n)).into()
         }))
     });
-    let count = (settings.plays && !is_popular && !is_album).then(|| plays(64.0));
+    let count = columns.plays.then(|| plays(64.0));
     let heart = hot || starred && key != "liked";
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
