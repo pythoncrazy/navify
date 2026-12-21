@@ -43,6 +43,7 @@ const HEAD: f32 = 54.0;
 const TITLE_BAR: f32 = 64.0;
 pub const SCROLL_STEP: f32 = 224.0;
 const CARD_TEXT: f32 = 52.0;
+const SHELF_GAP: f32 = 40.0;
 const LIKED: Color = color!(0x5038a0);
 pub const DOT: &str = " \u{2022} ";
 pub const LIB_SORTS: [&str; 3] = ["Custom order", "Alphabetical", "Creator"];
@@ -328,15 +329,17 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     if loads && let Some(state) = load_state(app, &app.key_of(route)) {
         return (state, None);
     }
-    let mut header = None;
+    let list = track_list(app);
+    let header = list.as_ref().map(|(page, songs, columns)| {
+        (
+            page.title,
+            page.color,
+            (!songs.is_empty()).then_some(*columns),
+        )
+    });
     let page = match kind {
         "home" => home(app),
-        "album" | "playlist" | "liked" | "songs" => track_list(app).map(|list| {
-            let (page, songs, columns) = &list;
-            let columns = (!songs.is_empty()).then_some(*columns);
-            header = Some((page.title, page.color, columns));
-            detail(app, list)
-        }),
+        "album" | "playlist" | "liked" | "songs" => list.map(|list| detail(app, list)),
         "artist" => artist(app),
         "discography" => discography(app).map(centered),
         "search" | "genres" => search(app, arg).map(centered),
@@ -392,12 +395,6 @@ fn home_tile<'a>(app: &'a App, (name, id, route): Tile<'a>, size: Size) -> El<'a
 }
 
 fn home<'a>(app: &'a App) -> Option<El<'a>> {
-    const TITLES: [(&str, &str); 4] = pairs! {
-        "Recently played" => "recent", "Recently added" => "newest", "Most played" => "frequent",
-        "Random picks" => "random"
-    };
-    const SPACING: f32 = 40.0;
-    type Cards<'a> = Box<dyn ExactSizeIterator<Item = El<'a>> + 'a>;
     let home = app.data::<Home>("home")?;
     let (recent, playlists) = (&home[0], playlists(app));
     let liked = ("Liked Songs", None, "liked".to_string());
@@ -422,6 +419,18 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     });
     let tiles = Column::with_children(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
+    let shelf_y = PAD + line_count as f32 * (size.height + gap) - gap + 16.0 + SHELF_GAP;
+    let body = down![SHELF_GAP; tiles].extend(home_shelves(app, home, shelf_y));
+    let top = theme::dim(theme::limit(color, theme::HEAD));
+    Some(fade(top, 256.0, body.padding([PAD, 16.0])))
+}
+
+fn home_shelves<'a>(app: &'a App, home: &'a Home, mut shelf_y: f32) -> Vec<El<'a>> {
+    const TITLES: [(&str, &str); 4] = pairs! {
+        "Recently played" => "recent", "Recently added" => "newest", "Most played" => "frequent",
+        "Random picks" => "random"
+    };
+    type Cards<'a> = Box<dyn ExactSizeIterator<Item = El<'a>> + 'a>;
     let (columns, width) = app.grid();
     let full_height = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
     let (top, height) = app.list_window(0.0);
@@ -431,21 +440,19 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let cards: Cards = Box::new(cards.map(|a| album_card(app, a, a.artist.as_ref())));
         (title, Some(format!("albums:{sort}")), cards)
     });
-    let own = playlists.iter().take(columns);
+    let own = playlists(app).iter().take(columns);
     let own: Cards = Box::new(own.map(|p| playlist_card(app, p)));
-    let mut body = down![SPACING; tiles];
-    let mut shelf_y = PAD + line_count as f32 * (size.height + gap) - gap + 16.0 + SPACING;
+    let mut shelves = Vec::new();
     for (title, all, cards) in albums.chain([("Your playlists", None, own)]) {
         let height = either(cards.len() == 0, 0.0, full_height);
-        body = if near.contains(&shelf_y) {
-            body.push(shelf(app, title, all, cards))
+        shelves.push(if near.contains(&shelf_y) {
+            shelf(app, title, all, cards)
         } else {
-            body.push(Space::new().height(height))
-        };
-        shelf_y += height + SPACING;
+            Space::new().height(height).into()
+        });
+        shelf_y += height + SHELF_GAP;
     }
-    let top = theme::dim(theme::limit(color, theme::HEAD));
-    Some(fade(top, 256.0, body.padding([PAD, 16.0])))
+    shelves
 }
 
 fn initial(name: &str) -> (char, Color) {

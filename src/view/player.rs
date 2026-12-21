@@ -114,6 +114,17 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let free = either(has_device, free, free + 36.0);
     let device = glyph(icon::DEVICE);
     let device = has_device.then(|| panel_btn(device, panel::DEVICES, "Connect to a device"));
+    let label = either(app.full, "Exit full screen", "Full screen");
+    let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
+    let full = match app.full || song.is_some() {
+        true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
+        false => El::from(container(full.color(OFF)).center(32)),
+    };
+    let tools = across![0; pages, device].extend(volume_tools(app, free));
+    tools.push(Space::new().width(8)).push(full).into()
+}
+
+fn volume_tools(app: &App, width: f32) -> [El<'_>; 2] {
     let volume = either(app.muted, 0.0, app.volume);
     let speaker = match volume {
         0.5.. => icon::VOL2,
@@ -124,22 +135,16 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let unmute = Message::Volume(either(app.volume > 0.0, app.volume, loud));
     let mute = act(|a| a.muted = true);
     let (label, mute) = either(volume == 0.0, ("Unmute", unmute), ("Mute", mute));
-    let mute = bar_btn(glyph(speaker), false, label, mute);
+    let mute = bar_btn(icon(speaker, 16.0), false, label, mute);
     let drag = |v| act(move |a| (a.volume, a.muted) = (v, false));
     let volume = slider(0.0..=1.0, volume, drag).step(0.01f32);
     let volume = volume.on_release(task(|a| a.update(Message::Volume(a.volume))));
-    let volume = volume.width(free.clamp(16.0, 93.0)).style(theme::seek);
+    let volume = volume.width(width.clamp(16.0, 93.0)).style(theme::seek);
     let volume = mouse_area(volume).on_scroll(|delta| match delta {
         ScrollDelta::Lines { y, .. } => Message::Step(true, y.clamp(-1.0, 1.0)),
         ScrollDelta::Pixels { y, .. } => Message::Step(true, y.clamp(-60.0, 60.0) / 60.0),
     });
-    let label = either(app.full, "Exit full screen", "Full screen");
-    let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
-    let full = match app.full || song.is_some() {
-        true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
-        false => El::from(container(full.color(OFF)).center(32)),
-    };
-    across![0; pages, device, mute, volume, Space::new().width(8), full].into()
+    [mute, volume.into()]
 }
 
 pub(super) fn player_bar(app: &App) -> El<'_> {

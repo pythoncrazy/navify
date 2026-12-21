@@ -260,19 +260,40 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
 
 fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let name = app.playlist_name.trim();
-    let editor = app.playlist_description.as_ref().expect("an open editor");
     let public = app.playlist_public;
     let save = (!name.is_empty()).then(|| {
+        let editor = app.playlist_description.as_ref().expect("an open editor");
         let description = editor.text().trim().to_string();
         Message::EditPlaylist(id.into(), name.into(), description, public)
     });
+    let fields = playlist_fields(app, save.clone());
+    let art = app.playlist(id).map_or("", |p| &*p.cover);
+    let art = cover(app, art, 180.0, false);
+    let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
+    let top = down![24; head, row![art, fields].spacing(16).padding(padding::right(9))];
+    let glyph = either(public, icon::LOCK, icon::GLOBE);
+    let label = either(public, "Make private", "Make public");
+    let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
+    let flip = act(|a| a.playlist_public ^= true);
+    let pill = theme::pill_btn(label, flip.clone()).padding(Padding::new(6.0).left(11).right(15));
+    let flip = layer_btn(pill, flip, 500.0);
+    let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
+    let buttons = across![0; grow(flip, 0.0), horizontal(), answer(("Save", save), white, BG, 32)];
+    let body = down![8; top, buttons.padding(padding::right(9))].width(524);
+    let body = body.padding(Padding::new(24.0).top(22).right(15));
+    container(body).style(fill(MENU, 8.0)).into()
+}
+
+fn playlist_fields(app: &App, save: Option<Message>) -> El<'_> {
+    let editor = app.playlist_description.as_ref().expect("an open editor");
+    let error = save
+        .is_none()
+        .then(|| txt("Enter a name.", 12.0).color(theme::ERR));
     let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
     let name = text_input("Add a name", &app.playlist_name).id(LAYER);
     let name = name.on_input(|name| act(move |a| a.playlist_name.clone_from(&name)));
-    let name = name.on_submit_maybe(save.clone()).style(style);
+    let name = name.on_submit_maybe(save).style(style);
     let name = name.padding(11).size(14);
-    let error = || txt("Enter a name.", 12.0).color(theme::ERR);
-    let error = save.is_none().then(error);
     let edit = |action: text_editor::Action| {
         act(move |a| {
             let editor = a.playlist_description.as_mut().expect("an open editor");
@@ -293,20 +314,5 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let description = text_editor(editor).id(LAYER).on_action(edit);
     let description = description.placeholder("Add an optional description");
     let description = description.height(124).padding(8).size(14).style(style);
-    let fields = down![16; down![6; name, error], description];
-    let art = app.playlist(id).map_or("", |p| &*p.cover);
-    let art = cover(app, art, 180.0, false);
-    let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
-    let top = down![24; head, row![art, fields].spacing(16).padding(padding::right(9))];
-    let glyph = either(public, icon::LOCK, icon::GLOBE);
-    let label = either(public, "Make private", "Make public");
-    let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
-    let flip = act(|a| a.playlist_public ^= true);
-    let pill = theme::pill_btn(label, flip.clone()).padding(Padding::new(6.0).left(11).right(15));
-    let flip = layer_btn(pill, flip, 500.0);
-    let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
-    let buttons = across![0; grow(flip, 0.0), horizontal(), answer(("Save", save), white, BG, 32)];
-    let body = down![8; top, buttons.padding(padding::right(9))].width(524);
-    let body = body.padding(Padding::new(24.0).top(22).right(15));
-    container(body).style(fill(MENU, 8.0)).into()
+    down![16; down![6; name, error], description].into()
 }

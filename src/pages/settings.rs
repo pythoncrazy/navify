@@ -4,6 +4,8 @@ use std::ops::RangeInclusive;
 
 const CONTROL: f32 = 271.0;
 const MIN_LABEL: f32 = 160.0;
+const COLUMN: f32 = 836.0;
+const MARGIN: f32 = 32.0;
 
 pub(super) fn devices(app: &App) -> Vec<(String, String)> {
     let found = app.data::<Vec<(String, String)>>("devices");
@@ -135,14 +137,40 @@ pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message
 }
 
 pub(super) fn settings(app: &App) -> El<'_> {
-    let settings = &app.cfg.settings;
     let find = app.playlist_search.as_deref().unwrap_or_default();
     let mut form = Form {
         find: find.to_lowercase(),
         section: None,
         rows: Vec::new(),
-        narrow: app.pane_w() - 2.0 * 32.0 < MIN_LABEL + CONTROL,
+        narrow: app.pane_w() - 2.0 * MARGIN < MIN_LABEL + CONTROL,
     };
+    option_lines(app, &mut form);
+    shortcut_lines(app, &mut form);
+    server_lines(app, &mut form);
+    storage_lines(app, &mut form);
+    form.section = Some("About");
+    form.line("Version", sub(env!("CARGO_PKG_VERSION"), 14.0));
+    let search = |open| {
+        let open = icon_btn(icon::SEARCH, 16.0, open);
+        tip(open, "Search settings", tooltip::Position::Bottom)
+    };
+    let search = find_box(app, "Search settings", "setfind", 240.0, search);
+    let title = row![bold("Settings", 32.0), horizontal(), search]
+        .spacing(8)
+        .height(59);
+    let none = form.rows.is_empty().then(|| {
+        let none = format!("No settings match \"{find}\"");
+        note(none, 16.0, padding::top(PAD))
+    });
+    let body = down![0; title].extend(form.rows).push(none);
+    container(body.max_width(COLUMN))
+        .padding(MARGIN)
+        .center_x(Fill)
+        .into()
+}
+
+fn option_lines<'a>(app: &'a App, form: &mut Form<'a>) {
+    let settings = &app.cfg.settings;
     macro_rules! number {
         ($label:expr, $field:ident, $range:expr, $unit:expr) => {
             let number = number_box(settings.$field, $range, $unit, |s, v| s.$field = v);
@@ -227,7 +255,9 @@ pub(super) fn settings(app: &App) -> El<'_> {
     toggle! { "Show a notification when a new track starts", notify }
     toggle! { "Keep the computer awake while music plays", awake }
     toggle! { "Hide in the tray when you minimize the window", min_tray }
+}
 
+fn shortcut_lines<'a>(app: &'a App, form: &mut Form<'a>) {
     form.section = Some("Keyboard shortcuts");
     for &crate::app::KeyAction { id, label, .. } in &crate::app::KEYS {
         let recording = app.recording == Some(id);
@@ -244,7 +274,9 @@ pub(super) fn settings(app: &App) -> El<'_> {
     }
     let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
     form.line("Use the default shortcuts", reset);
+}
 
+fn server_lines<'a>(app: &'a App, form: &mut Form<'a>) {
     form.section = Some("Servers");
     for server in &app.cfg.servers {
         if !contains(&format!("{} {}", server.name, server.url), &form.find) {
@@ -252,14 +284,16 @@ pub(super) fn settings(app: &App) -> El<'_> {
         }
         let is_active = app.cfg.active.as_ref() == Some(&server.id);
         let pill_w = theme::width("Log out", 14.0, Bold) + 2.0 * theme::PILL_X + 16.0;
-        let room = (app.pane_w() - 64.0).min(836.0) - either(is_active, pill_w, 0.0);
+        let room = (app.pane_w() - 2.0 * MARGIN).min(COLUMN) - either(is_active, pill_w, 0.0);
         let address = format!("{}{DOT}{}", server.user, server.url);
         let address = ell(address, room, 14.0, Normal).color(SUB);
         let info = down![2; ell(&*server.name, room, 14.0, Medium), address];
         let log_out = is_active.then(|| pill("Log out", Message::LogOut));
         form.push(across![0; info.width(Fill), log_out].height(56));
     }
+}
 
+fn storage_lines<'a>(app: &'a App, form: &mut Form<'a>) {
     form.section = Some("Storage");
     let megabytes = |bytes: u64| bytes as f32 / 1_048_576.0;
     let disk = megabytes(app.data::<u64>("disk").copied().unwrap_or(0));
@@ -276,23 +310,6 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let paste = task(move |_| iced::clipboard::read().map(apply));
     let label = "Copy the settings to the clipboard, or paste them";
     form.line(label, across![8; pill("Copy", copy), pill("Paste", paste)]);
-
-    form.section = Some("About");
-    form.line("Version", sub(env!("CARGO_PKG_VERSION"), 14.0));
-    let search = |open| {
-        let open = icon_btn(icon::SEARCH, 16.0, open);
-        tip(open, "Search settings", tooltip::Position::Bottom)
-    };
-    let search = find_box(app, "Search settings", "setfind", 240.0, search);
-    let title = row![bold("Settings", 32.0), horizontal(), search]
-        .spacing(8)
-        .height(59);
-    let none = form.rows.is_empty().then(|| {
-        let none = format!("No settings match \"{find}\"");
-        note(none, 16.0, padding::top(PAD))
-    });
-    let body = down![0; title].extend(form.rows).push(none).max_width(836);
-    container(body).padding(32).center_x(Fill).into()
 }
 
 const FORM_WIDTH: f32 = 324.0;

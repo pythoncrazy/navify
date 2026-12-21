@@ -64,7 +64,7 @@ fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
 }
 
 fn lyrics_preview<'a>(app: &'a App, song: &'a Song) -> Option<El<'a>> {
-    let (lyrics, line, ..) = lyric_place(app, song)?;
+    let LyricPlace { lyrics, line, .. } = lyric_place(app, song)?;
     let lines = lyrics.lines[line.unwrap_or(0)..].iter();
     let lines = lines.filter(|(_, text)| !text.is_empty()).take(3);
     let color = head_color(app, &song.cover);
