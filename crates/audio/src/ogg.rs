@@ -25,7 +25,15 @@ const INFO: FormatInfo = FormatInfo {
     short_name: "ogg",
     long_name: "Ogg",
 };
-const MAX_PAGE: u64 = 27 + 255 + 255 * 255;
+const HEAD: usize = 27;
+const VERSION: usize = 4;
+const FLAGS: usize = 5;
+const GRANULE: usize = 6;
+const SERIAL: usize = 14;
+const SEQUENCE: usize = 18;
+const CHECKSUM: usize = 22;
+const LACES: usize = 26;
+const MAX_PAGE: u64 = HEAD as u64 + 255 + 255 * 255;
 const MAX_PACKET: usize = 16 << 20;
 const MIN_TAGS_TO_SKIP: u64 = 128 << 10;
 const CONTINUED: u8 = 1;
@@ -50,17 +58,17 @@ impl Page {
         loop {
             self.ends.clear();
             let (start, mut head) = next_head(reader)?;
-            let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
+            let laces = reader.read_boxed_slice_exact(usize::from(head[LACES]))?;
             let len = laces.iter().map(|&n| usize::from(n)).sum();
             self.data.resize(len, 0);
             reader.read_buf_exact(&mut self.data)?;
-            let sum = number(&head, 22);
-            head[22..26].fill(0);
+            let sum = number(&head, CHECKSUM);
+            head[CHECKSUM..LACES].fill(0);
             let mut crc = Crc32::new(0);
             for part in [&head, &*laces, &self.data] {
                 crc.process_buf_bytes(part);
             }
-            if crc.crc() != sum || head[4] != 0 || head[5] > 7 {
+            if crc.crc() != sum || head[VERSION] != 0 || head[FLAGS] > CONTINUED | FIRST | LAST {
                 reader.seek_buffered(start + 4);
                 continue;
             }
@@ -69,9 +77,9 @@ impl Page {
                 end += usize::from(lace);
                 (lace < 255).then_some(end)
             }));
-            self.flags = head[5];
-            self.granule = i64::from(number(&head, 10)) << 32 | i64::from(number(&head, 6));
-            (self.serial, self.sequence) = (number(&head, 14), number(&head, 18));
+            let granule = head[GRANULE..GRANULE + 8].try_into().expect("eight bytes");
+            (self.flags, self.granule) = (head[FLAGS], i64::from_le_bytes(granule));
+            (self.serial, self.sequence) = (number(&head, SERIAL), number(&head, SEQUENCE));
             return Ok(());
         }
     }
@@ -441,8 +449,8 @@ fn go_to(reader: &mut MediaSourceStream<'_>, pos: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn next_head(reader: &mut impl ReadBytes) -> io::Result<(u64, [u8; 27])> {
-    let mut head = [0; 27];
+fn next_head(reader: &mut impl ReadBytes) -> io::Result<(u64, [u8; HEAD])> {
+    let mut head = [0; HEAD];
     reader.read_buf_exact(&mut head[..4])?;
     while !head.starts_with(b"OggS") {
         head.copy_within(1..4, 0);
@@ -523,11 +531,11 @@ fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Opt
     if left < MIN_TAGS_TO_SKIP {
         return Ok(None);
     }
-    let matches = |head: &[u8]| head[4] == 0 && number(head, 14) == serial;
+    let matches = |head: &[u8]| head[VERSION] == 0 && number(head, SERIAL) == serial;
     let (at, head) = next_head(reader)?;
-    let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
+    let laces = reader.read_boxed_slice_exact(usize::from(head[LACES]))?;
     let full = !laces.is_empty() && laces.iter().all(|&n| n == 255);
-    if at != start || !matches(&head) || head[5] != 0 || !full {
+    if at != start || !matches(&head) || head[FLAGS] != 0 || !full {
         return Ok(None);
     }
     if reader.read_u64()? != u64::from_le_bytes(*b"OpusTags") {
@@ -549,19 +557,19 @@ fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Opt
         tags_len += 4 + next;
     }
     let pages = 2 + tags_len.saturating_sub(page_len) / (255 * 255);
-    let offset = tags_len + tags_len / 255 + 1 + 27 * pages;
-    if tags_len < page_len || offset < MIN_TAGS_TO_SKIP || offset + 27 > left {
+    let offset = tags_len + tags_len / 255 + 1 + HEAD as u64 * pages;
+    if tags_len < page_len || offset < MIN_TAGS_TO_SKIP || offset + HEAD as u64 > left {
         return Ok(None);
     }
     reader.seek(SeekFrom::Start(start + offset))?;
     let mut scan = ScopedStream::new(reader, MAX_PAGE);
     let (audio, first) = loop {
         let (at, head) = next_head(&mut scan)?;
-        if !matches(&head) || head[5] != CONTINUED {
+        if !matches(&head) || head[FLAGS] != CONTINUED {
             break (at, head);
         }
     };
-    let next = number(&head, 18).wrapping_add((tags_len / page_len) as u32 + 1);
-    let is_next = matches(&first) && first[5] & !LAST == 0 && number(&first, 18) == next;
+    let next = number(&head, SEQUENCE).wrapping_add((tags_len / page_len) as u32 + 1);
+    let is_next = matches(&first) && first[FLAGS] & !LAST == 0 && number(&first, SEQUENCE) == next;
     Ok(is_next.then_some(audio))
 }
