@@ -112,7 +112,8 @@ pub(super) fn folders(app: &App) -> El<'_> {
             return line(icon::FOLDER, &song.title, "", go("folder", &song.id));
         }
         if song.url.is_empty() {
-            return track(app, song, n, key, columns);
+            let shown = n + 1 - songs[..n].iter().filter(|s| s.is_dir).count();
+            return track(app, song, (n, shown), key, columns);
         }
         let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
         line(icon::RADIO, &song.title, &song.url, play)

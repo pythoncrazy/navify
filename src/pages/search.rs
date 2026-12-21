@@ -215,7 +215,7 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
         let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
         let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
         let lyric = container(lyric).padding(padding::left(left).right(18).bottom(10));
-        down![0; track(app, song, n, words, columns), lyric].into()
+        down![0; track(app, song, (n, n + 1), words, columns), lyric].into()
     });
     let rows = Column::with_children(rows).padding([0.0, PAD]);
     down![0; table_head(app, columns, 16.0), rows].into()

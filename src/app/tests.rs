@@ -3177,6 +3177,24 @@ fn a_song_of_ten_hours_keeps_its_length_in_the_duration_column() {
 }
 
 #[test]
+fn folder_track_numbers_count_only_the_songs() {
+    let mut a = test_app();
+    let dir = |id: &str| Song {
+        is_dir: true,
+        ..song(id)
+    };
+    let rows = vec![dir("d1"), dir("d2"), dir("d3"), song("one"), song("two")];
+    let _ = a.update(Message::Nav("folder:f".into()));
+    put(&mut a, "folder:f", ("F".to_string(), rows));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("1").is_ok() && ui.find("2").is_ok());
+    assert!(ui.find("4").is_err() && ui.find("5").is_err());
+    drop(ui);
+    let _ = a.update(Message::PlayAt("folder:f".into(), 4));
+    assert_eq!(playing(&a), "two");
+}
+
+#[test]
 fn a_large_track_number_stays_left_of_the_title() {
     let mut a = test_app();
     let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 120});

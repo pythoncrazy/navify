@@ -205,7 +205,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
             let bones = across![16; bone(16.0, 14.0, 4.0), bone(240.0, 14.0, 4.0)];
             return bones.padding([0.0, PAD + 16.0]).height(app.row_h()).into();
         };
-        let row = track(app, &songs[n], n, key, columns);
+        let row = track(app, &songs[n], (n, n + 1), key, columns);
         container(row).padding([0.0, PAD]).into()
     });
     let head = head.padding(padding::left(PAD + INDENT).right(PAD));
