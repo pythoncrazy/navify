@@ -66,9 +66,10 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
     let (settings, is_album) = (&app.cfg.settings, in_album(app));
     let label = |label, width: f32| (width > 0.0).then(|| sub(label, 14.0).width(width));
     let half = columns.title / 2.0 - 8.0;
-    let split = row![label("Title", half), label("Artist", half)].spacing(16);
-    let whole = row![label("Title", columns.title)];
-    let title = either(app.row_h() < COMPACT_ROW, split, whole);
+    let title = match app.row_h() < COMPACT_ROW {
+        true => row![label("Title", half), label("Artist", half)].spacing(16),
+        false => row![label("Title", columns.title)],
+    };
     let hidden = settings.hide_duration;
     let clock = (!hidden).then(|| icon(icon::CLOCK, 16.0).color(SUB));
     let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + columns.length));
@@ -136,8 +137,10 @@ pub fn track<'a>(
         btn(glyph, toggle).width(columns.number).into()
     } else {
         let number = either(columns.has_numbers, song.track as usize, shown);
-        let equalizer = icon(icon::EQ, 16.0);
-        let number = either(current && app.playing, equalizer, sub(number, 16.0));
+        let number = match current && app.playing {
+            true => icon(icon::EQ, 16.0),
+            false => sub(number, 16.0),
+        };
         let number = number.color(either(current, ACCENT, SUB));
         number.width(columns.number).center().into()
     };

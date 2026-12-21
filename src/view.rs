@@ -500,8 +500,10 @@ fn corners(app: &App) -> El<'_> {
         down![0; pair(0, 1), vertical(), pair(2, 3)].width(width)
     };
     let gap = || Space::new().width(GAP);
-    let closed = container(corners(48.0)).width(40).clip(true);
-    let right = either(app.panel == 0, closed, container(corners(app.right_w())));
+    let right = match app.panel {
+        0 => container(corners(48.0)).width(40).clip(true),
+        _ => container(corners(app.right_w())),
+    };
     let (library, page) = (corners(app.library_width()), corners(app.pane_w()));
     let panels = row![gap(), library, gap(), page, gap(), right].height(Fill);
     down![0; Space::new().height(TOP_BAR), panels, Space::new().height(PLAYER_BAR)].into()
