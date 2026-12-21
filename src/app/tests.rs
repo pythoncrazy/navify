@@ -1961,7 +1961,10 @@ async fn the_queue_panel_counts_the_hidden_songs() {
     let mut a = player_app();
     for (count, text) in [(102, "1 more song"), (103, "2 more songs")] {
         a.queue = vec![song("a"); count].into();
-        let mut panel = iced_test::simulator(crate::pages::queue_panel(&a));
+        let mut panel = ui(
+            window::Settings::default().size,
+            crate::pages::queue_panel(&a),
+        );
         panel.find(text).expect(text);
     }
 }
@@ -1978,7 +1981,10 @@ async fn now_playing_shows_the_first_song_next_with_repeat_all() {
     ]
     .into();
     (a.index, a.repeat) = (1, 1);
-    let mut panel = iced_test::simulator(crate::pages::now_playing(&a));
+    let mut panel = ui(
+        window::Settings::default().size,
+        crate::pages::now_playing(&a),
+    );
     panel.find("Next in queue").expect("the next song");
 }
 
@@ -2627,7 +2633,7 @@ async fn the_shortcuts_dialog_shows_the_plus_key() {
         .keys
         .insert("search".into(), "C+Shift++".into());
     send(&mut a, [key("C+/")]);
-    let mut dialog = iced_test::simulator(crate::view::view(&a));
+    let mut dialog = ui(window::Settings::default().size, crate::view::view(&a));
     dialog.find("+").expect("a keycap for the plus key");
 }
 
@@ -2642,8 +2648,7 @@ async fn a_key_press_ends_the_wheel_glide() {
     let _ = a.update(Message::Nav("songs".into()));
     let size = (1280.0, 800.0);
     a.cfg.settings.window = size;
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), size, a.view(window::Id::unique()));
+    let mut ui = ui(size, a.view(window::Id::unique()));
     let position = iced::Point::new(700.0, 500.0);
     ui.point_at(position);
     let delta = ScrollDelta::Lines { x: 0.0, y: -5.0 };
@@ -2670,7 +2675,7 @@ async fn a_key_press_closes_an_open_settings_list() {
     for key in [false, true] {
         a.cfg.settings.zoom = 1.0;
         let view = a.view(window::Id::unique());
-        let mut ui = iced_test::Simulator::with_size(Default::default(), size, view);
+        let mut ui = ui(size, view);
         let click = |ui: &mut iced_test::Simulator<_>, y| {
             let position = iced::Point::new(1056.0, y);
             ui.point_at(position);
@@ -2699,7 +2704,7 @@ async fn a_click_with_no_drag_starts_no_drag() {
     for (x, y) in [(312.0, 400.0), (1060.0, 308.0)] {
         for release in [false, true] {
             let view = a.view(window::Id::unique());
-            let mut ui = iced_test::Simulator::with_size(Default::default(), size, view);
+            let mut ui = ui(size, view);
             let position = iced::Point::new(x, y);
             ui.point_at(position);
             let up = release.then_some(ButtonReleased(Left));
@@ -2748,7 +2753,7 @@ async fn a_submenu_opens_level_with_its_item() {
     let mut label_y = Vec::new();
     for label in ["Add to playlist", "Rate"] {
         let view = a.view(window::Id::unique());
-        let mut ui = iced_test::Simulator::with_size(Default::default(), size, view);
+        let mut ui = ui(size, view);
         let bounds = ui.find(label).expect("a menu item").bounds();
         let position = bounds.center();
         ui.point_at(position);
@@ -2807,9 +2812,22 @@ async fn an_expired_session_during_the_lyrics_load_causes_a_new_login() {
     assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }
 
+fn ui<'a>(
+    size: impl Into<iced::Size>,
+    view: impl Into<crate::theme::El<'a>>,
+) -> iced_test::Simulator<'a, Message> {
+    let fonts = crate::theme::FONTS.map(Into::into).into();
+    let default_font = crate::theme::figtree(iced::font::Weight::Normal);
+    let settings = iced::Settings {
+        fonts,
+        default_font,
+        ..Default::default()
+    };
+    iced_test::Simulator::with_size(settings, size, view)
+}
+
 fn window_ui(a: &App) -> iced_test::Simulator<'_, Message> {
-    let view = a.view(window::Id::unique());
-    iced_test::Simulator::with_size(Default::default(), a.view_size(), view)
+    ui(a.view_size(), a.view(window::Id::unique()))
 }
 
 fn text_with(ui: &mut iced_test::Simulator<'_, Message>, start: &str) -> (String, iced::Rectangle) {
@@ -3225,6 +3243,28 @@ fn the_search_chips_wrap_in_a_narrow_pane() {
         let full = crate::theme::width(label, 14.0, Medium);
         let fits = at.width >= full.floor() && at.x + at.width <= pane_right(&a);
         assert!(fits && at.y + at.height <= head, "{label} {at:?} {head}");
+    }
+}
+
+#[test]
+fn the_disc_menu_opens_at_its_label() {
+    let mut a = test_app();
+    let artist = item::<Artist>(json!({"id": "ar", "name": "N"}));
+    let releases = item::<Vec<Album>>(json!([{"id": "a", "name": "A"}]));
+    put(&mut a, "artist:ar", (artist, releases));
+    for (group, label) in [
+        ("all", "All"),
+        ("single", "Singles and EPs"),
+        ("compilation", "Compilations"),
+    ] {
+        let _ = a.update(Message::Nav(format!("discography:ar:{group}")));
+        let at = window_ui(&a).find(label).expect("the group label").bounds();
+        let x = crate::pages::disc_x(&a) + 8.0;
+        assert!(
+            (at.x - x).abs() < 0.01,
+            "{label}: label at {}, menu at {x}",
+            at.x
+        );
     }
 }
 
@@ -4288,7 +4328,10 @@ async fn the_user_menu_names_the_user_of_each_other_server() {
     a.cfg.servers = vec![server("x", "me"), server("a", "al"), server("b", "bo")];
     a.cfg.active = Some("x".into());
     let menu = Menu::default();
-    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0, f32::INFINITY).0);
+    let mut ui = ui(
+        window::Settings::default().size,
+        crate::pages::menu(&a, &menu, 0, f32::INFINITY).0,
+    );
     for user in ["al", "bo"] {
         let label = format!("Switch to {user} on m");
         ui.find(label.as_str())

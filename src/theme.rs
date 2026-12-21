@@ -23,6 +23,15 @@ macro_rules! pairs {
 }
 pub(crate) use {across, down, pairs};
 
+pub static FONTS: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/Figtree-Regular.ttf"),
+    include_bytes!("../assets/fonts/Figtree-Medium.ttf"),
+    include_bytes!("../assets/fonts/Figtree-Bold.ttf"),
+    include_bytes!("../assets/fonts/Figtree-Black.ttf"),
+    include_bytes!("../assets/fonts/lucide.ttf"),
+    include_bytes!("../assets/fonts/phosphor-fill.ttf"),
+];
+
 pub type El<'a> = Element<'a, Message>;
 pub type Btn<'a> = Button<'a, Message>;
 pub type Input<'a> = text_input::TextInput<'a, Message>;
@@ -213,6 +222,9 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     (content, size.to_bits(), weight).hash(&mut hash);
     let shape = || {
         let mut fonts = font_system().write().expect("font system");
+        FONTS
+            .into_iter()
+            .for_each(|font| fonts.load_font(font.into()));
         let fonts = fonts.raw();
         let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * LINE));
         let style = to_attributes(figtree(weight));

@@ -623,7 +623,7 @@ impl App {
                 let own: HashSet<&str> = own.map(|a| &*a.id).collect();
                 let by = |s: &Song| has_artist(&s) || own.contains(&*s.album_id);
                 let ranks = (0..songs.len()).filter(|&i| by(&songs[i])).map(|i| (i, 0));
-                let top = crate::api::top(songs, 10, ranks, |s| s.play_count);
+                let top = crate::api::top(songs, crate::api::POPULAR, ranks, |s| s.play_count);
                 Arc::new(top.map(|i| songs[i].clone()).collect::<Vec<_>>())
             }
             "appears" => {

@@ -326,7 +326,6 @@ pub fn search_hits((artists, albums, songs): Lists, find: &str) -> (Option<Hit>,
             mix.extend(name.map(|name| (match_class(kind, name, find), (kind, row))));
         }
     }
-    mix.sort_by_key(|(class, _)| *class);
     let order = |&&(class, (kind, _)): &&(u8, Hit)| (class, either(class > 3, SONG - kind, kind));
     let top = mix.iter().min_by_key(order).map(|(_, hit)| *hit);
     let hits = mix.into_iter().map(|(_, hit)| hit);

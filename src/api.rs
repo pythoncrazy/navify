@@ -36,6 +36,7 @@ pub(crate) use {
 };
 
 const TRIM_AFTER_BYTES: usize = 1 << 20;
+pub(crate) const POPULAR: usize = 10;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
