@@ -4096,6 +4096,83 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
         .expect("the new name");
 }
 
+#[tokio::test]
+async fn the_current_lyric_line_stays_in_view_when_the_pane_changes() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::Scrollable;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Rectangle, Vector, window::Event::RedrawRequested};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    #[derive(Default)]
+    struct Seen(Option<(Rectangle, Rectangle, f32)>, Option<Rectangle>);
+    impl Operation for Seen {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            inner: Rectangle,
+            at: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            if id == Some(&Id::from(crate::view::SCROLL)) {
+                self.0 = Some((bounds, inner, at.y));
+            }
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&Id::from("lyric")) {
+                self.1 = Some(bounds);
+            }
+        }
+    }
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    a.cfg.settings.smooth = false;
+    a.queue = vec![Song {
+        duration: 600.0,
+        ..song("a")
+    }]
+    .into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let words = "Words of a long line that wraps in a narrow column of lyrics";
+    let lines = (0..60).map(|n| (Some(n * 5000), format!("{words} {n}")));
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.collect(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    a.position = 200.5;
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    for panel in [0, panel::PLAYING] {
+        if panel > 0 {
+            let _ = a.update(Message::Panel(panel));
+        }
+        let view = a.view(window::Id::unique());
+        let mut ui = UserInterface::build(view, size.into(), cache, &mut renderer);
+        let redraw = iced::Event::Window(RedrawRequested(Instant::now()));
+        let cursor = iced::mouse::Cursor::Unavailable;
+        let (mut clipboard, mut messages) = (iced::advanced::clipboard::Null, Vec::new());
+        let _ = ui.update(
+            &[redraw],
+            cursor,
+            &mut renderer,
+            &mut clipboard,
+            &mut messages,
+        );
+        let mut seen = Seen::default();
+        ui.operate(&renderer, &mut seen);
+        let ((view, content, offset), line) = seen.0.zip(seen.1).expect("the current line");
+        let target = line.y - content.y + line.height * 0.5 - view.height * 0.45;
+        assert!((offset - target).abs() < 1.0, "{panel} {offset} {target}");
+        cache = ui.into_cache();
+    }
+}
+
 #[test]
 fn a_shortcut_closes_the_open_menu() {
     let mut a = test_app();
