@@ -136,6 +136,7 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
 struct Rows<'a, T> {
     path: &'a [&'a str],
     out: &'a mut (Value, Vec<T>),
+    status: &'a mut Value,
 }
 
 impl<'de, T: Data> DeserializeSeed<'de> for Rows<'_, T> {
@@ -160,26 +161,24 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
         let [field, rest @ ..] = self.path else {
             return Err(A::Error::custom("Expected a list."));
         };
-        let mut response = Value::Null;
         let mut found = false;
         while let Some(key) = map.next_key::<String>()? {
             if key == *field {
                 if replace(&mut found, true) {
                     return Err(A::Error::custom("The server repeated a field."));
                 }
-                let out = &mut *self.out;
-                map.next_value_seed(Rows { path: rest, out })?;
+                let (path, out, status) = (rest, &mut *self.out, &mut *self.status);
+                map.next_value_seed(Rows { path, out, status })?;
             } else if rest.is_empty() {
                 self.out.0[key] = map.next_value()?;
             } else if rest.len() == 1 && matches!(key.as_str(), "status" | "error") {
-                response[key] = map.next_value()?;
+                self.status[key] = map.next_value()?;
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
         }
         match rest.len() {
             2 if !found => Err(A::Error::custom("The server response is missing.")),
-            1 => check_status(&mut response).map_err(A::Error::custom),
             _ => Ok(()),
         }
     }
@@ -210,9 +209,10 @@ fn unexpected(e: serde_json::Error) -> anyhow::Error {
 
 pub(super) fn rows<T: Data>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
     let mut de = serde_json::Deserializer::from_slice(body);
-    let mut found = (Value::Null, Vec::new());
-    let out = &mut found;
-    let read = Rows { path, out }.deserialize(&mut de);
+    let (mut found, mut status) = ((Value::Null, Vec::new()), Value::Null);
+    let (out, status) = (&mut found, &mut status);
+    let read = Rows { path, out, status }.deserialize(&mut de);
+    check_status(status)?;
     read.and_then(|()| de.end()).map_err(unexpected)?;
     Ok(found)
 }

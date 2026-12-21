@@ -524,6 +524,21 @@ async fn a_login_works_with_a_server_of_api_version_1_15() {
 }
 
 #[tokio::test]
+async fn a_list_shows_the_error_text_of_the_server() {
+    let s = fixture(false, |_| {
+        let error = json!({"code": 70, "message": "Playlist not found."});
+        ok(&json!({"subsonic-response": {"status": "failed", "error": error}}).to_string())
+    });
+    let e = s.playlist("p").await.expect_err("an error");
+    assert_eq!(
+        e.to_string(),
+        "The server reported error 70: Playlist not found."
+    );
+    let kind = e.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
+    assert_eq!(kind, Some(ErrorKind::InvalidInput));
+}
+
+#[tokio::test]
 async fn a_failed_connection_shows_its_cause() {
     let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
     let address = format!("http://{}", free.expect("a free port"));
