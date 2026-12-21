@@ -116,7 +116,8 @@ fn shortcuts(app: &App) -> El<'_> {
     let list = Column::with_children(groups).spacing(24);
     let list = list.padding(padding::right(16));
     let end = txt("to open or close this dialog.", 16.0);
-    let hint = across![6; txt("Press", 16.0), keys("shortcuts"), end];
+    let hint = (!app.binding("shortcuts").is_empty())
+        .then(|| across![6; txt("Press", 16.0), keys("shortcuts"), end]);
     let title = container(bold("Keyboard Shortcuts", 32.0)).center_y(42);
     let close = container(close_btn(32.0)).align_right(Fill);
     let body = down![0;

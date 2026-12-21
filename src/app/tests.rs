@@ -5954,3 +5954,14 @@ fn a_click_next_to_a_dialog_closes_it_in_a_small_window() {
         assert!(a.modal.is_none(), "{kind} {position:?}");
     }
 }
+
+#[test]
+fn the_shortcuts_dialog_names_no_key_when_its_shortcut_is_not_set() {
+    let mut a = test_app();
+    let keys = &mut a.cfg.settings.keys;
+    keys.insert("shortcuts".into(), String::new());
+    a.modal = Some(("".into(), modal::SHORTCUTS));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Keyboard Shortcuts").is_ok());
+    assert!(ui.find("to open or close this dialog.").is_err());
+}
