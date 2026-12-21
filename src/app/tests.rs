@@ -253,6 +253,29 @@ fn the_cover_prune_keeps_the_thumbnails() {
 }
 
 #[test]
+fn the_cover_prune_removes_only_covers() {
+    use std::time::{Duration, SystemTime};
+    let dir = crate::config::dir("cache").join("prune-colors");
+    let server = dir.join("x");
+    std::fs::create_dir_all(&server).expect("a folder");
+    let old = SystemTime::now() - Duration::from_secs(86400);
+    for (name, age) in [
+        ("colors", old),
+        ("notes-x", old),
+        ("al-2-640", SystemTime::now()),
+    ] {
+        let file = std::fs::File::create(server.join(name)).expect("a file");
+        file.set_len(1000)
+            .and_then(|()| file.set_modified(age))
+            .expect("a size");
+    }
+    crate::api::prune(crate::api::cache_files(&dir), 500);
+    let left = ["colors", "notes-x", "al-2-640"].map(|name| server.join(name).exists());
+    std::fs::remove_dir_all(&dir).expect("removed");
+    assert_eq!(left, [true, true, false]);
+}
+
+#[test]
 fn compact_rows_and_recent_covers_follow_the_view() {
     let mut app = test_app();
     app.route = "songs".into();

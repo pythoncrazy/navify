@@ -90,13 +90,15 @@ pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
 pub const THUMB: u32 = 192;
 
 pub fn prune(mut files: Vec<(PathBuf, SystemTime, u64)>, max_bytes: u64) -> u64 {
-    let thumb = format!("-{THUMB}");
-    files.sort_by_cached_key(|f| (f.0.to_string_lossy().ends_with(&thumb), f.1));
+    let pixels = |path: &Path| path.file_name()?.to_str()?.rsplit_once('-')?.1.parse().ok();
+    let tmp = |path: &Path| path.extension() == Some("tmp".as_ref());
+    files.retain(|(path, ..)| tmp(path) || pixels(path).is_some());
+    files.sort_by_cached_key(|f| (pixels(&f.0) == Some(THUMB), f.1));
     let hour_ago = SystemTime::now() - Duration::from_secs(3600);
     let all: u64 = files.iter().map(|(_, _, size)| size).sum();
     let mut total = all;
     for (path, modified, size) in files {
-        let remove = match path.extension() == Some("tmp".as_ref()) {
+        let remove = match tmp(&path) {
             true => modified < hour_ago,
             false => total > max_bytes,
         };
