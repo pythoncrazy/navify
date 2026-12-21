@@ -30,13 +30,7 @@ pub(super) fn in_album(app: &App) -> bool {
     matches!(route_kind(app), "album" | "discography")
 }
 
-pub(super) fn columns(
-    app: &App,
-    second: bool,
-    added: bool,
-    songs: &[Song],
-    count: usize,
-) -> Columns {
+pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usize) -> Columns {
     let is_album = in_album(app);
     let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
     let rows = count.max(songs.len());
