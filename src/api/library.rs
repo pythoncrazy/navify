@@ -65,26 +65,26 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
     load: impl Fn(usize, usize) -> F,
     id: fn(&T) -> &str,
 ) -> Paged<T> {
-    let mut rows = Vec::new();
-    let mut page_starts = HashSet::new();
-    let mut known_total = 0;
+    let (mut rows, mut page_starts, mut server_total) = (Vec::new(), HashSet::new(), 0);
     loop {
         let at = start + rows.len();
         let wanted = limit.map_or(ALL_ROWS_PAGE, |limit| limit - rows.len());
         let (mut page, total) = load(at, wanted).await?;
-        if total > 0 {
-            known_total = total;
+        let counted = total > 0;
+        if counted {
+            server_total = total;
         }
         let Some(first) = page.first() else {
             ensure!(
-                limit.is_some() || at >= known_total,
+                limit.is_some() || at >= server_total,
                 "The server did not return all the rows."
             );
             return Ok((rows, at));
         };
-        let last = total > 0 && at + page.len() >= total;
-        let full = limit.is_some() && (total > 0 || page.len() >= wanted);
-        let done = last || full;
+        let reached_total = counted && at + page.len() >= total;
+        let one_native_page = limit.is_some() && counted;
+        let subsonic_filled = limit.is_some() && page.len() >= wanted;
+        let done = reached_total || one_native_page || subsonic_filled;
         if !rows.is_empty() || !done {
             let new = page_starts.insert(id(first).to_owned());
             ensure!(new, "The server repeated a page.");
@@ -94,8 +94,8 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
         }
         rows.extend(page);
         if done {
-            let next = start + rows.len() + 1;
-            return Ok((rows, if total > 0 { total } else { next }));
+            let more = start + rows.len() + 1;
+            return Ok((rows, if counted { total } else { more }));
         }
     }
 }
