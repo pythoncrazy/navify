@@ -4135,3 +4135,13 @@ async fn the_user_menu_names_the_user_of_each_other_server() {
             .expect("a menu item for each server");
     }
 }
+
+#[tokio::test]
+async fn a_maximized_window_keeps_its_size_after_a_server_change() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    (a.cfg.settings.window, a.cfg.settings.maximized) = ((1280.0, 800.0), true);
+    a.window.size = Some((2560.0, 1400.0));
+    let _ = a.update(Message::UseServer("x".into()));
+    assert_eq!(a.window.size, Some((2560.0, 1400.0)));
+}

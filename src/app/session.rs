@@ -200,6 +200,7 @@ impl App {
     fn reset(&mut self) -> Effect {
         let save = self.save_queue();
         let halt = self.halt();
+        self.window.size.take_if(|_| self.full);
         let window = self.window.id.filter(|_| self.full);
         let unfull = window.map(|id| window::set_mode(id, window::Mode::Windowed));
         macro_rules! clear {
@@ -217,7 +218,6 @@ impl App {
         clear!(menu, modal, recording, hover, selection, picked);
         clear!(search_text, search_stop, quick_text, last_warning);
         clear!(playlist_search, song_finder, library_search);
-        self.window.size = None;
         self.saving.cancel();
         self.replace_play();
         batch![save, halt, unfull, self.lib_top()]
