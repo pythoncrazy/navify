@@ -260,22 +260,12 @@ pub fn queue_panel(app: &App) -> El<'_> {
     } else {
         queue_list(app, width)
     };
-    let row = |y: f32| (y / QUEUE_ROW) as usize;
-    let shown = row(app.side_at().get());
     let list = list.padding(Padding::new(8.0).top(0));
-    let list = scroll(list).id(SIDE).on_scroll(move |v| {
-        let offset = v.absolute_offset().y;
-        app.side_at().set(offset);
-        either(row(offset) == shown, Message::Noop, act(|_| {}))
-    });
-    down![0; head, list].into()
+    down![0; head, stepped(list, SIDE, app.side_at(), QUEUE_ROW)].into()
 }
 
 fn side_scroll<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
-    scroll(content).id(SIDE).on_scroll(|v| {
-        app.side_at().set(v.absolute_offset().y);
-        Message::Noop
-    })
+    stepped(content, SIDE, app.side_at(), f32::INFINITY)
 }
 
 fn queue_rows<'a>(app: &App, above: f32, count: usize, row: impl Fn(usize) -> El<'a>) -> El<'a> {

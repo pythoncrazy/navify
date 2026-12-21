@@ -236,15 +236,8 @@ fn lib_list(app: &App) -> El<'_> {
         let cells = (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
         Row::with_children(cells.map(|cell| container(cell).width(Fill).into())).into()
     });
-    let old_y = app.lib_scroll.get();
-    let line = move |y: f32| (y / height) as usize;
-    let on_scroll = move |v: iced::widget::scrollable::Viewport| {
-        let y = v.absolute_offset().y;
-        app.lib_scroll.set(y);
-        either(line(y) != line(old_y), act(|_| {}), Message::Noop)
-    };
-    let list = scroll(list).id("library").height(Fill);
-    list.on_scroll(on_scroll).into()
+    let list = stepped(list, "library", &app.lib_scroll, height);
+    list.height(Fill).into()
 }
 
 pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {

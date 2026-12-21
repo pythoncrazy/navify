@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::sync::{LazyLock, atomic::Ordering::Relaxed};
 use std::time::Duration;
 
@@ -121,6 +122,20 @@ pub fn layer_btn(button: Btn<'_>, message: impl Into<Option<Message>>, radius: f
 
 pub fn scroll<'a>(content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
     scrollable(wrap(content, Mode::Pane)).style(theme::scroll)
+}
+
+pub fn stepped<'a>(
+    content: impl Into<El<'a>>,
+    id: &'static str,
+    offset: &'a Cell<f32>,
+    step: f32,
+) -> Scrollable<'a, Message> {
+    let line = move |y: f32| (y / step) as usize;
+    let shown = line(offset.get());
+    scroll(content).id(id).on_scroll(move |v| {
+        offset.set(v.absolute_offset().y);
+        either(line(offset.get()) == shown, Message::Noop, act(|_| {}))
+    })
 }
 
 pub fn track_hover<'a>(area: MouseArea<'a, Message>, tag: String) -> MouseArea<'a, Message> {
