@@ -1132,3 +1132,24 @@ fn a_play_of_a_short_song_with_large_tags_loads_the_end_at_the_same_time() {
         .and_then(|(from, _)| from.parse::<usize>().ok());
     assert!(from.is_some_and(|from| from <= audio), "{ranges:?}");
 }
+
+#[test]
+fn a_warm_open_of_an_mp3_song_loads_no_end_of_the_file() {
+    let frame = [&[0xff, 0xfb, 0x90, 0x00][..], &[0; 413]].concat();
+    let (url, ranges) = range_log(frame.repeat(400));
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url,
+        kbps: 128,
+        ..Default::default()
+    };
+    let mut warm = Preload::new(track, 0.0);
+    warm.start(&io, Duration::ZERO);
+    while !warm.is_open() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(*ranges.lock().expect("log"), ["0-65535"]);
+}

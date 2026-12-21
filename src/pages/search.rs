@@ -67,7 +67,7 @@ pub struct Found<'a> {
     pub cover: &'a str,
     pub name: &'a str,
     pub by: &'a str,
-    id: &'a str,
+    pub id: &'a str,
     starred: bool,
     pub live: bool,
     pub open: Message,
@@ -281,18 +281,24 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     Some(down![0; chips, body].width(Fill).into())
 }
 
-pub fn quick(app: &App) -> Vec<Found<'_>> {
+pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
     let find = app.quick_text.as_deref().unwrap_or("").trim();
     let key = format!("search:{find}");
-    if find.is_empty() {
+    let rows: Vec<_> = if find.is_empty() {
         let albums = app.data::<Home>("home").map_or(&[][..], |home| &home[0]);
         let found = |row| Found::new(app, &key, (&[], albums, &[]), (ALBUM, row));
-        return (0..albums.len()).map(found).collect();
-    }
-    let lists = app.data::<Trio>(&key);
-    lists.map_or_else(Vec::new, |(artists, albums, songs)| {
-        ranked(app, &key, (artists, albums, songs), find)
-    })
+        (0..albums.len()).map(found).collect()
+    } else {
+        let lists = app.data::<Trio>(&key);
+        lists.map_or_else(Vec::new, |(artists, albums, songs)| {
+            ranked(app, &key, (artists, albums, songs), find)
+        })
+    };
+    let pick = app.quick_pick.as_ref();
+    let at = rows
+        .iter()
+        .position(|f| pick.is_some_and(|p| (p.0, &*p.1) == (f.kind, f.id)));
+    (rows, at.unwrap_or(0))
 }
 
 fn ranked<'a>(app: &'a App, key: &str, lists: Lists<'a>, find: &str) -> Vec<Found<'a>> {

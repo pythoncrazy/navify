@@ -100,7 +100,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let about = about.map(|id| about_artist(app, id, name, width));
     let next = app.next_index(true).map(|at| {
         let open = more_link("Open queue", Message::Panel(panel::QUEUE));
-        let row = queue_row(app, &app.queue[app.real_at(at)], Some(at), width - 32.0);
+        let row = queue_row(app, &app.queue[app.real_at(at)], Ok(at), width - 32.0);
         panel_card(down![12; row![bold("Next in queue", 16.0).width(Fill), open], row])
     });
     let body = down![16;
@@ -146,11 +146,11 @@ fn queue_menu(song: &Song, place: Option<usize>) -> Message {
     })
 }
 
-fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32) -> El<'a> {
+fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, width: f32) -> El<'a> {
+    let shift = |n| format!("q{}", n as isize - app.index as isize);
+    let (tag, place) = (place.map_or_else(|n| format!("q:{n}"), shift), place.ok());
     let is_playing = || app.current_song().is_some_and(|s| s.id == song.id);
     let current = place.map_or_else(is_playing, |n| n == app.index);
-    let shift = place.map(|n| n as isize - app.index as isize);
-    let tag = shift.map_or_else(|| format!("q:{song:p}"), |n| format!("q{n}"));
     let again = || Message::Play(vec![song.clone()], 0, "Recently played".into(), 0.0);
     let play = place.map_or_else(again, Message::PlayQueue);
     let play = either(current, Message::Toggle, play);
@@ -262,7 +262,7 @@ pub fn queue_panel(app: &App) -> El<'_> {
     let width = app.right_w() - 16.0;
     let list = if app.recent_tab {
         let songs: Vec<_> = recent(app).collect();
-        let row = |n: usize| queue_row(app, songs[n], None, width);
+        let row = |n: usize| queue_row(app, songs[n], Err(n), width);
         let none = || note("You did not play a track.", 14.0, 8);
         let empty = songs.is_empty() && !app.pending.contains("songs:recent#0");
         down![0; queue_rows(app, 0.0, songs.len(), row), empty.then(none)]
@@ -289,12 +289,12 @@ fn queue_list(app: &App, width: f32) -> Column<'_, Message> {
     let count = left.min(100);
     let list = queue_rows(app, 154.0, count, |n| {
         let place = first + n;
-        queue_row(app, &app.queue[app.real_at(place)], Some(place), width)
+        queue_row(app, &app.queue[app.real_at(place)], Ok(place), width)
     });
     let above = Padding::new(8.0).top(16);
     let current = app.current_song().map(|song| {
         let title = ell("Now playing", width - 16.0, 16.0, Bold);
-        down![0; container(title).padding(above), queue_row(app, song, Some(app.index), width)]
+        down![0; container(title).padding(above), queue_row(app, song, Ok(app.index), width)]
     });
     let next = (count > 0).then(|| {
         let from = format!("Next from: {}", app.queue_name);

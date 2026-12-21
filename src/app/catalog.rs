@@ -349,10 +349,7 @@ impl App {
             Some(Catalog::new(index.scan, index.data))
         };
         let set = |a: &mut App, catalog: Option<Catalog>| {
-            let pages = catalog.map(|catalog| {
-                a.catalog = Some(catalog);
-                a.refresh_pages(true)
-            });
+            let pages = catalog.map(|catalog| a.set_catalog(catalog));
             let home = a.home_wait.take() == Some(true);
             let home = home.then(|| a.request("home", 0)).flatten();
             batch![pages, home, a.check_index()]
@@ -409,10 +406,11 @@ impl App {
         })
     }
 
-    fn lyrics_ready(&mut self, songs: usize) -> Effect {
+    pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = std::mem::take(&mut self.lyrics.head);
-        self.cache.retain(|key, _| !key.starts_with("words:"));
+        let words = self.cache.keys().filter(|key| key.starts_with("words:"));
+        self.stale.extend(words.cloned());
         Some(self.request_all(self.page_keys()))
     }
 
@@ -533,9 +531,8 @@ impl App {
             Ok(catalog) => {
                 let pages = catalog.and_then(|catalog: Catalog| {
                     let (marks, data) = (catalog.marks.clone(), catalog.data.clone());
-                    a.catalog = Some(catalog);
                     let save = a.save_snapshot("index", INDEX_VERSION, marks, || data);
-                    batch![a.refresh_pages(true), save]
+                    batch![a.set_catalog(catalog), save]
                 });
                 let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());
                 batch![pages, a.prefetch(), lyrics.flatten()]
@@ -553,17 +550,30 @@ impl App {
         })
     }
 
+    pub(super) fn set_catalog(&mut self, catalog: Catalog) -> Task<Message> {
+        let mut pages = Task::none();
+        self.keep_picked(
+            |_, _| true,
+            |a| {
+                a.catalog = Some(catalog);
+                pages = a.refresh_pages(true);
+            },
+        );
+        pages
+    }
+
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {
         let page = self.cache.get("lib").map(|(_, page)| page.clone());
         let lib = page.as_ref().and_then(|page| page.downcast_ref::<Lib>());
         if let (Some(lib), Some(catalog)) = (lib, &mut self.catalog) {
             catalog.likes = Some([ARTIST, ALBUM, SONG].map(|kind| lib.ids(kind)));
         }
-        if let Some(new) = self.known_data("home").filter(|_| new_catalog) {
+        if let Some(new) = new_catalog.then(|| self.known_data("home")).flatten() {
             let new = new.downcast_ref::<Home>().expect("home lists");
             let new = (new[1].clone(), new[3].clone());
             self.edit::<Home>("home", |home| (home[1], home[3]) = new);
         }
+        let shown = self.key_of(&self.route);
         self.cache.retain(|key, (_, page)| {
             if self.dirty.contains_key(key) {
                 return true;
@@ -578,12 +588,13 @@ impl App {
             if new_catalog || new != Some(old) || old.changed.is_empty() || !old.rules.is_null() {
                 self.stale.insert(key.clone());
             }
-            new_catalog || new.is_some_and(|p| p.changed == old.changed)
+            new_catalog || new.is_some_and(|p| p.changed == old.changed || *key == shown)
         });
-        let key = self.key_of(&self.route);
-        let artist = key.strip_prefix("artist:");
+        let artist = shown.strip_prefix("artist:");
         let parts = artist.map(|id| ["top", "appears"].map(|kind| format!("{kind}:{id}")));
-        let keys = [key].into_iter().chain(parts.into_iter().flatten());
+        let keys = [shown.clone()]
+            .into_iter()
+            .chain(parts.into_iter().flatten());
         let keys: Vec<_> = keys.chain(self.finder_keys()).collect();
         self.request_all(keys)
     }

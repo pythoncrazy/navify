@@ -10,7 +10,12 @@ const SLEEP: u8 = 3;
 
 type MenuPanel<'a> = (El<'a>, Size);
 type Change = fn(&mut Settings, bool);
-type Item = (Option<char>, String, Message, u8);
+struct Item {
+    glyph: Option<char>,
+    label: String,
+    message: Message,
+    submenu: u8,
+}
 type Items = Vec<Option<Item>>;
 
 fn panel<'a>(content: impl Into<El<'a>>, radius: f32, width: f32, height: f32) -> MenuPanel<'a> {
@@ -183,11 +188,17 @@ fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
 }
 
 fn item(icon: impl Into<Option<char>>, label: impl Into<String>, message: Message) -> Option<Item> {
-    Some((icon.into(), label.into(), message, MAIN))
+    Some(Item {
+        glyph: icon.into(),
+        label: label.into(),
+        message,
+        submenu: MAIN,
+    })
 }
 
-fn submenu(glyph: char, label: &str, opens: u8) -> Option<Item> {
-    Some((Some(glyph), label.into(), Message::Noop, opens))
+fn submenu(glyph: char, label: &str, submenu: u8) -> Option<Item> {
+    let item = item(glyph, label, Message::Noop)?;
+    Some(Item { submenu, ..item })
 }
 
 fn pin_item(app: &App, kind: &str, id: &str) -> Option<Item> {
@@ -365,9 +376,8 @@ fn playlist_items(app: &App, playlist: &Playlist) -> Items {
 fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPanel<'a> {
     let is_user = matches!(menu.kind, MenuKind::User);
     let part = |on: bool| either(on, 28.0, 0.0);
-    let signs = |(glyph, .., opens): &Item| part(*opens > MAIN) + part(glyph.is_some());
-    let label_width =
-        |item @ (_, label, ..): &Item| theme::width(label, 14.0, Medium) + 37.0 + signs(item);
+    let signs = |item: &Item| part(item.submenu > MAIN) + part(item.glyph.is_some());
+    let label_width = |item: &Item| theme::width(&item.label, 14.0, Medium) + 37.0 + signs(item);
     let widths = items.iter().flatten().map(label_width);
     let least = either(is_user, 328.0, 250.0);
     let width = widths.fold(least, f32::max).min(360.0);
@@ -390,9 +400,9 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
             continue;
         };
         let room = width - 36.0 - signs(&item);
-        let (glyph, label, message, opens) = item;
+        let (glyph, submenu) = (item.glyph, item.submenu);
         let on = glyph == Some(icon::CHECK);
-        let label = ell(label, room, 14.0, Medium).width(Fill);
+        let label = ell(item.label, room, 14.0, Medium).width(Fill);
         let label = label.color(either(on, ACCENT, tint(0.9)));
         let mut first = glyph.map(|glyph| match glyph {
             theme::fill::HEART => liked_art(16.0),
@@ -400,13 +410,13 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
             _ => icon(glyph, 16.0).into(),
         });
         let last = first.take_if(|_| is_user || on);
-        let arrow = (opens > MAIN).then(|| icon(icon::PLAY, 12.0));
+        let arrow = (submenu > MAIN).then(|| icon(icon::PLAY, 12.0));
         let enter = act(move |a| {
-            let menu = a.menu.iter_mut().filter(|menu| menu.sub != opens);
-            menu.for_each(|menu| (menu.sub, menu.sub_y) = (opens, top));
+            let menu = a.menu.iter_mut().filter(|menu| menu.sub != submenu);
+            menu.for_each(|menu| (menu.sub, menu.sub_y) = (submenu, top));
         });
         top += ROW;
-        let message = either(opens > MAIN, enter.clone(), message);
+        let message = either(submenu > MAIN, enter.clone(), item.message);
         let entry = entry(across![12; first, label, last, arrow], message, ROW);
         list = match level {
             MAIN => list.push(mouse_area(entry).on_enter(enter)),

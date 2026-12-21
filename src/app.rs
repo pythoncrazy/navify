@@ -276,6 +276,7 @@ pub struct App {
     tray: Option<Box<dyn Any>>,
     pub tray_host: bool,
     awake: bool,
+    side_shown: u8,
     power: Option<std::sync::mpsc::Sender<bool>>,
     window: Window,
     pub hidden: bool,
@@ -294,7 +295,7 @@ pub struct App {
     pub lyrics: LyricsLoad,
     search_stop: [Timer; 3],
     pub quick_text: Option<String>,
-    pub quick_row: usize,
+    pub quick_pick: Option<(usize, String)>,
 
     pub panel: u8,
     drag: Option<u8>,
@@ -498,8 +499,8 @@ impl App {
             self.deselect();
         }
         self.trim_cache();
-        let warm = self.warm_track();
         self.update_playlist_view();
+        let warm = self.warm_track();
         let awake = self.playing && self.cfg.settings.awake;
         if awake != self.awake {
             let spawn = || crate::power::spawn(CH.0.clone());
@@ -512,9 +513,14 @@ impl App {
             player.set_crossfade(self.cfg.settings.crossfade_secs);
         }
         let media = self.update_media(had_art);
-        match (task, warm, media) {
-            (task, None, None) => task.unwrap_or_else(Task::none),
-            (task, warm, media) => Task::batch([task, warm, media].into_iter().flatten()),
+        let side = self.side();
+        let shown = std::mem::replace(&mut self.side_shown, side) != side;
+        let about = shown.then(|| self.about());
+        match (task, warm, media, about) {
+            (task, None, None, None) => task.unwrap_or_else(Task::none),
+            (task, warm, media, about) => {
+                Task::batch([task, warm, media, about].into_iter().flatten())
+            }
         }
     }
 
@@ -601,7 +607,7 @@ impl App {
                 self.song_finder.take_if(|_| self.panel != panel::ADD);
                 let devices = (self.panel == panel::DEVICES).then(scan_devices);
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
-                batch![window, self.about(), self.panel_changed(), devices, find]
+                batch![window, self.panel_changed(), devices, find]
             }
             Message::Drag(divider) => {
                 self.drag = divider.filter(|_| DOWN.load(Relaxed));
@@ -647,26 +653,7 @@ impl App {
 
             Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
             Message::CreatePlaylist(name, ids) => self.create_playlist(name, ids),
-            Message::AddToPlaylist(id, ids) => {
-                if matches!(self.modal, Some((_, modal::DUPLICATE))) {
-                    (self.modal, self.held_message) = (None, None);
-                } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
-                    && self.playlist_ids(&id).is_none()
-                {
-                    self.menu = None;
-                    let pid = id.clone();
-                    let load = |s: Session| async move { s.playlist(&pid).await };
-                    return self.call(load, "Could not add the songs.", move |a, page| {
-                        let key = format!("playlist:{id}");
-                        if a.dirty.contains_key(&key) {
-                            return a.change_rows(id, ids, Vec::new());
-                        }
-                        a.cache.insert(key, (Instant::now(), Arc::new(page)));
-                        a.handle(Message::AddToPlaylist(id, ids))
-                    });
-                }
-                self.change_rows(id, ids, Vec::new())
-            }
+            Message::AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
             Message::EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
             Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),

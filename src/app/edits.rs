@@ -73,7 +73,8 @@ impl App {
     }
 
     pub(crate) fn playlist_ids(&self, id: &str) -> Option<Vec<&Id>> {
-        if let Some((_, songs)) = self.data::<PlaylistPage>(&format!("playlist:{id}")) {
+        let page = self.cache.get(&format!("playlist:{id}"));
+        if let Some((_, songs)) = page.and_then(|(_, page)| page.downcast_ref::<PlaylistPage>()) {
             return Some(songs.iter().map(|s| &s.id).collect());
         }
         let (changed, ids) = self.data::<Lists>("lists")?.get(id)?;
@@ -121,7 +122,9 @@ impl App {
                     l.playlists.insert(i.min(l.playlists.len()), p);
                 }
             });
-            a.cache.extend(page.map(|p| (key.clone(), p)));
+            if let Some((_, page)) = page {
+                a.replace_rows(key.clone(), page);
+            }
             a.stale.extend(["lib".into(), key.clone()]);
             let shown = (a.route == key).then(|| a.request(&key, 0)).flatten();
             batch![a.request("lib", 0), shown]
@@ -228,21 +231,14 @@ impl App {
         self.load_songs(route, false, true, "Could not add the songs.", add)
     }
 
-    pub(super) fn remove_rows(&mut self, rows: Vec<(usize, Id)>) -> Effect {
+    pub(super) fn remove_rows(&mut self, mut rows: Vec<usize>) -> Effect {
         let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
-        let songs = &self.data::<PlaylistPage>(&self.route)?.1;
-        let row = |(i, id): (usize, Id)| match songs.get(i) {
-            Some(song) if song.id == id => Some((i, id)),
-            _ => Some((songs.iter().position(|s| s.id == id)?, id)),
-        };
-        let mut rows: Vec<_> = rows.into_iter().filter_map(row).collect();
-        rows.sort_unstable();
-        rows.dedup();
         if rows.is_empty() {
             return None;
         }
+        rows.sort_unstable();
         self.deselect();
-        self.change_rows(id, Vec::new(), rows.into_iter().map(|row| row.0).collect())
+        self.change_rows(id, Vec::new(), rows)
     }
 
     fn change_playlist<F: Reply<()>>(
@@ -299,6 +295,27 @@ impl App {
             let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
             batch![page.flatten(), cover]
         })
+    }
+
+    pub(super) fn add_to_playlist(&mut self, id: Id, ids: Vec<Id>) -> Effect {
+        if matches!(self.modal, Some((_, modal::DUPLICATE))) {
+            (self.modal, self.held_message) = (None, None);
+        } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
+            && self.playlist_ids(&id).is_none()
+        {
+            self.menu = None;
+            let pid = id.clone();
+            let load = |s: Session| async move { s.playlist(&pid).await };
+            return self.call(load, "Could not add the songs.", move |a, page| {
+                let key = format!("playlist:{id}");
+                if a.dirty.contains_key(&key) {
+                    return a.change_rows(id, ids, Vec::new());
+                }
+                a.replace_rows(key, Arc::new(page));
+                a.handle(Message::AddToPlaylist(id, ids))
+            });
+        }
+        self.change_rows(id, ids, Vec::new())
     }
 
     pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Effect {

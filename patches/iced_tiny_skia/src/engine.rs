@@ -55,6 +55,18 @@ pub(crate) fn clipped(
     }
 }
 
+// tiny-skia fills a solid rectangle one pixel at a time in this build. A copy
+// of one filled row gives the same pixels faster.
+pub(crate) fn fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Color) {
+    let width = pixels.width() as usize;
+    let [left, right] = [area.x, area.x + area.width].map(|x| x.clamp(0.0, width as f32) as usize);
+    let bottom = (area.y + area.height).clamp(0.0, pixels.height() as f32) as usize;
+    let row = vec![color.premultiply().to_color_u8(); right - left];
+    for y in area.y.max(0.0) as usize..bottom {
+        pixels.pixels_mut()[y * width + left..][..row.len()].copy_from_slice(&row);
+    }
+}
+
 // Draws an image and blends the old pixels back outside its round corners.
 pub(crate) fn rounded(
     pixels: &mut PixmapMut<'_>,
@@ -181,14 +193,19 @@ pub(crate) fn draw_quad(
                     .expect("Create linear gradient")
             }
         };
+        let opaque = match background {
+            Background::Color(color) if color.a == 1.0 => Some(into_color(*color)),
+            _ => None,
+        };
         for (area, path) in parts.iter().filter(|_| !clear) {
             let paint = paint(shader.clone());
-            match path {
-                Some((bounds, corners)) => {
+            match (path, opaque.filter(|_| *area == round(*area))) {
+                (Some((bounds, corners)), _) => {
                     let path = rounded_rectangle(*bounds, *corners);
                     pixels.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
                 }
-                None => {
+                (None, Some(color)) => fill(pixels, *area, color),
+                (None, None) => {
                     let rect = Rect::from_xywh(area.x, area.y, area.width, area.height);
                     if let Some(rect) = rect {
                         pixels.fill_rect(rect, &paint, Transform::identity(), None);

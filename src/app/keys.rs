@@ -103,9 +103,11 @@ impl App {
                 message()
             }
             (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
-                let count = crate::pages::quick(self).len().max(1);
-                self.quick_row = (self.quick_row + either(key == "ArrowUp", count - 1, 1)) % count;
-                let top = iced::Point::new(0.0, self.quick_row as f32 * QUICK_ROW);
+                let (rows, at) = crate::pages::quick(self);
+                let count = rows.len().max(1);
+                let at = (at + either(key == "ArrowUp", count - 1, 1)) % count;
+                self.quick_pick = rows.get(at).map(|found| (found.kind, found.id.into()));
+                let top = iced::Point::new(0.0, at as f32 * QUICK_ROW);
                 let row = iced::Rectangle::new(top, iced::Size::new(0.0, QUICK_ROW));
                 let reveal = Reveal::new("quick list", row, true);
                 return Some(iced::advanced::widget::operate(reveal));
@@ -131,7 +133,7 @@ impl App {
 
     fn open_quick_search(&mut self) -> Effect {
         (self.menu, self.modal) = (None, Some((Arc::from(""), modal::QUICK)));
-        (self.quick_text, self.quick_row) = (Some(String::new()), 0);
+        (self.quick_text, self.quick_pick) = (Some(String::new()), None);
         batch![op::focus("layer"), self.request("home", 0)]
     }
 

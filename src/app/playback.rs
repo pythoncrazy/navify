@@ -144,7 +144,7 @@ impl App {
         mut at: f32,
     ) -> Effect {
         let filtered = !queue.is_empty();
-        let held = self.held && self.play_stop.is_none();
+        let held = self.play_stop.is_none() && std::mem::take(&mut self.held);
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             let (kept, all) = (self.kept(), queue.clone());
@@ -223,7 +223,7 @@ impl App {
     }
 
     pub(super) fn about(&mut self) -> Task<Message> {
-        let panel = self.panel == panel::PLAYING && !self.full;
+        let panel = self.side() == panel::PLAYING && !self.full;
         let artist = self.lead_artist().filter(|_| panel);
         let lyrics = panel || self.route == "lyrics";
         let song = self.current_song().filter(|s| lyrics && s.url.is_empty());
@@ -299,13 +299,16 @@ impl App {
         } else if all.is_none() && hit.time.is_none() && wait {
             let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
             let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
-            let load = |s: Session| async move { s.lyrics(&id).await };
+            let wanted = id.clone();
+            let load = |s: Session| async move { s.lyrics(&wanted).await };
             return self.ask(load, move |a, all| {
                 let all = all.map(|all| Arc::new(all) as AnyData);
                 let put = a.page_loaded(lyrics, 0, all.map_err(|e| e.to_string()));
                 let song = a.current_song().map(|s| s.id.clone());
                 let same = a.play_seq == seq && a.route == route && song == now;
-                batch![put, same.then(|| a.play_line(&key, row, false)).flatten()]
+                let row = a.data::<LyricHits>(&key).filter(|_| same);
+                let row = row.and_then(|(songs, _)| songs.iter().position(|s| s.id == id));
+                batch![put, row.and_then(|row| a.play_line(&key, row, false))]
             });
         } else {
             hit.time.map(|at| at + lag)
@@ -457,7 +460,8 @@ impl App {
                 if a.play_seq != seq {
                     return None;
                 }
-                a.play_stop.take_if(|_| !songs.is_empty());
+                a.play_stop = None;
+                a.held &= !songs.is_empty();
             }
             use_songs(a, songs, name)
         };
@@ -579,15 +583,16 @@ impl App {
         let first = mode == 0 && self.shuffle.is_none();
         let aim = self.warm.aim.as_ref().filter(|_| first);
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
-        if self.warm.opened.as_ref() == Some(target) {
-            return None;
-        }
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
         let (songs, _) = self.songs_of(artist.as_deref().unwrap_or(key))?;
         let kept = self.kept();
         let song = songs.iter().skip(row).find(|s| kept(s));
         let song = song.filter(|s| s.url.is_empty())?;
-        let (track, target) = (self.track(song), Some(target.clone()));
+        let target = Some((target.clone(), song.id.clone()));
+        if self.warm.opened == target {
+            return None;
+        }
+        let track = self.track(song);
         self.warm.aim.take_if(|_| on_row);
         self.warm.opened.clone_from(&target);
         let open = move |a: &mut App| {

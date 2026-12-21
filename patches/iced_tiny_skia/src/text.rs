@@ -155,7 +155,7 @@ impl Pipeline {
                 if let Some((left, top, glyph)) = drawn {
                     let (x, y) = (at.x + left, at.y - top + line);
                     let opacity = color.a * f32::from(a) / 255.0;
-                    blit(pixels, x, y, glyph, opacity, clip);
+                    blit(pixels, x, y, (glyph, false), opacity, clip);
                 }
             }
         }
@@ -222,7 +222,7 @@ pub(crate) fn blit(
     pixels: &mut PixmapMut<'_>,
     x: i32,
     y: i32,
-    image: &Pixmap,
+    (image, opaque): (&Pixmap, bool),
     opacity: f32,
     clip: Rectangle,
 ) {
@@ -243,26 +243,32 @@ pub(crate) fn blit(
     let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
     let n = (x1 - x0) as usize * 4;
     let (src, dst) = (image.data(), pixels.data_mut());
+    // Two channels at a time, each in 16 bits, with the same rounding as one
+    // channel at a time.
+    let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
     for row in y0..y1 {
         let s = ((row - y) * iw + x0 - x) as usize * 4;
         let d = (row * w + x0) as usize * 4;
         let (from, to) = (&src[s..s + n], &mut dst[d..d + n]);
-        if scale == 256 && from.chunks_exact(4).all(|pixel| pixel[3] == 255) {
+        if scale == 256 && opaque {
             to.copy_from_slice(from);
             continue;
         }
-        for (s, d) in from.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
-            match (s[3], scale) {
-                (0, _) => {}
-                (255, 256) => d.copy_from_slice(s),
-                (alpha, _) => {
-                    let keep = 255 - ((u32::from(alpha) * scale) >> 8);
-                    for (s, d) in s.iter().zip(d) {
-                        let over = (u32::from(*d) * keep + 255) >> 8;
-                        *d = (((u32::from(*s) * scale) >> 8) + over).min(255) as u8;
-                    }
-                }
-            }
+        for (pixel, d) in from.as_chunks::<4>().0.iter().zip(to.as_chunks_mut::<4>().0) {
+            let (new, alpha) = (u32::from_le_bytes(*pixel), u32::from(pixel[3]));
+            let keep = 255 - ((alpha * scale) >> 8);
+            let old = u32::from_le_bytes(*d);
+            let mix = |by| {
+                let over = lanes(lanes(old, by) * keep + 0x00ff_00ff, 8);
+                let sum = lanes(lanes(new, by) * scale, 8) + over;
+                let carry = sum & 0x0100_0100;
+                (sum | (carry - (carry >> 8))) & 0x00ff_00ff
+            };
+            *d = match (alpha, scale) {
+                (0, _) => continue,
+                (255, 256) => *pixel,
+                _ => (mix(0) | mix(8) << 8).to_le_bytes(),
+            };
         }
     }
 }

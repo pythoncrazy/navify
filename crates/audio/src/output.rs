@@ -90,10 +90,10 @@ impl Speaker {
         }
         let old = self.samples.read_chunk(stale.min(self.samples.slots()));
         let old = old.expect("samples in the ring buffer");
-        let mut cut = 0;
+        let (mut cut, five_ms) = (0, self.rate as usize / 100);
         if self.gap == 0 {
             let old = old.as_slices().0;
-            cut = old.len().min(out.len()).min(self.rate as usize / 100) & !1;
+            cut = old.len().min(out.len()).min(five_ms) & !1;
             for (i, (out, old)) in out[..cut].iter_mut().zip(old).enumerate() {
                 *out = old * self.volume * (1.0 - (i / 2 * 2) as f32 / cut as f32);
             }

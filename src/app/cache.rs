@@ -379,14 +379,20 @@ impl App {
 
     pub(super) fn edit<T: Shared>(&mut self, key: &str, edit: impl FnOnce(&mut T)) {
         self.sidebar.borrow_mut().take_if(|_| key == "lib");
-        if self.playlist_view.route == key {
-            self.playlist_view.page = 0;
-        }
-        if let Some((_, page)) = self.cache.get_mut(key)
-            && page.is::<T>()
-        {
-            edit(unique(page));
-        }
+        self.keep_picked(
+            |a, sel| a.key_of(sel) == key,
+            |a| {
+                if a.playlist_view.route == key {
+                    a.playlist_view.page = 0;
+                }
+                if let Some((_, page)) = a.cache.get_mut(key)
+                    && page.is::<T>()
+                {
+                    edit(unique(page));
+                }
+                a.update_playlist_view();
+            },
+        );
     }
 
     pub(crate) fn request(&mut self, key: &str, offset: usize) -> Effect {
@@ -690,18 +696,21 @@ impl App {
         if same_route && same_order && view.page == page {
             return;
         }
-        let playlist = self.route.starts_with("playlist:");
-        if same_route && (!same_order || playlist && page == 0) && self.selected(&self.route) {
+        let (playlist, reorder) = (self.route.starts_with("playlist:"), view.page == page);
+        let gone = !same_order && !reorder || playlist && page == 0;
+        if same_route && gone && self.selected(&self.route) {
             self.deselect();
         }
         let rows = playlist.then(|| self.sort_playlist()).flatten();
-        self.playlist_view = PlaylistView {
+        let view = PlaylistView {
             route: self.route.clone(),
             find: self.playlist_search.clone(),
             sort: self.playlist_sort,
             page,
             rows: rows.map(Arc::new),
         };
+        let reads = |a: &Self, sel: &String| same_route && reorder && *sel == a.route;
+        self.keep_picked(reads, |a| a.playlist_view = view);
     }
 
     fn sort_playlist(&self) -> Option<Vec<u32>> {

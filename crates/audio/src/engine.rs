@@ -164,28 +164,7 @@ impl Engine {
                     self.turn = turn;
                     self.plan_play(&mut batch, track, at);
                 }
-                Command::Next(next)
-                    if self.previous_is_audible()
-                        && (next.is_some() || self.mixer.latest().is_some()) =>
-                {
-                    if let Some(source) = self.mixer.latest_mut()
-                        && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
-                    {
-                        source.track.gain = next.gain;
-                        continue;
-                    }
-                    let shared = &self.shared;
-                    let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
-                    self.plan_seek(&mut batch, at, self.turn, true);
-                    queued = Some(Command::Next(next));
-                }
-                Command::Next(track) => match (&mut self.mixer.next, track) {
-                    (Some(next), Some(track)) if next.track.url == track.url => next.track = track,
-                    (_, track) => {
-                        self.mixer.next = track.map(|track| Preload::new(track, 0.0));
-                        self.mixer.next_error = None;
-                    }
-                },
+                Command::Next(next) => queued = self.plan_next(&mut batch, next),
                 Command::Warm(track, at) => {
                     batch.warm_rate = track.rate;
                     self.warm(track, at);
@@ -267,6 +246,29 @@ impl Engine {
             Some((target, _)) => (target.at, target.opening) = (secs, None),
             None => batch.seek = Some(secs),
         }
+    }
+
+    fn plan_next(&mut self, batch: &mut Batch, next: Option<Track>) -> Option<Command> {
+        if self.previous_is_audible() && (next.is_some() || self.mixer.latest().is_some()) {
+            if let Some(source) = self.mixer.latest_mut()
+                && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
+            {
+                source.track.gain = next.gain;
+                return None;
+            }
+            let shared = &self.shared;
+            let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
+            self.plan_seek(batch, at, self.turn, true);
+            return Some(Command::Next(next));
+        }
+        match (&mut self.mixer.next, next) {
+            (Some(next), Some(track)) if next.track.url == track.url => next.track = track,
+            (_, track) => {
+                self.mixer.next = track.map(|track| Preload::new(track, 0.0));
+                self.mixer.next_error = None;
+            }
+        }
+        None
     }
 
     fn plan_play(&mut self, batch: &mut Batch, track: Track, at: f32) {
@@ -411,10 +413,9 @@ impl Engine {
 
     fn wait_for_work(&mut self) {
         let playing = !self.paused && (self.mixer.current.is_some() || !self.marks.is_empty());
-        let lag = self.shared.lag.load(Relaxed) as f64;
-        let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + PAUSE_MARGIN_SECS;
+        let lag = self.shared.lag.load(Relaxed) as f64 / 2.0 / f64::from(self.mixer.rate.max(1));
         let device = &mut self.device;
-        let quiet_at = || Instant::now() + Duration::from_secs_f64(lag);
+        let quiet_at = || Instant::now() + Duration::from_secs_f64(lag + PAUSE_MARGIN_SECS);
         device.quiet_at = (!playing).then(|| device.quiet_at.unwrap_or_else(quiet_at));
         let awake_until = device.waking_since.map(|since| since + KEEP_AWAKE);
         let needed_until = awake_until.max(device.quiet_at);

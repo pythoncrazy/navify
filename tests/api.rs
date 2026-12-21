@@ -598,6 +598,31 @@ async fn a_refused_navidrome_login_shows_the_server_message() {
     assert_eq!(e.expect_err("an error").to_string(), "Wrong password.");
 }
 
+#[tokio::test]
+async fn a_navidrome_login_that_fails_for_a_time_shows_the_error() {
+    for (status, native) in [("502 Bad Gateway", None), ("429 Too Many", None)]
+        .into_iter()
+        .chain([
+            ("404 Not Found", Some(false)),
+            ("403 Forbidden", Some(false)),
+        ])
+    {
+        let url = serve(move |path| match path {
+            "/auth/login" => ok("{}").replacen("200 OK", status, 1),
+            _ => ok(r#"{"subsonic-response": {"status": "ok", "type": "navidrome"}}"#),
+        });
+        let login = Session::login(&url, "u", "p").await;
+        let code = &status[..3];
+        match native {
+            Some(native) => assert_eq!(login.expect("a login").server.native, native),
+            None => assert_eq!(
+                login.map(drop).expect_err("an error").to_string(),
+                format!("The server returned HTTP {code}.")
+            ),
+        }
+    }
+}
+
 #[test]
 fn a_new_login_without_the_native_api_uses_only_subsonic() {
     let mut session = Session::new(Server {
@@ -607,4 +632,25 @@ fn a_new_login_without_the_native_api_uses_only_subsonic() {
     });
     session.renew(Server::default());
     assert!(!session.server.native && session.jwt().is_empty());
+}
+
+#[tokio::test]
+async fn newer_rows_read_a_fraction_of_a_second() -> Result<()> {
+    let since = "2026-12-20T10:00:00.5Z";
+    for (at, newer) in [
+        ("2026-12-20T10:00:00Z", false),
+        ("2026-12-20T10:00:00.75Z", true),
+        ("2026-12-20T10:00:01Z", true),
+    ] {
+        let s = fixture(true, move |_| {
+            counted(&json!([{"playDate": at}]).to_string(), 1)
+        });
+        let (mark, rows) = s.newer("play_date", "playDate", since, true).await?;
+        assert_eq!(
+            (rows.len(), mark.as_str()),
+            (usize::from(newer), [since, at][usize::from(newer)]),
+            "{at}"
+        );
+    }
+    Ok(())
 }

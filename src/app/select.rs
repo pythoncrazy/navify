@@ -36,28 +36,55 @@ impl App {
 
     pub(super) fn replace_rows(&mut self, key: String, page: AnyData) {
         let artist = key.strip_prefix("top:").map(|id| format!("artist:{id}"));
-        let reads = |sel: &String| self.key_of(sel) == key || artist.as_ref() == Some(sel);
-        let selection = self.selection.clone().filter(|(sel, _)| reads(sel));
+        let reads = |a: &Self, sel: &String| a.key_of(sel) == key || artist.as_ref() == Some(sel);
+        self.keep_picked(reads, |a| {
+            a.cache.insert(key.clone(), (Instant::now(), page));
+            a.update_playlist_view();
+        });
+    }
+
+    pub(super) fn keep_picked(
+        &mut self,
+        reads: impl Fn(&Self, &String) -> bool,
+        change: impl FnOnce(&mut Self),
+    ) {
+        let selection = self.selection.clone().filter(|(sel, _)| reads(self, sel));
         let kept = selection.and_then(|(sel, row)| {
             let (songs, _) = self.songs_of(&sel)?;
-            let id = |&i: &usize| Some((i, songs.get(i)?.id.clone()));
-            let picked: Vec<_> = self.picked.iter().filter_map(id).collect();
+            let mut copies: HashMap<&str, usize> = HashMap::new();
+            let mut picked = Vec::new();
+            for (i, song) in songs.iter().enumerate() {
+                let copy = copies.entry(&song.id).or_default();
+                if self.picked.contains(&i) {
+                    picked.push((i, song.id.clone(), *copy));
+                }
+                *copy += 1;
+            }
             Some((sel, row, picked))
         });
-        self.cache.insert(key, (Instant::now(), page));
+        change(self);
         let Some((sel, row, kept)) = kept else {
             return;
         };
-        self.update_playlist_view();
         let Some((rows, _)) = self.songs_of(&sel) else {
             return self.deselect();
         };
         let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
-        for i in (0..rows.len()).rev() {
-            places.entry(&rows.at(i).id).or_default().push(i);
+        for (i, song) in rows.iter().enumerate() {
+            places.entry(&song.id).or_default().push(i);
         }
-        let new = |(old, id): &(usize, Id)| Some((*old, places.get_mut(&**id)?.pop()?));
+        let new = |(old, id, copy): &(usize, Id, usize)| {
+            let places = places.get(&**id)?;
+            Some((*old, *places.get(*copy).or(places.last())?))
+        };
         let moved: HashMap<_, _> = kept.iter().filter_map(new).collect();
+        if let Some(menu) = &mut self.menu
+            && let Some((key, n)) = menu.row.rsplit_once('#')
+            && key == sel
+        {
+            let n = n.parse().ok().and_then(|n| moved.get(&n));
+            menu.row = n.map_or_else(String::new, |n| format!("{sel}#{n}"));
+        }
         self.picked = moved.values().copied().collect();
         let Some(row) = moved.get(&row).or(self.picked.first()).copied() else {
             return self.deselect();
@@ -93,11 +120,18 @@ impl App {
     }
 
     fn remove_picked(&self, key: &str) -> Option<Message> {
-        let server_row = |i: usize| self.playlist_rows(key).map_or(i, |rows| rows[i] as usize);
-        let rows = self.picked_songs(key).into_iter();
-        let rows: Vec<_> = rows.map(|(i, s)| (server_row(i), s.id.clone())).collect();
-        let remove = task(move |a| a.remove_rows(rows.clone()));
-        self.owns_playlist(key).then_some(remove)
+        let owns = self.owns_playlist(key);
+        let key = key.to_owned();
+        let remove = task(move |a| {
+            let server_row = |i: usize| a.playlist_rows(&key).map_or(i, |rows| rows[i] as usize);
+            let rows = a
+                .picked_songs(&key)
+                .into_iter()
+                .map(|(i, _)| server_row(i))
+                .collect();
+            a.remove_rows(rows)
+        });
+        owns.then_some(remove)
     }
 
     pub(super) fn delete_selected(&mut self) -> Effect {

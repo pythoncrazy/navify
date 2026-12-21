@@ -33,7 +33,8 @@ const SERIAL: usize = 14;
 const SEQUENCE: usize = 18;
 const CHECKSUM: usize = 22;
 const LACES: usize = 26;
-const MAX_PAGE: u64 = HEAD as u64 + 255 + 255 * 255;
+const MAX_BODY: u64 = 255 * 255;
+const MAX_PAGE: u64 = HEAD as u64 + 255 + MAX_BODY;
 const MAX_PACKET: usize = 16 << 20;
 const MIN_TAGS_TO_SKIP: u64 = 128 << 10;
 const CONTINUED: u8 = 1;
@@ -42,6 +43,7 @@ const LAST: u8 = 4;
 const NO_PACKET_ENDS: i64 = -1;
 const GUESSES: usize = 3;
 const NEAR: u64 = 2 * MAX_PAGE;
+const VORBIS_MODE_BITS: usize = 41;
 
 #[derive(Default)]
 struct Page {
@@ -123,6 +125,25 @@ impl Timing {
                 let size = block_sizes[usize::from(long_modes >> mode & 1 != 0)];
                 let last = last_size.replace(size);
                 last.map_or((size / 2, size / 2), |last| ((last + size) / 4, 0))
+            }
+        }
+    }
+
+    fn read_header(&mut self, packet: &[u8], track: &mut formats::Track) -> bool {
+        match self {
+            Timing::Flac => packet.first() != Some(&0xff),
+            Timing::Opus => packet.starts_with(b"OpusTags"),
+            Timing::Vorbis {
+                modes, long_modes, ..
+            } => {
+                if packet.starts_with(b"\x05vorbis") {
+                    let params = track.codec_params.as_mut();
+                    let params = params.and_then(CodecParameters::audio_mut);
+                    let head = &mut params.expect("Vorbis parameters").extra_data;
+                    *head = Some([&head.take().unwrap_or_default(), packet].concat().into());
+                    (*modes, *long_modes) = vorbis_modes(packet).unwrap_or_default();
+                }
+                packet.first().is_none_or(|b| b & 1 != 0)
             }
         }
     }
@@ -266,31 +287,15 @@ impl<'s> Ogg<'s> {
         if no_start && page.ends.is_empty() {
             return Ok(());
         }
-        let (mut total, mut early) = (0, 0);
+        let (mut total, mut trimmed) = (0, 0);
         for packet in page.packets().skip(usize::from(no_start)) {
             self.part.extend_from_slice(packet);
             let data = std::mem::take(&mut self.part);
-            let header = match self.timing {
-                Timing::Flac => data.first() != Some(&0xff),
-                Timing::Opus => data.starts_with(b"OpusTags"),
-                Timing::Vorbis { .. } => data.first().is_none_or(|b| b & 1 != 0),
-            };
-            if header {
-                if let Timing::Vorbis {
-                    modes, long_modes, ..
-                } = &mut self.timing
-                    && data.starts_with(b"\x05vorbis")
-                {
-                    let params = self.track.codec_params.as_mut();
-                    let params = params.and_then(CodecParameters::audio_mut);
-                    let head = &mut params.expect("Vorbis parameters").extra_data;
-                    *head = Some([&head.take().unwrap_or_default(), &*data].concat().into());
-                    (*modes, *long_modes) = vorbis_modes(&data).unwrap_or_default();
-                }
+            if self.timing.read_header(&data, &mut self.track) {
                 continue;
             }
             let (samples, trim) = self.timing.samples(&data, &mut self.last_size);
-            (total, early) = (total + samples, early + trim);
+            (total, trimmed) = (total + samples, trimmed + trim);
             let duration = Duration::new(samples as u64);
             let mut packet = Packet::new(page.serial, Timestamp::ZERO, duration, data);
             packet.trim_start = Duration::new(trim as u64);
@@ -301,16 +306,21 @@ impl<'s> Ogg<'s> {
         if self.part.len() > MAX_PACKET {
             return decode_error("ogg: a packet is too large");
         }
-        if self.packets.is_empty() {
-            return Ok(());
+        if !self.packets.is_empty() {
+            self.set_times(total, trimmed);
         }
+        Ok(())
+    }
+
+    fn set_times(&mut self, total: i64, trimmed: i64) {
+        let page = &self.page;
         let zero = *self.zero.get_or_insert_with(|| {
-            let start = page.granule.saturating_sub(total - early);
+            let start = page.granule.saturating_sub(total - trimmed);
             if page.has(LAST) { start.max(0) } else { start }
         });
         let end = Timestamp::new(page.granule.saturating_sub(zero));
         let start = self.last_end.replace(end.get());
-        let start = start.unwrap_or(end.get().saturating_sub(total).max(-early));
+        let start = start.unwrap_or(end.get().saturating_sub(total).max(-trimmed));
         let mut pts = Timestamp::new(start);
         for packet in &mut self.packets {
             packet.pts = pts;
@@ -321,7 +331,6 @@ impl<'s> Ogg<'s> {
                 packet.dur = packet.dur.saturating_sub(packet.trim_end);
             }
         }
-        Ok(())
     }
 
     fn find_page(&mut self, target: i64, track_id: u32) -> Result<()> {
@@ -511,12 +520,12 @@ fn vorbis_modes(setup: &[u8]) -> Option<(u32, u64)> {
     let bit = |at: usize| u64::from(setup[at / 8] >> (at % 8) & 1);
     let bits = |at, len| (0..len).fold(0, |n, i| n | bit(at + i) << i);
     let end = (0..setup.len() * 8).rfind(|&at| bit(at) == 1)?;
-    let mode = |n: usize| end.checked_sub(41 * n).filter(|&at| at >= 64);
+    let mode = |n: usize| end.checked_sub(VORBIS_MODE_BITS * n).filter(|&at| at >= 64);
     let valid = |&at: &usize| bits(at + 1, 32) == 0 && bits(at + 33, 8) < 64;
     let starts = (1..=64).map_while(|n| mode(n).filter(valid).map(|at| (n, at)));
     let starts = starts.filter(|&(n, at)| bits(at - 6, 6) + 1 == n as u64);
     let (count, start) = starts.last()?;
-    let long = (0..count).fold(0, |long, n| long | bit(start + 41 * n) << n);
+    let long = (0..count).fold(0, |long, n| long | bit(start + VORBIS_MODE_BITS * n) << n);
     Some((count as u32, long))
 }
 
@@ -576,7 +585,7 @@ fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Opt
         next = u64::from(reader.read_u32()?);
         tags_len += 4 + next;
     }
-    let pages = 2 + tags_len.saturating_sub(page_len) / (255 * 255);
+    let pages = 2 + tags_len.saturating_sub(page_len) / MAX_BODY;
     let offset = tags_len + tags_len / 255 + 1 + HEAD as u64 * pages;
     if tags_len < page_len || offset < MIN_TAGS_TO_SKIP || offset + HEAD as u64 > left {
         return Ok(None);

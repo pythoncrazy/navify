@@ -30,7 +30,7 @@ struct Cache {
 struct Entry {
     size: Size<u32>,
     pixels: Option<Pixmap>,
-    scaled: Vec<(u64, Pixmap)>,
+    scaled: Vec<(u64, Pixmap, bool)>,
     keep: bool,
 }
 
@@ -119,7 +119,7 @@ impl Pipeline {
         entries.retain(|id, (seen, entry)| {
             if let Some(entry) = entry {
                 match shown.contains(id) {
-                    true => entry.scaled.retain(|(used, _)| used + AGE > *frame),
+                    true => entry.scaled.retain(|(used, ..)| used + AGE > *frame),
                     false => entry.scaled.clear(),
                 }
                 if !std::mem::take(&mut entry.keep) {
@@ -165,12 +165,12 @@ impl Entry {
         self.pixels.as_ref()
     }
 
-    fn fit(&mut self, handle: &Handle, wanted: (u32, u32), frame: u64) -> Option<&Pixmap> {
+    fn fit(&mut self, handle: &Handle, wanted: (u32, u32), frame: u64) -> Option<(&Pixmap, bool)> {
         let size = |image: &Pixmap| (image.width(), image.height());
         let found = self
             .scaled
             .iter()
-            .position(|(_, copy)| size(copy) == wanted);
+            .position(|(_, copy, _)| size(copy) == wanted);
         let at = match found {
             Some(at) => at,
             None => {
@@ -195,13 +195,16 @@ impl Entry {
                     to.draw_pixmap(0, 0, from.as_ref(), &paint, scale, None);
                     half = Some(to);
                 }
+                let half = half?;
+                let opaque = half.pixels().iter().all(|pixel| pixel.alpha() == 255);
                 self.scaled.truncate(2);
-                self.scaled.insert(0, (frame, half?));
+                self.scaled.insert(0, (frame, half, opaque));
                 0
             }
         };
-        self.scaled[at].0 = frame;
-        Some(&self.scaled[at].1)
+        let (used, copy, opaque) = &mut self.scaled[at];
+        *used = frame;
+        Some((copy, *opaque))
     }
 }
 

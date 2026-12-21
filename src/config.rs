@@ -182,6 +182,8 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
 impl Config {
     pub fn load() -> Self {
         let path = path();
+        let dir = path.parent().expect("a config folder");
+        crate::api::prune(crate::api::cache_files(dir), u64::MAX);
         let config = match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),
             text => text.and_then(|text| Ok(serde_json::from_str(&text)?)),
@@ -224,4 +226,20 @@ pub fn forget(server_id: &str) -> Result<()> {
         Err(_) | Ok(Err(keyring_core::Error::NoEntry)) => Ok(()),
         Ok(result) => result.context("Could not delete the password."),
     }
+}
+
+#[test]
+fn a_start_removes_old_temporary_config_files() {
+    use std::time::{Duration, SystemTime};
+    let dir = path().parent().expect("a folder").to_path_buf();
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let (old, new) = (dir.join("navify-1-1.tmp"), dir.join("navify-1-2.tmp"));
+    let hours_ago = SystemTime::now() - Duration::from_secs(7200);
+    for (file, age) in [(&old, hours_ago), (&new, SystemTime::now())] {
+        let file = std::fs::File::create(file).expect("a file");
+        file.set_modified(age).expect("a time");
+    }
+    Config::load();
+    assert!(!old.exists() && new.exists());
+    std::fs::remove_file(new).expect("removed");
 }

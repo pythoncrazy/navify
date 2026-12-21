@@ -14,6 +14,7 @@ const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
 const NEAR: u64 = 64 << 10;
 const NEAR_UNMEASURED: u64 = 16 << 10;
+const MATROSKA: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3];
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 
@@ -172,7 +173,7 @@ impl Remote {
         }
     }
 
-    pub async fn connect(&self, ranged: bool, tasks: &mut JoinSet<()>) -> Res<Response> {
+    pub async fn connect(&self, ranged: bool) -> Res<Response> {
         let (started, ahead) = (Instant::now(), self.net.buffer().ahead);
         let range = ranged.then(|| format!("0-{}", ahead - 1));
         let response = self.get(range).await?;
@@ -188,14 +189,26 @@ impl Remote {
         let (_, len) = range.ok_or("The server sent an invalid audio range.")?;
         let mut buffer = self.net.buffer();
         (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
-        if len > 2 * TAIL {
-            buffer.tail = Some(Vec::new());
-            tasks.spawn(self.clone().fetch_tail(len));
-        }
         Ok(response)
     }
 
-    async fn fetch_tail(self, len: u64) {
+    pub fn fetch_tail(&self, head: &[u8], tasks: &mut JoinSet<()>) {
+        let atom = |at: usize| head.get(at..at + 8).map(|a| a.split_at(4));
+        let late_moov = |(size, kind): (&[u8], _)| {
+            let next = u32::from_be_bytes(size.try_into().expect("4 bytes")) as usize;
+            kind == b"ftyp" && atom(next).is_none_or(|(_, kind)| kind != b"moov")
+        };
+        let reads_end = atom(0).is_some_and(late_moov)
+            || head.starts_with(b"OggS")
+            || head.starts_with(MATROSKA);
+        let mut buffer = self.net.buffer();
+        if let Some(len) = buffer.len.filter(|&len| reads_end && len > 2 * TAIL) {
+            buffer.tail = Some(Vec::new());
+            tasks.spawn(self.clone().tail(len));
+        }
+    }
+
+    async fn tail(self, len: u64) {
         let (start, mut tail) = (len.saturating_sub(TAIL), None);
         if let Ok(response) = self.get(Some(format!("-{TAIL}"))).await
             && content_range(&response) == Some((start..len, len))
@@ -238,11 +251,8 @@ impl Remote {
             }
             let (from, wanted) = (buffer.end(), buffer.wanted);
             let refill_below = buffer.refill_below.min(buffer.ahead / 2);
-            let ahead = if wanted >= from && !jumped {
-                AHEAD
-            } else {
-                buffer.ahead
-            };
+            let stalled = wanted >= from && !jumped;
+            let ahead = if stalled { AHEAD } else { buffer.ahead };
             (from < len && from < wanted.saturating_add(refill_below))
                 .then(|| (from, len.min(wanted.saturating_add(ahead)) - 1))
         };

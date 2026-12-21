@@ -6,7 +6,7 @@ const SEARCH_DELAY: f32 = 0.12;
 #[derive(Default)]
 pub(super) struct Warm {
     pub(super) aim: Option<String>,
-    pub(super) opened: Option<String>,
+    pub(super) opened: Option<(String, Id)>,
     pub(super) cursor: u64,
     pub(super) timer: Timer,
 }
@@ -28,7 +28,7 @@ impl App {
         self.recording = None;
         let route = self.history[self.history_at].clone();
         self.warm.aim.take_if(|aim| *aim != route);
-        if self.warm.timer.is_some() && self.warm.opened.as_ref() != Some(&route) {
+        if self.warm.timer.is_some() && self.warm.opened.as_ref().is_none_or(|o| o.0 != route) {
             (self.warm.timer, self.warm.opened) = (None, None);
         }
         let (offset, height) = self.scroll();
@@ -117,7 +117,7 @@ impl App {
             _ => self.quick_text.get_or_insert_default(),
         };
         field.clone_from(&text);
-        (self.search_stop[i], self.quick_row) = (None, 0);
+        (self.search_stop[i], self.quick_pick) = (None, None);
         let top = (i == 2).then(|| scroll_list("quick list", 0.0));
         let query = text.trim();
         if i > 0 && query.is_empty() {

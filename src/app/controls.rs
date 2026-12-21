@@ -24,7 +24,7 @@ impl App {
         let controls = media::MediaControls::new(config);
         match controls.and_then(|mut c| c.attach(send).map(|()| c)) {
             Ok(controls) => (self.media, self.os) = (Some(controls), Default::default()),
-            Err(e) => return Some(self.toast(&format!("Media controls are not available. {e:?}"))),
+            Err(e) => return Some(self.toast(&format!("Media controls are not available. {e}"))),
         }
         None
     }
@@ -67,7 +67,7 @@ impl App {
             return None;
         }
         let art = new_song.then(|| self.media_art()).flatten();
-        let position = Duration::from_secs_f32(self.pos().max(0.0));
+        let position = Duration::try_from_secs_f32(self.pos().max(0.0)).unwrap_or(Duration::MAX);
         let progress = Some(media::MediaPosition(position));
         let state = match song {
             None => MediaPlayback::Stopped,
@@ -91,7 +91,8 @@ impl App {
             }
             if metadata {
                 let song = song.as_ref();
-                let duration = song.map(|s| s.duration).filter(|&secs| secs > 0.0);
+                let duration = song.map(|s| Duration::try_from_secs_f32(s.duration));
+                let duration = duration.and_then(Result::ok).filter(|d| !d.is_zero());
                 let text = |field: fn(&Song) -> &str| song.map(field).or((!LINUX).then_some(""));
                 media.set_metadata(media::MediaMetadata {
                     #[cfg(target_os = "linux")]
@@ -100,7 +101,7 @@ impl App {
                     album: text(|s| &s.album),
                     artist: text(|s| &s.artist),
                     cover_url: self.os.art.as_deref(),
-                    duration: duration.map(Duration::from_secs_f32),
+                    duration,
                 })?;
             }
             if new_state || !LINUX {
@@ -112,7 +113,7 @@ impl App {
         };
         let Err(e) = send() else { return art };
         self.media.take_if(|_| LINUX);
-        let note = format!("Could not update the media controls. {e:?}");
+        let note = format!("Could not update the media controls. {e}");
         batch![art, self.toast(&note)]
     }
 

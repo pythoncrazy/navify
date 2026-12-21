@@ -103,7 +103,7 @@ struct State {
 
 impl State {
     fn position(&self) -> i64 {
-        Duration::from_secs_f32((self.clock)().max(0.0)).as_micros() as i64
+        (f64::from((self.clock)()) * 1e6).max(0.0) as i64
     }
 
     fn metadata(&self) -> PropMap {
@@ -241,7 +241,7 @@ impl MediaControls {
     fn update(&mut self, change: impl FnOnce(&mut State)) -> Result<(), Error> {
         let service = self.service.as_mut().filter(|s| !s.thread.is_finished());
         let Some(Service { wake, state, .. }) = service else {
-            return Err(Error::new_failed("The media controls stopped"));
+            return Err(Error::new_failed("The media controls stopped."));
         };
         change(&mut lock(state));
         unless_blocked(wake.write(&[1]))

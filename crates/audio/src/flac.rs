@@ -164,16 +164,19 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     };
     let read = |_| bits.read_bits_leq64_signed(width);
     let mut out: Vec<i64> = (0..order).map(read).collect::<IoResult<_>>()?;
-    let (mut weights, mut shift) = (Vec::new(), 0);
-    if kind >= LPC {
-        let precision = bits.read_bits_leq32(4)? + 1;
-        shift = bits.read_bits_leq32(5)?;
-        let read = |_| bits.read_bits_leq64_signed(precision);
-        weights = (0..order).map(read).collect::<IoResult<_>>()?;
-    } else if kind >= FIXED {
-        let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
-        weights = fixed[order].to_vec();
-    }
+    let (weights, shift) = match kind {
+        LPC.. => {
+            let precision = bits.read_bits_leq32(4)? + 1;
+            let shift = bits.read_bits_leq32(5)?;
+            let read = |_| bits.read_bits_leq64_signed(precision);
+            ((0..order).map(read).collect::<IoResult<Vec<_>>>()?, shift)
+        }
+        FIXED.. => {
+            let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
+            (fixed[order].to_vec(), 0)
+        }
+        _ => (Vec::new(), 0),
+    };
     if kind == CONSTANT {
         out.resize(frames, out[0]);
     } else if kind != VERBATIM {

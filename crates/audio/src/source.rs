@@ -1,11 +1,12 @@
 use super::*;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 
+use reqwest::Response;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::*;
 use symphonia::core::errors::{Error, SeekErrorKind};
 use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
-use symphonia::core::io::{MediaSourceStream, ReadBytes, SeekBuffered};
+use symphonia::core::io::MediaSourceStream;
 use symphonia::core::units::Time;
 
 pub const CHUNK: usize = 512;
@@ -64,13 +65,12 @@ impl Source {
             url.query_pairs_mut()
                 .append_pair("timeOffset", &(offset as u32).to_string());
         }
-        let mut tasks = JoinSet::new();
         let remote = Remote {
             net: net.clone(),
             http: io.1.clone(),
             url,
         };
-        let response = wait(remote.connect(!track.transcoded, &mut tasks))??;
+        let response = wait(remote.connect(!track.transcoded))??;
         let no_ranges = net.buffer().len.is_none();
         if no_ranges && !track.transcoded && at >= 1.0 {
             drop(response);
@@ -78,22 +78,7 @@ impl Source {
             return Source::try_open(track, io, at, net);
         }
         track.transcoded = no_ranges;
-        net.buffer().probed = Some(Vec::new());
-        tasks.spawn(remote.fetch(response));
-        let http = Http {
-            net: net.clone(),
-            pos: 0,
-            _tasks: Arc::new(tasks),
-        };
-        let mut stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
-        let ogg = stream.read_quad_bytes().is_ok_and(|head| head == *b"OggS");
-        stream.seek_buffered(0);
-        let mut demux: Box<dyn FormatReader> = if ogg {
-            Box::new(Ogg::new(stream)?)
-        } else {
-            let probe = symphonia::default::get_probe();
-            probe.probe(&Hint::new(), stream, Default::default(), Default::default())?
-        };
+        let (http, mut demux) = open_demux(remote, response)?;
         let codec = Codec::new(&*demux)?;
         let rate = codec.rate;
         let base = if track.transcoded { f64::from(at) } else { 0.0 };
@@ -102,11 +87,11 @@ impl Source {
         let matroska = format == "matroska";
         let in_samples = TimeBase::try_from_recip(rate as u32) == Some(codec.time_base);
         let mp4 = probed.filter(|_| format == "isomp4" && in_samples);
-        let edit = mp4.and_then(|head| mp4_edit(&head, rate)).zip(codec.frames);
-        let edit = edit.filter(|&((delay, len), frames)| len > 0 && delay < frames);
+        let edit = mp4.zip(codec.frames);
+        let edit = edit.and_then(|(head, frames)| mp4_edit(&head, rate, frames));
         let has_end_trim = edit.is_some();
         let (delay, frames) = match edit {
-            Some(((delay, len), frames)) => (delay, Some(frames.min(delay.saturating_add(len)))),
+            Some((delay, end)) => (delay, Some(end)),
             None => (codec.delay.into(), codec.frames),
         };
         let duration = match frames {
@@ -383,22 +368,45 @@ impl Source {
     }
 }
 
-fn mp4_edit(head: &[u8], rate: f64) -> Option<(u64, u64)> {
+fn open_demux(remote: Remote, response: Response) -> Res<(Http, Box<dyn FormatReader>)> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(remote.clone().fetch(response));
+    let http = |tasks| Http {
+        net: remote.net.clone(),
+        pos: 0,
+        _tasks: Arc::new(tasks),
+    };
+    let mut head = Vec::new();
+    http(JoinSet::new()).take(64).read_to_end(&mut head)?;
+    remote.fetch_tail(&head, &mut tasks);
+    remote.net.buffer().probed = Some(Vec::new());
+    let http = http(tasks);
+    let stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
+    if head.starts_with(b"OggS") {
+        return Ok((http, Box::new(Ogg::new(stream)?)));
+    }
+    let probe = symphonia::default::get_probe();
+    let demux = probe.probe(&Hint::new(), stream, Default::default(), Default::default())?;
+    Ok((http, demux))
+}
+
+fn mp4_edit(head: &[u8], rate: f64, frames: u64) -> Option<(u64, u64)> {
     let find = |tag: &[u8], len| head.windows(len).find(|w| w.starts_with(tag));
-    if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
+    let (delay, len) = if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
         let start = itunes.iter().position(|&c| c == b' ')?;
         let text = std::str::from_utf8(&itunes[start..]).ok()?;
         let mut words = text.split_whitespace();
         let mut hex = |skip| u64::from_str_radix(words.nth(skip)?, 16).ok();
-        return hex(1).zip(hex(1));
-    }
-    let number = |atom: &[u8], at: usize| {
-        let bytes = atom[at..at + 4].try_into().expect("four bytes");
-        u64::from(u32::from_be_bytes(bytes))
+        hex(1).zip(hex(1))?
+    } else {
+        let number = |atom: &[u8], at: usize| {
+            let bytes = atom[at..at + 4].try_into().expect("four bytes");
+            u64::from(u32::from_be_bytes(bytes))
+        };
+        let edits = find(b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01", 28)?;
+        let movie = find(b"\0\0\0\x6cmvhd\0\0\0\0", 24)?;
+        let (len, scale) = (number(edits, 16), number(movie, 20).max(1));
+        (number(edits, 20), (len as f64 / scale as f64 * rate) as u64)
     };
-    let edits = find(b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01", 28)?;
-    let movie = find(b"\0\0\0\x6cmvhd\0\0\0\0", 24)?;
-    let (len, scale) = (number(edits, 16), number(movie, 20).max(1));
-    let frames = (len as f64 / scale as f64 * rate) as u64;
-    Some((number(edits, 20), frames))
+    (len > 0 && delay < frames).then(|| (delay, frames.min(delay.saturating_add(len))))
 }
