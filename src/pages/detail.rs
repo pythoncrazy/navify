@@ -197,17 +197,20 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let rest = format!("{DOT}{}{count}, {}", year(album), fmt_long(album.duration));
     let width = |label: &str| theme::width(label, 14.0, Bold);
     let used = 2.0 + either(face.is_some(), FACE + 8.0, 0.0) + theme::width(&rest, 14.0, Normal);
-    let mut room = info_w(app) - used;
-    let links = names.iter().enumerate().map_while(|(n, (id, name))| {
+    let (mut room, mut links) = (info_w(app) - used, Row::new());
+    for (n, (id, name)) in names.iter().enumerate() {
         let dot = either(n > 0, DOT, "");
-        let label = ell(format!("{dot}{name}"), room, 14.0, Bold);
         let left = room - width(dot);
+        if left < 14.0 {
+            break;
+        }
+        let label = ell(format!("{dot}{name}"), room, 14.0, Bold);
         let line = width(name).min(left);
         room = left - line;
         let link = link_btn(label, TEXT, go("artist", id));
-        (left >= 14.0).then(|| theme::underline(link, width(dot), line, 14.0))
-    });
-    let lead = across![8; face, Row::with_children(links).height(FACE).align_y(Center)];
+        links = links.push(theme::underline(link, width(dot), line, 14.0));
+    }
+    let lead = across![8; face, links.height(FACE).align_y(Center)];
     let heart = heart_btn(app, ALBUM, &album.id, album.starred, 32.0);
     let art = large_cover(app, &album.cover, art_px(app), false);
     let dots = dots(format!("album:{}", album.id));
