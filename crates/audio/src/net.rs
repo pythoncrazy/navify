@@ -238,11 +238,8 @@ impl Remote {
             }
             let (from, wanted) = (buffer.end(), buffer.wanted);
             let refill_below = buffer.refill_below.min(buffer.ahead / 2);
-            let ahead = if wanted >= from && !jumped {
-                AHEAD
-            } else {
-                buffer.ahead
-            };
+            let stalled = wanted >= from && !jumped;
+            let ahead = if stalled { AHEAD } else { buffer.ahead };
             (from < len && from < wanted.saturating_add(refill_below))
                 .then(|| (from, len.min(wanted.saturating_add(ahead)) - 1))
         };
