@@ -16,17 +16,16 @@ mod linux {
 
     pub fn display() {
         let connects = || wayland_client::Connection::connect_to_env().is_ok();
-        if set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || connects()) {
-            if !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
-                let bus = dbus::blocking::Connection::new_session();
-                let read = bus.map(|bus| navify::power::cursor(&bus));
-                for (name, value) in read.into_iter().flatten().filter(|(name, _)| !set(name)) {
-                    unsafe { env::set_var(name, value) };
-                }
+        let wayland =
+            set("WAYLAND_SOCKET") || (set("WAYLAND_DISPLAY") && (!set("DISPLAY") || connects()));
+        if wayland && !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
+            let bus = dbus::blocking::Connection::new_session();
+            let read = bus.map(|bus| navify::power::cursor(&bus));
+            for (name, value) in read.into_iter().flatten().filter(|(name, _)| !set(name)) {
+                unsafe { env::set_var(name, value) };
             }
-            return;
         }
-        if !set("DISPLAY") {
+        if wayland || !set("DISPLAY") {
             return;
         }
         unsafe { env::remove_var("WAYLAND_DISPLAY") };
