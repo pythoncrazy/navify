@@ -220,6 +220,6 @@ impl App {
         self.window.size = None;
         self.saving.cancel();
         self.replace_play();
-        batch![save, halt, unfull]
+        batch![save, halt, unfull, self.lib_top()]
     }
 }

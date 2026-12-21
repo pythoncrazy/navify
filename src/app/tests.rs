@@ -4081,3 +4081,12 @@ async fn a_saved_server_clears_the_login_form() {
     send(&mut a, [Message::UseServer("x".into()), Message::LogOut]);
     assert!(a.login.pass.is_empty() && a.login.error.is_empty());
 }
+
+#[tokio::test]
+async fn a_new_server_shows_the_top_of_the_library() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    a.lib_scroll.set(5000.0);
+    let _ = a.update(Message::UseServer("x".into()));
+    assert_eq!(a.lib_scroll.get(), 0.0);
+}
