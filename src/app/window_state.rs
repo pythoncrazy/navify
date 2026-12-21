@@ -192,13 +192,15 @@ impl App {
         let queue = self.save_queue();
         let cache = self.cache.clone();
         let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
-        let sync = self.cfg.settings.queue_sync;
-        let order = self.shuffle.clone().filter(|o| sync && !o.is_empty());
-        let order = order.and_then(|order| {
-            let hash = queue_hash(&self.queue);
-            self.save_snapshot("order", 0, String::new(), move || (hash, order))
-        });
-        batch![queue, self.persist(), pages, order]
+        let queue_source = SavedQueue {
+            hash: queue_hash(&self.queue),
+            order: self.shuffle.clone().unwrap_or_default(),
+            page: self.queue_page.clone(),
+            name: self.queue_name.clone(),
+        };
+        let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
+        let order = sync.then(|| self.save_snapshot("order", 1, String::new(), || queue_source));
+        batch![queue, self.persist(), pages, order.flatten()]
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {

@@ -1303,8 +1303,8 @@ async fn a_restart_keeps_the_shuffle_order() {
     let _disk = DISK.lock().await;
     let save = a.save();
     let saved = |_: &App| {
-        let order = super::cache::read_snapshot::<(u64, Vec<u32>)>("order", "x", 0);
-        order.is_some_and(|o| o.data.1 == [2, 4, 0, 1, 3])
+        let order = super::cache::read_snapshot::<SavedQueue>("order", "x", 1);
+        order.is_some_and(|o| o.data.order == [2, 4, 0, 1, 3])
     };
     drain(&mut a, save, saved).await;
     (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
@@ -1312,6 +1312,39 @@ async fn a_restart_keeps_the_shuffle_order() {
     drain(&mut a, restore, |a| !a.queue.is_empty()).await;
     assert_eq!(a.shuffle, Some(vec![2, 4, 0, 1, 3]));
     assert_eq!((a.index, playing(&a)), (0, "c"));
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_source_of_the_queue() {
+    let reply = |queue: &'static str| {
+        move |_: &str| {
+            let entry: Vec<_> = queue
+                .chars()
+                .map(|id| json!({"id": id.to_string()}))
+                .collect();
+            let queue = json!({"entry": entry, "current": "b"});
+            let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
+            ("200 OK", reply.to_string())
+        }
+    };
+    let _disk = DISK.lock().await;
+    for (queue, source) in [("abc", ("songs", "Songs")), ("abd", ("", ""))] {
+        let mut a = server_app(serve(reply(queue)), false);
+        a.cfg.settings.queue_sync = true;
+        a.queue = songs("abc").into();
+        (a.queue_page, a.queue_name) = ("songs".into(), "Songs".into());
+        let save = a.save();
+        let saved = |_: &App| {
+            let order = super::cache::read_snapshot::<SavedQueue>("order", "x", 1);
+            order.is_some_and(|o| o.data.page == "songs")
+        };
+        drain(&mut a, save, saved).await;
+        a.reset_queue();
+        let restore = a.restore();
+        drain(&mut a, restore, |a| !a.queue.is_empty()).await;
+        assert_eq!((a.queue_page.as_str(), a.queue_name.as_str()), source);
+        assert_eq!((a.index, playing(&a), a.shuffle.as_ref()), (1, "b", None));
+    }
 }
 
 #[tokio::test]
