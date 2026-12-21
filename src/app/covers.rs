@@ -36,7 +36,6 @@ struct Entry {
 #[derive(Default)]
 pub struct Covers {
     map: HashMap<String, Entry>,
-    pub bytes: usize,
     tick: u64,
     pub(super) want: HashSet<CoverId>,
     pub(super) failed: HashSet<String>,
@@ -100,15 +99,17 @@ impl Covers {
         self.entry(id)?.color
     }
 
+    pub fn bytes(&self) -> usize {
+        let slots = self.map.values().flat_map(|entry| &entry.slots).flatten();
+        slots.map(|slot| slot.bytes).sum()
+    }
+
     pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
             let shown = |key: &str| self.shown.iter().any(|(id, _)| bare(id) == key);
-            let other =
-                |key: &String, _: &mut Entry| key != id && crop_of(key) == Some(url) && !shown(key);
-            let old = self.map.extract_if(other);
-            let slots = old.flat_map(|(_, entry)| entry.slots).flatten();
-            self.bytes -= slots.map(|slot| slot.bytes).sum::<usize>();
+            let keep = |key: &str| key == id || crop_of(key) != Some(url) || shown(key);
+            self.map.retain(|key, _| keep(key));
         }
         self.tick += 1;
         let entry = self.map.entry(id.to_string()).or_default();
@@ -116,16 +117,13 @@ impl Covers {
             return;
         }
         if !hash.is_empty() && entry.hash != hash {
-            let freed = entry.slots.iter_mut().filter_map(Option::take);
-            self.bytes -= freed.map(|slot| slot.bytes).sum::<usize>();
-            entry.hash = hash.to_string();
-            entry.color = None;
+            (entry.slots, entry.hash, entry.color) = (Default::default(), hash.into(), None);
         }
         entry.color = color.or(entry.color);
         let used = self.tick;
-        let old = entry.slots[slot(size)].replace(Slot { used, image, bytes });
-        self.bytes = self.bytes + bytes - old.map_or(0, |slot| slot.bytes);
-        if self.bytes <= COVER_CAP {
+        entry.slots[slot(size)] = Some(Slot { used, image, bytes });
+        let mut total = self.bytes();
+        if total <= COVER_CAP {
             return;
         }
         let shared = |id| crop_of(id).unwrap_or(id);
@@ -133,10 +131,10 @@ impl Covers {
         let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
         let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.used, s))).collect();
-        while self.bytes > COVER_CAP {
+        while total > COVER_CAP {
             let oldest = full.iter().enumerate().min_by_key(|(_, (used, _))| *used);
             let Some((at, _)) = oldest else { break };
-            self.bytes -= full.swap_remove(at).1.take().map_or(0, |slot| slot.bytes);
+            total -= full.swap_remove(at).1.take().map_or(0, |slot| slot.bytes);
         }
         self.map.retain(|_, e| e.slots.iter().any(Option::is_some));
     }

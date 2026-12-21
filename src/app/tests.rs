@@ -399,7 +399,7 @@ fn visible_covers_stay_in_memory_over_the_limit() {
     assert!((0..5).all(|n| c.get(&format!("c{n}"), 300).is_some()));
     c.shown.clear();
     c.insert("next".into(), 300, cover(1));
-    assert!(c.bytes <= COVER_CAP && c.get("next", 300).is_some());
+    assert!(c.bytes() <= COVER_CAP && c.get("next", 300).is_some());
 }
 
 #[test]
@@ -1624,12 +1624,12 @@ fn cover_cache_drops_large_covers_over_the_limit() {
     for k in 0..4 {
         covers.insert(format!("c{k}"), 640, cover(3 << 20));
     }
-    assert!(covers.bytes <= 8 << 20 && covers.get("c3", 640).is_some());
+    assert!(covers.bytes() <= 8 << 20 && covers.get("c3", 640).is_some());
     covers.insert("p#a".into(), 640, cover(100));
     covers.insert("p#a".into(), 128, cover(10));
-    let before = covers.bytes;
+    let before = covers.bytes();
     covers.insert("p#b".into(), 128, cover(20));
-    assert_eq!(covers.bytes, before - 110 + 20);
+    assert_eq!(covers.bytes(), before - 110 + 20);
 }
 
 #[test]
@@ -1637,7 +1637,7 @@ fn a_cover_with_no_hash_does_not_fill_an_entry_with_a_newer_hash() {
     let mut a = test_app();
     a.covers.insert("al#new".into(), 640, cover(100));
     a.covers.insert("al".into(), 128, cover(10));
-    assert_eq!(a.covers.bytes, 100);
+    assert_eq!(a.covers.bytes(), 100);
     drop(a.want_covers(&[("al".into(), 128)]));
     assert!(a.covers.want.contains(&("al#new".into(), 128)));
 }
@@ -1659,7 +1659,7 @@ fn a_resized_banner_keeps_the_old_crop_until_the_new_crop_loads() {
     assert!(covers.get(new, 640).is_some() && covers.color(new) == Some(Color::BLACK));
     assert!(covers.get("b30:https://x/b.jpg", 640).is_none());
     covers.insert(new.into(), 640, cover(100));
-    assert!(covers.bytes == 100 && covers.get(old, 640).is_some());
+    assert!(covers.bytes() == 100 && covers.get(old, 640).is_some());
 }
 
 #[test]

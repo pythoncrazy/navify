@@ -252,7 +252,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     form.section = Some("Storage");
     let megabytes = |bytes: u64| bytes as f32 / 1_048_576.0;
     let disk = megabytes(app.data::<u64>("disk").copied().unwrap_or(0));
-    let memory = megabytes(app.covers.bytes as u64);
+    let memory = megabytes(app.covers.bytes() as u64);
     let cache = format!("{disk:.1} MB on disk, {memory:.1} MB in memory");
     let cache = across![16; sub(cache, 14.0), pill("Clear", task(App::clear_cache))];
     form.line("Cover cache", cache);
