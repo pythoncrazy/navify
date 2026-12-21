@@ -4612,3 +4612,18 @@ async fn a_cache_clear_keeps_the_stop_of_the_cover_downloads_that_wait() {
     drain_all(&mut a, downloads, |_| false).await;
     assert_eq!(asked.load(Relaxed), 0);
 }
+
+#[test]
+fn the_filter_shortcut_draws_the_rows_at_the_top_of_a_scrolled_playlist() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    put(
+        &mut a,
+        MIX,
+        (playlist("p", ""), songs("abcdefghijklmnopqrstuvwxyz")),
+    );
+    a.at.set(1200.0);
+    let _ = a.update(Message::Scrolled(1200.0, 600.0));
+    let _ = a.update(key("C+F"));
+    assert_eq!((a.at.get(), a.scroll()), (0.0, (0.0, 600.0)));
+}
