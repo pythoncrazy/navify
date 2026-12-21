@@ -4428,3 +4428,32 @@ async fn a_failed_playlist_delete_undoes_a_failed_earlier_change() {
     let names: Vec<_> = lists.iter().map(|p| p.name.as_str()).collect();
     assert_eq!((names, a.queue_name.as_str()), (vec!["Mix"], "Mix"));
 }
+
+#[tokio::test]
+async fn a_cache_clear_keeps_the_stop_of_the_cover_downloads_that_wait() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+    let _disk = DISK.lock().await;
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        ("200 OK", "image/jpeg", vec![1])
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "cleared-covers".into();
+    let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("cleared-covers"));
+    a.covers.frame.borrow_mut().push(("c1".into(), 128));
+    let read = a.show_covers().expect("a disk read");
+    let mut read = into_stream(read).expect("a stream");
+    let reply = loop {
+        if let Some(Action::Output(m)) = read.next().await {
+            break m;
+        }
+    };
+    let downloads = a.handle(reply);
+    drop(a.clear_cache());
+    let _ = a.show_covers();
+    drain_all(&mut a, downloads, |_| false).await;
+    assert_eq!(asked.load(Relaxed), 0);
+}
