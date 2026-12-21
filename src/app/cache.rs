@@ -434,7 +434,19 @@ impl App {
         {
             self.asked.insert(key.into(), p.changed.clone());
         }
-        let known = match key {
+        let known = self.known_data(key);
+        let name = |id| Some(self.find_artist(id)?.name.clone());
+        let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
+        let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
+        let load = move |s| fetch(s, wanted, offset, known, artist);
+        self.ask(load, move |a, page| match page {
+            Err(e) if is_expired(&e) => a.renew_session(key, sent),
+            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
+        })
+    }
+
+    fn known_data(&self, key: &str) -> Option<AnyData> {
+        match key {
             "lib" => self.cache.get(key).map(|(_, page)| page.clone()),
             "home" => self.catalog.as_ref().map(|c| {
                 let top = |key| {
@@ -449,15 +461,7 @@ impl App {
                 page.map(|(c, head)| Arc::new((c.data.clone(), head)) as AnyData)
             }
             _ => None,
-        };
-        let name = |id| Some(self.find_artist(id)?.name.clone());
-        let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
-        let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
-        let load = move |s| fetch(s, wanted, offset, known, artist);
-        self.ask(load, move |a, page| match page {
-            Err(e) if is_expired(&e) => a.renew_session(key, sent),
-            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
-        })
+        }
     }
 
     pub(super) fn request_all(&mut self, keys: impl IntoIterator<Item = String>) -> Task<Message> {
