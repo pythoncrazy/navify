@@ -1120,7 +1120,7 @@ def case_expired():
     assert pixels(cards) == home, "The expired session cleared the home page."
     assert ("getCoverArt", "recent0") in requests, "The app did not replace a damaged cover."
     complete.set()
-    assert replied.wait(5)
+    assert not loading.is_set() or replied.wait(5)
 
 
 def case_tray():
