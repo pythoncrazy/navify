@@ -266,12 +266,8 @@ impl App {
             let seek = at.and_then(|at| self.seek(at));
             batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
         } else {
-            self.handle(Message::Play(
-                songs,
-                row,
-                "Lyrics".into(),
-                at.unwrap_or(0.0),
-            ))
+            let at = at.unwrap_or(0.0);
+            self.handle(Message::Play(songs, row, "Lyrics".into(), at))
         };
         if free && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
             let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);
