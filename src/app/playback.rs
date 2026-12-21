@@ -470,7 +470,8 @@ impl App {
                     return now;
                 }
                 let fail = "Could not load all the songs of the list.";
-                let complete = |a: &mut App, songs, _| a.complete_queue(songs);
+                let base = self.queue.page.clone().expect("a started queue");
+                let complete = |a: &mut App, songs, _| a.complete_queue(songs, base);
                 let rest = self.load_songs(key, false, false, NOTHING_TO_PLAY, fail, complete);
                 return batch![now, rest.map(|rest| stoppable(rest, &mut self.queue_rest))];
             }
@@ -488,33 +489,38 @@ impl App {
         self.load_songs(key, !add, false, NOTHING_TO_PLAY, "Could not play.", play)
     }
 
-    fn complete_queue(&mut self, mut songs: Vec<Song>) -> Effect {
-        if self.queue.is_empty() {
+    fn complete_queue(&mut self, songs: Vec<Song>, base: AnyData) -> Effect {
+        let same = matches!(&self.queue.page, Some(page) if Arc::ptr_eq(page, &base));
+        if !same || self.queue_rest.take().is_none() {
             return None;
         }
-        songs.retain(self.kept());
-        let find = |row: usize| {
-            let same = |s: &Song| s.id == self.queue[row].id;
-            let row = songs.get(row).filter(|s| same(s)).map(|_| row);
-            row.or_else(|| songs.iter().position(same))
+        let base = self.queue.base();
+        let (loaded, last) = (base.len(), base.last().map(|s| &s.id));
+        let same = |s: &Song| Some(&s.id) == last;
+        let start = match loaded.checked_sub(1).and_then(|row| songs.get(row)) {
+            Some(song) if same(song) => loaded,
+            _ => songs.iter().position(same).map_or(loaded, |row| row + 1),
         };
-        let current = find(self.real_at(self.index))?;
-        self.index = match &self.shuffle {
-            None => current,
+        let rest: Vec<Song> = songs.into_iter().skip(start).filter(self.kept()).collect();
+        let added = rest.len();
+        let last = (0..self.queue.len()).rposition(|i| self.queue.row(i) < Some(loaded));
+        let at = last.map_or(0, |i| i + 1);
+        self.queue.insert(at, rest);
+        match &mut self.shuffle {
+            None => self.index += either(at <= self.index, added, 0),
             Some(order) => {
-                let mut seen = HashSet::from([row32(current)]);
-                let played = order[..self.index].iter();
-                let played = played.filter_map(|&row| find(row as usize).map(row32));
-                let mut played: Vec<u32> = played.filter(|&row| seen.insert(row)).collect();
-                let index = played.len();
-                let rest = shuffle(0..songs.len(), current).into_iter();
-                played.push(row32(current));
-                played.extend(rest.filter(|row| !seen.contains(row)));
-                self.shuffle = Some(played);
-                index
+                for row in order.iter_mut().filter(|row| **row >= row32(at)) {
+                    *row += row32(added);
+                }
+                let mut new = shuffle(at..at + added, usize::MAX).into_iter();
+                let mut old = order.split_off(self.index + 1).into_iter();
+                while old.len() + new.len() > 0 {
+                    let pick_old = fastrand::usize(..old.len() + new.len()) < old.len();
+                    order.extend(if pick_old { old.next() } else { new.next() });
+                }
             }
-        };
-        (self.queue, self.queue_drag) = (songs.into(), None);
+        }
+        self.queue_drag = None;
         self.queue_next_refresh();
         self.save_later()
     }
