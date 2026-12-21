@@ -74,6 +74,7 @@ settings! {
     scrobble: bool = true,
     fallback_db: f32 = 0.0 => -15.0..=15.0,
     device: String = String::new(),
+    device_name: String = String::new(),
     zoom: f32 = 1.0 => Self::ZOOMS,
     window: (f32, f32) = (1280.0, 800.0),
     maximized: bool = false,

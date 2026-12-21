@@ -3357,6 +3357,32 @@ fn the_volume_bar_stays_in_a_narrow_window_at_a_large_zoom() {
     }
 }
 
+#[tokio::test]
+async fn the_connect_panel_names_a_saved_device_that_is_not_available() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    a.panel = panel::DEVICES;
+    let id = "alsa:hw:CARD=Gone,DEV=0";
+    a.cfg.settings.device = id.into();
+    a.cfg.settings.device_name = "USB DAC".into();
+    let mut ui = window_ui(&a);
+    assert!(ui.find("USB DAC").is_ok() && ui.find("This device is not available.").is_err());
+    drop(ui);
+    let speakers = ("x".to_string(), "Speakers".to_string());
+    put(&mut a, "devices", vec![speakers.clone()]);
+    let mut ui = window_ui(&a);
+    assert!(ui.find(id).is_err() && ui.find("USB DAC").is_ok());
+    assert!(ui.find("This device is not available.").is_ok());
+    assert!(ui.find("System default").is_ok());
+    let position = ui.find("Speakers").expect("a device").bounds().center();
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    let settings = a.cfg.settings;
+    assert_eq!((settings.device, settings.device_name), speakers);
+}
+
 #[test]
 fn a_long_device_name_stays_in_the_connect_panel() {
     use iced_test::selector::Candidate;
