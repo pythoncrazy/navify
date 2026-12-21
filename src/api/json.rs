@@ -4,7 +4,7 @@ use std::mem::replace;
 use anyhow::{Result, anyhow};
 use serde::Deserializer;
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::Data;
 
@@ -83,6 +83,12 @@ fn normalize(value: &mut Value) {
     {
         map.extend([("title".into(), name), ("cover".into(), "".into())]);
     }
+    set_cover(map);
+    let children = map.iter_mut().filter(|(key, _)| *key != "rules");
+    children.for_each(|(_, child)| normalize(child));
+}
+
+fn set_cover(map: &mut Map<String, Value>) {
     let text = |key| map.get(key).and_then(Value::as_str);
     let in_album = text("albumId").is_some_and(|id| !id.is_empty());
     let from_song = text("coverArt").is_none_or(|cover| cover.starts_with("mf-"));
@@ -97,24 +103,23 @@ fn normalize(value: &mut Value) {
     let id = map.get(owner).filter(|id| id.is_string()).cloned();
     let id = id.filter(|_| !map.contains_key("cover"));
     let hash = map.remove("imageHash");
-    if let Some(cover) = map.remove("coverArt").filter(|c| c != "").or(id) {
-        let from_navidrome = |cover: &str| {
-            let (kind, rest) = cover.split_once('-')?;
-            if kind == "dc" {
-                return rest.split(':').next().map(Value::from);
-            }
-            let (id, hash) = rest.rsplit_once('_')?;
-            matches!(kind, "al" | "ar" | "mf" | "pl").then(|| format!("{id}#{hash}").into())
-        };
-        let cover = match (cover.as_str(), hash.as_ref().and_then(Value::as_str)) {
-            (Some(id), Some(hash)) => format!("{id}#{hash}").into(),
-            (Some(id), None) => from_navidrome(id).unwrap_or(cover),
-            _ => cover,
-        };
-        map.insert("cover".into(), cover);
-    }
-    let children = map.iter_mut().filter(|(key, _)| *key != "rules");
-    children.for_each(|(_, child)| normalize(child));
+    let Some(cover) = map.remove("coverArt").filter(|c| c != "").or(id) else {
+        return;
+    };
+    let from_navidrome = |cover: &str| {
+        let (kind, rest) = cover.split_once('-')?;
+        if kind == "dc" {
+            return rest.split(':').next().map(Value::from);
+        }
+        let (id, hash) = rest.rsplit_once('_')?;
+        matches!(kind, "al" | "ar" | "mf" | "pl").then(|| format!("{id}#{hash}").into())
+    };
+    let cover = match (cover.as_str(), hash.as_ref().and_then(Value::as_str)) {
+        (Some(id), Some(hash)) => format!("{id}#{hash}").into(),
+        (Some(id), None) => from_navidrome(id).unwrap_or(cover),
+        _ => cover,
+    };
+    map.insert("cover".into(), cover);
 }
 
 pub(super) fn check_status(response: &mut Value) -> Result<()> {
