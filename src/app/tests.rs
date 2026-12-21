@@ -6190,3 +6190,17 @@ async fn the_sleep_timer_menu_marks_the_active_choice() {
         );
     }
 }
+
+#[test]
+fn a_reload_without_the_chosen_release_kind_shows_the_popular_releases() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("artist:ar".into()));
+    let artist = || item::<Artist>(json!({"id": "ar", "name": "Ar"}));
+    let one: Album = item(json!({"id": "al", "name": "Long Play"}));
+    let two: Album = item(json!({"id": "si", "name": "Short", "releaseTypes": ["Single"]}));
+    put(&mut a, "artist:ar", (artist(), vec![one.clone(), two]));
+    a.disc_chip = 2;
+    loaded(&mut a, "artist:ar", (artist(), vec![one]));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Long Play").is_ok());
+}

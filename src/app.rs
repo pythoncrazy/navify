@@ -333,7 +333,7 @@ pub struct App {
     pub disc_old: bool,
     pub disc_name: bool,
     pub(crate) disc_order: PageIndex<(String, bool, bool), Vec<usize>>,
-    pub(crate) shelf: PageIndex<(usize, u8), ([bool; 4], Vec<usize>)>,
+    pub(crate) shelf: PageIndex<(usize, usize), ([bool; 4], Vec<usize>)>,
 }
 
 impl App {

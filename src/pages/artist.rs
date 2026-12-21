@@ -249,9 +249,10 @@ fn artist_columns(app: &App) -> f32 {
 fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let data = app.page(&app.route).expect("artist page");
     let columns = app.grid().0;
-    let selected = usize::from(app.disc_chip);
+    let chosen = usize::from(app.disc_chip);
+    let selected = either(has_group(albums, GROUPS[chosen].0), chosen, 0);
     let (group, _) = GROUPS[selected];
-    let options = (columns, app.disc_chip);
+    let options = (columns, selected);
     let same = |saved: &_| *saved == options;
     let shown = App::page_index(data, &app.shelf, same, || {
         let groups = GROUPS.map(|(group, _)| has_group(albums, group));
