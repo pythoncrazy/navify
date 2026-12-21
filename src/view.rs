@@ -3,7 +3,7 @@ use std::cell::Cell;
 use std::sync::{LazyLock, atomic::Ordering::Relaxed};
 use std::time::Duration;
 
-use iced::font::Weight::{Black, Bold, Medium, Normal};
+use iced::font::Weight::{self, Black, Bold, Medium, Normal};
 use iced::mouse::{Interaction, ScrollDelta};
 use iced::widget::space::{horizontal, vertical};
 use iced::widget::tooltip::Position::{self, Bottom, Left, Right, Top};
@@ -228,29 +228,39 @@ pub fn media<'a>(
     across![12; art, down![2; ell(title, width, 16.0, Medium).color(color), line].width(Fill)]
 }
 
-pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Color) -> El<'a> {
-    let comma = theme::width(", ", size, Normal);
-    let (mut room, mut line) = (width, Row::new());
-    for (n, artist) in artists.iter().enumerate() {
-        let left = either(n == 0, 0.0, comma);
-        if room < left + theme::least(&artist.name, size, Normal) {
+pub fn artist_links<'a>(
+    artists: impl IntoIterator<Item = (&'a str, &'a str)>,
+    gap: &str,
+    room: &mut f32,
+    (size, weight, color): (f32, Weight, Color),
+) -> Row<'a, Message> {
+    let mut line = Row::new();
+    for (n, (id, name)) in artists.into_iter().enumerate() {
+        let gap = either(n == 0, "", gap);
+        let left = theme::width(gap, size, weight);
+        if *room < left + theme::least(name, size, weight) {
             break;
         }
         let name: Cow<str> = match n {
-            0 => (&*artist.name).into(),
-            _ => format!(", {}", artist.name).into(),
+            0 => name.into(),
+            _ => format!("{gap}{name}").into(),
         };
-        let full = theme::width(&name, size, Normal);
-        let name = ell(name, room, size, Normal);
-        line = line.push(if artist.id.is_empty() {
+        let right = theme::width(&name, size, weight).min(*room);
+        let name = ell(name, *room, size, weight);
+        line = line.push(if id.is_empty() {
             name.color(color).into()
         } else {
-            let link = link_btn(name, color, go("artist", &artist.id));
-            theme::underline(link, left, full.min(room) - left, size)
+            let link = link_btn(name, color, go("artist", id));
+            theme::underline(link, left, right - left, size)
         });
-        room -= full;
+        *room -= right;
     }
-    line.into()
+    line
+}
+
+pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Color) -> El<'a> {
+    let artists = artists.iter().map(|a| (&*a.id, &*a.name));
+    artist_links(artists, ", ", &mut { width }, (size, Normal, color)).into()
 }
 
 pub fn byline<'a>(song: &'a Song, width: f32, color: Color) -> El<'a> {

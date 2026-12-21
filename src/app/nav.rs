@@ -118,7 +118,7 @@ impl App {
         };
         field.clone_from(&text);
         (self.search_stop[i], self.quick_pick) = (None, None);
-        let top = (i == 2).then(|| scroll_list("quick list", 0.0));
+        let top = (i == 2).then(|| scroll_list(crate::view::dialog::QUICK_LIST, 0.0));
         let query = text.trim();
         if i > 0 && query.is_empty() {
             return top;

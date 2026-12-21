@@ -15,13 +15,15 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 macro_rules! models {
     ($($(#[$meta:meta])* pub struct $name:ident {
-        $($(#[$field_meta:meta])* pub $field:ident: $kind:ty,)*
+        $($(#[$field_meta:meta])* pub $field:ident: $kind:ty $(=> $read:literal)?,)*
     })*) => {
         $(#[derive(Clone, Debug, Default, Serialize, Deserialize)]
         $(#[$meta])*
         #[serde(default, rename_all = "camelCase")]
         pub struct $name {
-            $($(#[$field_meta])* #[serde(skip_serializing_if = "is_default")] pub $field: $kind,)*
+            $($(#[$field_meta])* $(#[serde(deserialize_with = $read)])?
+            #[serde(skip_serializing_if = "is_default")]
+            pub $field: $kind,)*
         })*
     };
 }
@@ -47,12 +49,9 @@ models! {
 
     #[derive(PartialEq, Eq, Hash)]
     pub struct Artist {
-        #[serde(deserialize_with = "pooled")]
-        pub id: Id,
-        #[serde(deserialize_with = "pooled")]
-        pub name: Arc<str>,
-        #[serde(deserialize_with = "round_cover")]
-        pub cover: Arc<str>,
+        pub id: Id => "pooled",
+        pub name: Arc<str> => "pooled",
+        pub cover: Arc<str> => "round_cover",
         pub album_count: u32,
         pub song_count: u32,
         pub play_count: u32,
@@ -62,65 +61,50 @@ models! {
     }
 
     pub struct Album {
-        #[serde(deserialize_with = "pooled")]
-        pub id: Id,
-        #[serde(deserialize_with = "pooled")]
-        pub name: Arc<str>,
-        #[serde(alias = "albumArtist", deserialize_with = "pooled")]
-        pub artist: Arc<str>,
-        #[serde(alias = "albumArtistId", deserialize_with = "pooled")]
-        pub artist_id: Id,
+        pub id: Id => "pooled",
+        pub name: Arc<str> => "pooled",
+        #[serde(alias = "albumArtist")]
+        pub artist: Arc<str> => "pooled",
+        #[serde(alias = "albumArtistId")]
+        pub artist_id: Id => "pooled",
         #[serde(alias = "maxYear")]
         pub year: u32,
         pub song_count: u32,
         pub duration: f32,
         pub play_count: u32,
         pub starred: bool,
-        #[serde(deserialize_with = "pooled")]
-        pub cover: Arc<str>,
+        pub cover: Arc<str> => "pooled",
         #[serde(alias = "isCompilation")]
         pub compilation: bool,
         pub release_types: Vec<String>,
-        #[serde(deserialize_with = "pooled")]
-        pub release_date: Arc<str>,
-        #[serde(alias = "createdAt", deserialize_with = "pooled")]
-        pub created: Arc<str>,
-        #[serde(deserialize_with = "pooled")]
-        pub genre: Arc<str>,
+        pub release_date: Arc<str> => "pooled",
+        #[serde(alias = "createdAt")]
+        pub created: Arc<str> => "pooled",
+        pub genre: Arc<str> => "pooled",
         pub genres: Vec<Genre>,
         pub labels: Vec<String>,
-        #[serde(deserialize_with = "shared_list")]
-        pub artists: Arc<[Artist]>,
-        #[serde(deserialize_with = "shared_list")]
-        pub album_artists: Arc<[Artist]>,
+        pub artists: Arc<[Artist]> => "shared_list",
+        pub album_artists: Arc<[Artist]> => "shared_list",
     }
 
     pub struct Song {
-        #[serde(deserialize_with = "text")]
-        pub id: Id,
-        #[serde(deserialize_with = "text")]
-        pub title: Box<str>,
+        pub id: Id => "text",
+        pub title: Box<str> => "text",
         #[serde(alias = "trackNumber")]
         pub track: u32,
         #[serde(rename = "discNumber")]
         pub disc: u32,
         pub duration: f32,
-        #[serde(deserialize_with = "pooled")]
-        pub album: Arc<str>,
-        #[serde(deserialize_with = "pooled")]
-        pub album_id: Arc<str>,
-        #[serde(deserialize_with = "pooled")]
-        pub artist: Arc<str>,
-        #[serde(deserialize_with = "pooled")]
-        pub artist_id: Id,
-        #[serde(deserialize_with = "pooled")]
-        pub genre: Arc<str>,
+        pub album: Arc<str> => "pooled",
+        pub album_id: Arc<str> => "pooled",
+        pub artist: Arc<str> => "pooled",
+        pub artist_id: Id => "pooled",
+        pub genre: Arc<str> => "pooled",
         pub year: u32,
         #[serde(alias = "sampleRate")]
         pub sampling_rate: u32,
         pub bit_rate: u32,
-        #[serde(deserialize_with = "pooled")]
-        pub suffix: Arc<str>,
+        pub suffix: Arc<str> => "pooled",
         pub play_count: u32,
         #[serde(alias = "rating")]
         pub user_rating: u8,
@@ -128,12 +112,10 @@ models! {
         pub starred_at: Box<str>,
         #[serde(alias = "createdAt")]
         pub created: Box<str>,
-        #[serde(deserialize_with = "pooled")]
-        pub cover: Arc<str>,
+        pub cover: Arc<str> => "pooled",
         pub is_dir: bool,
         pub explicit: bool,
-        #[serde(deserialize_with = "shared_list")]
-        pub artists: Arc<[Artist]>,
+        pub artists: Arc<[Artist]> => "shared_list",
         #[serde(alias = "streamUrl")]
         pub url: Box<str>,
         #[serde(flatten)]
@@ -142,8 +124,7 @@ models! {
 
     #[derive(PartialEq)]
     pub struct Playlist {
-        #[serde(deserialize_with = "text")]
-        pub id: Id,
+        pub id: Id => "text",
         pub name: String,
         pub comment: String,
         #[serde(alias = "ownerName")]
