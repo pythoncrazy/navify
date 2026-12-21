@@ -119,13 +119,14 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     Ok(new)
 }
 
-fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
+pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
     match parse_settings(&text.unwrap_or_default(), &app.cfg.settings) {
         Ok(new) => {
-            app.volume = new.volume;
+            let volume = Message::Volume(new.volume);
             let old = std::mem::replace(&mut app.cfg.settings, new);
             let save = app.settings(old);
-            iced::Task::batch([save, app.toast("Applied the settings from the clipboard.")])
+            let toast = app.toast("Applied the settings from the clipboard.");
+            iced::Task::batch([app.update(volume), save, toast])
         }
         Err(error) => app.toast(&format!(
             "The clipboard does not contain Navify settings. {error}"

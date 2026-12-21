@@ -2548,6 +2548,17 @@ fn a_settings_paste_changes_only_the_given_settings() {
 }
 
 #[test]
+fn a_settings_paste_sets_the_volume_as_the_volume_bar_does() {
+    let mut a = test_app();
+    (a.volume, a.loud, a.muted) = (0.0, 0.3, true);
+    drop(crate::pages::apply_settings(
+        &mut a,
+        Some(r#"{"volume": 0.5}"#.into()),
+    ));
+    assert_eq!((a.volume, a.loud, a.muted), (0.5, 0.5, false));
+}
+
+#[test]
 fn a_settings_paste_cannot_give_a_fixed_key_to_a_shortcut() {
     let old = config::Settings::default();
     for combo in "Tab Escape Enter Shift+Delete ArrowLeft Shift+ArrowUp".split(' ') {
