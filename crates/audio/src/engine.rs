@@ -413,10 +413,9 @@ impl Engine {
 
     fn wait_for_work(&mut self) {
         let playing = !self.paused && (self.mixer.current.is_some() || !self.marks.is_empty());
-        let lag = self.shared.lag.load(Relaxed) as f64;
-        let lag = lag / 2.0 / f64::from(self.mixer.rate.max(1)) + PAUSE_MARGIN_SECS;
+        let lag = self.shared.lag.load(Relaxed) as f64 / 2.0 / f64::from(self.mixer.rate.max(1));
         let device = &mut self.device;
-        let quiet_at = || Instant::now() + Duration::from_secs_f64(lag);
+        let quiet_at = || Instant::now() + Duration::from_secs_f64(lag + PAUSE_MARGIN_SECS);
         device.quiet_at = (!playing).then(|| device.quiet_at.unwrap_or_else(quiet_at));
         let awake_until = device.waking_since.map(|since| since + KEEP_AWAKE);
         let needed_until = awake_until.max(device.quiet_at);

@@ -14,6 +14,7 @@ const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
 const NEAR: u64 = 64 << 10;
 const NEAR_UNMEASURED: u64 = 16 << 10;
+const MATROSKA: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3];
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 
@@ -198,9 +199,8 @@ impl Remote {
             kind == b"ftyp" && atom(next).is_none_or(|(_, kind)| kind != b"moov")
         };
         let reads_end = atom(0).is_some_and(late_moov)
-            || [&b"OggS"[..], &[0x1a, 0x45, 0xdf, 0xa3]]
-                .iter()
-                .any(|m| head.starts_with(m));
+            || head.starts_with(b"OggS")
+            || head.starts_with(MATROSKA);
         let mut buffer = self.net.buffer();
         if let Some(len) = buffer.len.filter(|&len| reads_end && len > 2 * TAIL) {
             buffer.tail = Some(Vec::new());
