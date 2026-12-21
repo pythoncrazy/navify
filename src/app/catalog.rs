@@ -483,12 +483,8 @@ impl App {
             let mut old_marks = old_marks.split('\n');
             let [old_scan, old_play, old_rating] =
                 [(); 3].map(|()| old_marks.next().unwrap_or_default());
-            let data = async {
-                match old {
-                    Some(_) => Ok(None),
-                    None => s.everything().await.map(Some),
-                }
-            };
+            let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
+            let data = async { data.await.transpose() };
             let played = s.newer("play_date", "playDate", old_play, fresh);
             let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
             let (scan, data, (play, played), (rating, rated)) =
