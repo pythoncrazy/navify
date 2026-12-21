@@ -178,9 +178,34 @@ pub(crate) fn draw_quad(
     let Some(near) = areas.reduce(|a, b| a.union(&b)) else {
         return;
     };
+    // One flat path is drawn only in the rows of the clip area, or in all its
+    // rows when the clip area starts or ends in a round corner. tiny-skia then
+    // cuts only straight sides, so these rows get the same pixels. When a
+    // round corner crosses the frame edge, its cut gives other pixels in the
+    // rows, so such a path is drawn in full.
+    let height = pixels.height() as f32;
+    let straight = top + 1.0..=bottom - 1.0;
+    let curved = |row: f32| row > y - 1.0 && row < end + 1.0 && !straight.contains(&row);
+    let edges = [(clip.y, (y - 1.0).floor()), (clip.y + clip.height, (end + 1.0).ceil())];
+    let [from, to] = edges.map(|(row, all)| if curved(row) { all } else { row });
+    let [from, to] = [from, to].map(|row| row.clamp(0.0, height) as usize);
+    let inside = !curved(0.0) && !curved(height);
+    let rows = matches!(parts[..], [(_, Some(_))] if flat && inside).then_some(from..to);
     // The smooth edge of a path can go past the bounds by a fraction of a
     // pixel.
-    clipped(pixels, near.expand(1.0), clip, |pixels| {
+    let near = near.expand(1.0);
+    let near = match rows.clone() {
+        Some(rows) => near.intersection(&Rectangle {
+            y: rows.start as f32,
+            height: rows.len() as f32,
+            ..near
+        }),
+        None => Some(near),
+    };
+    let Some(near) = near else {
+        return;
+    };
+    clipped(pixels, near, clip, |pixels| {
         let shader = match background {
             Background::Color(color) => Shader::SolidColor(into_color(*color)),
             Background::Gradient(Gradient::Linear(gradient)) => {
@@ -202,7 +227,17 @@ pub(crate) fn draw_quad(
             match (path, opaque.filter(|_| *area == round(*area))) {
                 (Some((bounds, corners)), _) => {
                     let path = rounded_rectangle(*bounds, *corners);
-                    pixels.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
+                    let Some(rows) = rows.clone() else {
+                        pixels.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
+                        continue;
+                    };
+                    let width = pixels.width() as usize;
+                    let data = &mut pixels.data_mut()[rows.start * width * 4..rows.end * width * 4];
+                    let Some(mut part) = PixmapMut::from_bytes(data, width as u32, rows.len() as u32) else {
+                        continue;
+                    };
+                    let transform = transform.post_translate(0.0, -(rows.start as f32));
+                    part.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
                 }
                 (None, Some(color)) => fill(pixels, *area, color),
                 (None, None) => {

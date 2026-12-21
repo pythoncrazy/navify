@@ -68,10 +68,10 @@ fn a_layer_in_the_middle_damages_only_its_bounds() {
     let hover = layer(25., Color::BLACK);
     let old = [a.clone(), b.clone(), c.clone()];
     let new = [a.clone(), hover.clone(), b.clone(), c.clone()];
-    assert_eq!(Layer::changes(&old, &new), [hover.bounds]);
-    assert_eq!(Layer::changes(&new, &old), [hover.bounds]);
+    assert_eq!(Layer::changes(&old, &new), [(hover.bounds, 2)]);
+    assert_eq!(Layer::changes(&new, &old), [(hover.bounds, 3)]);
     let changed = [a.clone(), layer(20., Color::BLACK), c.clone()];
-    assert_eq!(Layer::changes(&old, &changed), [b.bounds; 2]);
+    assert_eq!(Layer::changes(&old, &changed), [(b.bounds, 2); 2]);
     assert!(Layer::changes(&old, &old).is_empty());
 }
 
@@ -132,4 +132,79 @@ fn a_blit_of_two_channels_at_a_time_gives_the_bytes_of_one_channel_at_a_time() {
         }
         assert!(old == new, "{opacity}");
     }
+}
+
+#[test]
+fn a_flat_path_in_the_rows_of_the_clip_area_gives_the_same_pixels() {
+    use crate::core::{border, renderer::Quad};
+    let mut seed = 10u32;
+    let mut next = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % below
+    };
+    for case in 0..600 {
+        let scale = [1.0, 1.25, 1.5, 2.0, 1.1][case % 5];
+        let mut at = |below| next(below) as f32 + next(8) as f32 / 8.0;
+        let bounds = Rectangle::new(Point::new(at(30), at(30)), Size::new(at(40) + 4.0, at(40) + 4.0));
+        let radius = next(1 + bounds.width.min(bounds.height) as u32 / 2) as f32 + 0.5;
+        let quad = Quad {
+            bounds,
+            border: border::rounded(radius),
+            ..Quad::default()
+        };
+        let alpha = [1.0, 0.6][case % 2];
+        let color = Color::from_rgba(0.1, 0.7, 0.4, alpha).into();
+        let mut old = tiny_skia::Pixmap::new(96, 96).expect("frame");
+        old.data_mut().iter_mut().for_each(|b| *b = next(256) as u8);
+        let scale = Transformation::scale(scale);
+        let mut full = old.clone();
+        let frame = Rectangle::new(Point::ORIGIN, Size::new(96.0, 96.0));
+        crate::engine::draw_quad(&quad, &color, scale, &mut full.as_mut(), frame);
+        let (x, y) = (next(90) as f32, next(90) as f32);
+        let size = Size::new(1.0 + next(96 - x as u32) as f32, 1.0 + next(96 - y as u32) as f32);
+        let clip = Rectangle::new(Point::new(x, y), size);
+        let mut part = old.clone();
+        crate::engine::draw_quad(&quad, &color, scale, &mut part.as_mut(), clip);
+        for (i, pixel) in part.pixels().iter().enumerate() {
+            let inside = clip.contains(Point::new((i % 96) as f32, (i / 96) as f32));
+            let want = if inside { full.pixels()[i] } else { old.pixels()[i] };
+            assert!(*pixel == want, "case {case} {quad:?} {clip:?} pixel {i}");
+        }
+    }
+}
+
+#[test]
+fn an_opaque_bar_above_a_scrolled_pane_cuts_the_damage() {
+    use crate::Layer;
+    use crate::core::{border, renderer::Quad};
+    let area = |x, y, width, height| Rectangle::new(Point::new(x, y), Size::new(width, height));
+    let layer = |bounds, quads: Vec<(Quad, Color)>| Layer {
+        bounds,
+        quads: quads.into_iter().map(|(quad, color)| (quad, color.into())).collect(),
+        images: Vec::new(),
+        text: Vec::new(),
+    };
+    let quad = |bounds, radius: f32| Quad {
+        bounds,
+        border: border::rounded(radius),
+        ..Quad::default()
+    };
+    let pane = |height| layer(area(10., 10., 80., height), Vec::new());
+    let bar = |color, radius| layer(area(10., 10., 80., 20.), vec![(quad(area(9.5, 10., 81., 20.4), radius), color)]);
+    let cut = |old: &[Layer], new: &[Layer], scale| {
+        let damage = Layer::changes(old, new).into_iter();
+        let round = |at: Rectangle| crate::engine::round_out(at * scale);
+        let shown = damage.filter_map(|(at, above)| Layer::hidden(round(at), &new[above..], scale));
+        shown.collect::<Vec<_>>()
+    };
+    let (gray, clear) = (Color::from_rgb(0.5, 0.5, 0.5), Color::from_rgba(0.5, 0.5, 0.5, 0.9));
+    let old = [pane(60.), bar(gray, 0.)];
+    let new = [pane(59.99), bar(gray, 0.)];
+    assert_eq!(cut(&old, &new, 1.), [area(10., 30., 80., 40.); 2]);
+    assert_eq!(cut(&old, &new, 2.), [area(20., 60., 160., 80.); 2]);
+    let kept = |new: &[Layer]| cut(&old, new, 1.).contains(&area(10., 10., 80., 60.));
+    assert!(kept(&[pane(59.99), bar(clear, 0.)]));
+    assert!(kept(&[pane(59.99), bar(gray, 2.)]));
+    let changed = [pane(59.99), bar(Color::BLACK, 0.)];
+    assert!(cut(&old, &changed, 1.).contains(&area(10., 10., 80., 20.)));
 }

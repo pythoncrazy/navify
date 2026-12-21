@@ -132,6 +132,14 @@ pub(super) fn row32(i: usize) -> u32 {
     u32::try_from(i).expect("queue size")
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedQueue {
+    pub hash: u64,
+    pub order: Vec<u32>,
+    pub page: String,
+    pub name: String,
+}
+
 pub(super) fn queue_hash(queue: &Queue) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     let ids: Vec<&str> = queue.iter().map(|s| &*s.id).collect();
@@ -342,7 +350,7 @@ impl App {
         let load = |s: Session| async move {
             let _saved = lock.lock().await;
             let id = s.server.id.clone();
-            let order = off(move || read_snapshot::<(u64, Vec<u32>)>("order", &id, 0)).await;
+            let order = off(move || read_snapshot::<SavedQueue>("order", &id, 1)).await;
             anyhow::Ok((s.play_queue().await?, order.map(|saved| saved.data)))
         };
         self.ask(load, move |a, saved| {
@@ -359,10 +367,12 @@ impl App {
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
                 (a.index, a.position) = (index, position as f32 / 1000.0);
                 a.queue = songs.into();
+                let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
+                let saved = order.filter(|saved| saved.hash == hash).unwrap_or_default();
+                (a.queue_page, a.queue_name) = (saved.page, saved.name);
                 if a.shuffle.is_some() {
-                    let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
-                    let saved = order.filter(|(saved, order)| *saved == hash && order.len() == n);
-                    let found = saved.and_then(|(_, order)| {
+                    let found = Some(saved.order).filter(|order| order.len() == n);
+                    let found = found.and_then(|order| {
                         Some((order.iter().position(|&row| row as usize == index)?, order))
                     });
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
