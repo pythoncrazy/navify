@@ -86,3 +86,15 @@ fn a_seek_of_zero_does_nothing() {
     let second = MediaControlEvent::SeekBy(Forward, Duration::from_secs(1));
     assert_eq!(format!("{event:?}"), format!("{second:?}"));
 }
+
+#[test]
+fn a_song_with_no_id_is_no_track() {
+    let metadata = MediaMetadata {
+        id: Some(""),
+        ..Default::default()
+    };
+    let mut all = properties(metadata);
+    let track = all.remove("mpris:trackid").expect("a track id");
+    let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
+    assert_eq!(track.0.as_str(), no_track);
+}

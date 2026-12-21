@@ -392,17 +392,5 @@ fn register(state: Shared) -> Crossroads {
     crossroads
 }
 
-#[test]
-fn a_song_with_no_id_is_no_track() {
-    let metadata = MediaMetadata {
-        id: Some(""),
-        ..Default::default()
-    };
-    let mut all = properties(metadata);
-    let track = all.remove("mpris:trackid").expect("a track id");
-    let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
-    assert_eq!(track.0.as_str(), no_track);
-}
-
 #[cfg(test)]
 mod tests;
