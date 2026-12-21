@@ -6251,3 +6251,25 @@ fn the_row_of_an_open_song_menu_follows_its_song_after_a_reload() {
     loaded(&mut a, MIX, (playlist("p", "e"), songs("xacd")));
     assert_eq!(a.menu.as_ref().expect("the song menu").row, "");
 }
+
+#[test]
+fn a_playlist_sort_or_filter_keeps_the_selected_songs() {
+    use crate::pages::SORT_DOWN;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 3, Modifiers::COMMAND)));
+    let _ = a.update(act(|a| a.playlist_sort = 1 | SORT_DOWN));
+    assert_eq!(rows(&a, MIX), "dcba");
+    assert_eq!(
+        (a.selection.clone(), a.picked.clone()),
+        (Some((MIX.into(), 0)), [0, 2].into())
+    );
+    let _ = a.update(act(|a| a.playlist_search = Some("b".into())));
+    assert_eq!(
+        (a.selection.clone(), a.picked.clone()),
+        (Some((MIX.into(), 0)), [0].into())
+    );
+}

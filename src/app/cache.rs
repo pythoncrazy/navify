@@ -690,18 +690,21 @@ impl App {
         if same_route && same_order && view.page == page {
             return;
         }
-        let playlist = self.route.starts_with("playlist:");
-        if same_route && (!same_order || playlist && page == 0) && self.selected(&self.route) {
+        let (playlist, reorder) = (self.route.starts_with("playlist:"), view.page == page);
+        let gone = !same_order && !reorder || playlist && page == 0;
+        if same_route && gone && self.selected(&self.route) {
             self.deselect();
         }
         let rows = playlist.then(|| self.sort_playlist()).flatten();
-        self.playlist_view = PlaylistView {
+        let view = PlaylistView {
             route: self.route.clone(),
             find: self.playlist_search.clone(),
             sort: self.playlist_sort,
             page,
             rows: rows.map(Arc::new),
         };
+        let reads = |a: &Self, sel: &String| same_route && reorder && *sel == a.route;
+        self.keep_picked(reads, |a| a.playlist_view = view);
     }
 
     fn sort_playlist(&self) -> Option<Vec<u32>> {
