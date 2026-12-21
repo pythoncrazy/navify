@@ -49,7 +49,7 @@ impl Mixer {
             Err(_) if self.incoming.is_some() && !stopped() => 0,
             Err(_) if event.is_some() => return Ok((0, event)),
             Err(e) => {
-                self.reopen(io, false, e)?;
+                reopen(&mut self.current, &mut self.reopened, io, e)?;
                 return self.step(io, out, secs);
             }
             Ok(filled) => filled,
@@ -137,29 +137,12 @@ impl Mixer {
         Some((id, Preload::take(&mut self.next, io)?))
     }
 
-    fn reopen(&mut self, io: &Io, incoming: bool, e: Box<dyn Error>) -> Res<()> {
-        let slot = if incoming {
-            &mut self.incoming
-        } else {
-            &mut self.current
-        };
-        let source = slot.as_ref().expect("an open track");
-        let at = (source.track.id.clone(), source.pos());
-        if !source.track.transcoded || stopped() || self.reopened.as_ref() == Some(&at) {
-            return Err(e);
-        }
-        let source = slot.take().expect("an open track");
-        *slot = Some(source.moved_to(io, at.1)?);
-        self.reopened = Some(at);
-        Ok(())
-    }
-
     fn mix_incoming(&mut self, io: &Io, out: &mut [f32]) -> Res<usize> {
         let incoming = self.incoming.as_mut().expect("an incoming track");
         self.incoming_samples.resize(out.len(), 0.0);
         let filled = match incoming.fill(&mut self.incoming_samples, self.rate) {
             Err(e) => {
-                self.reopen(io, true, e)?;
+                reopen(&mut self.incoming, &mut self.reopened, io, e)?;
                 return self.mix_incoming(io, out);
             }
             Ok(filled) => filled,
@@ -178,6 +161,23 @@ impl Mixer {
         }
         Ok(filled)
     }
+}
+
+fn reopen(
+    slot: &mut Option<Source>,
+    reopened: &mut Option<(String, f32)>,
+    io: &Io,
+    e: Box<dyn Error>,
+) -> Res<()> {
+    let source = slot.as_ref().expect("an open track");
+    let at = (source.track.id.clone(), source.pos());
+    if !source.track.transcoded || stopped() || reopened.as_ref() == Some(&at) {
+        return Err(e);
+    }
+    let source = slot.take().expect("an open track");
+    *slot = Some(source.moved_to(io, at.1)?);
+    *reopened = Some(at);
+    Ok(())
 }
 
 #[doc(hidden)]
