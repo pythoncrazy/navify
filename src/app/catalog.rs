@@ -481,8 +481,8 @@ impl App {
         let check = move |s: Session| async move {
             let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
             let mut old_marks = old_marks.split('\n');
-            let [old_scan, old_play, old_rating] =
-                [(); 3].map(|()| old_marks.next().unwrap_or_default());
+            let mut next = || old_marks.next().unwrap_or_default();
+            let (old_scan, old_play, old_rating) = (next(), next(), next());
             let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
             let data = async { data.await.transpose() };
             let played = s.newer("play_date", "playDate", old_play, fresh);
