@@ -32,14 +32,17 @@ impl Session {
         since: &str,
         fresh: bool,
     ) -> Result<(String, Vec<Value>)> {
-        let mut rows = Vec::new();
-        let mut step = 1;
+        let (mut rows, mut step, after) = (Vec::new(), 1, since.trim_end_matches('Z'));
         loop {
             let start = rows.len();
             let query =
                 json!({"_sort": sort, "_order": "DESC", "_start": start, "_end": start + step});
             let (page, _) = self.nd::<Value>("song", query).await?;
-            let newer = |row: &Value| row[field].as_str().is_some_and(|at| at > since);
+            let newer = |row: &Value| {
+                row[field]
+                    .as_str()
+                    .is_some_and(|at| at.trim_end_matches('Z') > after)
+            };
             let full = page.len() == step && page.iter().all(newer);
             rows.extend(page.into_iter().take_while(newer));
             if fresh || !full {

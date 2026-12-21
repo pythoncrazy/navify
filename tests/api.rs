@@ -633,3 +633,24 @@ fn a_new_login_without_the_native_api_uses_only_subsonic() {
     session.renew(Server::default());
     assert!(!session.server.native && session.jwt().is_empty());
 }
+
+#[tokio::test]
+async fn newer_rows_read_a_fraction_of_a_second() -> Result<()> {
+    let since = "2026-12-20T10:00:00.5Z";
+    for (at, newer) in [
+        ("2026-12-20T10:00:00Z", false),
+        ("2026-12-20T10:00:00.75Z", true),
+        ("2026-12-20T10:00:01Z", true),
+    ] {
+        let s = fixture(true, move |_| {
+            counted(&json!([{"playDate": at}]).to_string(), 1)
+        });
+        let (mark, rows) = s.newer("play_date", "playDate", since, true).await?;
+        assert_eq!(
+            (rows.len(), mark.as_str()),
+            (usize::from(newer), [since, at][usize::from(newer)]),
+            "{at}"
+        );
+    }
+    Ok(())
+}
