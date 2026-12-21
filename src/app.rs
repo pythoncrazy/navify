@@ -535,28 +535,32 @@ impl App {
         ask.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
     }
 
+    fn hold_for_confirm(&mut self, m: Message, modal: (Id, u8)) -> Effect {
+        let clicked = match &m {
+            Message::PlayAt(key, row) => self.songs_of(key).and_then(|(songs, _)| songs.get(*row)),
+            _ => None,
+        };
+        let held = match (m, clicked.map(|song| song.id.clone())) {
+            (Message::PlayAt(key, row), Some(id)) => task(move |a| {
+                let row = match a.songs_of(&key) {
+                    Some((songs, _)) if songs.get(row).is_none_or(|s| s.id != id) => {
+                        songs.iter().position(|s| s.id == id)?
+                    }
+                    _ => row,
+                };
+                a.play_from(key.clone(), 0, Some(row))
+            }),
+            (m, _) => m,
+        };
+        (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(held));
+        Some(focus_modal())
+    }
+
     fn handle(&mut self, m: Message) -> Effect {
         if self.modal.is_none()
             && let Some(modal) = self.confirm_first(&m)
         {
-            let clicked = match &m {
-                Message::PlayAt(key, row) => self.songs_of(key).and_then(|s| s.0.get(*row)),
-                _ => None,
-            };
-            let held = match (m, clicked.map(|song| song.id.clone())) {
-                (Message::PlayAt(key, row), Some(id)) => task(move |a| {
-                    let songs = a.songs_of(&key).map(|s| s.0);
-                    let moved = songs.filter(|s| s.get(row).is_none_or(|s| s.id != id));
-                    let row = match moved {
-                        Some(songs) => songs.iter().position(|s| s.id == id)?,
-                        None => row,
-                    };
-                    a.play_from(key.clone(), 0, Some(row))
-                }),
-                (m, _) => m,
-            };
-            (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(held));
-            return Some(focus_modal());
+            return self.hold_for_confirm(m, modal);
         }
         match m {
             Message::Do(f) => f(self),
