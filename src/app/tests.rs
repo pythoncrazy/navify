@@ -6498,3 +6498,28 @@ fn a_changed_playlist_keeps_its_selected_songs_while_it_loads_again() {
     );
     assert_eq!(a.menu.map(|m| m.row), Some(format!("{MIX}#1")));
 }
+
+#[tokio::test]
+async fn an_add_that_loads_the_playlist_keeps_the_selected_songs() {
+    let url = serve(|_| {
+        let entry = json!([{"id": "c"}, {"id": "a"}, {"id": "b"}]);
+        let list = json!({"status": "ok", "playlist": {"id": "p", "entry": entry}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let mut a = server_app(url, false);
+    let p = Playlist {
+        song_count: 3,
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![p.clone()], vec![]));
+    let t = a.update(Message::AddToPlaylist("p".into(), vec!["z".into()]));
+    let _ = a.update(Message::Nav(MIX.into()));
+    loaded(&mut a, MIX, (p, songs("abc")));
+    let _ = a.update(Message::RowMenu(MIX.into(), 2));
+    drain(&mut a, t, |a| a.dirty.contains_key(MIX)).await;
+    assert_eq!(rows(&a, MIX), "cab");
+    assert_eq!(
+        (a.selection.clone(), a.picked.clone()),
+        (Some((MIX.into(), 0)), [0].into())
+    );
+}

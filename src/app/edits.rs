@@ -310,7 +310,7 @@ impl App {
                 if a.dirty.contains_key(&key) {
                     return a.change_rows(id, ids, Vec::new());
                 }
-                a.cache.insert(key, (Instant::now(), Arc::new(page)));
+                a.replace_rows(key, Arc::new(page));
                 a.handle(Message::AddToPlaylist(id, ids))
             });
         }
