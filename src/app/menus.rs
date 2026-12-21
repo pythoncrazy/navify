@@ -114,12 +114,13 @@ impl App {
 
 type Pick = fn(Option<usize>, usize) -> usize;
 
+#[derive(Default)]
 struct Focus {
     layer: bool,
     pick: Option<Pick>,
     count: usize,
     target: Option<usize>,
-    area: Option<iced::Rectangle>,
+    row: Option<iced::Rectangle>,
 }
 
 impl Operation<Message> for Focus {
@@ -140,7 +141,7 @@ impl Operation<Message> for Focus {
             Some(_) => {}
             None if target => {
                 state.focus();
-                self.area = Some(bounds);
+                self.row = Some(bounds);
             }
             None => state.unfocus(),
         }
@@ -148,13 +149,11 @@ impl Operation<Message> for Focus {
     }
 
     fn finish(&self) -> Outcome<Message> {
-        match (self.pick, self.area) {
+        match (self.pick, self.row) {
             (Some(pick), _) if self.count > 0 => Outcome::Chain(Box::new(Focus {
                 layer: self.layer,
-                pick: None,
-                count: 0,
                 target: Some(pick(self.target, self.count)),
-                area: None,
+                ..Focus::default()
             })),
             (None, Some(row)) => {
                 let (list, in_list) = (crate::view::MENU_SCROLL, false);
@@ -204,8 +203,6 @@ fn focus_by(layer: bool, pick: Pick) -> Task<Message> {
     iced::advanced::widget::operate(Focus {
         layer,
         pick: Some(pick),
-        count: 0,
-        target: None,
-        area: None,
+        ..Focus::default()
     })
 }
