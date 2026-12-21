@@ -1,5 +1,7 @@
 use super::*;
 
+const SAVE_WAIT: f32 = 5.0;
+
 pub(crate) struct Rows<'a, T>(pub &'a [T], pub Option<&'a [u32]>);
 
 impl<'a, T> Rows<'a, T> {
@@ -247,7 +249,7 @@ impl App {
         self.queue_edited()
     }
 
-    pub(super) fn q_drop(&mut self) -> Effect {
+    pub(super) fn drop_queue_row(&mut self) -> Effect {
         let (from, to) = self.queue_drag.take()?;
         let (first, last) = (from.min(to), from.max(to));
         if from == to || first <= self.index || last >= self.queue.len() {
@@ -263,14 +265,22 @@ impl App {
         self.queue_edited()
     }
 
-    pub fn q_clear(&mut self) -> Effect {
-        self.queue_rest = None;
+    pub fn clear_queue(&mut self) -> Effect {
         self.replace_play();
         let done = self.halt();
-        (self.queue, self.index, self.position, self.queue_y) = Default::default();
-        (self.queue_page, self.queue_name, self.queue_drag) = Default::default();
-        self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
+        self.reset_queue();
         batch![done, self.save_later()]
+    }
+
+    pub(super) fn reset_queue(&mut self) {
+        (self.queue, self.index, self.position, self.queue_y) = Default::default();
+        (
+            self.queue_page,
+            self.queue_name,
+            self.queue_drag,
+            self.queue_rest,
+        ) = Default::default();
+        self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
     }
 
     fn queue_edited(&mut self) -> Effect {
@@ -293,7 +303,10 @@ impl App {
         self.saving.seq += 1;
         let seq = self.saving.seq;
         let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue()).flatten());
-        batch![covers, stoppable(later(5.0, save), &mut self.saving.timer)]
+        batch![
+            covers,
+            stoppable(later(SAVE_WAIT, save), &mut self.saving.timer)
+        ]
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
@@ -356,7 +369,7 @@ impl App {
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
                     (a.index, a.shuffle) = (at, Some(order));
                 }
-                a.ready(false);
+                a.warm_current(false);
             }
             Some(a.about())
         };

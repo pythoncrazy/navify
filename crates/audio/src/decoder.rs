@@ -27,7 +27,7 @@ pub struct Codec {
     pub rate: f64,
     pub preroll: f64,
     pub delay: u16,
-    pub(crate) decoder: Decoder,
+    pub decoder: Decoder,
     max_trim_end: u64,
     samples: Vec<f32>,
     weights: Vec<[f32; 2]>,

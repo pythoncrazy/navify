@@ -207,9 +207,8 @@ impl App {
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
-        clear!(queue, queue_page, queue_name, queue_drag, queue_y);
-        clear!(index, position, recent, sleep, plays, queue_rest, listening);
-        self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
+        self.reset_queue();
+        clear!(recent, sleep, plays, listening);
         clear!(stars, ratings, writes, busy, dirty);
         self.covers.visible.lock().expect("cover set").clear();
         clear!(cache, seeds, stale, pending, asked, outdated, covers, warm);

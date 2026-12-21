@@ -20,16 +20,16 @@ pub enum Command {
 }
 
 #[derive(Default)]
-pub(super) struct Batch {
+pub struct Batch {
     play: Option<(Preload, Option<Source>)>,
     seek: Option<f32>,
     warm_rate: u32,
 }
 
-pub(super) struct Mark {
-    pub(super) at: u64,
-    pub(super) pos: Option<f32>,
-    pub(super) event: Option<Event>,
+pub struct Mark {
+    pub at: u64,
+    pub pos: Option<f32>,
+    pub event: Option<Event>,
 }
 
 #[derive(Default)]
@@ -63,13 +63,13 @@ pub struct Engine {
     turns: watch::Receiver<Turn>,
     turn: Turn,
     device: Device,
-    pub(super) mixer: Mixer,
+    pub mixer: Mixer,
     paused: bool,
-    pub(super) marks: VecDeque<Mark>,
+    pub marks: VecDeque<Mark>,
 }
 
 impl Engine {
-    pub(super) fn new(
+    pub fn new(
         commands: Receiver<Command>,
         events: Events,
         shared: Arc<Shared>,
@@ -154,16 +154,12 @@ impl Engine {
         self.mixer.current = moved.and_then(|source| source.map_err(|e| self.fail(e)).ok());
     }
 
-    pub(super) fn read_commands(&mut self) -> Option<Batch> {
+    pub fn read_commands(&mut self) -> Option<Batch> {
         let mut batch = Batch::default();
         let paused = self.shared.paused.load(Relaxed);
         let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
         let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
         while let Some(command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
-            let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
-            let change = !matches!(events.next(), None | Some(Event::Error(_)));
-            let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
-            let previous_is_audible = kept && change && events.next().is_none();
             match command {
                 Command::Play { track, at, turn } => {
                     self.flush();
@@ -171,7 +167,8 @@ impl Engine {
                     self.plan_play(&mut batch, track, at);
                 }
                 Command::Next(next)
-                    if previous_is_audible && (next.is_some() || self.mixer.latest().is_some()) =>
+                    if self.previous_is_audible()
+                        && (next.is_some() || self.mixer.latest().is_some()) =>
                 {
                     if let Some(source) = self.mixer.latest_mut()
                         && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
@@ -196,7 +193,7 @@ impl Engine {
                     self.warm(track, at);
                 }
                 Command::Seek(secs, turn) => {
-                    self.plan_seek(&mut batch, secs, turn, previous_is_audible);
+                    self.plan_seek(&mut batch, secs, turn, self.previous_is_audible());
                 }
                 Command::Gain(gain) => {
                     let planned = batch.play.as_mut().map(|(target, _)| &mut target.track);
@@ -223,6 +220,13 @@ impl Engine {
             }
         }
         Some(batch)
+    }
+
+    fn previous_is_audible(&self) -> bool {
+        let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
+        let change = !matches!(events.next(), None | Some(Event::Error(_)));
+        let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
+        kept && change && events.next().is_none()
     }
 
     fn flush(&mut self) {
@@ -388,7 +392,7 @@ impl Engine {
         }
     }
 
-    pub(super) fn report(&mut self) {
+    pub fn report(&mut self) {
         let heard = self.shared.heard.load(Relaxed);
         while self.marks.front().is_some_and(|mark| mark.at <= heard)
             && let Some(mark) = self.marks.pop_front()

@@ -1,5 +1,5 @@
 use iced::advanced::widget::Operation;
-use iced::advanced::widget::operation::{Focusable, Outcome};
+use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
 
 use super::*;
 
@@ -114,11 +114,13 @@ impl App {
 
 type Pick = fn(Option<usize>, usize) -> usize;
 
+#[derive(Default)]
 struct Focus {
     layer: bool,
     pick: Option<Pick>,
     count: usize,
     target: Option<usize>,
+    row: Option<iced::Rectangle>,
 }
 
 impl Operation<Message> for Focus {
@@ -129,7 +131,7 @@ impl Operation<Message> for Focus {
     fn focusable(
         &mut self,
         id: Option<&iced::widget::Id>,
-        _: iced::Rectangle,
+        bounds: iced::Rectangle,
         state: &mut dyn Focusable,
     ) {
         let included = !self.layer || id == Some(&"layer".into());
@@ -137,21 +139,58 @@ impl Operation<Message> for Focus {
         match self.pick {
             Some(_) if included && state.is_focused() => self.target = Some(self.count),
             Some(_) => {}
-            None if target => state.focus(),
+            None if target => {
+                state.focus();
+                self.row = Some(bounds);
+            }
             None => state.unfocus(),
         }
         self.count += usize::from(included);
     }
 
     fn finish(&self) -> Outcome<Message> {
-        match self.pick {
-            Some(pick) if self.count > 0 => Outcome::Chain(Box::new(Focus {
+        match (self.pick, self.row) {
+            (Some(pick), _) if self.count > 0 => Outcome::Chain(Box::new(Focus {
                 layer: self.layer,
-                pick: None,
-                count: 0,
                 target: Some(pick(self.target, self.count)),
+                ..Focus::default()
             })),
+            (None, Some(row)) => {
+                let (list, in_list) = (crate::view::MENU_SCROLL, false);
+                Outcome::Chain(Box::new(Reveal { list, row, in_list }))
+            }
             _ => Outcome::None,
+        }
+    }
+}
+
+pub(super) struct Reveal {
+    pub(super) list: &'static str,
+    pub(super) row: iced::Rectangle,
+    pub(super) in_list: bool,
+}
+
+impl Operation<Message> for Reveal {
+    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+        f(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        view: iced::Rectangle,
+        content: iced::Rectangle,
+        at: iced::Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        let Reveal { list, row, in_list } = *self;
+        if id == Some(&list.into()) && (in_list || content.contains(row.center())) {
+            let top = row.y - either(in_list, 0.0, content.y);
+            let y = at.y.min(top).max(top + row.height - view.height);
+            state.scroll_to(AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            });
         }
     }
 }
@@ -164,7 +203,6 @@ fn focus_by(layer: bool, pick: Pick) -> Task<Message> {
     iced::advanced::widget::operate(Focus {
         layer,
         pick: Some(pick),
-        count: 0,
-        target: None,
+        ..Focus::default()
     })
 }

@@ -543,7 +543,7 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     a.saving.dirty = false;
     let _ = a.update(Message::Next(false));
     assert!(!is_empty(a.save_queue()));
-    let _ = a.q_clear();
+    let _ = a.clear_queue();
     let clear = a.save_queue();
     *a.save_lock().lock().await = a.saving.seq;
     drain(&mut a, old, |_| false).await;
@@ -684,7 +684,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     );
     assert_eq!(ids(saved.iter()), "bca");
     a.queue_drag = Some((3, 2));
-    let _ = a.q_drop();
+    let _ = a.drop_queue_row();
     assert_eq!(&*a.queue[2].id, "a");
     assert_eq!(playing(send(&mut a, [Message::RemoveFromQueue(0)])), "c");
     a.cfg.settings.queue_skip = "A".into();
@@ -1389,10 +1389,10 @@ async fn shuffle_keeps_the_current_song() {
     assert!(a.playing && a.title().starts_with("a "));
     let _ = a.update(play("abcd", 0));
     a.queue_drag = Some((1, 3));
-    let _ = a.q_drop();
+    let _ = a.drop_queue_row();
     assert!(queue(&a) == "acdb" && a.queue_drag.is_none());
     a.queue_drag = Some((0, 2));
-    let _ = a.q_drop();
+    let _ = a.drop_queue_row();
     assert_eq!(&*a.queue[0].id, "a");
 }
 
@@ -1457,7 +1457,7 @@ async fn log_out_clears_the_play_state() {
     assert!(a.pending.contains("lyrics:b#0"));
     assert_eq!(a.plays.get("b"), Some(&6));
     (a.queue_page, a.queue_drag) = ("album:a1".into(), Some((1, 2)));
-    let _ = a.q_clear();
+    let _ = a.clear_queue();
     assert!(a.queue_page.is_empty() && a.queue_name.is_empty() && a.queue_drag.is_none());
     let _ = a.update(Message::Shuffle);
     a.stars[SONG].insert("a".into(), true);
@@ -1919,7 +1919,7 @@ async fn playback_does_not_count_a_track_before_it_starts() {
     let short = item(json!({"id": "short", "duration": 3}));
     let _ = a.update(Message::Play(vec![short], 0, String::new(), 0.0));
     assert!(!a.plays.contains_key("short"));
-    let _ = a.q_clear();
+    let _ = a.clear_queue();
     assert!(a.plays.is_empty());
 }
 
@@ -3258,7 +3258,7 @@ async fn a_click_in_the_queue_keeps_the_load_of_the_full_list() {
     let mut a = server_app(url, false);
     a.cfg.settings.scrobble = false;
     let other = Message::Play(songs("xy"), 0, String::new(), 0.0);
-    let clear = task(App::q_clear);
+    let clear = task(App::clear_queue);
     let clicks = [
         (Message::PlayQueue(2), "abcdef c"),
         (other, "xy x"),
@@ -4128,7 +4128,7 @@ async fn the_user_menu_names_the_user_of_each_other_server() {
     a.cfg.servers = vec![server("x", "me"), server("a", "al"), server("b", "bo")];
     a.cfg.active = Some("x".into());
     let menu = Menu::default();
-    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0).0);
+    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0, f32::INFINITY).0);
     for user in ["al", "bo"] {
         let label = format!("Switch to {user} on m");
         ui.find(label.as_str())
@@ -4296,4 +4296,164 @@ async fn a_playlist_delete_waits_for_an_earlier_change() {
         "deletePlaylist start",
     ];
     assert_eq!(log.lock().expect("a log")[..3], order);
+}
+
+#[tokio::test]
+async fn the_arrow_keys_keep_the_focused_menu_item_in_view() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::futures::StreamExt;
+    use iced::{Rectangle, Vector};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use iced_test::runtime::{Action, task::into_stream};
+    struct Seen(Vec<(Rectangle, f32)>, Option<Rectangle>);
+    impl Operation for Seen {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            _: Rectangle,
+            inner: Rectangle,
+            at: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            self.0.push((inner, at.y));
+        }
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            self.1 = self.1.or(state.is_focused().then_some(bounds));
+        }
+    }
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let found = item(json!({"id": "a", "title": "t", "artistId": "ar", "albumId": "al"}));
+    let remove = Some(("Remove from queue", Message::Noop));
+    a.menu = Some(Menu {
+        x: 300.0,
+        y: 200.0,
+        kind: MenuKind::Song(vec![found], remove),
+        ..Default::default()
+    });
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    for press in 0..11 {
+        let task = a.update(key("ArrowDown"));
+        let view = a.view(window::Id::unique());
+        let mut ui = UserInterface::build(view, size.into(), cache, &mut renderer);
+        let mut actions = into_stream(task).expect("a focus change");
+        while let Some(action) = actions.next().await {
+            let Action::Widget(op) = action else { continue };
+            let mut op = Some(op);
+            while let Some(mut now) = op.take() {
+                ui.operate(&renderer, now.as_mut());
+                op = match now.finish() {
+                    Outcome::Chain(next) => Some(next),
+                    _ => None,
+                };
+            }
+        }
+        let mut seen = Seen(Vec::new(), None);
+        ui.operate(&renderer, &mut seen);
+        let focused = seen.1.expect("a focused item");
+        let around = seen
+            .0
+            .iter()
+            .filter(|(inner, _)| inner.contains(focused.center()));
+        let top = focused.y - around.map(|(_, y)| y).sum::<f32>();
+        let bottom = top + focused.height;
+        assert!(
+            top.round() >= 8.0 && bottom.round() <= (size.1 - 8.0).round(),
+            "{press} {top} {bottom}"
+        );
+        cache = ui.into_cache();
+    }
+}
+
+#[test]
+fn the_settings_search_shows_the_text_as_typed_when_no_setting_matches() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("settings".into()));
+    a.playlist_search = Some("Zqx".into());
+    window_ui(&a)
+        .find("No settings match \"Zqx\"")
+        .expect("the text as typed");
+}
+
+#[tokio::test]
+async fn the_duplicate_question_for_more_songs_does_not_use_the_text_for_one_song() {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let mut shots = Vec::new();
+    for added in ["a", "ab"] {
+        let mut a = test_app();
+        put(&mut a, MIX, (playlist("p", ""), songs("ab")));
+        let ids = added.chars().map(|id| id.to_string().into()).collect();
+        let _ = a.update(Message::AddToPlaylist("p".into(), ids));
+        assert!(matches!(a.modal, Some((_, modal::DUPLICATE))), "{added}");
+        let (view, size) = (a.view(window::Id::unique()), a.view_size());
+        let mut ui = UserInterface::build(view, size.into(), Cache::default(), &mut renderer);
+        let style = Style {
+            text_color: iced::Color::WHITE,
+        };
+        let cursor = iced::mouse::Cursor::Unavailable;
+        ui.draw(&mut renderer, &iced::Theme::Dark, &style, cursor);
+        let pixels = iced::Size::new(size.0 as u32, size.1 as u32);
+        shots.push(renderer.screenshot(pixels, 1.0, iced::Color::BLACK));
+    }
+    assert!(shots[0] != shots[1]);
+}
+
+#[tokio::test]
+async fn a_failed_playlist_delete_undoes_a_failed_earlier_change() {
+    let url = serve(|_| {
+        let error = json!({"code": 0, "message": "No."});
+        let reply = json!({"subsonic-response": {"status": "failed", "error": error}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    a.history = vec!["home".into()];
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
+    let delete = a.delete_playlist("p".into());
+    let t = Task::batch([edit, delete].into_iter().flatten());
+    drain_all(&mut a, t, |a| a.writes == 0).await;
+    let lists = &a.data::<Lib>("lib").expect("the library").playlists;
+    let names: Vec<_> = lists.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!((names, a.queue_name.as_str()), (vec!["Mix"], "Mix"));
+}
+
+#[tokio::test]
+async fn a_cache_clear_keeps_the_stop_of_the_cover_downloads_that_wait() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+    let _disk = DISK.lock().await;
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        ("200 OK", "image/jpeg", vec![1])
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "cleared-covers".into();
+    let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("cleared-covers"));
+    a.covers.frame.borrow_mut().push(("c1".into(), 128));
+    let read = a.show_covers().expect("a disk read");
+    let mut read = into_stream(read).expect("a stream");
+    let reply = loop {
+        if let Some(Action::Output(m)) = read.next().await {
+            break m;
+        }
+    };
+    let downloads = a.handle(reply);
+    drop(a.clear_cache());
+    let _ = a.show_covers();
+    drain_all(&mut a, downloads, |_| false).await;
+    assert_eq!(asked.load(Relaxed), 0);
 }

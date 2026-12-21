@@ -4,6 +4,7 @@ use navify_audio::{Event, Player, Track};
 use super::*;
 
 const NOTHING_TO_PLAY: &str = "Nothing to play.";
+const RADIO_SONGS: usize = 30;
 const RECENT: usize = 50;
 const SCROBBLE_MAX: f32 = 240.0;
 const WARM_WAIT: f32 = 0.3;
@@ -110,8 +111,7 @@ impl App {
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
-            (self.queue, self.queue_y, self.queue_drag) = Default::default();
-            (self.index, self.queue_page, self.queue_name, self.position) = Default::default();
+            self.reset_queue();
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
@@ -125,14 +125,14 @@ impl App {
         let done = self.listen(false);
         (self.index, self.playing) = (i.min(self.queue.len() - 1), true);
         let song = &self.queue[self.real_at(self.index)];
-        let position = if song.url.is_empty() { position } else { 0.0 };
+        let position = either(song.url.is_empty(), position, 0.0);
         if let Some(player) = &self.player {
             player.play(self.track(song), position);
         }
-        let listened = (self.listening.sent, self.listening.heard);
-        let same = self.listening.song == song.id;
+        let l = &self.listening;
+        let resumed = (position > 0.0 && l.song == song.id).then_some((l.sent, l.heard));
         let started = self.track_started();
-        if position > 0.0 && same {
+        if let Some(listened) = resumed {
             (self.listening.sent, self.listening.heard) = listened;
         }
         self.position = position;
@@ -320,7 +320,7 @@ impl App {
         batch![note, wait.map(|s| later(s, stop))]
     }
 
-    pub(crate) fn ready(&self, device: bool) {
+    pub(crate) fn warm_current(&self, device: bool) {
         let Some((player, song)) = self.player.as_ref().zip(self.current_song()) else {
             return;
         };
@@ -519,7 +519,7 @@ impl App {
     pub(super) fn start_radio(&mut self, id: Id) -> Effect {
         self.menu = None;
         let seq = self.replace_play();
-        let load = |s: Session| async move { s.similar_songs(&id, 30).await };
+        let load = |s: Session| async move { s.similar_songs(&id, RADIO_SONGS).await };
         let play = move |a: &mut App, songs: Vec<Song>| match songs.is_empty() {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),

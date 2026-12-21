@@ -371,7 +371,7 @@ fn playlist_items(app: &App, playlist: &Playlist) -> Items {
     items
 }
 
-fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
+fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPanel<'a> {
     let is_user = matches!(menu.kind, MenuKind::User);
     let part = |on: bool| either(on, 28.0, 0.0);
     let signs = |item: &Item| part(item.opens > MAIN) + part(item.glyph.is_some());
@@ -389,7 +389,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
     let lines = items.iter().filter(|item| item.is_none()).count();
     let rows = items.len() - lines + usize::from(find.is_some());
     let height = rows as f32 * ROW + lines as f32 + AROUND;
-    let height = either(level == MAIN, height, height.min(400.0));
+    let height = height.min(either(level == MAIN, room, room.min(400.0)));
     let (mut top, mut list) = (0.0, Column::new());
     for item in items {
         let Some(item) = item else {
@@ -419,11 +419,11 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
             _ => list.push(entry),
         };
     }
-    let list = scroll(list);
+    let list = scroll(list).id(MENU_SCROLL);
     panel(down![0; find, list], 4.0, width, height)
 }
 
-pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8) -> MenuPanel<'a> {
+pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel<'a> {
     let items = match &menu.kind {
         MenuKind::Create => return create_menu(),
         MenuKind::View => return view_menu(app),
@@ -442,5 +442,5 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8) -> MenuPanel<'a> {
         MenuKind::Artist(artist) => artist_items(app, artist),
         MenuKind::Playlist(playlist) => playlist_items(app, playlist),
     };
-    item_list(menu, level, items)
+    item_list(menu, level, items, room)
 }

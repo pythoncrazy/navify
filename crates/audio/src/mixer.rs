@@ -40,11 +40,40 @@ impl Mixer {
     }
 
     pub fn step(&mut self, io: &Io, out: &mut [f32], secs: f32) -> Res<(usize, Option<Event>)> {
-        let rate = self.rate;
-        let Some(current) = &mut self.current else {
+        if self.current.is_none() {
             return Ok((0, None));
+        }
+        let event = self.prepare_next(io, f64::from(secs));
+        let current = self.current.as_mut().expect("an open track");
+        let filled = match current.fill(out, self.rate) {
+            Err(_) if self.incoming.is_some() && !stopped() => 0,
+            Err(_) if event.is_some() => return Ok((0, event)),
+            Err(e) => {
+                reopen(&mut self.current, &mut self.reopened, io, e)?;
+                return self.step(io, out, secs);
+            }
+            Ok(filled) => filled,
         };
-        let crossfade = f64::from(secs);
+        out[filled * 2..].fill(0.0);
+        if self.incoming.is_some() {
+            return match (self.mix_incoming(io, out), event) {
+                (Err(e), Some(Event::Started(id))) if !stopped() => {
+                    (self.incoming, self.next_error) = (None, Some((id, e.to_string())));
+                    Ok((filled, None))
+                }
+                (Err(_), event @ Some(_)) => Ok((filled, event)),
+                (mixed, event) => Ok((filled.max(mixed?), event)),
+            };
+        }
+        if filled == out.len() / 2 {
+            return Ok((filled, event));
+        }
+        let (more, event) = self.change_track(io, &mut out[filled * 2..]);
+        Ok((filled + more, event))
+    }
+
+    fn prepare_next(&mut self, io: &Io, crossfade: f64) -> Option<Event> {
+        let current = self.current.as_ref().expect("an open track");
         let left = current.duration - f64::from(current.pos());
         let mut fade = crossfade.min(current.duration / 2.0);
         if let Some(next) = &mut self.next {
@@ -59,84 +88,53 @@ impl Mixer {
                 fade = fade.min(f64::from(next.track.duration) / 2.0);
             }
         }
-        let mut event = None;
         let in_fade = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
         let next_is_open = self.next.as_ref().is_some_and(Preload::is_open);
-        if in_fade && self.incoming.is_none() && next_is_open {
-            let id = self.next.as_ref().map(|next| next.track.id.clone());
-            match id.zip(Preload::take(&mut self.next, io)) {
-                Some((id, Ok(source))) => {
-                    event = Some(Event::Started(id));
-                    self.fade_pos = 0;
-                    let secs = if left > 0.0 { left } else { LATE_FADE_SECS };
-                    self.fade_len = ((secs * f64::from(rate)) as usize).max(1);
-                    self.incoming = Some(source);
-                }
-                Some((id, Err(e))) if !stopped() => self.next_error = Some((id, e)),
-                _ => self.next_error = None,
+        if !in_fade || self.incoming.is_some() || !next_is_open {
+            return None;
+        }
+        match self.take_next(io) {
+            Some((id, Ok(source))) => {
+                self.fade_pos = 0;
+                let secs = if left > 0.0 { left } else { LATE_FADE_SECS };
+                self.fade_len = ((secs * f64::from(self.rate)) as usize).max(1);
+                self.incoming = Some(source);
+                return Some(Event::Started(id));
             }
+            Some((id, Err(e))) if !stopped() => self.next_error = Some((id, e)),
+            _ => self.next_error = None,
         }
-        let filled = match current.fill(out, rate) {
-            Err(_) if self.incoming.is_some() && !stopped() => 0,
-            Err(e) => {
-                self.reopen(io, false, e)?;
-                return self.step(io, out, secs);
-            }
-            Ok(filled) => filled,
-        };
-        out[filled * 2..].fill(0.0);
-        if self.incoming.is_some() {
-            return match (self.mix_incoming(io, out), event) {
-                (Err(e), Some(Event::Started(id))) if !stopped() => {
-                    (self.incoming, self.next_error) = (None, Some((id, e.to_string())));
-                    Ok((filled, None))
-                }
-                (mixed, event) => Ok((filled.max(mixed?), event)),
-            };
-        }
-        if filled == out.len() / 2 {
-            return Ok((filled, event));
-        }
+        None
+    }
+
+    fn change_track(&mut self, io: &Io, out: &mut [f32]) -> (usize, Option<Event>) {
         self.previous = self.current.take();
-        let id = self.next.as_ref().map(|next| next.track.id.clone());
         let next = match self.next_error.take() {
             Some((id, e)) => Some((id, Err(e))),
-            None => id.zip(Preload::take(&mut self.next, io)),
+            None => self.take_next(io),
         };
         match next {
             Some((id, Ok(mut source))) => {
-                let more = match source.fill(&mut out[filled * 2..], rate) {
+                let filled = match source.fill(out, self.rate) {
                     Err(_) if stopped() => 0,
-                    Err(e) => return Ok((filled, Some(Event::Failed(id, e.to_string())))),
-                    Ok(more) => more,
+                    Err(e) => return (0, Some(Event::Failed(id, e.to_string()))),
+                    Ok(filled) => filled,
                 };
                 self.current = Some(source);
-                Ok((filled + more, Some(Event::Started(id))))
+                (filled, Some(Event::Started(id)))
             }
             Some((_, Err(_))) if stopped() => {
                 self.current = self.previous.take();
-                Ok((filled, None))
+                (0, None)
             }
-            Some((id, Err(e))) => Ok((filled, Some(Event::Failed(id, e)))),
-            None => Ok((filled, Some(Event::Ended))),
+            Some((id, Err(e))) => (0, Some(Event::Failed(id, e))),
+            None => (0, Some(Event::Ended)),
         }
     }
 
-    fn reopen(&mut self, io: &Io, incoming: bool, e: Box<dyn Error>) -> Res<()> {
-        let slot = if incoming {
-            &mut self.incoming
-        } else {
-            &mut self.current
-        };
-        let source = slot.as_ref().expect("an open track");
-        let at = (source.track.id.clone(), source.pos());
-        if !source.track.transcoded || stopped() || self.reopened.as_ref() == Some(&at) {
-            return Err(e);
-        }
-        let source = slot.take().expect("an open track");
-        *slot = Some(source.moved_to(io, at.1)?);
-        self.reopened = Some(at);
-        Ok(())
+    fn take_next(&mut self, io: &Io) -> Option<(String, Result<Source, String>)> {
+        let id = self.next.as_ref()?.track.id.clone();
+        Some((id, Preload::take(&mut self.next, io)?))
     }
 
     fn mix_incoming(&mut self, io: &Io, out: &mut [f32]) -> Res<usize> {
@@ -144,7 +142,7 @@ impl Mixer {
         self.incoming_samples.resize(out.len(), 0.0);
         let filled = match incoming.fill(&mut self.incoming_samples, self.rate) {
             Err(e) => {
-                self.reopen(io, true, e)?;
+                reopen(&mut self.incoming, &mut self.reopened, io, e)?;
                 return self.mix_incoming(io, out);
             }
             Ok(filled) => filled,
@@ -163,6 +161,23 @@ impl Mixer {
         }
         Ok(filled)
     }
+}
+
+fn reopen(
+    slot: &mut Option<Source>,
+    reopened: &mut Option<(String, f32)>,
+    io: &Io,
+    e: Box<dyn Error>,
+) -> Res<()> {
+    let source = slot.as_ref().expect("an open track");
+    let at = (source.track.id.clone(), source.pos());
+    if !source.track.transcoded || stopped() || reopened.as_ref() == Some(&at) {
+        return Err(e);
+    }
+    let source = slot.take().expect("an open track");
+    *slot = Some(source.moved_to(io, at.1)?);
+    *reopened = Some(at);
+    Ok(())
 }
 
 #[doc(hidden)]
