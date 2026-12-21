@@ -146,10 +146,9 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let counts = counts.filter(|(count, _)| *count > 0);
     let counts = counts
         .map(|(count, label)| down![0; bold(fmt_n(count as usize), 32.0), sub(label, 14.0)].into());
-    let note = app
-        .data::<String>(&key)
-        .map_or("Loading the artist details.", String::as_str);
-    let counts = Column::with_children(counts).push(artist.is_none().then(|| sub(note, 14.0)));
+    let error = app.data::<String>(&key).map(String::as_str);
+    let note = error.or(artist.is_none().then_some("Loading the artist details."));
+    let counts = Column::with_children(counts).push(note.map(|note| sub(note, 14.0)));
     let counts = counts.spacing(40).width(180);
     let body = row![counts, sub(biography, 16.0).width(Fill)].padding(40);
     let size = [768.0, app.view_size().1 * 0.7];
