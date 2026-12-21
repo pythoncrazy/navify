@@ -74,3 +74,27 @@ fn a_layer_in_the_middle_damages_only_its_bounds() {
     assert_eq!(Layer::changes(&old, &changed), [b.bounds; 2]);
     assert!(Layer::changes(&old, &old).is_empty());
 }
+
+#[test]
+fn a_row_copy_fills_the_same_pixels_as_tiny_skia() {
+    let color = crate::engine::into_color(Color::from_rgb8(18, 52, 200));
+    let areas = [(-3., -2., 9., 5.), (5., 7., 1., 1.), (2., 3., 30., 1.), (20., 10., 40., 40.)];
+    for blend_mode in [tiny_skia::BlendMode::Source, tiny_skia::BlendMode::SourceOver] {
+        for (x, y, width, height) in areas {
+            let mut old = tiny_skia::Pixmap::new(32, 24).expect("frame");
+            old.fill(tiny_skia::Color::from_rgba8(1, 2, 3, 4));
+            let mut new = old.clone();
+            let paint = tiny_skia::Paint {
+                shader: tiny_skia::Shader::SolidColor(color),
+                anti_alias: blend_mode == tiny_skia::BlendMode::SourceOver,
+                blend_mode,
+                ..Default::default()
+            };
+            let rect = tiny_skia::Rect::from_xywh(x, y, width, height).expect("area");
+            old.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+            let area = Rectangle::new(Point::new(x, y), Size::new(width, height));
+            crate::engine::fill(&mut new.as_mut(), area, color);
+            assert!(old == new, "{area:?}");
+        }
+    }
+}

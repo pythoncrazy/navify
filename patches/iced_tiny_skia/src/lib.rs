@@ -60,16 +60,8 @@ impl Renderer {
             true => around.as_slice(),
             false => damage,
         };
-        let paint = tiny_skia::Paint {
-            shader: tiny_skia::Shader::SolidColor(engine::into_color(background_color)),
-            anti_alias: false,
-            blend_mode: tiny_skia::BlendMode::Source,
-            ..Default::default()
-        };
         for &damage in damage {
-            let rect = tiny_skia::Rect::from_xywh(damage.x, damage.y, damage.width, damage.height)
-                .expect("Create damage rectangle");
-            pixels.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+            engine::fill(pixels, damage, engine::into_color(background_color));
             for layer in self.layers.iter() {
                 let bounds = engine::round(layer.bounds * scale_factor);
                 let Some(clip) = bounds.intersection(&damage) else {
