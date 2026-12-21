@@ -6038,3 +6038,22 @@ fn a_library_search_with_no_match_says_so() {
             .is_ok()
     );
 }
+
+#[test]
+fn the_settings_title_keeps_a_gap_to_the_open_search_field() {
+    for zoom in [1.0, 1.25, 1.5] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        let _ = a.update(Message::Nav("settings".into()));
+        a.playlist_search = Some(String::new());
+        let mut ui = window_ui(&a);
+        let title = text_with(&mut ui, "Settings").1;
+        let field = ui
+            .find(iced::widget::Id::new("setfind"))
+            .expect("a field")
+            .bounds();
+        let gap = field.x - title.x - title.width;
+        let inside = field.x + field.width <= pane_right(&a);
+        assert!(gap >= 16.0 && inside, "{zoom} {title:?} {field:?}");
+    }
+}
