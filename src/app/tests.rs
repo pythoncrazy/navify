@@ -267,7 +267,7 @@ fn compact_rows_and_recent_covers_follow_the_view() {
     };
     let has = |app: &App, id: &str| draw(app).contains(&(id.into(), 128));
     assert!(has(&app, "c0") && !has(&app, ""));
-    let _ = app.handle(Message::Covers);
+    let _ = app.show_covers();
     assert_eq!(draw(&app), app.covers.shown);
     app.cfg.settings.compact = true;
     assert!(draw(&app).is_empty());
@@ -279,7 +279,7 @@ fn compact_rows_and_recent_covers_follow_the_view() {
     for id in ["recent#1", "recent#2"] {
         app.recent[0].cover = id.into();
         drop(app.view(iced::window::Id::unique()));
-        let _ = app.handle(Message::Covers);
+        let _ = app.show_covers();
     }
     assert!(app.covers.want.contains(&("recent#2".into(), 128)));
     let past = (1..50).map(|n| song(&format!("past{n}")));
@@ -1346,7 +1346,7 @@ fn page_navigation_keeps_rows_and_artist_data() {
     let _ = a.update(Message::Nav("search:long".into()));
     assert!(a.seeds.is_empty());
     assert_eq!(a.search_text, "long");
-    let _ = a.update(Message::Search(String::new()));
+    let _ = a.update(task(|a| a.search(String::new())));
     assert_eq!(a.route, "search");
     let _ = a.update(Message::Back);
     assert!(a.search_text.is_empty());
@@ -3513,7 +3513,7 @@ fn two_crops_of_one_photo_on_screen_keep_their_own_images() {
     );
     a.modal = Some(("ar".into(), modal::ARTIST));
     drop(a.view(iced::window::Id::unique()));
-    let _ = a.handle(Message::Covers);
+    let _ = a.show_covers();
     let crops = a.covers.shown.iter().filter(|(id, _)| id.starts_with('b'));
     let crops: Vec<(String, u32)> = crops.cloned().collect();
     assert_eq!(crops.len(), 2, "{:?}", a.covers.shown);

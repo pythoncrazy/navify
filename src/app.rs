@@ -182,7 +182,6 @@ pub enum Message {
     Nav(String),
     Back,
     Forward,
-    Search(String),
     Play(Vec<Song>, usize, String, f32),
     PlayQueue(usize),
     Toggle,
@@ -220,7 +219,6 @@ pub enum Message {
     Window(window::Id, window::Event),
     Key(String, bool),
     Confirm,
-    Covers,
 }
 
 #[derive(Default)]
@@ -563,8 +561,6 @@ impl App {
         match m {
             Message::Do(f) => f(self),
             Message::Noop => None,
-            Message::Covers if self.hidden || self.session.is_none() => None,
-            Message::Covers => self.show_covers(),
             Message::Loaded(key, offset, result) => self.page_loaded(key, offset, result),
             Message::Confirm => {
                 let held = self.held_message.take().map(|held| self.update(held));
@@ -582,7 +578,6 @@ impl App {
                 self.history_at = history_at;
                 self.show()
             }
-            Message::Search(text) => self.search(text),
             Message::Warm(route) => self.warm_page(route),
             Message::Panel(panel) => {
                 self.queue_y = Default::default();

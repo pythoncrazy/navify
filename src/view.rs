@@ -308,13 +308,13 @@ fn search_bar(app: &App) -> El<'_> {
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
     let width = (app.view_size().0 - 272.0).min(WIDTH);
     let field = big_search(&app.search_text, "search", 0)
-        .on_submit(task(|a| a.update(Message::Search(a.search_text.clone()))))
+        .on_submit(task(|a| a.search(a.search_text.clone())))
         .style(style)
         .padding(Padding::new(13.0).left(12.0).right(100.0))
         .width(width);
     let open = Message::Nav("search".into());
     let click = either(empty && !is_open, open.clone(), Message::Noop);
-    let clear = Message::Search(String::new());
+    let clear = task(|a| a.search(String::new()));
     let clear_btn = (!empty).then(|| tip(icon_btn(icon::X, 20.0, clear.clone()), "Clear", Bottom));
     let on = app.route == "search" && empty;
     let (glyph, color) = either(on, (icon::BROWSE_ON, TEXT), (icon::BROWSE, SUB));

@@ -399,7 +399,8 @@ impl App {
         cover.filter(|c| !c.is_empty()).unwrap_or(id)
     }
 
-    pub(super) fn show_covers(&mut self) -> Effect {
+    pub(crate) fn show_covers(&mut self) -> Effect {
+        self.session.as_ref().filter(|_| !self.hidden)?;
         let covers = &mut self.covers;
         let ids = covers.frame.take();
         let mut visible = covers.visible.lock().expect("cover set");
