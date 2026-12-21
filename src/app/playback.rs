@@ -270,8 +270,7 @@ impl App {
         let at = at.map(|at| at.max(0.0));
         let free = self.modal.is_none();
         let play = if self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
-            let seek = at.and_then(|at| self.seek(at));
-            batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
+            self.play_here(at)
         } else {
             let at = at.unwrap_or(0.0);
             self.handle(Message::Play(songs, row, "Lyrics".into(), at))
@@ -282,6 +281,11 @@ impl App {
         }
         let nav = self.modal.is_none().then(|| self.nav("lyrics".into()));
         batch![play, nav.flatten()]
+    }
+
+    pub(crate) fn play_here(&mut self, at: Option<f32>) -> Effect {
+        let seek = at.and_then(|at| self.seek(at));
+        batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
     }
 
     pub(super) fn seek(&mut self, position: f32) -> Effect {

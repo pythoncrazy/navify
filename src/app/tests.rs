@@ -5078,3 +5078,30 @@ async fn full_screen_ends_when_the_window_manager_ends_it() {
     }
     assert_eq!(a.cfg.settings.window, (900.0, 600.0));
 }
+
+#[tokio::test]
+async fn a_click_on_a_lyric_line_plays_from_that_line() {
+    let _input = INPUT.lock().await;
+    let mut a = player_app();
+    let _ = a.update(Message::Play(songs("a"), 0, String::new(), 0.0));
+    let _ = a.update(Message::Toggle);
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: vec![
+            (Some(1000), "First line".into()),
+            (Some(9000), "Second line".into()),
+        ],
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    assert!(!a.playing);
+    let mut ui = window_ui(&a);
+    let position = text_with(&mut ui, "Second line").1.center();
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    let messages: Vec<_> = ui.into_messages().collect();
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    assert!(a.playing && a.position == 9.0, "{}", a.position);
+}
