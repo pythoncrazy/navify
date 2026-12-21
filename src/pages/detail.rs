@@ -205,7 +205,8 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     for (n, (id, name)) in names.iter().enumerate() {
         let dot = either(n > 0, DOT, "");
         let left = room - width(dot);
-        if left < 14.0 {
+        let letter = name.chars().next().map_or(0, char::len_utf8);
+        if left < width(name).min(width(&name[..letter]) + width("\u{2026}")) {
             break;
         }
         let label = ell(format!("{dot}{name}"), room, 14.0, Bold);

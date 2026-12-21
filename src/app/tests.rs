@@ -5898,3 +5898,20 @@ async fn a_pause_while_a_play_loads_opens_the_song_paused() {
         assert!(playing(&a) == "x" && a.playing);
     }
 }
+
+#[test]
+fn the_album_header_shows_no_lone_dot_after_a_long_first_artist() {
+    let lone = format!("{}\u{2026}", crate::pages::DOT.trim_end());
+    for n in 0..32 {
+        let mut a = test_app();
+        a.cfg.settings.window = (1280.0 - n as f32, 800.0);
+        let first = json!({"id": "a", "name": "a".repeat(62)});
+        let second = json!({"id": "b", "name": "Bobby Long"});
+        let album = json!({"id": "al", "name": "A", "artists": [first, second],
+            "songCount": 2, "duration": 120});
+        let _ = a.update(Message::Nav("album:al".into()));
+        put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+        let mut ui = window_ui(&a);
+        assert!(ui.find(lone.as_str()).is_err(), "{n}");
+    }
+}
