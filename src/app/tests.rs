@@ -5459,6 +5459,30 @@ async fn full_screen_ends_when_the_window_manager_ends_it() {
 }
 
 #[tokio::test]
+async fn a_late_reply_for_an_old_window_size_does_not_change_the_size() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream, window::Action as W};
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let mut resize = |height| {
+        let resize = window::Event::Resized(iced::Size::new(1280.0, height));
+        into_stream(a.update(Message::Window(id, resize))).expect("a task")
+    };
+    let (old, new) = (resize(799.0), resize(800.0));
+    let mut actions = new.chain(old);
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMode(_, reply)) => drop(reply.send(window::Mode::Windowed)),
+            Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert_eq!(a.view_size(), (1280.0, 800.0));
+}
+
+#[tokio::test]
 async fn a_click_on_a_lyric_line_plays_from_that_line() {
     let _input = INPUT.lock().await;
     let mut a = player_app();

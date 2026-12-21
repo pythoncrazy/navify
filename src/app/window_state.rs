@@ -11,6 +11,7 @@ pub(super) struct Window {
     pub(super) stays: bool,
     in_tray: bool,
     pub(super) size: Option<(f32, f32)>,
+    newest_size: Size,
     pub(super) scale: Option<f32>,
 }
 
@@ -94,8 +95,13 @@ impl App {
             }
             E::Rescaled(scale) => self.window.scale = Some(scale),
             E::Resized(size) => {
-                let resize =
-                    move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
+                self.window.newest_size = size;
+                let resize = move |maximized| {
+                    task(move |a| {
+                        let newest = a.window.newest_size == size;
+                        newest.then(|| a.resized(size.width, size.height, maximized))?
+                    })
+                };
                 let left = |mode| {
                     task(move |a| {
                         let windowed = mode != Mode::Fullscreen;
