@@ -508,6 +508,26 @@ async fn a_play_queue_with_a_number_as_the_current_id_keeps_the_current_song() -
 }
 
 #[tokio::test]
+async fn a_play_queue_without_its_current_song_starts_at_zero() -> Result<()> {
+    for (by_index, name, key, current) in [
+        (false, "playQueue", "current", json!("gone")),
+        (true, "playQueueByIndex", "currentIndex", json!(2)),
+    ] {
+        let mut s = fixture(false, move |_| {
+            let entries = json!([{"id": "7"}, {"id": "8"}]);
+            let queue = json!({key: current, "position": 200_000, "entry": entries});
+            ok(&json!({"subsonic-response": {"status": "ok", name: queue}}).to_string())
+        });
+        if by_index {
+            s.server.ext = vec!["indexBasedQueue".into()];
+        }
+        let (songs, index, position) = s.play_queue().await?;
+        assert_eq!((songs.len(), index, position), (2, 0, 0), "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_login_works_with_a_server_of_api_version_1_15() {
     let url = serve(|path| {
         let url = reqwest::Url::parse(&format!("http://local{path}")).expect("request");

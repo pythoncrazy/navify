@@ -58,7 +58,8 @@ impl Session {
             None => songs.iter().position(|s| *s.id == *current),
         };
         let position = queue["position"].as_u64().unwrap_or_default();
-        Ok((songs, index.unwrap_or(0), position))
+        let (index, position) = index.map_or((0, 0), |index| (index, position));
+        Ok((songs, index, position))
     }
 
     pub async fn save_queue_ids<'a>(
