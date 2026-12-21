@@ -241,7 +241,7 @@ impl MediaControls {
     fn update(&mut self, change: impl FnOnce(&mut State)) -> Result<(), Error> {
         let service = self.service.as_mut().filter(|s| !s.thread.is_finished());
         let Some(Service { wake, state, .. }) = service else {
-            return Err(Error::new_failed("The media controls stopped"));
+            return Err(Error::new_failed("The media controls stopped."));
         };
         change(&mut lock(state));
         unless_blocked(wake.write(&[1]))

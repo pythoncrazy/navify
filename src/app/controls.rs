@@ -24,7 +24,7 @@ impl App {
         let controls = media::MediaControls::new(config);
         match controls.and_then(|mut c| c.attach(send).map(|()| c)) {
             Ok(controls) => (self.media, self.os) = (Some(controls), Default::default()),
-            Err(e) => return Some(self.toast(&format!("Media controls are not available. {e:?}"))),
+            Err(e) => return Some(self.toast(&format!("Media controls are not available. {e}"))),
         }
         None
     }
@@ -113,7 +113,7 @@ impl App {
         };
         let Err(e) = send() else { return art };
         self.media.take_if(|_| LINUX);
-        let note = format!("Could not update the media controls. {e:?}");
+        let note = format!("Could not update the media controls. {e}");
         batch![art, self.toast(&note)]
     }
 

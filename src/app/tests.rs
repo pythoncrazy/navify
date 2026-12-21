@@ -5756,6 +5756,44 @@ fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn media_control_errors_show_plain_text() {
+    use crate::power::tests::{bus, channel};
+    let note = |a: &App| {
+        a.toast
+            .as_ref()
+            .map(|t| t.1.to_string())
+            .unwrap_or_default()
+    };
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    let mut a = test_app();
+    drop(a.media_init(0));
+    assert!(note(&a).starts_with("Media controls are not available. "));
+    assert!(!note(&a).contains("D-Bus error"), "{}", note(&a));
+    let bus = bus();
+    let config = media::PlatformConfig {
+        display_name: "navify",
+        dbus_name: "navify",
+        hwnd: None,
+    };
+    let mut controls = media::MediaControls::new(config).expect("the media controls");
+    controls
+        .serve(channel(&bus.1), |_| {})
+        .expect("the media controls start");
+    let mut a = test_app();
+    a.media = Some(controls);
+    drop(bus);
+    let start = Instant::now();
+    while a.media.is_some() && start.elapsed() < Duration::from_secs(5) {
+        a.playing = !a.playing;
+        drop(a.update_media(false));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stopped = "Could not update the media controls. The media controls stopped.";
+    assert_eq!(note(&a), stopped);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_song_with_a_duration_out_of_range_keeps_the_media_controls() {
     use crate::power::tests::{bus, channel};
     let bus = bus();
