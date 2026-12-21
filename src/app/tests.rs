@@ -6098,3 +6098,44 @@ async fn add_to_playlist_asks_about_a_song_in_a_playlist_that_is_not_loaded() {
     assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
     assert!(a.dirty.is_empty() && a.writes == 0);
 }
+
+#[test]
+fn a_library_reload_keeps_the_liked_selection_on_the_same_songs() {
+    let mut a = test_app();
+    loaded(&mut a, "lib", lib(vec![], songs("abc")));
+    let _ = a.update(Message::Nav("liked".into()));
+    let _ = a.update(act(|a| a.pick("liked".into(), 1, Modifiers::empty())));
+    loaded(&mut a, "lib", lib(vec![], songs("dabc")));
+    assert_eq!(a.selection, Some(("liked".into(), 2)));
+    assert_eq!(a.picked, [2].into());
+    let _ = a.update(Message::Key("Enter".into(), false));
+    assert_eq!(playing(&a), "b");
+}
+
+#[test]
+fn a_new_selection_after_a_reload_keeps_the_clicked_row() {
+    let mut a = test_app();
+    loaded(&mut a, "lib", lib(vec![], songs("abc")));
+    let _ = a.update(Message::Nav("liked".into()));
+    let _ = a.update(act(|a| a.pick("liked".into(), 1, Modifiers::empty())));
+    let _ = a.update(Message::MenuClose);
+    loaded(&mut a, "lib", lib(vec![], songs("dabc")));
+    let _ = a.update(act(|a| a.pick("liked".into(), 0, Modifiers::empty())));
+    assert_eq!(a.selection, Some(("liked".into(), 0)));
+}
+
+#[test]
+fn a_playlist_reload_keeps_the_selection_on_the_same_songs() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    loaded(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 2, Modifiers::SHIFT)));
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("xbcd")));
+    assert_eq!(a.selection, Some((MIX.into(), 2)));
+    assert_eq!(a.picked, [1, 2].into());
+    loaded(&mut a, MIX, (playlist("p", "e"), songs("cxb")));
+    assert_eq!(a.selection, Some((MIX.into(), 0)));
+    assert_eq!(a.picked, [0, 2].into());
+}

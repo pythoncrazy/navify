@@ -543,7 +543,7 @@ impl App {
         {
             artist.music_brainz_id = id;
         }
-        self.cache.insert(key.clone(), (Instant::now(), page));
+        self.replace_rows(key.clone(), page);
         let lib = (key == "lib").then(|| {
             if self.catalog.is_some() {
                 self.stars = Default::default();
