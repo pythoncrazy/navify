@@ -3149,6 +3149,38 @@ fn the_top_search_result_cuts_a_long_artist_name() {
 }
 
 #[test]
+fn the_kind_tags_of_the_search_results_keep_their_text_in_a_narrow_pane() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 0.9);
+    a.panel = panel::QUEUE;
+    put(
+        &mut a,
+        "lib",
+        lib(vec![playlist("p", "v1"), playlist("q", "v1")], vec![]),
+    );
+    let _ = a.update(Message::Nav("search:mix".into()));
+    put(&mut a, "search:mix", (vec![], vec![], songs("ab")) as Trio);
+    let mut tags = Vec::new();
+    let _ = window_ui(&a).find(|found: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = found
+            && ["Playlist", "Song"].contains(&content)
+            && bounds.height < 16.0
+        {
+            tags.push((content.to_owned(), bounds));
+        }
+        None::<()>
+    });
+    assert!(tags.iter().any(|(tag, _)| tag == "Playlist"), "{tags:?}");
+    for (tag, at) in tags {
+        let ink = crate::theme::width(&tag, 12.0, iced::font::Weight::Bold);
+        assert!(at.width >= ink, "{tag} {at:?} {ink}");
+    }
+}
+
+#[test]
 fn the_top_bar_keeps_its_buttons_in_a_small_window() {
     use crate::theme::icon::{LEFT, RIGHT, SETTINGS};
     for zoom in [1.0, 1.25, 1.5] {
