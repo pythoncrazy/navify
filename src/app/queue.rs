@@ -203,7 +203,7 @@ impl App {
         }
     }
 
-    pub(super) fn add_to_queue(&mut self, mut songs: Vec<Song>, next: bool) -> Effect {
+    pub(crate) fn add_to_queue(&mut self, mut songs: Vec<Song>, next: bool) -> Effect {
         (self.queue_drag, self.menu) = (None, None);
         if songs.is_empty() {
             return None;

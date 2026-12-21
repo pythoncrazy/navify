@@ -80,7 +80,7 @@ pub fn go(kind: &str, id: &str) -> Message {
 }
 
 pub fn open_menu(kind: MenuKind) -> Message {
-    Message::Menu(Box::new(kind))
+    task(move |a| a.open_menu(kind.clone()))
 }
 
 pub fn hovered(app: &App, tag: &str) -> bool {
@@ -449,7 +449,7 @@ fn main_page(app: &App) -> El<'_> {
         let (y, height) = (v.absolute_offset().y, v.bounds().height);
         app.at.set(y);
         let moved = state(y) != state(old_y) || (height - old_height).abs() > 0.5;
-        let scrolled = Message::Scrolled(y, height);
+        let scrolled = task(move |a| a.scrolled(y, height));
         either(moved && !fixed, scrolled, Message::Noop)
     });
     let page = container(stack![page].extend(sticky));

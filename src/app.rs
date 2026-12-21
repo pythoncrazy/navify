@@ -182,7 +182,6 @@ pub enum Message {
     Nav(String),
     Back,
     Forward,
-    Scrolled(f32, f32),
     Search(String),
     Play(Vec<Song>, usize, String, f32),
     PlayQueue(usize),
@@ -194,15 +193,12 @@ pub enum Message {
     Volume(f32),
     Step(bool, f32),
     Star(usize, Vec<Id>, bool),
-    Queue(Vec<Song>, bool),
     RemoveFromQueue(usize),
-    Menu(Box<MenuKind>),
     MenuBelow(Box<Message>, f32, f32),
     MenuClose,
     AddToPlaylist(Id, Vec<Id>),
     LibraryMenu(String),
     CreatePlaylist(String, Vec<Id>),
-    RemoveFromPlaylist(Vec<(usize, Id)>),
     Radio(Id),
     Panel(u8),
     Drag(Option<u8>),
@@ -586,7 +582,6 @@ impl App {
                 self.history_at = history_at;
                 self.show()
             }
-            Message::Scrolled(offset, height) => self.scrolled(offset, height),
             Message::Search(text) => self.search(text),
             Message::Warm(route) => self.warm_page(route),
             Message::Panel(panel) => {
@@ -637,7 +632,6 @@ impl App {
                 self.handle(Message::Volume(volume.clamp(0.0, 1.0)))
             }
             Message::Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
-            Message::Queue(songs, next) => self.add_to_queue(songs, next),
             Message::RemoveFromQueue(i) => self.remove_from_queue(i),
 
             Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
@@ -648,10 +642,8 @@ impl App {
                 }
                 self.change_rows(id, ids, Vec::new())
             }
-            Message::RemoveFromPlaylist(rows) => self.remove_rows(rows),
             Message::EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
-            Message::Menu(kind) => self.open_menu(*kind),
             Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
             Message::MenuClose => self.close_layer(),
             Message::LibraryMenu(route) => {

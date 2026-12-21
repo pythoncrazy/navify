@@ -4,7 +4,7 @@ use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
 use super::*;
 
 impl App {
-    pub(super) fn open_menu(&mut self, kind: MenuKind) -> Effect {
+    pub(crate) fn open_menu(&mut self, kind: MenuKind) -> Effect {
         let (cursor_x, cursor_y) = cursor();
         let (x, y) = match kind {
             MenuKind::Create if self.library_is_narrow() => (64.0, 128.0),

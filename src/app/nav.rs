@@ -74,7 +74,7 @@ impl App {
         batch![pages, window, near, scroll, system]
     }
 
-    pub(super) fn scrolled(&mut self, offset: f32, height: f32) -> Effect {
+    pub(crate) fn scrolled(&mut self, offset: f32, height: f32) -> Effect {
         self.scrolls.insert(self.route.clone(), (offset, height));
         Some(self.load_near())
     }

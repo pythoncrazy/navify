@@ -294,7 +294,7 @@ fn song_items(app: &App, songs: &[Song], remove_label: Option<&str>) -> Items {
         _ => ("Remove from your Liked Songs", icon::SAVED),
     };
     let like = selected(move |songs, _| Message::Star(SONG, song_ids(songs), !on));
-    let queue = |next| selected(move |songs, _| Message::Queue(songs, next));
+    let queue = |next| selected(move |songs, _| task(move |a| a.add_to_queue(songs.clone(), next)));
     let mut items = vec![submenu(icon::PLUS, "Add to playlist", PLAYLISTS)];
     items.extend(remove_label.map(|label| item(icon::MINUS, label, selected(|_, remove| remove))));
     items.extend([
