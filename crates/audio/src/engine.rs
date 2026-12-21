@@ -164,28 +164,7 @@ impl Engine {
                     self.turn = turn;
                     self.plan_play(&mut batch, track, at);
                 }
-                Command::Next(next)
-                    if self.previous_is_audible()
-                        && (next.is_some() || self.mixer.latest().is_some()) =>
-                {
-                    if let Some(source) = self.mixer.latest_mut()
-                        && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
-                    {
-                        source.track.gain = next.gain;
-                        continue;
-                    }
-                    let shared = &self.shared;
-                    let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
-                    self.plan_seek(&mut batch, at, self.turn, true);
-                    queued = Some(Command::Next(next));
-                }
-                Command::Next(track) => match (&mut self.mixer.next, track) {
-                    (Some(next), Some(track)) if next.track.url == track.url => next.track = track,
-                    (_, track) => {
-                        self.mixer.next = track.map(|track| Preload::new(track, 0.0));
-                        self.mixer.next_error = None;
-                    }
-                },
+                Command::Next(next) => queued = self.plan_next(&mut batch, next),
                 Command::Warm(track, at) => {
                     batch.warm_rate = track.rate;
                     self.warm(track, at);
@@ -267,6 +246,29 @@ impl Engine {
             Some((target, _)) => (target.at, target.opening) = (secs, None),
             None => batch.seek = Some(secs),
         }
+    }
+
+    fn plan_next(&mut self, batch: &mut Batch, next: Option<Track>) -> Option<Command> {
+        if self.previous_is_audible() && (next.is_some() || self.mixer.latest().is_some()) {
+            if let Some(source) = self.mixer.latest_mut()
+                && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
+            {
+                source.track.gain = next.gain;
+                return None;
+            }
+            let shared = &self.shared;
+            let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
+            self.plan_seek(batch, at, self.turn, true);
+            return Some(Command::Next(next));
+        }
+        match (&mut self.mixer.next, next) {
+            (Some(next), Some(track)) if next.track.url == track.url => next.track = track,
+            (_, track) => {
+                self.mixer.next = track.map(|track| Preload::new(track, 0.0));
+                self.mixer.next_error = None;
+            }
+        }
+        None
     }
 
     fn plan_play(&mut self, batch: &mut Batch, track: Track, at: f32) {
