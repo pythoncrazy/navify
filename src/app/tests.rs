@@ -6314,3 +6314,21 @@ fn a_new_index_keeps_the_selection_on_the_same_songs() {
     assert_eq!(rows(&a, "songs"), "bcda");
     assert_eq!(a.selection, Some(("songs".into(), 3)));
 }
+
+#[tokio::test]
+async fn an_add_to_a_sorted_playlist_and_its_undo_keep_the_selected_songs() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], songs("e")));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.playlist_sort = 1 | crate::pages::SORT_DOWN));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 0, Modifiers::empty())));
+    let add = a.update(task(|a| {
+        a.change_rows("p".into(), vec!["e".into()], Vec::new())
+    }));
+    assert_eq!(rows(&a, MIX), "edcba");
+    assert_eq!(a.selection, Some((MIX.into(), 1)));
+    drain(&mut a, add, |a| a.writes == 0).await;
+    assert_eq!(rows(&a, MIX), "dcba");
+    assert_eq!(a.selection, Some((MIX.into(), 0)));
+}

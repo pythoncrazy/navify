@@ -121,7 +121,9 @@ impl App {
                     l.playlists.insert(i.min(l.playlists.len()), p);
                 }
             });
-            a.cache.extend(page.map(|p| (key.clone(), p)));
+            if let Some((_, page)) = page {
+                a.replace_rows(key.clone(), page);
+            }
             a.stale.extend(["lib".into(), key.clone()]);
             let shown = (a.route == key).then(|| a.request(&key, 0)).flatten();
             batch![a.request("lib", 0), shown]

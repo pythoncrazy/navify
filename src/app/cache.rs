@@ -379,14 +379,20 @@ impl App {
 
     pub(super) fn edit<T: Shared>(&mut self, key: &str, edit: impl FnOnce(&mut T)) {
         self.sidebar.borrow_mut().take_if(|_| key == "lib");
-        if self.playlist_view.route == key {
-            self.playlist_view.page = 0;
-        }
-        if let Some((_, page)) = self.cache.get_mut(key)
-            && page.is::<T>()
-        {
-            edit(unique(page));
-        }
+        self.keep_picked(
+            |a, sel| a.key_of(sel) == key,
+            |a| {
+                if a.playlist_view.route == key {
+                    a.playlist_view.page = 0;
+                }
+                if let Some((_, page)) = a.cache.get_mut(key)
+                    && page.is::<T>()
+                {
+                    edit(unique(page));
+                }
+                a.update_playlist_view();
+            },
+        );
     }
 
     pub(crate) fn request(&mut self, key: &str, offset: usize) -> Effect {
