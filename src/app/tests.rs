@@ -5450,6 +5450,29 @@ async fn enter_plays_nothing_after_a_control_click_clears_the_selection() {
     assert!(a.queue.is_empty());
 }
 
+#[tokio::test]
+async fn enter_plays_a_selected_row_after_a_control_click_removes_one() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav("album:x".into()));
+    put(&mut a, "album:x", (Album::default(), songs("abcde")));
+    let click = |n, mods| act(move |a| a.pick("album:x".into(), n, mods));
+    let ctrl = Modifiers::COMMAND;
+    send(
+        &mut a,
+        [
+            click(1, Modifiers::empty()),
+            click(4, ctrl),
+            click(3, ctrl),
+            click(3, ctrl),
+        ],
+    );
+    assert_eq!(a.selection.as_ref().map(|s| s.1), Some(4));
+    send(&mut a, [click(1, Modifiers::SHIFT)]);
+    assert!(a.picked.iter().eq(&[1, 2, 3, 4]));
+    send(&mut a, [click(4, ctrl), key("Enter")]);
+    assert_eq!(playing(&a), "d");
+}
+
 #[test]
 fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     let mut a = test_app();
