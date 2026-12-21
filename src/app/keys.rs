@@ -30,8 +30,8 @@ pub(super) fn key_event(
         | Key::Unidentified => return None,
         Key::Named(n) => format!("{n:?}"),
         Key::Character(c) => {
-            let sign = || SIGNS.iter().find(|s| Physical::Code(s.0) == physical);
-            let latin = key.to_latin(physical).or_else(|| sign().map(|s| s.1));
+            let sign = SIGNS.iter().find(|s| Physical::Code(s.0) == physical);
+            let latin = key.to_latin(physical).or(sign.map(|s| s.1));
             latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect())
         }
     };
@@ -49,9 +49,9 @@ pub(super) fn key_event(
 }
 
 pub fn fixed(combo: &str) -> bool {
-    let keys = "Escape Tab Enter Delete Backspace ArrowUp ArrowDown".split(' ');
+    let keys = "Escape Tab Enter Delete Backspace ArrowUp ArrowDown";
     let bare = combo.strip_prefix("Shift+").unwrap_or(combo);
-    combo.starts_with("Arrow") || keys.into_iter().any(|key| key == bare)
+    combo.starts_with("Arrow") || keys.split(' ').any(|key| key == bare)
 }
 
 pub fn key_label(combo: &str) -> String {
