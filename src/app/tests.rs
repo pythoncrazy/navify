@@ -5105,3 +5105,36 @@ async fn a_click_on_a_lyric_line_plays_from_that_line() {
     messages.into_iter().for_each(|m| drop(a.update(m)));
     assert!(a.playing && a.position == 9.0, "{}", a.position);
 }
+
+#[test]
+fn a_long_server_address_stays_clear_of_the_log_out_button() {
+    use iced::font::Weight::{Medium, Normal};
+    let mut a = test_app();
+    let server = Server {
+        id: "x".into(),
+        name: "Music server of the family in the house at the lake".into(),
+        url: "https://music.a-very-long-host-name-for-a-server.example.com:4533".into(),
+        user: "listener".into(),
+        ..Default::default()
+    };
+    (a.cfg.servers, a.cfg.active) = (vec![server], Some("x".into()));
+    a.cfg.settings.window = (800.0, 600.0);
+    a.route = "settings".into();
+    let mut ui = window_ui(&a);
+    let (_, address) = text_with(&mut ui, "listener");
+    let log_out = ui.find(|found: iced_test::selector::Candidate<'_>| match found {
+        iced_test::selector::Candidate::Text {
+            content, bounds, ..
+        } if content == "Log out" && (bounds.y - address.y).abs() < 40.0 => Some(bounds),
+        _ => None,
+    });
+    let log_out = log_out.expect("a Log out button");
+    for (start, weight) in [("Music server", Medium), ("listener", Normal)] {
+        let (content, text) = text_with(&mut ui, start);
+        let right = text.x + crate::theme::width(&content, 14.0, weight);
+        assert!(
+            right <= log_out.x - 16.0 && text.height < 20.0,
+            "{content} {text:?}"
+        );
+    }
+}
