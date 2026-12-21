@@ -419,7 +419,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
             _ => list.push(entry),
         };
     }
-    let list = scroll(list).id(MENU_SCROLL);
+    let list = scroll(list).id(LAYER_SCROLL);
     panel(down![0; find, list], 4.0, width, height)
 }
 

@@ -3437,6 +3437,21 @@ fn a_scaled_cover_keeps_the_turn_of_its_exif_orientation() {
     assert_eq!((scaled.width(), scaled.height()), (96, 192));
 }
 
+#[test]
+fn a_scaled_cover_from_the_cache_keeps_the_color_of_its_caller() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(400, 400, Rgb([3, 141, 59]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let png = bytes::Bytes::from(png.into_inner());
+    let file = config::dir("cache").join("shared-scaled");
+    let red = Some(Color::from_rgb8(200, 0, 0));
+    for (id, color) in [("a", red), ("b", None), ("c", Some(Color::WHITE))] {
+        let (got, ..) = decode(png.clone(), id, 192, color, &file).expect("a cover");
+        assert_eq!(got, color, "{id}");
+    }
+}
+
 #[tokio::test]
 async fn covers_that_share_a_file_load_it_with_one_request() {
     use ::image::{ImageFormat, Rgb, RgbImage};
@@ -3463,6 +3478,38 @@ async fn covers_that_share_a_file_load_it_with_one_request() {
     };
     drain_all(&mut a, load, |a| done(a) && a.covers.want.is_empty()).await;
     assert_eq!(ASKED.load(Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_damaged_smaller_cover_on_disk_loads_each_size_one_time() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let _disk = DISK.lock().await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(64, 64, Rgb([8, 120, 176]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let png = png.into_inner();
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        ("200 OK", "image/png", png.clone())
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "damaged-small".into();
+    let s = a.session.clone().expect("a session");
+    for (keys, requests) in [
+        (vec![("al#h".to_string(), LARGE)], 1),
+        (vec![("al#h".into(), 128), ("al#h".into(), LARGE)], 2),
+    ] {
+        let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("damaged-small"));
+        config::write(&s.cover_file("al#h", 128), b"damaged", false).expect("a file");
+        a.covers = Covers::default();
+        asked.store(0, Relaxed);
+        let load = a.want_covers(&keys);
+        drain_all(&mut a, load, |_| false).await;
+        assert!(a.covers.want.is_empty());
+        assert_eq!(asked.load(Relaxed), requests, "{keys:?}");
+    }
 }
 
 #[test]
@@ -3517,6 +3564,23 @@ async fn a_click_on_a_skipped_last_row_plays_the_next_song_of_the_full_list() {
     let play = a.update(Message::PlayAt("songs".into(), 2));
     drain(&mut a, play, |_| false).await;
     assert_eq!((queue(&a).as_str(), playing(&a)), ("abdef", "d"));
+}
+
+#[tokio::test]
+async fn a_click_on_a_skipped_last_row_of_a_full_list_keeps_the_queue() {
+    let mut a = player_app();
+    send(&mut a, [Message::Play(songs("xy"), 1, "t".into(), 0.0)]);
+    a.cfg.settings.queue_skip = "c".into();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    for play in [
+        Message::PlayAt("album:a1".into(), 2),
+        Message::Play(songs("abc"), 2, "u".into(), 0.0),
+    ] {
+        a.toast = None;
+        send(&mut a, [play]);
+        assert_eq!((queue(&a).as_str(), playing(&a)), ("xy", "y"));
+        assert!(a.queue_page.is_empty() && a.queue_name == "t" && a.toast.is_some());
+    }
 }
 
 #[tokio::test]
@@ -3709,6 +3773,97 @@ async fn the_quick_search_keeps_the_chosen_row_in_view_in_a_small_window() {
             top.round() >= 0.0 && bottom.round() <= view.height.round(),
             "{row} {top} {view:?}"
         );
+    }
+}
+
+struct Flag(bool);
+
+impl iced::advanced::widget::operation::Focusable for Flag {
+    fn is_focused(&self) -> bool {
+        self.0
+    }
+    fn focus(&mut self) {
+        self.0 = true;
+    }
+    fn unfocus(&mut self) {
+        self.0 = false;
+    }
+}
+
+#[tokio::test]
+async fn tab_scrolls_the_focused_item_into_view() {
+    use iced::advanced::widget::operation::Outcome;
+    use iced::futures::StreamExt;
+    use iced_test::{runtime::Action, selector::Candidate};
+    let mut a = test_app();
+    put(
+        &mut a,
+        "artist:ar",
+        (Artist::default(), vec![Album::default()]),
+    );
+    let _ = a.update(Message::Nav("settings".into()));
+    for (modal, list, start) in [
+        (None, crate::view::SCROLL, 700.0),
+        (
+            Some(("ar".into(), modal::ARTIST)),
+            crate::view::LAYER_SCROLL,
+            300.0,
+        ),
+    ] {
+        (a.modal, a.at) = (modal, start.into());
+        let (mut items, mut area) = (Vec::new(), None);
+        let _ = window_ui(&a).find(|found: Candidate<'_>| {
+            match found {
+                Candidate::Focusable { id, bounds, .. } => items.push((id.cloned(), bounds)),
+                Candidate::Scrollable {
+                    id,
+                    bounds,
+                    content_bounds,
+                    ..
+                } if id == Some(&list.into()) => area = Some((bounds, content_bounds)),
+                _ => {}
+            }
+            None::<()>
+        });
+        let (view, content) = area.expect("a scroll area");
+        let (mut at, mut focused) = (Offset(start), vec![false; items.len()]);
+        for _ in 0..items.len() {
+            let task = a.update(key("Tab"));
+            let mut actions = iced_test::runtime::task::into_stream(task).expect("a focus");
+            while let Some(action) = actions.next().await {
+                let mut op = match action {
+                    Action::Widget(op) => op,
+                    Action::Output(moved) => {
+                        let _ = a.handle(moved);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                loop {
+                    let shift = iced::Vector::new(0.0, at.0);
+                    op.scrollable(Some(&list.into()), view, content, shift, &mut at);
+                    for ((id, bounds), on) in items.iter().zip(&mut focused) {
+                        let mut flag = Flag(*on);
+                        op.focusable(id.as_ref(), *bounds, &mut flag);
+                        *on = flag.0;
+                    }
+                    match op.finish() {
+                        Outcome::Chain(next) => op = next,
+                        _ => break,
+                    }
+                }
+            }
+            assert!(a.modal.is_some() || a.at.get() == at.0);
+            let shown = focused.iter().position(|on| *on).expect("a focused item");
+            let row = items[shown].1;
+            if content.contains(row.center()) {
+                let top = row.y - content.y - at.0;
+                assert!(
+                    top >= 0.0 && top + row.height <= view.height,
+                    "{row:?} {view:?}"
+                );
+            }
+        }
     }
 }
 

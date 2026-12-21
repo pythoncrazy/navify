@@ -602,7 +602,7 @@ impl App {
             }
 
             Message::Play(songs, i, source, at) => {
-                self.queue_page.clear();
+                let source = (source, String::new());
                 self.start(songs.into(), source, Some(i), self.shuffle.is_some(), at)
             }
             Message::PlayPage(key, mode) => self.play_from(key, mode, None),
