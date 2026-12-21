@@ -4632,3 +4632,15 @@ fn the_filter_shortcut_draws_the_rows_at_the_top_of_a_scrolled_playlist() {
     let _ = a.update(key("C+F"));
     assert_eq!((a.at.get(), a.scroll()), (0.0, (0.0, 600.0)));
 }
+
+#[test]
+fn select_all_and_enter_on_the_radio_page_play_nothing() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("radio".into()));
+    let stations = [("r1", "One"), ("r2", "Two")].map(|(id, name)| {
+        item::<Song>(json!({"id": id, "name": name, "streamUrl": "http://127.0.0.1:9/radio"}))
+    });
+    put(&mut a, "radio", Vec::from(stations));
+    send(&mut a, [key("C+A"), key("Enter")]);
+    assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
+}
