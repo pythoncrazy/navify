@@ -235,7 +235,7 @@ async fn fetch(
         "banner" => {
             let url = s.banner(arg).await.unwrap_or_default();
             if !url.is_empty() {
-                let _ = s.cover(&url, 640).await;
+                let _ = s.cover(&url, LARGE).await;
             }
             Arc::new(url)
         }

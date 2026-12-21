@@ -54,6 +54,7 @@ pub const SONGS_TAB: usize = 1;
 pub const LYRICS_TAB: usize = 5;
 const COVER_DISK: u64 = 300 << 20;
 const RESTART_SECS: f32 = 3.0;
+const TOAST_SECS: f32 = 3.0;
 
 pub mod panel {
     pub const PLAYING: u8 = 1;
@@ -397,7 +398,10 @@ impl App {
         self.toast_seq += 1;
         let seq = self.toast_seq;
         self.toast = Some((seq, text.to_string()));
-        later(3.0, act(move |a| drop(a.toast.take_if(|t| t.0 == seq))))
+        later(
+            TOAST_SECS,
+            act(move |a| drop(a.toast.take_if(|t| t.0 == seq))),
+        )
     }
 
     fn warn(&mut self, error: String, prefix: &str) -> Effect {

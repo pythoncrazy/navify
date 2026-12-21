@@ -5,6 +5,8 @@ use tokio::sync::{oneshot, watch};
 use super::*;
 
 const RATINGS: usize = 3;
+const COVER_CHECKS: u8 = 3;
+const COVER_WAIT: f32 = 2.0;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
 type ItemKey = (usize, Id);
@@ -324,7 +326,7 @@ impl App {
             }
             s.playlist_update(&pid, None, None, None, &add, &rm).await
         };
-        let sent = self.change_playlist(id, undo, missing, 3, send);
+        let sent = self.change_playlist(id, undo, missing, COVER_CHECKS, send);
         batch![sent, self.toast(&note)]
     }
 
@@ -341,7 +343,7 @@ impl App {
             let same = busy || new.is_some_and(|p| p.cover.split('#').nth(1) == hash);
             let again = a.session.clone().filter(|_| tries > 0 && same);
             let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
-            Some(later(2.0, check))
+            Some(later(COVER_WAIT, check))
         };
         let load = |s: Session| async move { s.playlists().await };
         self.call(load, "Could not load the playlists.", check)
