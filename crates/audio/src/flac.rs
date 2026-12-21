@@ -11,6 +11,13 @@ const NEAR: f64 = 262_144.0;
 const BISECT_EVERY: u32 = 3;
 const SEEK_TABLE: u8 = 3;
 const LAST_BLOCK: u8 = 128;
+const LEFT_SIDE: u8 = 8;
+const SIDE_RIGHT: u8 = 9;
+const MID_SIDE: u8 = 10;
+const CONSTANT: u32 = 0;
+const VERBATIM: u32 = 1;
+const FIXED: u32 = 8;
+const LPC: u32 = 32;
 
 #[derive(Clone, Copy)]
 pub struct Point {
@@ -105,7 +112,7 @@ impl Flac {
 }
 
 pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
-    let sides = packet.get(3)? >> 4;
+    let layout = packet.get(3)? >> 4;
     let (frames, mut head) = frame_samples(packet)?;
     head += match packet[2] & 15 {
         12 => 1,
@@ -114,12 +121,13 @@ pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
     };
     let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
     let mut channel = |is_side| wide_channel(&mut bits, 32 + u32::from(is_side), frames).ok();
-    let (first, second) = (channel(sides == 9)?, channel(matches!(sides, 8 | 10))?);
+    let first = channel(layout == SIDE_RIGHT)?;
+    let second = channel(matches!(layout, LEFT_SIDE | MID_SIDE))?;
     let stereo = first.into_iter().zip(second).map(|(a, b)| {
-        let pair = match sides {
-            8 => [a, a - b],
-            9 => [a + b, b],
-            10 => [a - (b >> 1) + b, a - (b >> 1)],
+        let pair = match layout {
+            LEFT_SIDE => [a, a - b],
+            SIDE_RIGHT => [a + b, b],
+            MID_SIDE => [a - (b >> 1) + b, a - (b >> 1)],
             _ => [a, b],
         };
         pair.map(|v| (v as f64 / f64::from(1u32 << 31)) as f32)
@@ -148,27 +156,27 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     };
     let width = width.checked_sub(wasted).ok_or(ErrorKind::InvalidData)?;
     let order = match kind {
-        0 => 1,
-        1 => frames,
-        8..=12 => kind as usize - 8,
-        32..=63 => kind as usize - 31,
+        CONSTANT => 1,
+        VERBATIM => frames,
+        FIXED..=12 => (kind - FIXED) as usize,
+        LPC..=63 => (kind - LPC + 1) as usize,
         _ => return Err(ErrorKind::InvalidData.into()),
     };
     let read = |_| bits.read_bits_leq64_signed(width);
     let mut out: Vec<i64> = (0..order).map(read).collect::<IoResult<_>>()?;
     let (mut weights, mut shift) = (Vec::new(), 0);
-    if kind >= 32 {
+    if kind >= LPC {
         let precision = bits.read_bits_leq32(4)? + 1;
         shift = bits.read_bits_leq32(5)?;
         let read = |_| bits.read_bits_leq64_signed(precision);
         weights = (0..order).map(read).collect::<IoResult<_>>()?;
-    } else if kind >= 8 {
+    } else if kind >= FIXED {
         let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
         weights = fixed[order].to_vec();
     }
-    if kind == 0 {
+    if kind == CONSTANT {
         out.resize(frames, out[0]);
-    } else if kind > 1 {
+    } else if kind != VERBATIM {
         let parameter = 4 + bits.read_bits_leq32(2)?;
         let parts = 1 << bits.read_bits_leq32(4)?;
         for part in 1..=parts {
