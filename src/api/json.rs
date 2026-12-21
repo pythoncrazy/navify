@@ -16,7 +16,8 @@ fn normalize(value: &mut Value) {
         Value::Array(items) => return items.iter_mut().for_each(normalize),
         Value::Object(map) => map,
         Value::String(text) if text.contains(PARAGRAPHS) => {
-            return *text = text.replace(PARAGRAPHS, " ");
+            *text = text.replace(PARAGRAPHS, " ");
+            return;
         }
         _ => return,
     };
@@ -26,15 +27,17 @@ fn normalize(value: &mut Value) {
             map.extend(roles.remove(role).map(|list| (key.to_string(), list)));
         }
     }
-    match ["artists", "artistId", "artist"].map(|key| map.get(key).filter(|v| **v != json!([]))) {
-        [None, id, Some(Value::String(name))] if !name.is_empty() => {
-            let id = id.and_then(Value::as_str).unwrap_or_default();
+    let text = |key| map.get(key).and_then(Value::as_str);
+    let artists = map.get("artists").filter(|v| **v != json!([]));
+    match (artists, text("artist")) {
+        (None, Some(name)) if !name.is_empty() => {
+            let id = text("artistId").unwrap_or_default();
             map.insert("artists".into(), json!([{"id": id, "name": name}]));
         }
-        [Some(Value::Array(all)), _, Some(Value::String(text))] if all.len() > 1 => {
+        (Some(Value::Array(all)), Some(artist)) if all.len() > 1 => {
             let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
             let separators = ["/", " / ", "; ", ";", " \u{2022} "];
-            if separators.iter().any(|s| names.join(s) == *text) {
+            if separators.iter().any(|s| names.join(s) == artist) {
                 map.insert("artist".into(), names.join(", ").into());
             }
         }
