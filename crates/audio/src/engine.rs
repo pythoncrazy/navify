@@ -115,9 +115,7 @@ impl Engine {
             }
         }
         self.open_output(&mut batch, new_play);
-        if let Some((target, open_source)) = batch.play.take()
-            && self.is_last_play()
-        {
+        if let Some((target, open_source)) = batch.play.take().filter(|_| self.is_last_play()) {
             self.start(target, open_source);
             self.open_output(&mut batch, new_play);
         }
@@ -422,9 +420,7 @@ impl Engine {
         let needed_until = awake_until.max(device.quiet_at);
         let needed_for = needed_until.and_then(|at| at.checked_duration_since(Instant::now()));
         let needed = playing || needed_for.is_some();
-        if let Some(output) = &mut device.output
-            && output.running != needed
-        {
+        if let Some(output) = device.output.as_mut().filter(|o| o.running != needed) {
             output.running = needed;
             if !needed {
                 self.suspend();

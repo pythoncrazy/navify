@@ -80,8 +80,7 @@ impl Preload {
     }
 
     pub fn is_open(&self) -> bool {
-        let opening = self.opening.as_ref();
-        opening.is_some_and(|o| o.worker().is_finished())
+        self.opening.iter().any(|o| o.worker().is_finished())
     }
 
     pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
