@@ -103,7 +103,7 @@ struct State {
 
 impl State {
     fn position(&self) -> i64 {
-        Duration::from_secs_f32((self.clock)().max(0.0)).as_micros() as i64
+        (f64::from((self.clock)()) * 1e6).max(0.0) as i64
     }
 
     fn metadata(&self) -> PropMap {

@@ -67,7 +67,7 @@ impl App {
             return None;
         }
         let art = new_song.then(|| self.media_art()).flatten();
-        let position = Duration::from_secs_f32(self.pos().max(0.0));
+        let position = Duration::try_from_secs_f32(self.pos().max(0.0)).unwrap_or(Duration::MAX);
         let progress = Some(media::MediaPosition(position));
         let state = match song {
             None => MediaPlayback::Stopped,
@@ -91,7 +91,8 @@ impl App {
             }
             if metadata {
                 let song = song.as_ref();
-                let duration = song.map(|s| s.duration).filter(|&secs| secs > 0.0);
+                let duration = song.map(|s| Duration::try_from_secs_f32(s.duration));
+                let duration = duration.and_then(Result::ok).filter(|d| !d.is_zero());
                 let text = |field: fn(&Song) -> &str| song.map(field).or((!LINUX).then_some(""));
                 media.set_metadata(media::MediaMetadata {
                     #[cfg(target_os = "linux")]
@@ -100,7 +101,7 @@ impl App {
                     album: text(|s| &s.album),
                     artist: text(|s| &s.artist),
                     cover_url: self.os.art.as_deref(),
-                    duration: duration.map(Duration::from_secs_f32),
+                    duration,
                 })?;
             }
             if new_state || !LINUX {

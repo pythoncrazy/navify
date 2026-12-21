@@ -5731,6 +5731,41 @@ fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
     assert!(get("CanGoPrevious").expect("a value"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_song_with_a_duration_out_of_range_keeps_the_media_controls() {
+    use crate::power::tests::{bus, channel};
+    let bus = bus();
+    let config = media::PlatformConfig {
+        display_name: "navify",
+        dbus_name: "navify",
+        hwnd: None,
+    };
+    let mut controls = media::MediaControls::new(config).expect("the media controls");
+    controls
+        .serve(channel(&bus.1), |_| {})
+        .expect("the media controls start");
+    let mut a = test_app();
+    a.media = Some(controls);
+    let far: Song = crate::api::parse(json!({"id": "a", "duration": 1e20})).expect("a song");
+    (a.queue, a.index) = (vec![far].into(), 0);
+    drop(a.update_media(false));
+    drop(a.update(Message::Seek(1e20)));
+    let client = dbus::blocking::Connection::from(channel(&bus.1));
+    let player = client.with_proxy(
+        "org.mpris.MediaPlayer2.navify",
+        "/org/mpris/MediaPlayer2",
+        Duration::from_secs(5),
+    );
+    let at = dbus::blocking::stdintf::org_freedesktop_dbus::Properties::get::<i64>(
+        &player,
+        "org.mpris.MediaPlayer2.Player",
+        "Position",
+    );
+    assert_eq!(at.expect("a position"), i64::MAX);
+    assert!(a.media.is_some() && a.toast.is_none());
+}
+
 #[test]
 fn the_details_dialogs_show_a_load_error_in_place_of_the_load_note() {
     for (kind, key, what) in [
