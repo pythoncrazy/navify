@@ -178,6 +178,37 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
     Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
 }
 
+async fn load_home(s: &Session, old: Option<&Home>) -> anyhow::Result<Home> {
+    let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0);
+    let indexed = async |i: usize, sort| match old {
+        Some(home) => Ok(home[i].clone()),
+        None => list(sort).await,
+    };
+    let (recent, frequent) = (list("recent"), list("frequent"));
+    let (newest, random) = (indexed(1, "newest"), indexed(3, "random"));
+    let lists = tokio::try_join!(recent, newest, frequent, random)?;
+    Ok(Home::from(lists))
+}
+
+async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
+    let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
+    let mut lib = match old {
+        Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
+        _ => {
+            let (artists, albums, mut songs) = s.starred().await?;
+            songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
+            Lib {
+                artists,
+                albums,
+                songs: Arc::new(songs),
+                ..Default::default()
+            }
+        }
+    };
+    (lib.playlists, lib.seen) = (playlists, seen);
+    Ok(lib)
+}
+
 async fn fetch(
     s: Session,
     key: String,
@@ -188,37 +219,8 @@ async fn fetch(
     let (kind, arg) = key.split_once(':').unwrap_or((&key, ""));
     let sort = |default: &'static str| if arg.is_empty() { default } else { arg };
     Ok(match kind {
-        "home" => {
-            let home = known.as_ref().and_then(|k| k.downcast_ref::<Home>());
-            let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0);
-            let indexed = async |i: usize, sort| match home {
-                Some(home) => Ok(home[i].clone()),
-                None => list(sort).await,
-            };
-            let (recent, frequent) = (list("recent"), list("frequent"));
-            let (newest, random) = (indexed(1, "newest"), indexed(3, "random"));
-            let home = tokio::try_join!(recent, newest, frequent, random)?;
-            Arc::new(Home::from(home))
-        }
-        "lib" => {
-            let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
-            let old = known.as_ref().and_then(|k| k.downcast_ref::<Lib>());
-            let mut lib = match old {
-                Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
-                _ => {
-                    let (artists, albums, mut songs) = s.starred().await?;
-                    songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
-                    Lib {
-                        artists,
-                        albums,
-                        songs: Arc::new(songs),
-                        ..Default::default()
-                    }
-                }
-            };
-            (lib.playlists, lib.seen) = (playlists, seen);
-            Arc::new(lib)
-        }
+        "home" => Arc::new(load_home(&s, known.as_ref().and_then(|k| k.downcast_ref())).await?),
+        "lib" => Arc::new(load_lib(&s, known.as_ref().and_then(|k| k.downcast_ref())).await?),
         "album" => Arc::new(s.album(arg).await?),
         "artist" => {
             let (artist, mut albums) = s.artist(arg).await?;
