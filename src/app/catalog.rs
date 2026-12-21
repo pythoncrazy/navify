@@ -528,7 +528,12 @@ impl App {
                 a.index_due = Some(Instant::now());
                 a.renew_session("lib".into(), sent)
             }
-            Err(e) => Some(a.toast(&format!("Could not load the library index. {e}"))),
+            Err(e) => {
+                if error_kind(&e) == Some(std::io::ErrorKind::NotConnected) {
+                    a.index_due = Some(Instant::now());
+                }
+                Some(a.toast(&format!("Could not load the library index. {e}")))
+            }
         })
     }
 

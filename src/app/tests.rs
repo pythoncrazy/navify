@@ -2641,6 +2641,17 @@ async fn an_expired_session_during_the_index_check_checks_the_index_again() {
     assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }
 
+#[tokio::test]
+async fn an_index_check_that_the_network_stopped_runs_again_at_the_next_library_load() {
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let away = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(away, true);
+    let t = a.check_index();
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn forget_with_no_credential_store_is_no_error() {
