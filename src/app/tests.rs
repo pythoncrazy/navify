@@ -5965,3 +5965,16 @@ fn the_shortcuts_dialog_names_no_key_when_its_shortcut_is_not_set() {
     assert!(ui.find("Keyboard Shortcuts").is_ok());
     assert!(ui.find("to open or close this dialog.").is_err());
 }
+
+#[test]
+fn a_long_toast_keeps_a_margin_at_the_window_sides() {
+    let mut a = test_app();
+    a.cfg.settings.window = (800.0, 600.0);
+    drop(a.toast(&"Could not play the song. ".repeat(12)));
+    let mut ui = window_ui(&a);
+    let (_, at) = text_with(&mut ui, "Could not play");
+    assert!(
+        at.x >= 32.0 && at.x + at.width <= a.view_size().0 - 32.0,
+        "{at:?}"
+    );
+}

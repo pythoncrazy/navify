@@ -423,7 +423,7 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
     let toast = app.toast.as_ref().map(|(_, message)| {
         let message = container(txt(message, 14.0).color(BG)).padding([12, 16]);
         let toast = container(message.style(fill(TEXT, 8.0))).center_x(Fill);
-        let above_player = padding::bottom(PLAYER_BAR + 16.0);
+        let above_player = Padding::new(16.0).top(0).bottom(PLAYER_BAR + 16.0);
         toast.align_bottom(Fill).padding(above_player).into()
     });
     [modal, menu, toast].into_iter().flatten()
