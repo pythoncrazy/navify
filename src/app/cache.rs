@@ -59,30 +59,29 @@ fn merge<T: Shared>(
     id: impl Fn(&T) -> &Id,
 ) -> Option<AnyData> {
     let (rows, old_total) = old.downcast_ref::<Page<T>>()?;
-    let guess = estimated && *total == new.len() + 1 && old_total > total;
-    let extends = match offset {
-        0 => {
-            (old_total == total || guess)
-                && rows.len() > new.len()
-                && rows.iter().zip(new).all(|(old, new)| id(old) == id(new))
+    if offset == 0 {
+        let guess = estimated && *total == new.len() + 1 && old_total > total;
+        let same = rows.iter().zip(new).all(|(old, new)| id(old) == id(new));
+        if !(old_total == total || guess) || rows.len() <= new.len() || !same {
+            return None;
         }
-        _ => rows.len() == offset,
-    };
-    if !extends {
-        return None;
+        let (rows, old_total) = unique::<Page<T>>(old);
+        rows.splice(..new.len(), new.iter().cloned());
+        *old_total = (*old_total).max(*total);
+    } else {
+        if rows.len() != offset {
+            return None;
+        }
+        let seen: HashSet<&Id> = rows.iter().map(&id).collect();
+        let fresh: Vec<T> = new
+            .iter()
+            .filter(|n| !seen.contains(id(n)))
+            .cloned()
+            .collect();
+        let (rows, old_total) = unique::<Page<T>>(old);
+        *old_total = either(fresh.is_empty(), offset, *total);
+        rows.extend(fresh);
     }
-    let seen: HashSet<&Id> = rows.iter().filter(|_| offset > 0).map(&id).collect();
-    let fresh = new.iter().filter(|n| !seen.contains(&id(n)));
-    let fresh: Vec<T> = fresh.cloned().collect();
-    let (rows, old_total) = unique::<Page<T>>(old);
-    let end = either(offset == 0, new.len(), offset);
-    let ended = fresh.is_empty() && offset > 0;
-    rows.splice(offset..end, fresh);
-    *old_total = match (ended, offset) {
-        (true, _) => offset,
-        (_, 0) => (*old_total).max(*total),
-        _ => *total,
-    };
     Some(old.clone())
 }
 
