@@ -262,3 +262,39 @@ fn a_smaller_copy_has_the_same_bytes_as_the_bilinear_filter() {
         assert!(copy.data() == expected.data(), "{from:?} to {to:?}");
     }
 }
+
+#[test]
+fn a_redraw_below_an_opaque_quad_gives_the_pixels_of_a_full_redraw() {
+    use crate::core::renderer::{Quad, Renderer as _};
+    use crate::graphics::Viewport;
+    let size = Size::new(80, 60);
+    let screen = Rectangle::with_size(Size::new(80., 60.));
+    let panel = Rectangle::new(Point::new(10.5, 8.), Size::new(56., 44.));
+    let view = Viewport::with_physical_size(size, 1.0);
+    let draw = |frame: &mut Pixmap, damage: &[Rectangle]| {
+        let mut renderer = crate::Renderer::new(Font::DEFAULT, Pixels(16.));
+        renderer.reset(screen);
+        let mut quad = |bounds, radius: f32, color: Color| {
+            let border = crate::core::border::rounded(radius);
+            let quad = Quad { bounds, border, ..Quad::default() };
+            renderer.with_layer(screen, |renderer| renderer.fill_quad(quad, color));
+        };
+        quad(screen, 0., Color::from_rgb(0.9, 0.2, 0.1));
+        quad(screen, 0., Color::BLACK.scale_alpha(0.6));
+        quad(panel, 12., Color::from_rgb(0.1, 0.4, 0.2));
+        quad(panel.shrink(15.), 4., Color::WHITE.scale_alpha(0.3));
+        renderer.draw(&mut frame.as_mut(), &view, damage, Color::WHITE);
+    };
+    let mut full = Pixmap::new(80, 60).expect("frame");
+    draw(&mut full, &[screen]);
+    for (x, y) in (0..60).step_by(3).flat_map(|x| (0..40).step_by(3).map(move |y| (x, y))) {
+        for side in [2., 9., 20.] {
+            let mut part = full.clone();
+            let damage = Rectangle::new(Point::new(x as f32, y as f32), Size::new(side, side));
+            let old = tiny_skia::Color::from_rgba8(1, 2, 3, 255);
+            crate::engine::fill(&mut part.as_mut(), damage, old);
+            draw(&mut part, &[damage]);
+            assert!(part == full, "{damage:?}");
+        }
+    }
+}
