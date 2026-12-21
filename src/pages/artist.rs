@@ -245,12 +245,13 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let data = app.page(&app.route).expect("artist page");
     let columns = app.grid().0;
     let selected = usize::from(app.disc_chip);
+    let (group, _) = GROUPS[selected];
     let options = (columns, app.disc_chip);
     let same = |saved: &_| *saved == options;
     let shown = App::page_index(data, &app.shelf, same, || {
         let groups = GROUPS.map(|(group, _)| has_group(albums, group));
         let rows = 0..albums.len();
-        let in_group = |&i: &usize| release_group(&albums[i]) == GROUPS[selected].0;
+        let in_group = |&i: &usize| release_group(&albums[i]) == group;
         let rows = if selected > 0 {
             rows.filter(in_group).take(columns).collect()
         } else {
@@ -272,7 +273,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
         };
         album_card(app, album, line)
     });
-    let all = format!("discography:{id}:{}", GROUPS[selected].0);
+    let all = format!("discography:{id}:{group}");
     let cards = Row::with_children(cards).padding(Padding::from([0, 12]).top(4));
     let chips = theme::chips(chips).padding([0.0, PAD]);
     down![14; heading("Discography", Some(all)), chips, cards].into()
