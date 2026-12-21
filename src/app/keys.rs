@@ -103,12 +103,14 @@ impl App {
                 self.quick_row = (self.quick_row + either(key == "ArrowUp", count - 1, 1)) % count;
                 let top = iced::Point::new(0.0, self.quick_row as f32 * QUICK_ROW);
                 let row = iced::Rectangle::new(top, iced::Size::new(0.0, QUICK_ROW));
-                let (list, in_list) = ("quick list", true);
-                return Some(iced::advanced::widget::operate(Reveal {
+                let (list, in_list, moved) = ("quick list", true, None);
+                let reveal = Reveal {
                     list,
                     row,
                     in_list,
-                }));
+                    moved,
+                };
+                return Some(iced::advanced::widget::operate(reveal));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
             (_, "ArrowUp" | "ArrowDown") if open => {

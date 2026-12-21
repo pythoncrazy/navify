@@ -150,7 +150,8 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let counts = counts.spacing(40).width(180);
     let body = row![counts, sub(biography, 16.0).width(Fill)].padding(40);
     let size = [768.0, app.view_size().1 * 0.7];
-    card(scroll(down![0; top, body]), theme::PANEL, 8.0, size)
+    let page = scroll(down![0; top, body]).id(LAYER_SCROLL);
+    card(page, theme::PANEL, 8.0, size)
 }
 
 fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {

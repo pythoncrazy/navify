@@ -156,8 +156,14 @@ impl Operation<Message> for Focus {
                 ..Focus::default()
             })),
             (None, Some(row)) => {
-                let (list, in_list) = (crate::view::MENU_SCROLL, false);
-                Outcome::Chain(Box::new(Reveal { list, row, in_list }))
+                let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
+                let (in_list, moved) = (false, None);
+                Outcome::Chain(Box::new(Reveal {
+                    list,
+                    row,
+                    in_list,
+                    moved,
+                }))
             }
             _ => Outcome::None,
         }
@@ -168,6 +174,7 @@ pub(super) struct Reveal {
     pub(super) list: &'static str,
     pub(super) row: iced::Rectangle,
     pub(super) in_list: bool,
+    pub(super) moved: Option<(f32, f32)>,
 }
 
 impl Operation<Message> for Reveal {
@@ -183,7 +190,7 @@ impl Operation<Message> for Reveal {
         at: iced::Vector,
         state: &mut dyn Scrollable,
     ) {
-        let Reveal { list, row, in_list } = *self;
+        let (list, row, in_list) = (self.list, self.row, self.in_list);
         if id == Some(&list.into()) && (in_list || content.contains(row.center())) {
             let top = row.y - either(in_list, 0.0, content.y);
             let y = at.y.min(top).max(top + row.height - view.height);
@@ -191,6 +198,19 @@ impl Operation<Message> for Reveal {
                 x: None,
                 y: Some(y),
             });
+            self.moved = (y != at.y).then_some((y, view.height));
+        }
+    }
+
+    fn finish(&self) -> Outcome<Message> {
+        match self.moved {
+            Some((y, height)) if self.list == crate::view::SCROLL => {
+                Outcome::Some(task(move |a| {
+                    a.at.set(y);
+                    a.scrolled(y, height)
+                }))
+            }
+            _ => Outcome::None,
         }
     }
 }

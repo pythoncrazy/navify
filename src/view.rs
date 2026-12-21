@@ -34,7 +34,7 @@ use self::wrap::Wrap;
 
 pub const SCROLL: &str = "main-scroll";
 pub const SIDE: &str = "side-scroll";
-pub const MENU_SCROLL: &str = "menu-scroll";
+pub const LAYER_SCROLL: &str = "layer-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
 const PLAYER_BAR: f32 = 88.0;
 const TOP_BAR: f32 = 64.0;
@@ -376,7 +376,7 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let room = max_y - GAP;
     let fit = |(panel, size): (El<'a>, Size)| match size.height > room {
         true => (
-            scroll(panel).id(MENU_SCROLL).height(room).into(),
+            scroll(panel).id(LAYER_SCROLL).height(room).into(),
             Size::new(size.width, room),
         ),
         false => (panel, size),

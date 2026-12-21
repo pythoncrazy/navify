@@ -3776,6 +3776,97 @@ async fn the_quick_search_keeps_the_chosen_row_in_view_in_a_small_window() {
     }
 }
 
+struct Flag(bool);
+
+impl iced::advanced::widget::operation::Focusable for Flag {
+    fn is_focused(&self) -> bool {
+        self.0
+    }
+    fn focus(&mut self) {
+        self.0 = true;
+    }
+    fn unfocus(&mut self) {
+        self.0 = false;
+    }
+}
+
+#[tokio::test]
+async fn tab_scrolls_the_focused_item_into_view() {
+    use iced::advanced::widget::operation::Outcome;
+    use iced::futures::StreamExt;
+    use iced_test::{runtime::Action, selector::Candidate};
+    let mut a = test_app();
+    put(
+        &mut a,
+        "artist:ar",
+        (Artist::default(), vec![Album::default()]),
+    );
+    let _ = a.update(Message::Nav("settings".into()));
+    for (modal, list, start) in [
+        (None, crate::view::SCROLL, 700.0),
+        (
+            Some(("ar".into(), modal::ARTIST)),
+            crate::view::LAYER_SCROLL,
+            300.0,
+        ),
+    ] {
+        (a.modal, a.at) = (modal, start.into());
+        let (mut items, mut area) = (Vec::new(), None);
+        let _ = window_ui(&a).find(|found: Candidate<'_>| {
+            match found {
+                Candidate::Focusable { id, bounds, .. } => items.push((id.cloned(), bounds)),
+                Candidate::Scrollable {
+                    id,
+                    bounds,
+                    content_bounds,
+                    ..
+                } if id == Some(&list.into()) => area = Some((bounds, content_bounds)),
+                _ => {}
+            }
+            None::<()>
+        });
+        let (view, content) = area.expect("a scroll area");
+        let (mut at, mut focused) = (Offset(start), vec![false; items.len()]);
+        for _ in 0..items.len() {
+            let task = a.update(key("Tab"));
+            let mut actions = iced_test::runtime::task::into_stream(task).expect("a focus");
+            while let Some(action) = actions.next().await {
+                let mut op = match action {
+                    Action::Widget(op) => op,
+                    Action::Output(moved) => {
+                        let _ = a.handle(moved);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                loop {
+                    let shift = iced::Vector::new(0.0, at.0);
+                    op.scrollable(Some(&list.into()), view, content, shift, &mut at);
+                    for ((id, bounds), on) in items.iter().zip(&mut focused) {
+                        let mut flag = Flag(*on);
+                        op.focusable(id.as_ref(), *bounds, &mut flag);
+                        *on = flag.0;
+                    }
+                    match op.finish() {
+                        Outcome::Chain(next) => op = next,
+                        _ => break,
+                    }
+                }
+            }
+            assert!(a.modal.is_some() || a.at.get() == at.0);
+            let shown = focused.iter().position(|on| *on).expect("a focused item");
+            let row = items[shown].1;
+            if content.contains(row.center()) {
+                let top = row.y - content.y - at.0;
+                assert!(
+                    top >= 0.0 && top + row.height <= view.height,
+                    "{row:?} {view:?}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_changed_search_text_shows_the_results_from_the_top() {
     let mut a = test_app();
