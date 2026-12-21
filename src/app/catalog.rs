@@ -406,10 +406,11 @@ impl App {
         })
     }
 
-    fn lyrics_ready(&mut self, songs: usize) -> Effect {
+    pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = std::mem::take(&mut self.lyrics.head);
-        self.cache.retain(|key, _| !key.starts_with("words:"));
+        let words = self.cache.keys().filter(|key| key.starts_with("words:"));
+        self.stale.extend(words.cloned());
         Some(self.request_all(self.page_keys()))
     }
 

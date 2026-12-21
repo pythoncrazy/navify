@@ -6523,3 +6523,17 @@ async fn an_add_that_loads_the_playlist_keeps_the_selected_songs() {
         (Some((MIX.into(), 0)), [0].into())
     );
 }
+
+#[test]
+fn new_lyrics_keep_the_selected_song_of_the_lyrics_chip() {
+    let mut a = test_app();
+    a.catalog = catalog(vec![], songs("ab"));
+    lyric_hits(&mut a, 2);
+    let (mut found, hits) = a.data::<LyricHits>("words:x").expect("the hits").clone();
+    found.reverse();
+    let _ = a.update(Message::RowMenu("words:x".into(), 1));
+    let _ = a.update(task(|a| a.lyrics_ready(2)));
+    assert!(a.pending.contains("words:x#0") && a.selected("words:x"));
+    loaded(&mut a, "words:x", (found, hits));
+    assert_eq!(a.selection, Some(("words:x".into(), 0)));
+}
