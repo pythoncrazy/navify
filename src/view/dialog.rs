@@ -217,9 +217,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let cancel = ("Cancel", Message::MenuClose);
     let (title, message, cancel, accept) = match (kind, &app.held_message) {
         (modal::DUPLICATE, Some(Message::AddToPlaylist(playlist, ids))) => {
-            let saved = app.data::<PlaylistPage>(&format!("playlist:{playlist}"));
-            let songs = saved.map_or(&[][..], |(_, songs)| songs);
-            let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
+            let songs = app.playlist_ids(playlist).unwrap_or_default();
+            let is_new = |id: &&_| !songs.contains(id);
             let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
             let what = either(ids.len() > 1, "These are", "This is");
             let (what, all, accept) = match new.is_empty() {

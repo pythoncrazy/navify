@@ -529,9 +529,11 @@ impl App {
             Message::PlayPage(key, 0) => settings.play_mode < 2 && *key != self.queue_page,
             Message::PlayPage(key, 1) => *key != self.queue_page,
             Message::AddToPlaylist(id, ids) => {
-                let (_, songs) = self.data::<PlaylistPage>(&format!("playlist:{id}"))?;
                 let ids: HashSet<_> = ids.iter().collect();
-                let duplicate = songs.iter().any(|s| ids.contains(&s.id));
+                let duplicate = self
+                    .playlist_ids(id)?
+                    .into_iter()
+                    .any(|id| ids.contains(id));
                 return duplicate.then(|| (id.clone(), modal::DUPLICATE));
             }
             _ => false,
@@ -647,6 +649,19 @@ impl App {
             Message::AddToPlaylist(id, ids) => {
                 if matches!(self.modal, Some((_, modal::DUPLICATE))) {
                     (self.modal, self.held_message) = (None, None);
+                } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
+                    && self.playlist_ids(&id).is_none()
+                {
+                    let pid = id.clone();
+                    let load = |s: Session| async move { s.playlist(&pid).await };
+                    return self.call(load, "Could not add the songs.", move |a, page| {
+                        let key = format!("playlist:{id}");
+                        if a.dirty.contains_key(&key) {
+                            return a.change_rows(id, ids, Vec::new());
+                        }
+                        a.cache.insert(key, (Instant::now(), Arc::new(page)));
+                        a.handle(Message::AddToPlaylist(id, ids))
+                    });
                 }
                 self.change_rows(id, ids, Vec::new())
             }

@@ -72,6 +72,17 @@ impl App {
             .or_else(|| Some(&self.data::<PlaylistPage>(&format!("playlist:{id}"))?.0))
     }
 
+    pub(crate) fn playlist_ids(&self, id: &str) -> Option<Vec<&Id>> {
+        if let Some((_, songs)) = self.data::<PlaylistPage>(&format!("playlist:{id}")) {
+            return Some(songs.iter().map(|s| &s.id).collect());
+        }
+        let (changed, ids) = self.data::<Lists>("lists")?.get(id)?;
+        let fresh = self
+            .playlist(id)
+            .is_some_and(|p| !changed.is_empty() && p.changed == *changed);
+        fresh.then(|| ids.iter().collect())
+    }
+
     pub fn owns(&self, p: &Playlist) -> bool {
         let session = self.session.as_ref();
         p.owner.is_empty() || session.is_some_and(|s| s.server.user.eq_ignore_ascii_case(&p.owner))

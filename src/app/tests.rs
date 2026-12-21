@@ -6072,3 +6072,29 @@ async fn a_read_from_before_a_playlist_delete_does_not_bring_it_back() {
             .is_none_or(|l| !l.contains_key("p"))
     );
 }
+
+#[tokio::test]
+async fn add_to_playlist_asks_about_a_song_in_a_playlist_that_is_not_loaded() {
+    let url = serve(move |_| {
+        let list = json!({"status": "ok", "playlist": {"id": "p", "entry": [{"id": "a"}]}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let mut a = server_app(url, false);
+    let p = Playlist {
+        song_count: 1,
+        ..playlist("p", "c")
+    };
+    put(&mut a, "lib", lib(vec![p], vec![]));
+    let mut lists = Lists::new();
+    lists.insert("p".into(), ("c".into(), vec!["a".into()]));
+    put(&mut a, "lists", lists);
+    let add = || Message::AddToPlaylist("p".into(), vec!["a".into()]);
+    let _ = a.update(add());
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+    (a.modal, a.held_message) = (None, None);
+    a.cache.remove("lists");
+    let t = a.update(add());
+    drain(&mut a, t, |a| a.modal.is_some()).await;
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+    assert!(a.dirty.is_empty() && a.writes == 0);
+}
