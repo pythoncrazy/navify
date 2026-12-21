@@ -74,12 +74,17 @@ pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stati
 }
 
 fn net_err(e: reqwest::Error) -> anyhow::Error {
-    anyhow!(match () {
+    let text = match () {
         _ if e.is_timeout() => "The request timed out.",
         _ if e.is_connect() => "Could not connect to the server.",
         _ if e.is_redirect() => "The server redirected the request.",
         _ => "The request failed.",
-    })
+    };
+    let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
+    match cause.filter(|_| !e.is_timeout()) {
+        Some(cause) => anyhow!("{text} {cause}"),
+        None => anyhow!(text),
+    }
 }
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
@@ -380,4 +385,13 @@ fn a_new_login_without_the_native_api_uses_only_subsonic() {
     });
     session.renew(Server::default());
     assert!(!session.server.native && session.jwt().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_connection_shows_its_cause() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let address = format!("http://{}", free.expect("a free port"));
+    let e = Session::login(&address, "u", "p").await.map(drop);
+    let e = e.expect_err("an error");
+    assert!(e.to_string().contains("refused"), "{e}");
 }
