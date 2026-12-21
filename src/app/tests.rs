@@ -4408,3 +4408,23 @@ async fn the_duplicate_question_for_more_songs_does_not_use_the_text_for_one_son
     }
     assert!(shots[0] != shots[1]);
 }
+
+#[tokio::test]
+async fn a_failed_playlist_delete_undoes_a_failed_earlier_change() {
+    let url = serve(|_| {
+        let error = json!({"code": 0, "message": "No."});
+        let reply = json!({"subsonic-response": {"status": "failed", "error": error}});
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    a.history = vec!["home".into()];
+    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
+    let delete = a.delete_playlist("p".into());
+    let t = Task::batch([edit, delete].into_iter().flatten());
+    drain_all(&mut a, t, |a| a.writes == 0).await;
+    let lists = &a.data::<Lib>("lib").expect("the library").playlists;
+    let names: Vec<_> = lists.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!((names, a.queue_name.as_str()), (vec!["Mix"], "Mix"));
+}

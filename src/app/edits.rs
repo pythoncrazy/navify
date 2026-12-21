@@ -154,7 +154,10 @@ impl App {
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
-        let earlier = self.dirty.remove(&route).map(|edit| edit.result);
+        let (earlier, undos) = match self.dirty.remove(&route) {
+            Some(edit) => (Some(edit.result), edit.undo),
+            None => (None, Vec::new()),
+        };
         let leave = (self.route == route).then(|| self.nav("home".into()));
         let forward = self.history.split_off(self.history_at + 1);
         self.history.retain(|shown| *shown != route);
@@ -164,14 +167,23 @@ impl App {
         self.history.extend(forward);
         self.history.dedup();
         let delete = |s: Session| async move {
-            if let Some(earlier) = earlier {
-                let _ = earlier.await;
-            }
-            s.playlist_delete(&id).await
+            let failed = match earlier {
+                Some(earlier) => earlier
+                    .await
+                    .map_or(Some(0), |done| done.err().map(|e| e.0)),
+                None => None,
+            };
+            anyhow::Ok((failed, s.playlist_delete(&id).await))
         };
         let sent = self.write(delete, |a, result| {
-            let note = a.toast(&format!("Could not delete the playlist. {}", result.err()?));
-            batch![undo(a), note]
+            let Ok((failed, Err(e))) = result else {
+                return None;
+            };
+            let note = a.toast(&format!("Could not delete the playlist. {e}"));
+            let (restored, steps) = (undo(a), undos.len());
+            let undone = undos.into_iter().skip(failed.unwrap_or(steps)).rev();
+            let undone: Vec<_> = undone.filter_map(|undo| undo(a)).collect();
+            batch![restored, Task::batch(undone), note]
         });
         batch![leave.flatten(), sent]
     }
