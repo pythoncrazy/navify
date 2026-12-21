@@ -287,7 +287,8 @@ fn sleep_items(app: &App) -> Items {
 }
 
 fn song_items(app: &App, songs: &[Song], remove_label: Option<&str>) -> Items {
-    let on = songs.iter().all(|s| app.is_starred(&s.id, s.starred));
+    let liked = |s: &Song| app.star_state(SONG, &s.id).unwrap_or(s.starred);
+    let on = songs.iter().all(liked);
     let (label, glyph) = match (on, app.route == "liked") {
         (false, _) => ("Add to Liked Songs", theme::fill::HEART),
         (_, true) => ("Remove from Liked Songs", theme::fill::HEART),

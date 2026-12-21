@@ -780,12 +780,12 @@ async fn the_index_answers_searches_and_keeps_likes() {
     a.stars[SONG].insert(id.clone(), false);
     loaded(&mut a, "lib", lib(vec![], vec![current]));
     let track = a.current_song().expect("playing");
-    assert!(a.is_starred(&id, track.starred));
+    assert!(a.star_state(SONG, &id).unwrap_or(track.starred));
     assert_eq!(a.star_state(ALBUM, &id), Some(false));
     let indexed = a.catalog.as_ref().expect("catalog").song(&id);
     assert!(std::ptr::eq(track, indexed.expect("song")));
     loaded(&mut a, "lib", Lib::default());
-    assert!(!a.is_starred(&id, true));
+    assert!(!a.star_state(SONG, &id).unwrap_or(true));
 }
 
 #[tokio::test]
@@ -813,14 +813,16 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
         assert!(l.songs.iter().map(|x| &*x.id).eq(ids));
         assert!(l.albums.iter().map(|x| &*x.id).eq(ids));
         assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
-        assert!(a.is_starred("b", true) && !a.is_starred("d", false));
+        assert!(
+            a.star_state(SONG, "b").unwrap_or(true) && !a.star_state(SONG, "d").unwrap_or(false)
+        );
     }
     for (id, on) in [("d", true), ("b", false)] {
         let toggles = [on, !on].map(|on| a.update(star(SONG, &[id], on)));
         let rates = [3, 5].map(|n| a.update(task(move |a| a.set_rating(id.into(), n))));
         let all = Task::batch(toggles.into_iter().chain(rates));
         drain(&mut a, all, |_| false).await;
-        assert_eq!(a.is_starred(id, !on), !on);
+        assert_eq!(a.star_state(SONG, id).unwrap_or(!on), !on);
         assert!(a.ratings.is_empty() && a.busy.is_empty());
     }
 }

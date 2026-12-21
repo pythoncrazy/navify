@@ -172,7 +172,7 @@ impl App {
 
     fn like_current(&mut self) -> Effect {
         let song = self.current_song().filter(|s| s.url.is_empty())?;
-        let like = !self.is_starred(&song.id, song.starred);
+        let like = !self.star_state(SONG, &song.id).unwrap_or(song.starred);
         self.set_starred(SONG, vec![song.id.clone()], like)
     }
 }

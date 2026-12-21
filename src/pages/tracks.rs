@@ -128,7 +128,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
     let is_row = |(songs, _): (Rows<Song>, _)| app.queue.is_row(app.real_at(app.index), &songs, n);
     let current = app.current_song().is_some_and(|s| s.id == song.id)
         && (app.queue_page != key || app.songs_of(key).is_none_or(is_row));
-    let starred = app.is_starred(&song.id, song.starred);
+    let starred = app.star_state(SONG, &song.id).unwrap_or(song.starred);
     let dim = either(hot || selected, TEXT, SUB);
     let play = Message::PlayAt(key.into(), n);
     let number: El = if hot {

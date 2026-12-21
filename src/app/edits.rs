@@ -92,10 +92,6 @@ impl App {
         self.stars[kind].get(id).copied().or_else(like)
     }
 
-    pub fn is_starred(&self, id: &str, server: bool) -> bool {
-        self.star_state(SONG, id).unwrap_or(server)
-    }
-
     fn edit_playlist(&mut self, id: &str, edit: impl Fn(&mut Playlist)) {
         let same = |p: &&mut Playlist| *p.id == *id;
         let edit = |l: &mut Lib| l.playlists.iter_mut().filter(same).for_each(edit);
