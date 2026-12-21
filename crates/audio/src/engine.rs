@@ -142,14 +142,11 @@ impl Engine {
         }
     }
 
-    fn fail(&self, error: String) {
-        self.emit(Event::Error(error));
-    }
-
     fn seek(&mut self, secs: f32) {
         let source = self.mixer.incoming.take().or(self.mixer.current.take());
         let moved = source.map(|source| source.moved_to(&self.io, secs));
-        self.mixer.current = moved.and_then(|source| source.map_err(|e| self.fail(e)).ok());
+        self.mixer.current =
+            moved.and_then(|source| source.map_err(|e| self.emit(Event::Error(e))).ok());
     }
 
     pub fn read_commands(&mut self) -> Option<Batch> {
@@ -318,7 +315,7 @@ impl Engine {
                 if output.running
                     && let Err(e) = output.stream.play()
                 {
-                    self.fail(e.to_string());
+                    self.emit(Event::Error(e.to_string()));
                 }
                 let device = &mut self.device;
                 if device.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
@@ -334,7 +331,7 @@ impl Engine {
             Err(e) => {
                 self.mixer.clear();
                 batch.play = None;
-                self.fail(e.to_string());
+                self.emit(Event::Error(e.to_string()));
             }
         }
     }
@@ -346,7 +343,7 @@ impl Engine {
             Some(open) => open.with_track(target.track).moved_to(&self.io, target.at),
             None => Preload::take(&mut Some(target), &self.io).expect("a track"),
         };
-        self.mixer.current = source.map_err(|e| self.fail(e)).ok();
+        self.mixer.current = source.map_err(|e| self.emit(Event::Error(e))).ok();
         INTERRUPT.set(Some((self.turns.clone(), self.turn)));
         let current = self.mixer.current.as_ref();
         if current.is_some_and(|source| source.codec.rate as u32 != self.device.wanted_rate) {
@@ -426,7 +423,7 @@ impl Engine {
             if !needed {
                 self.suspend();
             } else if let Err(e) = output.stream.play() {
-                self.fail(e.to_string());
+                self.emit(Event::Error(e.to_string()));
             }
         }
         let device = &mut self.device;
