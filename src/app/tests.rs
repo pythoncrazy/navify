@@ -6345,3 +6345,17 @@ async fn the_early_open_reads_the_rows_of_a_new_playlist_page() {
     let opened = a.warm.opened.as_ref().map(|(row, id)| (&**row, &**id));
     assert_eq!(opened, Some(("playlist:p#0", "b")));
 }
+
+#[test]
+fn a_playlist_reload_keeps_the_selection_on_the_chosen_copy_of_a_song() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    loaded(&mut a, MIX, (playlist("p", "c"), songs("xax")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 2, Modifiers::empty())));
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("xax")));
+    assert_eq!(a.selection, Some((MIX.into(), 2)));
+    loaded(&mut a, MIX, (playlist("p", "e"), songs("bxax")));
+    assert_eq!(a.selection, Some((MIX.into(), 3)));
+    assert_eq!(a.picked, [3].into());
+}

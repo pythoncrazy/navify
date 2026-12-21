@@ -51,8 +51,15 @@ impl App {
         let selection = self.selection.clone().filter(|(sel, _)| reads(self, sel));
         let kept = selection.and_then(|(sel, row)| {
             let (songs, _) = self.songs_of(&sel)?;
-            let id = |&i: &usize| Some((i, songs.get(i)?.id.clone()));
-            let picked: Vec<_> = self.picked.iter().filter_map(id).collect();
+            let mut copies: HashMap<&str, usize> = HashMap::new();
+            let mut picked = Vec::new();
+            for (i, song) in songs.iter().enumerate() {
+                let copy = copies.entry(&song.id).or_default();
+                if self.picked.contains(&i) {
+                    picked.push((i, song.id.clone(), *copy));
+                }
+                *copy += 1;
+            }
             Some((sel, row, picked))
         });
         change(self);
@@ -63,10 +70,13 @@ impl App {
             return self.deselect();
         };
         let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
-        for i in (0..rows.len()).rev() {
-            places.entry(&rows.at(i).id).or_default().push(i);
+        for (i, song) in rows.iter().enumerate() {
+            places.entry(&song.id).or_default().push(i);
         }
-        let new = |(old, id): &(usize, Id)| Some((*old, places.get_mut(&**id)?.pop()?));
+        let new = |(old, id, copy): &(usize, Id, usize)| {
+            let places = places.get(&**id)?;
+            Some((*old, *places.get(*copy).or(places.last())?))
+        };
         let moved: HashMap<_, _> = kept.iter().filter_map(new).collect();
         if let Some(menu) = &mut self.menu
             && let Some((key, n)) = menu.row.rsplit_once('#')
