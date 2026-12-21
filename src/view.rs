@@ -232,12 +232,13 @@ pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Col
     let comma = theme::width(", ", size, Normal);
     let (mut room, mut line) = (width, Row::new());
     for (n, artist) in artists.iter().enumerate() {
-        if room < size {
+        let left = either(n == 0, 0.0, comma);
+        if room < left + theme::least(&artist.name, size, Normal) {
             break;
         }
-        let (name, left): (Cow<str>, f32) = match n {
-            0 => ((&*artist.name).into(), 0.0),
-            _ => (format!(", {}", artist.name).into(), comma),
+        let name: Cow<str> = match n {
+            0 => (&*artist.name).into(),
+            _ => format!(", {}", artist.name).into(),
         };
         let full = theme::width(&name, size, Normal);
         let name = ell(name, room, size, Normal);

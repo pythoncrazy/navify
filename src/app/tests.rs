@@ -5915,3 +5915,15 @@ fn the_album_header_shows_no_lone_dot_after_a_long_first_artist() {
         assert!(ui.find(lone.as_str()).is_err(), "{n}");
     }
 }
+
+#[test]
+fn an_artist_line_shows_no_lone_comma() {
+    let artists: Vec<Artist> =
+        item(json!([{"id": "a", "name": "Ann"}, {"id": "b", "name": "Bobby"}]));
+    let ann = crate::theme::width("Ann", 14.0, iced::font::Weight::Normal);
+    for n in 0..24 {
+        let line = crate::view::artists_line(&artists, 14.0, ann + n as f32, Color::WHITE);
+        let mut ui = ui((400.0, 40.0), line);
+        assert!(ui.find(",\u{2026}").is_err(), "{n}");
+    }
+}

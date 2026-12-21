@@ -266,6 +266,12 @@ pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
     glyphs.last().map_or(0.0, |g| g.right)
 }
 
+pub fn least(content: &str, size: f32, weight: Weight) -> f32 {
+    let letter = content.chars().next().map_or(0, char::len_utf8);
+    let short = width(&content[..letter], size, weight) + width("\u{2026}", size, weight);
+    width(content, size, weight).min(short)
+}
+
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
     let glyphs = glyphs(content, size, weight);
     let blank = |g: &Glyph| content[..g.end].ends_with(char::is_whitespace);
