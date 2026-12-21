@@ -71,17 +71,10 @@ impl<'a> Discography<'a> {
     }
     fn releases(&self, app: &'a App) -> impl Iterator<Item = (&'a Album, f32, f32)> + use<'a> {
         let (albums, order) = (self.albums, self.order(app));
-        let pages = app.cache.iter().map(|(key, page)| (key, &page.1));
-        let lengths = pages.chain(&app.seeds).filter_map(|(key, page)| {
-            let (_, songs) = page.downcast_ref::<AlbumPage>()?;
-            (!songs.is_empty()).then_some((key.strip_prefix("album:")?, songs.len()))
-        });
-        let lengths: HashMap<_, _> = lengths.collect();
         let (mut top, row_height) = (grid_y(app), app.row_h());
         (0..order.len()).map(move |i| {
             let album = &albums[order[i]];
-            let count = lengths.get(&*album.id).copied();
-            let count = count.unwrap_or(album.song_count as usize);
+            let count = release_songs(app, album).map_or(album.song_count as usize, <[Song]>::len);
             let height = RELEASE_HEAD + count as f32 * row_height + RELEASE_GAP;
             top += height;
             (album, top - height, height)
@@ -165,6 +158,13 @@ pub(super) fn discography(app: &App) -> Option<El<'_>> {
     Some(list.push(Space::new().height(gap)).into())
 }
 
+fn release_songs<'a>(app: &'a App, album: &Album) -> Option<&'a [Song]> {
+    let songs = app.data::<AlbumPage>(&format!("album:{}", album.id));
+    songs
+        .map(|(_, songs)| &songs[..])
+        .filter(|songs| !songs.is_empty())
+}
+
 fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let key = &format!("album:{}", album.id);
     let play = icon(play_icon(app, is_current(app, key)), 14.0);
@@ -180,8 +180,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let info = down![8; name, sub(meta, 14.0), vertical(), tools].padding(padding::bottom(8));
     let art = btn(cover(app, &album.cover, COVER, false), open);
     let head = row![art, info].spacing(PAD).height(COVER);
-    let songs = app.data::<AlbumPage>(key).map(|(_, songs)| &songs[..]);
-    let songs = songs.filter(|songs| !songs.is_empty());
+    let songs = release_songs(app, album);
     let count = songs.map_or(album.song_count as usize, <[Song]>::len);
     let columns = columns(app, true, false, songs.unwrap_or_default(), count);
     let (top, (offset, view)) = (y + RELEASE_HEAD, app.scroll());
