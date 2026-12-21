@@ -3776,6 +3776,31 @@ async fn the_cover_of_all_albums_in_your_library_opens_the_page() {
 }
 
 #[tokio::test]
+async fn the_play_button_of_the_paused_list_in_your_library_resumes_it() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "")], vec![]));
+    put(&mut a, "home", Home::default());
+    (a.queue, a.queue_page, a.playing) = (songs("a").into(), "playlist:p".into(), false);
+    a.hover = Some("lib:playlist:p".into());
+    let mut ui = window_ui(&a);
+    let (_, name) = text_with(&mut ui, "Mix");
+    let position = iced::Point::new(name.x - 36.0, name.center_y());
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        !messages.iter().any(|m| matches!(m, Message::PlayPage(..))),
+        "restarts"
+    );
+    assert!(
+        messages.iter().any(|m| matches!(m, Message::Toggle)),
+        "resumes"
+    );
+}
+
+#[tokio::test]
 async fn the_genres_from_the_server_are_in_name_order_as_from_the_index() {
     let url = serve(|_| {
         let genres = json!([{"value": "Pop"}, {"value": "rock"}, {"value": "Jazz"}]);

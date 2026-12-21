@@ -82,9 +82,9 @@ fn art_size(app: &App) -> f32 {
     }
 }
 
-fn play_cover<'a>(app: &App, route: &str, plays: bool) -> El<'a> {
+fn play_cover<'a>(app: &App, route: &str, current: bool, plays: bool) -> El<'a> {
     let glyph = either(plays, icon::PAUSE, icon::PLAY);
-    let message = either(plays, Message::Toggle, Message::PlayPage(route.into(), 0));
+    let message = either(current, Message::Toggle, Message::PlayPage(route.into(), 0));
     if !matches!(app.lib_layout().0, SMALL_GRID | GRID) {
         let radius = either(route.starts_with("artist:"), 24.0, 4.0);
         return shade(icon(glyph, 20.0), 48.0, radius, message);
@@ -103,7 +103,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let color = either(is_current, ACCENT, TEXT);
     let plays = is_current && app.playing;
     let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
-    let play = (playable && hovered(app, &tag)).then(|| play_cover(app, &route, plays));
+    let play = (playable && hovered(app, &tag)).then(|| play_cover(app, &route, is_current, plays));
     let art = stack![art, play];
     let speaker = plays.then(|| icon(icon::VOL2, 16.0).color(ACCENT));
     let pinned = route == "liked" || app.cfg.settings.pins.contains(&route);
