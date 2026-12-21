@@ -1,3 +1,6 @@
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::operation::Outcome;
+
 use super::*;
 
 const EDGE: f32 = 120.0;
@@ -97,6 +100,7 @@ impl App {
         let row = next.unwrap_or(row);
         self.pick(key.clone(), row, mods);
         let list = match key.split(':').next() {
+            Some("words") => return Some(iced::advanced::widget::operate(Nth(row, None))),
             _ if key != self.route => crate::pages::release_top(self, &key)?,
             Some("folder") => crate::pages::DIR_Y,
             _ => crate::pages::list_y(self),
@@ -116,5 +120,29 @@ impl App {
         };
         self.scrolls.insert(self.route.clone(), (target, height));
         batch![more, self.scroll_to(target)]
+    }
+}
+
+struct Nth(usize, Option<iced::Rectangle>);
+
+impl Operation<Message> for Nth {
+    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+        f(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
+        if id == Some(&crate::pages::LYRIC_ROW.into()) {
+            self.1 = self.1.or((self.0 == 0).then_some(bounds));
+            self.0 = self.0.wrapping_sub(1);
+        }
+    }
+
+    fn finish(&self) -> Outcome<Message> {
+        let Some(row) = self.1 else {
+            return Outcome::None;
+        };
+        let (y, height) = (row.y - EDGE, row.height + EDGE);
+        let row = iced::Rectangle { y, height, ..row };
+        Outcome::Chain(Box::new(Reveal::new(crate::view::SCROLL, row, false)))
     }
 }

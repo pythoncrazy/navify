@@ -5695,3 +5695,94 @@ async fn a_counted_play_loads_the_open_song_details_again() {
     drain_all(&mut a, sent, counted).await;
     assert!(counted(&a));
 }
+
+fn lyric_hits(a: &mut App, count: usize) {
+    a.cfg.settings.lyrics_search = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    a.search_tab = LYRICS_TAB;
+    put(a, "search:x", (vec![], vec![], songs("abc")) as Trio);
+    let found: Vec<Song> = (0..count).map(|n| song(&format!("song{n:02}"))).collect();
+    let hit = |n: usize| LyricHit {
+        time: None,
+        copy: 0,
+        words: vec![("x ".repeat(1 + n % 4 * 60), true)],
+    };
+    put(
+        a,
+        "words:x",
+        (found, (0..count).map(hit).collect::<Vec<_>>()),
+    );
+}
+#[tokio::test]
+async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Outcome, Scrollable};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::futures::StreamExt;
+    use iced::{Rectangle, Vector};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use iced_test::runtime::{Action, task::into_stream};
+    struct Seen(String, Option<Rectangle>, Option<(Rectangle, f32)>);
+    impl Operation for Seen {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            view: Rectangle,
+            _: Rectangle,
+            at: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            if id == Some(&crate::view::SCROLL.into()) {
+                self.2 = Some((view, at.y));
+            }
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.1 = self.1.or((text == self.0).then_some(bounds));
+        }
+    }
+    let mut a = test_app();
+    lyric_hits(&mut a, 30);
+    a.pick("words:x".into(), 0, Modifiers::empty());
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    let presses = std::iter::repeat_n("ArrowDown", 29).chain(std::iter::repeat_n("ArrowUp", 29));
+    for combo in presses {
+        let task = a.update(key(combo));
+        let view = a.view(window::Id::unique());
+        let mut ui = UserInterface::build(view, size.into(), cache, &mut renderer);
+        let mut actions = iced::futures::stream::iter(into_stream(task)).flatten();
+        let mut out = Vec::new();
+        while let Some(action) = actions.next().await {
+            let mut op = match action {
+                Action::Widget(op) => Some(op),
+                Action::Output(m) => {
+                    out.push(m);
+                    None
+                }
+                _ => None,
+            };
+            while let Some(mut now) = op.take() {
+                ui.operate(&renderer, now.as_mut());
+                op = match now.finish() {
+                    Outcome::Chain(next) => Some(next),
+                    _ => None,
+                };
+            }
+        }
+        let row = a.selection.as_ref().expect("a selection").1;
+        let mut seen = Seen(format!("song{row:02}"), None, None);
+        ui.operate(&renderer, &mut seen);
+        let (row, (view, at)) = (seen.1.expect("the row"), seen.2.expect("the page"));
+        let top = row.y - at;
+        assert!(
+            top >= view.y && top + row.height <= view.y + view.height,
+            "{combo} {row:?} {at} {view:?}"
+        );
+        cache = ui.into_cache();
+        out.into_iter().for_each(|m| drop(a.handle(m)));
+    }
+}
