@@ -98,8 +98,8 @@ impl App {
                     move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
                 let left = |mode| {
                     task(move |a| {
-                        let left = a.full && mode != Mode::Fullscreen;
-                        left.then(|| a.set_full(false)).flatten()
+                        let windowed = mode != Mode::Fullscreen;
+                        windowed.then(|| a.set_full(false)).flatten()
                     })
                 };
                 let left = window::mode(id).map(left);
@@ -202,6 +202,9 @@ impl App {
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {
+        if self.full == on {
+            return None;
+        }
         self.full = on;
         if on {
             self.deselect();

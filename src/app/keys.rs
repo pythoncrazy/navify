@@ -149,8 +149,7 @@ impl App {
         self.playlist_search.get_or_insert_default();
         let height = self.scroll().1;
         self.scrolls.insert(self.route.clone(), (0.0, height));
-        let window = self.full.then(|| self.set_full(false)).flatten();
-        batch![window, self.scroll_to(0.0), op::focus(id)]
+        batch![self.set_full(false), self.scroll_to(0.0), op::focus(id)]
     }
 
     fn focus_library(&mut self) -> Effect {
@@ -160,8 +159,7 @@ impl App {
             return None;
         }
         self.library_search.get_or_insert_default();
-        let window = self.full.then(|| self.set_full(false)).flatten();
-        batch![window, op::focus("libfind")]
+        batch![self.set_full(false), op::focus("libfind")]
     }
 
     fn toggle_shortcuts(&mut self) {

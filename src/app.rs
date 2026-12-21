@@ -591,7 +591,7 @@ impl App {
             Message::Panel(panel) => {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);
-                let window = self.full.then(|| self.set_full(false)).flatten();
+                let window = self.set_full(false);
                 self.song_finder.take_if(|_| self.panel != panel::ADD);
                 let devices = (self.panel == panel::DEVICES).then(scan_devices);
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));

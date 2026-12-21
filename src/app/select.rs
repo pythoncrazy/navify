@@ -51,7 +51,7 @@ impl App {
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
         self.selection = first.map(|i| (key, i));
-        self.full.then(|| self.set_full(false)).flatten()
+        self.set_full(false)
     }
 
     fn picked_songs(&self, key: &str) -> Vec<(usize, &Song)> {
