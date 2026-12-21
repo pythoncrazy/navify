@@ -14,6 +14,8 @@ pub(crate) const SORT_DOWN: u8 = 16;
 const MONTHS: &str = "January February March April May June July August September October \
                       November December";
 pub(super) const COMPACT_ROW: f32 = 56.0;
+const STARS_W: f32 = 90.0;
+const PLAYS_W: f32 = 64.0;
 
 #[derive(Clone, Copy)]
 pub struct Columns {
@@ -41,16 +43,17 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let settings = &app.cfg.settings;
     let plays = settings.plays && !is_album && route_kind(app) != "artist";
-    let extra = 106.0 * f32::from(settings.ratings) + 80.0 * f32::from(plays)
+    let extra = (STARS_W + 16.0) * f32::from(settings.ratings)
+        + (PLAYS_W + 16.0) * f32::from(plays)
         - (length + 12.0) * f32::from(settings.hide_duration);
     let room = app.main_w() - 2.0 * PAD - 122.0 - length - number - extra;
     let hidden = either(is_album, settings.hide_plays, settings.hide_album);
-    let second = f32::from(second && !hidden && room > 480.0);
-    let added = f32::from(added && !settings.hide_added && room > 640.0);
-    let room = room - 16.0 * (second + added);
-    let part = room / (6.0 + 4.0 * second + 3.0 * added);
-    let title = room - part * (4.0 * second + 3.0 * added);
-    let (second, added) = (part * 4.0 * second, part * 3.0 * added);
+    let shows_second = f32::from(second && !hidden && room > 480.0);
+    let shows_added = f32::from(added && !settings.hide_added && room > 640.0);
+    let room = room - 16.0 * (shows_second + shows_added);
+    let part = room / (6.0 + 4.0 * shows_second + 3.0 * shows_added);
+    let title = room - part * (4.0 * shows_second + 3.0 * shows_added);
+    let (second, added) = (part * 4.0 * shows_second, part * 3.0 * shows_added);
     Columns {
         title,
         second,
@@ -79,8 +82,8 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
         true => container(label.width(100).align_x(Right)).width(columns.second),
         false => container(label),
     });
-    let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(90);
-    let plays = sub("Plays", 14.0).width(64).align_x(Right);
+    let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(STARS_W);
+    let plays = sub("Plays", 14.0).width(PLAYS_W).align_x(Right);
     let plays = columns.plays.then_some(plays);
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", columns.added),
@@ -184,7 +187,7 @@ pub fn track<'a>(
             square(star, 18.0, style, rate(song, rating, stars)).into()
         }))
     });
-    let count = columns.plays.then(|| plays(64.0));
+    let count = columns.plays.then(|| plays(PLAYS_W));
     let heart = hot || starred && key != "liked";
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
