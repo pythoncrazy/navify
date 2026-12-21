@@ -653,26 +653,7 @@ impl App {
 
             Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
             Message::CreatePlaylist(name, ids) => self.create_playlist(name, ids),
-            Message::AddToPlaylist(id, ids) => {
-                if matches!(self.modal, Some((_, modal::DUPLICATE))) {
-                    (self.modal, self.held_message) = (None, None);
-                } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
-                    && self.playlist_ids(&id).is_none()
-                {
-                    self.menu = None;
-                    let pid = id.clone();
-                    let load = |s: Session| async move { s.playlist(&pid).await };
-                    return self.call(load, "Could not add the songs.", move |a, page| {
-                        let key = format!("playlist:{id}");
-                        if a.dirty.contains_key(&key) {
-                            return a.change_rows(id, ids, Vec::new());
-                        }
-                        a.cache.insert(key, (Instant::now(), Arc::new(page)));
-                        a.handle(Message::AddToPlaylist(id, ids))
-                    });
-                }
-                self.change_rows(id, ids, Vec::new())
-            }
+            Message::AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
             Message::EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
             Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),

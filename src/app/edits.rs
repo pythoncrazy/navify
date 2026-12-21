@@ -296,6 +296,27 @@ impl App {
         })
     }
 
+    pub(super) fn add_to_playlist(&mut self, id: Id, ids: Vec<Id>) -> Effect {
+        if matches!(self.modal, Some((_, modal::DUPLICATE))) {
+            (self.modal, self.held_message) = (None, None);
+        } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
+            && self.playlist_ids(&id).is_none()
+        {
+            self.menu = None;
+            let pid = id.clone();
+            let load = |s: Session| async move { s.playlist(&pid).await };
+            return self.call(load, "Could not add the songs.", move |a, page| {
+                let key = format!("playlist:{id}");
+                if a.dirty.contains_key(&key) {
+                    return a.change_rows(id, ids, Vec::new());
+                }
+                a.cache.insert(key, (Instant::now(), Arc::new(page)));
+                a.handle(Message::AddToPlaylist(id, ids))
+            });
+        }
+        self.change_rows(id, ids, Vec::new())
+    }
+
     pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Effect {
         self.menu = None;
         let undo = self.undo_playlist(&id);
