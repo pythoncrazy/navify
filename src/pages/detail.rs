@@ -201,19 +201,8 @@ fn album_meta<'a>(app: &'a App, album: &'a Album) -> El<'a> {
     let meta_w = info_w(app) - 2.0 - either(face.is_some(), FACE + 8.0, 0.0);
     let first = width(names[0].1).min(meta_w / 2.0);
     let names_w = (meta_w - theme::width(&rest, 14.0, Normal)).max(first);
-    let (mut room, mut links) = (names_w, Row::new());
-    for (n, (id, name)) in names.iter().enumerate() {
-        let dot = either(n > 0, DOT, "");
-        let left = room - width(dot);
-        if left < theme::least(name, 14.0, Bold) {
-            break;
-        }
-        let label = ell(format!("{dot}{name}"), room, 14.0, Bold);
-        let line = width(name).min(left);
-        room = left - line;
-        let link = link_btn(label, TEXT, go("artist", id));
-        links = links.push(theme::underline(link, width(dot), line, 14.0));
-    }
+    let mut room = names_w;
+    let links = artist_links(names, DOT, &mut room, (14.0, Bold, TEXT));
     let lead = across![8; face, links.height(FACE).align_y(Center)];
     across![0; lead, ell(rest, meta_w - names_w + room, 14.0, Normal).color(SUB)].into()
 }

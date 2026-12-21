@@ -2,6 +2,7 @@ use iced::advanced::widget::Operation;
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
 
 use super::*;
+use crate::view::dialog::QUICK_LIST;
 
 impl App {
     pub(crate) fn open_menu(&mut self, kind: MenuKind) -> Effect {
@@ -157,7 +158,8 @@ impl Operation<Message> for Focus {
             })),
             (None, Some(row)) => {
                 let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
-                Outcome::Chain(Box::new(Reveal::new(list, row, false)))
+                let moved = None;
+                Outcome::Chain(Box::new(Reveal { list, row, moved }))
             }
             _ => Outcome::None,
         }
@@ -165,21 +167,9 @@ impl Operation<Message> for Focus {
 }
 
 pub(super) struct Reveal {
-    list: &'static str,
-    row: iced::Rectangle,
-    in_list: bool,
-    moved: Option<(f32, f32)>,
-}
-
-impl Reveal {
-    pub(super) fn new(list: &'static str, row: iced::Rectangle, in_list: bool) -> Self {
-        Self {
-            list,
-            row,
-            in_list,
-            moved: None,
-        }
-    }
+    pub(super) list: &'static str,
+    pub(super) row: iced::Rectangle,
+    pub(super) moved: Option<(f32, f32)>,
 }
 
 impl Operation<Message> for Reveal {
@@ -195,8 +185,8 @@ impl Operation<Message> for Reveal {
         at: iced::Vector,
         state: &mut dyn Scrollable,
     ) {
-        let (list, row, in_list) = (self.list, self.row, self.in_list);
-        if id == Some(&list.into()) && (in_list || content.contains(row.center())) {
+        let (row, in_list) = (self.row, self.list == QUICK_LIST);
+        if id == Some(&self.list.into()) && (in_list || content.contains(row.center())) {
             let top = row.y - either(in_list, 0.0, content.y);
             let y = at.y.min(top).max(top + row.height - view.height);
             state.scroll_to(AbsoluteOffset {

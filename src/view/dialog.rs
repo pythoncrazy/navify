@@ -3,6 +3,7 @@ use crate::pages::Found;
 use iced::widget::text::{Rich, Span};
 
 pub const QUICK_ROW: f32 = 64.0;
+pub const QUICK_LIST: &str = "quick list";
 
 pub(super) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     match kind {
@@ -91,7 +92,7 @@ fn quick_search(app: &App) -> El<'_> {
     let width = (app.view_size().0 - 32.0).min(722.0);
     let rows = rows.map(|(n, found)| quick_row(app, found, n == at, width - 47.0));
     let list = Column::with_children(rows.chain(none)).width(width - 16.0);
-    let list = scroll(list).id("quick list");
+    let list = scroll(list).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])];
     let body = down![16; head.padding(padding::right(16)), list.height(Fill)];
     let height = (app.view_size().1 - 64.0).min(800.0);

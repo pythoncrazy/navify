@@ -1,5 +1,5 @@
 use super::*;
-use crate::view::dialog::QUICK_ROW;
+use crate::view::dialog::{QUICK_LIST, QUICK_ROW};
 
 pub(super) fn key_event(
     key: &Key,
@@ -9,19 +9,11 @@ pub(super) fn key_event(
     status: iced::event::Status,
 ) -> Option<Message> {
     use iced::keyboard::key::{Code, Named::*};
-    const SIGNS: [(Code, char); 11] = [
-        (Code::Comma, ','),
-        (Code::Period, '.'),
-        (Code::Slash, '/'),
-        (Code::Semicolon, ';'),
-        (Code::Quote, '\''),
-        (Code::BracketLeft, '['),
-        (Code::BracketRight, ']'),
-        (Code::Minus, '-'),
-        (Code::Equal, '='),
-        (Code::Backquote, '`'),
-        (Code::Backslash, '\\'),
-    ];
+    const SIGNS: [(Code, char); 11] = crate::theme::pairs! {
+        Code::Comma => ',', Code::Period => '.', Code::Slash => '/', Code::Semicolon => ';',
+        Code::Quote => '\'', Code::BracketLeft => '[', Code::BracketRight => ']',
+        Code::Minus => '-', Code::Equal => '=', Code::Backquote => '`', Code::Backslash => '\\'
+    };
     let name = match key {
         Key::Named(
             Shift | Control | Alt | AltGraph | Super | Meta | Hyper | Symbol | SymbolLock | Fn
@@ -109,7 +101,8 @@ impl App {
                 self.quick_pick = rows.get(at).map(|found| (found.kind, found.id.into()));
                 let top = iced::Point::new(0.0, at as f32 * QUICK_ROW);
                 let row = iced::Rectangle::new(top, iced::Size::new(0.0, QUICK_ROW));
-                let reveal = Reveal::new("quick list", row, true);
+                let (list, moved) = (QUICK_LIST, None);
+                let reveal = Reveal { list, row, moved };
                 return Some(iced::advanced::widget::operate(reveal));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),

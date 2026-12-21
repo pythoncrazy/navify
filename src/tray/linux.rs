@@ -95,13 +95,10 @@ fn add_icon(b: &mut IfaceBuilder<Sender>) {
     let argb = image.pixels().flat_map(|p| [p[3], p[0], p[1], p[2]]);
     let (width, height) = (image.width() as i32, image.height() as i32);
     let pixmap = vec![(width, height, argb.collect::<Vec<u8>>())];
-    for (name, value) in [
-        ("Category", "ApplicationStatus"),
-        ("Id", "navify"),
-        ("Title", "Navify"),
-        ("Status", "Active"),
-        ("IconName", ""),
-    ] {
+    for (name, value) in crate::theme::pairs! {
+        "Category" => "ApplicationStatus", "Id" => "navify", "Title" => "Navify",
+        "Status" => "Active", "IconName" => ""
+    } {
         b.property(name).get(move |_, _| Ok(value.to_string()));
     }
     b.property("IconPixmap").get(move |_, _| Ok(pixmap.clone()));

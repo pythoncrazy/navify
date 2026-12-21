@@ -213,6 +213,7 @@ impl Operation<Message> for Nth {
         };
         let (y, height) = (row.y - EDGE, row.height + EDGE);
         let row = iced::Rectangle { y, height, ..row };
-        Outcome::Chain(Box::new(Reveal::new(crate::view::SCROLL, row, false)))
+        let (list, moved) = (crate::view::SCROLL, None);
+        Outcome::Chain(Box::new(Reveal { list, row, moved }))
     }
 }
