@@ -3,8 +3,11 @@ use crate::core::{Rectangle, Size, Transformation};
 use crate::engine::{clipped, into_pixel, into_transform, round, rounded};
 use crate::graphics::{self, Image};
 
+use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+use image::{ImageDecoder, ImageReader};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
+use std::io::Cursor;
 use tiny_skia::{BlendMode, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 // Entries and copies that were not used in the last `AGE` frames are
@@ -135,17 +138,14 @@ impl Pipeline {
 impl Cache {
     fn entry(&mut self, handle: &Handle) -> Result<&mut Entry, Error> {
         let load = || {
-            let (size, pixels) = match handle {
-                Handle::Rgba { width, height, .. } => (Size::new(*width, *height), None),
-                Handle::Bytes(_, bytes) => (measure(bytes)?, None),
-                Handle::Path(..) => {
-                    let pixels = decode(handle)?;
-                    (Size::new(pixels.width(), pixels.height()), Some(pixels))
-                }
+            let size = match handle {
+                Handle::Rgba { width, height, .. } => Size::new(*width, *height),
+                Handle::Bytes(_, bytes) => measure(bytes)?,
+                Handle::Path(..) => unreachable!("Navify draws no image files"),
             };
             Some(Entry {
                 size,
-                pixels,
+                pixels: None,
                 scaled: Vec::new(),
                 keep: false,
             })
@@ -216,22 +216,18 @@ fn smooth(opacity: f32) -> PixmapPaint {
     }
 }
 
-// The same size as `decode` gives: EXIF orientations 5 to 8 turn the image.
-fn measure(bytes: &[u8]) -> Option<Size<u32>> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    let (width, height) = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
-    let exif = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes));
-    let field = exif.ok().and_then(|exif| {
-        let field = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
-        field.value.get_uint(0)
-    });
-    Some(match field {
-        Some(5..=8) => Size::new(height, width),
+// The same size as `decode` gives: some EXIF orientations turn the image.
+pub(crate) fn measure(bytes: &[u8]) -> Option<Size<u32>> {
+    let reader = ImageReader::new(Cursor::new(bytes));
+    let mut decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    Some(match decoder.orientation() {
+        Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => Size::new(height, width),
         _ => Size::new(width, height),
     })
 }
 
-fn decode(handle: &Handle) -> Option<Pixmap> {
+pub(crate) fn decode(handle: &Handle) -> Option<Pixmap> {
     let image = graphics::image::load(handle).ok()?;
     let size = IntSize::from_wh(image.width(), image.height())?;
     let mut data: Vec<u8> = image.into_raw().into();

@@ -1622,7 +1622,6 @@ dependencies = [
  "bytemuck",
  "iced_graphics",
  "image",
- "kamadak-exif",
  "raw-window-handle",
  "rustc-hash 2.1.4",
  "softbuffer",

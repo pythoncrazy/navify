@@ -208,3 +208,22 @@ fn an_opaque_bar_above_a_scrolled_pane_cuts_the_damage() {
     let changed = [pane(59.99), bar(Color::BLACK, 0.)];
     assert!(cut(&old, &changed, 1.).contains(&area(10., 10., 80., 20.)));
 }
+
+#[test]
+fn the_measured_size_is_the_decoded_size_for_each_orientation() {
+    use image::{ExtendedColorType::Rgb8, ImageEncoder, codecs::jpeg::JpegEncoder};
+    for orientation in 0..=9 {
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif).expect("Set the orientation");
+        encoder.write_image(&[90; 8 * 4 * 3], 8, 4, Rgb8).expect("Encode a JPEG");
+        let measured = crate::raster::measure(&bytes).expect("Measure the JPEG");
+        let handle = crate::core::image::Handle::from_bytes(bytes);
+        let decoded = crate::raster::decode(&handle).expect("Decode the JPEG");
+        assert_eq!((measured.width, measured.height), (decoded.width(), decoded.height()));
+        let turned = (5..=8).contains(&orientation);
+        assert_eq!(measured.width == 4, turned, "orientation {orientation}");
+    }
+}
