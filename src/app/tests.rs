@@ -6235,3 +6235,19 @@ fn a_discography_group_that_is_gone_shows_all_releases() {
     let mut ui = window_ui(&a);
     assert!(ui.find("Long Play").is_ok() && ui.find("All").is_ok());
 }
+
+#[test]
+fn the_row_of_an_open_song_menu_follows_its_song_after_a_reload() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(task(|a| a.open_row_menu(MIX.into(), 1)));
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("xabcd")));
+    assert_eq!(
+        a.menu.as_ref().expect("the song menu").row,
+        format!("{MIX}#2")
+    );
+    loaded(&mut a, MIX, (playlist("p", "e"), songs("xacd")));
+    assert_eq!(a.menu.as_ref().expect("the song menu").row, "");
+}

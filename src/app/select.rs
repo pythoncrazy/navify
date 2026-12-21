@@ -36,19 +36,29 @@ impl App {
 
     pub(super) fn replace_rows(&mut self, key: String, page: AnyData) {
         let artist = key.strip_prefix("top:").map(|id| format!("artist:{id}"));
-        let reads = |sel: &String| self.key_of(sel) == key || artist.as_ref() == Some(sel);
-        let selection = self.selection.clone().filter(|(sel, _)| reads(sel));
+        let reads = |a: &Self, sel: &String| a.key_of(sel) == key || artist.as_ref() == Some(sel);
+        self.keep_picked(reads, |a| {
+            a.cache.insert(key.clone(), (Instant::now(), page));
+            a.update_playlist_view();
+        });
+    }
+
+    pub(super) fn keep_picked(
+        &mut self,
+        reads: impl Fn(&Self, &String) -> bool,
+        change: impl FnOnce(&mut Self),
+    ) {
+        let selection = self.selection.clone().filter(|(sel, _)| reads(self, sel));
         let kept = selection.and_then(|(sel, row)| {
             let (songs, _) = self.songs_of(&sel)?;
             let id = |&i: &usize| Some((i, songs.get(i)?.id.clone()));
             let picked: Vec<_> = self.picked.iter().filter_map(id).collect();
             Some((sel, row, picked))
         });
-        self.cache.insert(key, (Instant::now(), page));
+        change(self);
         let Some((sel, row, kept)) = kept else {
             return;
         };
-        self.update_playlist_view();
         let Some((rows, _)) = self.songs_of(&sel) else {
             return self.deselect();
         };
@@ -58,6 +68,13 @@ impl App {
         }
         let new = |(old, id): &(usize, Id)| Some((*old, places.get_mut(&**id)?.pop()?));
         let moved: HashMap<_, _> = kept.iter().filter_map(new).collect();
+        if let Some(menu) = &mut self.menu
+            && let Some((key, n)) = menu.row.rsplit_once('#')
+            && key == sel
+        {
+            let n = n.parse().ok().and_then(|n| moved.get(&n));
+            menu.row = n.map_or_else(String::new, |n| format!("{sel}#{n}"));
+        }
         self.picked = moved.values().copied().collect();
         let Some(row) = moved.get(&row).or(self.picked.first()).copied() else {
             return self.deselect();
