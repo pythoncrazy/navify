@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::api::{Server, parse};
@@ -2212,18 +2212,33 @@ fn a_song_without_an_artist_id_shows_its_artist() {
     );
 }
 
+fn param(head: &str, key: &str) -> usize {
+    let value = head.split(&format!("{key}=")).nth(1).expect("a parameter");
+    let digits = value.split(|c: char| !c.is_ascii_digit()).next();
+    digits.and_then(|n| n.parse().ok()).expect("a number")
+}
+
+fn rows_in(head: &str, rows: &[Value]) -> Value {
+    let end = param(head, "_end").min(rows.len());
+    json!(rows[param(head, "_start").min(end)..end])
+}
+
+fn scan_status(scan: &str) -> Value {
+    let status = json!({"scanning": false, "lastScan": scan});
+    json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+}
+
 #[tokio::test]
 async fn the_index_takes_new_plays_and_ratings_from_the_server() {
     let url = serve(|head| {
+        let plays = [
+            json!({"id": "a", "playCount": 7, "playDate": "2"}),
+            json!({"id": "b", "playDate": "1"}),
+        ];
         let reply = match head {
-            _ if head.contains("getScanStatus") => {
-                let status = json!({"scanning": false, "lastScan": "S"});
-                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
-            }
-            _ if head.contains("play_date") => {
-                json!([{"id": "a", "playCount": 7, "playDate": "2"}, {"id": "b", "playDate": "1"}])
-            }
-            _ => json!([{"id": "b", "rating": 4, "ratedAt": "2"}]),
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("play_date") => rows_in(head, &plays),
+            _ => rows_in(head, &[json!({"id": "b", "rating": 4, "ratedAt": "2"})]),
         };
         ("200 OK", reply.to_string())
     });
@@ -2248,14 +2263,11 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
 async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
     let url = serve(|head| {
         let reply = match head {
-            _ if head.contains("getScanStatus") => {
-                let status = json!({"scanning": false, "lastScan": "S"});
-                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
-            }
-            _ if head.contains("rated_at") && head.contains("_start=0") => {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("rated_at") => {
                 let rows = [("b", 4, "2"), ("c", 2, "1")]
                     .map(|(id, rating, at)| json!({"id": id, "rating": rating, "ratedAt": at}));
-                json!(rows[..either(head.contains("_end=20"), 2, 1)])
+                rows_in(head, &rows)
             }
             _ => json!([]),
         };
@@ -2272,6 +2284,36 @@ async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
     assert_eq!(ratings, [0, 4, 2]);
     a.session.as_mut().expect("a session").server.native = false;
     assert!(a.check_index().is_none());
+}
+
+#[tokio::test]
+async fn an_index_check_with_no_new_plays_or_ratings_asks_for_one_row_of_each() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        let row = json!({"id": "a", "playDate": "2", "ratedAt": "2"});
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ => {
+                log.lock().expect("the request log").push(line);
+                rows_in(head, &vec![row; 30])
+            }
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.catalog = Some(Catalog::new(
+        "S\n2\n2".into(),
+        (vec![], vec![], songs("abc")),
+    ));
+    let t = a.check_index();
+    drain(&mut a, t, |_| false).await;
+    let asked = asked.lock().expect("the request log");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let one_row = |line: &String| param(line, "_start") == 0 && param(line, "_end") == 1;
+    assert!(asked.iter().all(one_row), "{asked:?}");
+    assert_eq!(a.catalog.as_ref().map(|c| &*c.marks), Some("S\n2\n2"));
 }
 
 #[tokio::test]
