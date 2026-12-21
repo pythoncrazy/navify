@@ -160,12 +160,13 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
 fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {
     let value = song.get(key)?;
     let plays = || u64::from(app.plays.get(id).copied().unwrap_or(0));
+    let same = |other| song.get(other) == Some(value);
     let content = match key {
         "size" => format!("{:.1} MB", value.as_f64()? / 1e6),
         "duration" => fmt_dur(value.as_f64()? as f32),
         "created" | "played" => pages::date(value.as_str()?, false),
         "playCount" => fmt_n(plays().max(value.as_u64()?) as usize),
-        "displayAlbumArtist" if song.get("displayArtist") == Some(value) => return None,
+        "displayAlbumArtist" if same("artist") || same("displayArtist") => return None,
         _ => value.as_str().map_or_else(|| value.to_string(), Into::into),
     };
     let unit = match key {
@@ -179,7 +180,7 @@ fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Optio
 }
 
 fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
-    const GROUPS: &str = "Artist:Artist displayArtist,Album artist displayAlbumArtist;\
+    const GROUPS: &str = "Artist:Artist artist,Album artist displayAlbumArtist;\
         Composition & Lyrics:Composer displayComposer;\
         Your listening:Plays playCount,Last played played,Added created;\
         Song:Album album,Genre genre,Year year,Disc discNumber,Track track,\

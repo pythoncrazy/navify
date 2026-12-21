@@ -6012,3 +6012,16 @@ fn a_panel_key_in_a_narrow_window_tells_the_user_why_no_panel_shows() {
     let mut ui = window_ui(&a);
     assert!(ui.find("Show Now Playing view").is_err());
 }
+
+#[test]
+fn the_song_details_show_the_artist_of_a_plain_subsonic_song() {
+    let mut a = test_app();
+    put(
+        &mut a,
+        "song:s",
+        json!({"id": "s", "title": "T", "artist": "Ann"}),
+    );
+    a.modal = Some(("s".into(), modal::SONG));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Ann").is_ok());
+}
