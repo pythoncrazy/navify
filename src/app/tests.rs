@@ -5497,7 +5497,16 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     let step = a.scroll().0 - first.0;
     assert!(step > 0.0 && step <= a.row_h(), "{step}");
     let up = || Message::Arrow(true, Modifiers::empty());
-    send(&mut a, [(); 31].map(|()| up()));
+    let top = crate::pages::release_top(&a, "album:al").expect("the release");
+    for _ in 0..31 {
+        send(&mut a, [up()]);
+        let row = a.selection.as_ref().expect("a selection").1;
+        let below_bar = top + row as f32 * a.row_h() - a.scroll().0;
+        assert!(
+            below_bar >= 120.0 || a.scroll().0 == 0.0,
+            "{row} {below_bar}"
+        );
+    }
     assert!(a.scroll().0 < offset - height / 2.0, "{:?}", a.scroll());
 }
 

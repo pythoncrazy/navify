@@ -1,6 +1,6 @@
 use super::*;
 
-const EDGE: f32 = 100.0;
+const EDGE: f32 = 120.0;
 const LOAD_AHEAD: usize = 20;
 
 impl App {
