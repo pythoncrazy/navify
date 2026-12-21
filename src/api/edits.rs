@@ -67,16 +67,23 @@ impl Session {
         index: usize,
         position: u64,
     ) -> Result<()> {
-        let id = ids.clone().nth(index).unwrap_or_default();
+        let id = ids.clone().nth(index);
         let (method, key, current) = match self.server.supports("indexBasedQueue") {
             true => ("savePlayQueueByIndex", "currentIndex", &*index.to_string()),
-            false => ("savePlayQueue", "current", id),
+            false => ("savePlayQueue", "current", id.unwrap_or_default()),
         };
         let mut url = self.api_url(method, &Value::Null);
         url.query_pairs_mut()
             .extend_pairs(ids.map(|id| ("id", id)))
-            .append_pair(key, current)
+            .extend_pairs(id.map(|_| (key, current)))
             .append_pair("position", &position.to_string());
-        self.call(method, url).await.map(drop)
+        let refused = |e: &anyhow::Error| {
+            let e = e.downcast_ref::<std::io::Error>();
+            e.is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidInput)
+        };
+        match self.call(method, url).await {
+            Err(e) if id.is_none() && refused(&e) => Ok(()),
+            saved => saved.map(drop),
+        }
     }
 }

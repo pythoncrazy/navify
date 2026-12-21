@@ -176,13 +176,13 @@ class Library(BaseHTTPRequestHandler):
         return self.getPlayQueue("playQueueByIndex")
 
     def savePlayQueueByIndex(self):
-        writes.append((self.query["currentIndex"], self.query["position"], self.args["id"]))
+        writes.append((self.query.get("currentIndex"), self.query["position"], self.args["id"]))
         return {}
 
     def savePlayQueue(self):
         args, ids = self.args, self.args.get("id", [])
         form = self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
-        saves.append((self.query["current"], ids))
+        saves.append((self.query.get("current"), ids))
         writes.append((self.command, self.url.path, bool(self.url.query), form,
                        args.get("u"), args.get("current"), args.get("position"), ids))
         return {}
@@ -798,7 +798,7 @@ def case_clear():
     open_partial_queue()
     xdo("key", "alt+shift+q", "sleep", 0.45)
     click(1211, 257)
-    check_late_songs(([""], ["0"], []))
+    check_late_songs((None, ["0"], []))
 
 
 def case_move():

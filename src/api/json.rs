@@ -1,7 +1,7 @@
 use std::fmt::Formatter;
 use std::mem::replace;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use serde::Deserializer;
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
@@ -126,8 +126,10 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
         50 => "You do not have permission for this action.",
         _ => error["message"].as_str().unwrap_or("Unknown error."),
     };
-    let failed = response["status"] == "failed";
-    ensure!(!failed, "The server reported error {code}: {message}");
+    if response["status"] == "failed" {
+        let text = format!("The server reported error {code}: {message}");
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, text).into());
+    }
     Ok(())
 }
 

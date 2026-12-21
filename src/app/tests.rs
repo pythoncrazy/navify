@@ -4167,3 +4167,30 @@ async fn an_index_check_after_the_lyrics_load_does_not_read_the_file_again() {
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("a"))));
     assert!(a.load_lyrics().is_some());
 }
+
+#[tokio::test]
+async fn an_empty_queue_save_on_a_server_that_needs_a_song_shows_no_error() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        let refused = !line.contains("&id=");
+        log.lock().expect("a log").push(line);
+        let error = json!({"code": 10, "message": "please provide some `id` parameters"});
+        let reply = match refused {
+            true => json!({"subsonic-response": {"status": "failed", "error": error}}),
+            false => json!({"subsonic-response": {"status": "ok"}}),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    (a.cfg.settings.queue_sync, a.saving.dirty) = (true, true);
+    let t = a.save_queue();
+    drain(&mut a, t, |_| false).await;
+    assert!(a.toast.is_none() && !a.saving.dirty, "{:?}", a.toast);
+    let asked = asked.lock().expect("a log");
+    assert!(
+        asked.len() == 1 && !asked[0].contains("current"),
+        "{asked:?}"
+    );
+}
