@@ -1002,3 +1002,111 @@ fn a_seek_at_the_start_of_a_crossfade_keeps_the_event_of_the_new_song() {
         assert_eq!(event, started, "The {stalled} song stalls.");
     }
 }
+
+fn opus_with_large_tags() -> (Vec<u8>, usize) {
+    let (mut file, mut sequence) = (Vec::new(), 0u32);
+    let mut page = |flags: u8, granule: i64, body: &[u8], ends: bool| {
+        let laces = body.len() / 255 + usize::from(ends);
+        let mut page = b"OggS\0".to_vec();
+        page.push(flags);
+        page.extend(granule.to_le_bytes());
+        page.extend(1u32.to_le_bytes());
+        page.extend(sequence.to_le_bytes());
+        page.extend([0, 0, 0, 0, laces as u8]);
+        page.extend((0..laces).map(|i| (body.len() - i * 255).min(255) as u8));
+        page.extend(body);
+        let mut crc = symphonia::core::checksum::Crc32::new(0);
+        crc.process_buf_bytes(&page);
+        page[22..26].copy_from_slice(&crc.crc().to_le_bytes());
+        file.extend(page);
+        sequence += 1;
+        file.len()
+    };
+    page(2, 0, b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0\0\0\0", true);
+    let mut tags = b"OpusTags\0\0\0\0\x01\0\0\0".to_vec();
+    tags.extend(600_000u32.to_le_bytes());
+    tags.resize(600_020, 0);
+    let pages = tags.chunks(8160).enumerate();
+    let audio = pages.fold(0, |_, (i, body)| {
+        page(u8::from(i > 0), -1, body, body.len() < 8160)
+    });
+    for n in 1..=30 {
+        let packet = [&[0xfc][..], &[0; 399]].concat();
+        let body = packet.repeat(20);
+        page(if n == 30 { 4 } else { 0 }, 312 + n * 20 * 960, &body, true);
+    }
+    (file, audio)
+}
+
+fn range_log(file: Vec<u8>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let ranges = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/", l.local_addr().expect("address"));
+    let log = ranges.clone();
+    thread::spawn(move || {
+        for c in l.incoming().map(|c| c.expect("accept")) {
+            let (file, log) = (file.clone(), log.clone());
+            thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let mut reader = std::io::BufReader::new(&c);
+                loop {
+                    let mut req = String::new();
+                    while reader.read_line(&mut req).is_ok_and(|n| n > 0)
+                        && !req.ends_with("\r\n\r\n")
+                    {}
+                    if !req.ends_with("\r\n\r\n") {
+                        return;
+                    }
+                    let (head, body) = common::part(&file, &req);
+                    let req = req.to_ascii_lowercase();
+                    let range = req.lines().find_map(|l| l.strip_prefix("range: bytes="));
+                    log.lock()
+                        .expect("log")
+                        .push(range.expect("a range").to_string());
+                    let head = head.replace("Connection: close\r\n", "");
+                    let mut write = write!(&c, "HTTP/1.1 {head}\r\n\r\n");
+                    for (i, part) in body.chunks(16 << 10).enumerate() {
+                        thread::sleep(Duration::from_millis(if i > 0 { 50 } else { 0 }));
+                        write = write.and_then(|()| (&c).write_all(part));
+                    }
+                    if write.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (url, ranges)
+}
+
+#[test]
+fn a_warm_open_of_a_song_with_large_tags_sends_three_requests() {
+    let (file, audio) = opus_with_large_tags();
+    let len = file.len();
+    let (url, ranges) = range_log(file);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url,
+        kbps: 128,
+        ..Default::default()
+    };
+    let mut warm = Preload::new(track, 0.0);
+    warm.start(&io, Duration::ZERO);
+    while !warm.is_open() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(300));
+    let ranges = ranges.lock().expect("log").clone();
+    let mut sorted = ranges.clone();
+    sorted.sort();
+    let [tail, head, jump] = sorted.try_into().expect("three requests");
+    assert_eq!([&*head, &*tail], ["0-65535", "-65536"], "{ranges:?}");
+    let (from, to) = jump.split_once('-').expect("a range");
+    let [from, to] = [from, to].map(|n| n.parse::<usize>().expect("a number"));
+    assert!(
+        from <= audio && to - from + 1 == 64 << 10 && to + 1 < len,
+        "{ranges:?}"
+    );
+}

@@ -191,9 +191,6 @@ impl Remote {
         if bytes.end < len {
             buffer.tail = Some(Vec::new());
             tasks.spawn(self.clone().fetch_tail(len));
-            if reusable(&response) {
-                tasks.spawn(self.clone().keep_spare_connection());
-            }
         }
         Ok(response)
     }
@@ -234,13 +231,18 @@ impl Remote {
             return Ok(());
         };
         let next_range = |buffer: &mut Buffer| {
-            if std::mem::take(&mut buffer.jump) {
+            let jumped = std::mem::take(&mut buffer.jump);
+            if jumped {
                 (buffer.start, buffer.data, buffer.refill_below) =
                     (buffer.wanted, Vec::new(), AHEAD);
             }
             let (from, wanted) = (buffer.end(), buffer.wanted);
             let refill_below = buffer.refill_below.min(buffer.ahead / 2);
-            let ahead = if wanted >= from { AHEAD } else { buffer.ahead };
+            let ahead = if wanted >= from && !jumped {
+                AHEAD
+            } else {
+                buffer.ahead
+            };
             (from < len && from < wanted.saturating_add(refill_below))
                 .then(|| (from, len.min(wanted.saturating_add(ahead)) - 1))
         };
@@ -307,9 +309,10 @@ impl Remote {
             };
             self.net.wait_until(live_audio_needed).await;
         }
+        let tail_due = self.net.buffer().tail.as_ref().is_some_and(Vec::is_empty);
         let keep = reusable(&response) && size.is_some_and(|size| received < size);
         drop(response);
-        if keep {
+        if keep && !tail_due {
             tokio::spawn(self.clone().keep_spare_connection());
         }
         let mut buffer = self.net.buffer();
