@@ -329,17 +329,21 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
     (covers, missing)
 }
 
-async fn download(s: Session, key: CoverId, was_visible: bool, visible: Arc<Visible>) -> Images {
+async fn download(s: Session, key: CoverId, shown: bool, visible: Arc<Visible>) -> (Images, bool) {
     static NET: Semaphore = Semaphore::const_new(16);
     let net = NET.acquire().await.expect("the cover semaphore is open");
     let name = bare(&key.0);
-    let gone = was_visible && !visible.lock().expect("cover set").contains_key(name);
+    let gone = shown && !visible.lock().expect("cover set").contains_key(name);
+    let mut offline = false;
     let raw = match gone {
         true => Err(String::new()),
-        false => s.cover(&key.0, key.1).await.map_err(|e| e.to_string()),
+        false => s.cover(&key.0, key.1).await.map_err(|e| {
+            offline = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
+            e.to_string()
+        }),
     };
     drop(net);
-    decode_all(&s, vec![(key, raw)]).await
+    (decode_all(&s, vec![(key, raw)]).await, offline)
 }
 
 impl App {
@@ -456,7 +460,7 @@ impl App {
         self.ask(read, move |a, (covers, missing)| {
             a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
             a.covers.wait &= a.covers.disk_reads > 0;
-            let shown = a.add_covers(covers);
+            let shown = a.add_covers((covers, false));
             let load = missing.into_iter().filter_map(|(key, was_visible)| {
                 let visible = visible.clone();
                 a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
@@ -465,7 +469,7 @@ impl App {
         })
     }
 
-    fn add_covers(&mut self, covers: Images) -> Effect {
+    fn add_covers(&mut self, (covers, offline): (Images, bool)) -> Effect {
         let song = self.current_song().map(|s| self.cover_key(&s.cover));
         let playing = |(key, cover): &Loaded<Decoded>| Some(&*key.0) == song && cover.is_ok();
         let art = self.media.is_some() && self.os.art.is_none() && covers.iter().any(playing);
@@ -481,7 +485,9 @@ impl App {
                 Ok(cover) => self.covers.insert(key.0, key.1, cover),
                 Err(e) if e.is_empty() => self.covers.shown.retain(|shown| *shown != key),
                 Err(e) => {
-                    self.covers.failed.insert(key.0);
+                    if !offline {
+                        self.covers.failed.insert(key.0);
+                    }
                     error = Some(e);
                 }
             }

@@ -25,11 +25,11 @@ mod preload;
 mod shared;
 mod source;
 
-pub use mixer::render;
 use {
     decoder::*, engine::*, flac::*, mixer::*, net::*, ogg::*, output::*, preload::*, shared::*,
     source::*,
 };
+pub use {mixer::render, net::net_error};
 
 type Io = (Handle, Client);
 type Res<T> = Result<T, Box<dyn Error>>;

@@ -29,7 +29,7 @@ pub use {
     search::{Hay, find, fold, hay, rank},
 };
 pub(crate) use {
-    json::PARAGRAPHS,
+    json::{PARAGRAPHS, server_error},
     pool::POOL,
     search::{latin, top},
 };
@@ -76,17 +76,7 @@ pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stati
 }
 
 fn net_err(e: reqwest::Error) -> anyhow::Error {
-    let text = match () {
-        _ if e.is_timeout() => "The request timed out.",
-        _ if e.is_connect() => "Could not connect to the server.",
-        _ if e.is_redirect() => "The server redirected the request.",
-        _ => "The request failed.",
-    };
-    let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
-    match cause.filter(|_| !e.is_timeout()) {
-        Some(cause) => anyhow!("{text} {cause}."),
-        None => anyhow!(text),
-    }
+    Error::new(ErrorKind::NotConnected, navify_audio::net_error(&e)).into()
 }
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
@@ -114,13 +104,10 @@ fn server_address(input: &str) -> Result<(String, String)> {
     let mut url = Url::parse(&address).map_err(|_| invalid())?;
     let name = url.host_str().ok_or_else(invalid)?.to_string();
     let path = url.path().trim_end_matches('/');
-    let api = path
-        .rsplit_once("/rest/")
-        .filter(|(_, method)| !method.contains('/'));
+    let api = path.rsplit_once("/rest/");
+    let api = api.filter(|(_, method)| !method.contains('/'));
     let path = api.map_or(path, |(base, _)| base);
-    let base = ["/app", "/rest"]
-        .iter()
-        .find_map(|end| path.strip_suffix(end));
+    let base = path.strip_suffix("/app").or(path.strip_suffix("/rest"));
     let path = base.unwrap_or(path).to_string();
     url.set_path(&path);
     url.set_query(None);

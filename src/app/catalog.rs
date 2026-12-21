@@ -241,15 +241,15 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
     let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
-    let spans = (1..=2).flat_map(|n| lines.windows(n).enumerate().map(move |w| (n, w)));
-    let join = |w: &[(&str, &str)], gap| w.iter().map(|l| l.1).collect::<Vec<_>>().join(gap);
-    let score = |n: usize, w: &[(&str, &str)]| {
-        let text = crate::api::fold(&join(w, " "));
+    let spans = (1..=2).flat_map(|n| lines.windows(n).enumerate());
+    let join = |span: &[(&str, &str)], gap| span.iter().map(|l| l.1).collect::<Vec<_>>().join(gap);
+    let score = |span: &[(&str, &str)]| {
+        let text = crate::api::fold(&join(span, " "));
         let has = words.iter().filter(|w| text.contains(*w)).count();
-        (text.contains(query), has, 2 - n)
+        (text.contains(query), has, 2 - span.len())
     };
-    let best = spans.rev().max_by_key(|&(n, (_, w))| score(n, w));
-    let (first, best) = best.map(|(_, w)| w).unwrap_or_default();
+    let best = spans.rev().max_by_key(|&(_, span)| score(span));
+    let (first, best) = best.unwrap_or_default();
     let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
     let copy = (0..first).filter(|&n| fold(n) == fold(first)).count();
     let text = join(best, " / ");
@@ -481,8 +481,8 @@ impl App {
         let check = move |s: Session| async move {
             let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
             let mut old_marks = old_marks.split('\n');
-            let [old_scan, old_play, old_rating] =
-                [(); 3].map(|()| old_marks.next().unwrap_or_default());
+            let mut next = || old_marks.next().unwrap_or_default();
+            let (old_scan, old_play, old_rating) = (next(), next(), next());
             let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
             let data = async { data.await.transpose() };
             let played = s.newer("play_date", "playDate", old_play, fresh);
@@ -528,7 +528,12 @@ impl App {
                 a.index_due = Some(Instant::now());
                 a.renew_session("lib".into(), sent)
             }
-            Err(e) => Some(a.toast(&format!("Could not load the library index. {e}"))),
+            Err(e) => {
+                if error_kind(&e) == Some(std::io::ErrorKind::NotConnected) {
+                    a.index_due = Some(Instant::now());
+                }
+                Some(a.toast(&format!("Could not load the library index. {e}")))
+            }
         })
     }
 

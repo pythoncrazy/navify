@@ -86,3 +86,19 @@ fn cursor_comes_from_the_desktop_settings() {
     assert_eq!(cursor_from("ReadOne"), wanted);
     assert_eq!(cursor_from("Read"), wanted);
 }
+
+#[test]
+fn a_failed_hold_shows_its_error_one_time() {
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    let (tx, mut notes) = tokio::sync::mpsc::unbounded_channel();
+    let switch = super::spawn(tx);
+    for on in [true, false, true, false] {
+        switch.send(on).expect("the power thread runs");
+    }
+    drop(switch);
+    let mut count = 0;
+    while notes.blocking_recv().is_some() {
+        count += 1;
+    }
+    assert_eq!(count, 1);
+}

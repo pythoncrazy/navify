@@ -10,6 +10,8 @@ use super::library::all_songs_query;
 use super::pool::POOL;
 use super::{Album, Artist, Data, Session, Song, Trio};
 
+const NEWER_PAGE: usize = 20;
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Group {
@@ -30,8 +32,8 @@ impl Session {
         since: &str,
         fresh: bool,
     ) -> Result<(String, Vec<Value>)> {
-        let step = if fresh { 1 } else { 20 };
         let mut rows = Vec::new();
+        let mut step = 1;
         loop {
             let start = rows.len();
             let query =
@@ -43,6 +45,7 @@ impl Session {
             if fresh || !full {
                 break;
             }
+            step = NEWER_PAGE;
         }
         let mark = rows.first().and_then(|row| row[field].as_str());
         Ok((mark.unwrap_or(since).into(), rows))

@@ -150,7 +150,8 @@ fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
 }
 
 fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a> {
-    let text_width = (width - 128.0) * 30.0 / 37.0 - 76.0;
+    let tools_w = 40.0 + theme::width("Following", 14.0, Bold) + 2.0 * theme::PILL_X;
+    let text_width = (width - 48.0 - tools_w) * 30.0 / 37.0 - 76.0;
     let tag_id = format!("{}#m{n}", app.route);
     let hot = hovered(app, &tag_id);
     let is_artist = found.kind == ARTIST;
@@ -164,7 +165,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
         focus_btn(icon_btn(icon::DOTS, 16.0, open.clone()), open, 16.0)
     });
-    let tools = container(across![8; dots, found.heart(app)]).align_right(80);
+    let tools = container(across![8; dots, found.heart(app)]).align_right(tools_w);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(FillPortion(7));
     let line = across![16; lead.width(FillPortion(30)), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));

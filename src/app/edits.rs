@@ -10,7 +10,6 @@ const COVER_WAIT: f32 = 2.0;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
 type ItemKey = (usize, Id);
-type StarItems = (Vec<Artist>, Vec<Album>, Vec<Song>);
 type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
 
 pub(super) struct PlaylistEdit {
@@ -358,7 +357,7 @@ impl App {
         self.menu = None;
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
-        let mut items = StarItems::default();
+        let mut items = Trio::default();
         let flags = match kind {
             ARTIST => {
                 let found = ids.iter().map(|id| self.find_artist(id));
@@ -397,7 +396,7 @@ impl App {
         })
     }
 
-    fn star(&mut self, kind: usize, ids: &[Id], on: bool, items: &mut StarItems) {
+    fn star(&mut self, kind: usize, ids: &[Id], on: bool, items: &mut Trio) {
         if ids.is_empty() {
             return;
         }

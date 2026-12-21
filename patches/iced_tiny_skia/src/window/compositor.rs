@@ -124,7 +124,7 @@ impl crate::graphics::Compositor for Compositor {
             .map(|(_, _, layers)| layers);
         let bounds = Rectangle::with_size(viewport.logical_size());
         let current = renderer.layers();
-        let changed = |old| damage::diff(old, current, |layer| vec![layer.bounds], Layer::damage);
+        let changed = |old: &Arc<[Layer]>| Layer::changes(old, current);
         let damage = last.map_or_else(|| vec![bounds], |old| changed(old));
         let shown = match surface.frames.front() {
             _ if age == 1 => damage.clone(),

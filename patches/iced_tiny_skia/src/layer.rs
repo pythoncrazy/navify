@@ -51,6 +51,18 @@ impl Layer {
         [quads, text, images].concat()
     }
 
+    pub fn changes(previous: &[Self], current: &[Self]) -> Vec<Rectangle> {
+        let pairs = previous.iter().zip(current);
+        let head = pairs.take_while(|(old, new)| old.bounds == new.bounds).count();
+        let tail = previous.len().min(current.len()) - head;
+        let [(old, old_end), (new, new_end)] =
+            [previous, current].map(|layers| layers.split_at(layers.len() - tail));
+        let pairs = old.iter().zip(new).take(head).chain(old_end.iter().zip(new_end));
+        let alone = old[head..].iter().chain(&new[head..]);
+        let damage = pairs.flat_map(|(old, new)| Self::damage(old, new));
+        damage.chain(alone.map(|layer| layer.bounds)).collect()
+    }
+
     fn order(&self) -> impl DoubleEndedIterator<Item = usize> {
         [
             !self.quads.is_empty(),

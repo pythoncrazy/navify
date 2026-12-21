@@ -104,14 +104,14 @@ impl Source {
         let format = demux.format_info().short_name;
         let matroska = format == "matroska";
         let in_samples = TimeBase::try_from_recip(rate as u32) == Some(codec.time_base);
-        let edit = probed
-            .filter(|_| format == "isomp4" && in_samples)
-            .and_then(|head| mp4_edit(&head, rate))
-            .zip(codec.frames)
-            .filter(|((delay, len), frames)| *len > 0 && delay < frames)
-            .map(|((delay, len), frames)| (delay, Some(frames.min(delay.saturating_add(len)))));
+        let mp4 = probed.filter(|_| format == "isomp4" && in_samples);
+        let edit = mp4.and_then(|head| mp4_edit(&head, rate)).zip(codec.frames);
+        let edit = edit.filter(|&((delay, len), frames)| len > 0 && delay < frames);
         let has_end_trim = edit.is_some();
-        let (delay, frames) = edit.unwrap_or((codec.delay.into(), codec.frames));
+        let (delay, frames) = match edit {
+            Some(((delay, len), frames)) => (delay, Some(frames.min(delay.saturating_add(len)))),
+            None => (codec.delay.into(), codec.frames),
+        };
         let duration = match frames {
             Some(n) => base.trunc() + n.saturating_sub(delay) as f64 / rate,
             None => f64::from(track.duration),

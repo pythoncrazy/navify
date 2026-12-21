@@ -46,3 +46,31 @@ fn partial_redraw_does_not_darken_the_first_letter() {
             .all(|row| row[..21].iter().all(|p| p.alpha() == 0))
     );
 }
+
+#[test]
+fn a_layer_in_the_middle_damages_only_its_bounds() {
+    use crate::Layer;
+    use crate::core::renderer::Quad;
+    let layer = |x: f32, color: Color| {
+        let bounds = Rectangle::new(Point::new(x, 0.), Size::new(10., 10.));
+        let quad = Quad {
+            bounds,
+            ..Quad::default()
+        };
+        Layer {
+            bounds,
+            quads: vec![(quad, color.into())],
+            images: Vec::new(),
+            text: Vec::new(),
+        }
+    };
+    let (a, b, c) = (layer(0., Color::WHITE), layer(20., Color::WHITE), layer(40., Color::WHITE));
+    let hover = layer(25., Color::BLACK);
+    let old = [a.clone(), b.clone(), c.clone()];
+    let new = [a.clone(), hover.clone(), b.clone(), c.clone()];
+    assert_eq!(Layer::changes(&old, &new), [hover.bounds]);
+    assert_eq!(Layer::changes(&new, &old), [hover.bounds]);
+    let changed = [a.clone(), layer(20., Color::BLACK), c.clone()];
+    assert_eq!(Layer::changes(&old, &changed), [b.bounds; 2]);
+    assert!(Layer::changes(&old, &old).is_empty());
+}

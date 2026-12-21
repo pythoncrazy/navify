@@ -109,28 +109,29 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     });
     let mut swatches: Vec<_> = swatches.filter(|swatch| usable(swatch.0)).collect();
     let most = swatches.iter().map(|swatch| swatch.1).fold(1.0, f32::max);
-    let pairs = |s| LIGHTS.iter().map(move |l| (s, l));
-    let targets = SATURATIONS.iter().flat_map(pairs);
-    let picks = targets.filter_map(|(saturations, lights)| {
-        let fit = |color| {
-            let (_, s, l) = hsl(color);
-            let inside = |v, range: &[f32; 3]| (range[0]..=range[2]).contains(v);
-            (inside(&s, saturations) && inside(&l, lights))
-                .then(|| -0.24 * (s - saturations[1]).abs() - 0.52 * (l - lights[1]).abs())
-        };
-        let fits = swatches.iter().enumerate();
-        let fits = fits.filter_map(|(i, s)| Some((i, fit(s.0)? + 0.24 * s.1 / most)));
-        let best = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1))?.0;
-        Some(swatches.remove(best))
-    });
-    let picks = picks.map(|(color, count)| (color, hsl(color).0, count / area));
-    let picks: Vec<_> = picks.collect();
+    let mut picks = Vec::new();
+    for saturations in &SATURATIONS {
+        for lights in &LIGHTS {
+            let fit = |color| {
+                let (_, s, l) = hsl(color);
+                let inside = |v, range: &[f32; 3]| (range[0]..=range[2]).contains(v);
+                (inside(&s, saturations) && inside(&l, lights))
+                    .then(|| -0.24 * (s - saturations[1]).abs() - 0.52 * (l - lights[1]).abs())
+            };
+            let fits = swatches.iter().enumerate();
+            let fits = fits.filter_map(|(i, s)| Some((i, fit(s.0)? + 0.24 * s.1 / most)));
+            let best = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((best, _)) = best else { continue };
+            let (color, count) = swatches.remove(best);
+            picks.push((color, hsl(color).0, count / area));
+        }
+    }
     let score = |&(color, hue, share): &([u8; 3], f32, f32)| {
-        let near = picks.iter().filter(|pick| {
-            let distance = (pick.1 - hue).abs();
+        let near = picks.iter().filter(|&&(_, other, _)| {
+            let distance = (other - hue).abs();
             distance.min(360.0 - distance) <= 60.0
         });
-        let family: f32 = near.map(|pick| pick.2).sum();
+        let family: f32 = near.map(|&(_, _, share)| share).sum();
         let yellow = chroma(color) > 0 && (36.0..=80.0).contains(&hue);
         f32::from(chroma(color) << 3) / 255.0 + share
             - f32::from(yellow) * 0.8
@@ -139,8 +140,7 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     };
     let scores = picks.iter().rev().map(|pick| (score(pick), pick.0));
     let best = scores.max_by(|a, b| a.0.total_cmp(&b.0));
-    best.map_or(GRAY, |pick| {
-        let [r, g, b] = pick.1.map(|c| c << 3);
-        Color::from_rgb8(r, g, b)
-    })
+    let Some((_, color)) = best else { return GRAY };
+    let [r, g, b] = color.map(|c| c << 3);
+    Color::from_rgb8(r, g, b)
 }

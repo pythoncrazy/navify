@@ -157,12 +157,11 @@ impl Operation<Message> for Focus {
             })),
             (None, Some(row)) => {
                 let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
-                let (in_list, moved) = (false, None);
                 Outcome::Chain(Box::new(Reveal {
                     list,
                     row,
-                    in_list,
-                    moved,
+                    in_list: false,
+                    moved: None,
                 }))
             }
             _ => Outcome::None,

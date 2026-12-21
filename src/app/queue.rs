@@ -34,6 +34,7 @@ pub struct Queue {
 pub(super) struct QueueSave {
     pub(super) seq: u64,
     pub(super) dirty: bool,
+    pub(super) restore: bool,
     pub(super) timer: Timer,
     locks: HashMap<String, Arc<tokio::sync::Mutex<u64>>>,
 }
@@ -41,7 +42,7 @@ pub(super) struct QueueSave {
 impl QueueSave {
     pub(super) fn cancel(&mut self) {
         self.seq += 1;
-        (self.timer, self.dirty) = (None, false);
+        (self.timer, self.dirty, self.restore) = (None, false, false);
     }
 }
 
@@ -342,7 +343,7 @@ impl App {
             let _saved = lock.lock().await;
             let id = s.server.id.clone();
             let order = off(move || read_snapshot::<(u64, Vec<u32>)>("order", &id, 0)).await;
-            Ok((s.play_queue().await?, order.map(|saved| saved.data)))
+            anyhow::Ok((s.play_queue().await?, order.map(|saved| saved.data)))
         };
         type Saved = ((Vec<Song>, usize, u64), Option<(u64, Vec<u32>)>);
         let set = move |a: &mut App, ((songs, index, position), order): Saved| {
@@ -366,6 +367,13 @@ impl App {
             }
             Some(a.about())
         };
-        self.call(load, "Could not restore the play queue.", set)
+        self.ask(load, move |a, saved| {
+            let away = saved.as_ref().err().and_then(error_kind);
+            a.saving.restore = away == Some(std::io::ErrorKind::NotConnected);
+            match saved {
+                Ok(saved) => set(a, saved),
+                Err(e) => Some(a.toast(&format!("Could not restore the play queue. {e:#}"))),
+            }
+        })
     }
 }

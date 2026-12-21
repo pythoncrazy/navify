@@ -114,14 +114,16 @@ mod platform {
 pub fn spawn(tx: UnboundedSender<Message>) -> mpsc::Sender<bool> {
     let (switch, changes) = mpsc::channel::<bool>();
     let run = move || {
-        let mut held = None;
+        let (mut held, mut shown) = (None, String::new());
         for on in changes {
             if !on {
                 held = None;
             } else if held.is_none() {
                 let result = hold().inspect_err(|e| {
                     let text = format!("Could not keep the computer awake. {e}");
-                    let _ = tx.send(task(move |app| app.toast(&text)));
+                    if std::mem::replace(&mut shown, text.clone()) != text {
+                        let _ = tx.send(task(move |app| app.toast(&text)));
+                    }
                 });
                 held = result.ok();
             }

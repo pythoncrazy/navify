@@ -20,9 +20,12 @@ pub(super) struct Renewal {
 pub(super) trait Reply<T>: Future<Output = anyhow::Result<T>> + Send + 'static {}
 impl<T, F: Future<Output = anyhow::Result<T>> + Send + 'static> Reply<T> for F {}
 
+pub(super) fn error_kind(e: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    e.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+}
+
 pub(super) fn is_expired(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<std::io::Error>()
-        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    error_kind(e) == Some(std::io::ErrorKind::PermissionDenied)
 }
 
 pub(super) fn reply(s: Session, done: impl FnOnce(&mut App) -> Effect + Send + 'static) -> Message {

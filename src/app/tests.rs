@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::api::{Server, parse};
@@ -1013,6 +1013,18 @@ async fn a_resume_after_a_playback_error_keeps_the_listened_time() {
 }
 
 #[tokio::test]
+async fn a_server_error_in_place_of_audio_shows_the_server_message() {
+    let mut a = test_app();
+    let _ = a.update(Message::Play(songs("ab"), 0, String::new(), 0.0));
+    let body = json!({"subsonic-response": {"status": "failed",
+        "error": {"code": 70, "message": "Song not found"}}});
+    let _ = a.audio_event(0, navify_audio::Event::Failed("b".into(), body.to_string()));
+    let toast = a.toast.map(|(_, text)| text);
+    let note = "Playback failed. The server reported error 70: Song not found";
+    assert_eq!(toast.as_deref(), Some(note));
+}
+
+#[tokio::test]
 async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
     let mut a = test_app();
     a.cfg.settings.scrobble = true;
@@ -1078,6 +1090,30 @@ async fn an_album_from_the_index_stays_after_a_failed_load() {
     let _ = a.update(Message::Loaded("album:x".into(), 0, Err("down".into())));
     let page = a.data::<AlbumPage>("album:x");
     assert!(page.is_some_and(|p| p.1.len() == 1) && a.toast.is_some());
+}
+
+#[tokio::test]
+async fn a_queue_restore_that_failed_runs_again_when_the_server_answers() {
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let away = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(away, false);
+    let t = a.restore();
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert!(a.queue.is_empty());
+    let url = serve(|_| {
+        let queue = json!({"entry": [{"id": "a"}], "current": "a"});
+        let reply = json!({"subsonic-response": {"status": "ok", "playQueue": queue}});
+        ("200 OK", reply.to_string())
+    });
+    a.session.as_mut().expect("a session").server.url = url;
+    let t = a.update(Message::Loaded(
+        "lib".into(),
+        0,
+        Ok(Arc::new(Lib::default())),
+    ));
+    drain_all(&mut a, t, |a| !a.queue.is_empty()).await;
+    assert_eq!(queue(&a), "a");
 }
 
 #[tokio::test]
@@ -2212,18 +2248,33 @@ fn a_song_without_an_artist_id_shows_its_artist() {
     );
 }
 
+fn param(head: &str, key: &str) -> usize {
+    let value = head.split(&format!("{key}=")).nth(1).expect("a parameter");
+    let digits = value.split(|c: char| !c.is_ascii_digit()).next();
+    digits.and_then(|n| n.parse().ok()).expect("a number")
+}
+
+fn rows_in(head: &str, rows: &[Value]) -> Value {
+    let end = param(head, "_end").min(rows.len());
+    json!(rows[param(head, "_start").min(end)..end])
+}
+
+fn scan_status(scan: &str) -> Value {
+    let status = json!({"scanning": false, "lastScan": scan});
+    json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+}
+
 #[tokio::test]
 async fn the_index_takes_new_plays_and_ratings_from_the_server() {
     let url = serve(|head| {
+        let plays = [
+            json!({"id": "a", "playCount": 7, "playDate": "2"}),
+            json!({"id": "b", "playDate": "1"}),
+        ];
         let reply = match head {
-            _ if head.contains("getScanStatus") => {
-                let status = json!({"scanning": false, "lastScan": "S"});
-                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
-            }
-            _ if head.contains("play_date") => {
-                json!([{"id": "a", "playCount": 7, "playDate": "2"}, {"id": "b", "playDate": "1"}])
-            }
-            _ => json!([{"id": "b", "rating": 4, "ratedAt": "2"}]),
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("play_date") => rows_in(head, &plays),
+            _ => rows_in(head, &[json!({"id": "b", "rating": 4, "ratedAt": "2"})]),
         };
         ("200 OK", reply.to_string())
     });
@@ -2248,14 +2299,11 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
 async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
     let url = serve(|head| {
         let reply = match head {
-            _ if head.contains("getScanStatus") => {
-                let status = json!({"scanning": false, "lastScan": "S"});
-                json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
-            }
-            _ if head.contains("rated_at") && head.contains("_start=0") => {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("rated_at") => {
                 let rows = [("b", 4, "2"), ("c", 2, "1")]
                     .map(|(id, rating, at)| json!({"id": id, "rating": rating, "ratedAt": at}));
-                json!(rows[..either(head.contains("_end=20"), 2, 1)])
+                rows_in(head, &rows)
             }
             _ => json!([]),
         };
@@ -2272,6 +2320,36 @@ async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
     assert_eq!(ratings, [0, 4, 2]);
     a.session.as_mut().expect("a session").server.native = false;
     assert!(a.check_index().is_none());
+}
+
+#[tokio::test]
+async fn an_index_check_with_no_new_plays_or_ratings_asks_for_one_row_of_each() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        let row = json!({"id": "a", "playDate": "2", "ratedAt": "2"});
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ => {
+                log.lock().expect("the request log").push(line);
+                rows_in(head, &vec![row; 30])
+            }
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.catalog = Some(Catalog::new(
+        "S\n2\n2".into(),
+        (vec![], vec![], songs("abc")),
+    ));
+    let t = a.check_index();
+    drain(&mut a, t, |_| false).await;
+    let asked = asked.lock().expect("the request log");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let one_row = |line: &String| param(line, "_start") == 0 && param(line, "_end") == 1;
+    assert!(asked.iter().all(one_row), "{asked:?}");
+    assert_eq!(a.catalog.as_ref().map(|c| &*c.marks), Some("S\n2\n2"));
 }
 
 #[tokio::test]
@@ -2560,6 +2638,17 @@ async fn an_expired_session_during_the_index_check_checks_the_index_again() {
     let t = a.check_index();
     drain(&mut a, t, |a| !a.renewal.keys.is_empty()).await;
     assert!(a.toast.is_none() && a.renewal.keys == ["lib"]);
+    assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
+}
+
+#[tokio::test]
+async fn an_index_check_that_the_network_stopped_runs_again_at_the_next_library_load() {
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let away = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(away, true);
+    let t = a.check_index();
+    drain(&mut a, t, |a| a.toast.is_some()).await;
     assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
 }
 
@@ -3235,6 +3324,22 @@ fn a_menu_and_its_submenu_stay_in_a_small_window() {
 }
 
 #[test]
+fn the_volume_bar_stays_in_a_narrow_window_at_a_large_zoom() {
+    use crate::theme::icon::{FULL, VOL2};
+    for zoom in [1.0, 1.25, 1.5] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        (a.queue, a.index, a.volume) = (songs("a").into(), 0, 0.8);
+        let mut ui = window_ui(&a);
+        let mut at = |glyph: char| ui.find(glyph.to_string()).expect("a button").bounds();
+        let (mute, full) = (at(VOL2), at(FULL));
+        let bar = full.x - mute.x - 32.0 - 8.0;
+        assert!(bar >= 16.0, "{zoom} {mute:?} {full:?}");
+        assert!(full.x + 24.0 <= a.view_size().0 - 8.0, "{zoom} {full:?}");
+    }
+}
+
+#[test]
 fn a_long_device_name_stays_in_the_connect_panel() {
     use iced_test::selector::Candidate;
     let mut a = test_app();
@@ -3616,6 +3721,21 @@ async fn covers_that_share_a_file_load_it_with_one_request() {
     };
     drain_all(&mut a, load, |a| done(a) && a.covers.want.is_empty()).await;
     assert_eq!(ASKED.load(Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_cover_that_fails_while_the_server_is_away_loads_when_it_shows_again() {
+    let _disk = DISK.lock().await;
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "away".into();
+    let key = [("al#h".into(), 128)];
+    let load = a.want_covers(&key);
+    drain_all(&mut a, load, |a| a.covers.want.is_empty()).await;
+    assert!(a.toast.is_some() && a.covers.failed.is_empty());
+    assert!(a.want_covers(&key).is_some());
 }
 
 #[tokio::test]
@@ -5192,4 +5312,94 @@ fn the_recently_played_tab_does_not_say_that_it_is_empty_while_it_loads() {
     assert!(window_ui(&a).find("You did not play a track.").is_err());
     loaded(&mut a, "songs:recent", (Vec::<Song>::new(), 0usize));
     assert!(window_ui(&a).find("You did not play a track.").is_ok());
+}
+
+#[test]
+fn a_followed_artist_row_in_the_search_list_shows_the_full_follow_button() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x"}));
+    let artist: Artist = item(json!({"id": "ar", "name": "xylo", "starred": true}));
+    put(
+        &mut a,
+        "search:x",
+        (vec![artist], Vec::<Album>::new(), vec![found]),
+    );
+    let full = crate::theme::width("Following", 14.0, iced::font::Weight::Bold);
+    for hover in [None, Some("search:x#m0".to_string())] {
+        a.hover = hover.clone();
+        let mut ui = window_ui(&a);
+        let pill = ui.find("Following").expect("the follow button").bounds();
+        assert!(pill.width >= full.floor(), "{hover:?} {pill:?} {full}");
+    }
+}
+
+#[tokio::test]
+async fn alt_with_a_list_key_in_a_text_field_does_not_change_the_selected_songs() {
+    use iced::keyboard::key::{Code, Named};
+    let mut a = playlist_app(().into());
+    send(&mut a, [key("C+A")]);
+    for named in [Named::Backspace, Named::Delete, Named::Enter] {
+        let code = match named {
+            Named::Backspace => Code::Backspace,
+            Named::Delete => Code::Delete,
+            _ => Code::Enter,
+        };
+        let captured = iced::event::Status::Captured;
+        let event = key_event(
+            &Key::Named(named),
+            Physical::Code(code),
+            Modifiers::ALT,
+            false,
+            captured,
+        );
+        if let Some(message) = event {
+            send(&mut a, [message]);
+        }
+    }
+    assert_eq!(rows(&a, MIX), "abc");
+    assert!(a.queue.is_empty());
+}
+
+#[tokio::test]
+async fn enter_plays_nothing_after_a_control_click_clears_the_selection() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav("album:x".into()));
+    put(&mut a, "album:x", (Album::default(), songs("abc")));
+    let click = |mods| act(move |a| a.pick("album:x".into(), 1, mods));
+    send(
+        &mut a,
+        [click(Modifiers::empty()), click(Modifiers::COMMAND)],
+    );
+    assert!(a.picked.is_empty());
+    send(&mut a, [key("Enter")]);
+    assert!(a.queue.is_empty());
+}
+
+#[test]
+fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 800.0);
+    let route = "discography:ar";
+    let _ = a.update(Message::Nav(route.into()));
+    let album: Album = item(json!({"id": "al", "name": "Long", "songCount": 40}));
+    put(
+        &mut a,
+        "artist:ar",
+        (item::<Artist>(json!({"id": "ar"})), vec![album.clone()]),
+    );
+    let tracks: Vec<Song> = (0..40).map(|n| song(&format!("s{n}"))).collect();
+    put(&mut a, "album:al", (album, tracks));
+    let _ = a.update(act(|a| a.pick("album:al".into(), 0, Modifiers::empty())));
+    let down = || Message::Arrow(false, Modifiers::empty());
+    send(&mut a, [(); 30].map(|()| down()));
+    let (offset, height) = a.scroll();
+    assert!(offset > 0.0 && offset == a.at.get(), "{offset}");
+    let first = a.scroll();
+    send(&mut a, [down()]);
+    let step = a.scroll().0 - first.0;
+    assert!(step > 0.0 && step <= a.row_h(), "{step}");
+    let up = || Message::Arrow(true, Modifiers::empty());
+    send(&mut a, [(); 31].map(|()| up()));
+    assert!(a.scroll().0 < offset - height / 2.0, "{:?}", a.scroll());
 }
