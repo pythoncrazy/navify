@@ -410,13 +410,12 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         None => recent.first().map_or(GREY, |a| head_color(app, &a.cover)),
     };
     let (per_line, size, gap) = home_tiles(app);
-    let lines = tiles.len().div_ceil(per_line);
+    let line_count = tiles.len().div_ceil(per_line);
     let mut tiles = tiles.into_iter().map(|tile| home_tile(app, tile, size));
-    let lines = (0..lines).map(|_| {
+    let lines = (0..line_count).map(|_| {
         let line = Row::with_children(tiles.by_ref().take(per_line));
         line.spacing(gap).into()
     });
-    let mut y = PAD + lines.len() as f32 * (size.height + gap) - gap + 16.0 + SPACING;
     let tiles = Column::with_children(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
     let (columns, width) = app.grid();
@@ -430,17 +429,17 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     });
     let own = playlists.iter().take(columns);
     let own: Cards = Box::new(own.map(|p| playlist_card(app, p)));
-    let shelves = albums.chain([("Your playlists", None, own)]);
-    let shelves = shelves.map(|(title, all, cards)| {
+    let mut body = down![SPACING; tiles];
+    let mut shelf_y = PAD + line_count as f32 * (size.height + gap) - gap + 16.0 + SPACING;
+    for (title, all, cards) in albums.chain([("Your playlists", None, own)]) {
         let height = either(cards.len() == 0, 0.0, full_height);
-        let is_near = near.contains(&y);
-        y += height + SPACING;
-        match is_near {
-            true => shelf(title, all, cards),
-            false => Space::new().height(height).into(),
-        }
-    });
-    let body = down![SPACING; tiles].extend(shelves);
+        body = if near.contains(&shelf_y) {
+            body.push(shelf(title, all, cards))
+        } else {
+            body.push(Space::new().height(height))
+        };
+        shelf_y += height + SPACING;
+    }
     let top = theme::dim(theme::limit(color, theme::HEAD));
     Some(fade(top, 256.0, body.padding([PAD, 16.0])))
 }
