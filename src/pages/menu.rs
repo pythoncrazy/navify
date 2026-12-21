@@ -211,7 +211,7 @@ fn user_items(app: &App) -> Items {
         page("Settings", "settings"),
     ];
     items.extend(others.map(|s| {
-        let label = format!("Switch to {}", s.name);
+        let label = format!("Switch to {} on {}", s.user, s.name);
         item(None, label, Message::UseServer(s.id.clone()))
     }));
     items.push(item(None, "Log out", Message::LogOut));

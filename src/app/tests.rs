@@ -4115,3 +4115,23 @@ async fn a_song_on_a_new_server_gets_its_own_scrobble_state() {
     let _ = a.update(Message::Toggle);
     assert!(a.playing && !a.listening.sent && a.listening.heard < 1.0);
 }
+
+#[tokio::test]
+async fn the_user_menu_names_the_user_of_each_other_server() {
+    let mut a = test_app();
+    let server = |id: &str, user: &str| Server {
+        id: id.into(),
+        name: "music.example".into(),
+        user: user.into(),
+        ..Default::default()
+    };
+    a.cfg.servers = vec![server("x", "me"), server("a", "alice"), server("b", "bob")];
+    a.cfg.active = Some("x".into());
+    let menu = Menu::default();
+    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0).0);
+    for user in ["alice", "bob"] {
+        let label = format!("Switch to {user} on music.example");
+        ui.find(label.as_str())
+            .expect("a menu item for each server");
+    }
+}
