@@ -1,6 +1,7 @@
 use super::*;
 use std::io::{ErrorKind, Read};
 
+use reqwest::Response;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::*;
 use symphonia::core::errors::{Error, SeekErrorKind};
@@ -64,7 +65,6 @@ impl Source {
             url.query_pairs_mut()
                 .append_pair("timeOffset", &(offset as u32).to_string());
         }
-        let mut tasks = JoinSet::new();
         let remote = Remote {
             net: net.clone(),
             http: io.1.clone(),
@@ -78,25 +78,7 @@ impl Source {
             return Source::try_open(track, io, at, net);
         }
         track.transcoded = no_ranges;
-        tasks.spawn(remote.clone().fetch(response));
-        let http = |tasks| Http {
-            net: net.clone(),
-            pos: 0,
-            _tasks: Arc::new(tasks),
-        };
-        let mut head = Vec::new();
-        http(JoinSet::new()).take(64).read_to_end(&mut head)?;
-        remote.fetch_tail(&head, &mut tasks);
-        let ogg = head.starts_with(b"OggS");
-        net.buffer().probed = Some(Vec::new());
-        let http = http(tasks);
-        let stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
-        let mut demux: Box<dyn FormatReader> = if ogg {
-            Box::new(Ogg::new(stream)?)
-        } else {
-            let probe = symphonia::default::get_probe();
-            probe.probe(&Hint::new(), stream, Default::default(), Default::default())?
-        };
+        let (http, mut demux) = open_demux(remote, response)?;
         let codec = Codec::new(&*demux)?;
         let rate = codec.rate;
         let base = if track.transcoded { f64::from(at) } else { 0.0 };
@@ -384,6 +366,28 @@ impl Source {
         self.converted.drain(..drop * 2);
         Ok(true)
     }
+}
+
+fn open_demux(remote: Remote, response: Response) -> Res<(Http, Box<dyn FormatReader>)> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(remote.clone().fetch(response));
+    let http = |tasks| Http {
+        net: remote.net.clone(),
+        pos: 0,
+        _tasks: Arc::new(tasks),
+    };
+    let mut head = Vec::new();
+    http(JoinSet::new()).take(64).read_to_end(&mut head)?;
+    remote.fetch_tail(&head, &mut tasks);
+    remote.net.buffer().probed = Some(Vec::new());
+    let http = http(tasks);
+    let stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
+    if head.starts_with(b"OggS") {
+        return Ok((http, Box::new(Ogg::new(stream)?)));
+    }
+    let probe = symphonia::default::get_probe();
+    let demux = probe.probe(&Hint::new(), stream, Default::default(), Default::default())?;
+    Ok((http, demux))
 }
 
 fn mp4_edit(head: &[u8], rate: f64) -> Option<(u64, u64)> {
