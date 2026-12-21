@@ -255,7 +255,8 @@ pub fn queue_panel(app: &App) -> El<'_> {
         let songs: Vec<_> = recent(app).collect();
         let row = |n: usize| queue_row(app, songs[n], None, width);
         let none = || note("You did not play a track.", 14.0, 8);
-        down![0; queue_rows(app, 0.0, songs.len(), row), songs.is_empty().then(none)]
+        let empty = songs.is_empty() && !app.pending.contains("songs:recent#0");
+        down![0; queue_rows(app, 0.0, songs.len(), row), empty.then(none)]
     } else {
         queue_list(app, width)
     };

@@ -5179,3 +5179,17 @@ async fn add_to_queue_adds_all_songs_of_a_filtered_playlist() {
     let _ = a.update(Message::PlayPage(MIX.into(), 2));
     assert_eq!(queue(&a), "bab");
 }
+
+#[test]
+fn the_recently_played_tab_does_not_say_that_it_is_empty_while_it_loads() {
+    let mut a = server_app("http://127.0.0.1:9".into(), true);
+    let _ = a.update(Message::Panel(panel::QUEUE));
+    let _ = a.update(task(|a| {
+        a.recent_tab = true;
+        a.panel_changed()
+    }));
+    assert!(a.pending.contains("songs:recent#0"));
+    assert!(window_ui(&a).find("You did not play a track.").is_err());
+    loaded(&mut a, "songs:recent", (Vec::<Song>::new(), 0usize));
+    assert!(window_ui(&a).find("You did not play a track.").is_ok());
+}
