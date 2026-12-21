@@ -72,12 +72,16 @@ impl App {
     }
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
-        if let Some(action) = self.recording.take() {
-            if fixed(&combo) {
-                return None;
-            }
+        if repeat && self.recorded == combo {
+            return None;
+        }
+        self.recorded.clear();
+        if let Some(action) = self.recording.take()
+            && !fixed(&combo)
+        {
             let taken = KEYS.iter().filter(|k| self.binding(k.0) == combo);
             let taken: Vec<_> = taken.map(|k| (k.0.into(), String::new())).collect();
+            self.recorded.clone_from(&combo);
             let keys = &mut self.cfg.settings.keys;
             keys.extend(taken);
             keys.insert(action.into(), combo);

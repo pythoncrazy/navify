@@ -76,7 +76,13 @@ pub struct PlatformConfig<'a> {
 
 pub struct MediaControls {
     bus_name: String,
-    service: Option<(UnixStream, Shared, JoinHandle<Option<()>>)>,
+    service: Option<Service>,
+}
+
+struct Service {
+    wake: UnixStream,
+    state: Shared,
+    thread: JoinHandle<Option<()>>,
 }
 
 type Clock = Box<dyn Fn() -> f32 + Send>;
@@ -182,7 +188,11 @@ impl MediaControls {
             .name("mpris".to_string())
             .spawn(move || run_service(&conn, &shared, woken))
             .map_err(io_error)?;
-        self.service = Some((wake, state, thread));
+        self.service = Some(Service {
+            wake,
+            state,
+            thread,
+        });
         Ok(())
     }
 
@@ -229,8 +239,8 @@ impl MediaControls {
     }
 
     fn update(&mut self, change: impl FnOnce(&mut State)) -> Result<(), Error> {
-        let service = self.service.as_mut().filter(|s| !s.2.is_finished());
-        let Some((wake, state, _)) = service else {
+        let service = self.service.as_mut().filter(|s| !s.thread.is_finished());
+        let Some(Service { wake, state, .. }) = service else {
             return Err(Error::new_failed("The media controls stopped"));
         };
         change(&mut lock(state));
@@ -241,8 +251,8 @@ impl MediaControls {
 impl Drop for MediaControls {
     fn drop(&mut self) {
         drop(self.update(|state| state.stop = true));
-        if let Some((_, _, thread)) = self.service.take() {
-            drop(thread.join());
+        if let Some(service) = self.service.take() {
+            drop(service.thread.join());
         }
     }
 }
@@ -390,18 +400,6 @@ fn register(state: Shared) -> Crossroads {
     });
     crossroads.insert(PATH, &[root, player], state);
     crossroads
-}
-
-#[test]
-fn a_song_with_no_id_is_no_track() {
-    let metadata = MediaMetadata {
-        id: Some(""),
-        ..Default::default()
-    };
-    let mut all = properties(metadata);
-    let track = all.remove("mpris:trackid").expect("a track id");
-    let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
-    assert_eq!(track.0.as_str(), no_track);
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use super::pool::POOL;
 use super::{Album, Artist, Genre, Info, Lyrics, Playlist, Session, Song, Trio};
 
 const ALL_ROWS_PAGE: usize = 5000;
+const DAY_SECS: u64 = 86400;
 
 type Paged<T> = Result<(Vec<T>, usize)>;
 
@@ -68,18 +69,18 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
     id: fn(&T) -> &str,
 ) -> Paged<T> {
     let mut rows = Vec::new();
-    let mut first_ids = HashSet::new();
-    let mut expected = 0;
+    let mut page_starts = HashSet::new();
+    let mut known_total = 0;
     loop {
         let at = start + rows.len();
         let wanted = limit.map_or(ALL_ROWS_PAGE, |limit| limit - rows.len());
         let (mut page, total) = load(at, wanted).await?;
         if total > 0 {
-            expected = total;
+            known_total = total;
         }
         let Some(first) = page.first() else {
             ensure!(
-                limit.is_some() || at >= expected,
+                limit.is_some() || at >= known_total,
                 "The server did not return all the rows."
             );
             return Ok((rows, at));
@@ -88,7 +89,7 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
         let full = limit.is_some() && (total > 0 || page.len() >= wanted);
         let done = last || full;
         if !rows.is_empty() || !done {
-            let new = first_ids.insert(id(first).to_owned());
+            let new = page_starts.insert(id(first).to_owned());
             ensure!(new, "The server repeated a page.");
         }
         if limit.is_some() {
@@ -276,7 +277,7 @@ impl Session {
             Ok::<_, anyhow::Error>((total, at.unwrap_or_default().into()))
         };
         let mut seen = try_join_all(["song", "album", "artist"].map(newest)).await?;
-        let day = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86400;
+        let day = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / DAY_SECS;
         seen.push((day as usize, "".into()));
         Ok(seen)
     }

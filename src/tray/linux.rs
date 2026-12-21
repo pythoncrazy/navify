@@ -35,10 +35,6 @@ fn serve(conn: Connection, tx: Sender) -> Tray {
     crossroads.insert("/StatusNotifierItem", &[icon], tx.clone());
     let menu = crossroads.register("com.canonical.dbusmenu", add_menu);
     crossroads.insert("/Menu", &[menu], tx.clone());
-    let announce = move |conn: &Connection| {
-        let call = Packet::new_method_call(WATCHER, ROOT, WATCHER, "RegisterStatusNotifierItem");
-        conn.send(call.expect("the D-Bus names are valid").append1(&name))
-    };
     let hosts = [
         "StatusNotifierHostRegistered",
         "StatusNotifierHostUnregistered",
@@ -51,21 +47,16 @@ fn serve(conn: Connection, tx: Sender) -> Tray {
     let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", WAIT);
     let (has_host,): (bool,) = bus.method_call(BUS, "NameHasOwner", (WATCHER,))?;
     if has_host {
-        announce(&conn).map_err(|()| anyhow!("Cannot register the tray icon."))?;
+        announce(&conn, &name).map_err(|()| anyhow!("Cannot register the tray icon."))?;
     }
-    let hosted = |conn: &Connection| {
-        let watcher = conn.with_proxy(WATCHER, ROOT, WAIT);
-        let hosted = watcher.get(WATCHER, "IsStatusNotifierHostRegistered");
-        hosted.unwrap_or_else(|e: dbus::Error| e.name() != Some(NO_OWNER))
-    };
     let host = tx.clone();
     let host_changed = move |signal: Packet, conn: &Connection| {
         let owner = signal.read3::<&str, &str, &str>().ok();
-        let owner = owner.map(|(_, _, new)| !new.is_empty());
-        if owner == Some(true) {
-            let _ = announce(conn);
+        let watcher_started = owner.map(|(_, _, new)| !new.is_empty());
+        if watcher_started == Some(true) {
+            let _ = announce(conn, &name);
         }
-        let has_host = owner != Some(false) && hosted(conn);
+        let has_host = watcher_started != Some(false) && hosted(conn);
         host.send(task(move |app| app.tray_host_changed(has_host)))
             .is_ok()
     };
@@ -88,6 +79,17 @@ fn serve(conn: Connection, tx: Sender) -> Tray {
     };
     std::thread::Builder::new().name("tray".into()).spawn(run)?;
     Ok((Box::new(()), has_host))
+}
+
+fn announce(conn: &Connection, name: &str) -> Result<u32, ()> {
+    let call = Packet::new_method_call(WATCHER, ROOT, WATCHER, "RegisterStatusNotifierItem");
+    conn.send(call.expect("the D-Bus names are valid").append1(name))
+}
+
+fn hosted(conn: &Connection) -> bool {
+    let watcher = conn.with_proxy(WATCHER, ROOT, WAIT);
+    let hosted = watcher.get(WATCHER, "IsStatusNotifierHostRegistered");
+    hosted.unwrap_or_else(|e: dbus::Error| e.name() != Some(NO_OWNER))
 }
 
 fn add_icon(b: &mut IfaceBuilder<Sender>) {

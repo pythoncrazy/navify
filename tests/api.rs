@@ -555,3 +555,56 @@ async fn an_address_without_a_scheme_tells_how_to_use_http() {
     let e = e.expect_err("an error");
     assert!(e.to_string().contains("http://"), "{e}");
 }
+
+#[tokio::test]
+async fn a_navidrome_login_uses_the_native_credentials() {
+    let url = serve(|path| match path.split('?').next().unwrap_or_default() {
+        "/rest/ping" => {
+            let pong = json!({"status": "ok", "type": "navidrome", "openSubsonic": true});
+            ok(&json!({"subsonic-response": pong}).to_string())
+        }
+        "/rest/getOpenSubsonicExtensions" => {
+            let ext = json!([{"name": "formPost"}, {"name": "songLyrics"}]);
+            let body = json!({"status": "ok", "openSubsonicExtensions": ext});
+            ok(&json!({"subsonic-response": body}).to_string())
+        }
+        "/auth/login" => {
+            ok(r#"{"subsonicSalt": "salt", "subsonicToken": "token", "token": "jwt"}"#)
+        }
+        _ => ok("{}"),
+    });
+    let s = Session::login(&url, " u ", "p").await.expect("a login");
+    let server = &s.server;
+    assert_eq!(
+        (server.url.as_str(), server.user.as_str()),
+        (url.as_str(), "u")
+    );
+    let credentials = [&server.salt, &server.token, &server.jwt];
+    assert_eq!(credentials, ["salt", "token", "jwt"]);
+    assert!(server.native && s.jwt() == "jwt");
+    assert_eq!(server.ext, ["formPost", "songLyrics"]);
+}
+
+#[tokio::test]
+async fn a_refused_navidrome_login_shows_the_server_message() {
+    let url = serve(|path| match path {
+        "/auth/login" => {
+            let body = r#"{"message": "Wrong password."}"#;
+            ok(body).replacen("200 OK", "401 Unauthorized", 1)
+        }
+        _ => ok(r#"{"subsonic-response": {"status": "ok", "type": "navidrome"}}"#),
+    });
+    let e = Session::login(&url, "u", "p").await.map(drop);
+    assert_eq!(e.expect_err("an error").to_string(), "Wrong password.");
+}
+
+#[test]
+fn a_new_login_without_the_native_api_uses_only_subsonic() {
+    let mut session = Session::new(Server {
+        native: true,
+        jwt: "old".into(),
+        ..Default::default()
+    });
+    session.renew(Server::default());
+    assert!(!session.server.native && session.jwt().is_empty());
+}

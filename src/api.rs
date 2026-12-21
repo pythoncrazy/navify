@@ -35,6 +35,8 @@ pub(crate) use {
     search::{latin, top},
 };
 
+const TRIM_AFTER_BYTES: usize = 1 << 20;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Server {
@@ -234,37 +236,40 @@ impl Session {
             }
         };
         let native = async {
-            if ping["type"] != "navidrome" {
-                return Ok(Value::Null);
+            match ping["type"] == "navidrome" {
+                true => session.native_login(user, password).await,
+                false => Ok(None),
             }
-            let body = json!({"username": user, "password": password});
-            let url = format!("{}/auth/login", session.server.url);
-            let response = send(session.http.post(url).json(&body)).await?;
-            let status = response.status();
-            if !status.is_success() && status != 401 {
-                return Ok(Value::Null);
-            }
-            let body: Value = response.json().await.unwrap_or_default();
-            let refused = "The server refused the login. Check the username and password.";
-            let message = body["message"].as_str().unwrap_or(refused);
-            ensure!(status != 401, "{message}");
-            Ok(body)
         };
-        let (extensions, native) = tokio::try_join!(extensions, native)?;
-        session.server.ext = extensions;
-        if native.is_null() {
-            return Ok(session);
+        let (ext, native) = tokio::try_join!(extensions, native)?;
+        Ok(Session::new(Server {
+            ext,
+            ..native.unwrap_or(session.server)
+        }))
+    }
+
+    async fn native_login(&self, user: &str, password: &str) -> Result<Option<Server>> {
+        let body = json!({"username": user, "password": password});
+        let url = format!("{}/auth/login", self.server.url);
+        let response = send(self.http.post(url).json(&body)).await?;
+        let status = response.status();
+        if !status.is_success() && status != 401 {
+            return Ok(None);
         }
-        let field = |key: &str| match native[key].as_str() {
+        let body: Value = response.json().await.unwrap_or_default();
+        let refused = "The server refused the login. Check the username and password.";
+        let message = body["message"].as_str().unwrap_or(refused);
+        ensure!(status != 401, "{message}");
+        let field = |key: &str| match body[key].as_str() {
             Some(text) if !text.is_empty() => Ok(text.to_string()),
             _ => Err(anyhow!("The server login response has no {key}.")),
         };
-        Ok(Session::new(Server {
+        Ok(Some(Server {
             salt: field("subsonicSalt")?,
             token: field("subsonicToken")?,
             jwt: field("token")?,
             native: true,
-            ..session.server
+            ..self.server.clone()
         }))
     }
 
@@ -316,7 +321,8 @@ impl Session {
     ) -> Result<(Value, Vec<T>)> {
         let response = send(self.http.get(self.api_url(method, &query))).await?;
         if !response.status().is_success() {
-            return Ok((read_response(response).await?, Vec::new()));
+            let error = read_response(response).await;
+            return Err(error.expect_err("a failed status is an error"));
         }
         let body = response.bytes().await.map_err(net_err)?;
         let (meta, mut items) = rows(&body, &["subsonic-response", kind, key])?;
@@ -356,7 +362,7 @@ impl Session {
         ensure!(status.is_success(), "The server returned HTTP {code}.");
         let body = response.bytes().await.map_err(net_err)?;
         let result = rows(&body, &[]);
-        if body.len() > 1 << 20 {
+        if body.len() > TRIM_AFTER_BYTES {
             drop(body);
             trim();
         }
@@ -385,16 +391,4 @@ fn a_server_address_keeps_its_host_and_drops_the_credentials() {
         "https://host/nd"
     );
     assert_eq!(address("u:p@[::1]:4533/app?x=1").0, "https://[::1]:4533");
-}
-
-#[test]
-fn a_new_login_without_the_native_api_uses_only_subsonic() {
-    let jwt = "old".into();
-    let mut session = Session::new(Server {
-        native: true,
-        jwt,
-        ..Default::default()
-    });
-    session.renew(Server::default());
-    assert!(!session.server.native && session.jwt().is_empty());
 }

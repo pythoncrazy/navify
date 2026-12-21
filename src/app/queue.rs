@@ -76,7 +76,7 @@ impl Queue {
         let n = self.len();
         Arc::make_mut(self.order.get_or_insert_with(|| Arc::new(range(n))))
     }
-    fn row(&self, i: usize) -> Option<usize> {
+    pub(super) fn row(&self, i: usize) -> Option<usize> {
         let order = self.order.as_deref();
         order.map_or(Some(i), |order| Some(*order.get(i)? as usize))
     }
@@ -199,7 +199,7 @@ impl App {
         move |s| {
             let texts = [&*s.title, &s.artist, &s.album, &s.genre];
             let skipped = |word: &String| texts.iter().any(|text| contains(text, word));
-            !s.is_dir && !words.iter().any(skipped)
+            !s.is_dir && (!s.url.is_empty() || !words.iter().any(skipped))
         }
     }
 
@@ -284,7 +284,6 @@ impl App {
     }
 
     fn queue_edited(&mut self) -> Effect {
-        self.queue_rest = None;
         if self.play_stop.is_some() {
             self.replace_play();
         }

@@ -814,17 +814,20 @@ def case_move():
         *PARK, "sleep", 0.3)
     wait_pixels(first, moved)
     assert one_color("1x400+966+240"), "A row is lit without the pointer."
-    ids = [f"s{i}" for i in range(100)]
+    ids = [f"s{i}" for i in range(TOTAL_SONGS)]
     ids.insert(4, ids.pop(2))
-    check_late_songs((["s1"], writes[0][6], ids))
+    check_late_songs((["s1"], writes[0][6], ids), [0, 1700, 3400, 5003])
 
 
-def check_late_songs(expected):
+def check_late_songs(expected, loaded=(0,)):
     complete.set()
     assert replied.wait(5)
+    limit = time.monotonic() + 5
+    while len(pages) < len(loaded) and time.monotonic() < limit:
+        time.sleep(0.05)
     time.sleep(0.55)
     quit_app()
-    assert pages == [0], pages
+    assert pages == list(loaded), pages
     assert len(writes) == 2 and writes[-1][5:] == expected, writes
 
 

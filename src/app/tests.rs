@@ -4644,3 +4644,109 @@ fn select_all_and_enter_on_the_radio_page_play_nothing() {
     send(&mut a, [key("C+A"), key("Enter")]);
     assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
 }
+
+#[tokio::test]
+async fn the_rest_of_a_list_that_changed_on_the_server_starts_after_the_last_loaded_song() {
+    let url = serve(|head| {
+        let rows = "zabcdef".chars().filter(|_| head.contains("songOffset=0"));
+        let rows: Vec<_> = rows.map(|id| json!({"id": id.to_string()})).collect();
+        let found = json!({"status": "ok", "searchResult3": {"song": rows}});
+        ("200 OK", json!({"subsonic-response": found}).to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.scrobble = false;
+    loaded(&mut a, "songs", (songs("abc"), 6usize));
+    let rest = a.update(Message::PlayAt("songs".into(), 1));
+    let _ = a.update(Message::Queue(songs("x"), false));
+    drain(&mut a, rest, |_| false).await;
+    assert_eq!(format!("{} {}", queue(&a), playing(&a)), "abcdefx b");
+}
+
+#[tokio::test]
+async fn a_queue_edit_keeps_the_load_of_the_full_list() {
+    let url = serve(|head| {
+        let rows = "abcdef".chars().filter(|_| head.contains("songOffset=0"));
+        let rows: Vec<_> = rows.map(|id| json!({"id": id.to_string()})).collect();
+        let found = json!({"status": "ok", "searchResult3": {"song": rows}});
+        ("200 OK", json!({"subsonic-response": found}).to_string())
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.scrobble = false;
+    let add = |next| Message::Queue(songs("x"), next);
+    let drag = task(|a| {
+        a.queue_drag = Some((2, 1));
+        a.drop_queue_row()
+    });
+    let edits = [
+        (vec![add(false)], "abcdefx b"),
+        (vec![add(true)], "abxcdef b"),
+        (vec![Message::RemoveFromQueue(2)], "abdef b"),
+        (vec![add(false), Message::PlayQueue(3)], "abcdefx x"),
+    ];
+    for (edit, want) in edits {
+        loaded(&mut a, "songs", (songs("abc"), 6usize));
+        let rest = a.update(Message::PlayAt("songs".into(), 1));
+        edit.into_iter().for_each(|m| drop(a.update(m)));
+        drain(&mut a, rest, |_| false).await;
+        assert_eq!(format!("{} {}", queue(&a), playing(&a)), want);
+    }
+    loaded(&mut a, "songs", (songs("abc"), 6usize));
+    let rest = a.update(Message::PlayAt("songs".into(), 0));
+    let _ = a.update(drag);
+    drain(&mut a, rest, |_| false).await;
+    assert_eq!(format!("{} {}", queue(&a), playing(&a)), "acbdef a");
+    let _ = a.toggle_shuffle();
+    loaded(&mut a, "songs", (songs("abc"), 6usize));
+    let rest = a.update(Message::PlayAt("songs".into(), 1));
+    let _ = a.update(add(false));
+    drain(&mut a, rest, |_| false).await;
+    let order: String = (0..a.queue.len())
+        .map(|i| &*a.queue[a.real_at(i)].id)
+        .collect();
+    let mut all: Vec<char> = order.chars().collect();
+    all.sort_unstable();
+    assert_eq!(
+        (&order[..1], String::from_iter(all)),
+        ("b", "abcdefx".into())
+    );
+    assert!(
+        order.find('x') > order.find('a').max(order.find('c')),
+        "{order}"
+    );
+}
+
+#[tokio::test]
+async fn tab_during_a_shortcut_record_moves_the_focus() {
+    let mut a = test_app();
+    a.recording = Some("next");
+    let moved = a.update(key("Tab"));
+    assert!(a.recording.is_none() && a.cfg.settings.keys.is_empty());
+    assert!(!is_empty(Some(moved)));
+}
+
+#[tokio::test]
+async fn a_held_key_does_not_run_the_shortcut_that_it_records() {
+    let mut a = test_app();
+    (a.volume, a.recording) = (0.5, Some("vol_up"));
+    let press = |repeat| Message::Key("U".into(), repeat);
+    send(&mut a, [press(false), press(true), press(true)]);
+    assert_eq!((a.binding("vol_up"), a.volume), ("U", 0.5));
+    send(&mut a, [press(false), press(true)]);
+    assert!(a.volume > 0.55, "{}", a.volume);
+}
+
+#[tokio::test]
+async fn the_queue_filter_does_not_remove_a_radio_station() {
+    let mut a = player_app();
+    a.cfg.settings.queue_skip = "live".into();
+    let station = Song {
+        title: "Live FM".into(),
+        url: "http://127.0.0.1:9/live".into(),
+        ..song("r")
+    };
+    send(
+        &mut a,
+        [Message::Play(vec![station], 0, "Live FM".into(), 0.0)],
+    );
+    assert_eq!((queue(&a).as_str(), playing(&a)), ("r", "r"));
+}

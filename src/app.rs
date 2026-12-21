@@ -314,6 +314,7 @@ pub struct App {
     pub modal: Option<(Id, u8)>,
     pub held_message: Option<Message>,
     pub recording: Option<&'static str>,
+    recorded: String,
     pub toast: Option<(u64, String)>,
     toast_seq: u64,
     last_warning: Option<String>,
