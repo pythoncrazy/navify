@@ -5235,3 +5235,23 @@ fn the_recently_played_tab_does_not_say_that_it_is_empty_while_it_loads() {
     loaded(&mut a, "songs:recent", (Vec::<Song>::new(), 0usize));
     assert!(window_ui(&a).find("You did not play a track.").is_ok());
 }
+
+#[test]
+fn a_followed_artist_row_in_the_search_list_shows_the_full_follow_button() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x"}));
+    let artist: Artist = item(json!({"id": "ar", "name": "xylo", "starred": true}));
+    put(
+        &mut a,
+        "search:x",
+        (vec![artist], Vec::<Album>::new(), vec![found]),
+    );
+    let full = crate::theme::width("Following", 14.0, iced::font::Weight::Bold);
+    for hover in [None, Some("search:x#m0".to_string())] {
+        a.hover = hover.clone();
+        let mut ui = window_ui(&a);
+        let pill = ui.find("Following").expect("the follow button").bounds();
+        assert!(pill.width >= full.floor(), "{hover:?} {pill:?} {full}");
+    }
+}
