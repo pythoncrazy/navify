@@ -170,7 +170,7 @@ pub(super) fn decode(
     file: &Path,
 ) -> Result<Decoded, String> {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-    static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
+    static SCALED: Mutex<Vec<(u64, image::Handle, usize)>> = Mutex::new(Vec::new());
     let paint = color.is_none() && size >= LARGE;
     let round = id.starts_with("o:");
     let (size, aspect) = match crate::api::crop(id) {
@@ -192,13 +192,13 @@ pub(super) fn decode(
     let shape = (size, round, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
     let scaled = SCALED.lock().expect("cover lock");
-    let cached = scaled.iter().find(|e| e.0 == hash).map(|e| e.1.clone());
+    let cached = scaled.iter().find(|e| e.0 == hash).cloned();
     drop(scaled);
-    if let Some(cover) = cached {
-        if let image::Handle::Bytes(_, scaled) = &cover.1 {
+    if let Some((_, image, bytes)) = cached {
+        if let image::Handle::Bytes(_, scaled) = &image {
             let _ = config::write(file, scaled, false);
         }
-        return Ok(cover);
+        return Ok((color, image, bytes));
     }
     let decoded = reader().map_err(ImageError::IoError).and_then(|reader| {
         let mut decoder = reader.into_decoder()?;
@@ -239,13 +239,12 @@ pub(super) fn decode(
         Some(small) => image::Handle::from_bytes(small),
         None => image::Handle::from_rgba(w, h, img.into_raw()),
     };
-    let cover = (color, image, bytes);
     if large && aspect.is_none() && size <= 300 {
         let mut scaled = SCALED.lock().expect("cover lock");
         scaled.truncate(3);
-        scaled.insert(0, (hash, cover.clone()));
+        scaled.insert(0, (hash, image.clone(), bytes));
     }
-    Ok(cover)
+    Ok((color, image, bytes))
 }
 
 fn read_colors(file: &Path) -> HashMap<String, Color> {

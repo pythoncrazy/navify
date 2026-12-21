@@ -3437,6 +3437,21 @@ fn a_scaled_cover_keeps_the_turn_of_its_exif_orientation() {
     assert_eq!((scaled.width(), scaled.height()), (96, 192));
 }
 
+#[test]
+fn a_scaled_cover_from_the_cache_keeps_the_color_of_its_caller() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(400, 400, Rgb([3, 141, 59]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let png = bytes::Bytes::from(png.into_inner());
+    let file = config::dir("cache").join("shared-scaled");
+    let red = Some(Color::from_rgb8(200, 0, 0));
+    for (id, color) in [("a", red), ("b", None), ("c", Some(Color::WHITE))] {
+        let (got, ..) = decode(png.clone(), id, 192, color, &file).expect("a cover");
+        assert_eq!(got, color, "{id}");
+    }
+}
+
 #[tokio::test]
 async fn covers_that_share_a_file_load_it_with_one_request() {
     use ::image::{ImageFormat, Rgb, RgbImage};
