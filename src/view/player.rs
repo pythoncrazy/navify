@@ -122,10 +122,8 @@ fn tools(app: &App, room: f32) -> El<'_> {
     };
     let loud = either(app.loud > 0.0, app.loud, Settings::default().volume);
     let unmute = Message::Volume(either(app.volume > 0.0, app.volume, loud));
-    let (label, mute) = match volume {
-        0.0 => ("Unmute", unmute),
-        _ => ("Mute", act(|a| a.muted = true)),
-    };
+    let mute = act(|a| a.muted = true);
+    let (label, mute) = either(volume == 0.0, ("Unmute", unmute), ("Mute", mute));
     let mute = bar_btn(glyph(speaker), false, label, mute);
     let drag = |v| act(move |a| (a.volume, a.muted) = (v, false));
     let volume = slider(0.0..=1.0, volume, drag).step(0.01f32);

@@ -219,11 +219,9 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
             let songs = saved.map_or(&[][..], |(_, songs)| songs);
             let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
             let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
+            let what = either(ids.len() > 1, "These are", "This is");
             let (what, all, accept) = match new.is_empty() {
-                true => {
-                    let what = either(ids.len() > 1, "These are", "This is");
-                    (what, "Add anyway", ("Don't add", Message::MenuClose))
-                }
+                true => (what, "Add anyway", ("Don't add", Message::MenuClose)),
                 false => {
                     let add = Message::AddToPlaylist(playlist.clone(), new);
                     ("Some of these are", "Add all", ("Add new ones", add))

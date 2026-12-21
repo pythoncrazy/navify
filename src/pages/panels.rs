@@ -22,8 +22,7 @@ fn follow_btn<'a>(app: &App, id: &str) -> El<'a> {
 fn about_artist<'a>(app: &'a App, id: &'a str, name: &'a str, width: f32) -> El<'a> {
     let head = container(bold("About the artist", 16.0)).padding(16);
     let face = app.artist_cover(id);
-    let photo = format!("w:{face}");
-    let photo = app.image(&photo, app.bucket(width));
+    let photo = app.image(&format!("w:{face}"), app.bucket(width));
     let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
     let (top, face): (El, _) = if let Some(handle) = photo {
         let photo = wide_photo(handle, width * 0.6, border::top(8)).content_fit(ContentFit::Cover);
@@ -45,8 +44,7 @@ fn about_artist<'a>(app: &'a App, id: &'a str, name: &'a str, width: f32) -> El<
         lines.max_height(59.0).clip(true)
     });
     let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-    let name = btn(name, go("artist", id));
-    let body = down![8; face, name, counts, biography].width(Fill);
+    let body = down![8; face, btn(name, go("artist", id)), counts, biography].width(Fill);
     let card = container(down![0; top, body.padding(around)]).style(fill(ELEVATED, 8.0));
     btn(card, Message::Modal(id.into(), modal::ARTIST)).into()
 }

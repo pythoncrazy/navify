@@ -140,8 +140,7 @@ fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let lines = down![2; ell(found.name, room, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
     let play = square(glyph, play, theme::accent(1.0), found.play.clone());
-    let heart = found.heart(app);
-    let tools = across![edge; heart, grow(play, 1.0)];
+    let tools = across![edge; found.heart(app), grow(play, 1.0)];
     let art = cover(app, found.cover, art, found.kind == ARTIST);
     let line = across![gap; art, lines.width(Fill), tools];
     let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);

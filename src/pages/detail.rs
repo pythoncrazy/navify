@@ -446,8 +446,7 @@ pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<
     }
     let [grid, hero, banner_end, list] = sticky_steps(app);
     if let Some(discography) = Discography::of(app) {
-        let shown = (offset > grid).then_some(discography);
-        return shown.and_then(|discography| discography.sticky(app, offset));
+        return (offset > grid).then_some(discography)?.sticky(app, offset);
     }
     if offset <= hero {
         return None;
