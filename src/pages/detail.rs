@@ -187,7 +187,7 @@ fn owner_line<'a>(app: &App, user: &'a str, rest: String) -> El<'a> {
     across![0; user, ell(rest, room - name, 14.0, Normal).color(SUB)].into()
 }
 
-fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> {
+fn album_meta<'a>(app: &'a App, album: &'a Album) -> El<'a> {
     let mut names: Vec<_> = album.artists.iter().map(|a| (&*a.id, &*a.name)).collect();
     if names.is_empty() {
         names.push((&album.artist_id, &album.artist));
@@ -215,6 +215,11 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         links = links.push(theme::underline(link, width(dot), line, 14.0));
     }
     let lead = across![8; face, links.height(FACE).align_y(Center)];
+    across![0; lead, ell(rest, meta_w - names_w + room, 14.0, Normal).color(SUB)].into()
+}
+
+fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> {
+    let meta = album_meta(app, album);
     let heart = heart_btn(app, ALBUM, &album.id, album.starred, 32.0);
     let art = large_cover(app, &album.cover, art_px(app), false);
     let dots = dots(format!("album:{}", album.id));
@@ -222,7 +227,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         art: wrap(art, Mode::Glow),
         kind: release_kind(album),
         title: &album.name,
-        meta: across![0; lead, ell(rest, meta_w - names_w + room, 14.0, Normal).color(SUB)].into(),
+        meta,
         color: head_color(app, &album.cover),
         tools: vec![heart, dots, horizontal().into()],
     };
