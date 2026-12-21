@@ -390,7 +390,7 @@ impl App {
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
     ) -> Effect {
-        let then = move |a: &mut App, songs: Vec<Song>, name| match songs.is_empty() {
+        let use_songs = move |a: &mut App, songs: Vec<Song>, name| match songs.is_empty() {
             true => Some(a.toast(either(adding, "Nothing to add.", "Nothing to play."))),
             false => then(a, songs, name),
         };
@@ -401,7 +401,7 @@ impl App {
             let order = order.filter(|_| !adding || self.playlist_rows(&route).is_none());
             let rows = Rows(all, order);
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
-            return then(self, songs, name.to_owned());
+            return use_songs(self, songs, name.to_owned());
         }
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = route.strip_prefix("artist:").and_then(name);
@@ -437,7 +437,7 @@ impl App {
                 }
                 a.play_stop = None;
             }
-            then(a, songs, name)
+            use_songs(a, songs, name)
         };
         let load = self.call(load, fail, done)?;
         Some(match replace {
