@@ -44,7 +44,7 @@ pub struct Covers {
     pub(super) disk_reads: usize,
     pub(super) frame: RefCell<Vec<CoverId>>,
     pub(super) shown: Vec<CoverId>,
-    visible: Arc<Visible>,
+    pub(super) visible: Arc<Visible>,
 }
 
 fn bare(id: &str) -> &str {

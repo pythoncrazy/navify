@@ -211,6 +211,7 @@ impl App {
         clear!(index, position, recent, sleep, plays, queue_rest, listening);
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
         clear!(stars, ratings, writes, busy, dirty);
+        self.covers.visible.lock().expect("cover set").clear();
         clear!(cache, seeds, stale, pending, asked, outdated, covers, warm);
         clear!(catalog, index_due, prefetch, home_wait, renewal);
         (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
