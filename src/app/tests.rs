@@ -1768,6 +1768,17 @@ fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
 }
 
 #[test]
+fn a_panel_from_full_screen_shows_in_the_window() {
+    let mut a = test_app();
+    (a.queue, a.panel) = (songs("a").into(), panel::PLAYING);
+    for shown in [panel::PLAYING, panel::DEVICES] {
+        let _ = a.set_full(true);
+        let _ = a.update(Message::Panel(shown));
+        assert!(!a.full && a.panel == shown, "{shown} {}", a.panel);
+    }
+}
+
+#[test]
 fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
     let mut a = test_app();
     let song = Song {
