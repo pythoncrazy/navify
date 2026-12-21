@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::json::{parse, take};
 use super::pool::POOL;
-use super::{Album, Artist, Genre, Info, Lyrics, Playlist, Session, Song, Trio};
+use super::{Album, Artist, Genre, Info, Lyrics, POPULAR, Playlist, Session, Song, Trio};
 
 const ALL_ROWS_PAGE: usize = 5000;
 const DAY_SECS: u64 = 86400;
@@ -180,14 +180,14 @@ impl Session {
 
     pub async fn top_songs(&self, id: &str, name: Option<&str>) -> Result<Vec<Song>> {
         if self.server.native {
-            let mut query = native_query("song", "frequent", 0, 10);
+            let mut query = native_query("song", "frequent", 0, POPULAR);
             query["artists_id"] = id.into();
             return Ok(self.nd("song", query).await?.0);
         }
         let query = match name.filter(|n| !n.is_empty()) {
-            _ if self.server.supports("topSongsByArtistId") => json!({"id": id, "count": 20}),
-            Some(name) => json!({"artist": name, "count": 20}),
-            None => json!({"artist": self.artist(id).await?.0.name, "count": 20}),
+            _ if self.server.supports("topSongsByArtistId") => json!({"id": id, "count": POPULAR}),
+            Some(name) => json!({"artist": name, "count": POPULAR}),
+            None => json!({"artist": self.artist(id).await?.0.name, "count": POPULAR}),
         };
         self.get("getTopSongs", query, "/topSongs/song").await
     }

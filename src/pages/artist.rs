@@ -212,7 +212,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let latest_width = latest.map_or(0.0, |_| 3.0 * (width + PAD) / artist_columns(app));
     let room = width - latest_width;
     let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
-    let shown = &songs[..songs.len().min(either(all, 10, 5))];
+    let shown = &songs[..songs.len().min(either(all, crate::api::POPULAR, 5))];
     let mut columns = columns(app, false, false, shown, 0);
     (columns.title, columns.second) = (plays_end - 186.0, 120.0);
     let right = either(latest.is_some(), 0.0, PAD);
