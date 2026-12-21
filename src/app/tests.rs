@@ -5793,3 +5793,28 @@ async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
         out.into_iter().for_each(|m| drop(a.handle(m)));
     }
 }
+#[tokio::test]
+async fn a_pause_while_a_play_loads_opens_the_song_paused() {
+    let url = serve(|_| {
+        let found = json!([{"id": "x"}, {"id": "y"}]);
+        let album = json!({"id": "a1", "name": "A", "song": found});
+        let reply = json!({"status": "ok", "album": album, "similarSongs2": {"song": found}});
+        ("200 OK", json!({"subsonic-response": reply}).to_string())
+    });
+    let mut a = App {
+        session: server_app(url, false).session,
+        ..player_app()
+    };
+    for play in [
+        Message::PlayPage("album:a1".into(), 0),
+        Message::Radio("a".into()),
+    ] {
+        let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
+        let t = a.update(play);
+        let _ = a.update(Message::Toggle);
+        drain(&mut a, Some(t), |a| queue(a) == "xy").await;
+        assert!(playing(&a) == "x" && !a.playing && a.position == 0.0);
+        let _ = a.update(Message::Toggle);
+        assert!(playing(&a) == "x" && a.playing);
+    }
+}

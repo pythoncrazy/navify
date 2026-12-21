@@ -268,6 +268,7 @@ pub struct App {
     saving: QueueSave,
     play_seq: u64,
     play_stop: Timer,
+    held: bool,
     queue_rest: Timer,
 
     media: Option<media::MediaControls>,

@@ -95,6 +95,7 @@ impl App {
         mut at: f32,
     ) -> Effect {
         let filtered = !queue.is_empty();
+        let held = self.held && self.play_stop.is_none();
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         let has_dirs = queue.base().iter().any(|s| s.is_dir);
         if has_dirs || !self.cfg.settings.queue_skip.is_empty() {
@@ -119,7 +120,11 @@ impl App {
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
-        batch![done, self.play_index(either(shuffled, 0, first), at)]
+        let first = either(shuffled, 0, first);
+        match held {
+            true => batch![done, self.stop_at(first)],
+            false => batch![done, self.play_index(first, at)],
+        }
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
@@ -220,6 +225,7 @@ impl App {
     }
 
     pub(super) fn toggle(&mut self) -> Effect {
+        self.held = self.loaded && self.playing && self.play_stop.is_some();
         if !self.loaded {
             return self.play_index(self.index, self.position);
         }
@@ -442,7 +448,7 @@ impl App {
                 if a.play_seq != seq {
                     return None;
                 }
-                a.play_stop = None;
+                a.play_stop.take_if(|_| !songs.is_empty());
             }
             use_songs(a, songs, name)
         };
@@ -454,7 +460,7 @@ impl App {
     }
 
     pub(super) fn replace_play(&mut self) -> u64 {
-        self.play_stop = None;
+        (self.play_stop, self.held) = (None, false);
         self.play_seq += 1;
         self.play_seq
     }
@@ -547,10 +553,12 @@ impl App {
             false => {
                 let shuffled = a.shuffle.is_some();
                 let source = ("Radio".into(), String::new());
+                a.play_stop = None;
                 a.start(songs.into(), source, Some(0), shuffled, 0.0)
             }
         };
-        self.call(load, "Could not start the radio.", play)
+        let radio = self.call(load, "Could not start the radio.", play)?;
+        Some(stoppable(radio, &mut self.play_stop))
     }
 
     pub(super) fn warm_track(&mut self) -> Effect {
