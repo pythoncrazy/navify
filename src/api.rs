@@ -321,7 +321,8 @@ impl Session {
     ) -> Result<(Value, Vec<T>)> {
         let response = send(self.http.get(self.api_url(method, &query))).await?;
         if !response.status().is_success() {
-            return Ok((read_response(response).await?, Vec::new()));
+            let error = read_response(response).await;
+            return Err(error.expect_err("a failed status is an error"));
         }
         let body = response.bytes().await.map_err(net_err)?;
         let (meta, mut items) = rows(&body, &["subsonic-response", kind, key])?;
