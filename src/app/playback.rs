@@ -125,14 +125,14 @@ impl App {
         let done = self.listen(false);
         (self.index, self.playing) = (i.min(self.queue.len() - 1), true);
         let song = &self.queue[self.real_at(self.index)];
-        let position = if song.url.is_empty() { position } else { 0.0 };
+        let position = either(song.url.is_empty(), position, 0.0);
         if let Some(player) = &self.player {
             player.play(self.track(song), position);
         }
-        let listened = (self.listening.sent, self.listening.heard);
-        let same = self.listening.song == song.id;
+        let l = &self.listening;
+        let resumed = (position > 0.0 && l.song == song.id).then_some((l.sent, l.heard));
         let started = self.track_started();
-        if position > 0.0 && same {
+        if let Some(listened) = resumed {
             (self.listening.sent, self.listening.heard) = listened;
         }
         self.position = position;
