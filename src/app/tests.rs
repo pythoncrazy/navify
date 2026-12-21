@@ -2292,6 +2292,23 @@ fn index_sorts_ignore_accents_and_articles_as_the_server() {
 }
 
 #[test]
+fn index_sorts_read_curly_quotes_and_dashes_as_plain_ones_as_the_server() {
+    let titles = [
+        "Don't Stop",
+        "Don\u{2019}t Go",
+        "Don't Cry",
+        "\u{201c}B\u{201d}",
+        "\"A\"",
+        "A\u{2013}B",
+        "A-C",
+    ];
+    let order = catalog::by_text(&titles, catalog::range(titles.len()), |title| {
+        (title, false)
+    });
+    assert_eq!(order, [4, 3, 5, 6, 2, 1, 0]);
+}
+
+#[test]
 fn the_artist_sort_of_the_index_puts_compilations_last_as_the_server() {
     let albums = json!([
         {"id": "0", "name": "Beta", "artist": "Zed", "year": 2001},

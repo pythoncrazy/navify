@@ -147,7 +147,12 @@ pub(crate) fn by_text<'a, T>(
             let chars = chars.filter(|c| !marks.contains(c));
             for c in chars.flat_map(char::to_lowercase) {
                 let mut utf8 = [0; 4];
-                let plain = crate::api::latin(c).unwrap_or_else(|| c.encode_utf8(&mut utf8));
+                let plain = match c {
+                    _ if "‘’‛′".contains(c) => "'",
+                    _ if "＂〃ˮײ᳓″‶˶ʺ“”˝‟".contains(c) => "\"",
+                    _ if "‐–—−―".contains(c) => "-",
+                    _ => crate::api::latin(c).unwrap_or_else(|| c.encode_utf8(&mut utf8)),
+                };
                 text.extend(plain.bytes());
             }
         }
