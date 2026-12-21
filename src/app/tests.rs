@@ -6057,3 +6057,18 @@ fn the_settings_title_keeps_a_gap_to_the_open_search_field() {
         assert!(gap >= 16.0 && inside, "{zoom} {title:?} {field:?}");
     }
 }
+
+#[tokio::test]
+async fn a_read_from_before_a_playlist_delete_does_not_bring_it_back() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    a.history = vec!["home".into()];
+    let _ = a.request(MIX, 0);
+    let _ = a.delete_playlist("p".into());
+    loaded(&mut a, MIX, (playlist("p", "c"), songs("a")));
+    assert!(a.playlist("p").is_none() && !a.cache.contains_key(MIX));
+    assert!(
+        a.data::<Lists>("lists")
+            .is_none_or(|l| !l.contains_key("p"))
+    );
+}

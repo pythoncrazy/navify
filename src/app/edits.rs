@@ -146,6 +146,9 @@ impl App {
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
+        if self.pending.contains(&format!("{route}#0")) {
+            self.outdated.insert(route.clone());
+        }
         let edit = self.dirty.remove(&route);
         let edit = edit.map(|edit| (Some(edit.result), edit.undo));
         let (earlier, undos) = edit.unwrap_or_default();

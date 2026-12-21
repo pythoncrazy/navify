@@ -482,7 +482,9 @@ impl App {
         }
         if offset == 0 && self.outdated.remove(&key) {
             self.asked.remove(&key);
-            if self.dirty.contains_key(&key) {
+            let gone = |id| self.playlist(id).is_none() && self.cache.contains_key("lib");
+            let gone = key.strip_prefix("playlist:").is_some_and(gone);
+            if self.dirty.contains_key(&key) || gone {
                 return None;
             }
             return self.refetch(&key);
