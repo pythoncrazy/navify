@@ -110,8 +110,7 @@ impl App {
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
-            (self.queue, self.queue_y, self.queue_drag) = Default::default();
-            (self.index, self.queue_page, self.queue_name, self.position) = Default::default();
+            self.empty_queue();
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }

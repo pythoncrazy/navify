@@ -264,13 +264,21 @@ impl App {
     }
 
     pub fn q_clear(&mut self) -> Effect {
-        self.queue_rest = None;
         self.replace_play();
         let done = self.halt();
-        (self.queue, self.index, self.position, self.queue_y) = Default::default();
-        (self.queue_page, self.queue_name, self.queue_drag) = Default::default();
-        self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
+        self.empty_queue();
         batch![done, self.save_later()]
+    }
+
+    pub(super) fn empty_queue(&mut self) {
+        (self.queue, self.index, self.position, self.queue_y) = Default::default();
+        (
+            self.queue_page,
+            self.queue_name,
+            self.queue_drag,
+            self.queue_rest,
+        ) = Default::default();
+        self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
     }
 
     fn queue_edited(&mut self) -> Effect {
