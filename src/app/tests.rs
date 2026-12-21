@@ -5255,3 +5255,30 @@ fn a_followed_artist_row_in_the_search_list_shows_the_full_follow_button() {
         assert!(pill.width >= full.floor(), "{hover:?} {pill:?} {full}");
     }
 }
+
+#[tokio::test]
+async fn alt_with_a_list_key_in_a_text_field_does_not_change_the_selected_songs() {
+    use iced::keyboard::key::{Code, Named};
+    let mut a = playlist_app(().into());
+    send(&mut a, [key("C+A")]);
+    for named in [Named::Backspace, Named::Delete, Named::Enter] {
+        let code = match named {
+            Named::Backspace => Code::Backspace,
+            Named::Delete => Code::Delete,
+            _ => Code::Enter,
+        };
+        let captured = iced::event::Status::Captured;
+        let event = key_event(
+            &Key::Named(named),
+            Physical::Code(code),
+            Modifiers::ALT,
+            false,
+            captured,
+        );
+        if let Some(message) = event {
+            send(&mut a, [message]);
+        }
+    }
+    assert_eq!(rows(&a, MIX), "abc");
+    assert!(a.queue.is_empty());
+}

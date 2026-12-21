@@ -96,7 +96,7 @@ impl App {
             allowed && self.binding(id) == combo
         });
         let last = combo.rsplit('+').next().unwrap_or_default();
-        let key = either(combo.starts_with("C+"), "", last);
+        let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
         let message = match (action, key) {
             (Some((.., message)), _) => {
                 self.menu = None;
