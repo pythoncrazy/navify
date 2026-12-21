@@ -944,7 +944,7 @@ async fn smart_playlists_keep_their_songs() {
     let MenuKind::Song(_, Some((_, remove))) = menu else {
         panic!("no remove item");
     };
-    assert_eq!(rows(send(&mut a, [remove]), MIX), "bc");
+    assert_eq!(rows(send(&mut a, [remove]), MIX), "c");
 }
 
 #[tokio::test]
@@ -6205,4 +6205,15 @@ fn a_reload_without_the_chosen_release_kind_shows_the_popular_releases() {
     loaded(&mut a, "artist:ar", (artist(), vec![one]));
     let mut ui = window_ui(&a);
     assert!(ui.find("Long Play").is_ok());
+}
+
+#[tokio::test]
+async fn a_remove_after_a_playlist_reload_removes_the_chosen_song() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("xabcd")));
+    let _ = a.update(task(|a| a.remove_rows(vec![(1, "b".into())])));
+    assert_eq!(rows(&a, MIX), "xacd");
 }
