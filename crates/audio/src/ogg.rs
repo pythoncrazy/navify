@@ -129,7 +129,8 @@ pub struct Ogg<'s> {
     page: Page,
     packets: VecDeque<Packet>,
     part: Vec<u8>,
-    last_page: Option<(u32, Option<i64>)>,
+    last_sequence: Option<u32>,
+    last_end: Option<i64>,
     last_size: Option<i64>,
     zero: Option<i64>,
     bytes: Range<u64>,
@@ -147,7 +148,8 @@ impl<'s> Ogg<'s> {
             timing: Timing::Flac,
             packets: Default::default(),
             part: Vec::new(),
-            last_page: None,
+            last_sequence: None,
+            last_end: None,
             last_size: None,
             zero: None,
             bytes: 0..0,
@@ -239,21 +241,19 @@ impl<'s> Ogg<'s> {
     fn reset(&mut self) {
         self.packets.clear();
         self.part.clear();
-        (self.last_page, self.last_size) = (None, None);
+        (self.last_sequence, self.last_end, self.last_size) = (None, None, None);
     }
 
     fn read_packets(&mut self) -> Result<()> {
-        let (sequence, last) = (self.page.sequence, self.last_page);
-        let last = last.filter(|(n, _)| n.wrapping_add(1) == sequence);
-        if last.is_none() {
+        let (sequence, last) = (self.page.sequence, self.last_sequence);
+        if last.is_none_or(|last| last.wrapping_add(1) != sequence) {
             self.reset();
         }
+        self.last_sequence = Some(sequence);
         let page = &self.page;
         if !page.has(CONTINUED) {
             self.part.clear();
         }
-        let last_end = last.and_then(|(_, end)| end);
-        self.last_page = Some((sequence, last_end));
         let no_start = page.has(CONTINUED) && self.part.is_empty();
         if no_start && page.ends.is_empty() {
             return Ok(());
@@ -299,8 +299,8 @@ impl<'s> Ogg<'s> {
             if page.has(LAST) { start.max(0) } else { start }
         });
         let end = Timestamp::new(page.granule.saturating_sub(zero));
-        self.last_page = Some((sequence, Some(end.get())));
-        let start = last_end.unwrap_or(end.get().saturating_sub(total).max(-early));
+        let start = self.last_end.replace(end.get());
+        let start = start.unwrap_or(end.get().saturating_sub(total).max(-early));
         let mut pts = Timestamp::new(start);
         for packet in &mut self.packets {
             packet.pts = pts;
