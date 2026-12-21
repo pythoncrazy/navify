@@ -94,10 +94,10 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
     }
     let mul = |m: Matrix, v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
     let lab = |rgb| mul(LMS_TO_LAB, mul(RGB_TO_LMS, rgb).map(f32::cbrt));
-    let [r, g, b, _] = color.into_linear();
-    let [_, a, b] = lab([r, g, b]).map(|v| v * chroma);
+    let [red, green, blue, _] = color.into_linear();
+    let [_, a, b] = lab([red, green, blue]).map(|v| v * chroma);
     let with_lightness = |l: f32| {
-        let scaled = |k: f32| {
+        let with_chroma = |k: f32| {
             let (a, b) = (a * k, b * k);
             let lms = [
                 l + 0.39633778 * a + 0.21580376 * b,
@@ -110,11 +110,11 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
             let error = (x - l).hypot(y - a).hypot(z - b);
             (clipped, rgb == clipped || error < 0.02)
         };
-        let [r, g, b] = match scaled(1.0) {
+        let [red, green, blue] = match with_chroma(1.0) {
             (whole, true) => whole,
-            _ => scaled(bisect(12, (0.0, 1.0), |k| scaled(k).1).0).0,
+            _ => with_chroma(bisect(12, (0.0, 1.0), |k| with_chroma(k).1).0).0,
         };
-        Color::from_linear_rgba(r, g, b, 1.0)
+        Color::from_linear_rgba(red, green, blue, 1.0)
     };
     with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0)
 }
