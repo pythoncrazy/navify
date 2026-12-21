@@ -185,10 +185,10 @@ impl Remote {
             return Ok(response);
         }
         let range = content_range(&response).filter(|(b, _)| b.start == 0 && b.end <= ahead);
-        let (bytes, len) = range.ok_or("The server sent an invalid audio range.")?;
+        let (_, len) = range.ok_or("The server sent an invalid audio range.")?;
         let mut buffer = self.net.buffer();
         (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
-        if bytes.end < len {
+        if len > 2 * TAIL {
             buffer.tail = Some(Vec::new());
             tasks.spawn(self.clone().fetch_tail(len));
         }

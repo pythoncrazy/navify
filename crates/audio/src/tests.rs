@@ -1110,3 +1110,25 @@ fn a_warm_open_of_a_song_with_large_tags_sends_three_requests() {
         "{ranges:?}"
     );
 }
+
+#[test]
+fn a_play_of_a_short_song_with_large_tags_loads_the_end_at_the_same_time() {
+    let (file, audio) = opus_with_large_tags();
+    let (url, ranges) = range_log(file);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _runtime = rt.enter();
+    let io = (rt.handle().clone(), common::client());
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("an open");
+    let mut ranges = ranges.lock().expect("log").clone();
+    ranges.sort();
+    let [tail, head, jump] = ranges.clone().try_into().expect("three requests");
+    assert_eq!([&*head, &*tail], ["0-4194303", "-65536"], "{ranges:?}");
+    let from = jump
+        .split_once('-')
+        .and_then(|(from, _)| from.parse::<usize>().ok());
+    assert!(from.is_some_and(|from| from <= audio), "{ranges:?}");
+}
