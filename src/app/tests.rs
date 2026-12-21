@@ -3157,6 +3157,16 @@ fn the_full_screen_cover_stays_square_in_a_small_window() {
 }
 
 #[test]
+fn a_long_source_name_stays_on_one_line_in_full_screen() {
+    let mut a = test_app();
+    (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
+    a.queue_name = "Words of a long playlist name ".repeat(12);
+    let mut ui = window_ui(&a);
+    let (_, at) = text_with(&mut ui, "Words");
+    assert!(at.height < 2.0 * 14.0, "{at:?}");
+}
+
+#[test]
 fn a_long_word_wraps_in_the_lyrics_preview() {
     let mut a = test_app();
     (a.queue, a.index, a.panel) = (songs("a").into(), 0, panel::PLAYING);
