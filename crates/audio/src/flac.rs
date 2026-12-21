@@ -9,11 +9,19 @@ use symphonia::default::formats::FlacReader;
 
 const NEAR: f64 = 262_144.0;
 const BISECT_EVERY: u32 = 3;
+const SEEK_TABLE: u8 = 3;
+const LAST_BLOCK: u8 = 128;
+
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub byte: u64,
+    pub frame: f64,
+}
 
 pub struct Flac {
     http: Http,
     head: Vec<u8>,
-    pub points: Vec<(u64, f64)>,
+    pub points: Vec<Point>,
 }
 
 impl Flac {
@@ -24,26 +32,33 @@ impl Flac {
         let head = [b"fLaC\x80\0\0\x22".as_slice(), info].concat();
         let frames = track.num_frames.unwrap_or(0) as f64;
         let start = demux.into_inner().pos();
-        let mut points = vec![(start, 0.0)];
+        let mut points = vec![Point {
+            byte: start,
+            frame: 0.0,
+        }];
         let buffer = http.net.buffer();
         let end = buffer.len?;
         let mut rest = buffer.data.strip_prefix(b"fLaC").unwrap_or_default();
         while let Some((&[kind, size @ ..], blocks)) = rest.split_first_chunk::<4>() {
             let size = u32::from_be_bytes([0, size[0], size[1], size[2]]) as usize;
             let (block, blocks) = blocks.split_at_checked(size).unwrap_or_default();
-            if kind & 127 == 3 {
+            if kind & !LAST_BLOCK == SEEK_TABLE {
                 for point in block.as_chunks::<18>().0 {
                     let numbers = point.as_chunks::<8>().0;
-                    let [sample, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
-                    let (pos, last) = (start.saturating_add(offset), points[points.len() - 1]);
-                    if pos > last.0 && pos < end && sample as f64 > last.1 {
-                        points.push((pos, sample as f64));
+                    let [frame, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
+                    let (byte, frame) = (start.saturating_add(offset), frame as f64);
+                    let last = points[points.len() - 1];
+                    if byte > last.byte && byte < end && frame > last.frame {
+                        points.push(Point { byte, frame });
                     }
                 }
             }
-            rest = if kind & 128 == 0 { blocks } else { &[] };
+            rest = if kind & LAST_BLOCK == 0 { blocks } else { &[] };
         }
-        points.push((end, frames));
+        points.push(Point {
+            byte: end,
+            frame: frames,
+        });
         drop(buffer);
         Some(Flac { http, head, points })
     }
@@ -58,31 +73,32 @@ impl Flac {
 
     pub fn seek(&self, target: f64) -> Result<(Box<dyn FormatReader>, f64), Error> {
         let inner = &self.points[1..self.points.len() - 1];
-        let next = 1 + inner.partition_point(|point| point.1 <= target);
+        let next = 1 + inner.partition_point(|point| point.frame <= target);
         let (mut low, mut high) = (self.points[next - 1], self.points[next]);
-        high.1 = high.1.max(target + 1.0);
+        high.frame = high.frame.max(target + 1.0);
         let mut step = 0;
         loop {
             step += 1;
-            let bytes = (high.0 - low.0) as f64;
-            let rate = bytes / (high.1 - low.1);
+            let bytes = (high.byte - low.byte) as f64;
+            let rate = bytes / (high.frame - low.frame);
             let ahead = match step % BISECT_EVERY {
                 0 => bytes / 2.0,
-                _ => (target - low.1) * rate - NEAR / 4.0,
+                _ => (target - low.frame) * rate - NEAR / 4.0,
             };
-            let pos = low.0 + ahead.max(0.0) as u64;
+            let pos = low.byte + ahead.max(0.0) as u64;
             let at = match self.open(pos).and_then(|mut demux| demux.next_packet()) {
                 Ok(packet) => packet.map(|p| p.pts.get() as f64),
                 Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
                 Err(e) => return Err(e),
             };
             let near = |at: &f64| *at <= target && (target - at) * rate <= NEAR;
-            if pos == low.0 || at.as_ref().is_some_and(near) {
+            if pos == low.byte || at.as_ref().is_some_and(near) {
                 return Ok((self.open(pos)?, at.unwrap_or(target)));
             }
+            let frame = at.unwrap_or(high.frame);
             match at {
-                Some(at) if at <= target => low = (pos, at),
-                at => high = (pos, at.unwrap_or(high.1)),
+                Some(at) if at <= target => low = Point { byte: pos, frame },
+                _ => high = Point { byte: pos, frame },
             }
         }
     }
