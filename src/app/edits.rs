@@ -5,6 +5,8 @@ use tokio::sync::{oneshot, watch};
 use super::*;
 
 const RATINGS: usize = 3;
+const COVER_CHECKS: u8 = 3;
+const COVER_WAIT: f32 = 2.0;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
 type ItemKey = (usize, Id);
@@ -233,7 +235,7 @@ impl App {
         let old_cover = self.playlist(&id).map(|p| p.cover.clone());
         let loading = self.pending.contains(&format!("{key}#0"));
         if loading {
-            self.asked.insert(key.clone(), None);
+            self.outdated.insert(key.clone());
         }
         let (earlier, again, checks, mut undos) = match self.dirty.remove(&key) {
             Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
@@ -324,7 +326,7 @@ impl App {
             }
             s.playlist_update(&pid, None, None, None, &add, &rm).await
         };
-        let sent = self.change_playlist(id, undo, missing, 3, send);
+        let sent = self.change_playlist(id, undo, missing, COVER_CHECKS, send);
         batch![sent, self.toast(&note)]
     }
 
@@ -341,7 +343,7 @@ impl App {
             let same = busy || new.is_some_and(|p| p.cover.split('#').nth(1) == hash);
             let again = a.session.clone().filter(|_| tries > 0 && same);
             let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
-            Some(later(2.0, check))
+            Some(later(COVER_WAIT, check))
         };
         let load = |s: Session| async move { s.playlists().await };
         self.call(load, "Could not load the playlists.", check)
@@ -381,7 +383,7 @@ impl App {
         self.star_order[kind].retain(kept);
         self.star(kind, &ids, on, &mut items);
         let mut kinds: [Vec<Id>; 3] = Default::default();
-        kinds[SONG - kind] = ids;
+        kinds[kind] = ids;
         let send = |s: Session| async move { s.star(&kinds, on).await };
         let fail = "Could not update Your Library.";
         self.change_items(edited, on.into(), send, fail, move |a, back| {
@@ -441,12 +443,12 @@ impl App {
         self.session.as_ref()?;
         self.writes += 1;
         if self.pending.contains("lib#0") {
-            self.asked.insert("lib".into(), None);
+            self.outdated.insert("lib".into());
         }
         self.ask(send, move |a, result| {
             a.writes -= 1;
             let done = done(a, result);
-            if a.writes > 0 || a.pending.contains("lib#0") || a.asked.remove("lib").is_none() {
+            if a.writes > 0 || a.pending.contains("lib#0") || !a.outdated.remove("lib") {
                 return done;
             }
             a.stale.insert("lib".into());

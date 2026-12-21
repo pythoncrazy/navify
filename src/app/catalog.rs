@@ -45,7 +45,7 @@ pub struct LyricsLoad {
 
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
-    pub(super) scan: String,
+    pub(super) marks: String,
     search_text: crate::api::Hay,
     albums_by_id: Vec<u32>,
     songs_by_id: Vec<u32>,
@@ -55,10 +55,10 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) fn new(scan: String, data: Trio) -> Self {
+    pub(super) fn new(marks: String, data: Trio) -> Self {
         let (_, albums, songs) = &data;
         Self {
-            scan,
+            marks,
             search_text: crate::api::hay(&data),
             albums_by_id: by_key(albums, range(albums.len()), |a| &a.id),
             songs_by_id: by_key(songs, range(songs.len()), |s| &s.id),
@@ -234,7 +234,7 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
         let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
         shown.push(best_lyric(lines, query, &words));
     }
-    Ok(("Lyrics".to_string(), found, shown))
+    Ok((found, shown))
 }
 
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
@@ -250,7 +250,7 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let best = spans.rev().max_by_key(|&(n, (_, w))| score(n, w));
     let (first, best) = best.map(|(_, w)| w).unwrap_or_default();
     let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
-    let nth = (0..first).filter(|&n| fold(n) == fold(first)).count();
+    let copy = (0..first).filter(|&n| fold(n) == fold(first)).count();
     let text = join(best, " / ");
     let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
     let line: Vec<&str> = text.split(' ').collect();
@@ -270,8 +270,11 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
         let starts = |f: &String| words.iter().any(|w| f.starts_with(w));
         marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
     }
-    let marked = line.into_iter().map(String::from).zip(marks).collect();
-    (ms.map(|ms| ms / 1000.0), nth, marked)
+    LyricHit {
+        time: ms.map(|ms| ms / 1000.0),
+        copy,
+        words: line.into_iter().map(String::from).zip(marks).collect(),
+    }
 }
 
 impl App {
@@ -340,7 +343,7 @@ impl App {
 
     pub(super) fn lyrics_head(&self) -> Option<String> {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
-        let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
+        let scan = self.catalog.as_ref()?.marks.split('\n').next()?;
         Some(format!("{LYRICS_VERSION}\t{}\t{scan}", s.server.id))
     }
 
@@ -435,12 +438,11 @@ impl App {
                 Err(e) => {
                     a.lyrics.status = format!("Could not load the lyrics. {e}");
                     a.lyrics.head.clear();
-                    let mut renew = None;
-                    if is_expired(&e) {
+                    let renew = is_expired(&e).then(|| {
                         a.index_due = Some(Instant::now());
-                        renew = a.renew_session("lib".into(), sent);
-                    }
-                    return batch![remove(part), renew];
+                        a.renew_session("lib".into(), sent)
+                    });
+                    return batch![remove(part), renew.flatten()];
                 }
             };
             let (start, songs) = (start + rows, songs + found);
@@ -470,31 +472,32 @@ impl App {
     pub(super) fn check_index(&mut self) -> Effect {
         self.session.as_ref().filter(|s| s.server.native)?;
         self.index_due = Some(Instant::now() + STALE);
-        let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
-        let old = old.map(|c| (c.scan.clone(), c.data.clone()));
+        let old = self.catalog.as_ref().filter(|c| !c.marks.is_empty());
+        let old = old.map(|c| (c.marks.clone(), c.data.clone()));
         let fresh = old.is_none();
         let check = move |s: Session| async move {
-            let marks = old.as_ref().map_or("", |(scan, _)| scan.as_str());
-            let mut marks = marks.split('\n');
-            let [last, play, rated] = [(); 3].map(|()| marks.next().unwrap_or_default());
+            let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
+            let mut old_marks = old_marks.split('\n');
+            let [old_scan, old_play, old_rating] =
+                [(); 3].map(|()| old_marks.next().unwrap_or_default());
             let data = async {
                 match old {
                     Some(_) => Ok(None),
                     None => s.everything().await.map(Some),
                 }
             };
-            let played = s.newer("play_date", "playDate", play, fresh);
-            let rated = s.newer("rated_at", "ratedAt", rated, fresh);
-            let (scan, data, (play, played), (rated, rerated)) =
+            let played = s.newer("play_date", "playDate", old_play, fresh);
+            let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
+            let (scan, data, (play, played), (rating, rated)) =
                 tokio::try_join!(s.scanned(), data, played, rated)?;
             let Some(scan) = scan else { return Ok(None) };
-            let rescanned = scan != last;
-            let new = format!("{scan}\n{play}\n{rated}");
+            let rescanned = scan != old_scan;
+            let marks = format!("{scan}\n{play}\n{rating}");
             let data = match (data, old) {
                 (Some(data), _) => data,
-                (None, Some((old, _))) if old == new => return Ok(None),
+                (None, Some((old_marks, _))) if old_marks == marks => return Ok(None),
                 (None, Some((_, data))) if !rescanned => {
-                    let rows = played.iter().chain(&rerated);
+                    let rows = played.iter().chain(&rated);
                     let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
                     let rows: HashMap<_, _> = rows.collect();
                     let mut data = Trio::clone(&data);
@@ -508,15 +511,15 @@ impl App {
                 }
                 _ => s.everything().await?,
             };
-            Ok(Some(off(move || Catalog::new(new, data)).await))
+            Ok(Some(off(move || Catalog::new(marks, data)).await))
         };
         let sent = Instant::now();
         self.ask(check, move |a, result| match result {
             Ok(catalog) => {
                 let pages = catalog.and_then(|catalog: Catalog| {
-                    let (scan, data) = (catalog.scan.clone(), catalog.data.clone());
+                    let (marks, data) = (catalog.marks.clone(), catalog.data.clone());
                     a.catalog = Some(catalog);
-                    let save = a.save_snapshot("index", INDEX_VERSION, scan, || data);
+                    let save = a.save_snapshot("index", INDEX_VERSION, marks, || data);
                     batch![a.refresh_pages(true), save]
                 });
                 let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());

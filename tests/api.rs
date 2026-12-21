@@ -326,7 +326,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     let starred = async || Ok::<_, Error>(s.starred().await?.2.iter().any(|x| x.id == ids[0]));
     let album = s.albums("name", &[], 0, 1, true).await?.0.remove(0).id;
     let liked = async || Ok::<_, Error>(s.starred().await?.1.iter().any(|x| x.id == album));
-    let kinds = [ids[..1].to_vec(), vec![album.clone()], vec![]];
+    let kinds = [vec![], vec![album.clone()], ids[..1].to_vec()];
     s.star(&kinds, true).await?;
     assert!(starred().await? && liked().await?);
     s.star(&kinds, false).await?;
@@ -521,4 +521,22 @@ async fn a_login_works_with_a_server_of_api_version_1_15() {
         ok(&json!({"subsonic-response": status}).to_string())
     });
     Session::login(&url, "u", "p").await.expect("a login");
+}
+
+#[tokio::test]
+async fn a_failed_connection_shows_its_cause() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let address = format!("http://{}", free.expect("a free port"));
+    let e = Session::login(&address, "u", "p").await.map(drop);
+    let e = e.expect_err("an error");
+    assert!(e.to_string().contains("refused"), "{e}");
+}
+
+#[tokio::test]
+async fn an_address_without_a_scheme_tells_how_to_use_http() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let address = free.expect("a free port").to_string();
+    let e = Session::login(&address, "u", "p").await.map(drop);
+    let e = e.expect_err("an error");
+    assert!(e.to_string().contains("http://"), "{e}");
 }

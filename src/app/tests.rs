@@ -2182,7 +2182,7 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
         (vec![], vec![], songs("abc")),
     ));
     let t = a.check_index();
-    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.marks.clone());
     drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n1\n1")).await;
     assert_eq!(scan(&a).as_deref(), Some("S\n2\n2"));
     let songs = &a.catalog.as_ref().expect("an index").data.2;
@@ -2214,7 +2214,7 @@ async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
     let index = (vec![], vec![], songs("abc"));
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let t = a.check_index();
-    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.marks.clone());
     drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n\n")).await;
     let songs = &a.catalog.as_ref().expect("an index").data.2;
     let ratings: Vec<_> = songs.iter().map(|s| s.user_rating).collect();
@@ -2285,8 +2285,9 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
     assert_eq!(a.lyrics.status, "The lyrics of 5 songs are ready.");
     assert!(file.exists() && !left.exists());
-    let show = |(_, _, line): &LyricHit| {
-        let words = line
+    let show = |hit: &LyricHit| {
+        let words = hit
+            .words
             .iter()
             .map(|(word, hit)| either(*hit, format!("[{word}]"), word.clone()));
         words.collect::<Vec<_>>().join(" ")
@@ -2309,13 +2310,13 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
         let key = format!("words:{words}");
         let t = a.request(&key, 0);
         drain(&mut a, t, |a| a.cache.contains_key(&key)).await;
-        let (_, songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
+        let (songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
         assert_eq!(ids(songs), found);
         assert_eq!(shown.iter().map(show).collect::<Vec<_>>().join(", "), lines);
     }
     let key = "words:old friend";
-    let (_, found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
-    assert_eq!((&*found[1].id, shown[1].0), ("d", Some(1.0)));
+    let (found, shown) = a.data::<LyricHits>(key).expect("lyrics hits").clone();
+    assert_eq!((&*found[1].id, shown[1].time), ("d", Some(1.0)));
     a.cfg.settings.lyrics_offset = 0.25;
     let _ = a.update(task(move |a| a.play_line(key, 1, true)));
     assert!(playing(&a) == "d" && a.position == 1.25 && a.route == "lyrics");
@@ -2343,7 +2344,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     std::fs::write(&file, format!("{head}\n{rest}")).expect("a new head");
     let t = a.request("words:light", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:light")).await;
-    let (_, found, _) = a.data::<LyricHits>("words:light").expect("lyrics hits");
+    let (found, _) = a.data::<LyricHits>("words:light").expect("lyrics hits");
     assert_eq!(ids(found), "b");
     a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("ab"))));
     let t = a.request("words:my", 0);
@@ -2493,7 +2494,7 @@ async fn a_cache_clear_loads_the_lyrics_again() {
     drain_all(&mut a, t, |_| false).await;
     let t = a.request("words:hello", 0);
     drain(&mut a, t, |a| a.cache.contains_key("words:hello")).await;
-    let (_, found, _) = a.data::<LyricHits>("words:hello").expect("lyrics hits");
+    let (found, _) = a.data::<LyricHits>("words:hello").expect("lyrics hits");
     assert_eq!(ids(found), "a");
 }
 
@@ -3818,4 +3819,329 @@ fn the_lyrics_chip_asks_for_no_lyrics_before_they_are_ready() {
         let asked = a.pending.contains("words:x#0");
         assert_eq!(asked, indexed && !loading, "{indexed} {loading}");
     }
+}
+
+#[tokio::test]
+async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running() {
+    use iced::advanced::{Clipboard, clipboard::Kind, renderer::Headless};
+    use iced::keyboard::Event::{KeyPressed, ModifiersChanged};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    struct Copied;
+    impl Clipboard for Copied {
+        fn read(&self, _: Kind) -> Option<String> {
+            Some("b\u{2029}\u{5d1}".into())
+        }
+        fn write(&mut self, _: Kind, _: String) {}
+    }
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    let _ = a.update(Message::Modal("p".into(), modal::EDIT));
+    a.playlist_name = "zz".into();
+    let field = window_ui(&a)
+        .find("zz")
+        .expect("the name field")
+        .bounds()
+        .center();
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (view, size) = (a.view(window::Id::unique()), a.view_size().into());
+    let mut ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
+    let mut paste = iced_test::simulator::press_key(Key::Character("v".into()), None);
+    if let iced::Event::Keyboard(KeyPressed { modifiers, .. }) = &mut paste {
+        *modifiers = Modifiers::COMMAND;
+    }
+    let ctrl = iced::Event::Keyboard(ModifiersChanged(Modifiers::COMMAND));
+    let typed = iced_test::simulator::typewrite("\u{2029}\u{5d0}");
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: field });
+    let click = std::iter::once(moved).chain(iced_test::simulator::click());
+    let events: Vec<_> = click.chain(typed).chain([ctrl, paste]).collect();
+    let mut messages = Vec::new();
+    let cursor = iced::mouse::Cursor::Available(field);
+    let _ = ui.update(&events, cursor, &mut renderer, &mut Copied, &mut messages);
+    drop(ui);
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    assert_eq!(a.playlist_name, "zz \u{5d0}b \u{5d1}");
+    window_ui(&a)
+        .find(a.playlist_name.as_str())
+        .expect("the new name");
+}
+
+#[test]
+fn a_shortcut_closes_the_open_menu() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    let _ = a.update(Message::Nav("songs".into()));
+    for combo in ["C+/", "C+A"] {
+        a.modal = None;
+        let _ = a.update(Message::RowMenu("songs".into(), 1));
+        assert!(a.menu.is_some(), "{combo}");
+        let _ = a.update(key(combo));
+        assert!(a.menu.is_none(), "{combo}");
+    }
+}
+
+#[tokio::test]
+async fn a_lyric_line_opens_the_lyrics_page_after_the_queue_question() {
+    let mut a = player_app();
+    let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
+    a.cfg.settings.confirm_queue = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    let words = vec![("x".into(), true)];
+    let hit = LyricHit {
+        time: Some(2.0),
+        copy: 0,
+        words,
+    };
+    put(&mut a, "words:x", (songs("a"), vec![hit]));
+    for answer in [Message::MenuClose, Message::Confirm] {
+        assert_eq!((queue(&a), a.route.as_str()), ("q".into(), "search:x"));
+        let _ = a.update(task(|a| a.play_line("words:x", 0, true)));
+        assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+        let _ = a.update(answer);
+    }
+    assert_eq!(
+        (playing(&a), a.route.as_str(), a.position),
+        ("a", "lyrics", 2.0)
+    );
+}
+
+#[test]
+fn each_button_of_the_playlist_dialog_takes_the_keyboard_focus() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    let _ = a.update(Message::Modal("p".into(), modal::EDIT));
+    let mut ui = window_ui(&a);
+    for label in ["Make public", "Save"] {
+        let at = ui.find(label).expect("a button").bounds().center();
+        let layer = iced::widget::Id::from("layer");
+        let focus = ui.find(|found: Candidate<'_>| match found {
+            Candidate::Focusable { id, bounds, .. } if id == Some(&layer) => {
+                bounds.contains(at).then_some(())
+            }
+            _ => None,
+        });
+        assert!(focus.is_ok(), "{label}");
+    }
+}
+
+#[test]
+fn each_view_of_the_library_sort_menu_takes_the_keyboard_focus() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let _ = a.open_menu(MenuKind::LibSort);
+    let mut ui = window_ui(&a);
+    let layer = iced::widget::Id::from("layer");
+    for glyph in crate::pages::LIB_VIEWS.map(String::from) {
+        let (mut glyph_at, mut focus) = (None, Vec::new());
+        let _ = ui.find(|found: Candidate<'_>| {
+            match found {
+                Candidate::Text {
+                    content, bounds, ..
+                } if *content == glyph => glyph_at = Some(bounds.center()),
+                Candidate::Focusable { id, bounds, .. } if id == Some(&layer) => focus.push(bounds),
+                _ => {}
+            }
+            None::<()>
+        });
+        let at = glyph_at.expect("a view button");
+        assert!(focus.iter().any(|f| f.contains(at)), "{glyph}");
+    }
+}
+
+#[test]
+fn a_wide_user_menu_stays_under_the_avatar() {
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    let other = Server {
+        id: "y".into(),
+        name: "navidrome.music-library.home-server.example.org".into(),
+        ..Default::default()
+    };
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone(), other];
+    a.cfg.active = Some("x".into());
+    let _ = a.update(Message::Menu(Box::new(MenuKind::User)));
+    let mut ui = window_ui(&a);
+    let at = ui.find("Log out").expect("a menu item").bounds().center();
+    let mut right = 0.0f32;
+    let _ = ui.find(|found: Candidate<'_>| {
+        if let Candidate::Scrollable { bounds, .. } = found
+            && bounds.contains(at)
+        {
+            right = bounds.x + bounds.width;
+        }
+        None::<()>
+    });
+    let (view_width, _) = a.view_size();
+    assert!(
+        right >= view_width - 16.0 && right <= view_width,
+        "{right} {view_width}"
+    );
+}
+
+#[tokio::test]
+async fn the_artist_dialog_shows_that_it_loads() {
+    let mut a = test_app();
+    let _ = a.update(Message::Modal("ar".into(), modal::ARTIST));
+    assert!(matches!(a.modal, Some((_, modal::ARTIST))));
+    window_ui(&a)
+        .find("Loading the artist details.")
+        .expect("a note");
+    put(
+        &mut a,
+        "artist:ar",
+        (
+            item::<Artist>(json!({"id": "ar", "albumCount": 3})),
+            albums(0..3),
+        ),
+    );
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Albums").is_ok() && ui.find("Loading the artist details.").is_err());
+}
+
+#[tokio::test]
+async fn song_radio_asks_before_it_loads_and_replaces_the_queue() {
+    let similar = json!({"status": "ok", "similarSongs2": {"song": [{"id": "r"}, {"id": "s"}]}});
+    let body = json!({ "subsonic-response": similar }).to_string();
+    let url = serve(move |_| ("200 OK", body.clone()));
+    let mut a = player_app();
+    a.session = server_app(url, false).session;
+    let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
+    a.cfg.settings.confirm_queue = true;
+    let _ = a.update(Message::Radio("q".into()));
+    assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+    let _ = a.update(Message::MenuClose);
+    let _ = a.update(Message::Radio("q".into()));
+    let t = a.update(Message::Confirm);
+    drain_all(&mut a, t, |a| queue(a) == "rs").await;
+    assert!(a.modal.is_none() && playing(&a) == "r");
+}
+
+#[tokio::test]
+async fn a_new_index_check_keeps_the_running_cover_prefetch() {
+    let url = serve_bytes(|_| ("200 OK", "image/jpeg", vec![1]));
+    let mut a = server_app(url, true);
+    let covers = (0..3).map(|id| json!({"id": id.to_string(), "coverArt": format!("k{id}")}));
+    a.catalog = catalog(item(covers.collect()), vec![]);
+    let first = a.prefetch();
+    assert!(first.is_some() && a.prefetch().is_none());
+    let t = first.expect("a prefetch");
+    drain_all(&mut a, t, |a| a.prefetch.is_none()).await;
+    assert!(a.prefetch().is_some());
+}
+
+#[tokio::test]
+async fn a_log_out_stops_the_cover_prefetch() {
+    use iced::futures::StreamExt;
+    let (asked, open) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (count, gate) = (asked.clone(), open.clone());
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        while !gate.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ("200 OK", "image/jpeg", vec![1])
+    });
+    let mut a = server_app(url, true);
+    a.session.as_mut().expect("a session").server.id = "prefetch".into();
+    let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("prefetch"));
+    let covers = (0..30).map(|id| json!({"id": id.to_string(), "coverArt": format!("c{id}")}));
+    a.catalog = catalog(item(covers.collect()), vec![]);
+    let mut load = iced_test::runtime::task::into_stream(a.prefetch().expect("a prefetch"));
+    let load =
+        tokio::spawn(
+            async move { while load.as_mut().expect("a stream").next().await.is_some() {} },
+        );
+    let limit = Instant::now() + Duration::from_secs(5);
+    while asked.load(Relaxed) < 6 && Instant::now() < limit {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(a.update(Message::LogOut));
+    open.store(true, Relaxed);
+    tokio::time::timeout(Duration::from_secs(5), load)
+        .await
+        .expect("an end")
+        .expect("no panic");
+    assert_eq!(asked.load(Relaxed), 6);
+}
+
+#[tokio::test]
+async fn a_saved_server_clears_the_login_form() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.take().expect("a session").server];
+    a.login = Login {
+        pass: "secret".into(),
+        error: "The server reported error 40: Wrong username or password.".into(),
+        ..Default::default()
+    };
+    send(&mut a, [Message::UseServer("x".into()), Message::LogOut]);
+    assert!(a.login.pass.is_empty() && a.login.error.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_server_shows_the_top_of_the_library() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    a.lib_scroll.set(5000.0);
+    let _ = a.update(Message::UseServer("x".into()));
+    assert_eq!(a.lib_scroll.get(), 0.0);
+}
+
+#[tokio::test]
+async fn a_song_on_a_new_server_gets_its_own_scrobble_state() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = Song {
+        duration: 600.0,
+        ..song("a")
+    };
+    let _ = a.update(Message::Play(vec![long.clone()], 0, String::new(), 0.0));
+    a.listening.heard = 250.0;
+    drop(a.listen(true));
+    assert!(a.listening.sent);
+    let server = a.session.as_ref().expect("a session").server.clone();
+    let other = Server {
+        id: "y".into(),
+        user: "other".into(),
+        ..server.clone()
+    };
+    a.cfg.servers = vec![server, other];
+    let _ = a.update(Message::UseServer("y".into()));
+    (a.queue, a.position) = (vec![long].into(), 100.0);
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing && !a.listening.sent && a.listening.heard < 1.0);
+}
+
+#[tokio::test]
+async fn the_user_menu_names_the_user_of_each_other_server() {
+    let mut a = test_app();
+    let server = |id: &str, user: &str| Server {
+        id: id.into(),
+        name: "m".into(),
+        user: user.into(),
+        ..Default::default()
+    };
+    a.cfg.servers = vec![server("x", "me"), server("a", "al"), server("b", "bo")];
+    a.cfg.active = Some("x".into());
+    let menu = Menu::default();
+    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0).0);
+    for user in ["al", "bo"] {
+        let label = format!("Switch to {user} on m");
+        ui.find(label.as_str())
+            .expect("a menu item for each server");
+    }
+}
+
+#[tokio::test]
+async fn a_maximized_window_keeps_its_size_after_a_server_change() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    (a.cfg.settings.window, a.cfg.settings.maximized) = ((1280.0, 800.0), true);
+    a.window.size = Some((2560.0, 1400.0));
+    let _ = a.update(Message::UseServer("x".into()));
+    assert_eq!(a.window.size, Some((2560.0, 1400.0)));
 }

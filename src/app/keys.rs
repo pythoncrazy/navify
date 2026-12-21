@@ -93,7 +93,10 @@ impl App {
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+"), "", last);
         let message = match (action, key) {
-            (Some((.., message)), _) => message(),
+            (Some((.., message)), _) => {
+                self.menu = None;
+                message()
+            }
             (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
                 let count = crate::pages::quick(self).len().max(1);
                 self.quick_row = (self.quick_row + either(key == "ArrowUp", count - 1, 1)) % count;

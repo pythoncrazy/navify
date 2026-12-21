@@ -120,8 +120,8 @@ fn library_menu<'a>(app: &App) -> MenuPanel<'a> {
         let color = either(on, ACCENT, SUB);
         let style = theme::btn([either(on, 0.1, 0.0), 0.1, 0.1].map(tint), [color; 3], 4.0);
         let select = set(|s, view| s.lib_view = view, view);
-        let view = square(icon(glyph, 16.0).color(color).center(), 32.0, style, select);
-        view.width(48).into()
+        let view = square(icon(glyph, 16.0).color(color).center(), 32.0, style, None);
+        layer_btn(view.width(48), select, 4.0)
     });
     let views = container(Row::with_children(views).padding(4));
     let content = down![0; section_label("Sort by")].extend(sorts).extend([
@@ -211,7 +211,7 @@ fn user_items(app: &App) -> Items {
         page("Settings", "settings"),
     ];
     items.extend(others.map(|s| {
-        let label = format!("Switch to {}", s.name);
+        let label = format!("Switch to {} on {}", s.user, s.name);
         item(None, label, Message::UseServer(s.id.clone()))
     }));
     items.push(item(None, "Log out", Message::LogOut));

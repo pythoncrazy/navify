@@ -54,6 +54,7 @@ pub const SONGS_TAB: usize = 1;
 pub const LYRICS_TAB: usize = 5;
 const COVER_DISK: u64 = 300 << 20;
 const RESTART_SECS: f32 = 3.0;
+const TOAST_SECS: f32 = 3.0;
 
 pub mod panel {
     pub const PLAYING: u8 = 1;
@@ -244,10 +245,12 @@ pub struct App {
     pub seeds: HashMap<String, AnyData>,
     pub pending: HashSet<String>,
     stale: HashSet<String>,
-    asked: HashMap<String, Option<String>>,
+    asked: HashMap<String, String>,
+    outdated: HashSet<String>,
     pub covers: Covers,
     pub(crate) catalog: Option<Catalog>,
     index_due: Option<Instant>,
+    prefetch: Timer,
     home_wait: Option<bool>,
 
     player: Option<navify_audio::Player>,
@@ -396,7 +399,8 @@ impl App {
         self.toast_seq += 1;
         let seq = self.toast_seq;
         self.toast = Some((seq, text.to_string()));
-        later(3.0, act(move |a| drop(a.toast.take_if(|t| t.0 == seq))))
+        let clear = act(move |a| drop(a.toast.take_if(|t| t.0 == seq)));
+        later(TOAST_SECS, clear)
     }
 
     fn warn(&mut self, error: String, prefix: &str) -> Effect {
@@ -516,7 +520,7 @@ impl App {
     fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
         let settings = &self.cfg.settings;
         let replaces = match m {
-            Message::Play(..) => true,
+            Message::Play(..) | Message::Radio(_) => true,
             Message::PlayAt(key, row) => {
                 let songs = self.songs_of(key).map(|(songs, _)| songs);
                 let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);

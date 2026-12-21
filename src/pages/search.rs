@@ -191,7 +191,7 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
 
 fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
     let (found, shown) = match app.data::<LyricHits>(words) {
-        Some((_, found, shown)) if !found.is_empty() => (found, shown),
+        Some((found, shown)) if !found.is_empty() => (found, shown),
         Some(_) => return note("No lyrics contain these words.", 16.0, [0.0, PAD]),
         None => return note(&app.lyrics.status, 16.0, [0.0, PAD]),
     };
@@ -203,8 +203,8 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
         word.color(either(*hit, TEXT, SUB))
     };
     let rows = found.iter().zip(shown).enumerate();
-    let rows = rows.map(|(n, (song, (_, _, line)))| {
-        let lyric = rich_text(line.iter().map(word).collect::<Vec<_>>());
+    let rows = rows.map(|(n, (song, hit))| {
+        let lyric = rich_text(hit.words.iter().map(word).collect::<Vec<_>>());
         let lyric = container(lyric.size(14).line_height(1.4));
         let key = words.to_string();
         let jump = task(move |a| a.play_line(&key, n, true));

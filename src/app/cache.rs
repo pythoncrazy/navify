@@ -19,11 +19,17 @@ pub(super) type Page<T> = (Vec<T>, usize);
 pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
-pub(crate) type LyricHits = (String, Vec<Song>, Vec<LyricHit>);
-pub(crate) type LyricHit = (Option<f32>, usize, Vec<(String, bool)>);
+pub(crate) type LyricHits = (Vec<Song>, Vec<LyricHit>);
 pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
+
+#[derive(Clone)]
+pub(crate) struct LyricHit {
+    pub(crate) time: Option<f32>,
+    pub(crate) copy: usize,
+    pub(crate) words: Vec<(String, bool)>,
+}
 
 #[derive(Default)]
 pub(super) struct PlaylistView {
@@ -53,30 +59,26 @@ fn merge<T: Shared>(
     id: impl Fn(&T) -> &Id,
 ) -> Option<AnyData> {
     let (rows, old_total) = old.downcast_ref::<Page<T>>()?;
-    let guess = estimated && *total == new.len() + 1 && old_total > total;
-    let extends = match offset {
-        0 => {
-            (old_total == total || guess)
-                && rows.len() > new.len()
-                && rows.iter().zip(new).all(|(old, new)| id(old) == id(new))
+    if offset == 0 {
+        let guess = estimated && *total == new.len() + 1 && old_total > total;
+        let same = rows.iter().zip(new).all(|(old, new)| id(old) == id(new));
+        if !(old_total == total || guess) || rows.len() <= new.len() || !same {
+            return None;
         }
-        _ => rows.len() == offset,
-    };
-    if !extends {
-        return None;
+        let (rows, old_total) = unique::<Page<T>>(old);
+        rows.splice(..new.len(), new.iter().cloned());
+        *old_total = (*old_total).max(*total);
+    } else {
+        if rows.len() != offset {
+            return None;
+        }
+        let seen: HashSet<&Id> = rows.iter().map(&id).collect();
+        let fresh = new.iter().filter(|n| !seen.contains(id(n)));
+        let fresh: Vec<T> = fresh.cloned().collect();
+        let (rows, old_total) = unique::<Page<T>>(old);
+        *old_total = either(fresh.is_empty(), offset, *total);
+        rows.extend(fresh);
     }
-    let seen: HashSet<&Id> = rows.iter().filter(|_| offset > 0).map(&id).collect();
-    let fresh = new.iter().filter(|n| !seen.contains(&id(n)));
-    let fresh: Vec<T> = fresh.cloned().collect();
-    let (rows, old_total) = unique::<Page<T>>(old);
-    let end = either(offset == 0, new.len(), offset);
-    let ended = fresh.is_empty() && offset > 0;
-    rows.splice(offset..end, fresh);
-    *old_total = match (ended, offset) {
-        (true, _) => offset,
-        (_, 0) => (*old_total).max(*total),
-        _ => *total,
-    };
     Some(old.clone())
 }
 
@@ -229,7 +231,7 @@ async fn fetch(
         "banner" => {
             let url = s.banner(arg).await.unwrap_or_default();
             if !url.is_empty() {
-                let _ = s.cover(&url, 640).await;
+                let _ = s.cover(&url, LARGE).await;
             }
             Arc::new(url)
         }
@@ -270,7 +272,7 @@ pub(super) fn song_list(page: &AnyData) -> Option<(&[Song], &str)> {
         Page<Song>, (songs, _) => (songs, "Songs");
         Trio, (_, _, songs) => (songs, "Search");
         (String, Vec<Song>), (name, songs) => (songs, name);
-        LyricHits, (name, songs, _) => (songs, name);
+        LyricHits, (songs, _) => (songs, "Lyrics");
         Vec<Song>, songs => (songs, "Popular");
         (Vec<Artist>, Vec<Song>), (_, songs) => (songs, "Top tracks");
     }
@@ -398,7 +400,7 @@ impl App {
             return None;
         }
         if key == "lib" && self.writes > 0 {
-            self.asked.insert(key.into(), None);
+            self.outdated.insert(key.into());
             return None;
         }
         if let Some(edit) = self.dirty.get_mut(key) {
@@ -427,9 +429,21 @@ impl App {
             && let Some(id) = key.strip_prefix("playlist:")
             && let Some(p) = self.playlist(id)
         {
-            self.asked.insert(key.into(), Some(p.changed.clone()));
+            self.asked.insert(key.into(), p.changed.clone());
         }
-        let known = match key {
+        let known = self.known_data(key);
+        let name = |id| Some(self.find_artist(id)?.name.clone());
+        let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
+        let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
+        let load = move |s| fetch(s, wanted, offset, known, artist);
+        self.ask(load, move |a, page| match page {
+            Err(e) if is_expired(&e) => a.renew_session(key, sent),
+            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
+        })
+    }
+
+    fn known_data(&self, key: &str) -> Option<AnyData> {
+        match key {
             "lib" => self.cache.get(key).map(|(_, page)| page.clone()),
             "home" => self.catalog.as_ref().map(|c| {
                 let top = |key| {
@@ -444,15 +458,7 @@ impl App {
                 page.map(|(c, head)| Arc::new((c.data.clone(), head)) as AnyData)
             }
             _ => None,
-        };
-        let name = |id| Some(self.find_artist(id)?.name.clone());
-        let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
-        let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
-        let load = move |s| fetch(s, wanted, offset, known, artist);
-        self.ask(load, move |a, page| match page {
-            Err(e) if is_expired(&e) => a.renew_session(key, sent),
-            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
-        })
+        }
     }
 
     pub(super) fn request_all(&mut self, keys: impl IntoIterator<Item = String>) -> Task<Message> {
@@ -470,7 +476,7 @@ impl App {
                 return None;
             }
         }
-        if offset == 0 && self.asked.get(&key) == Some(&None) {
+        if offset == 0 && self.outdated.remove(&key) {
             self.asked.remove(&key);
             if self.dirty.contains_key(&key) {
                 return None;
@@ -501,7 +507,7 @@ impl App {
         self.last_warning = None;
         self.stale.remove(&key);
         if let Some((playlist, songs)) = page.downcast_ref::<PlaylistPage>()
-            && let Some(changed) = self.asked.remove(&key).flatten()
+            && let Some(changed) = self.asked.remove(&key)
         {
             let lists = self.cache.entry("lists".into());
             let (_, lists) = lists.or_insert_with(|| (Instant::now(), Arc::new(Lists::new())));
@@ -528,16 +534,18 @@ impl App {
             artist.music_brainz_id = id;
         }
         self.cache.insert(key.clone(), (Instant::now(), page));
-        if key == "lib" && self.catalog.is_some() {
-            self.stars = Default::default();
-        }
-        let due = key == "lib" && self.index_due.is_some_and(|due| Instant::now() >= due);
-        let index = due.then(|| self.check_index()).flatten();
-        let pages = (key == "lib").then(|| self.refresh_pages(false));
+        let lib = (key == "lib").then(|| {
+            if self.catalog.is_some() {
+                self.stars = Default::default();
+            }
+            let due = self.index_due.is_some_and(|due| Instant::now() >= due);
+            let index = due.then(|| self.check_index()).flatten();
+            batch![index, self.refresh_pages(false)]
+        });
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
-        batch![index, pages, banner, self.load_near()]
+        batch![lib.flatten(), banner, self.load_near()]
     }
 
     pub(super) fn trim_cache(&mut self) {

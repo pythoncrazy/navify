@@ -30,6 +30,7 @@ pub use {
     search::{Hay, find, fold, hay, rank},
 };
 pub(crate) use {
+    json::PARAGRAPHS,
     pool::POOL,
     search::{latin, top},
 };
@@ -73,12 +74,17 @@ pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stati
 }
 
 fn net_err(e: reqwest::Error) -> anyhow::Error {
-    anyhow!(match () {
+    let text = match () {
         _ if e.is_timeout() => "The request timed out.",
         _ if e.is_connect() => "Could not connect to the server.",
         _ if e.is_redirect() => "The server redirected the request.",
         _ => "The request failed.",
-    })
+    };
+    let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
+    match cause.filter(|_| !e.is_timeout()) {
+        Some(cause) => anyhow!("{text} {cause}."),
+        None => anyhow!(text),
+    }
 }
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
@@ -198,7 +204,12 @@ impl Session {
             ..Server::default()
         });
         let ping_url = session.api_url("ping", &Value::Null);
-        let probe = send(session.http.get(ping_url.clone())).await?;
+        let hint = match address.contains("://") {
+            true => "",
+            false => " If the server uses HTTP, start the address with http://.",
+        };
+        let probe = send(session.http.get(ping_url.clone())).await;
+        let probe = probe.map_err(|e| anyhow!("{e}{hint}"))?;
         let mut reached = probe.url().clone();
         let kept_query = reached.query() == ping_url.query();
         reached.set_query(None);

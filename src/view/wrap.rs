@@ -1,7 +1,9 @@
 use super::glide::{Child, FRAME, Glide, Shell};
 use super::{El, GLOW, Message, fmt_dur};
+use crate::api::PARAGRAPHS;
 use crate::app::{ANCHOR, DOWN, PICKED, SHIFT, bits, cursor, point};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
+use iced::advanced::clipboard::Kind;
 use iced::advanced::image::{Handle, Image, Renderer as _};
 use iced::advanced::layout::{Limits, Node};
 use iced::advanced::renderer::{Quad, Style};
@@ -108,6 +110,17 @@ impl State {
         }
         shell.request_redraw();
         submit
+    }
+}
+
+struct Flat<'a>(&'a mut dyn Clipboard);
+
+impl Clipboard for Flat<'_> {
+    fn read(&self, kind: Kind) -> Option<String> {
+        Some(self.0.read(kind)?.replace(PARAGRAPHS, " "))
+    }
+    fn write(&mut self, kind: Kind, contents: String) {
+        self.0.write(kind, contents);
     }
 }
 
@@ -362,12 +375,13 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             _ => {}
         }
         let state = tree.state.downcast_mut::<State>();
+        let mut flat = Flat(clipboard);
         let mut child = Child {
             widget: self.content.as_widget_mut(),
             tree: &mut tree.children[0],
             layout,
             renderer,
-            clipboard,
+            clipboard: &mut flat,
             view,
         };
         match &mut self.mode {
@@ -386,6 +400,13 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     && !(cfg!(target_os = "macos") && keys.alt())
                 {
                     *text = None;
+                }
+                if let Event::Keyboard(KeyPressed {
+                    text: Some(text), ..
+                }) = &mut event
+                    && text.contains(PARAGRAPHS)
+                {
+                    *text = text.replace(PARAGRAPHS, " ").into();
                 }
                 let glide = &mut state.glide;
                 (glide.smooth, glide.wanted) = (*smooth, *lyric_line);

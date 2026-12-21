@@ -9,7 +9,7 @@ impl App {
         let (x, y) = match kind {
             MenuKind::Create if self.library_is_narrow() => (64.0, 128.0),
             MenuKind::Create => (self.library_width() - 108.0, 123.0),
-            MenuKind::User => (self.view_size().0 - 338.0, 65.0),
+            MenuKind::User => (self.view_size().0 - 10.0, 65.0),
             MenuKind::View => {
                 let right = self.library_width() + (self.pane_w() + self.main_w()) / 2.0;
                 (right - 148.0, cursor_y + 24.0)

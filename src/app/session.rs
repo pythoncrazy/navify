@@ -145,7 +145,7 @@ impl App {
         let saved = self.persist();
         let server = self.cfg.servers.iter().find(|s| s.id == id).cloned()?;
         let reset = self.reset();
-        (self.session, self.login.busy) = (Some(Session::new(server)), false);
+        (self.session, self.login) = (Some(Session::new(server)), Login::default());
         batch![reset, saved, self.open_session()]
     }
 
@@ -200,26 +200,26 @@ impl App {
     fn reset(&mut self) -> Effect {
         let save = self.save_queue();
         let halt = self.halt();
+        self.window.size.take_if(|_| self.full);
         let window = self.window.id.filter(|_| self.full);
         let unfull = window.map(|id| window::set_mode(id, window::Mode::Windowed));
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
         clear!(queue, queue_page, queue_name, queue_drag, queue_y);
-        clear!(index, position, recent, sleep, plays, queue_rest);
+        clear!(index, position, recent, sleep, plays, queue_rest, listening);
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
         clear!(stars, ratings, writes, busy, dirty);
-        clear!(cache, seeds, stale, pending, asked, covers, warm);
-        clear!(catalog, index_due, home_wait, renewal);
+        clear!(cache, seeds, stale, pending, asked, outdated, covers, warm);
+        clear!(catalog, index_due, prefetch, home_wait, renewal);
         (self.lyrics.status, self.lyrics.head) = Default::default();
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);
         clear!(menu, modal, recording, hover, selection, picked);
         clear!(search_text, search_stop, quick_text, last_warning);
         clear!(playlist_search, song_finder, library_search);
-        self.window.size = None;
         self.saving.cancel();
         self.replace_play();
-        batch![save, halt, unfull]
+        batch![save, halt, unfull, self.lib_top()]
     }
 }
