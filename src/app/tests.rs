@@ -1735,6 +1735,24 @@ fn a_lyrics_offset_keeps_the_last_line_synced() {
 }
 
 #[test]
+fn the_lyrics_of_a_new_song_start_at_the_top() {
+    let mut a = test_app();
+    a.queue = songs("ab").into();
+    let _ = send(
+        &mut a,
+        [Message::PlayQueue(0), Message::Nav("lyrics".into())],
+    );
+    let plain = crate::api::Lyrics {
+        lines: (0..80).map(|n| (None, format!("Line {n}"))).collect(),
+        ..Default::default()
+    };
+    loaded(&mut a, "lyrics:b", vec![plain]);
+    a.at.set(3000.0);
+    let _ = a.update(Message::Next(true));
+    assert_eq!(a.at.get(), 0.0);
+}
+
+#[test]
 fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
     let mut a = test_app();
     let by = |id| Song {
