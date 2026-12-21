@@ -3181,6 +3181,22 @@ fn the_kind_tags_of_the_search_results_keep_their_text_in_a_narrow_pane() {
 }
 
 #[test]
+fn the_view_button_of_a_playlist_stays_in_a_narrow_pane() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.panel) = ((800.0, 600.0), panel::QUEUE);
+    put(&mut a, "lib", lib(vec![playlist("p", "v1")], vec![]));
+    let _ = a.update(Message::Nav(MIX.into()));
+    put(&mut a, MIX, (playlist("p", "v1"), songs("ab")));
+    let mut ui = window_ui(&a);
+    let glyph = crate::theme::icon::LIST.to_string();
+    let at = ui.find(glyph.as_str()).expect("the view button").bounds();
+    assert!(
+        at.width >= 16.0 && at.x + at.width <= pane_right(&a),
+        "{at:?}"
+    );
+}
+
+#[test]
 fn the_top_bar_keeps_its_buttons_in_a_small_window() {
     use crate::theme::icon::{LEFT, RIGHT, SETTINGS};
     for zoom in [1.0, 1.25, 1.5] {

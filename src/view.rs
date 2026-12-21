@@ -99,7 +99,7 @@ pub fn tool_btn<'a>(glyph: Text<'a>, message: Message) -> Btn<'a> {
 
 pub fn picker<'a>(app: &App, kind: MenuKind, label: &'a str, glyph: char) -> Btn<'a> {
     let color = either(app.menu_is(&kind), TEXT, SUB);
-    let label = txt(label, 14.0).font(theme::figtree(Normal));
+    let label = (!label.is_empty()).then(|| txt(label, 14.0).font(theme::figtree(Normal)));
     link_btn(across![8; label, icon(glyph, 16.0)], color, open_menu(kind))
 }
 

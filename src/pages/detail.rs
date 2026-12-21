@@ -167,6 +167,7 @@ pub(super) fn page<'a>(app: &'a App, mut page: Page<'a>, body: El<'a>) -> El<'a>
         let (glyph, label) = either(app.cfg.settings.compact, compact, list);
         let order = ORDER[usize::from(app.playlist_sort & SORT_KEY)];
         let label = either(app.route.starts_with("playlist:"), order, label);
+        let label = either(app.main_w() < 600.0, "", label);
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
     });
     let play = playable.then(|| play_btn(app, 56.0, &app.route, 1.0));
