@@ -13,6 +13,7 @@ use super::pool::POOL;
 use super::{Album, Artist, Genre, Info, Lyrics, Playlist, Session, Song, Trio};
 
 const ALL_ROWS_PAGE: usize = 5000;
+const DAY_SECS: u64 = 86400;
 
 type Paged<T> = Result<(Vec<T>, usize)>;
 
@@ -276,7 +277,7 @@ impl Session {
             Ok::<_, anyhow::Error>((total, at.unwrap_or_default().into()))
         };
         let mut seen = try_join_all(["song", "album", "artist"].map(newest)).await?;
-        let day = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86400;
+        let day = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / DAY_SECS;
         seen.push((day as usize, "".into()));
         Ok(seen)
     }

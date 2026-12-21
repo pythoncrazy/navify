@@ -35,6 +35,8 @@ pub(crate) use {
     search::{latin, top},
 };
 
+const TRIM_AFTER_BYTES: usize = 1 << 20;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Server {
@@ -359,7 +361,7 @@ impl Session {
         ensure!(status.is_success(), "The server returned HTTP {code}.");
         let body = response.bytes().await.map_err(net_err)?;
         let result = rows(&body, &[]);
-        if body.len() > 1 << 20 {
+        if body.len() > TRIM_AFTER_BYTES {
             drop(body);
             trim();
         }
