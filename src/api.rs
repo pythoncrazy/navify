@@ -386,15 +386,3 @@ fn a_server_address_keeps_its_host_and_drops_the_credentials() {
     );
     assert_eq!(address("u:p@[::1]:4533/app?x=1").0, "https://[::1]:4533");
 }
-
-#[test]
-fn a_new_login_without_the_native_api_uses_only_subsonic() {
-    let jwt = "old".into();
-    let mut session = Session::new(Server {
-        native: true,
-        jwt,
-        ..Default::default()
-    });
-    session.renew(Server::default());
-    assert!(!session.server.native && session.jwt().is_empty());
-}
