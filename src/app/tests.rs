@@ -366,6 +366,15 @@ fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
 }
 
 #[test]
+fn the_text_width_memo_keeps_at_most_two_generations() {
+    let width = |n| crate::theme::width(&format!("song {n}"), 14.0, iced::font::Weight::Normal);
+    let first = width(0);
+    (1..5000).for_each(|n| _ = width(n));
+    assert!(crate::theme::shaped() <= 2048, "{}", crate::theme::shaped());
+    assert_eq!(width(0), first);
+}
+
+#[test]
 fn a_lyrics_line_with_a_line_break_after_accents_has_a_width() {
     let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
     let (one, two) = (wrap("été", 900.0), wrap("été\rab", 900.0));

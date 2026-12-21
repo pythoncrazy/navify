@@ -214,10 +214,13 @@ struct Glyph {
     end: usize,
 }
 
+const MEMO: usize = 1024;
+
+thread_local!(static SHAPED: RefCell<[HashMap<u64, Rc<[Glyph]>>; 2]> = RefCell::default());
+
 fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
     use std::hash::{DefaultHasher, Hash, Hasher};
-    thread_local!(static MEMO: RefCell<HashMap<u64, Rc<[Glyph]>>> = RefCell::default());
     let mut hash = DefaultHasher::new();
     (content, size.to_bits(), weight).hash(&mut hash);
     let shape = || {
@@ -242,12 +245,21 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         };
         glyphs.into_iter().scan(0.0, add).collect()
     };
-    MEMO.with_borrow_mut(|memo| {
-        if memo.len() > 8192 {
-            memo.clear();
+    SHAPED.with_borrow_mut(|[new, old]| {
+        if new.len() >= MEMO {
+            *old = std::mem::take(new);
         }
-        memo.entry(hash.finish()).or_insert_with(shape).clone()
+        let key = hash.finish();
+        let kept = old.remove(&key);
+        new.entry(key)
+            .or_insert_with(|| kept.unwrap_or_else(shape))
+            .clone()
     })
+}
+
+#[cfg(test)]
+pub(crate) fn shaped() -> usize {
+    SHAPED.with_borrow(|maps| maps.iter().map(HashMap::len).sum())
 }
 
 pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
