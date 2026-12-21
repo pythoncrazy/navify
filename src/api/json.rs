@@ -142,11 +142,9 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
 }
 
 pub fn server_error(text: String) -> String {
-    let body = serde_json::from_str(&text).map(|mut body| take(&mut body, "subsonic-response"));
-    match body.map(|mut body| check_status(&mut body)) {
-        Ok(Err(e)) => e.to_string(),
-        _ => text,
-    }
+    let mut body: Value = serde_json::from_str(&text).unwrap_or_default();
+    let status = check_status(&mut take(&mut body, "subsonic-response"));
+    status.err().map_or(text, |e| e.to_string())
 }
 
 struct Rows<'a, T> {

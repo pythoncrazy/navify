@@ -114,9 +114,8 @@ impl Session {
         let mut first_ids = HashSet::new();
         let mut batch = 1;
         loop {
-            let pages =
-                (0..batch).map(|i| self.list::<T>(method, query(all.len() + i * size, size), path));
-            let pages = try_join_all(pages).await?;
+            let page = |i: usize| self.list::<T>(method, query(all.len() + i * size, size), path);
+            let pages = try_join_all((0..batch).map(page)).await?;
             batch = 4;
             for (_, rows) in pages {
                 let Some(first) = rows.first() else {
