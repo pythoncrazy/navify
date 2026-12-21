@@ -73,11 +73,8 @@ fn merge<T: Shared>(
             return None;
         }
         let seen: HashSet<&Id> = rows.iter().map(&id).collect();
-        let fresh: Vec<T> = new
-            .iter()
-            .filter(|n| !seen.contains(id(n)))
-            .cloned()
-            .collect();
+        let fresh = new.iter().filter(|n| !seen.contains(id(n)));
+        let fresh: Vec<T> = fresh.cloned().collect();
         let (rows, old_total) = unique::<Page<T>>(old);
         *old_total = either(fresh.is_empty(), offset, *total);
         rows.extend(fresh);

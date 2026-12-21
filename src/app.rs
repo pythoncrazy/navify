@@ -398,10 +398,8 @@ impl App {
         self.toast_seq += 1;
         let seq = self.toast_seq;
         self.toast = Some((seq, text.to_string()));
-        later(
-            TOAST_SECS,
-            act(move |a| drop(a.toast.take_if(|t| t.0 == seq))),
-        )
+        let clear = act(move |a| drop(a.toast.take_if(|t| t.0 == seq)));
+        later(TOAST_SECS, clear)
     }
 
     fn warn(&mut self, error: String, prefix: &str) -> Effect {
