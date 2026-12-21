@@ -33,7 +33,8 @@ const SERIAL: usize = 14;
 const SEQUENCE: usize = 18;
 const CHECKSUM: usize = 22;
 const LACES: usize = 26;
-const MAX_PAGE: u64 = HEAD as u64 + 255 + 255 * 255;
+const MAX_BODY: u64 = 255 * 255;
+const MAX_PAGE: u64 = HEAD as u64 + 255 + MAX_BODY;
 const MAX_PACKET: usize = 16 << 20;
 const MIN_TAGS_TO_SKIP: u64 = 128 << 10;
 const CONTINUED: u8 = 1;
@@ -42,6 +43,7 @@ const LAST: u8 = 4;
 const NO_PACKET_ENDS: i64 = -1;
 const GUESSES: usize = 3;
 const NEAR: u64 = 2 * MAX_PAGE;
+const VORBIS_MODE_BITS: usize = 41;
 
 #[derive(Default)]
 struct Page {
@@ -518,12 +520,12 @@ fn vorbis_modes(setup: &[u8]) -> Option<(u32, u64)> {
     let bit = |at: usize| u64::from(setup[at / 8] >> (at % 8) & 1);
     let bits = |at, len| (0..len).fold(0, |n, i| n | bit(at + i) << i);
     let end = (0..setup.len() * 8).rfind(|&at| bit(at) == 1)?;
-    let mode = |n: usize| end.checked_sub(41 * n).filter(|&at| at >= 64);
+    let mode = |n: usize| end.checked_sub(VORBIS_MODE_BITS * n).filter(|&at| at >= 64);
     let valid = |&at: &usize| bits(at + 1, 32) == 0 && bits(at + 33, 8) < 64;
     let starts = (1..=64).map_while(|n| mode(n).filter(valid).map(|at| (n, at)));
     let starts = starts.filter(|&(n, at)| bits(at - 6, 6) + 1 == n as u64);
     let (count, start) = starts.last()?;
-    let long = (0..count).fold(0, |long, n| long | bit(start + 41 * n) << n);
+    let long = (0..count).fold(0, |long, n| long | bit(start + VORBIS_MODE_BITS * n) << n);
     Some((count as u32, long))
 }
 
@@ -583,7 +585,7 @@ fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Opt
         next = u64::from(reader.read_u32()?);
         tags_len += 4 + next;
     }
-    let pages = 2 + tags_len.saturating_sub(page_len) / (255 * 255);
+    let pages = 2 + tags_len.saturating_sub(page_len) / MAX_BODY;
     let offset = tags_len + tags_len / 255 + 1 + HEAD as u64 * pages;
     if tags_len < page_len || offset < MIN_TAGS_TO_SKIP || offset + HEAD as u64 > left {
         return Ok(None);
