@@ -125,14 +125,16 @@ impl crate::graphics::Compositor for Compositor {
         let bounds = Rectangle::with_size(viewport.logical_size());
         let current = renderer.layers();
         let changed = |old: &Arc<[Layer]>| Layer::changes(old, current);
-        let damage = last.map_or_else(|| vec![bounds], |old| changed(old));
+        let damage = last.map_or_else(|| vec![(bounds, current.len())], |old| changed(old));
         let shown = match surface.frames.front() {
             _ if age == 1 => damage.clone(),
             Some((color, s, old)) if *color == background_color && *s == scale => changed(old),
-            _ => vec![bounds],
+            _ => vec![(bounds, current.len())],
         };
-        let physical = |damage: Vec<Rectangle>| {
-            let damage = damage.into_iter().map(|b| round_out(b * scale));
+        let physical = |damage: Vec<(Rectangle, usize)>| {
+            let damage = damage.into_iter().filter_map(|(area, above)| {
+                Layer::hidden(round_out(area * scale), &current[above..], scale)
+            });
             damage::group(damage.collect(), whole(physical_size))
         };
         let rects: Vec<_> = physical(shown)

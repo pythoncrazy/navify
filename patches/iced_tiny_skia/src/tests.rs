@@ -68,10 +68,10 @@ fn a_layer_in_the_middle_damages_only_its_bounds() {
     let hover = layer(25., Color::BLACK);
     let old = [a.clone(), b.clone(), c.clone()];
     let new = [a.clone(), hover.clone(), b.clone(), c.clone()];
-    assert_eq!(Layer::changes(&old, &new), [hover.bounds]);
-    assert_eq!(Layer::changes(&new, &old), [hover.bounds]);
+    assert_eq!(Layer::changes(&old, &new), [(hover.bounds, 2)]);
+    assert_eq!(Layer::changes(&new, &old), [(hover.bounds, 3)]);
     let changed = [a.clone(), layer(20., Color::BLACK), c.clone()];
-    assert_eq!(Layer::changes(&old, &changed), [b.bounds; 2]);
+    assert_eq!(Layer::changes(&old, &changed), [(b.bounds, 2); 2]);
     assert!(Layer::changes(&old, &old).is_empty());
 }
 
@@ -171,4 +171,40 @@ fn a_flat_path_in_the_rows_of_the_clip_area_gives_the_same_pixels() {
             assert!(*pixel == want, "case {case} {quad:?} {clip:?} pixel {i}");
         }
     }
+}
+
+#[test]
+fn an_opaque_bar_above_a_scrolled_pane_cuts_the_damage() {
+    use crate::Layer;
+    use crate::core::{border, renderer::Quad};
+    let area = |x, y, width, height| Rectangle::new(Point::new(x, y), Size::new(width, height));
+    let layer = |bounds, quads: Vec<(Quad, Color)>| Layer {
+        bounds,
+        quads: quads.into_iter().map(|(quad, color)| (quad, color.into())).collect(),
+        images: Vec::new(),
+        text: Vec::new(),
+    };
+    let quad = |bounds, radius: f32| Quad {
+        bounds,
+        border: border::rounded(radius),
+        ..Quad::default()
+    };
+    let pane = |height| layer(area(10., 10., 80., height), Vec::new());
+    let bar = |color, radius| layer(area(10., 10., 80., 20.), vec![(quad(area(9.5, 10., 81., 20.4), radius), color)]);
+    let cut = |old: &[Layer], new: &[Layer], scale| {
+        let damage = Layer::changes(old, new).into_iter();
+        let round = |at: Rectangle| crate::engine::round_out(at * scale);
+        let shown = damage.filter_map(|(at, above)| Layer::hidden(round(at), &new[above..], scale));
+        shown.collect::<Vec<_>>()
+    };
+    let (gray, clear) = (Color::from_rgb(0.5, 0.5, 0.5), Color::from_rgba(0.5, 0.5, 0.5, 0.9));
+    let old = [pane(60.), bar(gray, 0.)];
+    let new = [pane(59.99), bar(gray, 0.)];
+    assert_eq!(cut(&old, &new, 1.), [area(10., 30., 80., 40.); 2]);
+    assert_eq!(cut(&old, &new, 2.), [area(20., 60., 160., 80.); 2]);
+    let kept = |new: &[Layer]| cut(&old, new, 1.).contains(&area(10., 10., 80., 60.));
+    assert!(kept(&[pane(59.99), bar(clear, 0.)]));
+    assert!(kept(&[pane(59.99), bar(gray, 2.)]));
+    let changed = [pane(59.99), bar(Color::BLACK, 0.)];
+    assert!(cut(&old, &changed, 1.).contains(&area(10., 10., 80., 20.)));
 }
