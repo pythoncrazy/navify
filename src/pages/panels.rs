@@ -14,12 +14,12 @@ fn panel_card<'a>(content: Column<'a, Message>) -> Container<'a, Message> {
     container(content.padding(16).width(Fill)).style(fill(ELEVATED, 8.0))
 }
 
-fn follow_small<'a>(app: &App, id: &str) -> El<'a> {
+fn follow_btn<'a>(app: &App, id: &str) -> El<'a> {
     let starred = app.find_artist(id).is_some_and(|a| a.starred);
     heart_btn(app, ARTIST, id, starred, 0.0)
 }
 
-fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'a> {
+fn about_artist<'a>(app: &'a App, id: &'a str, name: &'a str, width: f32) -> El<'a> {
     let head = container(bold("About the artist", 16.0)).padding(16);
     let face = app.artist_cover(id);
     let photo = format!("w:{face}");
@@ -37,13 +37,15 @@ fn about_artist<'a>(app: &'a App, id: &'a str, name: El<'a>, width: f32) -> El<'
     let counts = app.find_artist(id).map(|artist| {
         Column::with_children(artist_counts(artist).map(|count| sub(count, 16.0).into()))
     });
-    let counts = across![0; down![0; counts].width(Fill), follow_small(app, id)];
+    let counts = across![0; down![0; counts].width(Fill), follow_btn(app, id)];
     let info = app.data::<Info>(&format!("info:{id}"));
     let biography = info.map(|info| plain(&info.biography));
     let biography = biography.filter(|b| !b.is_empty()).map(|b| {
         let lines = container(sub(b, 14.0).line_height(1.4));
         lines.max_height(59.0).clip(true)
     });
+    let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+    let name = btn(name, go("artist", id));
     let body = down![8; face, name, counts, biography].width(Fill);
     let card = container(down![0; top, body.padding(around)]).style(fill(ELEVATED, 8.0));
     btn(card, Message::Modal(id.into(), modal::ARTIST)).into()
@@ -56,7 +58,7 @@ fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
         let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
         let name = txt(&*a.name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
         let name = btn(name, go("artist", &a.id));
-        across![8; down![0; name, sub(role, 14.0)].width(Fill), follow_small(app, &a.id)].into()
+        across![8; down![0; name, sub(role, 14.0)].width(Fill), follow_btn(app, &a.id)].into()
     });
     let head = across![0; bold("Credits", 16.0).width(Fill), all];
     panel_card(down![0; head].extend(rows).spacing(16))
@@ -94,12 +96,9 @@ pub fn now_playing(app: &App) -> El<'_> {
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
     let heart = (!is_station).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-8.0))];
-    let lead_name = song.artists.first().map_or(&*song.artist, |a| &*a.name);
-    let about = app.lead_artist().map(|id| {
-        let name = bold(lead_name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-        let name = btn(name, go("artist", id));
-        about_artist(app, id, name.into(), width)
-    });
+    let name = song.artists.first().map_or(&*song.artist, |a| &*a.name);
+    let about = app.lead_artist();
+    let about = about.map(|id| about_artist(app, id, name, width));
     let next = app.next_index(true).map(|at| {
         let open = more_link("Open queue", Message::Panel(panel::QUEUE));
         let row = queue_row(app, &app.queue[app.real_at(at)], Some(at), width - 32.0);
