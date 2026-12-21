@@ -26,11 +26,10 @@ fn close_btn<'a>(size: f32) -> El<'a> {
 }
 
 fn answer<'a>(
-    label: &'static str,
+    (label, message): (&'static str, impl Into<Option<Message>>),
     shades: [Color; 3],
     color: Color,
     space: u16,
-    message: impl Into<Option<Message>>,
 ) -> El<'a> {
     let style = theme::solid(shades, color);
     let answer = press(bold(label, 16.0), [14, space], style, None);
@@ -246,8 +245,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         modal::DELETE => ([color!(0xe91429), color!(0xd81326), color!(0xa60e1d)], TEXT),
         _ => ([ACCENT, theme::ACCENT_HOVER, theme::ACCENT_DARK], BG),
     };
-    let cancel = answer(cancel.0, [CLEAR; 3], BG, 0, cancel.1);
-    let buttons = across![16; horizontal(), cancel, answer(accept.0, shades, color, 32, accept.1)];
+    let cancel = answer(cancel, [CLEAR; 3], BG, 0);
+    let buttons = across![16; horizontal(), cancel, answer(accept, shades, color, 32)];
     let message = Rich::<(), Message>::with_spans(message).size(14).color(BG);
     let body = down![0; bold(title, 24.0).color(BG), message, buttons.padding(padding::top(24))];
     let body = container(body.spacing(8).width(420).padding(32));
@@ -301,7 +300,7 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let pill = theme::pill_btn(label, flip.clone()).padding(Padding::new(6.0).left(11).right(15));
     let flip = layer_btn(pill, flip, 500.0);
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
-    let buttons = across![0; grow(flip, 0.0), horizontal(), answer("Save", white, BG, 32, save)];
+    let buttons = across![0; grow(flip, 0.0), horizontal(), answer(("Save", save), white, BG, 32)];
     let body = down![8; top, buttons.padding(padding::right(9))].width(524);
     let body = body.padding(Padding::new(24.0).top(22).right(15));
     container(body).style(fill(MENU, 8.0)).into()

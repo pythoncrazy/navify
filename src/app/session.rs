@@ -141,9 +141,10 @@ impl App {
     }
 
     pub(super) fn use_server(&mut self, id: String) -> Effect {
-        self.cfg.active = Some(id.clone());
+        let at = self.cfg.servers.iter().position(|s| s.id == id)?;
+        self.cfg.active = Some(id);
         let saved = self.persist();
-        let server = self.cfg.servers.iter().find(|s| s.id == id).cloned()?;
+        let server = self.cfg.servers[at].clone();
         let reset = self.reset();
         (self.session, self.login) = (Some(Session::new(server)), Login::default());
         batch![reset, saved, self.open_session()]
@@ -210,9 +211,10 @@ impl App {
         clear!(index, position, recent, sleep, plays, queue_rest, listening);
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
         clear!(stars, ratings, writes, busy, dirty);
+        self.covers.visible.lock().expect("cover set").clear();
         clear!(cache, seeds, stale, pending, asked, outdated, covers, warm);
         clear!(catalog, index_due, prefetch, home_wait, renewal);
-        (self.lyrics.status, self.lyrics.head) = Default::default();
+        (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);
         clear!(menu, modal, recording, hover, selection, picked);

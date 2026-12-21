@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 
 type Build<'a> = Box<dyn Fn(f32) -> El<'a> + 'a>;
 
+const RISE_PX: f32 = 8.0;
+const RISE_SECS: f32 = 0.3;
+
 pub enum Mode<'a> {
     Focus(Option<Message>, f32, Option<Id>),
     Live(Box<dyn Fn() -> f32>, Build<'a>, bool, f32),
@@ -47,6 +50,7 @@ struct State {
     focused: bool,
     first_row: usize,
     risen: f32,
+    last_frame: Option<Instant>,
     due: Option<Instant>,
     scrolls: bool,
     scroll_y: f32,
@@ -100,7 +104,7 @@ impl State {
             *ANCHOR.lock().expect("the anchor lock") = area + shift;
         }
         let leave = click || key(Named::Escape);
-        let submit = !leave && enter && !shell.is_event_captured();
+        let submit = enter && !shell.is_event_captured();
         if !self.focused || !leave && !submit {
             return false;
         }
@@ -222,7 +226,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         let moved = match &self.mode {
             Mode::Rise(..) if state.risen == 0.0 => return,
             Mode::Rise(..) => {
-                let down = 8.0 * (1.0 - eased(state.risen));
+                let down = RISE_PX * (1.0 - eased(state.risen));
                 (down > 0.0).then(|| Transformation::translate(0.0, down))
             }
             Mode::Grow(shadow) => {
@@ -359,12 +363,13 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             (Mode::Rise(_, shown), _) => {
                 let goal = f32::from(*shown || cursor.is_over(bounds));
                 match frame {
-                    _ if state.risen == goal => state.due = None,
+                    _ if state.risen == goal => state.last_frame = None,
                     None => shell.request_redraw(),
                     Some(now) => {
-                        let step = state.due.map_or(FRAME, |last| now - last).as_secs_f32() / 0.3;
+                        let step = state.last_frame.map_or(FRAME, |last| now - last);
+                        let step = step.as_secs_f32() / RISE_SECS;
                         state.risen += (goal - state.risen).clamp(-step, step);
-                        state.due = Some(now);
+                        state.last_frame = Some(now);
                         if state.risen != goal {
                             shell.request_redraw_at(now + FRAME);
                         }
@@ -391,22 +396,20 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
                 let mut event = event.clone();
                 if let Event::Keyboard(KeyPressed {
-                    key: Key::Character(_),
-                    modifiers: keys,
+                    key,
+                    modifiers,
                     text,
                     ..
                 }) = &mut event
-                    && keys.command() != keys.alt()
-                    && !(cfg!(target_os = "macos") && keys.alt())
                 {
-                    *text = None;
-                }
-                if let Event::Keyboard(KeyPressed {
-                    text: Some(text), ..
-                }) = &mut event
-                    && text.contains(PARAGRAPHS)
-                {
-                    *text = text.replace(PARAGRAPHS, " ").into();
+                    let held = modifiers.command() != modifiers.alt();
+                    let shortcut = held && !(cfg!(target_os = "macos") && modifiers.alt());
+                    if matches!(key, Key::Character(_)) && shortcut {
+                        *text = None;
+                    }
+                    if let Some(typed) = text.as_mut().filter(|typed| typed.contains(PARAGRAPHS)) {
+                        *typed = typed.replace(PARAGRAPHS, " ").into();
+                    }
                 }
                 let glide = &mut state.glide;
                 (glide.smooth, glide.wanted) = (*smooth, *lyric_line);

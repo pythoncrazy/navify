@@ -4145,3 +4145,155 @@ async fn a_maximized_window_keeps_its_size_after_a_server_change() {
     let _ = a.update(Message::UseServer("x".into()));
     assert_eq!(a.window.size, Some((2560.0, 1400.0)));
 }
+
+#[tokio::test]
+async fn an_index_check_after_the_lyrics_load_does_not_read_the_file_again() {
+    let _disk = DISK.lock().await;
+    let url = serve(|head| {
+        let lyrics = json!([{"line": [{"value": "Hello"}]}]).to_string();
+        let rows = either(
+            head.contains("_start=0"),
+            json!([{"id": "a", "lyrics": lyrics}]),
+            json!([]),
+        );
+        ("200 OK", rows.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("S\n\n".into(), (vec![], vec![], songs("a"))));
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
+    assert!(a.load_lyrics().is_none());
+    a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("a"))));
+    assert!(a.load_lyrics().is_some());
+}
+
+#[tokio::test]
+async fn an_empty_queue_save_on_a_server_that_needs_a_song_shows_no_error() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        let refused = !line.contains("&id=");
+        log.lock().expect("a log").push(line);
+        let error = json!({"code": 10, "message": "please provide some `id` parameters"});
+        let reply = match refused {
+            true => json!({"subsonic-response": {"status": "failed", "error": error}}),
+            false => json!({"subsonic-response": {"status": "ok"}}),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    (a.cfg.settings.queue_sync, a.saving.dirty) = (true, true);
+    let t = a.save_queue();
+    drain(&mut a, t, |_| false).await;
+    assert!(a.toast.is_none() && !a.saving.dirty, "{:?}", a.toast);
+    let asked = asked.lock().expect("a log");
+    assert!(
+        asked.len() == 1 && !asked[0].contains("current"),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_login_with_the_api_path_in_the_address_reaches_the_server() {
+    let url = serve(|head| match head.starts_with("GET /rest/ping?") {
+        true => (
+            "200 OK",
+            json!({"subsonic-response": {"status": "ok"}}).to_string(),
+        ),
+        false => ("404 Not Found", String::new()),
+    });
+    for path in ["/rest", "/rest/", "/rest/ping.view?u=me"] {
+        let address = format!("{url}{path}");
+        let s = Session::login(&address, "me", "pw").await.expect("a login");
+        assert_eq!(s.server.url, url, "{address}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_server_keeps_the_active_server() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    a.cfg.active = Some("x".into());
+    let _ = a.update(Message::UseServer("gone".into()));
+    assert_eq!(a.cfg.active.as_deref(), Some("x"));
+}
+
+#[tokio::test]
+async fn a_server_change_stops_the_cover_downloads_that_wait() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+    let _disk = DISK.lock().await;
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        ("200 OK", "image/jpeg", vec![1])
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "old-covers".into();
+    let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("old-covers"));
+    a.cfg.servers = vec![Server {
+        id: "y".into(),
+        ..Default::default()
+    }];
+    a.covers.frame.borrow_mut().push(("c1".into(), 128));
+    let read = a.show_covers().expect("a disk read");
+    let mut read = into_stream(read).expect("a stream");
+    let reply = loop {
+        if let Some(Action::Output(m)) = read.next().await {
+            break m;
+        }
+    };
+    let downloads = a.handle(reply);
+    let _ = a.update(Message::UseServer("y".into()));
+    drain_all(&mut a, downloads, |_| false).await;
+    assert_eq!(asked.load(Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_list_that_loads_again_during_the_queue_question_plays_the_clicked_song() {
+    let mut a = player_app();
+    let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
+    a.cfg.settings.confirm_queue = true;
+    loaded(&mut a, "lib", lib(vec![], songs("abc")));
+    let _ = a.update(Message::PlayAt("liked".into(), 1));
+    assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+    loaded(&mut a, "lib", lib(vec![], songs("nabc")));
+    let _ = a.update(Message::Confirm);
+    assert_eq!(playing(&a), "b");
+}
+
+#[tokio::test]
+async fn a_playlist_delete_waits_for_an_earlier_change() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let events = log.clone();
+    let url = serve(move |head| {
+        let calls = ["updatePlaylist", "deletePlaylist"];
+        if let Some(call) = calls.into_iter().find(|call| head.contains(call)) {
+            events.lock().expect("a log").push(format!("{call} start"));
+            if call == "updatePlaylist" {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            events.lock().expect("a log").push(format!("{call} end"));
+        }
+        (
+            "200 OK",
+            json!({"subsonic-response": {"status": "ok"}}).to_string(),
+        )
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    a.history = vec!["home".into()];
+    let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
+    let delete = a.delete_playlist("p".into());
+    let t = Task::batch([edit, delete].into_iter().flatten());
+    drain_all(&mut a, t, |a| a.writes == 0).await;
+    let order = [
+        "updatePlaylist start",
+        "updatePlaylist end",
+        "deletePlaylist start",
+    ];
+    assert_eq!(log.lock().expect("a log")[..3], order);
+}

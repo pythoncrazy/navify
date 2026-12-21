@@ -154,7 +154,7 @@ impl App {
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
-        self.dirty.remove(&route);
+        let earlier = self.dirty.remove(&route).map(|edit| edit.result);
         let leave = (self.route == route).then(|| self.nav("home".into()));
         let forward = self.history.split_off(self.history_at + 1);
         self.history.retain(|shown| *shown != route);
@@ -163,7 +163,12 @@ impl App {
         let forward = forward.into_iter().filter(|shown| *shown != route);
         self.history.extend(forward);
         self.history.dedup();
-        let delete = |s: Session| async move { s.playlist_delete(&id).await };
+        let delete = |s: Session| async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            s.playlist_delete(&id).await
+        };
         let sent = self.write(delete, |a, result| {
             let note = a.toast(&format!("Could not delete the playlist. {}", result.err()?));
             batch![undo(a), note]
