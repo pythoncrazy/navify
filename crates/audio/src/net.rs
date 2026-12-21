@@ -139,14 +139,29 @@ pub struct Remote {
     pub url: Url,
 }
 
+pub fn net_error(e: &reqwest::Error) -> String {
+    let text = match e.status() {
+        Some(status) => return format!("The server returned HTTP {}.", status.as_u16()),
+        None if e.is_timeout() => return "The request timed out.".into(),
+        None if e.is_connect() => "Could not connect to the server.",
+        None if e.is_redirect() => "The server redirected the request.",
+        None => "The request failed.",
+    };
+    let mut cause = e.source();
+    while let Some(next) = cause.and_then(Error::source) {
+        cause = Some(next);
+    }
+    cause.map_or_else(|| text.into(), |cause| format!("{text} {cause}."))
+}
+
 impl Remote {
-    async fn get(&self, range: Option<String>) -> reqwest::Result<Response> {
+    async fn get(&self, range: Option<String>) -> Result<Response, String> {
         let mut request = self.http.get(self.url.clone());
         if let Some(range) = range {
             request = request.header(RANGE, format!("bytes={range}"));
         }
         let response = request.send().await.and_then(Response::error_for_status);
-        response.map_err(reqwest::Error::without_url)
+        response.map_err(|e| net_error(&e))
     }
 
     async fn keep_spare_connection(self) {
@@ -163,7 +178,7 @@ impl Remote {
         let response = self.get(range).await?;
         let kind = response.headers().get(CONTENT_TYPE);
         if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/json")) {
-            let text = response.text().await.map_err(reqwest::Error::without_url)?;
+            let text = response.text().await.map_err(|e| net_error(&e))?;
             return Err(text.into());
         }
         if !ranged || response.status() != StatusCode::PARTIAL_CONTENT {
@@ -237,7 +252,7 @@ impl Remote {
                 () = self.net.jumped() => continue,
             };
             self.net.buffer().latency = started.elapsed().as_secs_f64();
-            let response = response.map_err(|e| e.to_string())?;
+            let response = response?;
             if !content_range(&response).is_some_and(|(bytes, total)| {
                 bytes.start == from && bytes.end <= to + 1 && total == len
             }) {
@@ -252,7 +267,7 @@ impl Remote {
         let (started, mut received) = (Instant::now(), 0);
         loop {
             let chunk = tokio::select! {
-                chunk = response.chunk() => chunk.map_err(|e| e.without_url().to_string())?,
+                chunk = response.chunk() => chunk.map_err(|e| net_error(&e))?,
                 () = self.net.jumped() => break,
             };
             let Some(chunk) = chunk else {

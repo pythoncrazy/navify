@@ -76,18 +76,7 @@ pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stati
 }
 
 fn net_err(e: reqwest::Error) -> anyhow::Error {
-    let text = match () {
-        _ if e.is_timeout() => "The request timed out.",
-        _ if e.is_connect() => "Could not connect to the server.",
-        _ if e.is_redirect() => "The server redirected the request.",
-        _ => "The request failed.",
-    };
-    let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
-    let text = match cause.filter(|_| !e.is_timeout()) {
-        Some(cause) => format!("{text} {cause}."),
-        None => text.into(),
-    };
-    Error::new(ErrorKind::NotConnected, text).into()
+    Error::new(ErrorKind::NotConnected, navify_audio::net_error(&e)).into()
 }
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {

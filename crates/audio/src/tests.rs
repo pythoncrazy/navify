@@ -238,6 +238,25 @@ fn a_server_error_in_place_of_audio_gives_its_text() {
 }
 
 #[test]
+fn a_server_that_is_away_gives_a_clear_error() {
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/", gone.local_addr().expect("address"));
+    drop(gone);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("no server");
+    let error = error.to_string();
+    assert!(
+        error.starts_with("Could not connect to the server. "),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_broken_download_gives_the_network_error() {
     let mut sent = 0;
     let url = common::proxy(move |req| {
@@ -253,7 +272,8 @@ fn a_broken_download_gives_the_network_error() {
     };
     let io = (rt.handle().clone(), common::client());
     let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("broken download");
-    assert_eq!(error.to_string(), "error decoding response body");
+    let text = "The request failed. end of file before message length reached.";
+    assert_eq!(error.to_string(), text);
 }
 
 #[test]
@@ -880,7 +900,7 @@ fn a_next_song_that_breaks_at_its_first_read_fails_after_the_old_song() {
                 break event;
             }
         };
-        let error = "error decoding response body".into();
+        let error = "The request failed. end of file before message length reached.".into();
         assert_eq!(
             event,
             Event::Failed("bad".into(), error),
