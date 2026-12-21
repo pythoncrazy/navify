@@ -274,12 +274,8 @@ impl App {
 
     pub(super) fn reset_queue(&mut self) {
         (self.queue, self.index, self.position, self.queue_y) = Default::default();
-        (
-            self.queue_page,
-            self.queue_name,
-            self.queue_drag,
-            self.queue_rest,
-        ) = Default::default();
+        (self.queue_page, self.queue_name, self.queue_drag) = Default::default();
+        self.queue_rest = None;
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
     }
 
@@ -302,10 +298,8 @@ impl App {
         self.saving.seq += 1;
         let seq = self.saving.seq;
         let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue()).flatten());
-        batch![
-            covers,
-            stoppable(later(SAVE_WAIT, save), &mut self.saving.timer)
-        ]
+        let save = stoppable(later(SAVE_WAIT, save), &mut self.saving.timer);
+        batch![covers, save]
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
