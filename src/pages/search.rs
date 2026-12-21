@@ -38,10 +38,10 @@ fn genre_tile<'a>(app: &'a App, n: usize, name: &'a str, width: f32, height: f32
     let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round()))) else {
         return stack![container(tile).padding(12)].into();
     };
-    let edge = border::rounded(12).color(theme::PANEL).width(4);
-    let style = container::Style::default().border(edge);
+    let outline = border::rounded(12).color(theme::PANEL).width(4);
+    let outline = container::Style::default().border(outline);
     let edge = Space::new().width(width + 8.0).height(height + 8.0);
-    let edge = container(container(edge).style(move |_| style)).padding(8);
+    let edge = container(container(edge).style(move |_| outline)).padding(8);
     let tile = container(wrap(tile, Mode::Turned(art, size)));
     stack![tile.padding(12), edge].into()
 }
