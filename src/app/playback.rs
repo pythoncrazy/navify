@@ -146,9 +146,14 @@ impl App {
 
     fn track_started(&mut self) -> Effect {
         (self.queue_drag, self.seek_preview) = (None, None);
-        let song = self.current_song().map(|s| s.id.clone());
+        let song = self
+            .current_song()
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
+        let new_lyrics = self.route == "lyrics" && self.listening.song != song;
+        let top = new_lyrics.then(|| self.scroll_to(0.0));
         let l = &mut self.listening;
-        (l.song, l.sent, l.heard) = (song.unwrap_or_default(), false, 0.0);
+        (l.song, l.sent, l.heard) = (song, false, 0.0);
         (self.position, self.loaded, self.lyric, self.os.moved) = (0.0, true, true, true);
         self.queue_next_refresh();
         let song = self.current_song().cloned()?;
@@ -164,7 +169,7 @@ impl App {
         });
         let about = self.about();
         let note = self.cfg.settings.notify.then(|| self.notify(song));
-        batch![about, sent.flatten(), note, self.save_later()]
+        batch![top, about, sent.flatten(), note, self.save_later()]
     }
 
     pub(super) fn about(&mut self) -> Task<Message> {

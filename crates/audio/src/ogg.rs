@@ -25,7 +25,15 @@ const INFO: FormatInfo = FormatInfo {
     short_name: "ogg",
     long_name: "Ogg",
 };
-const MAX_PAGE: u64 = 27 + 255 + 255 * 255;
+const HEAD: usize = 27;
+const VERSION: usize = 4;
+const FLAGS: usize = 5;
+const GRANULE: usize = 6;
+const SERIAL: usize = 14;
+const SEQUENCE: usize = 18;
+const CHECKSUM: usize = 22;
+const LACES: usize = 26;
+const MAX_PAGE: u64 = HEAD as u64 + 255 + 255 * 255;
 const MAX_PACKET: usize = 16 << 20;
 const MIN_TAGS_TO_SKIP: u64 = 128 << 10;
 const CONTINUED: u8 = 1;
@@ -50,17 +58,17 @@ impl Page {
         loop {
             self.ends.clear();
             let (start, mut head) = next_head(reader)?;
-            let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
+            let laces = reader.read_boxed_slice_exact(usize::from(head[LACES]))?;
             let len = laces.iter().map(|&n| usize::from(n)).sum();
             self.data.resize(len, 0);
             reader.read_buf_exact(&mut self.data)?;
-            let sum = number(&head, 22);
-            head[22..26].fill(0);
+            let sum = number(&head, CHECKSUM);
+            head[CHECKSUM..LACES].fill(0);
             let mut crc = Crc32::new(0);
             for part in [&head, &*laces, &self.data] {
                 crc.process_buf_bytes(part);
             }
-            if crc.crc() != sum || head[4] != 0 || head[5] > 7 {
+            if crc.crc() != sum || head[VERSION] != 0 || head[FLAGS] > CONTINUED | FIRST | LAST {
                 reader.seek_buffered(start + 4);
                 continue;
             }
@@ -69,9 +77,9 @@ impl Page {
                 end += usize::from(lace);
                 (lace < 255).then_some(end)
             }));
-            self.flags = head[5];
-            self.granule = i64::from(number(&head, 10)) << 32 | i64::from(number(&head, 6));
-            (self.serial, self.sequence) = (number(&head, 14), number(&head, 18));
+            let granule = head[GRANULE..GRANULE + 8].try_into().expect("eight bytes");
+            (self.flags, self.granule) = (head[FLAGS], i64::from_le_bytes(granule));
+            (self.serial, self.sequence) = (number(&head, SERIAL), number(&head, SEQUENCE));
             return Ok(());
         }
     }
@@ -90,7 +98,11 @@ impl Page {
 enum Timing {
     Flac,
     Opus,
-    Vorbis([i64; 2], (u32, u64)),
+    Vorbis {
+        block_sizes: [i64; 2],
+        modes: u32,
+        long_modes: u64,
+    },
 }
 
 impl Timing {
@@ -98,13 +110,17 @@ impl Timing {
         match *self {
             Timing::Flac => (frame_samples(packet).map_or(0, |(n, _)| n as i64), 0),
             Timing::Opus => (opus_samples(packet).unwrap_or(0), 0),
-            Timing::Vorbis(sizes, (modes, long)) => {
+            Timing::Vorbis {
+                block_sizes,
+                modes,
+                long_modes,
+            } => {
                 let mask = modes.next_power_of_two() - 1;
                 let mode = packet.first().map_or(0, |&b| u32::from(b >> 1) & mask);
                 if mode >= modes {
                     return (0, 0);
                 }
-                let size = sizes[usize::from(long >> mode & 1 != 0)];
+                let size = block_sizes[usize::from(long_modes >> mode & 1 != 0)];
                 let last = last_size.replace(size);
                 last.map_or((size / 2, size / 2), |last| ((last + size) / 4, 0))
             }
@@ -121,7 +137,8 @@ pub struct Ogg<'s> {
     page: Page,
     packets: VecDeque<Packet>,
     part: Vec<u8>,
-    last_page: Option<(u32, Option<i64>)>,
+    last_sequence: Option<u32>,
+    last_end: Option<i64>,
     last_size: Option<i64>,
     zero: Option<i64>,
     bytes: Range<u64>,
@@ -139,7 +156,8 @@ impl<'s> Ogg<'s> {
             timing: Timing::Flac,
             packets: Default::default(),
             part: Vec::new(),
-            last_page: None,
+            last_sequence: None,
+            last_end: None,
             last_size: None,
             zero: None,
             bytes: 0..0,
@@ -231,21 +249,19 @@ impl<'s> Ogg<'s> {
     fn reset(&mut self) {
         self.packets.clear();
         self.part.clear();
-        (self.last_page, self.last_size) = (None, None);
+        (self.last_sequence, self.last_end, self.last_size) = (None, None, None);
     }
 
     fn read_packets(&mut self) -> Result<()> {
-        let (sequence, last) = (self.page.sequence, self.last_page);
-        let last = last.filter(|(n, _)| n.wrapping_add(1) == sequence);
-        if last.is_none() {
+        let (sequence, last) = (self.page.sequence, self.last_sequence);
+        if last.is_none_or(|last| last.wrapping_add(1) != sequence) {
             self.reset();
         }
+        self.last_sequence = Some(sequence);
         let page = &self.page;
         if !page.has(CONTINUED) {
             self.part.clear();
         }
-        let last_end = last.and_then(|(_, end)| end);
-        self.last_page = Some((sequence, last_end));
         let no_start = page.has(CONTINUED) && self.part.is_empty();
         if no_start && page.ends.is_empty() {
             return Ok(());
@@ -257,17 +273,19 @@ impl<'s> Ogg<'s> {
             let header = match self.timing {
                 Timing::Flac => data.first() != Some(&0xff),
                 Timing::Opus => data.starts_with(b"OpusTags"),
-                Timing::Vorbis(..) => data.first().is_none_or(|b| b & 1 != 0),
+                Timing::Vorbis { .. } => data.first().is_none_or(|b| b & 1 != 0),
             };
             if header {
-                if let Timing::Vorbis(_, modes) = &mut self.timing
+                if let Timing::Vorbis {
+                    modes, long_modes, ..
+                } = &mut self.timing
                     && data.starts_with(b"\x05vorbis")
                 {
                     let params = self.track.codec_params.as_mut();
                     let params = params.and_then(CodecParameters::audio_mut);
                     let head = &mut params.expect("Vorbis parameters").extra_data;
                     *head = Some([&head.take().unwrap_or_default(), &*data].concat().into());
-                    *modes = vorbis_modes(&data).unwrap_or_default();
+                    (*modes, *long_modes) = vorbis_modes(&data).unwrap_or_default();
                 }
                 continue;
             }
@@ -291,8 +309,8 @@ impl<'s> Ogg<'s> {
             if page.has(LAST) { start.max(0) } else { start }
         });
         let end = Timestamp::new(page.granule.saturating_sub(zero));
-        self.last_page = Some((sequence, Some(end.get())));
-        let start = last_end.unwrap_or(end.get().saturating_sub(total).max(-early));
+        let start = self.last_end.replace(end.get());
+        let start = start.unwrap_or(end.get().saturating_sub(total).max(-early));
         let mut pts = Timestamp::new(start);
         for packet in &mut self.packets {
             packet.pts = pts;
@@ -301,6 +319,53 @@ impl<'s> Ogg<'s> {
             if pts > end {
                 packet.trim_end = end.abs_delta(pts).min(packet.dur);
                 packet.dur = packet.dur.saturating_sub(packet.trim_end);
+            }
+        }
+        Ok(())
+    }
+
+    fn find_page(&mut self, target: i64, track_id: u32) -> Result<()> {
+        let frames = self.track.num_frames.map(|n| n as i64);
+        let (mut low, mut high) = (self.bytes.start, self.bytes.end);
+        let (mut from, mut to) = frames.map_or((0, 0), |n| (self.track.start_ts.get(), n));
+        for step in 0.. {
+            let span = high.saturating_sub(low);
+            let scan = span <= NEAR;
+            let rate = span as f64 / (to - from).max(1) as f64;
+            let at = match step {
+                _ if scan => low,
+                0..GUESSES if to > from => {
+                    let ahead = (target - from) as f64 * rate - (NEAR / 4) as f64;
+                    low + (ahead as u64).min(span - NEAR / 2)
+                }
+                _ => low + span / 2,
+            };
+            self.reader.seek(SeekFrom::Start(at))?;
+            let found = loop {
+                if self.page.read(&mut self.reader).is_err() {
+                    break false;
+                }
+                let has_end = scan || self.page.granule != NO_PACKET_ENDS;
+                if self.page.serial == track_id && has_end {
+                    break true;
+                }
+            };
+            if scan && !found {
+                return seek_error(SeekErrorKind::OutOfRange);
+            }
+            let times = self.page_times();
+            if scan || found && (times.start..=times.end).contains(&target) {
+                break;
+            }
+            if !found {
+                high = at;
+            } else if target < times.start {
+                (high, to) = (at, times.start);
+            } else {
+                (low, from) = (at, times.end);
+                if step < GUESSES && ((target - from) as f64 * rate) < (NEAR / 2) as f64 {
+                    break;
+                }
             }
         }
         Ok(())
@@ -368,51 +433,10 @@ impl FormatReader for Ogg<'_> {
             return seek_error(SeekErrorKind::OutOfRange);
         }
         let target = match self.timing {
-            Timing::Vorbis(sizes, _) => ts.get() - sizes[1] / 2,
+            Timing::Vorbis { block_sizes, .. } => ts.get() - block_sizes[1] / 2,
             _ => ts.get(),
         };
-        let (mut low, mut high) = (self.bytes.start, self.bytes.end);
-        let (mut from, mut to) = frames.map_or((0, 0), |n| (first, n));
-        for step in 0.. {
-            let span = high.saturating_sub(low);
-            let scan = span <= NEAR;
-            let rate = span as f64 / (to - from).max(1) as f64;
-            let at = match step {
-                _ if scan => low,
-                0..GUESSES if to > from => {
-                    let ahead = (target - from) as f64 * rate - (NEAR / 4) as f64;
-                    low + (ahead as u64).min(span - NEAR / 2)
-                }
-                _ => low + span / 2,
-            };
-            self.reader.seek(SeekFrom::Start(at))?;
-            let found = loop {
-                if self.page.read(&mut self.reader).is_err() {
-                    break false;
-                }
-                let has_end = scan || self.page.granule != NO_PACKET_ENDS;
-                if self.page.serial == track_id && has_end {
-                    break true;
-                }
-            };
-            if scan && !found {
-                return seek_error(SeekErrorKind::OutOfRange);
-            }
-            let times = self.page_times();
-            if scan || found && (times.start..=times.end).contains(&target) {
-                break;
-            }
-            if !found {
-                high = at;
-            } else if target < times.start {
-                (high, to) = (at, times.start);
-            } else {
-                (low, from) = (at, times.end);
-                if step < GUESSES && ((target - from) as f64 * rate) < (NEAR / 2) as f64 {
-                    break;
-                }
-            }
-        }
+        self.find_page(target, track_id)?;
         self.reset();
         self.read_packets()?;
         while let Some(packet) = self.next_packet()? {
@@ -441,8 +465,8 @@ fn go_to(reader: &mut MediaSourceStream<'_>, pos: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn next_head(reader: &mut impl ReadBytes) -> io::Result<(u64, [u8; 27])> {
-    let mut head = [0; 27];
+fn next_head(reader: &mut impl ReadBytes) -> io::Result<(u64, [u8; HEAD])> {
+    let mut head = [0; HEAD];
     reader.read_buf_exact(&mut head[..4])?;
     while !head.starts_with(b"OggS") {
         head.copy_within(1..4, 0);
@@ -462,7 +486,11 @@ fn identify(serial: u32, head: &[u8]) -> Option<(Timing, formats::Track)> {
         if short < 6 || long > 13 || short > long || rate == 0 {
             return None;
         }
-        let timing = Timing::Vorbis([1 << short, 1 << long], (0, 0));
+        let timing = Timing::Vorbis {
+            block_sizes: [1 << short, 1 << long],
+            modes: 0,
+            long_modes: 0,
+        };
         (timing, CODEC_ID_VORBIS, rate, head)
     } else if head.len() == 51 && head.starts_with(b"\x7fFLAC\x01") && &head[9..13] == b"fLaC" {
         let info = &head[17..];
@@ -523,11 +551,11 @@ fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Opt
     if left < MIN_TAGS_TO_SKIP {
         return Ok(None);
     }
-    let matches = |head: &[u8]| head[4] == 0 && number(head, 14) == serial;
+    let matches = |head: &[u8]| head[VERSION] == 0 && number(head, SERIAL) == serial;
     let (at, head) = next_head(reader)?;
-    let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
+    let laces = reader.read_boxed_slice_exact(usize::from(head[LACES]))?;
     let full = !laces.is_empty() && laces.iter().all(|&n| n == 255);
-    if at != start || !matches(&head) || head[5] != 0 || !full {
+    if at != start || !matches(&head) || head[FLAGS] != 0 || !full {
         return Ok(None);
     }
     if reader.read_u64()? != u64::from_le_bytes(*b"OpusTags") {
@@ -549,19 +577,19 @@ fn find_audio(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<Opt
         tags_len += 4 + next;
     }
     let pages = 2 + tags_len.saturating_sub(page_len) / (255 * 255);
-    let offset = tags_len + tags_len / 255 + 1 + 27 * pages;
-    if tags_len < page_len || offset < MIN_TAGS_TO_SKIP || offset + 27 > left {
+    let offset = tags_len + tags_len / 255 + 1 + HEAD as u64 * pages;
+    if tags_len < page_len || offset < MIN_TAGS_TO_SKIP || offset + HEAD as u64 > left {
         return Ok(None);
     }
     reader.seek(SeekFrom::Start(start + offset))?;
     let mut scan = ScopedStream::new(reader, MAX_PAGE);
     let (audio, first) = loop {
         let (at, head) = next_head(&mut scan)?;
-        if !matches(&head) || head[5] != CONTINUED {
+        if !matches(&head) || head[FLAGS] != CONTINUED {
             break (at, head);
         }
     };
-    let next = number(&head, 18).wrapping_add((tags_len / page_len) as u32 + 1);
-    let is_next = matches(&first) && first[5] & !LAST == 0 && number(&first, 18) == next;
+    let next = number(&head, SEQUENCE).wrapping_add((tags_len / page_len) as u32 + 1);
+    let is_next = matches(&first) && first[FLAGS] & !LAST == 0 && number(&first, SEQUENCE) == next;
     Ok(is_next.then_some(audio))
 }

@@ -420,8 +420,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
     let (columns, width) = app.grid();
     let full_height = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
-    let (offset, view) = app.scroll();
-    let near = offset - full_height - SPACING..offset + view + full_height + SPACING;
+    let (top, height) = app.list_window(0.0);
+    let near = top - full_height..top + height;
     let albums = TITLES.into_iter().zip(home).map(|((title, sort), albums)| {
         let cards = albums.iter().take(columns);
         let cards: Cards = Box::new(cards.map(|a| album_card(app, a, a.artist.as_ref())));

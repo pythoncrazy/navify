@@ -15,7 +15,7 @@ impl App {
     pub(super) fn nav(&mut self, route: String) -> Effect {
         self.menu = None;
         if route == self.route {
-            return None;
+            return self.full.then(|| self.set_full(false)).flatten();
         }
         self.history.truncate(self.history_at + 1);
         self.history.push(route);

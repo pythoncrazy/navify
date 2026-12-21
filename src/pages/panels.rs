@@ -58,7 +58,8 @@ fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
         let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
         let name = txt(&*a.name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
         let name = btn(name, go("artist", &a.id));
-        across![8; down![0; name, sub(role, 14.0)].width(Fill), follow_btn(app, &a.id)].into()
+        let follow = (!a.id.is_empty()).then(|| follow_btn(app, &a.id));
+        across![8; down![0; name, sub(role, 14.0)].width(Fill), follow].into()
     });
     let head = across![0; bold("Credits", 16.0).width(Fill), all];
     panel_card(down![0; head].extend(rows).spacing(16))

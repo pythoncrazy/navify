@@ -124,7 +124,7 @@ impl Source {
         let mut flac = None;
         if format == "flac" && !no_ranges {
             let seeker = Flac::new(http, demux).ok_or("The FLAC file has a bad header.")?;
-            demux = seeker.open(seeker.points[0].0)?;
+            demux = seeker.open(seeker.points[0].byte)?;
             flac = Some(seeker);
         }
         let mut source = Source {

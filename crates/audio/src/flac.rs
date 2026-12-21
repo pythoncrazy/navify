@@ -9,11 +9,26 @@ use symphonia::default::formats::FlacReader;
 
 const NEAR: f64 = 262_144.0;
 const BISECT_EVERY: u32 = 3;
+const SEEK_TABLE: u8 = 3;
+const LAST_BLOCK: u8 = 128;
+const LEFT_SIDE: u8 = 8;
+const SIDE_RIGHT: u8 = 9;
+const MID_SIDE: u8 = 10;
+const CONSTANT: u32 = 0;
+const VERBATIM: u32 = 1;
+const FIXED: u32 = 8;
+const LPC: u32 = 32;
+
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub byte: u64,
+    pub frame: f64,
+}
 
 pub struct Flac {
     http: Http,
     head: Vec<u8>,
-    pub points: Vec<(u64, f64)>,
+    pub points: Vec<Point>,
 }
 
 impl Flac {
@@ -24,26 +39,33 @@ impl Flac {
         let head = [b"fLaC\x80\0\0\x22".as_slice(), info].concat();
         let frames = track.num_frames.unwrap_or(0) as f64;
         let start = demux.into_inner().pos();
-        let mut points = vec![(start, 0.0)];
+        let mut points = vec![Point {
+            byte: start,
+            frame: 0.0,
+        }];
         let buffer = http.net.buffer();
         let end = buffer.len?;
         let mut rest = buffer.data.strip_prefix(b"fLaC").unwrap_or_default();
         while let Some((&[kind, size @ ..], blocks)) = rest.split_first_chunk::<4>() {
             let size = u32::from_be_bytes([0, size[0], size[1], size[2]]) as usize;
             let (block, blocks) = blocks.split_at_checked(size).unwrap_or_default();
-            if kind & 127 == 3 {
+            if kind & !LAST_BLOCK == SEEK_TABLE {
                 for point in block.as_chunks::<18>().0 {
                     let numbers = point.as_chunks::<8>().0;
-                    let [sample, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
-                    let (pos, last) = (start.saturating_add(offset), points[points.len() - 1]);
-                    if pos > last.0 && pos < end && sample as f64 > last.1 {
-                        points.push((pos, sample as f64));
+                    let [frame, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
+                    let (byte, frame) = (start.saturating_add(offset), frame as f64);
+                    let last = points[points.len() - 1];
+                    if byte > last.byte && byte < end && frame > last.frame {
+                        points.push(Point { byte, frame });
                     }
                 }
             }
-            rest = if kind & 128 == 0 { blocks } else { &[] };
+            rest = if kind & LAST_BLOCK == 0 { blocks } else { &[] };
         }
-        points.push((end, frames));
+        points.push(Point {
+            byte: end,
+            frame: frames,
+        });
         drop(buffer);
         Some(Flac { http, head, points })
     }
@@ -58,38 +80,39 @@ impl Flac {
 
     pub fn seek(&self, target: f64) -> Result<(Box<dyn FormatReader>, f64), Error> {
         let inner = &self.points[1..self.points.len() - 1];
-        let next = 1 + inner.partition_point(|point| point.1 <= target);
+        let next = 1 + inner.partition_point(|point| point.frame <= target);
         let (mut low, mut high) = (self.points[next - 1], self.points[next]);
-        high.1 = high.1.max(target + 1.0);
+        high.frame = high.frame.max(target + 1.0);
         let mut step = 0;
         loop {
             step += 1;
-            let bytes = (high.0 - low.0) as f64;
-            let rate = bytes / (high.1 - low.1);
+            let bytes = (high.byte - low.byte) as f64;
+            let rate = bytes / (high.frame - low.frame);
             let ahead = match step % BISECT_EVERY {
                 0 => bytes / 2.0,
-                _ => (target - low.1) * rate - NEAR / 4.0,
+                _ => (target - low.frame) * rate - NEAR / 4.0,
             };
-            let pos = low.0 + ahead.max(0.0) as u64;
+            let pos = low.byte + ahead.max(0.0) as u64;
             let at = match self.open(pos).and_then(|mut demux| demux.next_packet()) {
                 Ok(packet) => packet.map(|p| p.pts.get() as f64),
                 Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
                 Err(e) => return Err(e),
             };
             let near = |at: &f64| *at <= target && (target - at) * rate <= NEAR;
-            if pos == low.0 || at.as_ref().is_some_and(near) {
+            if pos == low.byte || at.as_ref().is_some_and(near) {
                 return Ok((self.open(pos)?, at.unwrap_or(target)));
             }
+            let frame = at.unwrap_or(high.frame);
             match at {
-                Some(at) if at <= target => low = (pos, at),
-                at => high = (pos, at.unwrap_or(high.1)),
+                Some(at) if at <= target => low = Point { byte: pos, frame },
+                _ => high = Point { byte: pos, frame },
             }
         }
     }
 }
 
 pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
-    let sides = packet.get(3)? >> 4;
+    let layout = packet.get(3)? >> 4;
     let (frames, mut head) = frame_samples(packet)?;
     head += match packet[2] & 15 {
         12 => 1,
@@ -98,12 +121,13 @@ pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
     };
     let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
     let mut channel = |is_side| wide_channel(&mut bits, 32 + u32::from(is_side), frames).ok();
-    let (first, second) = (channel(sides == 9)?, channel(matches!(sides, 8 | 10))?);
+    let first = channel(layout == SIDE_RIGHT)?;
+    let second = channel(matches!(layout, LEFT_SIDE | MID_SIDE))?;
     let stereo = first.into_iter().zip(second).map(|(a, b)| {
-        let pair = match sides {
-            8 => [a, a - b],
-            9 => [a + b, b],
-            10 => [a - (b >> 1) + b, a - (b >> 1)],
+        let pair = match layout {
+            LEFT_SIDE => [a, a - b],
+            SIDE_RIGHT => [a + b, b],
+            MID_SIDE => [a - (b >> 1) + b, a - (b >> 1)],
             _ => [a, b],
         };
         pair.map(|v| (v as f64 / f64::from(1u32 << 31)) as f32)
@@ -132,27 +156,27 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     };
     let width = width.checked_sub(wasted).ok_or(ErrorKind::InvalidData)?;
     let order = match kind {
-        0 => 1,
-        1 => frames,
-        8..=12 => kind as usize - 8,
-        32..=63 => kind as usize - 31,
+        CONSTANT => 1,
+        VERBATIM => frames,
+        FIXED..=12 => (kind - FIXED) as usize,
+        LPC..=63 => (kind - LPC + 1) as usize,
         _ => return Err(ErrorKind::InvalidData.into()),
     };
     let read = |_| bits.read_bits_leq64_signed(width);
     let mut out: Vec<i64> = (0..order).map(read).collect::<IoResult<_>>()?;
     let (mut weights, mut shift) = (Vec::new(), 0);
-    if kind >= 32 {
+    if kind >= LPC {
         let precision = bits.read_bits_leq32(4)? + 1;
         shift = bits.read_bits_leq32(5)?;
         let read = |_| bits.read_bits_leq64_signed(precision);
         weights = (0..order).map(read).collect::<IoResult<_>>()?;
-    } else if kind >= 8 {
+    } else if kind >= FIXED {
         let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
         weights = fixed[order].to_vec();
     }
-    if kind == 0 {
+    if kind == CONSTANT {
         out.resize(frames, out[0]);
-    } else if kind > 1 {
+    } else if kind != VERBATIM {
         let parameter = 4 + bits.read_bits_leq32(2)?;
         let parts = 1 << bits.read_bits_leq32(4)?;
         for part in 1..=parts {

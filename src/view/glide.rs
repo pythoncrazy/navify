@@ -129,6 +129,7 @@ pub(super) struct Glide {
     goal: Option<f32>,
     followed: Option<Instant>,
     offset: f32,
+    aimed: f32,
 }
 
 impl Glide {
@@ -226,16 +227,17 @@ impl Glide {
         }
     }
     fn aim(&mut self, child: &mut Child) {
-        if self.line == Some(self.wanted) {
-            return;
-        }
         let Find { page, lyric, .. } = child.find(true, None);
         let Some(((view, content, offset), lyric)) = page.zip(lyric) else {
             return;
         };
-        let old = self.line.replace(self.wanted);
         let target = lyric.y - content.y + lyric.height * 0.5 - view.height * 0.45;
         let target = target.clamp(0.0, (content.height - view.height).max(0.0));
+        if self.line == Some(self.wanted) && self.aimed == target {
+            return;
+        }
+        let old = self.line.replace(self.wanted);
+        self.aimed = target;
         let distance = (target - offset).abs();
         let near = old == Some(LYRIC_FREE) || distance < view.height;
         if self.smooth && old.is_some() && near && distance >= 1.0 {

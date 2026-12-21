@@ -1735,6 +1735,24 @@ fn a_lyrics_offset_keeps_the_last_line_synced() {
 }
 
 #[test]
+fn the_lyrics_of_a_new_song_start_at_the_top() {
+    let mut a = test_app();
+    a.queue = songs("ab").into();
+    let _ = send(
+        &mut a,
+        [Message::PlayQueue(0), Message::Nav("lyrics".into())],
+    );
+    let plain = crate::api::Lyrics {
+        lines: (0..80).map(|n| (None, format!("Line {n}"))).collect(),
+        ..Default::default()
+    };
+    loaded(&mut a, "lyrics:b", vec![plain]);
+    a.at.set(3000.0);
+    let _ = a.update(Message::Next(true));
+    assert_eq!(a.at.get(), 0.0);
+}
+
+#[test]
 fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
     let mut a = test_app();
     let by = |id| Song {
@@ -1747,6 +1765,26 @@ fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
     assert!(!a.pending.contains("lyrics:b#0"));
     let _ = a.update(Message::MenuClose);
     assert!(!a.full && a.pending.contains("lyrics:b#0") && a.pending.contains("info:ar#0"));
+}
+
+#[test]
+fn a_panel_from_full_screen_shows_in_the_window() {
+    let mut a = test_app();
+    (a.queue, a.panel) = (songs("a").into(), panel::PLAYING);
+    for shown in [panel::PLAYING, panel::DEVICES] {
+        let _ = a.set_full(true);
+        let _ = a.update(Message::Panel(shown));
+        assert!(!a.full && a.panel == shown, "{shown} {}", a.panel);
+    }
+}
+
+#[test]
+fn a_link_to_the_shown_page_leaves_full_screen() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Nav(a.route.clone()));
+    assert!(!a.full);
 }
 
 #[test]
@@ -3006,6 +3044,15 @@ fn a_long_artist_name_wraps_in_the_now_playing_cards() {
     }
 }
 #[test]
+fn the_credits_offer_no_follow_for_an_artist_with_no_id() {
+    let mut a = test_app();
+    let found = item(json!({"id": "s", "title": "t", "artist": "Solo"}));
+    (a.queue, a.index, a.panel) = (vec![found].into(), 0, panel::PLAYING);
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Credits").is_ok() && ui.find("Follow").is_err());
+}
+
+#[test]
 fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
     let mut a = test_app();
     (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
@@ -3062,6 +3109,40 @@ fn a_large_track_number_stays_left_of_the_title() {
 }
 
 #[test]
+fn a_home_shelf_above_the_view_shows_when_the_page_scrolls_up_in_one_step() {
+    use crate::pages::SCROLL_STEP;
+    use iced_test::selector::Candidate;
+    let mut a = test_app();
+    put(
+        &mut a,
+        "home",
+        [albums(0..8), albums(8..16), vec![], vec![]],
+    );
+    put(&mut a, "lib", lib(vec![], vec![]));
+    let _ = a.update(Message::Nav("home".into()));
+    let mut ui = window_ui(&a);
+    let page = ui.find(|found: Candidate<'_>| match found {
+        Candidate::Scrollable { id, bounds, .. } if id == Some(&crate::view::SCROLL.into()) => {
+            Some(bounds)
+        }
+        _ => None,
+    });
+    let (page, view) = (page.expect("the page"), a.scroll().1);
+    let [first, second] = ["Recently played", "Recently added"]
+        .map(|title| ui.find(title).expect("a shelf").bounds().y - page.y);
+    let bottom = second - 40.0;
+    let step = ((bottom - 1.0) / SCROLL_STEP).floor() * SCROLL_STEP;
+    let stored = step + SCROLL_STEP - 1.0;
+    assert!(
+        first < stored - (bottom - first) - 40.0,
+        "{first} {bottom} {stored}"
+    );
+    drop(ui);
+    a.scrolls.insert("home".into(), (stored, view));
+    assert!(window_ui(&a).find("Recently played").is_ok(), "{stored}");
+}
+
+#[test]
 fn the_full_screen_cover_stays_square_in_a_small_window() {
     use iced_test::selector::Candidate;
     let mut a = test_app();
@@ -3082,6 +3163,16 @@ fn the_full_screen_cover_stays_square_in_a_small_window() {
     });
     let cover = cover.expect("the cover");
     assert_eq!(cover.width.round(), cover.height.round(), "{cover:?}");
+}
+
+#[test]
+fn a_long_source_name_stays_on_one_line_in_full_screen() {
+    let mut a = test_app();
+    (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
+    a.queue_name = "Words of a long playlist name ".repeat(12);
+    let mut ui = window_ui(&a);
+    let (_, at) = text_with(&mut ui, "Words");
+    assert!(at.height < 2.0 * 14.0, "{at:?}");
 }
 
 #[test]
@@ -4065,6 +4156,83 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
     window_ui(&a)
         .find(a.playlist_name.as_str())
         .expect("the new name");
+}
+
+#[tokio::test]
+async fn the_current_lyric_line_stays_in_view_when_the_pane_changes() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::Scrollable;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Rectangle, Vector, window::Event::RedrawRequested};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    #[derive(Default)]
+    struct Seen(Option<(Rectangle, Rectangle, f32)>, Option<Rectangle>);
+    impl Operation for Seen {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            inner: Rectangle,
+            at: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            if id == Some(&Id::from(crate::view::SCROLL)) {
+                self.0 = Some((bounds, inner, at.y));
+            }
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&Id::from("lyric")) {
+                self.1 = Some(bounds);
+            }
+        }
+    }
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    a.cfg.settings.smooth = false;
+    a.queue = vec![Song {
+        duration: 600.0,
+        ..song("a")
+    }]
+    .into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let words = "Words of a long line that wraps in a narrow column of lyrics";
+    let lines = (0..60).map(|n| (Some(n * 5000), format!("{words} {n}")));
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: lines.collect(),
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    a.position = 200.5;
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    for panel in [0, panel::PLAYING] {
+        if panel > 0 {
+            let _ = a.update(Message::Panel(panel));
+        }
+        let view = a.view(window::Id::unique());
+        let mut ui = UserInterface::build(view, size.into(), cache, &mut renderer);
+        let redraw = iced::Event::Window(RedrawRequested(Instant::now()));
+        let cursor = iced::mouse::Cursor::Unavailable;
+        let (mut clipboard, mut messages) = (iced::advanced::clipboard::Null, Vec::new());
+        let _ = ui.update(
+            &[redraw],
+            cursor,
+            &mut renderer,
+            &mut clipboard,
+            &mut messages,
+        );
+        let mut seen = Seen::default();
+        ui.operate(&renderer, &mut seen);
+        let ((view, content, offset), line) = seen.0.zip(seen.1).expect("the current line");
+        let target = line.y - content.y + line.height * 0.5 - view.height * 0.45;
+        assert!((offset - target).abs() < 1.0, "{panel} {offset} {target}");
+        cache = ui.into_cache();
+    }
 }
 
 #[test]
