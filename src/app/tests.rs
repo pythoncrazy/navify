@@ -5439,3 +5439,16 @@ async fn the_speaker_at_volume_zero_brings_back_the_last_volume() {
         (0.6, 0.6, false)
     );
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn a_failed_notification_shows_its_error_one_time() {
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    let mut a = test_app();
+    for shown in [true, false, false] {
+        a.toast = None;
+        let note = a.notify(song("a"));
+        drain(&mut a, note, |_| false).await;
+        assert_eq!(a.toast.is_some(), shown);
+    }
+}

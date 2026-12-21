@@ -142,7 +142,7 @@ impl App {
 
     pub(super) fn notify(&self, song: Song) -> Task<Message> {
         static LATEST: AtomicU32 = AtomicU32::new(0);
-        static TURN: Mutex<()> = Mutex::new(());
+        static SHOWN: Mutex<String> = Mutex::new(String::new());
         let seq = LATEST.fetch_add(1, Relaxed) + 1;
         #[cfg(all(unix, not(target_os = "macos")))]
         let covers = self
@@ -150,7 +150,6 @@ impl App {
             .as_ref()
             .map(|s| SIZES.map(|size| s.cover_file(self.cover_key(&song.cover), size)));
         let show = move || {
-            let _turn = TURN.lock().expect("the notification lock");
             if LATEST.load(Relaxed) != seq {
                 return Ok(());
             }
@@ -178,6 +177,12 @@ impl App {
             #[cfg(not(all(unix, not(target_os = "macos"))))]
             note.show().map(drop).map_err(|e| e.to_string())
         };
-        blocking("Could not show a notification. ", show)
+        blocking("Could not show a notification. ", move || {
+            let mut shown = SHOWN.lock().expect("the notification lock");
+            show().or_else(|e| match std::mem::replace(&mut *shown, e.clone()) == e {
+                true => Ok(()),
+                false => Err(e),
+            })
+        })
     }
 }
