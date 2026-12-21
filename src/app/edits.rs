@@ -230,21 +230,14 @@ impl App {
         self.load_songs(route, false, true, "Could not add the songs.", add)
     }
 
-    pub(super) fn remove_rows(&mut self, rows: Vec<(usize, Id)>) -> Effect {
+    pub(super) fn remove_rows(&mut self, mut rows: Vec<usize>) -> Effect {
         let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
-        let songs = &self.data::<PlaylistPage>(&self.route)?.1;
-        let row = |(i, id): (usize, Id)| match songs.get(i) {
-            Some(song) if song.id == id => Some((i, id)),
-            _ => Some((songs.iter().position(|s| s.id == id)?, id)),
-        };
-        let mut rows: Vec<_> = rows.into_iter().filter_map(row).collect();
-        rows.sort_unstable();
-        rows.dedup();
         if rows.is_empty() {
             return None;
         }
+        rows.sort_unstable();
         self.deselect();
-        self.change_rows(id, Vec::new(), rows.into_iter().map(|row| row.0).collect())
+        self.change_rows(id, Vec::new(), rows)
     }
 
     fn change_playlist<F: Reply<()>>(

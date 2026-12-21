@@ -527,7 +527,7 @@ async fn a_remove_from_an_old_playlist_page_checks_the_server_order() {
     let _ = a.update(Message::Nav(MIX.into()));
     let old = Instant::now().checked_sub(STALE + Duration::from_secs(1));
     a.cache.get_mut(MIX).expect("the playlist").0 = old.expect("an old time");
-    let t = a.update(task(|a| a.remove_rows(vec![(0, "a".into())])));
+    let t = a.update(task(|a| a.remove_rows(vec![0])));
     drain(&mut a, t, |a| a.dirty.is_empty()).await;
     assert_eq!(*asked.lock().expect("a log"), ["getPlaylist"]);
     assert_eq!(rows(&a, MIX), "abc");
@@ -611,11 +611,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     assert!(a.queue.is_row(2, &list, 2) && !a.queue.is_row(2, &list, 1));
     assert_eq!((a.index, a.queue_name.as_str()), (2, "Mix"));
     assert_eq!(
-        rows(
-            send(&mut a, [task(|a| a.remove_rows(vec![(0, "b".into())]))]),
-            MIX
-        )
-        .len(),
+        rows(send(&mut a, [task(|a| a.remove_rows(vec![0]))]), MIX).len(),
         2
     );
     assert_eq!(queue(&a), "abb");
@@ -953,7 +949,7 @@ async fn failed_playlist_changes_keep_the_library() {
         task(|a| a.delete_playlist("p".into())),
         Message::EditPlaylist("p".into(), "New".into(), String::new(), true),
         Message::EditPlaylist("p".into(), " ".into(), String::new(), true),
-        task(|a| a.remove_rows(vec![(0, "a".into())])),
+        task(|a| a.remove_rows(vec![0])),
         Message::AddToPlaylist("p".into(), vec!["d".into()]),
     ] {
         let mut a = playlist_app(().into());
@@ -6218,9 +6214,13 @@ async fn a_remove_after_a_playlist_reload_removes_the_chosen_song() {
     put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
     put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
     let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(task(|a| a.open_row_menu(MIX.into(), 1)));
+    let menu = a.menu.as_ref().map(|menu| menu.kind.clone());
+    let Some(MenuKind::Song(_, Some((_, remove)))) = menu else {
+        panic!("no remove item");
+    };
     loaded(&mut a, MIX, (playlist("p", "d"), songs("xabcd")));
-    let _ = a.update(task(|a| a.remove_rows(vec![(1, "b".into())])));
-    assert_eq!(rows(&a, MIX), "xacd");
+    assert_eq!(rows(send(&mut a, [remove]), MIX), "xacd");
 }
 
 #[test]
@@ -6358,4 +6358,19 @@ fn a_playlist_reload_keeps_the_selection_on_the_chosen_copy_of_a_song() {
     loaded(&mut a, MIX, (playlist("p", "e"), songs("bxax")));
     assert_eq!(a.selection, Some((MIX.into(), 3)));
     assert_eq!(a.picked, [3].into());
+}
+
+#[test]
+fn a_remove_after_a_reload_removes_the_chosen_copy_of_a_song() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("xax")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(task(|a| a.open_row_menu(MIX.into(), 2)));
+    let menu = a.menu.as_ref().map(|menu| menu.kind.clone());
+    let Some(MenuKind::Song(_, Some((_, remove)))) = menu else {
+        panic!("no remove item");
+    };
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("bxax")));
+    assert_eq!(rows(send(&mut a, [remove]), MIX), "bxa");
 }

@@ -120,11 +120,18 @@ impl App {
     }
 
     fn remove_picked(&self, key: &str) -> Option<Message> {
-        let server_row = |i: usize| self.playlist_rows(key).map_or(i, |rows| rows[i] as usize);
-        let rows = self.picked_songs(key).into_iter();
-        let rows: Vec<_> = rows.map(|(i, s)| (server_row(i), s.id.clone())).collect();
-        let remove = task(move |a| a.remove_rows(rows.clone()));
-        self.owns_playlist(key).then_some(remove)
+        let owns = self.owns_playlist(key);
+        let key = key.to_owned();
+        let remove = task(move |a| {
+            let server_row = |i: usize| a.playlist_rows(&key).map_or(i, |rows| rows[i] as usize);
+            let rows = a
+                .picked_songs(&key)
+                .into_iter()
+                .map(|(i, _)| server_row(i))
+                .collect();
+            a.remove_rows(rows)
+        });
+        owns.then_some(remove)
     }
 
     pub(super) fn delete_selected(&mut self) -> Effect {
