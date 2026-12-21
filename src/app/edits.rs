@@ -219,8 +219,7 @@ impl App {
                 false => a.handle(Message::AddToPlaylist(id, songs)),
             }
         };
-        let fail = "Could not add the songs.";
-        self.load_songs(route, false, true, "Nothing to add.", fail, add)
+        self.load_songs(route, false, true, "Could not add the songs.", add)
     }
 
     pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {

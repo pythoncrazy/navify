@@ -3,7 +3,6 @@ use navify_audio::{Event, Player, Track};
 
 use super::*;
 
-const NOTHING_TO_PLAY: &str = "Nothing to play.";
 const RADIO_SONGS: usize = 30;
 const RECENT: usize = 50;
 const SCROBBLE_MAX: f32 = 240.0;
@@ -383,20 +382,19 @@ impl App {
         &mut self,
         route: String,
         replace: bool,
-        whole: bool,
-        empty: &'static str,
+        adding: bool,
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
     ) -> Effect {
         let then = move |a: &mut App, songs: Vec<Song>, name| match songs.is_empty() {
-            true => Some(a.toast(empty)),
+            true => Some(a.toast(either(adding, "Nothing to add.", "Nothing to play."))),
             false => then(a, songs, name),
         };
         if self.next_offset(&route).is_none()
             && let Some((Rows(all, order), name)) = self.songs_of(&route)
             && !all.is_empty()
         {
-            let order = order.filter(|_| !whole || self.playlist_rows(&route).is_none());
+            let order = order.filter(|_| !adding || self.playlist_rows(&route).is_none());
             let rows = Rows(all, order);
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
             return then(self, songs, name.to_owned());
@@ -475,7 +473,7 @@ impl App {
                 let fail = "Could not load all the songs of the list.";
                 let base = self.queue.page.clone().expect("a started queue");
                 let complete = |a: &mut App, songs, _| a.complete_queue(songs, base);
-                let rest = self.load_songs(key, false, false, NOTHING_TO_PLAY, fail, complete);
+                let rest = self.load_songs(key, false, false, fail, complete);
                 return batch![now, rest.map(|rest| stoppable(rest, &mut self.queue_rest))];
             }
         } else if row.is_some() {
@@ -489,7 +487,7 @@ impl App {
             let shuffled = mode == 1 || a.shuffle.is_some();
             a.start(songs.into(), (source, queue_page), row, shuffled, 0.0)
         };
-        self.load_songs(key, !add, false, NOTHING_TO_PLAY, "Could not play.", play)
+        self.load_songs(key, !add, false, "Could not play.", play)
     }
 
     fn complete_queue(&mut self, songs: Vec<Song>, base: AnyData) -> Effect {

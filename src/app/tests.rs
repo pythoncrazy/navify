@@ -655,7 +655,7 @@ fn a_whole_songs_page_keeps_the_shown_order() {
         *out.lock().expect("lock") = songs.iter().map(|s| &*s.id).collect();
         None
     };
-    let _ = a.load_songs("songs".into(), false, true, "", "", then);
+    let _ = a.load_songs("songs".into(), false, true, "", then);
     assert_eq!(*got.lock().expect("lock"), "bca");
 }
 
@@ -1106,7 +1106,7 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     let mut a = server_app(url, true);
     a.route = "songs:frequent".into();
     let then = |_: &mut App, _, _| None;
-    let t = a.load_songs(a.route.clone(), true, false, "", "Could not play.", then);
+    let t = a.load_songs(a.route.clone(), true, false, "Could not play.", then);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.renewal.keys, ["songs:frequent"]);
     let toast = a.toast.map(|(_, text)| text);
