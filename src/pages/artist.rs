@@ -1,6 +1,7 @@
 use super::*;
 
 const COVER: f32 = 136.0;
+const INDENT: f32 = 32.0;
 const UNDER_COVER: f32 = 34.0;
 const RELEASE_HEAD: f32 = COVER + UNDER_COVER + HEAD;
 const RELEASE_GAP: f32 = 64.0;
@@ -181,7 +182,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let heart = container(heart_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
     let tools = across![16; play, heart, container(dots(key.clone())).width(24)];
     let open = Message::Nav(key.clone());
-    let width = app.main_w() - 3.0 * PAD - 168.0;
+    let width = app.main_w() - 3.0 * PAD - (COVER + INDENT);
     let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
     let (kind, count) = (release_kind(album), plural(album.song_count, "song"));
     let meta = format!("{kind}{DOT}{}{count}", year(album));
@@ -200,7 +201,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
         let row = track(app, &songs[n], n, key, columns);
         container(row).padding([0.0, PAD]).into()
     });
-    let head = head.padding(padding::left(PAD + 32.0).right(PAD));
+    let head = head.padding(padding::left(PAD + INDENT).right(PAD));
     let body = down![0; head, Space::new().height(UNDER_COVER), table_head(app, columns, 16.0)];
     body.push(rows).padding(padding::bottom(RELEASE_GAP)).into()
 }
