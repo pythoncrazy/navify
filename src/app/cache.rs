@@ -691,7 +691,7 @@ impl App {
             return;
         }
         let playlist = self.route.starts_with("playlist:");
-        if same_route && (!same_order || playlist) && self.selected(&self.route) {
+        if same_route && (!same_order || playlist && page == 0) && self.selected(&self.route) {
             self.deselect();
         }
         let rows = playlist.then(|| self.sort_playlist()).flatten();

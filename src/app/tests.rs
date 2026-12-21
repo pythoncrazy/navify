@@ -6139,3 +6139,15 @@ fn a_playlist_reload_keeps_the_selection_on_the_same_songs() {
     assert_eq!(a.selection, Some((MIX.into(), 0)));
     assert_eq!(a.picked, [0, 2].into());
 }
+
+#[tokio::test]
+async fn a_playlist_rename_keeps_the_selection() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
+    let rename = task(|a| a.edit_info("p".into(), "New".into(), String::new(), false));
+    let _ = a.update(rename);
+    assert_eq!(a.selection, Some((MIX.into(), 1)));
+}
