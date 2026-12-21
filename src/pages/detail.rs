@@ -8,7 +8,6 @@ pub(super) struct Page<'a> {
     pub(super) kind: &'static str,
     pub(super) title: &'a str,
     pub(super) meta: El<'a>,
-    pub(super) note: &'a str,
     pub(super) color: Color,
     pub(super) tools: Vec<El<'a>>,
 }
@@ -120,7 +119,7 @@ fn banner_hero<'a>(app: &App, key: &str, title: &'a str, meta: El<'a>, under: El
     stack![under, photo, shade, centered(title.align_bottom(height))].into()
 }
 
-fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
+fn cover_hero<'a>(app: &'a App, page: Page<'a>) -> El<'a> {
     let id = app.route.strip_prefix("playlist:");
     let id = id.filter(|id| app.playlist(id).is_some_and(|p| app.owns(p)));
     let edit = |content: El<'a>| {
@@ -129,7 +128,9 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
         edit.interaction(iced::mouse::Interaction::Pointer).into()
     };
     let kind = || container(txt(page.kind, 14.0)).padding(padding::left(2).bottom(6));
-    let note = (!page.note.is_empty()).then(|| ell(page.note, info_w(app) - 2.0, 14.0, Normal));
+    let playlist = app.data::<PlaylistPage>(&app.route);
+    let note = playlist.map_or("", |(playlist, _)| &*playlist.comment);
+    let note = (!note.is_empty()).then(|| ell(note, info_w(app) - 2.0, 14.0, Normal));
     let line = 14.0 * theme::LINE;
     let kind_h = either(page.kind.is_empty(), 0.0, line + 6.0);
     let meta_h = 13.0 + FACE + either(note.is_some(), line + 8.0, 0.0);
@@ -143,7 +144,7 @@ fn cover_hero<'a>(app: &App, page: Page<'a>) -> El<'a> {
     centered(hero.width(Fill).height(hero_h(app)))
 }
 
-pub(super) fn page<'a>(app: &App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
+pub(super) fn page<'a>(app: &'a App, mut page: Page<'a>, body: El<'a>) -> El<'a> {
     let low = theme::deep(page.color);
     let colors = [(0.0, theme::limit(page.color, theme::HEAD)), (1.0, low)];
     let tools = std::mem::take(&mut page.tools);
@@ -219,7 +220,6 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
         kind: release_kind(album),
         title: &album.name,
         meta: across![0; lead, sub(rest, 14.0)].into(),
-        note: "",
         color: head_color(app, &album.cover),
         tools: vec![heart, dots, horizontal().into()],
     };
@@ -248,7 +248,6 @@ fn playlist_list<'a>(app: &'a App, page: &'a PlaylistPage) -> TrackList<'a> {
         kind: either(playlist.public, "Public Playlist", "Private Playlist"),
         title: &playlist.name,
         meta: owner_line(app, &playlist.owner, rest),
-        note: &playlist.comment,
         color: head_color(app, &playlist.cover),
         tools: vec![dots, horizontal().into(), find.into()],
     };
@@ -271,7 +270,6 @@ fn liked_list(app: &App) -> Option<TrackList<'_>> {
         kind: "Playlist",
         title: "Liked Songs",
         meta: owner_line(app, user(app), rest),
-        note: "",
         color: LIKED,
         tools: vec![horizontal().into()],
     };
@@ -309,7 +307,6 @@ fn song_list(app: &App) -> Option<TrackList<'_>> {
         kind: "Library",
         title: "Songs",
         meta: owner_line(app, user(app), rest.unwrap_or_default()),
-        note: "",
         color: color!(0x1e6b52),
         tools: vec![horizontal().into(), sort.into()],
     };

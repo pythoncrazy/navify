@@ -37,7 +37,6 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
         kind: "Profile",
         title: user,
         meta: sub(count, 14.0).color(TEXT).into(),
-        note: "",
         color: initial(user).1,
         tools: vec![tip(settings, "Go to settings", Top)],
     };
