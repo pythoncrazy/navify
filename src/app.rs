@@ -276,6 +276,7 @@ pub struct App {
     tray: Option<Box<dyn Any>>,
     pub tray_host: bool,
     awake: bool,
+    side_shown: u8,
     power: Option<std::sync::mpsc::Sender<bool>>,
     window: Window,
     pub hidden: bool,
@@ -512,9 +513,14 @@ impl App {
             player.set_crossfade(self.cfg.settings.crossfade_secs);
         }
         let media = self.update_media(had_art);
-        match (task, warm, media) {
-            (task, None, None) => task.unwrap_or_else(Task::none),
-            (task, warm, media) => Task::batch([task, warm, media].into_iter().flatten()),
+        let side = self.side();
+        let shown = std::mem::replace(&mut self.side_shown, side) != side;
+        let about = shown.then(|| self.about());
+        match (task, warm, media, about) {
+            (task, None, None, None) => task.unwrap_or_else(Task::none),
+            (task, warm, media, about) => {
+                Task::batch([task, warm, media, about].into_iter().flatten())
+            }
         }
     }
 
@@ -601,7 +607,7 @@ impl App {
                 self.song_finder.take_if(|_| self.panel != panel::ADD);
                 let devices = (self.panel == panel::DEVICES).then(scan_devices);
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
-                batch![window, self.about(), self.panel_changed(), devices, find]
+                batch![window, self.panel_changed(), devices, find]
             }
             Message::Drag(divider) => {
                 self.drag = divider.filter(|_| DOWN.load(Relaxed));

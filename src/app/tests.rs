@@ -6417,3 +6417,20 @@ async fn a_play_after_a_held_load_that_the_queue_filter_stopped_plays_at_once() 
     let _ = a.update(Message::Play(songs("cd"), 0, "t".into(), 0.0));
     assert!(playing(&a) == "c" && a.playing);
 }
+
+#[test]
+fn a_hidden_now_playing_panel_loads_the_artist_info_when_it_shows() {
+    let mut a = test_app();
+    let by = |id| Song {
+        artist_id: "ar".into(),
+        ..song(id)
+    };
+    (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
+    let _ = a.resized(500.0, 800.0, false);
+    let _ = a.update(Message::Next(true));
+    assert!(a.side() == 0 && !a.pending.contains("info:ar#0"));
+    assert!(!a.pending.contains("lyrics:b#0"));
+    let _ = a.update(task(|a| a.resized(1600.0, 900.0, false)));
+    assert!(a.side() == panel::PLAYING && a.pending.contains("info:ar#0"));
+    assert!(a.pending.contains("lyrics:b#0"));
+}

@@ -223,7 +223,7 @@ impl App {
     }
 
     pub(super) fn about(&mut self) -> Task<Message> {
-        let panel = self.panel == panel::PLAYING && !self.full;
+        let panel = self.side() == panel::PLAYING && !self.full;
         let artist = self.lead_artist().filter(|_| panel);
         let lyrics = panel || self.route == "lyrics";
         let song = self.current_song().filter(|s| lyrics && s.url.is_empty());
