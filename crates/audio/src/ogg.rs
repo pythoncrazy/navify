@@ -98,7 +98,11 @@ impl Page {
 enum Timing {
     Flac,
     Opus,
-    Vorbis([i64; 2], (u32, u64)),
+    Vorbis {
+        block_sizes: [i64; 2],
+        modes: u32,
+        long_modes: u64,
+    },
 }
 
 impl Timing {
@@ -106,13 +110,17 @@ impl Timing {
         match *self {
             Timing::Flac => (frame_samples(packet).map_or(0, |(n, _)| n as i64), 0),
             Timing::Opus => (opus_samples(packet).unwrap_or(0), 0),
-            Timing::Vorbis(sizes, (modes, long)) => {
+            Timing::Vorbis {
+                block_sizes,
+                modes,
+                long_modes,
+            } => {
                 let mask = modes.next_power_of_two() - 1;
                 let mode = packet.first().map_or(0, |&b| u32::from(b >> 1) & mask);
                 if mode >= modes {
                     return (0, 0);
                 }
-                let size = sizes[usize::from(long >> mode & 1 != 0)];
+                let size = block_sizes[usize::from(long_modes >> mode & 1 != 0)];
                 let last = last_size.replace(size);
                 last.map_or((size / 2, size / 2), |last| ((last + size) / 4, 0))
             }
@@ -265,17 +273,19 @@ impl<'s> Ogg<'s> {
             let header = match self.timing {
                 Timing::Flac => data.first() != Some(&0xff),
                 Timing::Opus => data.starts_with(b"OpusTags"),
-                Timing::Vorbis(..) => data.first().is_none_or(|b| b & 1 != 0),
+                Timing::Vorbis { .. } => data.first().is_none_or(|b| b & 1 != 0),
             };
             if header {
-                if let Timing::Vorbis(_, modes) = &mut self.timing
+                if let Timing::Vorbis {
+                    modes, long_modes, ..
+                } = &mut self.timing
                     && data.starts_with(b"\x05vorbis")
                 {
                     let params = self.track.codec_params.as_mut();
                     let params = params.and_then(CodecParameters::audio_mut);
                     let head = &mut params.expect("Vorbis parameters").extra_data;
                     *head = Some([&head.take().unwrap_or_default(), &*data].concat().into());
-                    *modes = vorbis_modes(&data).unwrap_or_default();
+                    (*modes, *long_modes) = vorbis_modes(&data).unwrap_or_default();
                 }
                 continue;
             }
@@ -376,7 +386,7 @@ impl FormatReader for Ogg<'_> {
             return seek_error(SeekErrorKind::OutOfRange);
         }
         let target = match self.timing {
-            Timing::Vorbis(sizes, _) => ts.get() - sizes[1] / 2,
+            Timing::Vorbis { block_sizes, .. } => ts.get() - block_sizes[1] / 2,
             _ => ts.get(),
         };
         let (mut low, mut high) = (self.bytes.start, self.bytes.end);
@@ -470,7 +480,11 @@ fn identify(serial: u32, head: &[u8]) -> Option<(Timing, formats::Track)> {
         if short < 6 || long > 13 || short > long || rate == 0 {
             return None;
         }
-        let timing = Timing::Vorbis([1 << short, 1 << long], (0, 0));
+        let timing = Timing::Vorbis {
+            block_sizes: [1 << short, 1 << long],
+            modes: 0,
+            long_modes: 0,
+        };
         (timing, CODEC_ID_VORBIS, rate, head)
     } else if head.len() == 51 && head.starts_with(b"\x7fFLAC\x01") && &head[9..13] == b"fLaC" {
         let info = &head[17..];
