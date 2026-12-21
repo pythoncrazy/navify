@@ -156,15 +156,22 @@ impl Operation<Message> for Focus {
                 target: Some(pick(self.target, self.count)),
                 area: None,
             })),
-            (None, Some(area)) => Outcome::Chain(Box::new(InView(area))),
+            (None, Some(row)) => {
+                let (list, in_list) = (crate::view::MENU_SCROLL, false);
+                Outcome::Chain(Box::new(Reveal { list, row, in_list }))
+            }
             _ => Outcome::None,
         }
     }
 }
 
-struct InView(iced::Rectangle);
+pub(super) struct Reveal {
+    pub(super) list: &'static str,
+    pub(super) row: iced::Rectangle,
+    pub(super) in_list: bool,
+}
 
-impl Operation<Message> for InView {
+impl Operation<Message> for Reveal {
     fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
         f(self);
     }
@@ -177,10 +184,10 @@ impl Operation<Message> for InView {
         at: iced::Vector,
         state: &mut dyn Scrollable,
     ) {
-        let InView(area) = *self;
-        if id == Some(&crate::view::MENU_SCROLL.into()) && content.contains(area.center()) {
-            let top = area.y - content.y;
-            let y = at.y.min(top).max(top + area.height - view.height);
+        let Reveal { list, row, in_list } = *self;
+        if id == Some(&list.into()) && (in_list || content.contains(row.center())) {
+            let top = row.y - either(in_list, 0.0, content.y);
+            let y = at.y.min(top).max(top + row.height - view.height);
             state.scroll_to(AbsoluteOffset {
                 x: None,
                 y: Some(y),
