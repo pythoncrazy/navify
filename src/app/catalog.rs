@@ -351,10 +351,8 @@ impl App {
     pub(super) fn load_lyrics(&mut self) -> Effect {
         let head = self.lyrics_head();
         let head = head.filter(|_| self.cfg.settings.lyrics_search);
-        let (running, done) = (&self.lyrics.head, &self.lyrics.done);
-        if head
-            .as_ref()
-            .is_some_and(|head| head == running || head == done)
+        if let Some(head) = &head
+            && (*head == self.lyrics.head || *head == self.lyrics.done)
         {
             return None;
         }
