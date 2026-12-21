@@ -159,6 +159,7 @@ strip = true
 panic = "abort"
 
 [profile.release.package]
+iced_tiny_skia.opt-level = 3
 navify-audio.opt-level = 3
 rubato.opt-level = 3
 rusty-opus.opt-level = 3

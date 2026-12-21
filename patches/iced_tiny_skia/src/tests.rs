@@ -4,6 +4,8 @@ use crate::core::text::{Alignment, Paragraph as _};
 use crate::core::{Color, Font, Pixels, Point, Rectangle, Size, Text as CoreText, Transformation};
 use crate::graphics::text::{Paragraph, font_system};
 
+use tiny_skia::Pixmap;
+
 #[test]
 fn partial_redraw_does_not_darken_the_first_letter() {
     let bytes = include_bytes!("../../../assets/fonts/Figtree-Regular.ttf");
@@ -225,5 +227,38 @@ fn the_measured_size_is_the_decoded_size_for_each_orientation() {
         assert_eq!((measured.width, measured.height), (decoded.width(), decoded.height()));
         let turned = (5..=8).contains(&orientation);
         assert_eq!(measured.width == 4, turned, "orientation {orientation}");
+    }
+}
+
+#[test]
+fn a_smaller_copy_has_the_same_bytes_as_the_bilinear_filter() {
+    let mut seed = 1_u32;
+    for (from, to) in [
+        ((192, 192), (180, 180)),
+        ((192, 192), (96, 96)),
+        ((96, 96), (56, 56)),
+        ((300, 201), (191, 200)),
+        ((193, 77), (96, 38)),
+        ((64, 64), (64, 64)),
+        ((5, 3), (4, 2)),
+        ((3, 3), (1, 1)),
+    ] {
+        let mut source = Pixmap::new(from.0, from.1).expect("Create a source");
+        for pixel in source.data_mut().as_chunks_mut::<4>().0 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let [r, g, b, a] = seed.to_be_bytes();
+            *pixel = [r.min(a), g.min(a), b.min(a), a];
+        }
+        let mut expected = Pixmap::new(to.0, to.1).expect("Create a target");
+        let scale = (to.0 as f32 / from.0 as f32, to.1 as f32 / from.1 as f32);
+        let paint = tiny_skia::PixmapPaint {
+            blend_mode: tiny_skia::BlendMode::Source,
+            quality: tiny_skia::FilterQuality::Bilinear,
+            opacity: 1.0,
+        };
+        let scale = tiny_skia::Transform::from_scale(scale.0, scale.1);
+        expected.draw_pixmap(0, 0, source.as_ref(), &paint, scale, None);
+        let copy = crate::raster::shrink(&source, to.0, to.1).expect("Make a copy");
+        assert!(copy.data() == expected.data(), "{from:?} to {to:?}");
     }
 }

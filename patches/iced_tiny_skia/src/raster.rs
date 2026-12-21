@@ -8,7 +8,7 @@ use image::{ImageDecoder, ImageReader};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::io::Cursor;
-use tiny_skia::{BlendMode, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
 
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. The copies of an image that is not in the frame are dropped at
@@ -185,15 +185,7 @@ impl Entry {
                         true => wanted,
                         false => (w, h),
                     };
-                    let mut to = Pixmap::new(w, h)?;
-                    let (x, y) = (from.width() as f32, from.height() as f32);
-                    let scale = Transform::from_scale(w as f32 / x, h as f32 / y);
-                    let paint = PixmapPaint {
-                        blend_mode: BlendMode::Source,
-                        ..smooth(1.0)
-                    };
-                    to.draw_pixmap(0, 0, from.as_ref(), &paint, scale, None);
-                    half = Some(to);
+                    half = Some(shrink(from, w, h)?);
                 }
                 let half = half?;
                 let opaque = half.pixels().iter().all(|pixel| pixel.alpha() == 255);
@@ -214,6 +206,47 @@ fn smooth(opacity: f32) -> PixmapPaint {
         opacity,
         ..Default::default()
     }
+}
+
+// The two source pixels and the weight of the second one for each target pixel.
+fn taps(from: u32, to: u32) -> Vec<(usize, usize, f32)> {
+    let step = 1.0 / (to as f32 / from as f32);
+    let near = |at: f32| (at as usize).min(from as usize - 1);
+    let tap = |i| {
+        let at = (i as f32 + 0.5) * step;
+        (near(at - 0.5), near(at - 0.5 + 1.0), (at + 0.5).fract())
+    };
+    (0..to).map(tap).collect()
+}
+
+// The same bytes as `draw_pixmap` with a bilinear filter, in less time: the
+// weights of a column are the same in each row.
+pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
+    let mut to = Pixmap::new(width, height)?;
+    let columns = taps(from.width(), width);
+    let source = from.data().as_chunks::<4>().0;
+    let row = |y: usize| &source[y * from.width() as usize..][..from.width() as usize];
+    let lines = to.data_mut().as_chunks_mut::<4>().0;
+    let lines = lines.chunks_exact_mut(width as usize);
+    for (line, (y0, y1, fy)) in lines.zip(taps(from.height(), height)) {
+        let (top, bottom) = (row(y0), row(y1));
+        for (pixel, &(x0, x1, fx)) in line.iter_mut().zip(&columns) {
+            let mut sum = [0.0; 4];
+            for (tap, weight) in [
+                (top[x0], (1.0 - fx) * (1.0 - fy)),
+                (top[x1], fx * (1.0 - fy)),
+                (bottom[x0], (1.0 - fx) * fy),
+                (bottom[x1], fx * fy),
+            ] {
+                for channel in 0..4 {
+                    sum[channel] += weight * (tap[channel] as f32 * (1.0 / 255.0));
+                }
+            }
+            // 1.5 * 2^23 puts the nearest integer into the low bits.
+            *pixel = sum.map(|c: f32| (c.min(1.0) * 255.0 + 12_582_912.0).to_bits() as u8);
+        }
+    }
+    Some(to)
 }
 
 // The same size as `decode` gives: some EXIF orientations turn the image.
