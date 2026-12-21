@@ -245,6 +245,7 @@ pub struct App {
     pub(crate) catalog: Option<Catalog>,
     index_due: Option<Instant>,
     prefetch: Timer,
+    trim: Timer,
     home_wait: Option<bool>,
 
     player: Option<navify_audio::Player>,

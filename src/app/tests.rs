@@ -1110,6 +1110,16 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
 }
 
 #[tokio::test]
+async fn a_route_change_or_a_scroll_step_starts_a_heap_trim() {
+    let mut a = test_app();
+    assert!(a.trim.is_none());
+    let _ = a.nav("songs".into());
+    assert!(a.trim.take().is_some());
+    let _ = a.scrolled(224.0, 800.0);
+    assert!(a.trim.is_some());
+}
+
+#[tokio::test]
 async fn an_album_from_the_index_stays_after_a_failed_load() {
     let mut a = test_app();
     let (album, song) = (json!([{"id": "x"}]), json!([{"id": "s", "albumId": "x"}]));
