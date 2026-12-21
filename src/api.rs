@@ -1,4 +1,3 @@
-use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::io::{Error, ErrorKind};
 use std::slice;
@@ -201,8 +200,7 @@ impl Session {
     pub async fn login(address: &str, user: &str, password: &str) -> Result<Session> {
         let ((url, name), user) = (server_address(address)?, user.trim());
         let id = BuildHasherDefault::<DefaultHasher>::default().hash_one((&url, user));
-        let [a, b] = [1, 2].map(|n| RandomState::new().hash_one(n));
-        let salt = format!("{a:016x}{b:016x}");
+        let salt = format!("{:032x}", fastrand::u128(..));
         let digest = md5::compute(format!("{password}{salt}"));
         let mut session = Session::new(Server {
             id: format!("{id:016x}"),
