@@ -160,10 +160,6 @@ impl Engine {
         let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
         let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
         while let Some(command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
-            let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
-            let change = !matches!(events.next(), None | Some(Event::Error(_)));
-            let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
-            let previous_is_audible = kept && change && events.next().is_none();
             match command {
                 Command::Play { track, at, turn } => {
                     self.flush();
@@ -171,7 +167,8 @@ impl Engine {
                     self.plan_play(&mut batch, track, at);
                 }
                 Command::Next(next)
-                    if previous_is_audible && (next.is_some() || self.mixer.latest().is_some()) =>
+                    if self.previous_is_audible()
+                        && (next.is_some() || self.mixer.latest().is_some()) =>
                 {
                     if let Some(source) = self.mixer.latest_mut()
                         && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
@@ -196,7 +193,7 @@ impl Engine {
                     self.warm(track, at);
                 }
                 Command::Seek(secs, turn) => {
-                    self.plan_seek(&mut batch, secs, turn, previous_is_audible);
+                    self.plan_seek(&mut batch, secs, turn, self.previous_is_audible());
                 }
                 Command::Gain(gain) => {
                     let planned = batch.play.as_mut().map(|(target, _)| &mut target.track);
@@ -223,6 +220,13 @@ impl Engine {
             }
         }
         Some(batch)
+    }
+
+    fn previous_is_audible(&self) -> bool {
+        let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
+        let change = !matches!(events.next(), None | Some(Event::Error(_)));
+        let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
+        kept && change && events.next().is_none()
     }
 
     fn flush(&mut self) {
