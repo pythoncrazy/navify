@@ -498,8 +498,8 @@ impl App {
             self.deselect();
         }
         self.trim_cache();
-        let warm = self.warm_track();
         self.update_playlist_view();
+        let warm = self.warm_track();
         let awake = self.playing && self.cfg.settings.awake;
         if awake != self.awake {
             let spawn = || crate::power::spawn(CH.0.clone());

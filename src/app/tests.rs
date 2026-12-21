@@ -6332,3 +6332,16 @@ async fn an_add_to_a_sorted_playlist_and_its_undo_keep_the_selected_songs() {
     assert_eq!(rows(&a, MIX), "dcba");
     assert_eq!(a.selection, Some((MIX.into(), 0)));
 }
+
+#[tokio::test]
+async fn the_early_open_reads_the_rows_of_a_new_playlist_page() {
+    let mut a = player_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.playlist_sort = 1 | crate::pages::SORT_DOWN));
+    a.hover = Some(format!("{MIX}#0"));
+    let _ = a.update(act(|a| put(a, MIX, (playlist("p", "d"), songs("ab")))));
+    let opened = a.warm.opened.as_ref().map(|(row, id)| (&**row, &**id));
+    assert_eq!(opened, Some(("playlist:p#0", "b")));
+}
