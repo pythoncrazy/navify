@@ -261,9 +261,7 @@ fn add_to_playlist_items(app: &App, menu: &Menu) -> Items {
     let mut playlists = matching_playlists(app, &menu.find);
     playlists.retain(|(_, p)| app.edits(p) && &*p.id != skip);
     let mut items = vec![item(icon::PLUS, "New playlist", add(Id::from("")))];
-    if !playlists.is_empty() {
-        items.push(None);
-    }
+    items.extend((!playlists.is_empty()).then_some(None));
     let playlists = playlists.into_iter();
     items.extend(playlists.map(|(_, p)| item(None, &*p.name, add(p.id.clone()))));
     items
