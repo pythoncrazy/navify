@@ -6151,3 +6151,16 @@ async fn a_playlist_rename_keeps_the_selection() {
     let _ = a.update(rename);
     assert_eq!(a.selection, Some((MIX.into(), 1)));
 }
+
+#[test]
+fn enter_plays_no_hidden_release_row_in_the_discography_grid() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("discography:ar".into()));
+    let album: Album = item(json!({"id": "al", "name": "A", "songCount": 2}));
+    let artist = (item::<Artist>(json!({"id": "ar"})), vec![album.clone()]);
+    put(&mut a, "artist:ar", artist);
+    put(&mut a, "album:al", (album, songs("ab")));
+    let _ = a.update(act(|a| a.pick("album:al".into(), 1, Modifiers::empty())));
+    send(&mut a, [set(|s, on| s.disc_grid = on, true), key("Enter")]);
+    assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
+}

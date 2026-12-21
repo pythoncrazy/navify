@@ -493,7 +493,8 @@ impl App {
         let search = selection.is_some_and(|s| s.0.starts_with("search"));
         let last = self.picked.last().copied().unwrap_or_default();
         let hidden = selection.is_some_and(|s| last >= self.shown_rows(&s.0));
-        if search && self.search_tab != SONGS_TAB && self.menu.is_none() || hidden {
+        let grid = self.cfg.settings.disc_grid && self.route.starts_with("discography:");
+        if search && self.search_tab != SONGS_TAB && self.menu.is_none() || hidden || grid {
             self.deselect();
         }
         self.trim_cache();
