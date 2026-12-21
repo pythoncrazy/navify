@@ -276,8 +276,7 @@ impl App {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
                 assert!(step < edit.undo.len(), "an undo for each change");
                 let undo = edit.undo.into_iter().skip(step).rev();
-                let undo: Vec<_> = undo.filter_map(|undo| undo(a)).collect();
-                return batch![Task::batch(undo), note];
+                return batch![Task::batch(undo.filter_map(|undo| undo(a))), note];
             }
             let page = edit.reload.then(|| a.refetch(&key));
             let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
