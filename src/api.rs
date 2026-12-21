@@ -234,37 +234,40 @@ impl Session {
             }
         };
         let native = async {
-            if ping["type"] != "navidrome" {
-                return Ok(Value::Null);
+            match ping["type"] == "navidrome" {
+                true => session.native_login(user, password).await,
+                false => Ok(None),
             }
-            let body = json!({"username": user, "password": password});
-            let url = format!("{}/auth/login", session.server.url);
-            let response = send(session.http.post(url).json(&body)).await?;
-            let status = response.status();
-            if !status.is_success() && status != 401 {
-                return Ok(Value::Null);
-            }
-            let body: Value = response.json().await.unwrap_or_default();
-            let refused = "The server refused the login. Check the username and password.";
-            let message = body["message"].as_str().unwrap_or(refused);
-            ensure!(status != 401, "{message}");
-            Ok(body)
         };
-        let (extensions, native) = tokio::try_join!(extensions, native)?;
-        session.server.ext = extensions;
-        if native.is_null() {
-            return Ok(session);
+        let (ext, native) = tokio::try_join!(extensions, native)?;
+        Ok(Session::new(Server {
+            ext,
+            ..native.unwrap_or(session.server)
+        }))
+    }
+
+    async fn native_login(&self, user: &str, password: &str) -> Result<Option<Server>> {
+        let body = json!({"username": user, "password": password});
+        let url = format!("{}/auth/login", self.server.url);
+        let response = send(self.http.post(url).json(&body)).await?;
+        let status = response.status();
+        if !status.is_success() && status != 401 {
+            return Ok(None);
         }
-        let field = |key: &str| match native[key].as_str() {
+        let body: Value = response.json().await.unwrap_or_default();
+        let refused = "The server refused the login. Check the username and password.";
+        let message = body["message"].as_str().unwrap_or(refused);
+        ensure!(status != 401, "{message}");
+        let field = |key: &str| match body[key].as_str() {
             Some(text) if !text.is_empty() => Ok(text.to_string()),
             _ => Err(anyhow!("The server login response has no {key}.")),
         };
-        Ok(Session::new(Server {
+        Ok(Some(Server {
             salt: field("subsonicSalt")?,
             token: field("subsonicToken")?,
             jwt: field("token")?,
             native: true,
-            ..session.server
+            ..self.server.clone()
         }))
     }
 
