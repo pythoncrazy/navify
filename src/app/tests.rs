@@ -4372,3 +4372,13 @@ async fn the_arrow_keys_keep_the_focused_menu_item_in_view() {
         cache = ui.into_cache();
     }
 }
+
+#[test]
+fn the_settings_search_shows_the_text_as_typed_when_no_setting_matches() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("settings".into()));
+    a.playlist_search = Some("Zqx".into());
+    window_ui(&a)
+        .find("No settings match \"Zqx\"")
+        .expect("the text as typed");
+}
