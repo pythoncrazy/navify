@@ -82,7 +82,7 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
     };
     let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
     match cause.filter(|_| !e.is_timeout()) {
-        Some(cause) => anyhow!("{text} {cause}"),
+        Some(cause) => anyhow!("{text} {cause}."),
         None => anyhow!(text),
     }
 }
@@ -204,7 +204,12 @@ impl Session {
             ..Server::default()
         });
         let ping_url = session.api_url("ping", &Value::Null);
-        let probe = send(session.http.get(ping_url.clone())).await?;
+        let hint = match address.contains("://") {
+            true => "",
+            false => " If the server uses HTTP, start the address with http://.",
+        };
+        let probe = send(session.http.get(ping_url.clone())).await;
+        let probe = probe.map_err(|e| anyhow!("{e}{hint}"))?;
         let mut reached = probe.url().clone();
         let kept_query = reached.query() == ping_url.query();
         reached.set_query(None);
@@ -385,13 +390,4 @@ fn a_new_login_without_the_native_api_uses_only_subsonic() {
     });
     session.renew(Server::default());
     assert!(!session.server.native && session.jwt().is_empty());
-}
-
-#[tokio::test]
-async fn a_failed_connection_shows_its_cause() {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
-    let address = format!("http://{}", free.expect("a free port"));
-    let e = Session::login(&address, "u", "p").await.map(drop);
-    let e = e.expect_err("an error");
-    assert!(e.to_string().contains("refused"), "{e}");
 }

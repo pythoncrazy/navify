@@ -522,3 +522,21 @@ async fn a_login_works_with_a_server_of_api_version_1_15() {
     });
     Session::login(&url, "u", "p").await.expect("a login");
 }
+
+#[tokio::test]
+async fn a_failed_connection_shows_its_cause() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let address = format!("http://{}", free.expect("a free port"));
+    let e = Session::login(&address, "u", "p").await.map(drop);
+    let e = e.expect_err("an error");
+    assert!(e.to_string().contains("refused"), "{e}");
+}
+
+#[tokio::test]
+async fn an_address_without_a_scheme_tells_how_to_use_http() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let address = free.expect("a free port").to_string();
+    let e = Session::login(&address, "u", "p").await.map(drop);
+    let e = e.expect_err("an error");
+    assert!(e.to_string().contains("http://"), "{e}");
+}
