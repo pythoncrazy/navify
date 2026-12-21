@@ -60,9 +60,8 @@ impl App {
         let volume = f64::from(if self.muted { 0.0 } else { self.volume });
         let can_seek = song.is_some_and(|s| s.url.is_empty() && s.duration > 0.0);
         let can = [song.is_some(), can_seek, self.next_index(true).is_some()];
-        let controls =
-            Some((volume, can)).filter(|c| LINUX && self.os.controls.as_ref() != Some(c));
-        if self.media.is_none() || !new_state && !new_art && controls.is_none() {
+        let new_controls = LINUX && self.os.controls != Some((volume, can));
+        if self.media.is_none() || !(new_state || new_art || new_controls) {
             return None;
         }
         let art = new_song.then(|| self.media_art()).flatten();
@@ -79,13 +78,13 @@ impl App {
             (self.os.song, self.os.art) = (id.to_string(), None);
         }
         self.os.playing = self.playing;
-        self.os.controls = controls.or(self.os.controls);
+        self.os.controls = LINUX.then_some((volume, can));
         #[cfg(target_os = "linux")]
         let clock = self.clock(None);
         let media = self.media.as_mut().expect("active media controls");
         let send = || {
             #[cfg(target_os = "linux")]
-            if let Some((volume, can)) = controls {
+            if new_controls {
                 media.set_controls(volume, can)?;
             }
             if metadata {
