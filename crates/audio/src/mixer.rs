@@ -174,8 +174,7 @@ fn reopen(
     if !source.track.transcoded || stopped() || reopened.as_ref() == Some(&at) {
         return Err(e);
     }
-    let source = slot.take().expect("an open track");
-    *slot = Some(source.moved_to(io, at.1)?);
+    *slot = Some(slot.take().expect("an open track").moved_to(io, at.1)?);
     *reopened = Some(at);
     Ok(())
 }
