@@ -1393,7 +1393,7 @@ async fn shuffle_keeps_the_current_song() {
     assert!(playing(&a) == "a" && !a.playing && a.position == 0.0);
     assert_eq!(a.title(), "Navify");
     let _ = a.update(Message::Toggle);
-    assert!(a.playing && a.title().starts_with("a "));
+    assert!(a.playing && a.title() == "a");
     let _ = a.update(play("abcd", 0));
     a.queue_drag = Some((1, 3));
     let _ = a.drop_queue_row();
@@ -5137,4 +5137,21 @@ fn a_long_server_address_stays_clear_of_the_log_out_button() {
             "{content} {text:?}"
         );
     }
+}
+
+#[test]
+fn the_window_title_of_a_station_has_no_empty_artist() {
+    let mut a = test_app();
+    let station = Song {
+        url: "http://radio.example/live".into(),
+        ..song("Radio X")
+    };
+    (a.queue, a.playing) = (vec![station].into(), true);
+    assert_eq!(a.title(), "Radio X");
+    a.queue = vec![Song {
+        artist: "Band".into(),
+        ..song("Hit")
+    }]
+    .into();
+    assert_eq!(a.title(), "Hit \u{2022} Band");
 }

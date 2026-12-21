@@ -684,6 +684,7 @@ impl App {
 
     pub fn title(&self) -> String {
         match self.current_song().filter(|_| self.playing) {
+            Some(s) if s.artist.is_empty() => s.title.to_string(),
             Some(s) => format!("{} \u{2022} {}", s.title, s.artist),
             None => "Navify".into(),
         }
