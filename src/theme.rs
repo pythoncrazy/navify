@@ -366,6 +366,8 @@ pub fn ulink<'a>(
     underline(link_btn(label, color, message), 0.0, line, size)
 }
 
+pub const PILL_X: f32 = 15.0;
+
 pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: Message) -> Btn<'a> {
     let style = |theme: &Theme, status| {
         let edge = either(status == Status::Active, FIELD, TEXT);
@@ -373,7 +375,7 @@ pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: Message) -> Btn<'a> {
         style.border = Border::default().color(edge).width(1).rounded(500);
         style
     };
-    press(label, [7, 15], style, message)
+    press(label, [7.0, PILL_X], style, message)
 }
 
 const CHIP_TEXT: f32 = 14.0;

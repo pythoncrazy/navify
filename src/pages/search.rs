@@ -130,9 +130,9 @@ impl<'a> Found<'a> {
 }
 
 fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
-    let [edge, art, gap, play, tool, pill_x] = [16.0, 72.0, 24.0, 48.0, 32.0, 15.0];
+    let [edge, art, gap, play, tool] = [16.0, 72.0, 24.0, 48.0, 32.0];
     let heart_w = match found.kind {
-        ARTIST => theme::width("Following", 14.0, Bold) + 2.0 * pill_x + edge,
+        ARTIST => theme::width("Following", 14.0, Bold) + 2.0 * theme::PILL_X + edge,
         PLAYLIST => 0.0,
         _ => tool + edge,
     };
