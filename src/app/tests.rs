@@ -4090,3 +4090,28 @@ async fn a_new_server_shows_the_top_of_the_library() {
     let _ = a.update(Message::UseServer("x".into()));
     assert_eq!(a.lib_scroll.get(), 0.0);
 }
+
+#[tokio::test]
+async fn a_song_on_a_new_server_gets_its_own_scrobble_state() {
+    let mut a = test_app();
+    a.cfg.settings.scrobble = true;
+    let long = Song {
+        duration: 600.0,
+        ..song("a")
+    };
+    let _ = a.update(Message::Play(vec![long.clone()], 0, String::new(), 0.0));
+    a.listening.heard = 250.0;
+    drop(a.listen(true));
+    assert!(a.listening.sent);
+    let server = a.session.as_ref().expect("a session").server.clone();
+    let other = Server {
+        id: "y".into(),
+        user: "other".into(),
+        ..server.clone()
+    };
+    a.cfg.servers = vec![server, other];
+    let _ = a.update(Message::UseServer("y".into()));
+    (a.queue, a.position) = (vec![long].into(), 100.0);
+    let _ = a.update(Message::Toggle);
+    assert!(a.playing && !a.listening.sent && a.listening.heard < 1.0);
+}
