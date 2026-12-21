@@ -260,6 +260,7 @@ pub struct App {
     pub seek_preview: Option<f32>,
     pub volume: f32,
     pub muted: bool,
+    pub loud: f32,
     pub sleep: Option<Option<Instant>>,
     pub recent: Vec<Song>,
     listening: Listening,
@@ -361,6 +362,7 @@ impl App {
             session,
             player,
             volume: cfg.settings.volume,
+            loud: cfg.settings.volume,
             shuffle: cfg.settings.shuffle.then(Vec::new),
             repeat: cfg.settings.repeat,
             cfg,
@@ -624,6 +626,7 @@ impl App {
             Message::Shuffle => self.toggle_shuffle(),
             Message::Volume(volume) => {
                 (self.volume, self.cfg.settings.volume, self.muted) = (volume, volume, false);
+                self.loud = either(volume > 0.0, volume, self.loud);
                 None
             }
             Message::Step(true, steps) => {

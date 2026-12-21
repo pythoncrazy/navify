@@ -5403,3 +5403,39 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     send(&mut a, [(); 31].map(|()| up()));
     assert!(a.scroll().0 < offset - height / 2.0, "{:?}", a.scroll());
 }
+
+#[tokio::test]
+async fn the_speaker_at_volume_zero_brings_back_the_last_volume() {
+    use crate::theme::icon::{MUTE, VOL2};
+    use iced::mouse::{Button::Left, Event::*};
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    (a.queue, a.index) = (songs("a").into(), 0);
+    let _ = a.update(Message::Volume(0.6));
+    let mut ui = window_ui(&a);
+    let speaker = ui.find(VOL2.to_string()).expect("the speaker").bounds();
+    let y = speaker.center_y();
+    for (x, button) in [
+        (72.0, Some(ButtonPressed(Left))),
+        (36.0, None),
+        (-40.0, None),
+    ] {
+        let position = iced::Point::new(speaker.x + x, y);
+        ui.point_at(position);
+        let events = std::iter::once(CursorMoved { position }).chain(button);
+        ui.simulate(events.map(iced::Event::Mouse));
+    }
+    ui.simulate([iced::Event::Mouse(ButtonReleased(Left))]);
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    assert_eq!((a.volume, a.cfg.settings.volume), (0.0, 0.0));
+    let mut ui = window_ui(&a);
+    let position = ui.find(MUTE.to_string()).expect("muted").bounds().center();
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    assert_eq!(
+        (a.volume, a.cfg.settings.volume, a.muted),
+        (0.6, 0.6, false)
+    );
+}
