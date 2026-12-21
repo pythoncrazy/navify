@@ -38,6 +38,34 @@ fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
     time.map(|time| (time as i64 - lyrics.offset) as f32 / 1000.0)
 }
 
+async fn route_songs(
+    s: Session,
+    route: String,
+    artist: Option<Arc<str>>,
+) -> anyhow::Result<(Vec<Song>, String)> {
+    let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
+    let sort = if id.is_empty() { "name" } else { id };
+    let by_id = s.server.native || s.server.supports("topSongsByArtistId");
+    Ok(match kind {
+        "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
+        "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
+        "artist" if artist.is_none() && by_id => {
+            let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
+            (top, page.0.name.to_string())
+        }
+        "artist" => {
+            let name = match artist {
+                Some(name) => name,
+                None => s.artist(id).await?.0.name,
+            };
+            (s.top_songs(id, Some(&name)).await?, name.to_string())
+        }
+        "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
+        "songs" => (s.all_songs(sort).await?, "Songs".into()),
+        _ => (Vec::new(), String::new()),
+    })
+}
+
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (settings, rg) = (&self.cfg.settings, &song.rg);
@@ -335,12 +363,12 @@ impl App {
     pub(crate) fn sleep(&mut self, secs: Option<u16>) -> Effect {
         let wait = secs.filter(|&s| s > 0).map(f32::from);
         let at = wait.map(|s| Instant::now() + Duration::from_secs_f32(s));
-        (self.menu, self.sleep) = (None, secs.map(|_| at));
+        (self.menu, self.sleep) = (None, secs.map(|secs| (secs, at)));
         self.queue_next_refresh();
         let state = either(secs.is_some(), "on", "off");
         let note = self.toast(&format!("The sleep timer is {state}."));
         let stop = task(move |a| {
-            a.sleep.take_if(|sleep| *sleep == at)?;
+            a.sleep.take_if(|sleep| sleep.1 == at)?;
             a.playing.then(|| a.toggle()).flatten()
         });
         batch![note, wait.map(|s| later(s, stop))]
@@ -367,7 +395,7 @@ impl App {
             Event::Started(id) => (Some(id), None),
             Event::Failed(id, e) => (Some(id), Some(e)),
             Event::Error(e) => (None, Some(e)),
-            Event::Ended if self.sleep == Some(None) => {
+            Event::Ended if self.sleep.is_some_and(|s| s.0 == 0) => {
                 let next = self.next_index(false).unwrap_or(0);
                 self.sleep = None;
                 return self.stop_at(next);
@@ -422,29 +450,7 @@ impl App {
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = route.strip_prefix("artist:").and_then(name);
         let artist = artist.filter(|name: &Arc<str>| !name.is_empty());
-        let load = |s: Session| async move {
-            let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
-            let sort = if id.is_empty() { "name" } else { id };
-            let by_id = s.server.native || s.server.supports("topSongsByArtistId");
-            anyhow::Ok(match kind {
-                "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
-                "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
-                "artist" if artist.is_none() && by_id => {
-                    let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
-                    (top, page.0.name.to_string())
-                }
-                "artist" => {
-                    let name = match artist {
-                        Some(name) => name,
-                        None => s.artist(id).await?.0.name,
-                    };
-                    (s.top_songs(id, Some(&name)).await?, name.to_string())
-                }
-                "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
-                "songs" => (s.all_songs(sort).await?, "Songs".into()),
-                _ => (Vec::new(), String::new()),
-            })
-        };
+        let load = |s: Session| route_songs(s, route, artist);
         let seq = replace.then(|| self.replace_play());
         let done = move |a: &mut App, (songs, name): (Vec<Song>, String)| {
             if let Some(seq) = seq {

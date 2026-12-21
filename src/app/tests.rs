@@ -944,7 +944,7 @@ async fn smart_playlists_keep_their_songs() {
     let MenuKind::Song(_, Some((_, remove))) = menu else {
         panic!("no remove item");
     };
-    assert_eq!(rows(send(&mut a, [remove]), MIX), "bc");
+    assert_eq!(rows(send(&mut a, [remove]), MIX), "c");
 }
 
 #[tokio::test]
@@ -5897,4 +5897,325 @@ async fn a_pause_while_a_play_loads_opens_the_song_paused() {
         let _ = a.update(Message::Toggle);
         assert!(playing(&a) == "x" && a.playing);
     }
+}
+
+#[test]
+fn the_album_header_shows_no_lone_dot_after_a_long_first_artist() {
+    let lone = format!("{}\u{2026}", crate::pages::DOT.trim_end());
+    for n in 0..32 {
+        let mut a = test_app();
+        a.cfg.settings.window = (1280.0 - n as f32, 800.0);
+        let first = json!({"id": "a", "name": "a".repeat(62)});
+        let second = json!({"id": "b", "name": "Bobby Long"});
+        let album = json!({"id": "al", "name": "A", "artists": [first, second],
+            "songCount": 2, "duration": 120});
+        let _ = a.update(Message::Nav("album:al".into()));
+        put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+        let mut ui = window_ui(&a);
+        assert!(ui.find(lone.as_str()).is_err(), "{n}");
+    }
+}
+
+#[test]
+fn an_artist_line_shows_no_lone_comma() {
+    let artists: Vec<Artist> =
+        item(json!([{"id": "a", "name": "Ann"}, {"id": "b", "name": "Bobby"}]));
+    let ann = crate::theme::width("Ann", 14.0, iced::font::Weight::Normal);
+    for n in 0..24 {
+        let line = crate::view::artists_line(&artists, 14.0, ann + n as f32, Color::WHITE);
+        let mut ui = ui((400.0, 40.0), line);
+        assert!(ui.find(",\u{2026}").is_err(), "{n}");
+    }
+}
+
+#[tokio::test]
+async fn a_click_next_to_a_dialog_closes_it_in_a_small_window() {
+    let _input = INPUT.lock().await;
+    let kinds = [
+        modal::SHORTCUTS,
+        modal::SONG,
+        modal::ARTIST,
+        modal::EDIT,
+        modal::QUICK,
+    ];
+    for (kind, side) in kinds.iter().flat_map(|&kind| [(kind, 0), (kind, 1)]) {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+        put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+        drop(a.update(Message::Modal("p".into(), kind)));
+        let (width, height) = a.view_size();
+        let (x, y) = either(side == 0, (8.0, height / 2.0), (width / 2.0, 8.0));
+        let position = iced::Point::new(x, y);
+        let mut ui = window_ui(&a);
+        ui.point_at(position);
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+        ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+        let messages: Vec<_> = ui.into_messages().collect();
+        messages.into_iter().for_each(|m| drop(a.update(m)));
+        assert!(a.modal.is_none(), "{kind} {position:?}");
+    }
+}
+
+#[test]
+fn the_shortcuts_dialog_names_no_key_when_its_shortcut_is_not_set() {
+    let mut a = test_app();
+    let keys = &mut a.cfg.settings.keys;
+    keys.insert("shortcuts".into(), String::new());
+    a.modal = Some(("".into(), modal::SHORTCUTS));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Keyboard Shortcuts").is_ok());
+    assert!(ui.find("to open or close this dialog.").is_err());
+}
+
+#[test]
+fn a_long_toast_keeps_a_margin_at_the_window_sides() {
+    let mut a = test_app();
+    a.cfg.settings.window = (800.0, 600.0);
+    drop(a.toast(&"Could not play the song. ".repeat(12)));
+    let mut ui = window_ui(&a);
+    let (_, at) = text_with(&mut ui, "Could not play");
+    assert!(
+        at.x >= 32.0 && at.x + at.width <= a.view_size().0 - 32.0,
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_collapsed_library_shows_the_items_that_its_hidden_search_text_does_not_match() {
+    let mut a = test_app();
+    let mut beta = playlist("b", "c");
+    beta.name = "Beta".into();
+    put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
+    put(&mut a, "lib", lib(vec![playlist("a", "c"), beta], vec![]));
+    (a.library_search, a.cfg.settings.lib_collapsed) = (Some("mix".into()), true);
+    a.hover = Some("lib:playlist:b".into());
+    let (play, left) = (crate::theme::icon::PLAY.to_string(), a.library_width());
+    let mut ui = window_ui(&a);
+    let shown = ui.find(
+        move |found: iced_test::selector::Candidate<'_>| match found {
+            iced_test::selector::Candidate::Text {
+                content, bounds, ..
+            } if content == play && bounds.x < left => Some(()),
+            _ => None,
+        },
+    );
+    assert!(shown.is_ok());
+}
+
+#[test]
+fn a_panel_key_in_a_narrow_window_tells_the_user_why_no_panel_shows() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.1);
+    drop(a.update(Message::Panel(panel::QUEUE)));
+    assert_eq!(a.side(), 0);
+    let toast = a.toast.as_ref().map(|(_, text)| text.as_str());
+    assert_eq!(toast, Some("The window is too narrow for this panel."));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Show Now Playing view").is_err());
+}
+
+#[test]
+fn the_song_details_show_the_artist_of_a_plain_subsonic_song() {
+    let mut a = test_app();
+    put(
+        &mut a,
+        "song:s",
+        json!({"id": "s", "title": "T", "artist": "Ann"}),
+    );
+    a.modal = Some(("s".into(), modal::SONG));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Ann").is_ok());
+}
+
+#[test]
+fn a_library_search_with_no_match_says_so() {
+    let mut a = test_app();
+    put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
+    put(&mut a, "lib", lib(vec![playlist("a", "c")], vec![]));
+    a.library_search = Some("Zed".into());
+    let mut ui = window_ui(&a);
+    assert!(
+        ui.find("No item in Your Library matches \u{201c}Zed\u{201d}.")
+            .is_ok()
+    );
+}
+
+#[test]
+fn the_settings_title_keeps_a_gap_to_the_open_search_field() {
+    for zoom in [1.0, 1.25, 1.5] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        let _ = a.update(Message::Nav("settings".into()));
+        a.playlist_search = Some(String::new());
+        let mut ui = window_ui(&a);
+        let title = text_with(&mut ui, "Settings").1;
+        let field = ui
+            .find(iced::widget::Id::new("setfind"))
+            .expect("a field")
+            .bounds();
+        let gap = field.x - title.x - title.width;
+        let inside = field.x + field.width <= pane_right(&a);
+        assert!(gap >= 16.0 && inside, "{zoom} {title:?} {field:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_read_from_before_a_playlist_delete_does_not_bring_it_back() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    a.history = vec!["home".into()];
+    let _ = a.request(MIX, 0);
+    let _ = a.delete_playlist("p".into());
+    loaded(&mut a, MIX, (playlist("p", "c"), songs("a")));
+    assert!(a.playlist("p").is_none() && !a.cache.contains_key(MIX));
+    assert!(
+        a.data::<Lists>("lists")
+            .is_none_or(|l| !l.contains_key("p"))
+    );
+}
+
+#[tokio::test]
+async fn add_to_playlist_asks_about_a_song_in_a_playlist_that_is_not_loaded() {
+    let url = serve(move |_| {
+        let list = json!({"status": "ok", "playlist": {"id": "p", "entry": [{"id": "a"}]}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let mut a = server_app(url, false);
+    let p = Playlist {
+        song_count: 1,
+        ..playlist("p", "c")
+    };
+    put(&mut a, "lib", lib(vec![p], vec![]));
+    let mut lists = Lists::new();
+    lists.insert("p".into(), ("c".into(), vec!["a".into()]));
+    put(&mut a, "lists", lists);
+    let add = || Message::AddToPlaylist("p".into(), vec!["a".into()]);
+    let _ = a.update(add());
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+    (a.modal, a.held_message) = (None, None);
+    a.cache.remove("lists");
+    let _ = a.open_menu(MenuKind::Song(songs("a"), None));
+    let t = a.update(add());
+    assert!(a.menu.is_none());
+    drain(&mut a, t, |a| a.modal.is_some()).await;
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+    assert!(a.dirty.is_empty() && a.writes == 0);
+}
+
+#[test]
+fn a_library_reload_keeps_the_liked_selection_on_the_same_songs() {
+    let mut a = test_app();
+    loaded(&mut a, "lib", lib(vec![], songs("abc")));
+    let _ = a.update(Message::Nav("liked".into()));
+    let _ = a.update(act(|a| a.pick("liked".into(), 1, Modifiers::empty())));
+    loaded(&mut a, "lib", lib(vec![], songs("dabc")));
+    assert_eq!(a.selection, Some(("liked".into(), 2)));
+    assert_eq!(a.picked, [2].into());
+    let _ = a.update(Message::Key("Enter".into(), false));
+    assert_eq!(playing(&a), "b");
+}
+
+#[test]
+fn a_new_selection_after_a_reload_keeps_the_clicked_row() {
+    let mut a = test_app();
+    loaded(&mut a, "lib", lib(vec![], songs("abc")));
+    let _ = a.update(Message::Nav("liked".into()));
+    let _ = a.update(act(|a| a.pick("liked".into(), 1, Modifiers::empty())));
+    let _ = a.update(Message::MenuClose);
+    loaded(&mut a, "lib", lib(vec![], songs("dabc")));
+    let _ = a.update(act(|a| a.pick("liked".into(), 0, Modifiers::empty())));
+    assert_eq!(a.selection, Some(("liked".into(), 0)));
+}
+
+#[test]
+fn a_playlist_reload_keeps_the_selection_on_the_same_songs() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    loaded(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 2, Modifiers::SHIFT)));
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("xbcd")));
+    assert_eq!(a.selection, Some((MIX.into(), 2)));
+    assert_eq!(a.picked, [1, 2].into());
+    loaded(&mut a, MIX, (playlist("p", "e"), songs("cxb")));
+    assert_eq!(a.selection, Some((MIX.into(), 0)));
+    assert_eq!(a.picked, [0, 2].into());
+}
+
+#[tokio::test]
+async fn a_playlist_rename_keeps_the_selection() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
+    let rename = task(|a| a.edit_info("p".into(), "New".into(), String::new(), false));
+    let _ = a.update(rename);
+    assert_eq!(a.selection, Some((MIX.into(), 1)));
+}
+
+#[test]
+fn enter_plays_no_hidden_release_row_in_the_discography_grid() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("discography:ar".into()));
+    let album: Album = item(json!({"id": "al", "name": "A", "songCount": 2}));
+    let artist = (item::<Artist>(json!({"id": "ar"})), vec![album.clone()]);
+    put(&mut a, "artist:ar", artist);
+    put(&mut a, "album:al", (album, songs("ab")));
+    let _ = a.update(act(|a| a.pick("album:al".into(), 1, Modifiers::empty())));
+    send(&mut a, [set(|s, on| s.disc_grid = on, true), key("Enter")]);
+    assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
+}
+
+#[tokio::test]
+async fn the_sleep_timer_menu_marks_the_active_choice() {
+    let _input = INPUT.lock().await;
+    use iced::mouse::Event::CursorMoved;
+    let size = (1280.0, 800.0);
+    for (secs, label) in [(600, "10 minutes"), (0, "End of track")] {
+        let mut a = test_app();
+        a.cfg.settings.window = size;
+        let _ = a.sleep(Some(secs));
+        let _ = a.open_menu(MenuKind::Song(songs("a"), None));
+        let mut menu = ui(size, a.view(window::Id::unique()));
+        let position = menu.find("Sleep timer").expect("a menu item").bounds();
+        let position = position.center();
+        menu.point_at(position);
+        menu.simulate([iced::Event::Mouse(CursorMoved { position })]);
+        menu.into_messages().for_each(|m| drop(a.update(m)));
+        let mut ui = ui(size, a.view(window::Id::unique()));
+        let check = crate::theme::icon::CHECK.to_string();
+        let check = ui.find(check).expect("a mark").bounds();
+        let choice = ui.find(label).expect("the choice").bounds();
+        assert!(
+            (check.center_y() - choice.center_y()).abs() < 2.0,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_reload_without_the_chosen_release_kind_shows_the_popular_releases() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("artist:ar".into()));
+    let artist = || item::<Artist>(json!({"id": "ar", "name": "Ar"}));
+    let one: Album = item(json!({"id": "al", "name": "Long Play"}));
+    let two: Album = item(json!({"id": "si", "name": "Short", "releaseTypes": ["Single"]}));
+    put(&mut a, "artist:ar", (artist(), vec![one.clone(), two]));
+    a.disc_chip = 2;
+    loaded(&mut a, "artist:ar", (artist(), vec![one]));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Long Play").is_ok());
+}
+
+#[tokio::test]
+async fn a_remove_after_a_playlist_reload_removes_the_chosen_song() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    loaded(&mut a, MIX, (playlist("p", "d"), songs("xabcd")));
+    let _ = a.update(task(|a| a.remove_rows(vec![(1, "b".into())])));
+    assert_eq!(rows(&a, MIX), "xacd");
 }

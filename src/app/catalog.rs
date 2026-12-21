@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use icu_normalizer::DecomposingNormalizerBorrowed;
@@ -429,8 +430,7 @@ impl App {
             self.lyrics.head.clear();
             return None;
         };
-        let path = crate::api::cache_dir("lyrics");
-        let part = path.with_extension(format!("part{turn}"));
+        let part = crate::api::cache_dir("lyrics").with_extension(format!("part{turn}"));
         let file = part.clone();
         let load = move |s: Session| async move {
             let (lines, rows, total) = s.lyrics_page(start, LYRICS_PAGE).await?;
@@ -470,22 +470,33 @@ impl App {
                 a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
                 return a.lyrics_step(turn, Some(out), start, songs);
             }
-            let finish = move |_| {
-                off(move || {
-                    out.into_inner()?.sync_all()?;
-                    crate::api::trim();
-                    std::fs::rename(part, path)
-                })
-            };
-            a.ask(finish, move |a, done| match done {
-                _ if turn != a.lyrics.turn => None,
-                Ok(()) => a.lyrics_ready(songs),
-                Err(e) => {
-                    a.lyrics.status = format!("Could not save the lyrics. {e}");
-                    a.lyrics.head.clear();
-                    None
-                }
+            a.save_lyrics(turn, out, part, songs)
+        })
+    }
+
+    fn save_lyrics(
+        &mut self,
+        turn: u64,
+        out: BufWriter<File>,
+        part: PathBuf,
+        songs: usize,
+    ) -> Effect {
+        let path = crate::api::cache_dir("lyrics");
+        let finish = move |_| {
+            off(move || {
+                out.into_inner()?.sync_all()?;
+                crate::api::trim();
+                std::fs::rename(part, path)
             })
+        };
+        self.ask(finish, move |a, done| match done {
+            _ if turn != a.lyrics.turn => None,
+            Ok(()) => a.lyrics_ready(songs),
+            Err(e) => {
+                a.lyrics.status = format!("Could not save the lyrics. {e}");
+                a.lyrics.head.clear();
+                None
+            }
         })
     }
 

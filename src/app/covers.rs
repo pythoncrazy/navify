@@ -160,6 +160,15 @@ fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Ve
     Some(out)
 }
 
+fn cut_circle(img: &mut RgbaImage) {
+    let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
+    for (x, y, pixel) in img.enumerate_pixels_mut() {
+        let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+        let alpha = (cx.min(cy) - distance + 0.5).clamp(0.0, 1.0);
+        pixel[3] = (pixel[3] as f32 * alpha) as u8;
+    }
+}
+
 pub(super) fn decode(
     raw: Bytes,
     id: &str,
@@ -222,15 +231,10 @@ pub(super) fn decode(
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
     let mut img = img.into_rgba8();
-    let (w, h) = img.dimensions();
     if round {
-        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-        for (x, y, pixel) in img.enumerate_pixels_mut() {
-            let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
-            let alpha = (cx.min(cy) - distance + 0.5).clamp(0.0, 1.0);
-            pixel[3] = (pixel[3] as f32 * alpha) as u8;
-        }
+        cut_circle(&mut img);
     }
+    let (w, h) = img.dimensions();
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
     let image = match small {

@@ -114,23 +114,24 @@ pub(super) fn rate(song: &Song, rating: u8, stars: u8) -> Message {
 pub fn track<'a>(
     app: &'a App,
     song: &'a Song,
-    (n, shown): (usize, usize),
+    (row, shown): (usize, usize),
     key: &str,
     columns: Columns,
 ) -> El<'a> {
     let settings = &app.cfg.settings;
-    let tag = format!("{key}#{n}");
+    let tag = format!("{key}#{row}");
     let is_popular = key.starts_with("artist:");
     let is_album = key.starts_with("album:");
     let is_compact = app.row_h() < COMPACT_ROW;
     let hot = hovered(app, &tag) || app.menu.as_ref().is_some_and(|menu| menu.row == tag);
-    let selected = app.selection.as_ref().is_some_and(|s| s.0 == key) && app.picked.contains(&n);
-    let is_row = |(songs, _): (Rows<Song>, _)| app.queue.is_row(app.real_at(app.index), &songs, n);
+    let selected = app.selection.as_ref().is_some_and(|s| s.0 == key) && app.picked.contains(&row);
+    let is_row =
+        |(songs, _): (Rows<Song>, _)| app.queue.is_row(app.real_at(app.index), &songs, row);
     let current = app.current_song().is_some_and(|s| s.id == song.id)
         && (app.queue_page != key || app.songs_of(key).is_none_or(is_row));
     let starred = app.star_state(SONG, &song.id).unwrap_or(song.starred);
     let dim = either(hot || selected, TEXT, SUB);
-    let play = Message::PlayAt(key.into(), n);
+    let play = Message::PlayAt(key.into(), row);
     let number: El = if hot {
         let toggle = either(current, Message::Toggle, play.clone());
         let glyph = icon(play_icon(app, current), 16.0).center();
@@ -177,10 +178,10 @@ pub fn track<'a>(
     let ratings = settings.ratings.then(|| {
         let rating = *app.ratings.get(&song.id).unwrap_or(&song.user_rating);
         let off = either(hot, SUB, CLEAR);
-        Row::with_children((1..=5).map(|n| {
-            let style = theme::link(either(n <= rating, ACCENT, off));
+        Row::with_children((1..=5).map(|stars| {
+            let style = theme::link(either(stars <= rating, ACCENT, off));
             let star = icon(icon::STAR, 14.0).center();
-            square(star, 18.0, style, rate(song, rating, n)).into()
+            square(star, 18.0, style, rate(song, rating, stars)).into()
         }))
     });
     let count = columns.plays.then(|| plays(64.0));
@@ -190,7 +191,7 @@ pub fn track<'a>(
     let length = length.map(|length| length.width(columns.length).align_x(Right));
     let more = hot.then(|| {
         let dot = || theme::block(3, 3, TEXT, 1.5);
-        let open = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), n)), 0.0, 8.0);
+        let open = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), row)), 0.0, 8.0);
         let dots = across![3.5; dot(), dot(), dot()].height(32);
         focus_btn(btn(dots, open.clone()), open, 4.0)
     });
@@ -200,9 +201,9 @@ pub fn track<'a>(
     let line = line.padding(padding::left(16).right(18));
     let wash = theme::wash(either(selected, 0.3, either(hot, 0.1, 0.0)));
     let line = mouse_area(container(line.height(app.row_h())).style(wash));
-    let line = line.on_right_press(Message::RowMenu(key.into(), n));
+    let line = line.on_right_press(Message::RowMenu(key.into(), row));
     let list = key.to_string();
-    let pick = act(move |a| a.pick(list.clone(), n, pressed_mods()));
+    let pick = act(move |a| a.pick(list.clone(), row, pressed_mods()));
     track_hover(line.on_press(pick).on_double_click(play), tag).into()
 }
 

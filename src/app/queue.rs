@@ -171,7 +171,7 @@ impl App {
         let song = |i| &self.queue[self.real_at(i)];
         let next = self.next_index(false).filter(|&next| {
             let stations = [next, self.index].iter().any(|&i| !song(i).url.is_empty());
-            !stations && self.sleep != Some(None)
+            !stations && self.sleep.is_none_or(|s| s.0 > 0)
         });
         player.queue_next(next.map(|i| self.track(song(i))));
     }

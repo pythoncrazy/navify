@@ -259,12 +259,14 @@ fn add_to_playlist_items(app: &App, menu: &Menu) -> Items {
 
 fn sleep_items(app: &App) -> Items {
     let after = |seconds| task(move |a| a.sleep(seconds));
-    let minutes = [5, 10, 15, 30, 45];
-    let minutes = minutes.map(|n| item(None, format!("{n} minutes"), after(Some(n * 60))));
-    let mut items = Vec::from(minutes);
-    items.push(item(None, "1 hour", after(Some(3600))));
-    items.push(item(None, "End of track", after(Some(0))));
-    if let Some(end) = app.sleep {
+    let minutes = [5, 10, 15, 30, 45].map(|n| (format!("{n} minutes"), n * 60));
+    let more = [("1 hour".into(), 3600), ("End of track".into(), 0)];
+    let choices = minutes.into_iter().chain(more).map(|(label, secs)| {
+        let on = app.sleep.is_some_and(|s| s.0 == secs);
+        item(on.then_some(icon::CHECK), label, after(Some(secs)))
+    });
+    let mut items: Items = choices.collect();
+    if let Some((_, end)) = app.sleep {
         let label = end.map_or("Turn off timer".into(), |end| {
             let left = end.saturating_duration_since(std::time::Instant::now());
             format!("Turn off timer ({} min left)", left.as_secs().div_ceil(60))
@@ -389,13 +391,15 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
         };
         let room = width - 36.0 - signs(&item);
         let (glyph, label, message, opens) = item;
+        let on = glyph == Some(icon::CHECK);
         let label = ell(label, room, 14.0, Medium).width(Fill);
-        let sign = glyph.map(|glyph| match glyph {
+        let label = label.color(either(on, ACCENT, tint(0.9)));
+        let mut first = glyph.map(|glyph| match glyph {
             theme::fill::HEART => liked_art(16.0),
-            icon::SAVED | icon::X => icon(glyph, 16.0).color(ACCENT).into(),
+            icon::SAVED | icon::X | icon::CHECK => icon(glyph, 16.0).color(ACCENT).into(),
             _ => icon(glyph, 16.0).into(),
         });
-        let (first, last) = if is_user { (None, sign) } else { (sign, None) };
+        let last = first.take_if(|_| is_user || on);
         let arrow = (opens > MAIN).then(|| icon(icon::PLAY, 12.0));
         let enter = act(move |a| {
             let menu = a.menu.iter_mut().filter(|menu| menu.sub != opens);

@@ -284,7 +284,9 @@ pub(super) fn settings(app: &App) -> El<'_> {
         tip(open, "Search settings", tooltip::Position::Bottom)
     };
     let search = find_box(app, "Search settings", "setfind", 240.0, search);
-    let title = row![bold("Settings", 32.0), horizontal(), search].height(59);
+    let title = row![bold("Settings", 32.0), horizontal(), search]
+        .spacing(8)
+        .height(59);
     let none = form.rows.is_empty().then(|| {
         let none = format!("No settings match \"{find}\"");
         note(none, 16.0, padding::top(PAD))

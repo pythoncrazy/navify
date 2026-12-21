@@ -205,7 +205,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     for (n, (id, name)) in names.iter().enumerate() {
         let dot = either(n > 0, DOT, "");
         let left = room - width(dot);
-        if left < 14.0 {
+        if left < theme::least(name, 14.0, Bold) {
             break;
         }
         let label = ell(format!("{dot}{name}"), room, 14.0, Bold);
@@ -328,7 +328,7 @@ pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
 }
 
 fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
-    let in_panel = app.panel == panel::ADD;
+    let in_panel = app.side() == panel::ADD;
     if !required && (in_panel || app.song_finder.is_none()) {
         let open = (!in_panel).then_some(Message::Panel(panel::ADD));
         let more = press(bold("Find more", 14.0), 0, theme::link(TEXT), open);
@@ -387,7 +387,7 @@ pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> 
         press(label, Padding::new(6.0).left(12).right(16), style, message)
     };
     let tools = own.filter(|_| !is_new).map(|(playlist, _)| {
-        let (adds, add) = (app.panel == panel::ADD, Message::Panel(panel::ADD));
+        let (adds, add) = (app.side() == panel::ADD, Message::Panel(panel::ADD));
         let add = edits.then(|| tool(icon::PLUS, "Add", adds, add));
         let edit = Message::Modal(playlist.id.clone(), modal::EDIT);
         let edit = tool(icon::PENCIL, "Name & details", false, edit);

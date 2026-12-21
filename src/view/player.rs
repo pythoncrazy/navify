@@ -94,7 +94,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let song = app.current_song();
     let glyph = |glyph| icon(glyph, 16.0);
     let panel_btn = |glyph: Text<'static>, panel: u8, label| {
-        bar_btn(glyph, app.panel == panel, label, Message::Panel(panel))
+        bar_btn(glyph, app.side() == panel, label, Message::Panel(panel))
     };
     let on_lyrics = app.route == "lyrics";
     let flip_lyrics = match on_lyrics {
@@ -103,7 +103,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
         true => Message::Nav("home".into()),
     };
     let idle = either(hovered(app, "queue"), TEXT, SUB);
-    let queue = glyph(icon::LINES).color(either(app.panel == panel::QUEUE, ACCENT, idle));
+    let queue = glyph(icon::LINES).color(either(app.side() == panel::QUEUE, ACCENT, idle));
     let queue = mouse_area(panel_btn(queue, panel::QUEUE, "Queue"));
     let pages = (!app.full).then(|| {
         let lyrics = song.map(|_| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));

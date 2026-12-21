@@ -72,6 +72,17 @@ impl App {
             .or_else(|| Some(&self.data::<PlaylistPage>(&format!("playlist:{id}"))?.0))
     }
 
+    pub(crate) fn playlist_ids(&self, id: &str) -> Option<Vec<&Id>> {
+        if let Some((_, songs)) = self.data::<PlaylistPage>(&format!("playlist:{id}")) {
+            return Some(songs.iter().map(|s| &s.id).collect());
+        }
+        let (changed, ids) = self.data::<Lists>("lists")?.get(id)?;
+        let fresh = self
+            .playlist(id)
+            .is_some_and(|p| !changed.is_empty() && p.changed == *changed);
+        fresh.then(|| ids.iter().collect())
+    }
+
     pub fn owns(&self, p: &Playlist) -> bool {
         let session = self.session.as_ref();
         p.owner.is_empty() || session.is_some_and(|s| s.server.user.eq_ignore_ascii_case(&p.owner))
@@ -146,6 +157,9 @@ impl App {
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
+        if self.pending.contains(&format!("{route}#0")) {
+            self.outdated.insert(route.clone());
+        }
         let edit = self.dirty.remove(&route);
         let edit = edit.map(|edit| (Some(edit.result), edit.undo));
         let (earlier, undos) = edit.unwrap_or_default();
@@ -214,13 +228,16 @@ impl App {
         self.load_songs(route, false, true, "Could not add the songs.", add)
     }
 
-    pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {
+    pub(super) fn remove_rows(&mut self, rows: Vec<(usize, Id)>) -> Effect {
         let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
+        let songs = &self.data::<PlaylistPage>(&self.route)?.1;
+        let row = |(i, id): (usize, Id)| match songs.get(i) {
+            Some(song) if song.id == id => Some((i, id)),
+            _ => Some((songs.iter().position(|s| s.id == id)?, id)),
+        };
+        let mut rows: Vec<_> = rows.into_iter().filter_map(row).collect();
         rows.sort_unstable();
         rows.dedup();
-        let page = self.data::<PlaylistPage>(&self.route);
-        let song = |i: usize| page.and_then(|p| p.1.get(i));
-        rows.retain(|(i, id)| song(*i).is_some_and(|s| s.id == *id));
         if rows.is_empty() {
             return None;
         }
@@ -276,8 +293,7 @@ impl App {
                 let note = a.toast(&format!("Could not change the playlist. {e}"));
                 assert!(step < edit.undo.len(), "an undo for each change");
                 let undo = edit.undo.into_iter().skip(step).rev();
-                let undo: Vec<_> = undo.filter_map(|undo| undo(a)).collect();
-                return batch![Task::batch(undo), note];
+                return batch![Task::batch(undo.filter_map(|undo| undo(a))), note];
             }
             let page = edit.reload.then(|| a.refetch(&key));
             let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);

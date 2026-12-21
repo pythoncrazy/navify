@@ -15,8 +15,8 @@ use iced::{border, border::Radius, color, padding};
 
 use crate::api::{Artist, Info, Song};
 use crate::app::{
-    ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, PlaylistPage, SONG, act,
-    contains, key_label, modal, panel, pressed_mods, set, task,
+    ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, contains,
+    key_label, modal, panel, pressed_mods, set, task,
 };
 use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
@@ -232,12 +232,13 @@ pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Col
     let comma = theme::width(", ", size, Normal);
     let (mut room, mut line) = (width, Row::new());
     for (n, artist) in artists.iter().enumerate() {
-        if room < size {
+        let left = either(n == 0, 0.0, comma);
+        if room < left + theme::least(&artist.name, size, Normal) {
             break;
         }
-        let (name, left): (Cow<str>, f32) = match n {
-            0 => ((&*artist.name).into(), 0.0),
-            _ => (format!(", {}", artist.name).into(), comma),
+        let name: Cow<str> = match n {
+            0 => (&*artist.name).into(),
+            _ => format!(", {}", artist.name).into(),
         };
         let full = theme::width(&name, size, Normal);
         let name = ell(name, room, size, Normal);
@@ -415,13 +416,14 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
         let asks = matches!(*kind, modal::DELETE | modal::REPLACE_QUEUE);
         let dim = either(asks, 0.5, 0.7);
         let card = shield(dialog::modal(app, id, *kind), Message::Noop);
-        stack![scrim(BG.scale_alpha(dim)), container(card).center(Fill)].into()
+        let card = container(card).center(Fill).padding(16);
+        stack![scrim(BG.scale_alpha(dim)), card].into()
     });
     let menu = app.menu.as_ref().map(|menu| menu_layer(app, menu));
     let toast = app.toast.as_ref().map(|(_, message)| {
         let message = container(txt(message, 14.0).color(BG)).padding([12, 16]);
         let toast = container(message.style(fill(TEXT, 8.0))).center_x(Fill);
-        let above_player = padding::bottom(PLAYER_BAR + 16.0);
+        let above_player = Padding::new(16.0).top(0).bottom(PLAYER_BAR + 16.0);
         toast.align_bottom(Fill).padding(above_player).into()
     });
     [modal, menu, toast].into_iter().flatten()
@@ -482,7 +484,9 @@ fn panels(app: &App) -> Row<'_, Message> {
         panel::ADD => pages::add_panel(app),
         _ => {
             let show = icon_btn(icon::LEFT, 16.0, Message::Panel(panel::PLAYING));
-            let show = (app.panel == 0).then(|| tip(show, "Show Now Playing view", Left));
+            let show = app
+                .side_room()
+                .then(|| tip(show, "Show Now Playing view", Left));
             return panels
                 .push(gap())
                 .push(container(show).center_x(40).center_y(Fill));

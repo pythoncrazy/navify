@@ -178,6 +178,37 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
     Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
 }
 
+async fn load_home(s: &Session, old: Option<&Home>) -> anyhow::Result<Home> {
+    let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0);
+    let indexed = async |i: usize, sort| match old {
+        Some(home) => Ok(home[i].clone()),
+        None => list(sort).await,
+    };
+    let (recent, frequent) = (list("recent"), list("frequent"));
+    let (newest, random) = (indexed(1, "newest"), indexed(3, "random"));
+    let lists = tokio::try_join!(recent, newest, frequent, random)?;
+    Ok(Home::from(lists))
+}
+
+async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
+    let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
+    let mut lib = match old {
+        Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
+        _ => {
+            let (artists, albums, mut songs) = s.starred().await?;
+            songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
+            Lib {
+                artists,
+                albums,
+                songs: Arc::new(songs),
+                ..Default::default()
+            }
+        }
+    };
+    (lib.playlists, lib.seen) = (playlists, seen);
+    Ok(lib)
+}
+
 async fn fetch(
     s: Session,
     key: String,
@@ -188,37 +219,8 @@ async fn fetch(
     let (kind, arg) = key.split_once(':').unwrap_or((&key, ""));
     let sort = |default: &'static str| if arg.is_empty() { default } else { arg };
     Ok(match kind {
-        "home" => {
-            let home = known.as_ref().and_then(|k| k.downcast_ref::<Home>());
-            let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0);
-            let indexed = async |i: usize, sort| match home {
-                Some(home) => Ok(home[i].clone()),
-                None => list(sort).await,
-            };
-            let (recent, frequent) = (list("recent"), list("frequent"));
-            let (newest, random) = (indexed(1, "newest"), indexed(3, "random"));
-            let home = tokio::try_join!(recent, newest, frequent, random)?;
-            Arc::new(Home::from(home))
-        }
-        "lib" => {
-            let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
-            let old = known.as_ref().and_then(|k| k.downcast_ref::<Lib>());
-            let mut lib = match old {
-                Some(old) if !seen.is_empty() && old.seen == seen => old.clone(),
-                _ => {
-                    let (artists, albums, mut songs) = s.starred().await?;
-                    songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
-                    Lib {
-                        artists,
-                        albums,
-                        songs: Arc::new(songs),
-                        ..Default::default()
-                    }
-                }
-            };
-            (lib.playlists, lib.seen) = (playlists, seen);
-            Arc::new(lib)
-        }
+        "home" => Arc::new(load_home(&s, known.as_ref().and_then(|k| k.downcast_ref())).await?),
+        "lib" => Arc::new(load_lib(&s, known.as_ref().and_then(|k| k.downcast_ref())).await?),
         "album" => Arc::new(s.album(arg).await?),
         "artist" => {
             let (artist, mut albums) = s.artist(arg).await?;
@@ -480,7 +482,9 @@ impl App {
         }
         if offset == 0 && self.outdated.remove(&key) {
             self.asked.remove(&key);
-            if self.dirty.contains_key(&key) {
+            let gone = |id| self.playlist(id).is_none() && self.cache.contains_key("lib");
+            let gone = key.strip_prefix("playlist:").is_some_and(gone);
+            if self.dirty.contains_key(&key) || gone {
                 return None;
             }
             return self.refetch(&key);
@@ -539,7 +543,7 @@ impl App {
         {
             artist.music_brainz_id = id;
         }
-        self.cache.insert(key.clone(), (Instant::now(), page));
+        self.replace_rows(key.clone(), page);
         let lib = (key == "lib").then(|| {
             if self.catalog.is_some() {
                 self.stars = Default::default();
@@ -687,7 +691,7 @@ impl App {
             return;
         }
         let playlist = self.route.starts_with("playlist:");
-        if same_route && (!same_order || playlist) && self.selected(&self.route) {
+        if same_route && (!same_order || playlist && page == 0) && self.selected(&self.route) {
             self.deselect();
         }
         let rows = playlist.then(|| self.sort_playlist()).flatten();

@@ -34,6 +34,38 @@ impl App {
         self.selection = (!self.picked.is_empty()).then_some((key, n));
     }
 
+    pub(super) fn replace_rows(&mut self, key: String, page: AnyData) {
+        let artist = key.strip_prefix("top:").map(|id| format!("artist:{id}"));
+        let reads = |sel: &String| self.key_of(sel) == key || artist.as_ref() == Some(sel);
+        let selection = self.selection.clone().filter(|(sel, _)| reads(sel));
+        let kept = selection.and_then(|(sel, row)| {
+            let (songs, _) = self.songs_of(&sel)?;
+            let id = |&i: &usize| Some((i, songs.get(i)?.id.clone()));
+            let picked: Vec<_> = self.picked.iter().filter_map(id).collect();
+            Some((sel, row, picked))
+        });
+        self.cache.insert(key, (Instant::now(), page));
+        let Some((sel, row, kept)) = kept else {
+            return;
+        };
+        self.update_playlist_view();
+        let Some((rows, _)) = self.songs_of(&sel) else {
+            return self.deselect();
+        };
+        let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+        for i in (0..rows.len()).rev() {
+            places.entry(&rows.at(i).id).or_default().push(i);
+        }
+        let new = |(old, id): &(usize, Id)| Some((*old, places.get_mut(&**id)?.pop()?));
+        let moved: HashMap<_, _> = kept.iter().filter_map(new).collect();
+        self.picked = moved.values().copied().collect();
+        let Some(row) = moved.get(&row).or(self.picked.first()).copied() else {
+            return self.deselect();
+        };
+        self.anchor = moved.get(&self.anchor).copied().unwrap_or(row);
+        self.selection = Some((sel, row));
+    }
+
     pub(super) fn shown_rows(&self, key: &str) -> usize {
         let popular = either(self.popular_all, crate::api::POPULAR, 5);
         either(key.starts_with("artist:"), popular, usize::MAX)

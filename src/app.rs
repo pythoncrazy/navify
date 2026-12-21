@@ -262,7 +262,7 @@ pub struct App {
     pub volume: f32,
     pub muted: bool,
     pub loud: f32,
-    pub sleep: Option<Option<Instant>>,
+    pub sleep: Option<(u16, Option<Instant>)>,
     pub recent: Vec<Song>,
     listening: Listening,
     saving: QueueSave,
@@ -333,7 +333,7 @@ pub struct App {
     pub disc_old: bool,
     pub disc_name: bool,
     pub(crate) disc_order: PageIndex<(String, bool, bool), Vec<usize>>,
-    pub(crate) shelf: PageIndex<(usize, u8), ([bool; 4], Vec<usize>)>,
+    pub(crate) shelf: PageIndex<(usize, usize), ([bool; 4], Vec<usize>)>,
 }
 
 impl App {
@@ -493,7 +493,8 @@ impl App {
         let search = selection.is_some_and(|s| s.0.starts_with("search"));
         let last = self.picked.last().copied().unwrap_or_default();
         let hidden = selection.is_some_and(|s| last >= self.shown_rows(&s.0));
-        if search && self.search_tab != SONGS_TAB && self.menu.is_none() || hidden {
+        let grid = self.cfg.settings.disc_grid && self.route.starts_with("discography:");
+        if search && self.search_tab != SONGS_TAB && self.menu.is_none() || hidden || grid {
             self.deselect();
         }
         self.trim_cache();
@@ -529,9 +530,11 @@ impl App {
             Message::PlayPage(key, 0) => settings.play_mode < 2 && *key != self.queue_page,
             Message::PlayPage(key, 1) => *key != self.queue_page,
             Message::AddToPlaylist(id, ids) => {
-                let (_, songs) = self.data::<PlaylistPage>(&format!("playlist:{id}"))?;
                 let ids: HashSet<_> = ids.iter().collect();
-                let duplicate = songs.iter().any(|s| ids.contains(&s.id));
+                let duplicate = self
+                    .playlist_ids(id)?
+                    .into_iter()
+                    .any(|id| ids.contains(id));
                 return duplicate.then(|| (id.clone(), modal::DUPLICATE));
             }
             _ => false,
@@ -588,6 +591,9 @@ impl App {
                 self.show()
             }
             Message::Warm(route) => self.warm_page(route),
+            Message::Panel(_) if !self.side_room() => {
+                Some(self.toast("The window is too narrow for this panel."))
+            }
             Message::Panel(panel) => {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);
@@ -644,6 +650,20 @@ impl App {
             Message::AddToPlaylist(id, ids) => {
                 if matches!(self.modal, Some((_, modal::DUPLICATE))) {
                     (self.modal, self.held_message) = (None, None);
+                } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
+                    && self.playlist_ids(&id).is_none()
+                {
+                    self.menu = None;
+                    let pid = id.clone();
+                    let load = |s: Session| async move { s.playlist(&pid).await };
+                    return self.call(load, "Could not add the songs.", move |a, page| {
+                        let key = format!("playlist:{id}");
+                        if a.dirty.contains_key(&key) {
+                            return a.change_rows(id, ids, Vec::new());
+                        }
+                        a.cache.insert(key, (Instant::now(), Arc::new(page)));
+                        a.handle(Message::AddToPlaylist(id, ids))
+                    });
                 }
                 self.change_rows(id, ids, Vec::new())
             }

@@ -88,7 +88,7 @@ fn quick_search(app: &App) -> El<'_> {
     let searched = !text.is_empty() && app.cache.contains_key(&format!("search:{text}"));
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
-    let width = app.view_size().0.min(722.0);
+    let width = (app.view_size().0 - 32.0).min(722.0);
     let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_row, width - 47.0));
     let list = Column::with_children(rows.chain(none)).width(width - 16.0);
     let list = scroll(list).id("quick list");
@@ -116,7 +116,8 @@ fn shortcuts(app: &App) -> El<'_> {
     let list = Column::with_children(groups).spacing(24);
     let list = list.padding(padding::right(16));
     let end = txt("to open or close this dialog.", 16.0);
-    let hint = across![6; txt("Press", 16.0), keys("shortcuts"), end];
+    let hint = (!app.binding("shortcuts").is_empty())
+        .then(|| across![6; txt("Press", 16.0), keys("shortcuts"), end]);
     let title = container(bold("Keyboard Shortcuts", 32.0)).center_y(42);
     let close = container(close_btn(32.0)).align_right(Fill);
     let body = down![0;
@@ -159,12 +160,13 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
 fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {
     let value = song.get(key)?;
     let plays = || u64::from(app.plays.get(id).copied().unwrap_or(0));
+    let same = |other| song.get(other) == Some(value);
     let content = match key {
         "size" => format!("{:.1} MB", value.as_f64()? / 1e6),
         "duration" => fmt_dur(value.as_f64()? as f32),
         "created" | "played" => pages::date(value.as_str()?, false),
         "playCount" => fmt_n(plays().max(value.as_u64()?) as usize),
-        "displayAlbumArtist" if song.get("displayArtist") == Some(value) => return None,
+        "displayAlbumArtist" if same("artist") || same("displayArtist") => return None,
         _ => value.as_str().map_or_else(|| value.to_string(), Into::into),
     };
     let unit = match key {
@@ -178,7 +180,7 @@ fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Optio
 }
 
 fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
-    const GROUPS: &str = "Artist:Artist displayArtist,Album artist displayAlbumArtist;\
+    const GROUPS: &str = "Artist:Artist artist,Album artist displayAlbumArtist;\
         Composition & Lyrics:Composer displayComposer;\
         Your listening:Plays playCount,Last played played,Added created;\
         Song:Album album,Genre genre,Year year,Disc discNumber,Track track,\
@@ -215,9 +217,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let cancel = ("Cancel", Message::MenuClose);
     let (title, message, cancel, accept) = match (kind, &app.held_message) {
         (modal::DUPLICATE, Some(Message::AddToPlaylist(playlist, ids))) => {
-            let saved = app.data::<PlaylistPage>(&format!("playlist:{playlist}"));
-            let songs = saved.map_or(&[][..], |(_, songs)| songs);
-            let is_new = |id: &&_| !songs.iter().any(|s| s.id == **id);
+            let songs = app.playlist_ids(playlist).unwrap_or_default();
+            let is_new = |id: &&_| !songs.contains(id);
             let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
             let what = either(ids.len() > 1, "These are", "This is");
             let (what, all, accept) = match new.is_empty() {
