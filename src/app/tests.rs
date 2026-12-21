@@ -1109,6 +1109,11 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     let t = a.load_songs(a.route.clone(), true, false, "", "Could not play.", then);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.renewal.keys, ["songs:frequent"]);
+    let toast = a.toast.map(|(_, text)| text);
+    assert_eq!(
+        toast.as_deref(),
+        Some("Could not play. The server session expired.")
+    );
 }
 
 #[tokio::test]
