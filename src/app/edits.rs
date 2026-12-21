@@ -381,7 +381,7 @@ impl App {
         self.star_order[kind].retain(kept);
         self.star(kind, &ids, on, &mut items);
         let mut kinds: [Vec<Id>; 3] = Default::default();
-        kinds[SONG - kind] = ids;
+        kinds[kind] = ids;
         let send = |s: Session| async move { s.star(&kinds, on).await };
         let fail = "Could not update Your Library.";
         self.change_items(edited, on.into(), send, fail, move |a, back| {

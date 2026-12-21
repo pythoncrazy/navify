@@ -10,7 +10,7 @@ impl Session {
         self.act("scrobble", query).await
     }
 
-    pub async fn star(&self, [songs, albums, artists]: &[Vec<Id>; 3], on: bool) -> Result<()> {
+    pub async fn star(&self, [artists, albums, songs]: &[Vec<Id>; 3], on: bool) -> Result<()> {
         let method = if on { "star" } else { "unstar" };
         let query = json!({"id": songs, "albumId": albums, "artistId": artists});
         self.act(method, query).await

@@ -326,7 +326,7 @@ async fn local_reads_and_writes_with_both_apis() -> Result<()> {
     let starred = async || Ok::<_, Error>(s.starred().await?.2.iter().any(|x| x.id == ids[0]));
     let album = s.albums("name", &[], 0, 1, true).await?.0.remove(0).id;
     let liked = async || Ok::<_, Error>(s.starred().await?.1.iter().any(|x| x.id == album));
-    let kinds = [ids[..1].to_vec(), vec![album.clone()], vec![]];
+    let kinds = [vec![], vec![album.clone()], ids[..1].to_vec()];
     s.star(&kinds, true).await?;
     assert!(starred().await? && liked().await?);
     s.star(&kinds, false).await?;
