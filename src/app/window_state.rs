@@ -198,6 +198,9 @@ impl App {
 
     pub fn set_full(&mut self, on: bool) -> Effect {
         self.full = on;
+        if on {
+            self.deselect();
+        }
         self.window.size.take_if(|_| !on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
         let lists = (!on).then(|| Task::batch([self.keep_scrolls(), self.about()]));

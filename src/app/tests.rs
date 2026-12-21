@@ -4992,3 +4992,22 @@ async fn the_queue_filter_does_not_remove_a_radio_station() {
 fn queue_message(songs: Vec<Song>, next: bool) -> Message {
     task(move |a| a.add_to_queue(songs.clone(), next))
 }
+
+#[test]
+fn a_shortcut_for_the_hidden_page_leaves_full_screen() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    put(&mut a, "lib", lib(vec![], songs("ab")));
+    for (route, combo) in [("settings", "C+F"), ("home", "C+Alt+F"), ("search", "C+L")] {
+        a.route = route.into();
+        let _ = a.set_full(true);
+        let _ = a.update(key(combo));
+        assert!(!a.full, "{combo}");
+    }
+    a.route = "liked".into();
+    a.pick("liked".into(), 1, Modifiers::empty());
+    let _ = a.set_full(true);
+    assert!(a.selection.is_none());
+    let _ = a.update(key("C+A"));
+    assert!(!a.full && a.picked.len() == 2);
+}

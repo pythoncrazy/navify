@@ -142,9 +142,8 @@ impl App {
     }
 
     fn focus_search(&mut self) -> Effect {
-        let open = !self.route.starts_with("search");
-        let open = open.then(|| self.nav("search".into())).flatten();
-        batch![open, op::focus("search")]
+        let route = either(self.route.starts_with("search"), &*self.route, "search");
+        batch![self.nav(route.into()), op::focus("search")]
     }
 
     fn focus_filter(&mut self) -> Effect {
@@ -156,13 +155,15 @@ impl App {
         self.playlist_search.get_or_insert_default();
         let height = self.scroll().1;
         self.scrolls.insert(self.route.clone(), (0.0, height));
-        batch![self.scroll_to(0.0), op::focus(id)]
+        let window = self.full.then(|| self.set_full(false)).flatten();
+        batch![window, self.scroll_to(0.0), op::focus(id)]
     }
 
-    fn focus_library(&mut self) -> Task<Message> {
+    fn focus_library(&mut self) -> Effect {
         self.cfg.settings.lib_collapsed = false;
         self.library_search.get_or_insert_default();
-        op::focus("libfind")
+        let window = self.full.then(|| self.set_full(false)).flatten();
+        batch![window, op::focus("libfind")]
     }
 
     fn toggle_shortcuts(&mut self) {

@@ -41,7 +41,7 @@ impl App {
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
         self.selection = first.map(|i| (self.route.clone(), i));
-        None
+        self.full.then(|| self.set_full(false)).flatten()
     }
 
     fn picked_songs(&self, key: &str) -> Vec<(usize, &Song)> {
