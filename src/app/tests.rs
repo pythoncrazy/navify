@@ -6434,3 +6434,22 @@ fn a_hidden_now_playing_panel_loads_the_artist_info_when_it_shows() {
     assert!(a.side() == panel::PLAYING && a.pending.contains("info:ar#0"));
     assert!(a.pending.contains("lyrics:b#0"));
 }
+
+#[tokio::test]
+async fn a_play_after_a_held_load_with_no_songs_plays_at_once() {
+    let url = serve(|_| {
+        let reply = json!({"status": "ok", "album": {"id": "a1", "name": "A", "song": []}});
+        ("200 OK", json!({"subsonic-response": reply}).to_string())
+    });
+    let mut a = App {
+        session: server_app(url, false).session,
+        ..player_app()
+    };
+    let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
+    let t = a.update(Message::PlayPage("album:a1".into(), 0));
+    let _ = a.update(Message::Toggle);
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert_eq!(a.toast.as_ref().map(|t| &*t.1), Some("Nothing to play."));
+    let _ = a.update(Message::Play(songs("cd"), 0, "t".into(), 0.0));
+    assert!(playing(&a) == "c" && a.playing);
+}

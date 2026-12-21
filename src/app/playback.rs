@@ -460,7 +460,8 @@ impl App {
                 if a.play_seq != seq {
                     return None;
                 }
-                a.play_stop.take_if(|_| !songs.is_empty());
+                a.play_stop = None;
+                a.held &= !songs.is_empty();
             }
             use_songs(a, songs, name)
         };
