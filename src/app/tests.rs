@@ -4714,3 +4714,12 @@ async fn a_queue_edit_keeps_the_load_of_the_full_list() {
         "{order}"
     );
 }
+
+#[tokio::test]
+async fn tab_during_a_shortcut_record_moves_the_focus() {
+    let mut a = test_app();
+    a.recording = Some("next");
+    let moved = a.update(key("Tab"));
+    assert!(a.recording.is_none() && a.cfg.settings.keys.is_empty());
+    assert!(!is_empty(Some(moved)));
+}
