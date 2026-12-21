@@ -73,7 +73,8 @@ impl App {
     }
 
     pub(crate) fn playlist_ids(&self, id: &str) -> Option<Vec<&Id>> {
-        if let Some((_, songs)) = self.data::<PlaylistPage>(&format!("playlist:{id}")) {
+        let page = self.cache.get(&format!("playlist:{id}"));
+        if let Some((_, songs)) = page.and_then(|(_, page)| page.downcast_ref::<PlaylistPage>()) {
             return Some(songs.iter().map(|s| &s.id).collect());
         }
         let (changed, ids) = self.data::<Lists>("lists")?.get(id)?;

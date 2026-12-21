@@ -6537,3 +6537,22 @@ fn new_lyrics_keep_the_selected_song_of_the_lyrics_chip() {
     loaded(&mut a, "words:x", (found, hits));
     assert_eq!(a.selection, Some(("words:x".into(), 0)));
 }
+
+#[tokio::test]
+async fn an_add_to_a_loading_playlist_finds_the_songs_that_it_has() {
+    let url = serve(|_| {
+        let entry = json!([{"id": "a"}, {"id": "b"}]);
+        let list = json!({"status": "ok", "playlist": {"id": "p", "entry": entry}});
+        ("200 OK", json!({"subsonic-response": list}).to_string())
+    });
+    let mut a = server_app(url, false);
+    let p = Playlist {
+        song_count: 2,
+        ..playlist("p", "v1")
+    };
+    put(&mut a, "lib", lib(vec![p], vec![]));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let t = a.update(Message::AddToPlaylist("p".into(), vec!["a".into()]));
+    drain(&mut a, t, |a| a.modal.is_some()).await;
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+}
