@@ -5,7 +5,7 @@ use crate::graphics::{self, Image};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{BlendMode, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. The copies of an image that is not in the frame are dropped at
@@ -188,7 +188,11 @@ impl Entry {
                     let mut to = Pixmap::new(w, h)?;
                     let (x, y) = (from.width() as f32, from.height() as f32);
                     let scale = Transform::from_scale(w as f32 / x, h as f32 / y);
-                    to.draw_pixmap(0, 0, from.as_ref(), &smooth(1.0), scale, None);
+                    let paint = PixmapPaint {
+                        blend_mode: BlendMode::Source,
+                        ..smooth(1.0)
+                    };
+                    to.draw_pixmap(0, 0, from.as_ref(), &paint, scale, None);
                     half = Some(to);
                 }
                 self.scaled.truncate(2);

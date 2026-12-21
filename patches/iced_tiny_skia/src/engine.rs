@@ -109,20 +109,63 @@ pub(crate) fn draw_quad(
     let transform = into_transform(scale);
     let limit = quad.bounds.width.min(quad.bounds.height) / 2.0;
     let border = quad.border.width.min(limit);
+    let clear = matches!(background, Background::Color(color) if color.a == 0.0);
+    if clear && border <= 0.0 {
+        return;
+    }
     let radii = <[f32; 4]>::from(quad.border.radius);
     let corners = radii.map(|r| r.min(limit));
     let solid = matches!(background, Background::Color(_)) && corners == [0.0; 4];
+    let flat = matches!(background, Background::Color(_)) && border <= 0.0;
     let paint = |shader| Paint {
         shader,
         ..Default::default()
     };
-    // A flat quad with one color and no border is drawn only near the clip
-    // area. The margin keeps the edges of the cut outside the clip area.
-    let near = match solid && border <= 0.0 {
-        true => physical.intersection(&clip.expand(2.0)),
-        false => Some(physical),
+    let s = scale.scale_factor();
+    let [tl, tr, br, bl] = corners;
+    let (y, end) = (physical.y, physical.y + physical.height);
+    let [top, bottom] = [(y + tl.max(tr) * s).ceil(), (end - br.max(bl) * s).floor()];
+    let high = Rectangle {
+        height: top / s - quad.bounds.y,
+        ..quad.bounds
     };
-    let Some(near) = near else { return };
+    let low = Rectangle {
+        y: bottom / s,
+        height: quad.bounds.y + quad.bounds.height - bottom / s,
+        ..quad.bounds
+    };
+    let sides = [physical.x, physical.x + physical.width];
+    let cut = flat
+        && sides.iter().all(|x| x.fract() == 0.0)
+        && top < bottom
+        && low.y + low.height == quad.bounds.y + quad.bounds.height;
+    let band = |from: f32, to: f32| Rectangle {
+        y: from,
+        height: to - from,
+        ..physical
+    };
+    let parts = match () {
+        _ if solid => vec![(physical, None)],
+        _ if cut => vec![
+            (band(y, top), Some((high, [tl, tr, 0.0, 0.0]))),
+            (band(top, bottom), None),
+            (band(bottom, end), Some((low, [0.0, 0.0, br, bl]))),
+        ],
+        _ => vec![(physical, Some((quad.bounds, corners)))],
+    };
+    // A flat part with no border is drawn only near the clip area. The
+    // margin keeps the edges of the cut outside the clip area.
+    let parts: Vec<_> = parts
+        .into_iter()
+        .filter_map(|(area, path)| match path {
+            None if flat => Some((area.intersection(&clip.expand(2.0))?, path)),
+            _ => area.expand(1.0).intersects(&clip).then_some((area, path)),
+        })
+        .collect();
+    let areas = parts.iter().map(|(area, _)| *area);
+    let Some(near) = areas.reduce(|a, b| a.union(&b)) else {
+        return;
+    };
     // The smooth edge of a path can go past the bounds by a fraction of a
     // pixel.
     clipped(pixels, near.expand(1.0), clip, |pixels| {
@@ -138,15 +181,20 @@ pub(crate) fn draw_quad(
                     .expect("Create linear gradient")
             }
         };
-        if matches!(background, Background::Color(color) if color.a == 0.0) {
-        } else if solid {
-            let rect = Rect::from_xywh(near.x, near.y, near.width, near.height);
-            if let Some(rect) = rect {
-                pixels.fill_rect(rect, &paint(shader), Transform::identity(), None);
+        for (area, path) in parts.iter().filter(|_| !clear) {
+            let paint = paint(shader.clone());
+            match path {
+                Some((bounds, corners)) => {
+                    let path = rounded_rectangle(*bounds, *corners);
+                    pixels.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
+                }
+                None => {
+                    let rect = Rect::from_xywh(area.x, area.y, area.width, area.height);
+                    if let Some(rect) = rect {
+                        pixels.fill_rect(rect, &paint, Transform::identity(), None);
+                    }
+                }
             }
-        } else {
-            let path = rounded_rectangle(quad.bounds, corners);
-            pixels.fill_path(&path, &paint(shader), FillRule::EvenOdd, transform, None);
         }
         if border > 0.0 {
             let bounds = quad.bounds.shrink(border / 2.0);
