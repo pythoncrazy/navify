@@ -87,11 +87,11 @@ impl Source {
         let matroska = format == "matroska";
         let in_samples = TimeBase::try_from_recip(rate as u32) == Some(codec.time_base);
         let mp4 = probed.filter(|_| format == "isomp4" && in_samples);
-        let edit = mp4.and_then(|head| mp4_edit(&head, rate)).zip(codec.frames);
-        let edit = edit.filter(|&((delay, len), frames)| len > 0 && delay < frames);
+        let edit = mp4.zip(codec.frames);
+        let edit = edit.and_then(|(head, frames)| mp4_edit(&head, rate, frames));
         let has_end_trim = edit.is_some();
         let (delay, frames) = match edit {
-            Some(((delay, len), frames)) => (delay, Some(frames.min(delay.saturating_add(len)))),
+            Some((delay, end)) => (delay, Some(end)),
             None => (codec.delay.into(), codec.frames),
         };
         let duration = match frames {
@@ -390,22 +390,23 @@ fn open_demux(remote: Remote, response: Response) -> Res<(Http, Box<dyn FormatRe
     Ok((http, demux))
 }
 
-fn mp4_edit(head: &[u8], rate: f64) -> Option<(u64, u64)> {
+fn mp4_edit(head: &[u8], rate: f64, frames: u64) -> Option<(u64, u64)> {
     let find = |tag: &[u8], len| head.windows(len).find(|w| w.starts_with(tag));
-    if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
+    let (delay, len) = if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
         let start = itunes.iter().position(|&c| c == b' ')?;
         let text = std::str::from_utf8(&itunes[start..]).ok()?;
         let mut words = text.split_whitespace();
         let mut hex = |skip| u64::from_str_radix(words.nth(skip)?, 16).ok();
-        return hex(1).zip(hex(1));
-    }
-    let number = |atom: &[u8], at: usize| {
-        let bytes = atom[at..at + 4].try_into().expect("four bytes");
-        u64::from(u32::from_be_bytes(bytes))
+        hex(1).zip(hex(1))?
+    } else {
+        let number = |atom: &[u8], at: usize| {
+            let bytes = atom[at..at + 4].try_into().expect("four bytes");
+            u64::from(u32::from_be_bytes(bytes))
+        };
+        let edits = find(b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01", 28)?;
+        let movie = find(b"\0\0\0\x6cmvhd\0\0\0\0", 24)?;
+        let (len, scale) = (number(edits, 16), number(movie, 20).max(1));
+        (number(edits, 20), (len as f64 / scale as f64 * rate) as u64)
     };
-    let edits = find(b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01", 28)?;
-    let movie = find(b"\0\0\0\x6cmvhd\0\0\0\0", 24)?;
-    let (len, scale) = (number(edits, 16), number(movie, 20).max(1));
-    let frames = (len as f64 / scale as f64 * rate) as u64;
-    Some((number(edits, 20), frames))
+    (len > 0 && delay < frames).then(|| (delay, frames.min(delay.saturating_add(len))))
 }
