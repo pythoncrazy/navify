@@ -5515,3 +5515,27 @@ fn the_details_dialogs_show_a_load_error_in_place_of_the_load_note() {
         assert!(ui.find("The server is down.").is_ok(), "{key}");
     }
 }
+
+#[tokio::test]
+async fn a_counted_play_loads_the_open_song_details_again() {
+    let url = serve(|head| {
+        let song = json!({"id": "a", "title": "A", "playCount": 1});
+        let reply = match head.contains("/rest/scrobble") {
+            true => json!({"subsonic-response": {"status": "ok"}}),
+            false => json!({"subsonic-response": {"status": "ok", "song": song}}),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    let _ = a.update(Message::Play(songs("a"), 0, "t".into(), 0.0));
+    put(&mut a, "song:a", json!({"id": "a", "title": "A"}));
+    assert!(a.update(Message::Modal("a".into(), modal::SONG)).units() == 0);
+    a.listening.heard = 60.0;
+    let sent = a.listen(false);
+    let counted = |a: &App| {
+        a.data::<Value>("song:a")
+            .is_some_and(|s| s["playCount"] == 1)
+    };
+    drain_all(&mut a, sent, counted).await;
+    assert!(counted(&a));
+}
