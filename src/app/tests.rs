@@ -6298,3 +6298,19 @@ fn the_quick_search_keeps_the_chosen_album_when_the_list_changes() {
     let (rows, at) = crate::pages::quick(&a);
     assert_eq!(rows[at].name, "One");
 }
+
+#[test]
+fn a_new_index_keeps_the_selection_on_the_same_songs() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    assert_eq!(rows(&a, "songs"), "bca");
+    let _ = a.update(act(|a| a.pick("songs".into(), 2, Modifiers::empty())));
+    let new = [("a", "Z"), ("b", "A"), ("c", "A"), ("d", "B")];
+    let new = new.map(|(id, title)| Song {
+        title: title.into(),
+        ..song(id)
+    });
+    let _ = a.set_catalog(catalog(vec![], new.into()).expect("an index"));
+    assert_eq!(rows(&a, "songs"), "bcda");
+    assert_eq!(a.selection, Some(("songs".into(), 3)));
+}

@@ -349,10 +349,7 @@ impl App {
             Some(Catalog::new(index.scan, index.data))
         };
         let set = |a: &mut App, catalog: Option<Catalog>| {
-            let pages = catalog.map(|catalog| {
-                a.catalog = Some(catalog);
-                a.refresh_pages(true)
-            });
+            let pages = catalog.map(|catalog| a.set_catalog(catalog));
             let home = a.home_wait.take() == Some(true);
             let home = home.then(|| a.request("home", 0)).flatten();
             batch![pages, home, a.check_index()]
@@ -533,9 +530,8 @@ impl App {
             Ok(catalog) => {
                 let pages = catalog.and_then(|catalog: Catalog| {
                     let (marks, data) = (catalog.marks.clone(), catalog.data.clone());
-                    a.catalog = Some(catalog);
                     let save = a.save_snapshot("index", INDEX_VERSION, marks, || data);
-                    batch![a.refresh_pages(true), save]
+                    batch![a.set_catalog(catalog), save]
                 });
                 let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());
                 batch![pages, a.prefetch(), lyrics.flatten()]
@@ -551,6 +547,18 @@ impl App {
                 Some(a.toast(&format!("Could not load the library index. {e}")))
             }
         })
+    }
+
+    pub(super) fn set_catalog(&mut self, catalog: Catalog) -> Task<Message> {
+        let mut pages = Task::none();
+        self.keep_picked(
+            |_, _| true,
+            |a| {
+                a.catalog = Some(catalog);
+                pages = a.refresh_pages(true);
+            },
+        );
+        pages
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {
