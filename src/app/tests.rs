@@ -5713,6 +5713,13 @@ fn lyric_hits(a: &mut App, count: usize) {
         (found, (0..count).map(hit).collect::<Vec<_>>()),
     );
 }
+#[test]
+fn select_all_on_the_lyrics_chip_selects_the_shown_songs() {
+    let mut a = test_app();
+    lyric_hits(&mut a, 3);
+    let _ = a.update(key("C+A"));
+    assert!(a.selected("words:x") && a.picked == [0, 1, 2].into());
+}
 #[tokio::test]
 async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
     use iced::advanced::renderer::Headless;

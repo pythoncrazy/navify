@@ -40,13 +40,17 @@ impl App {
     }
 
     pub(super) fn select_all(&mut self) -> Effect {
-        let (songs, _) = self.songs_of(&self.route)?;
-        let rows = songs.iter().take(self.shown_rows(&self.route)).enumerate();
+        let key = match self.route.strip_prefix("search:") {
+            Some(find) if self.search_tab == LYRICS_TAB => format!("words:{find}"),
+            _ => self.route.clone(),
+        };
+        let (songs, _) = self.songs_of(&key)?;
+        let rows = songs.iter().take(self.shown_rows(&key)).enumerate();
         let tracks = rows.filter(|(_, s)| !s.is_dir && s.url.is_empty());
         self.picked = tracks.map(|(i, _)| i).collect();
         let first = self.picked.first().copied();
         self.anchor = first.unwrap_or(0);
-        self.selection = first.map(|i| (self.route.clone(), i));
+        self.selection = first.map(|i| (key, i));
         self.full.then(|| self.set_full(false)).flatten()
     }
 
