@@ -108,8 +108,7 @@ impl State {
 
     fn metadata(&self) -> PropMap {
         let all = self.metadata.iter();
-        all.map(|(key, value)| (key.clone(), Variant(value.0.box_clone())))
-            .collect()
+        PropMap::from_iter(all.map(|(key, value)| (key.clone(), Variant(value.0.box_clone()))))
     }
 
     fn change(&mut self, name: &str, value: impl RefArg + 'static) {
@@ -127,16 +126,14 @@ fn properties(metadata: MediaMetadata) -> PropMap {
     let text = |text: Option<&str>| Some(Box::new(text?.to_owned()) as Value);
     let micros = |d: Duration| Box::new(d.as_micros().min(i64::MAX as u128) as i64) as Value;
     let names = |name: &str| Vec::from_iter((!name.is_empty()).then(|| name.to_owned()));
+    let artists = metadata.artist.map(|name| Box::new(names(name)) as Value);
     let properties = [
         ("mpris:trackid", Some(Box::new(track) as Value)),
         ("mpris:length", metadata.duration.map(micros)),
         ("mpris:artUrl", text(metadata.cover_url)),
         ("xesam:title", text(metadata.title)),
         ("xesam:album", text(metadata.album)),
-        (
-            "xesam:artist",
-            metadata.artist.map(|name| Box::new(names(name)) as Value),
-        ),
+        ("xesam:artist", artists),
     ];
     let properties = properties.map(|(key, value)| Some((key.to_owned(), Variant(value?))));
     properties.into_iter().flatten().collect()

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::api::Server;
 
@@ -16,7 +16,7 @@ pub struct Config {
     pub settings: Settings,
 }
 
-fn saved_settings<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
+fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
     let mut settings = renamed_keys(data)?;
     let keys = settings.keys.values_mut();
     keys.filter(|combo| crate::app::fixed(combo))
@@ -25,9 +25,7 @@ fn saved_settings<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Settings,
     Ok(settings)
 }
 
-pub(crate) fn renamed_keys<'de, D: serde::Deserializer<'de>>(
-    data: D,
-) -> Result<Settings, D::Error> {
+pub(crate) fn renamed_keys<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
     let mut settings = Settings::deserialize(data)?;
     let keys = &mut settings.keys;
     if let Some(combo) = keys.remove("lib_find") {
