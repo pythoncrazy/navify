@@ -3465,6 +3465,38 @@ async fn covers_that_share_a_file_load_it_with_one_request() {
     assert_eq!(ASKED.load(Relaxed), 1);
 }
 
+#[tokio::test]
+async fn a_damaged_smaller_cover_on_disk_loads_each_size_one_time() {
+    use ::image::{ImageFormat, Rgb, RgbImage};
+    let _disk = DISK.lock().await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = RgbImage::from_pixel(64, 64, Rgb([8, 120, 176]));
+    img.write_to(&mut png, ImageFormat::Png).expect("a PNG");
+    let png = png.into_inner();
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    let url = serve_bytes(move |head| {
+        count.fetch_add(u32::from(head.contains("getCoverArt")), Relaxed);
+        ("200 OK", "image/png", png.clone())
+    });
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "damaged-small".into();
+    let s = a.session.clone().expect("a session");
+    for (keys, requests) in [
+        (vec![("al#h".to_string(), LARGE)], 1),
+        (vec![("al#h".into(), 128), ("al#h".into(), LARGE)], 2),
+    ] {
+        let _ = std::fs::remove_dir_all(crate::api::cache_dir("covers").join("damaged-small"));
+        config::write(&s.cover_file("al#h", 128), b"damaged", false).expect("a file");
+        a.covers = Covers::default();
+        asked.store(0, Relaxed);
+        let load = a.want_covers(&keys);
+        drain_all(&mut a, load, |_| false).await;
+        assert!(a.covers.want.is_empty());
+        assert_eq!(asked.load(Relaxed), requests, "{keys:?}");
+    }
+}
+
 #[test]
 fn a_cover_bucket_follows_the_scale_of_the_screen() {
     let mut a = test_app();

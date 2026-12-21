@@ -307,7 +307,8 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
 }
 
 async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
-    let (files, mut missing, s) = off(move || {
+    let (files, mut missing, mut asked, s) = off(move || {
+        let asked: HashSet<CoverId> = wanted.iter().map(|w| w.0.clone()).collect();
         let (mut files, mut missing) = (Vec::new(), Vec::new());
         for ((id, size), visible) in wanted {
             let file = larger_first(size).find_map(|found| {
@@ -321,11 +322,12 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
                 missing.push(((id, size), visible));
             }
         }
-        (files, missing, s)
+        (files, missing, asked, s)
     })
     .await;
     let mut covers = decode_all(&s, files).await;
     let damaged = covers.extract_if(.., |cover| cover.1.is_err());
+    let damaged = damaged.filter(|(key, _)| asked.remove(key));
     missing.extend(damaged.map(|(key, _)| (key, false)));
     (covers, missing)
 }
