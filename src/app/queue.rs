@@ -199,7 +199,7 @@ impl App {
         move |s| {
             let texts = [&*s.title, &s.artist, &s.album, &s.genre];
             let skipped = |word: &String| texts.iter().any(|text| contains(text, word));
-            !s.is_dir && !words.iter().any(skipped)
+            !s.is_dir && (!s.url.is_empty() || !words.iter().any(skipped))
         }
     }
 

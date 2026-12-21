@@ -4734,3 +4734,19 @@ async fn a_held_key_does_not_run_the_shortcut_that_it_records() {
     send(&mut a, [press(false), press(true)]);
     assert!(a.volume > 0.55, "{}", a.volume);
 }
+
+#[tokio::test]
+async fn the_queue_filter_does_not_remove_a_radio_station() {
+    let mut a = player_app();
+    a.cfg.settings.queue_skip = "live".into();
+    let station = Song {
+        title: "Live FM".into(),
+        url: "http://127.0.0.1:9/live".into(),
+        ..song("r")
+    };
+    send(
+        &mut a,
+        [Message::Play(vec![station], 0, "Live FM".into(), 0.0)],
+    );
+    assert_eq!((queue(&a).as_str(), playing(&a)), ("r", "r"));
+}
