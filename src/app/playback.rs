@@ -238,15 +238,15 @@ impl App {
         let pane = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
         let lag = self.cfg.settings.lyrics_offset;
         let at = if let Some(pane) = pane {
-            let shared = |line: &str| {
+            let likeness = |line: &str| {
                 let line = crate::api::fold(line);
-                let words = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
-                (line == want, words.count())
+                let common = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
+                (line == want, common.count())
             };
             let lines = pane.lines.iter();
-            let lines = lines.filter_map(|(time, line)| Some(((*time)?, shared(line))));
+            let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
             let lines: Vec<_> = lines.collect();
-            let top = lines.iter().map(|l| l.1).max().filter(|top| top.1 > 0);
+            let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
             let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
             let time = match hit.time {
                 Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
@@ -268,14 +268,14 @@ impl App {
             hit.time.map(|at| at + lag)
         };
         let at = at.map(|at| at.max(0.0));
-        let free = self.modal.is_none();
+        let no_dialog = self.modal.is_none();
         let play = if self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
             self.play_here(at)
         } else {
             let at = at.unwrap_or(0.0);
             self.handle(Message::Play(songs, row, "Lyrics".into(), at))
         };
-        if free && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
+        if no_dialog && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
             let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);
             self.held_message = Some(open);
         }
