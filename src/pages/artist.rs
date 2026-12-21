@@ -54,6 +54,7 @@ impl<'a> Discography<'a> {
         let arg = app.route.strip_prefix("discography:")?;
         let (id, group) = arg.split_once(':').unwrap_or((arg, "all"));
         let (artist, albums) = app.data::<ArtistPage>(&format!("artist:{id}"))?;
+        let group = either(has_group(albums, group), group, "all");
         Some(Self {
             id,
             group,

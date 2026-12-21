@@ -3641,8 +3641,11 @@ fn the_search_chips_wrap_in_a_narrow_pane() {
 fn the_disc_menu_opens_at_its_label() {
     let mut a = test_app();
     let artist = item::<Artist>(json!({"id": "ar", "name": "N"}));
-    let releases = item::<Vec<Album>>(json!([{"id": "a", "name": "A"}]));
-    put(&mut a, "artist:ar", (artist, releases));
+    let releases = json!([
+        {"id": "a", "name": "A"}, {"id": "s", "name": "S", "releaseTypes": ["single"]},
+        {"id": "c", "name": "C", "isCompilation": true}
+    ]);
+    put(&mut a, "artist:ar", (artist, item::<Vec<Album>>(releases)));
     for (group, label) in [
         ("all", "All"),
         ("single", "Singles and EPs"),
@@ -6218,4 +6221,17 @@ async fn a_remove_after_a_playlist_reload_removes_the_chosen_song() {
     loaded(&mut a, MIX, (playlist("p", "d"), songs("xabcd")));
     let _ = a.update(task(|a| a.remove_rows(vec![(1, "b".into())])));
     assert_eq!(rows(&a, MIX), "xacd");
+}
+
+#[test]
+fn a_discography_group_that_is_gone_shows_all_releases() {
+    let mut a = test_app();
+    let artist = || item::<Artist>(json!({"id": "ar", "name": "N"}));
+    let one: Album = item(json!({"id": "al", "name": "Long Play"}));
+    let two: Album = item(json!({"id": "si", "name": "Short", "releaseTypes": ["Single"]}));
+    let _ = a.update(Message::Nav("discography:ar:single".into()));
+    put(&mut a, "artist:ar", (artist(), vec![one.clone(), two]));
+    loaded(&mut a, "artist:ar", (artist(), vec![one]));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Long Play").is_ok() && ui.find("All").is_ok());
 }
