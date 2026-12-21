@@ -1779,6 +1779,15 @@ fn a_panel_from_full_screen_shows_in_the_window() {
 }
 
 #[test]
+fn a_link_to_the_shown_page_leaves_full_screen() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Nav(a.route.clone()));
+    assert!(!a.full);
+}
+
+#[test]
 fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
     let mut a = test_app();
     let song = Song {
