@@ -208,9 +208,8 @@ impl App {
         self.ask(send, move |a, result| {
             let Err(error) = result else {
                 let key = format!("song:{id}");
-                a.cache
-                    .contains_key(&key)
-                    .then(|| a.stale.insert(key.clone()))?;
+                a.cache.get(&key)?;
+                a.stale.insert(key.clone());
                 let open = matches!(&a.modal, Some((open, modal::SONG)) if *open == id);
                 return open.then(|| a.request(&key, 0)).flatten();
             };

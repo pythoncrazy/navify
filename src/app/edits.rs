@@ -280,10 +280,7 @@ impl App {
                 let undo: Vec<_> = undo.filter_map(|undo| undo(a)).collect();
                 return batch![Task::batch(undo), note];
             }
-            let page = edit.reload.then(|| {
-                a.stale.insert(key.clone());
-                a.request(&key, 0)
-            });
+            let page = edit.reload.then(|| a.refetch(&key));
             let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
             batch![page.flatten(), cover]
         })
@@ -455,8 +452,7 @@ impl App {
             if a.writes > 0 || a.pending.contains("lib#0") || !a.outdated.remove("lib") {
                 return done;
             }
-            a.stale.insert("lib".into());
-            batch![done, a.request("lib", 0)]
+            batch![done, a.refetch("lib")]
         })
     }
 

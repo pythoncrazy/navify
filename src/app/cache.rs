@@ -461,6 +461,11 @@ impl App {
         }
     }
 
+    pub(super) fn refetch(&mut self, key: &str) -> Effect {
+        self.stale.insert(key.into());
+        self.request(key, 0)
+    }
+
     pub(super) fn request_all(&mut self, keys: impl IntoIterator<Item = String>) -> Task<Message> {
         Task::batch(keys.into_iter().filter_map(|key| self.request(&key, 0)))
     }
@@ -481,8 +486,7 @@ impl App {
             if self.dirty.contains_key(&key) {
                 return None;
             }
-            self.stale.insert(key.clone());
-            return self.request(&key, 0);
+            return self.refetch(&key);
         }
         let error = match page {
             Ok(page) => return self.store_page(key, offset, page),
