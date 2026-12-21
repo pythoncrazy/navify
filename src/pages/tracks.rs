@@ -36,7 +36,8 @@ pub(super) fn columns(
     songs: &[Song],
     count: usize,
 ) -> Columns {
-    let has_numbers = in_album(app) && songs.iter().all(|s| s.track > 0);
+    let is_album = in_album(app);
+    let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
     let rows = count.max(songs.len());
     let tracks = songs.iter().map(|s| s.track as usize);
     let top = either(has_numbers, tracks.fold(rows, usize::max), rows);
@@ -44,11 +45,11 @@ pub(super) fn columns(
     let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let settings = &app.cfg.settings;
-    let plays = settings.plays && !in_album(app) && route_kind(app) != "artist";
+    let plays = settings.plays && !is_album && route_kind(app) != "artist";
     let extra = 106.0 * f32::from(settings.ratings) + 80.0 * f32::from(plays)
         - (length + 12.0) * f32::from(settings.hide_duration);
     let room = app.main_w() - 2.0 * PAD - 122.0 - length - number - extra;
-    let hidden = either(in_album(app), settings.hide_plays, settings.hide_album);
+    let hidden = either(is_album, settings.hide_plays, settings.hide_album);
     let second = f32::from(second && !hidden && room > 480.0);
     let added = f32::from(added && !settings.hide_added && room > 640.0);
     let room = room - 16.0 * (second + added);
