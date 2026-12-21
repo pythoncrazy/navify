@@ -120,8 +120,7 @@ impl<'a> Found<'a> {
         }
     }
     fn heart(&self, app: &App) -> Option<El<'a>> {
-        let like = || heart_btn(app, self.kind, self.id, self.starred, 16.0);
-        (self.kind != PLAYLIST).then(like)
+        (self.kind != PLAYLIST).then(|| heart_btn(app, self.kind, self.id, self.starred, 16.0))
     }
     fn line(&self) -> String {
         let dot = either(self.by.is_empty(), "", DOT);
@@ -165,8 +164,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
         focus_btn(icon_btn(icon::DOTS, 16.0, open.clone()), open, 16.0)
     });
-    let heart = found.heart(app);
-    let tools = container(across![8; dots, heart]).align_right(80);
+    let tools = container(across![8; dots, found.heart(app)]).align_right(80);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(FillPortion(7));
     let line = across![16; lead.width(FillPortion(30)), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));

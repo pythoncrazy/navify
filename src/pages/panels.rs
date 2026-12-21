@@ -157,8 +157,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let play = place.map_or_else(again, Message::PlayQueue);
     let play = either(current, Message::Toggle, play);
     let hot = hovered(app, &tag);
-    let glyph = icon(play_icon(app, current), 20.0);
-    let over = hot.then(|| shade(glyph, 48.0, 4.0, play.clone()));
+    let over = hot.then(|| shade(icon(play_icon(app, current), 20.0), 48.0, 4.0, play.clone()));
     let art = stack![cover(app, &song.cover, 48.0, false), over];
     let remove = place.filter(|_| hot && !current);
     let remove = remove.map(|n| icon_btn(icon::X, 14.0, Message::RemoveFromQueue(n)));
