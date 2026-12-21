@@ -45,7 +45,7 @@ pub struct LyricsLoad {
 
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
-    pub(super) scan: String,
+    pub(super) marks: String,
     search_text: crate::api::Hay,
     albums_by_id: Vec<u32>,
     songs_by_id: Vec<u32>,
@@ -55,10 +55,10 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) fn new(scan: String, data: Trio) -> Self {
+    pub(super) fn new(marks: String, data: Trio) -> Self {
         let (_, albums, songs) = &data;
         Self {
-            scan,
+            marks,
             search_text: crate::api::hay(&data),
             albums_by_id: by_key(albums, range(albums.len()), |a| &a.id),
             songs_by_id: by_key(songs, range(songs.len()), |s| &s.id),
@@ -343,7 +343,7 @@ impl App {
 
     pub(super) fn lyrics_head(&self) -> Option<String> {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
-        let scan = self.catalog.as_ref()?.scan.split('\n').next()?;
+        let scan = self.catalog.as_ref()?.marks.split('\n').next()?;
         Some(format!("{LYRICS_VERSION}\t{}\t{scan}", s.server.id))
     }
 
@@ -473,31 +473,32 @@ impl App {
     pub(super) fn check_index(&mut self) -> Effect {
         self.session.as_ref().filter(|s| s.server.native)?;
         self.index_due = Some(Instant::now() + STALE);
-        let old = self.catalog.as_ref().filter(|c| !c.scan.is_empty());
-        let old = old.map(|c| (c.scan.clone(), c.data.clone()));
+        let old = self.catalog.as_ref().filter(|c| !c.marks.is_empty());
+        let old = old.map(|c| (c.marks.clone(), c.data.clone()));
         let fresh = old.is_none();
         let check = move |s: Session| async move {
-            let marks = old.as_ref().map_or("", |(scan, _)| scan.as_str());
-            let mut marks = marks.split('\n');
-            let [last, play, rated] = [(); 3].map(|()| marks.next().unwrap_or_default());
+            let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
+            let mut old_marks = old_marks.split('\n');
+            let [old_scan, old_play, old_rating] =
+                [(); 3].map(|()| old_marks.next().unwrap_or_default());
             let data = async {
                 match old {
                     Some(_) => Ok(None),
                     None => s.everything().await.map(Some),
                 }
             };
-            let played = s.newer("play_date", "playDate", play, fresh);
-            let rated = s.newer("rated_at", "ratedAt", rated, fresh);
-            let (scan, data, (play, played), (rated, rerated)) =
+            let played = s.newer("play_date", "playDate", old_play, fresh);
+            let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
+            let (scan, data, (play, played), (rating, rated)) =
                 tokio::try_join!(s.scanned(), data, played, rated)?;
             let Some(scan) = scan else { return Ok(None) };
-            let rescanned = scan != last;
-            let new = format!("{scan}\n{play}\n{rated}");
+            let rescanned = scan != old_scan;
+            let marks = format!("{scan}\n{play}\n{rating}");
             let data = match (data, old) {
                 (Some(data), _) => data,
-                (None, Some((old, _))) if old == new => return Ok(None),
+                (None, Some((old_marks, _))) if old_marks == marks => return Ok(None),
                 (None, Some((_, data))) if !rescanned => {
-                    let rows = played.iter().chain(&rerated);
+                    let rows = played.iter().chain(&rated);
                     let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
                     let rows: HashMap<_, _> = rows.collect();
                     let mut data = Trio::clone(&data);
@@ -511,15 +512,15 @@ impl App {
                 }
                 _ => s.everything().await?,
             };
-            Ok(Some(off(move || Catalog::new(new, data)).await))
+            Ok(Some(off(move || Catalog::new(marks, data)).await))
         };
         let sent = Instant::now();
         self.ask(check, move |a, result| match result {
             Ok(catalog) => {
                 let pages = catalog.and_then(|catalog: Catalog| {
-                    let (scan, data) = (catalog.scan.clone(), catalog.data.clone());
+                    let (marks, data) = (catalog.marks.clone(), catalog.data.clone());
                     a.catalog = Some(catalog);
-                    let save = a.save_snapshot("index", INDEX_VERSION, scan, || data);
+                    let save = a.save_snapshot("index", INDEX_VERSION, marks, || data);
                     batch![a.refresh_pages(true), save]
                 });
                 let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());

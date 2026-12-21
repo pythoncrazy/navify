@@ -2182,7 +2182,7 @@ async fn the_index_takes_new_plays_and_ratings_from_the_server() {
         (vec![], vec![], songs("abc")),
     ));
     let t = a.check_index();
-    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.marks.clone());
     drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n1\n1")).await;
     assert_eq!(scan(&a).as_deref(), Some("S\n2\n2"));
     let songs = &a.catalog.as_ref().expect("an index").data.2;
@@ -2214,7 +2214,7 @@ async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
     let index = (vec![], vec![], songs("abc"));
     a.catalog = Some(Catalog::new("S\n\n".into(), index));
     let t = a.check_index();
-    let scan = |a: &App| a.catalog.as_ref().map(|c| c.scan.clone());
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.marks.clone());
     drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n\n")).await;
     let songs = &a.catalog.as_ref().expect("an index").data.2;
     let ratings: Vec<_> = songs.iter().map(|s| s.user_rating).collect();
