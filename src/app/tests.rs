@@ -3035,6 +3035,15 @@ fn a_long_artist_name_wraps_in_the_now_playing_cards() {
     }
 }
 #[test]
+fn the_credits_offer_no_follow_for_an_artist_with_no_id() {
+    let mut a = test_app();
+    let found = item(json!({"id": "s", "title": "t", "artist": "Solo"}));
+    (a.queue, a.index, a.panel) = (vec![found].into(), 0, panel::PLAYING);
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Credits").is_ok() && ui.find("Follow").is_err());
+}
+
+#[test]
 fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
     let mut a = test_app();
     (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
