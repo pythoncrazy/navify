@@ -222,11 +222,10 @@ pub(super) fn settings(app: &App) -> El<'_> {
     form.section = Some("Keyboard shortcuts");
     for &(id, label, ..) in &crate::app::KEYS {
         let recording = app.recording == Some(id);
-        let keys = crate::app::key_label(app.binding(id));
-        let keys = match keys.is_empty() {
+        let keys = match crate::app::key_label(app.binding(id)) {
             _ if recording => "Press a key".into(),
-            true => "Not set".into(),
-            false => keys,
+            keys if keys.is_empty() => "Not set".into(),
+            keys => keys,
         };
         let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
         let shades = either(recording, [ACCENT; 3], shades);
