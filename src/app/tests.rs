@@ -5978,3 +5978,25 @@ fn a_long_toast_keeps_a_margin_at_the_window_sides() {
         "{at:?}"
     );
 }
+
+#[test]
+fn a_collapsed_library_shows_the_items_that_its_hidden_search_text_does_not_match() {
+    let mut a = test_app();
+    let mut beta = playlist("b", "c");
+    beta.name = "Beta".into();
+    put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
+    put(&mut a, "lib", lib(vec![playlist("a", "c"), beta], vec![]));
+    (a.library_search, a.cfg.settings.lib_collapsed) = (Some("mix".into()), true);
+    a.hover = Some("lib:playlist:b".into());
+    let (play, left) = (crate::theme::icon::PLAY.to_string(), a.library_width());
+    let mut ui = window_ui(&a);
+    let shown = ui.find(
+        move |found: iced_test::selector::Candidate<'_>| match found {
+            iced_test::selector::Candidate::Text {
+                content, bounds, ..
+            } if content == play && bounds.x < left => Some(()),
+            _ => None,
+        },
+    );
+    assert!(shown.is_ok());
+}

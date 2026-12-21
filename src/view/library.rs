@@ -202,7 +202,11 @@ fn lib_tools(app: &App) -> El<'_> {
 }
 
 fn lib_list(app: &App) -> El<'_> {
-    let find = app.library_search.as_deref().unwrap_or("").to_lowercase();
+    let find = app
+        .library_search
+        .as_deref()
+        .filter(|_| !app.library_is_narrow());
+    let find = find.unwrap_or("").to_lowercase();
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
     let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
