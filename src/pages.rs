@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap, f32::consts::PI, sync::Arc};
+use std::{borrow::Cow, f32::consts::PI, sync::Arc};
 
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};

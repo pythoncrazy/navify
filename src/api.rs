@@ -349,7 +349,7 @@ impl Session {
         let total = header("x-total-count").and_then(|count| count.parse().ok());
         let status = response.status();
         if status == 401 {
-            let message = "The server session expired. Log in again.";
+            let message = "The server session expired.";
             return Err(Error::new(ErrorKind::PermissionDenied, message).into());
         }
         let code = status.as_u16();

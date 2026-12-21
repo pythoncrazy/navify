@@ -150,6 +150,8 @@ impl App {
             _ => return None,
         };
         self.playlist_search.get_or_insert_default();
+        let height = self.scroll().1;
+        self.scrolls.insert(self.route.clone(), (0.0, height));
         batch![self.scroll_to(0.0), op::focus(id)]
     }
 

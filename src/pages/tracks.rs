@@ -23,6 +23,7 @@ pub struct Columns {
     pub(super) number: f32,
     length: f32,
     has_numbers: bool,
+    plays: bool,
 }
 
 pub(super) fn in_album(app: &App) -> bool {
@@ -36,7 +37,8 @@ pub(super) fn columns(
     songs: &[Song],
     count: usize,
 ) -> Columns {
-    let has_numbers = in_album(app) && songs.iter().all(|s| s.track > 0);
+    let is_album = in_album(app);
+    let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
     let rows = count.max(songs.len());
     let tracks = songs.iter().map(|s| s.track as usize);
     let top = either(has_numbers, tracks.fold(rows, usize::max), rows);
@@ -44,11 +46,11 @@ pub(super) fn columns(
     let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let settings = &app.cfg.settings;
-    let plays = settings.plays && !in_album(app) && route_kind(app) != "artist";
+    let plays = settings.plays && !is_album && route_kind(app) != "artist";
     let extra = 106.0 * f32::from(settings.ratings) + 80.0 * f32::from(plays)
         - (length + 12.0) * f32::from(settings.hide_duration);
     let room = app.main_w() - 2.0 * PAD - 122.0 - length - number - extra;
-    let hidden = either(in_album(app), settings.hide_plays, settings.hide_album);
+    let hidden = either(is_album, settings.hide_plays, settings.hide_album);
     let second = f32::from(second && !hidden && room > 480.0);
     let added = f32::from(added && !settings.hide_added && room > 640.0);
     let room = room - 16.0 * (second + added);
@@ -62,6 +64,7 @@ pub(super) fn columns(
         number,
         length,
         has_numbers,
+        plays,
     }
 }
 
@@ -83,7 +86,8 @@ pub(super) fn table_head<'a>(app: &App, columns: Columns, below: f32) -> El<'a> 
         false => container(label),
     });
     let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(90);
-    let plays = (settings.plays && !is_album).then(|| sub("Plays", 14.0).width(64).align_x(Right));
+    let plays = sub("Plays", 14.0).width(64).align_x(Right);
+    let plays = columns.plays.then_some(plays);
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", columns.added),
         settings.ratings.then(star), plays, clock.padding(padding::right(32))
@@ -179,7 +183,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
             square(star, 18.0, style, rate(song, rating, n)).into()
         }))
     });
-    let count = (settings.plays && !is_popular && !is_album).then(|| plays(64.0));
+    let count = columns.plays.then(|| plays(64.0));
     let heart = hot || starred && key != "liked";
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));

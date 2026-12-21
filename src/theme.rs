@@ -94,10 +94,10 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
     }
     let mul = |m: Matrix, v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
     let lab = |rgb| mul(LMS_TO_LAB, mul(RGB_TO_LMS, rgb).map(f32::cbrt));
-    let [r, g, b, _] = color.into_linear();
-    let [_, a, b] = lab([r, g, b]).map(|v| v * chroma);
+    let [red, green, blue, _] = color.into_linear();
+    let [_, a, b] = lab([red, green, blue]).map(|v| v * chroma);
     let with_lightness = |l: f32| {
-        let scaled = |k: f32| {
+        let with_chroma = |k: f32| {
             let (a, b) = (a * k, b * k);
             let lms = [
                 l + 0.39633778 * a + 0.21580376 * b,
@@ -110,11 +110,11 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
             let error = (x - l).hypot(y - a).hypot(z - b);
             (clipped, rgb == clipped || error < 0.02)
         };
-        let [r, g, b] = match scaled(1.0) {
+        let [red, green, blue] = match with_chroma(1.0) {
             (whole, true) => whole,
-            _ => scaled(bisect(12, (0.0, 1.0), |k| scaled(k).1).0).0,
+            _ => with_chroma(bisect(12, (0.0, 1.0), |k| with_chroma(k).1).0).0,
         };
-        Color::from_linear_rgba(r, g, b, 1.0)
+        Color::from_linear_rgba(red, green, blue, 1.0)
     };
     with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0)
 }
@@ -366,6 +366,8 @@ pub fn ulink<'a>(
     underline(link_btn(label, color, message), 0.0, line, size)
 }
 
+pub const PILL_X: f32 = 15.0;
+
 pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: Message) -> Btn<'a> {
     let style = |theme: &Theme, status| {
         let edge = either(status == Status::Active, FIELD, TEXT);
@@ -373,16 +375,19 @@ pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: Message) -> Btn<'a> {
         style.border = Border::default().color(edge).width(1).rounded(500);
         style
     };
-    press(label, [7, 15], style, message)
+    press(label, [7.0, PILL_X], style, message)
 }
+
+const CHIP_TEXT: f32 = 14.0;
+const CHIP_X: f32 = 12.0;
+const CHIP_Y: f32 = 6.0;
+const CHIP_GAP: f32 = 8.0;
 
 pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
     let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);
     let style = solid(shades, either(on, BG, TEXT));
-    press(txt(label, 14.0), [6, 12], style, message).into()
+    press(txt(label, CHIP_TEXT), [CHIP_Y, CHIP_X], style, message).into()
 }
-
-const CHIP_GAP: f32 = 8.0;
 
 pub fn chips<'a>(chips: impl IntoIterator<Item = El<'a>>) -> Container<'a, Message> {
     let chips = Row::with_children(chips).spacing(CHIP_GAP).wrap();
@@ -391,12 +396,12 @@ pub fn chips<'a>(chips: impl IntoIterator<Item = El<'a>>) -> Container<'a, Messa
 
 pub fn chips_wrap_h(labels: &[&str], room: f32) -> f32 {
     let flow = |(lines, x): (f32, f32), label: &&str| {
-        let chip = width(label, 14.0, Weight::Medium) + 2.0 * 12.0;
+        let chip = width(label, CHIP_TEXT, Weight::Medium) + 2.0 * CHIP_X;
         let next = x + CHIP_GAP + chip;
         either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
     };
     let lines = labels.iter().fold((1.0, -CHIP_GAP), flow).0;
-    (lines - 1.0) * (14.0 * LINE + 2.0 * 6.0 + CHIP_GAP)
+    (lines - 1.0) * (CHIP_TEXT * LINE + 2.0 * CHIP_Y + CHIP_GAP)
 }
 
 pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -> container::Style {

@@ -1109,6 +1109,11 @@ async fn an_expired_session_during_play_causes_a_new_login() {
     let t = a.load_songs(a.route.clone(), true, false, "", "Could not play.", then);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.renewal.keys, ["songs:frequent"]);
+    let toast = a.toast.map(|(_, text)| text);
+    assert_eq!(
+        toast.as_deref(),
+        Some("Could not play. The server session expired.")
+    );
 }
 
 #[tokio::test]
@@ -4611,4 +4616,31 @@ async fn a_cache_clear_keeps_the_stop_of_the_cover_downloads_that_wait() {
     let _ = a.show_covers();
     drain_all(&mut a, downloads, |_| false).await;
     assert_eq!(asked.load(Relaxed), 0);
+}
+
+#[test]
+fn the_filter_shortcut_draws_the_rows_at_the_top_of_a_scrolled_playlist() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    put(
+        &mut a,
+        MIX,
+        (playlist("p", ""), songs("abcdefghijklmnopqrstuvwxyz")),
+    );
+    a.at.set(1200.0);
+    let _ = a.update(Message::Scrolled(1200.0, 600.0));
+    let _ = a.update(key("C+F"));
+    assert_eq!((a.at.get(), a.scroll()), (0.0, (0.0, 600.0)));
+}
+
+#[test]
+fn select_all_and_enter_on_the_radio_page_play_nothing() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("radio".into()));
+    let stations = [("r1", "One"), ("r2", "Two")].map(|(id, name)| {
+        item::<Song>(json!({"id": id, "name": name, "streamUrl": "http://127.0.0.1:9/radio"}))
+    });
+    put(&mut a, "radio", Vec::from(stations));
+    send(&mut a, [key("C+A"), key("Enter")]);
+    assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
 }
