@@ -30,6 +30,7 @@ fn icon() -> image::RgbaImage {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub fn spawn(tx: UnboundedSender<Message>) -> Tray {
+    use std::sync::Arc;
     use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState::Up, TrayIconBuilder, TrayIconEvent};
     let (menu, separator) = (Menu::new(), PredefinedMenuItem::separator());
@@ -38,11 +39,11 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Tray {
     let items: [&dyn IsMenuItem; 6] = [show, toggle, next, previous, &separator, quit];
     menu.append_items(&items)?;
     let (ids, menu_tx) = (entries.map(|entry| entry.id().clone()), tx.clone());
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if let Some(i) = ids.iter().position(|id| *id == event.id) {
             drop(menu_tx.send(MENU[i].1.clone()));
         }
-    }));
+    })));
     TrayIconEvent::set_event_handler(Some(move |event| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
