@@ -146,10 +146,8 @@ impl App {
 
     fn track_started(&mut self) -> Effect {
         (self.queue_drag, self.seek_preview) = (None, None);
-        let song = self
-            .current_song()
-            .map(|s| s.id.clone())
-            .unwrap_or_default();
+        let song = self.current_song().map(|s| s.id.clone());
+        let song = song.unwrap_or_default();
         let new_lyrics = self.route == "lyrics" && self.listening.song != song;
         let top = new_lyrics.then(|| self.scroll_to(0.0));
         let l = &mut self.listening;
