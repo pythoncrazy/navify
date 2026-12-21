@@ -363,12 +363,12 @@ impl App {
     pub(crate) fn sleep(&mut self, secs: Option<u16>) -> Effect {
         let wait = secs.filter(|&s| s > 0).map(f32::from);
         let at = wait.map(|s| Instant::now() + Duration::from_secs_f32(s));
-        (self.menu, self.sleep) = (None, secs.map(|_| at));
+        (self.menu, self.sleep) = (None, secs.map(|secs| (secs, at)));
         self.queue_next_refresh();
         let state = either(secs.is_some(), "on", "off");
         let note = self.toast(&format!("The sleep timer is {state}."));
         let stop = task(move |a| {
-            a.sleep.take_if(|sleep| *sleep == at)?;
+            a.sleep.take_if(|sleep| sleep.1 == at)?;
             a.playing.then(|| a.toggle()).flatten()
         });
         batch![note, wait.map(|s| later(s, stop))]
@@ -395,7 +395,7 @@ impl App {
             Event::Started(id) => (Some(id), None),
             Event::Failed(id, e) => (Some(id), Some(e)),
             Event::Error(e) => (None, Some(e)),
-            Event::Ended if self.sleep == Some(None) => {
+            Event::Ended if self.sleep.is_some_and(|s| s.0 == 0) => {
                 let next = self.next_index(false).unwrap_or(0);
                 self.sleep = None;
                 return self.stop_at(next);

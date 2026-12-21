@@ -262,7 +262,7 @@ pub struct App {
     pub volume: f32,
     pub muted: bool,
     pub loud: f32,
-    pub sleep: Option<Option<Instant>>,
+    pub sleep: Option<(u16, Option<Instant>)>,
     pub recent: Vec<Song>,
     listening: Listening,
     saving: QueueSave,

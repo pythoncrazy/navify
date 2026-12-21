@@ -6164,3 +6164,29 @@ fn enter_plays_no_hidden_release_row_in_the_discography_grid() {
     send(&mut a, [set(|s, on| s.disc_grid = on, true), key("Enter")]);
     assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
 }
+
+#[tokio::test]
+async fn the_sleep_timer_menu_marks_the_active_choice() {
+    use iced::mouse::Event::CursorMoved;
+    let size = (1280.0, 800.0);
+    for (secs, label) in [(600, "10 minutes"), (0, "End of track")] {
+        let mut a = test_app();
+        a.cfg.settings.window = size;
+        let _ = a.sleep(Some(secs));
+        let _ = a.open_menu(MenuKind::Song(songs("a"), None));
+        let mut menu = ui(size, a.view(window::Id::unique()));
+        let position = menu.find("Sleep timer").expect("a menu item").bounds();
+        let position = position.center();
+        menu.point_at(position);
+        menu.simulate([iced::Event::Mouse(CursorMoved { position })]);
+        menu.into_messages().for_each(|m| drop(a.update(m)));
+        let mut ui = ui(size, a.view(window::Id::unique()));
+        let check = crate::theme::icon::CHECK.to_string();
+        let check = ui.find(check).expect("a mark").bounds();
+        let choice = ui.find(label).expect("the choice").bounds();
+        assert!(
+            (check.center_y() - choice.center_y()).abs() < 2.0,
+            "{label}"
+        );
+    }
+}
