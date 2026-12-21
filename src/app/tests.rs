@@ -4251,3 +4251,16 @@ async fn a_server_change_stops_the_cover_downloads_that_wait() {
     drain_all(&mut a, downloads, |_| false).await;
     assert_eq!(asked.load(Relaxed), 0);
 }
+
+#[tokio::test]
+async fn a_list_that_loads_again_during_the_queue_question_plays_the_clicked_song() {
+    let mut a = player_app();
+    let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
+    a.cfg.settings.confirm_queue = true;
+    loaded(&mut a, "lib", lib(vec![], songs("abc")));
+    let _ = a.update(Message::PlayAt("liked".into(), 1));
+    assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+    loaded(&mut a, "lib", lib(vec![], songs("nabc")));
+    let _ = a.update(Message::Confirm);
+    assert_eq!(playing(&a), "b");
+}
