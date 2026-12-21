@@ -4382,3 +4382,29 @@ fn the_settings_search_shows_the_text_as_typed_when_no_setting_matches() {
         .find("No settings match \"Zqx\"")
         .expect("the text as typed");
 }
+
+#[tokio::test]
+async fn the_duplicate_question_for_more_songs_does_not_use_the_text_for_one_song() {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let mut shots = Vec::new();
+    for added in ["a", "ab"] {
+        let mut a = test_app();
+        put(&mut a, MIX, (playlist("p", ""), songs("ab")));
+        let ids = added.chars().map(|id| id.to_string().into()).collect();
+        let _ = a.update(Message::AddToPlaylist("p".into(), ids));
+        assert!(matches!(a.modal, Some((_, modal::DUPLICATE))), "{added}");
+        let (view, size) = (a.view(window::Id::unique()), a.view_size());
+        let mut ui = UserInterface::build(view, size.into(), Cache::default(), &mut renderer);
+        let style = Style {
+            text_color: iced::Color::WHITE,
+        };
+        let cursor = iced::mouse::Cursor::Unavailable;
+        ui.draw(&mut renderer, &iced::Theme::Dark, &style, cursor);
+        let pixels = iced::Size::new(size.0 as u32, size.1 as u32);
+        shots.push(renderer.screenshot(pixels, 1.0, iced::Color::BLACK));
+    }
+    assert!(shots[0] != shots[1]);
+}
