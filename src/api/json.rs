@@ -124,6 +124,9 @@ fn set_cover(map: &mut Map<String, Value>) {
 
 pub(super) fn check_status(response: &mut Value) -> Result<()> {
     let error = take(response, "error");
+    if response["status"] != "failed" {
+        return Ok(());
+    }
     let code = &error["code"];
     let message = match code.as_u64().unwrap_or_default() {
         40 => "Wrong username or password.",
@@ -131,11 +134,8 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
         50 => "You do not have permission for this action.",
         _ => error["message"].as_str().unwrap_or("Unknown error."),
     };
-    if response["status"] == "failed" {
-        let text = format!("The server reported error {code}: {message}");
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, text).into());
-    }
-    Ok(())
+    let text = format!("The server reported error {code}: {message}");
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, text).into())
 }
 
 struct Rows<'a, T> {
