@@ -67,6 +67,49 @@ fn usable(color: [u8; 3]) -> bool {
     color.iter().any(|&c| c > 6) && light < 0.95 && !skin
 }
 
+fn swatches(colors: &mut [([u8; 3], u32)]) -> Vec<([u8; 3], f32)> {
+    let mut groups = vec![Group::new(colors)];
+    while groups.len() < SWATCHES {
+        let largest = (0..groups.len()).rev().max_by_key(|&i| groups[i].size);
+        let largest = largest.expect("a group");
+        if groups[largest].colors.len() < 2 {
+            break;
+        }
+        let group = groups.swap_remove(largest);
+        groups.extend(group.split());
+    }
+    let swatches = groups.iter().map(|group| {
+        let mean = [0, 1, 2].map(|i| {
+            let total: u32 = group.colors.iter().map(|c| u32::from(c.0[i]) * c.1).sum();
+            ((total + group.count / 2) / group.count) as u8
+        });
+        (mean, group.count as f32)
+    });
+    swatches.filter(|swatch| usable(swatch.0)).collect()
+}
+
+fn picks(mut swatches: Vec<([u8; 3], f32)>, area: f32) -> Vec<([u8; 3], f32, f32)> {
+    let most = swatches.iter().map(|swatch| swatch.1).fold(1.0, f32::max);
+    let mut picks = Vec::new();
+    for saturations in &SATURATIONS {
+        for lights in &LIGHTS {
+            let fit = |color| {
+                let (_, s, l) = hsl(color);
+                let inside = |v, range: &[f32; 3]| (range[0]..=range[2]).contains(v);
+                (inside(&s, saturations) && inside(&l, lights))
+                    .then(|| -0.24 * (s - saturations[1]).abs() - 0.52 * (l - lights[1]).abs())
+            };
+            let fits = swatches.iter().enumerate();
+            let fits = fits.filter_map(|(i, s)| Some((i, fit(s.0)? + 0.24 * s.1 / most)));
+            let best = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((best, _)) = best else { continue };
+            let (color, count) = swatches.remove(best);
+            picks.push((color, hsl(color).0, count / area));
+        }
+    }
+    picks
+}
+
 pub(super) fn accent(img: &DynamicImage) -> Color {
     let pixels = match img.width().max(img.height()) > SIDE {
         true => img.resize(SIDE, SIDE, FilterType::Lanczos3).into_rgb8(),
@@ -89,43 +132,7 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     if vivid as f32 <= 0.022 * colors.iter().map(|c| c.1).sum::<u32>() as f32 {
         return GRAY;
     }
-
-    let mut groups = vec![Group::new(&mut colors)];
-    while groups.len() < SWATCHES {
-        let largest = (0..groups.len()).rev().max_by_key(|&i| groups[i].size);
-        let largest = largest.expect("a group");
-        if groups[largest].colors.len() < 2 {
-            break;
-        }
-        let group = groups.swap_remove(largest);
-        groups.extend(group.split());
-    }
-    let swatches = groups.iter().map(|group| {
-        let mean = [0, 1, 2].map(|i| {
-            let total: u32 = group.colors.iter().map(|c| u32::from(c.0[i]) * c.1).sum();
-            ((total + group.count / 2) / group.count) as u8
-        });
-        (mean, group.count as f32)
-    });
-    let mut swatches: Vec<_> = swatches.filter(|swatch| usable(swatch.0)).collect();
-    let most = swatches.iter().map(|swatch| swatch.1).fold(1.0, f32::max);
-    let mut picks = Vec::new();
-    for saturations in &SATURATIONS {
-        for lights in &LIGHTS {
-            let fit = |color| {
-                let (_, s, l) = hsl(color);
-                let inside = |v, range: &[f32; 3]| (range[0]..=range[2]).contains(v);
-                (inside(&s, saturations) && inside(&l, lights))
-                    .then(|| -0.24 * (s - saturations[1]).abs() - 0.52 * (l - lights[1]).abs())
-            };
-            let fits = swatches.iter().enumerate();
-            let fits = fits.filter_map(|(i, s)| Some((i, fit(s.0)? + 0.24 * s.1 / most)));
-            let best = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1));
-            let Some((best, _)) = best else { continue };
-            let (color, count) = swatches.remove(best);
-            picks.push((color, hsl(color).0, count / area));
-        }
-    }
+    let picks = picks(swatches(&mut colors), area);
     let score = |&(color, hue, share): &([u8; 3], f32, f32)| {
         let near = picks.iter().filter(|&&(_, other, _)| {
             let distance = (other - hue).abs();
