@@ -388,8 +388,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
             continue;
         };
         let room = width - 36.0 - signs(&item);
-        let ((glyph, label, message, opens), at) = (item, top);
-        top += ROW;
+        let (glyph, label, message, opens) = item;
         let label = ell(label, room, 14.0, Medium).width(Fill);
         let sign = glyph.map(|glyph| match glyph {
             theme::fill::HEART => liked_art(16.0),
@@ -400,8 +399,9 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
         let arrow = (opens > MAIN).then(|| icon(icon::PLAY, 12.0));
         let enter = act(move |a| {
             let menu = a.menu.iter_mut().filter(|menu| menu.sub != opens);
-            menu.for_each(|menu| (menu.sub, menu.sub_y) = (opens, at));
+            menu.for_each(|menu| (menu.sub, menu.sub_y) = (opens, top));
         });
+        top += ROW;
         let message = either(opens > MAIN, enter.clone(), message);
         let entry = entry(across![12; first, label, last, arrow], message, ROW);
         list = match level {
