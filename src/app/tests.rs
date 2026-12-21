@@ -5167,3 +5167,15 @@ fn the_radio_page_tells_when_the_server_has_no_stations() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn add_to_queue_adds_all_songs_of_a_filtered_playlist() {
+    let mut a = index_app();
+    let find = act(|a| (a.playlist_search, a.playlist_sort) = (Some("a".into()), 17));
+    assert_eq!(
+        rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
+        "bb"
+    );
+    let _ = a.update(Message::PlayPage(MIX.into(), 2));
+    assert_eq!(queue(&a), "bab");
+}

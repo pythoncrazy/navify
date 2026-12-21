@@ -491,7 +491,7 @@ impl App {
             let shuffled = mode == 1 || a.shuffle.is_some();
             a.start(songs.into(), (source, queue_page), row, shuffled, 0.0)
         };
-        self.load_songs(key, !add, false, "Could not play.", play)
+        self.load_songs(key, !add, add, "Could not play.", play)
     }
 
     fn complete_queue(&mut self, songs: Vec<Song>, base: AnyData) -> Effect {
