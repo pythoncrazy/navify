@@ -10,6 +10,7 @@ use symphonia::core::units::Time;
 
 pub const CHUNK: usize = 512;
 const ACCURATE_MARGIN: u64 = 256 << 10;
+const SINC_LEN: usize = 128;
 const MATROSKA_BACK: f64 = 6.0;
 const MATROSKA_FAR_BACK: f64 = 33.0;
 const MATROSKA_LATE: f64 = 0.1;
@@ -260,7 +261,7 @@ impl Source {
         if ratio == 1.0 {
             self.converter = None;
         } else if converter.is_none_or(|c| c.resampler.resample_ratio() != ratio) {
-            let sinc = SincInterpolationParameters::new(128, WindowFunction::Blackman2)
+            let sinc = SincInterpolationParameters::new(SINC_LEN, WindowFunction::Blackman2)
                 .interpolation(SincInterpolationType::Linear);
             let resampler = Async::new_sinc(ratio, 1.0, &sinc, CHUNK, 2, FixedAsync::Output)?;
             self.converter = Some(Converter {
