@@ -6390,3 +6390,30 @@ async fn a_lyric_line_plays_its_song_after_the_results_change() {
     drain(&mut a, Some(t), |a| a.current_song().is_some()).await;
     assert_eq!(playing(&a), "a");
 }
+
+#[tokio::test]
+async fn a_play_after_a_held_load_that_the_queue_filter_stopped_plays_at_once() {
+    let url = serve(|_| {
+        let found = json!([{"id": "x", "title": "x"}, {"id": "y", "title": "y"}]);
+        let album = json!({"id": "a1", "name": "A", "song": found});
+        let reply = json!({"status": "ok", "album": album});
+        ("200 OK", json!({"subsonic-response": reply}).to_string())
+    });
+    let mut a = App {
+        session: server_app(url, false).session,
+        ..player_app()
+    };
+    a.cfg.settings.queue_skip = "y".into();
+    let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
+    let start = |a: &mut App, songs: Vec<Song>, name| {
+        a.start(songs.into(), (name, String::new()), Some(1), false, 0.0)
+    };
+    let t = a.load_songs("album:a1".into(), true, false, "Could not play.", start);
+    let _ = a.update(Message::Toggle);
+    drain(&mut a, t, |a| {
+        a.toast.as_ref().is_some_and(|t| t.1.contains("filter"))
+    })
+    .await;
+    let _ = a.update(Message::Play(songs("cd"), 0, "t".into(), 0.0));
+    assert!(playing(&a) == "c" && a.playing);
+}

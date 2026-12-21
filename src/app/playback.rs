@@ -144,7 +144,7 @@ impl App {
         mut at: f32,
     ) -> Effect {
         let filtered = !queue.is_empty();
-        let held = self.held && self.play_stop.is_none();
+        let held = self.play_stop.is_none() && std::mem::take(&mut self.held);
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             let (kept, all) = (self.kept(), queue.clone());
