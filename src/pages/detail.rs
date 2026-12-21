@@ -216,7 +216,7 @@ fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> 
     let dots = dots(format!("album:{}", album.id));
     let page = Page {
         art: wrap(art, Mode::Glow),
-        kind: release_kind(album).0,
+        kind: release_kind(album),
         title: &album.name,
         meta: across![0; lead, sub(rest, 14.0)].into(),
         note: "",
