@@ -230,7 +230,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
         let more = press(label, 16, theme::link(SUB), flip);
         container(more).padding(Padding::from([0.0, PAD]).bottom(19))
     });
-    let popular = down![18; heading("Popular", None), down![0; rows, more]];
+    let popular = down![18; heading(app, "Popular", None), down![0; rows, more]];
     let latest = latest.map(|album| {
         let size = app.grid().1 - 24.0;
         let name = ell(&*album.name, latest_width - size - 40.0, 16.0, Bold);
@@ -238,7 +238,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
         let line = across![16; cover(app, &album.cover, size, false), lines];
         let card = press(line, 12, theme::track(), go("album", &album.id));
         let card = container(card.width(Fill)).padding([0.0, PAD - 12.0]);
-        down![8; heading("Latest release", None), card].width(Fill)
+        down![8; heading(app, "Latest release", None), card].width(Fill)
     });
     let popular = popular.width(width + PAD + right - latest_width);
     row![popular, latest].padding(padding::top(5)).into()
@@ -283,7 +283,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let all = format!("discography:{id}:{group}");
     let cards = Row::with_children(cards).padding(Padding::from([0, 12]).top(4));
     let chips = theme::chips(chips).padding([0.0, PAD]);
-    down![14; heading("Discography", Some(all)), chips, cards].into()
+    down![14; heading(app, "Discography", Some(all)), chips, cards].into()
 }
 
 fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
@@ -300,7 +300,7 @@ fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
     let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);
     let card = stack![back, photo, container(lines).style(fill(shadow, 8.0))];
     let card = btn(card, Message::Modal(artist.id.clone(), modal::ARTIST));
-    down![8; heading("About", None), container(card).padding([0.0, PAD])].into()
+    down![8; heading(app, "About", None), container(card).padding([0.0, PAD])].into()
 }
 
 pub(super) fn artist_counts(artist: &Artist) -> impl Iterator<Item = String> + use<> {
@@ -326,8 +326,8 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
     let appears = appears.map(|a| album_card(app, a, year_kind(a)));
     let about = info.map(|i| &*i.biography).filter(|b| !b.is_empty());
     let body = down![40;
-        popular, releases, shelf("Similar artists", None, similar),
-        shelf("Appears On", None, appears),
+        popular, releases, shelf(app, "Similar artists", None, similar),
+        shelf(app, "Appears On", None, appears),
         about.map(|biography| about_card(app, artist, biography))
     ];
     let body = body.padding(padding::bottom(PAD * 2.0));

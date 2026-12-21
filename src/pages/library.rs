@@ -15,8 +15,7 @@ pub fn public(app: &App) -> impl Iterator<Item = &Playlist> {
 
 pub(super) fn profile(app: &App) -> Option<El<'_>> {
     let (artists, songs) = app.data::<(Vec<Artist>, Vec<Song>)>("profile")?;
-    let head =
-        |title, all| down![4; heading(title, all), note("Only visible to you", 14.0, [0.0, PAD])];
+    let head = |title, all| down![4; heading(app, title, all), note("Only visible to you", 14.0, [0.0, PAD])];
     let count = app.grid().0;
     let cards = artists.iter().take(count).map(|a| artist_card(app, a));
     let cards = Row::with_children(cards).padding([0, 12]);
@@ -26,7 +25,7 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
     let cards = public(app).take(count).map(|p| playlist_card(app, p));
     let body = down![0;
         (!artists.is_empty()).then_some(top_artists), (!songs.is_empty()).then_some(top_tracks),
-        shelf("Public Playlists", None, cards)
+        shelf(app, "Public Playlists", None, cards)
     ];
     let body = body.padding(padding::top(17).bottom(PAD * 2.0));
     let user = user(app);
@@ -76,7 +75,7 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
     let title = container(huge(name, app.main_w() - 2.0 * PAD, f32::INFINITY)).padding(PAD);
     let title = title.width(Fill).align_bottom(grid_y(app) - PAD - 40.0);
     let stops = [(0.0, color), (1.0, theme::deep(color))];
-    let head = container(heading("Albums", None)).height(32);
+    let head = container(heading(app, "Albums", None)).height(32);
     let body = down![8; head, album_grid(app)].padding(padding::top(PAD));
     let body = fade(theme::dim(color), 232.0, body.width(Fill));
     down![0; back(&stops, None, title), body].into()

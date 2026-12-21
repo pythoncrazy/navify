@@ -3038,6 +3038,26 @@ fn more_by_names_the_artist_of_the_shown_albums() {
 }
 
 #[test]
+fn more_by_stays_on_one_line_for_a_long_artist_name() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 2000.0);
+    let ann = json!({"id": "a", "name": "Words of a long artist name ".repeat(8)});
+    let album = json!({"id": "al", "name": "Pair", "artistId": "a", "songCount": 2});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let other = item::<Album>(json!({"id": "o", "name": "Other", "artistId": "a"}));
+    put(&mut a, "artist:a", (item::<Artist>(ann), vec![other]));
+    let mut ui = window_ui(&a);
+    let (title, at) = text_with(&mut ui, "More by");
+    let all = ui.find("See discography").expect("the link").bounds();
+    assert!(
+        title.ends_with('\u{2026}') && at.height < 24.0 * 1.5,
+        "{title} {at:?}"
+    );
+    assert!(at.x + crate::theme::width(&title, 24.0, iced::font::Weight::Bold) <= all.x);
+}
+
+#[test]
 fn the_playlist_header_shows_the_owner_line_with_any_description() {
     let words = "Words of a long description ";
     for (width, comment, repeat) in [(800.0, "", 0), (1280.0, words, 9), (1280.0, "W", 300)] {

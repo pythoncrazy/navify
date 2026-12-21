@@ -366,7 +366,7 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
         album_card(app, a, year)
     });
     let all = Some(format!("discography:{}", album.artist_id));
-    let more = shelf(format!("More by {artist}"), all, more);
+    let more = shelf(app, format!("More by {artist}"), all, more);
     let notes = notes.padding(Padding::from([0.0, PAD]).top(9));
     down![66; notes, more].padding(padding::bottom(PAD)).into()
 }
