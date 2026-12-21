@@ -133,8 +133,7 @@ impl App {
         };
         let set = move |a: &mut App, url| {
             let song = a.current_song();
-            let same = song.is_some_and(|s| a.cover_key(&s.cover) == key);
-            if same && a.os.art.is_none() {
+            if song.is_some_and(|s| a.cover_key(&s.cover) == key) && a.os.art.is_none() {
                 a.os.art = url;
             }
             None

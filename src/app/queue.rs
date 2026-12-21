@@ -363,8 +363,7 @@ impl App {
                     let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
                     let saved = order.filter(|(saved, order)| *saved == hash && order.len() == n);
                     let found = saved.and_then(|(_, order)| {
-                        let at = order.iter().position(|&row| row as usize == index)?;
-                        Some((at, order))
+                        Some((order.iter().position(|&row| row as usize == index)?, order))
                     });
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
                     (a.index, a.shuffle) = (at, Some(order));

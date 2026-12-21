@@ -66,8 +66,7 @@ impl Session {
         let body: Value = response.json().await?;
         let wanted = Some(artist.to_lowercase());
         let found = body["artists"].as_array().into_iter().flatten().find(|a| {
-            let name = a["strArtist"].as_str().map(str::to_lowercase);
-            music_brainz_id.is_some() || name == wanted
+            music_brainz_id.is_some() || a["strArtist"].as_str().map(str::to_lowercase) == wanted
         });
         let banner = found.and_then(|a| a["strArtistFanart"].as_str());
         Ok(banner.unwrap_or_default().into())

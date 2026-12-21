@@ -260,9 +260,8 @@ impl App {
             async move {
                 let change = async {
                     if let Some(earlier) = earlier {
-                        let result = earlier.await;
                         let stopped = "An earlier playlist change stopped.".to_string();
-                        result.map_err(|_| (0, stopped))??;
+                        earlier.await.map_err(|_| (0, stopped))??;
                     }
                     send.await.map_err(|e| (step, e.to_string()))
                 };

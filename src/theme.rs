@@ -297,8 +297,7 @@ pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weigh
     if glyphs.last().is_some_and(|g| g.right > max) {
         let room = max - width("\u{2026}", size, weight);
         let end = glyphs.iter().take_while(|g| g.right <= room).last();
-        let end = end.map_or(0, |g| g.end);
-        content = format!("{}\u{2026}", content[..end].trim_end()).into();
+        content = format!("{}\u{2026}", content[..end.map_or(0, |g| g.end)].trim_end()).into();
     }
     let label = txt(content, size).font(figtree(weight));
     label.wrapping(text::Wrapping::None)

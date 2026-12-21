@@ -7,8 +7,7 @@ pub const LYRIC_FREE: usize = usize::MAX - 1;
 type LyricPlace<'a> = (&'a Lyrics, Option<usize>, bool, Option<i64>);
 
 fn line_ms(app: &App, lyrics: &Lyrics, time: u64) -> i64 {
-    let lag = (app.cfg.settings.lyrics_offset * 1000.0) as i64;
-    time as i64 - lyrics.offset + lag
+    time as i64 - lyrics.offset + (app.cfg.settings.lyrics_offset * 1000.0) as i64
 }
 
 pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a>> {

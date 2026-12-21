@@ -288,8 +288,7 @@ fn with_new_counts(data: &Trio, played: &[serde_json::Value], rated: &[serde_jso
     let rows: HashMap<_, _> = rows.collect();
     let mut data = data.clone();
     let songs = data.2.iter_mut();
-    let songs = songs.filter_map(|s| Some((rows.get(&*s.id)?, s)));
-    for (row, song) in songs {
+    for (row, song) in songs.filter_map(|s| Some((rows.get(&*s.id)?, s))) {
         song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
         song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
     }

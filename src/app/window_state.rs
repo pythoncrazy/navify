@@ -160,8 +160,7 @@ impl App {
         let Some(id) = self.window.id else {
             return self.open(false);
         };
-        let show = self.window.stays && !self.full;
-        Task::batch(show.then(|| set_mode(id, Mode::Windowed)))
+        Task::batch((self.window.stays && !self.full).then(|| set_mode(id, Mode::Windowed)))
             .chain(window::minimize(id, false))
             .chain(Task::batch(self.maximize(id)))
             .chain(window::gain_focus(id))

@@ -118,8 +118,7 @@ impl App {
         let filtered = !queue.is_empty();
         let held = self.held && self.play_stop.is_none();
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
-        let has_dirs = queue.base().iter().any(|s| s.is_dir);
-        if has_dirs || !self.cfg.settings.queue_skip.is_empty() {
+        if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             let (kept, all) = (self.kept(), queue.clone());
             at = either(all.iter().nth(first).is_some_and(|s| !kept(s)), 0.0, at);
             first -= all.iter().take(first).filter(|s| !kept(s)).count();
@@ -486,8 +485,7 @@ impl App {
             if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
-                let source = (source.to_owned(), key.clone());
-                let now = self.start(queue, source, row, shuffled, 0.0);
+                let now = self.start(queue, (source.to_owned(), key.clone()), row, shuffled, 0.0);
                 if !partial {
                     return now;
                 }
@@ -555,10 +553,9 @@ impl App {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),
             false => {
-                let shuffled = a.shuffle.is_some();
                 let source = ("Radio".into(), String::new());
                 a.play_stop = None;
-                a.start(songs.into(), source, Some(0), shuffled, 0.0)
+                a.start(songs.into(), source, Some(0), a.shuffle.is_some(), 0.0)
             }
         };
         let radio = self.call(load, "Could not start the radio.", play)?;
