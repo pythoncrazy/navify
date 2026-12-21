@@ -29,7 +29,7 @@ struct Slot {
 #[derive(Default)]
 struct Entry {
     hash: String,
-    slots: [Option<Slot>; 4],
+    slots: [Option<Box<Slot>>; 4],
     color: Option<Color>,
 }
 
@@ -121,7 +121,7 @@ impl Covers {
         }
         entry.color = color.or(entry.color);
         let used = self.tick;
-        entry.slots[slot(size)] = Some(Slot { used, image, bytes });
+        entry.slots[slot(size)] = Some(Box::new(Slot { used, image, bytes }));
         let mut total = self.bytes();
         if total <= COVER_CAP {
             return;
