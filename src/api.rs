@@ -29,7 +29,7 @@ pub use {
     search::{Hay, find, fold, hay, rank},
 };
 pub(crate) use {
-    json::PARAGRAPHS,
+    json::{PARAGRAPHS, server_error},
     pool::POOL,
     search::{latin, top},
 };

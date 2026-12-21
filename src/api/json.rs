@@ -141,6 +141,14 @@ pub(super) fn check_status(response: &mut Value) -> Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, text).into())
 }
 
+pub fn server_error(text: String) -> String {
+    let body = serde_json::from_str(&text).map(|mut body| take(&mut body, "subsonic-response"));
+    match body.map(|mut body| check_status(&mut body)) {
+        Ok(Err(e)) => e.to_string(),
+        _ => text,
+    }
+}
+
 struct Rows<'a, T> {
     path: &'a [&'a str],
     out: &'a mut (Value, Vec<T>),

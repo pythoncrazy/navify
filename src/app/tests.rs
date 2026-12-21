@@ -1013,6 +1013,18 @@ async fn a_resume_after_a_playback_error_keeps_the_listened_time() {
 }
 
 #[tokio::test]
+async fn a_server_error_in_place_of_audio_shows_the_server_message() {
+    let mut a = test_app();
+    let _ = a.update(Message::Play(songs("ab"), 0, String::new(), 0.0));
+    let body = json!({"subsonic-response": {"status": "failed",
+        "error": {"code": 70, "message": "Song not found"}}});
+    let _ = a.audio_event(0, navify_audio::Event::Failed("b".into(), body.to_string()));
+    let toast = a.toast.map(|(_, text)| text);
+    let note = "Playback failed. The server reported error 70: Song not found";
+    assert_eq!(toast.as_deref(), Some(note));
+}
+
+#[tokio::test]
 async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
     let mut a = test_app();
     a.cfg.settings.scrobble = true;

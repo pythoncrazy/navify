@@ -218,6 +218,26 @@ fn a_file_that_is_not_audio_gives_a_clear_error() {
 }
 
 #[test]
+fn a_server_error_in_place_of_audio_gives_its_text() {
+    let body = r#"{"subsonic-response":{"status":"failed","error":{"code":70}}}"#;
+    let url = common::proxy(move |_| {
+        let head = format!(
+            "200 OK\r\nContent-Type: application/json\r\nContent-Length: {}",
+            body.len()
+        );
+        (head, body.into())
+    });
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let track = Track {
+        url,
+        ..Default::default()
+    };
+    let io = (rt.handle().clone(), common::client());
+    let error = render(io, vec![track], 48_000, 0.0, 0.0).expect_err("no audio");
+    assert_eq!(error.to_string(), body);
+}
+
+#[test]
 fn a_broken_download_gives_the_network_error() {
     let mut sent = 0;
     let url = common::proxy(move |req| {

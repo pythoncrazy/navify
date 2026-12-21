@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
-use reqwest::header::{CONNECTION, CONTENT_RANGE, RANGE};
+use reqwest::header::{CONNECTION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use reqwest::{Response, StatusCode, Version};
 use symphonia::core::io::MediaSource;
 use tokio::sync::Notify;
@@ -161,6 +161,11 @@ impl Remote {
         let (started, ahead) = (Instant::now(), self.net.buffer().ahead);
         let range = ranged.then(|| format!("0-{}", ahead - 1));
         let response = self.get(range).await?;
+        let kind = response.headers().get(CONTENT_TYPE);
+        if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/json")) {
+            let text = response.text().await.map_err(reqwest::Error::without_url)?;
+            return Err(text.into());
+        }
         if !ranged || response.status() != StatusCode::PARTIAL_CONTENT {
             return Ok(response);
         }

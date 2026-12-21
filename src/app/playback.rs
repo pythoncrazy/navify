@@ -379,6 +379,7 @@ impl App {
             return batch![done, started, self.listen(self.playing)];
         };
         (self.playing, self.loaded) = (false, false);
+        let e = crate::api::server_error(e);
         batch![done, started, self.toast(&format!("Playback failed. {e}"))]
     }
 
