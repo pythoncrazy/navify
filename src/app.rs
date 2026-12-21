@@ -459,8 +459,9 @@ impl App {
     pub(crate) fn panel_changed(&mut self) -> Effect {
         self.queue_drag = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
-        let shown = native && self.panel == panel::QUEUE && self.recent_tab;
-        let load = shown.then(|| self.request("songs:recent", 0)).flatten();
+        let (queue, add) = (self.panel == panel::QUEUE, self.panel == panel::ADD);
+        let load = native && (queue && self.recent_tab || add);
+        let load = load.then(|| self.request("songs:recent", 0)).flatten();
         batch![load, self.scroll_side()]
     }
 

@@ -899,6 +899,25 @@ fn playlist_app(rules: serde_json::Value) -> App {
 }
 
 #[tokio::test]
+async fn the_add_panel_shows_the_play_history_and_a_note_for_no_match() {
+    let mut a = server_app("http://127.0.0.1:9".into(), true);
+    put(&mut a, "lib", lib(vec![playlist("p", "")], vec![]));
+    put(&mut a, MIX, (playlist("p", ""), songs("abc")));
+    let _ = a.nav(MIX.into());
+    let _ = a.update(Message::Panel(panel::ADD));
+    assert!(a.pending.contains("songs:recent#0"));
+    loaded(&mut a, "songs:recent", (songs("xy"), 2usize));
+    assert_eq!(ids(crate::pages::add_songs(&a)), "xy");
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Recently played").is_ok() && ui.find("No songs match your search.").is_err());
+    drop(ui);
+    a.song_finder = Some("zzz".into());
+    put(&mut a, "search:zzz", Trio::default());
+    let mut ui = window_ui(&a);
+    assert!(ui.find("No songs match your search.").is_ok());
+}
+
+#[tokio::test]
 async fn smart_playlists_keep_their_songs() {
     for (rules, left) in [(json!({"all": []}), "abc"), (().into(), "")] {
         let mut a = playlist_app(rules);

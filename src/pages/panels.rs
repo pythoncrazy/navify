@@ -218,8 +218,14 @@ pub fn add_panel(app: &App) -> El<'_> {
     };
     let field = song_finder(app, "pladd", 500.0).size(16);
     let field = container(field.padding(Padding::new(12.0).left(16)));
-    let label = (finder_text(app).is_empty() && add_songs(app).next().is_some())
-        .then(|| note("Recently played", 14.0, Padding::new(16.0).bottom(8)));
+    let find = finder_text(app);
+    let searched = app.data::<Trio>(&format!("search:{find}")).is_some();
+    let label = match (find.is_empty(), add_songs(app).next().is_some()) {
+        (true, true) => Some("Recently played"),
+        (false, false) => searched.then_some("No songs match your search."),
+        _ => None,
+    };
+    let label = label.map(|label| note(label, 14.0, Padding::new(16.0).bottom(8)));
     let width = app.right_w() - 152.0;
     let rows = add_songs(app).map(|song| {
         let is_added = songs.iter().any(|s| s.id == song.id);

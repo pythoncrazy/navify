@@ -64,10 +64,10 @@ pub(super) fn finder_text(app: &App) -> &str {
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
     let find = finder_text(app);
-    let found = app.data::<Trio>(&format!("search:{find}"));
-    let found = found.map_or(&[][..], |(_, _, songs)| songs);
-    let songs = either(find.is_empty(), &app.recent[..], found);
-    songs.iter().filter(|s| s.url.is_empty()).take(20)
+    let played = find.is_empty().then(|| recent(app)).into_iter().flatten();
+    let found = (!find.is_empty()).then(|| app.data::<Trio>(&format!("search:{find}")));
+    let found = found.flatten().into_iter().flat_map(|(_, _, songs)| songs);
+    played.chain(found).filter(|s| s.url.is_empty()).take(20)
 }
 
 pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
