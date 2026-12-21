@@ -598,6 +598,31 @@ async fn a_refused_navidrome_login_shows_the_server_message() {
     assert_eq!(e.expect_err("an error").to_string(), "Wrong password.");
 }
 
+#[tokio::test]
+async fn a_navidrome_login_that_fails_for_a_time_shows_the_error() {
+    for (status, native) in [("502 Bad Gateway", None), ("429 Too Many", None)]
+        .into_iter()
+        .chain([
+            ("404 Not Found", Some(false)),
+            ("403 Forbidden", Some(false)),
+        ])
+    {
+        let url = serve(move |path| match path {
+            "/auth/login" => ok("{}").replacen("200 OK", status, 1),
+            _ => ok(r#"{"subsonic-response": {"status": "ok", "type": "navidrome"}}"#),
+        });
+        let login = Session::login(&url, "u", "p").await;
+        let code = &status[..3];
+        match native {
+            Some(native) => assert_eq!(login.expect("a login").server.native, native),
+            None => assert_eq!(
+                login.map(drop).expect_err("an error").to_string(),
+                format!("The server returned HTTP {code}.")
+            ),
+        }
+    }
+}
+
 #[test]
 fn a_new_login_without_the_native_api_uses_only_subsonic() {
     let mut session = Session::new(Server {

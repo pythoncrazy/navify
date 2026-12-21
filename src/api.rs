@@ -239,6 +239,11 @@ impl Session {
         let url = format!("{}/auth/login", self.server.url);
         let response = send(self.http.post(url).json(&body)).await?;
         let status = response.status();
+        let code = status.as_u16();
+        ensure!(
+            code != 429 && code < 500,
+            "The server returned HTTP {code}."
+        );
         if !status.is_success() && status != 401 {
             return Ok(None);
         }
