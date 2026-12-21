@@ -5030,3 +5030,26 @@ fn a_pointer_on_a_home_tile_does_not_ask_for_its_large_cover_at_once() {
         a.covers.frame.borrow()
     );
 }
+
+#[test]
+fn a_new_index_gives_home_the_random_and_new_albums_of_the_index() {
+    let mut a = test_app();
+    put(
+        &mut a,
+        "home",
+        [albums(0..2), albums(5..7), albums(0..1), albums(7..9)],
+    );
+    a.catalog = catalog(albums(0..30), vec![]);
+    let _ = a.refresh_pages(true);
+    let c = a.catalog.as_ref().expect("an index");
+    let home = a.data::<Home>("home").expect("home");
+    let names = |albums: &[Album]| albums.iter().map(|a| a.id.to_string()).collect::<Vec<_>>();
+    let index = |key| {
+        let order = c.order(key).expect("an order");
+        let albums = order.iter().take(12).map(|&i| c.data.1[i as usize].clone());
+        names(&albums.collect::<Vec<_>>())
+    };
+    assert_eq!(names(&home[3]), index("albums:random"));
+    assert_eq!(names(&home[1]), index("albums:newest"));
+    assert_eq!(names(&home[0]), ["0", "1"]);
+}

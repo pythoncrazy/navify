@@ -442,7 +442,7 @@ impl App {
         })
     }
 
-    fn known_data(&self, key: &str) -> Option<AnyData> {
+    pub(super) fn known_data(&self, key: &str) -> Option<AnyData> {
         match key {
             "lib" => self.cache.get(key).map(|(_, page)| page.clone()),
             "home" => self.catalog.as_ref().map(|c| {
