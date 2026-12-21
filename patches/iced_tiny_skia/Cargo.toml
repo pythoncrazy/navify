@@ -19,6 +19,7 @@ raw-window-handle = "0.6"
 rustc-hash = "2"
 softbuffer = { version = "0.4", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+wide = "1.8"
 
 [lints.clippy]
 default_trait_access = "deny"
