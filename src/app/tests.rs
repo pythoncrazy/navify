@@ -5155,3 +5155,15 @@ fn the_window_title_of_a_station_has_no_empty_artist() {
     .into();
     assert_eq!(a.title(), "Hit \u{2022} Band");
 }
+
+#[test]
+fn the_radio_page_tells_when_the_server_has_no_stations() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("radio".into()));
+    put(&mut a, "radio", Vec::<Song>::new());
+    assert!(
+        window_ui(&a)
+            .find("The server has no radio stations.")
+            .is_ok()
+    );
+}
