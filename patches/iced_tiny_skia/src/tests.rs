@@ -4,6 +4,8 @@ use crate::core::text::{Alignment, Paragraph as _};
 use crate::core::{Color, Font, Pixels, Point, Rectangle, Size, Text as CoreText, Transformation};
 use crate::graphics::text::{Paragraph, font_system};
 
+use tiny_skia::Pixmap;
+
 #[test]
 fn partial_redraw_does_not_darken_the_first_letter() {
     let bytes = include_bytes!("../../../assets/fonts/Figtree-Regular.ttf");
@@ -207,4 +209,56 @@ fn an_opaque_bar_above_a_scrolled_pane_cuts_the_damage() {
     assert!(kept(&[pane(59.99), bar(gray, 2.)]));
     let changed = [pane(59.99), bar(Color::BLACK, 0.)];
     assert!(cut(&old, &changed, 1.).contains(&area(10., 10., 80., 20.)));
+}
+
+#[test]
+fn the_measured_size_is_the_decoded_size_for_each_orientation() {
+    use image::{ExtendedColorType::Rgb8, ImageEncoder, codecs::jpeg::JpegEncoder};
+    for orientation in 0..=9 {
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif).expect("Set the orientation");
+        encoder.write_image(&[90; 8 * 4 * 3], 8, 4, Rgb8).expect("Encode a JPEG");
+        let measured = crate::raster::measure(&bytes).expect("Measure the JPEG");
+        let handle = crate::core::image::Handle::from_bytes(bytes);
+        let decoded = crate::raster::decode(&handle).expect("Decode the JPEG");
+        assert_eq!((measured.width, measured.height), (decoded.width(), decoded.height()));
+        let turned = (5..=8).contains(&orientation);
+        assert_eq!(measured.width == 4, turned, "orientation {orientation}");
+    }
+}
+
+#[test]
+fn a_smaller_copy_has_the_same_bytes_as_the_bilinear_filter() {
+    let mut seed = 1_u32;
+    for (from, to) in [
+        ((192, 192), (180, 180)),
+        ((192, 192), (96, 96)),
+        ((96, 96), (56, 56)),
+        ((300, 201), (191, 200)),
+        ((193, 77), (96, 38)),
+        ((64, 64), (64, 64)),
+        ((5, 3), (4, 2)),
+        ((3, 3), (1, 1)),
+    ] {
+        let mut source = Pixmap::new(from.0, from.1).expect("Create a source");
+        for pixel in source.data_mut().as_chunks_mut::<4>().0 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let [r, g, b, a] = seed.to_be_bytes();
+            *pixel = [r.min(a), g.min(a), b.min(a), a];
+        }
+        let mut expected = Pixmap::new(to.0, to.1).expect("Create a target");
+        let scale = (to.0 as f32 / from.0 as f32, to.1 as f32 / from.1 as f32);
+        let paint = tiny_skia::PixmapPaint {
+            blend_mode: tiny_skia::BlendMode::Source,
+            quality: tiny_skia::FilterQuality::Bilinear,
+            opacity: 1.0,
+        };
+        let scale = tiny_skia::Transform::from_scale(scale.0, scale.1);
+        expected.draw_pixmap(0, 0, source.as_ref(), &paint, scale, None);
+        let copy = crate::raster::shrink(&source, to.0, to.1).expect("Make a copy");
+        assert!(copy.data() == expected.data(), "{from:?} to {to:?}");
+    }
 }

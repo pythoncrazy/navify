@@ -14,8 +14,7 @@ x11 = ["softbuffer/x11", "softbuffer/x11-dlopen"]
 [dependencies]
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 iced_graphics = { version = "0.14", features = ["image"] }
-image = { version = "0.25", default-features = false }
-kamadak-exif = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 raw-window-handle = "0.6"
 rustc-hash = "2"
 softbuffer = { version = "0.4", default-features = false }

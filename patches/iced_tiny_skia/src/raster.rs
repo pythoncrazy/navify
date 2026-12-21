@@ -3,9 +3,12 @@ use crate::core::{Rectangle, Size, Transformation};
 use crate::engine::{clipped, into_pixel, into_transform, round, rounded};
 use crate::graphics::{self, Image};
 
+use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+use image::{ImageDecoder, ImageReader};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use tiny_skia::{BlendMode, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
+use std::io::Cursor;
+use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
 
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. The copies of an image that is not in the frame are dropped at
@@ -135,17 +138,14 @@ impl Pipeline {
 impl Cache {
     fn entry(&mut self, handle: &Handle) -> Result<&mut Entry, Error> {
         let load = || {
-            let (size, pixels) = match handle {
-                Handle::Rgba { width, height, .. } => (Size::new(*width, *height), None),
-                Handle::Bytes(_, bytes) => (measure(bytes)?, None),
-                Handle::Path(..) => {
-                    let pixels = decode(handle)?;
-                    (Size::new(pixels.width(), pixels.height()), Some(pixels))
-                }
+            let size = match handle {
+                Handle::Rgba { width, height, .. } => Size::new(*width, *height),
+                Handle::Bytes(_, bytes) => measure(bytes)?,
+                Handle::Path(..) => unreachable!("Navify draws no image files"),
             };
             Some(Entry {
                 size,
-                pixels,
+                pixels: None,
                 scaled: Vec::new(),
                 keep: false,
             })
@@ -185,15 +185,7 @@ impl Entry {
                         true => wanted,
                         false => (w, h),
                     };
-                    let mut to = Pixmap::new(w, h)?;
-                    let (x, y) = (from.width() as f32, from.height() as f32);
-                    let scale = Transform::from_scale(w as f32 / x, h as f32 / y);
-                    let paint = PixmapPaint {
-                        blend_mode: BlendMode::Source,
-                        ..smooth(1.0)
-                    };
-                    to.draw_pixmap(0, 0, from.as_ref(), &paint, scale, None);
-                    half = Some(to);
+                    half = Some(shrink(from, w, h)?);
                 }
                 let half = half?;
                 let opaque = half.pixels().iter().all(|pixel| pixel.alpha() == 255);
@@ -216,22 +208,59 @@ fn smooth(opacity: f32) -> PixmapPaint {
     }
 }
 
-// The same size as `decode` gives: EXIF orientations 5 to 8 turn the image.
-fn measure(bytes: &[u8]) -> Option<Size<u32>> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    let (width, height) = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
-    let exif = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes));
-    let field = exif.ok().and_then(|exif| {
-        let field = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
-        field.value.get_uint(0)
-    });
-    Some(match field {
-        Some(5..=8) => Size::new(height, width),
+// The two source pixels and the weight of the second one for each target pixel.
+fn taps(from: u32, to: u32) -> Vec<(usize, usize, f32)> {
+    let step = 1.0 / (to as f32 / from as f32);
+    let near = |at: f32| (at as usize).min(from as usize - 1);
+    let tap = |i| {
+        let at = (i as f32 + 0.5) * step;
+        (near(at - 0.5), near(at - 0.5 + 1.0), (at + 0.5).fract())
+    };
+    (0..to).map(tap).collect()
+}
+
+// The same bytes as `draw_pixmap` with a bilinear filter, in less time: the
+// weights of a column are the same in each row.
+pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
+    let mut to = Pixmap::new(width, height)?;
+    let columns = taps(from.width(), width);
+    let source = from.data().as_chunks::<4>().0;
+    let row = |y: usize| &source[y * from.width() as usize..][..from.width() as usize];
+    let lines = to.data_mut().as_chunks_mut::<4>().0;
+    let lines = lines.chunks_exact_mut(width as usize);
+    for (line, (y0, y1, fy)) in lines.zip(taps(from.height(), height)) {
+        let (top, bottom) = (row(y0), row(y1));
+        for (pixel, &(x0, x1, fx)) in line.iter_mut().zip(&columns) {
+            let mut sum = [0.0; 4];
+            for (tap, weight) in [
+                (top[x0], (1.0 - fx) * (1.0 - fy)),
+                (top[x1], fx * (1.0 - fy)),
+                (bottom[x0], (1.0 - fx) * fy),
+                (bottom[x1], fx * fy),
+            ] {
+                for channel in 0..4 {
+                    sum[channel] += weight * (tap[channel] as f32 * (1.0 / 255.0));
+                }
+            }
+            // 1.5 * 2^23 puts the nearest integer into the low bits.
+            *pixel = sum.map(|c: f32| (c.min(1.0) * 255.0 + 12_582_912.0).to_bits() as u8);
+        }
+    }
+    Some(to)
+}
+
+// The same size as `decode` gives: some EXIF orientations turn the image.
+pub(crate) fn measure(bytes: &[u8]) -> Option<Size<u32>> {
+    let reader = ImageReader::new(Cursor::new(bytes));
+    let mut decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    Some(match decoder.orientation() {
+        Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => Size::new(height, width),
         _ => Size::new(width, height),
     })
 }
 
-fn decode(handle: &Handle) -> Option<Pixmap> {
+pub(crate) fn decode(handle: &Handle) -> Option<Pixmap> {
     let image = graphics::image::load(handle).ok()?;
     let size = IntSize::from_wh(image.width(), image.height())?;
     let mut data: Vec<u8> = image.into_raw().into();

@@ -37,7 +37,10 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
     let rows = count.max(songs.len());
     let tracks = songs.iter().map(|s| s.track as usize);
-    let top = either(has_numbers, tracks.fold(rows, usize::max), rows);
+    let top = match has_numbers {
+        true => tracks.fold(rows, usize::max),
+        false => rows,
+    };
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);

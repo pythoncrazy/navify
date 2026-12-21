@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use memchr::memmem::Finder;
 
 use super::*;
 
@@ -146,7 +147,12 @@ pub(crate) fn by_text<'a, T>(
             let chars = chars.filter(|c| !marks.contains(c));
             for c in chars.flat_map(char::to_lowercase) {
                 let mut utf8 = [0; 4];
-                let plain = crate::api::latin(c).unwrap_or_else(|| c.encode_utf8(&mut utf8));
+                let plain = match c {
+                    _ if "‘’‛′".contains(c) => "'",
+                    _ if "＂〃ˮײ᳓″‶˶ʺ“”˝‟".contains(c) => "\"",
+                    _ if "‐–—−―".contains(c) => "-",
+                    _ => crate::api::latin(c).unwrap_or_else(|| c.encode_utf8(&mut utf8)),
+                };
                 text.extend(plain.bytes());
             }
         }
@@ -202,8 +208,11 @@ pub(super) fn indexed(key: &str) -> bool {
 
 pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Result<LyricHits> {
     let words: Vec<&str> = query.split(' ').collect();
+    let finders: Vec<_> = words.iter().map(Finder::new).collect();
+    let phrase = Finder::new(query);
     let file = File::open(crate::api::cache_dir("lyrics"));
-    let mut file = BufReader::new(file.context("The lyrics are not ready.")?);
+    let file = file.context("The lyrics are not ready.")?;
+    let mut file = BufReader::with_capacity(1 << 16, file);
     let (mut buf, mut at) = (Vec::new(), 0);
     let mut hits = HashMap::new();
     while file.read_until(b'\n', &mut buf)? > 0 {
@@ -216,10 +225,9 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
                 "The lyrics are not ready."
             ),
             (_, Some(id), Some(text)) => {
-                let text = std::str::from_utf8(text)?;
-                if words.iter().all(|w| text.contains(w)) {
+                if finders.iter().all(|word| word.find(text).is_some()) {
                     let id = std::str::from_utf8(id)?.to_owned();
-                    hits.insert(id, (text.contains(query), start, buf.len()));
+                    hits.insert(id, (phrase.find(text).is_some(), start, buf.len()));
                 }
             }
             _ => anyhow::bail!("A bad lyrics file"),

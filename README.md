@@ -68,7 +68,7 @@ They exclude installer tools, file system overhead, and user data. One MB is 1,0
 
 ## Build from source
 
-Install [Rust 1.90 or later](https://rustup.rs/). On Linux, install the build dependencies first:
+Install [Rust 1.92 or later](https://rustup.rs/). On Linux, install the build dependencies first:
 
 - Debian or Ubuntu: `sudo apt install libasound2-dev libdbus-1-dev pkg-config mold`
 - Arch Linux: `sudo pacman -S alsa-lib dbus pkgconf mold`
