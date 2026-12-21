@@ -106,6 +106,25 @@ pub(crate) fn rounded(
     }
 }
 
+// Tells if a quad hides all pixels of the area. Its edge pixels do not count.
+pub(crate) fn covers(
+    quad: &Quad,
+    background: &Background,
+    scale: Transformation,
+    area: Rectangle,
+) -> bool {
+    let radius = <[f32; 4]>::from(quad.border.radius).into_iter().fold(0.0, f32::max);
+    let (bounds, corner) = (quad.bounds * scale, radius * scale.scale_factor());
+    let inner = |x: f32, y: f32| Rectangle {
+        x: bounds.x + x + 1.0,
+        y: bounds.y + y + 1.0,
+        width: bounds.width - 2.0 * x - 2.0,
+        height: bounds.height - 2.0 * y - 2.0,
+    };
+    matches!(background, Background::Color(color) if color.a == 1.0)
+        && (area.is_within(&inner(corner, 0.0)) || area.is_within(&inner(0.0, corner)))
+}
+
 pub(crate) fn draw_quad(
     quad: &Quad,
     background: &Background,

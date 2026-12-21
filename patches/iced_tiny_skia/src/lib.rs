@@ -61,13 +61,23 @@ impl Renderer {
             false => damage,
         };
         for &damage in damage {
-            engine::fill(pixels, damage, engine::into_color(background_color));
-            for layer in self.layers.iter() {
+            // The top opaque quad that covers the area hides all that is below it.
+            let hidden = self.layers.as_slice().iter().enumerate().rev().find_map(|(n, layer)| {
+                let inside = damage.is_within(&engine::round(layer.bounds * scale_factor));
+                let covers = |(quad, color): &_| engine::covers(quad, color, scale, damage);
+                Some((n, layer.quads.iter().rposition(covers).filter(|_| inside)?))
+            });
+            if hidden.is_none() {
+                engine::fill(pixels, damage, engine::into_color(background_color));
+            }
+            let (first_layer, first_quad) = hidden.unwrap_or_default();
+            for (n, layer) in self.layers.iter().enumerate().skip(first_layer) {
                 let bounds = engine::round(layer.bounds * scale_factor);
                 let Some(clip) = bounds.intersection(&damage) else {
                     continue;
                 };
-                for (quad, background) in &layer.quads {
+                let first = if n == first_layer { first_quad } else { 0 };
+                for (quad, background) in &layer.quads[first..] {
                     engine::draw_quad(quad, background, scale, pixels, clip);
                 }
                 for image in &layer.images {
