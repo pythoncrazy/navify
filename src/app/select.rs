@@ -25,7 +25,7 @@ impl App {
                 self.picked.insert(n);
             }
         }
-        self.selection = Some((key, n));
+        self.selection = (!self.picked.is_empty()).then_some((key, n));
     }
 
     pub(super) fn shown_rows(&self, key: &str) -> usize {

@@ -5282,3 +5282,18 @@ async fn alt_with_a_list_key_in_a_text_field_does_not_change_the_selected_songs(
     assert_eq!(rows(&a, MIX), "abc");
     assert!(a.queue.is_empty());
 }
+
+#[tokio::test]
+async fn enter_plays_nothing_after_a_control_click_clears_the_selection() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav("album:x".into()));
+    put(&mut a, "album:x", (Album::default(), songs("abc")));
+    let click = |mods| act(move |a| a.pick("album:x".into(), 1, mods));
+    send(
+        &mut a,
+        [click(Modifiers::empty()), click(Modifiers::COMMAND)],
+    );
+    assert!(a.picked.is_empty());
+    send(&mut a, [key("Enter")]);
+    assert!(a.queue.is_empty());
+}
