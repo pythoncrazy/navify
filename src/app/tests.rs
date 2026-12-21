@@ -743,8 +743,8 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
     assert!(Arc::ptr_eq(&old, &a.cache[MIX].1));
     assert!(a.picked.contains(&2));
     loaded(&mut a, "lib", lib(vec![playlist("p", "v2")], vec![]));
-    assert!(!a.cache.contains_key(MIX) && a.pending.contains("playlist:p#0"));
-    assert!(a.picked.is_empty());
+    assert!(a.stale.contains(MIX) && a.pending.contains("playlist:p#0"));
+    assert!(a.picked.contains(&2));
     a.pending.remove("playlist:p#0");
     a.asked.remove(MIX);
     loaded(&mut a, "lib", same);
@@ -983,7 +983,7 @@ async fn a_library_load_keeps_unchanged_playlists_without_an_index() {
         assert!(a.cache.contains_key(MIX), "{changed}");
         assert_eq!(a.pending.remove("playlist:p#0"), again);
         load(&mut a, "v2");
-        assert!(!a.cache.contains_key(MIX) && a.pending.remove("playlist:p#0"));
+        assert!(a.stale.contains(MIX) && a.pending.remove("playlist:p#0"));
     }
 }
 
@@ -6476,4 +6476,25 @@ async fn a_recently_played_row_keeps_its_hover_tag_after_a_reload() {
         tags.push(a.hover.clone().expect("a lit row"));
     }
     assert_eq!(tags[0], tags[1]);
+}
+
+#[test]
+fn a_changed_playlist_keeps_its_selected_songs_while_it_loads_again() {
+    let mut a = test_app();
+    let lists = |v| vec![playlist("p", v), playlist("q", v)];
+    put(&mut a, "lib", lib(lists("v1"), vec![]));
+    put(&mut a, MIX, (playlist("p", "v1"), songs("abc")));
+    put(&mut a, "playlist:q", (playlist("q", "v1"), songs("abc")));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(Message::RowMenu(MIX.into(), 2));
+    loaded(&mut a, "lib", lib(lists("v2"), vec![]));
+    assert!(a.pending.contains("playlist:p#0") && a.selected(MIX));
+    assert!(!a.cache.contains_key("playlist:q"));
+    assert_eq!(rows(&a, MIX), "abc");
+    loaded(&mut a, MIX, (playlist("p", "v2"), songs("xcab")));
+    assert_eq!(
+        (a.selection.clone(), a.picked.clone()),
+        (Some((MIX.into(), 1)), [1].into())
+    );
+    assert_eq!(a.menu.map(|m| m.row), Some(format!("{MIX}#1")));
 }

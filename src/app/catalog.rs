@@ -572,6 +572,7 @@ impl App {
             let new = (new[1].clone(), new[3].clone());
             self.edit::<Home>("home", |home| (home[1], home[3]) = new);
         }
+        let shown = self.key_of(&self.route);
         self.cache.retain(|key, (_, page)| {
             if self.dirty.contains_key(key) {
                 return true;
@@ -586,12 +587,13 @@ impl App {
             if new_catalog || new != Some(old) || old.changed.is_empty() || !old.rules.is_null() {
                 self.stale.insert(key.clone());
             }
-            new_catalog || new.is_some_and(|p| p.changed == old.changed)
+            new_catalog || new.is_some_and(|p| p.changed == old.changed || *key == shown)
         });
-        let key = self.key_of(&self.route);
-        let artist = key.strip_prefix("artist:");
+        let artist = shown.strip_prefix("artist:");
         let parts = artist.map(|id| ["top", "appears"].map(|kind| format!("{kind}:{id}")));
-        let keys = [key].into_iter().chain(parts.into_iter().flatten());
+        let keys = [shown.clone()]
+            .into_iter()
+            .chain(parts.into_iter().flatten());
         let keys: Vec<_> = keys.chain(self.finder_keys()).collect();
         self.request_all(keys)
     }
