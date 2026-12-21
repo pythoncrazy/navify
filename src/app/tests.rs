@@ -5208,6 +5208,17 @@ fn queue_message(songs: Vec<Song>, next: bool) -> Message {
 }
 
 #[test]
+fn the_library_search_key_does_nothing_without_room_for_the_library() {
+    let mut a = test_app();
+    (a.cfg.settings.lib_collapsed, a.cfg.settings.window) = (true, (700.0, 800.0));
+    let _ = a.update(key("C+Alt+F"));
+    assert!(a.cfg.settings.lib_collapsed && a.library_search.is_none());
+    a.cfg.settings.window = (1280.0, 800.0);
+    let _ = a.update(key("C+Alt+F"));
+    assert!(!a.cfg.settings.lib_collapsed && a.library_search.is_some());
+}
+
+#[test]
 fn a_shortcut_for_the_hidden_page_leaves_full_screen() {
     let mut a = test_app();
     a.queue = songs("a").into();

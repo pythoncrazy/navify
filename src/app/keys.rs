@@ -159,7 +159,11 @@ impl App {
     }
 
     fn focus_library(&mut self) -> Effect {
-        self.cfg.settings.lib_collapsed = false;
+        let collapsed = std::mem::replace(&mut self.cfg.settings.lib_collapsed, false);
+        if self.library_is_narrow() {
+            self.cfg.settings.lib_collapsed = collapsed;
+            return None;
+        }
         self.library_search.get_or_insert_default();
         let window = self.full.then(|| self.set_full(false)).flatten();
         batch![window, op::focus("libfind")]
