@@ -40,10 +40,7 @@ fn star_rows<T>(
     }
     let selected: HashSet<&Id> = ids.iter().collect();
     if !on {
-        let old = std::mem::take(rows).into_iter();
-        let (gone, kept): (Vec<_>, _) = old.partition(|row| selected.contains(id(row)));
-        items.extend(gone);
-        *rows = kept;
+        items.extend(rows.extract_if(.., |row| selected.contains(id(row))));
         return;
     }
     let present: HashSet<&Id> = rows.iter().map(id).collect();
