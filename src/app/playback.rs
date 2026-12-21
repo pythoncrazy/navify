@@ -299,13 +299,16 @@ impl App {
         } else if all.is_none() && hit.time.is_none() && wait {
             let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
             let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
-            let load = |s: Session| async move { s.lyrics(&id).await };
+            let wanted = id.clone();
+            let load = |s: Session| async move { s.lyrics(&wanted).await };
             return self.ask(load, move |a, all| {
                 let all = all.map(|all| Arc::new(all) as AnyData);
                 let put = a.page_loaded(lyrics, 0, all.map_err(|e| e.to_string()));
                 let song = a.current_song().map(|s| s.id.clone());
                 let same = a.play_seq == seq && a.route == route && song == now;
-                batch![put, same.then(|| a.play_line(&key, row, false)).flatten()]
+                let row = a.data::<LyricHits>(&key).filter(|_| same);
+                let row = row.and_then(|(songs, _)| songs.iter().position(|s| s.id == id));
+                batch![put, row.and_then(|row| a.play_line(&key, row, false))]
             });
         } else {
             hit.time.map(|at| at + lag)

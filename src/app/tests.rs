@@ -6374,3 +6374,19 @@ fn a_remove_after_a_reload_removes_the_chosen_copy_of_a_song() {
     loaded(&mut a, MIX, (playlist("p", "d"), songs("bxax")));
     assert_eq!(rows(send(&mut a, [remove]), MIX), "bxa");
 }
+
+#[tokio::test]
+async fn a_lyric_line_plays_its_song_after_the_results_change() {
+    let mut a = test_app();
+    let hit = LyricHit {
+        time: None,
+        copy: 0,
+        words: vec![],
+    };
+    let hits = |ids| (songs(ids), vec![hit.clone(); 2]);
+    put(&mut a, "words:x", hits("ab"));
+    let t = a.update(task(|a| a.play_line("words:x", 0, true)));
+    put(&mut a, "words:x", hits("ba"));
+    drain(&mut a, Some(t), |a| a.current_song().is_some()).await;
+    assert_eq!(playing(&a), "a");
+}
