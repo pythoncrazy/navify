@@ -5928,8 +5928,9 @@ fn an_artist_line_shows_no_lone_comma() {
     }
 }
 
-#[test]
-fn a_click_next_to_a_dialog_closes_it_in_a_small_window() {
+#[tokio::test]
+async fn a_click_next_to_a_dialog_closes_it_in_a_small_window() {
+    let _input = INPUT.lock().await;
     let kinds = [
         modal::SHORTCUTS,
         modal::SONG,
@@ -6169,6 +6170,7 @@ fn enter_plays_no_hidden_release_row_in_the_discography_grid() {
 
 #[tokio::test]
 async fn the_sleep_timer_menu_marks_the_active_choice() {
+    let _input = INPUT.lock().await;
     use iced::mouse::Event::CursorMoved;
     let size = (1280.0, 800.0);
     for (secs, label) in [(600, "10 minutes"), (0, "End of track")] {
