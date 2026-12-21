@@ -416,7 +416,8 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
         let asks = matches!(*kind, modal::DELETE | modal::REPLACE_QUEUE);
         let dim = either(asks, 0.5, 0.7);
         let card = shield(dialog::modal(app, id, *kind), Message::Noop);
-        stack![scrim(BG.scale_alpha(dim)), container(card).center(Fill)].into()
+        let card = container(card).center(Fill).padding(16);
+        stack![scrim(BG.scale_alpha(dim)), card].into()
     });
     let menu = app.menu.as_ref().map(|menu| menu_layer(app, menu));
     let toast = app.toast.as_ref().map(|(_, message)| {

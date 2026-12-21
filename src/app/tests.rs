@@ -5927,3 +5927,30 @@ fn an_artist_line_shows_no_lone_comma() {
         assert!(ui.find(",\u{2026}").is_err(), "{n}");
     }
 }
+
+#[test]
+fn a_click_next_to_a_dialog_closes_it_in_a_small_window() {
+    let kinds = [
+        modal::SHORTCUTS,
+        modal::SONG,
+        modal::ARTIST,
+        modal::EDIT,
+        modal::QUICK,
+    ];
+    for (kind, side) in kinds.iter().flat_map(|&kind| [(kind, 0), (kind, 1)]) {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+        put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+        drop(a.update(Message::Modal("p".into(), kind)));
+        let (width, height) = a.view_size();
+        let (x, y) = either(side == 0, (8.0, height / 2.0), (width / 2.0, 8.0));
+        let position = iced::Point::new(x, y);
+        let mut ui = window_ui(&a);
+        ui.point_at(position);
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+        ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+        let messages: Vec<_> = ui.into_messages().collect();
+        messages.into_iter().for_each(|m| drop(a.update(m)));
+        assert!(a.modal.is_none(), "{kind} {position:?}");
+    }
+}

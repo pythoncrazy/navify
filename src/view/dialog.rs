@@ -88,7 +88,7 @@ fn quick_search(app: &App) -> El<'_> {
     let searched = !text.is_empty() && app.cache.contains_key(&format!("search:{text}"));
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
-    let width = app.view_size().0.min(722.0);
+    let width = (app.view_size().0 - 32.0).min(722.0);
     let rows = rows.map(|(n, found)| quick_row(app, found, n == app.quick_row, width - 47.0));
     let list = Column::with_children(rows.chain(none)).width(width - 16.0);
     let list = scroll(list).id("quick list");
