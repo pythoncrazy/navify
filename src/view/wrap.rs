@@ -396,22 +396,20 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
                 let mut event = event.clone();
                 if let Event::Keyboard(KeyPressed {
-                    key: Key::Character(_),
-                    modifiers: keys,
+                    key,
+                    modifiers,
                     text,
                     ..
                 }) = &mut event
-                    && keys.command() != keys.alt()
-                    && !(cfg!(target_os = "macos") && keys.alt())
                 {
-                    *text = None;
-                }
-                if let Event::Keyboard(KeyPressed {
-                    text: Some(text), ..
-                }) = &mut event
-                    && text.contains(PARAGRAPHS)
-                {
-                    *text = text.replace(PARAGRAPHS, " ").into();
+                    let held = modifiers.command() != modifiers.alt();
+                    let shortcut = held && !(cfg!(target_os = "macos") && modifiers.alt());
+                    if matches!(key, Key::Character(_)) && shortcut {
+                        *text = None;
+                    }
+                    if let Some(typed) = text.as_mut().filter(|typed| typed.contains(PARAGRAPHS)) {
+                        *typed = typed.replace(PARAGRAPHS, " ").into();
+                    }
                 }
                 let glide = &mut state.glide;
                 (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
