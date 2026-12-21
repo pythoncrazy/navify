@@ -9,6 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::io::Cursor;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
+use wide::f32x4;
 
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. The copies of an image that is not in the frame are dropped at
@@ -220,30 +221,37 @@ fn taps(from: u32, to: u32) -> Vec<(usize, usize, f32)> {
 }
 
 // The same bytes as `draw_pixmap` with a bilinear filter, in less time: the
-// weights of a column are the same in each row.
+// weights of a column are the same in each row, and each source row is
+// converted to numbers one time. The vector type is explicit, because the
+// size level of the release build makes no vector code from plain loops.
 pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
     let mut to = Pixmap::new(width, height)?;
     let columns = taps(from.width(), width);
     let source = from.data().as_chunks::<4>().0;
-    let row = |y: usize| &source[y * from.width() as usize..][..from.width() as usize];
+    let mut rows = [0, 1].map(|_| (usize::MAX, Vec::new()));
     let lines = to.data_mut().as_chunks_mut::<4>().0;
     let lines = lines.chunks_exact_mut(width as usize);
     for (line, (y0, y1, fy)) in lines.zip(taps(from.height(), height)) {
-        let (top, bottom) = (row(y0), row(y1));
-        for (pixel, &(x0, x1, fx)) in line.iter_mut().zip(&columns) {
-            let mut sum = [0.0; 4];
-            for (tap, weight) in [
-                (top[x0], (1.0 - fx) * (1.0 - fy)),
-                (top[x1], fx * (1.0 - fy)),
-                (bottom[x0], (1.0 - fx) * fy),
-                (bottom[x1], fx * fy),
-            ] {
-                for channel in 0..4 {
-                    sum[channel] += weight * (tap[channel] as f32 * (1.0 / 255.0));
-                }
+        if rows[1].0 == y0 {
+            rows.swap(0, 1);
+        }
+        for ((at, row), y) in rows.iter_mut().zip([y0, y1]) {
+            if std::mem::replace(at, y) != y {
+                let source = source[y * from.width() as usize..].iter();
+                let light = |pixel: &[u8; 4]| f32x4::from(pixel.map(f32::from)) * (1.0 / 255.0);
+                row.clear();
+                row.extend(source.take(from.width() as usize).map(light));
             }
+        }
+        let [(_, top), (_, bottom)] = &rows;
+        for (pixel, &(x0, x1, fx)) in line.iter_mut().zip(&columns) {
+            let sum = top[x0] * ((1.0 - fx) * (1.0 - fy))
+                + top[x1] * (fx * (1.0 - fy))
+                + bottom[x0] * ((1.0 - fx) * fy)
+                + bottom[x1] * (fx * fy);
             // 1.5 * 2^23 puts the nearest integer into the low bits.
-            *pixel = sum.map(|c: f32| (c.min(1.0) * 255.0 + 12_582_912.0).to_bits() as u8);
+            let sum = sum.fast_min(f32x4::ONE) * 255.0 + 12_582_912.0;
+            *pixel = sum.to_array().map(|c| c.to_bits() as u8);
         }
     }
     Some(to)
