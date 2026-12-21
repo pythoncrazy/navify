@@ -34,3 +34,23 @@ fn sidebar_caches_sorted_filtered_rows() {
     put(&mut app, Lib::default());
     assert!(lib_order(&app, "").unwrap().1.is_empty());
 }
+
+#[test]
+fn the_alphabetical_sort_ignores_accents_and_articles_as_the_index() {
+    let mut app = App::default();
+    let albums = ["The Cat", "\u{c9}clair", "apple", "Fig", "Dog"].map(|name| Album {
+        id: name.into(),
+        name: name.into(),
+        ..Default::default()
+    });
+    let lib = Lib {
+        albums: albums.into(),
+        ..Default::default()
+    };
+    let page = (std::time::Instant::now(), std::sync::Arc::new(lib) as _);
+    app.cache.insert("lib".into(), page);
+    app.cfg.settings.lib_sort = 1;
+    let (lib, order) = lib_order(&app, "").unwrap();
+    let names: Vec<_> = order.iter().map(|&i| lib_row(lib, i).1).collect();
+    assert_eq!(names, ["apple", "The Cat", "Dog", "\u{c9}clair", "Fig"]);
+}

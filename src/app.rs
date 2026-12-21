@@ -25,7 +25,7 @@ macro_rules! batch {
 
 #[macro_use]
 mod cache;
-mod catalog;
+pub(crate) mod catalog;
 mod controls;
 mod covers;
 mod edits;
