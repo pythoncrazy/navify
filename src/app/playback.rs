@@ -17,6 +17,27 @@ pub(super) struct Listening {
     timer: Timer,
 }
 
+fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
+    let words = hit.words.iter().map(|(word, _)| word.as_str());
+    let text = words.collect::<Vec<_>>().join(" ");
+    let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
+    let likeness = |line: &str| {
+        let line = crate::api::fold(line);
+        let common = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
+        (line == want, common.count())
+    };
+    let lines = lyrics.lines.iter();
+    let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
+    let lines: Vec<_> = lines.collect();
+    let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
+    let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
+    let time = match hit.time {
+        Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
+        None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
+    };
+    time.map(|time| (time as i64 - lyrics.offset) as f32 / 1000.0)
+}
+
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (settings, rg) = (&self.cfg.settings, &song.rg);
@@ -242,29 +263,12 @@ impl App {
     pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
         let (songs, shown) = self.data::<LyricHits>(key)?.clone();
         let (song, hit) = (songs.get(row)?.clone(), shown.get(row)?);
-        let words = hit.words.iter().map(|(word, _)| word.as_str());
-        let text = words.collect::<Vec<_>>().join(" ");
-        let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
         let lyrics = format!("lyrics:{}", song.id);
         let all = self.data::<Vec<Lyrics>>(&lyrics);
-        let pane = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
+        let synced = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
         let lag = self.cfg.settings.lyrics_offset;
-        let at = if let Some(pane) = pane {
-            let likeness = |line: &str| {
-                let line = crate::api::fold(line);
-                let common = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
-                (line == want, common.count())
-            };
-            let lines = pane.lines.iter();
-            let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
-            let lines: Vec<_> = lines.collect();
-            let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
-            let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
-            let time = match hit.time {
-                Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
-                None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
-            };
-            time.map(|time| (time as i64 - pane.offset) as f32 / 1000.0 + lag)
+        let at = if let Some(synced) = synced {
+            hit_time(synced, hit).map(|at| at + lag)
         } else if all.is_none() && hit.time.is_none() && wait {
             let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
             let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
