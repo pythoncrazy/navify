@@ -5011,3 +5011,22 @@ fn a_shortcut_for_the_hidden_page_leaves_full_screen() {
     let _ = a.update(key("C+A"));
     assert!(!a.full && a.picked.len() == 2);
 }
+
+#[test]
+fn a_pointer_on_a_home_tile_does_not_ask_for_its_large_cover_at_once() {
+    let mut a = test_app();
+    let album = |id: &str| item::<Album>(json!({"id": id, "coverArt": format!("c{id}")}));
+    put(
+        &mut a,
+        "home",
+        [vec![album("a"), album("b")], vec![], vec![], vec![]],
+    );
+    (a.route, a.hover) = ("home".into(), Some("tile:album:b".into()));
+    drop(a.view(iced::window::Id::unique()));
+    let large = |a: &App, id: &str| a.covers.frame.borrow().contains(&(id.into(), LARGE));
+    assert!(
+        large(&a, "ca") && !large(&a, "cb"),
+        "{:?}",
+        a.covers.frame.borrow()
+    );
+}
