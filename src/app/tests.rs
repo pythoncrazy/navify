@@ -5452,3 +5452,46 @@ async fn a_failed_notification_shows_its_error_one_time() {
         assert_eq!(a.toast.is_some(), shown);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
+    use crate::power::tests::{bus, channel};
+    use dbus::arg::{PropMap, prop_cast};
+    use dbus::blocking::{Connection, stdintf::org_freedesktop_dbus::Properties};
+    let bus = bus();
+    let config = media::PlatformConfig {
+        display_name: "navify",
+        dbus_name: "navify",
+        hwnd: None,
+    };
+    let mut controls = media::MediaControls::new(config).expect("the media controls");
+    let serve = controls.serve(channel(&bus.1), |_| {});
+    serve.expect("the media controls start");
+    let client = Connection::from(channel(&bus.1));
+    let path = "/org/mpris/MediaPlayer2";
+    let player = client.with_proxy(
+        "org.mpris.MediaPlayer2.navify",
+        path,
+        Duration::from_secs(5),
+    );
+    let get = |name| player.get::<bool>("org.mpris.MediaPlayer2.Player", name);
+    let mut a = test_app();
+    a.media = Some(controls);
+    let station = |id| Song {
+        url: "http://127.0.0.1:9/radio".into(),
+        artist: "".into(),
+        ..song(id)
+    };
+    (a.queue, a.index) = (vec![station("a"), station("b")].into(), 0);
+    drop(a.update_media(false));
+    assert!(!get("CanGoPrevious").expect("a value"));
+    let metadata: PropMap = player
+        .get("org.mpris.MediaPlayer2.Player", "Metadata")
+        .expect("a value");
+    let artists = prop_cast::<Vec<String>>(&metadata, "xesam:artist");
+    assert_eq!(artists, Some(&vec![]));
+    a.index = 1;
+    drop(a.update_media(false));
+    assert!(get("CanGoPrevious").expect("a value"));
+}

@@ -20,7 +20,7 @@ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const CAN: [(&str, usize); 5] = [
     ("CanPlay", 0),
     ("CanPause", 0),
-    ("CanGoPrevious", 0),
+    ("CanGoPrevious", 3),
     ("CanSeek", 1),
     ("CanGoNext", 2),
 ];
@@ -95,7 +95,7 @@ struct State {
     status: &'static str,
     clock: Clock,
     volume: f64,
-    can: [bool; 3],
+    can: [bool; 4],
     changed: PropMap,
     seeked: bool,
     stop: bool,
@@ -126,14 +126,17 @@ fn properties(metadata: MediaMetadata) -> PropMap {
     };
     let text = |text: Option<&str>| Some(Box::new(text?.to_owned()) as Value);
     let micros = |d: Duration| Box::new(d.as_micros().min(i64::MAX as u128) as i64) as Value;
-    let names = |name: &str| Box::new(vec![name.to_owned()]) as Value;
+    let names = |name: &str| Vec::from_iter((!name.is_empty()).then(|| name.to_owned()));
     let properties = [
         ("mpris:trackid", Some(Box::new(track) as Value)),
         ("mpris:length", metadata.duration.map(micros)),
         ("mpris:artUrl", text(metadata.cover_url)),
         ("xesam:title", text(metadata.title)),
         ("xesam:album", text(metadata.album)),
-        ("xesam:artist", metadata.artist.map(names)),
+        (
+            "xesam:artist",
+            metadata.artist.map(|name| Box::new(names(name)) as Value),
+        ),
     ];
     let properties = properties.map(|(key, value)| Some((key.to_owned(), Variant(value?))));
     properties.into_iter().flatten().collect()
@@ -158,7 +161,7 @@ impl MediaControls {
         self.serve(Channel::get_private(BusType::Session)?, handler)
     }
 
-    fn serve(
+    pub(crate) fn serve(
         &mut self,
         mut channel: Channel,
         handler: impl Fn(MediaControlEvent) + Send + 'static,
@@ -178,7 +181,7 @@ impl MediaControls {
             status: "Stopped",
             clock: Box::new(|| 0.0),
             volume: 1.0,
-            can: [false; 3],
+            can: [false; 4],
             changed: PropMap::new(),
             seeked: false,
             stop: false,
@@ -224,7 +227,7 @@ impl MediaControls {
         })
     }
 
-    pub fn set_controls(&mut self, volume: f64, can: [bool; 3]) -> Result<(), Error> {
+    pub fn set_controls(&mut self, volume: f64, can: [bool; 4]) -> Result<(), Error> {
         self.update(|state| {
             if state.volume != volume {
                 state.change("Volume", volume);
