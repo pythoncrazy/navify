@@ -324,6 +324,53 @@ impl<'s> Ogg<'s> {
         Ok(())
     }
 
+    fn find_page(&mut self, target: i64, track_id: u32) -> Result<()> {
+        let frames = self.track.num_frames.map(|n| n as i64);
+        let (mut low, mut high) = (self.bytes.start, self.bytes.end);
+        let (mut from, mut to) = frames.map_or((0, 0), |n| (self.track.start_ts.get(), n));
+        for step in 0.. {
+            let span = high.saturating_sub(low);
+            let scan = span <= NEAR;
+            let rate = span as f64 / (to - from).max(1) as f64;
+            let at = match step {
+                _ if scan => low,
+                0..GUESSES if to > from => {
+                    let ahead = (target - from) as f64 * rate - (NEAR / 4) as f64;
+                    low + (ahead as u64).min(span - NEAR / 2)
+                }
+                _ => low + span / 2,
+            };
+            self.reader.seek(SeekFrom::Start(at))?;
+            let found = loop {
+                if self.page.read(&mut self.reader).is_err() {
+                    break false;
+                }
+                let has_end = scan || self.page.granule != NO_PACKET_ENDS;
+                if self.page.serial == track_id && has_end {
+                    break true;
+                }
+            };
+            if scan && !found {
+                return seek_error(SeekErrorKind::OutOfRange);
+            }
+            let times = self.page_times();
+            if scan || found && (times.start..=times.end).contains(&target) {
+                break;
+            }
+            if !found {
+                high = at;
+            } else if target < times.start {
+                (high, to) = (at, times.start);
+            } else {
+                (low, from) = (at, times.end);
+                if step < GUESSES && ((target - from) as f64 * rate) < (NEAR / 2) as f64 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn page_times(&self) -> Range<i64> {
         let packets = self.page.packets();
         let packets = packets.skip(usize::from(self.page.has(CONTINUED)));
@@ -389,48 +436,7 @@ impl FormatReader for Ogg<'_> {
             Timing::Vorbis { block_sizes, .. } => ts.get() - block_sizes[1] / 2,
             _ => ts.get(),
         };
-        let (mut low, mut high) = (self.bytes.start, self.bytes.end);
-        let (mut from, mut to) = frames.map_or((0, 0), |n| (first, n));
-        for step in 0.. {
-            let span = high.saturating_sub(low);
-            let scan = span <= NEAR;
-            let rate = span as f64 / (to - from).max(1) as f64;
-            let at = match step {
-                _ if scan => low,
-                0..GUESSES if to > from => {
-                    let ahead = (target - from) as f64 * rate - (NEAR / 4) as f64;
-                    low + (ahead as u64).min(span - NEAR / 2)
-                }
-                _ => low + span / 2,
-            };
-            self.reader.seek(SeekFrom::Start(at))?;
-            let found = loop {
-                if self.page.read(&mut self.reader).is_err() {
-                    break false;
-                }
-                let has_end = scan || self.page.granule != NO_PACKET_ENDS;
-                if self.page.serial == track_id && has_end {
-                    break true;
-                }
-            };
-            if scan && !found {
-                return seek_error(SeekErrorKind::OutOfRange);
-            }
-            let times = self.page_times();
-            if scan || found && (times.start..=times.end).contains(&target) {
-                break;
-            }
-            if !found {
-                high = at;
-            } else if target < times.start {
-                (high, to) = (at, times.start);
-            } else {
-                (low, from) = (at, times.end);
-                if step < GUESSES && ((target - from) as f64 * rate) < (NEAR / 2) as f64 {
-                    break;
-                }
-            }
-        }
+        self.find_page(target, track_id)?;
         self.reset();
         self.read_packets()?;
         while let Some(packet) = self.next_packet()? {
