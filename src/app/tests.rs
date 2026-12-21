@@ -4264,3 +4264,36 @@ async fn a_list_that_loads_again_during_the_queue_question_plays_the_clicked_son
     let _ = a.update(Message::Confirm);
     assert_eq!(playing(&a), "b");
 }
+
+#[tokio::test]
+async fn a_playlist_delete_waits_for_an_earlier_change() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let events = log.clone();
+    let url = serve(move |head| {
+        let calls = ["updatePlaylist", "deletePlaylist"];
+        if let Some(call) = calls.into_iter().find(|call| head.contains(call)) {
+            events.lock().expect("a log").push(format!("{call} start"));
+            if call == "updatePlaylist" {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            events.lock().expect("a log").push(format!("{call} end"));
+        }
+        (
+            "200 OK",
+            json!({"subsonic-response": {"status": "ok"}}).to_string(),
+        )
+    });
+    let mut a = server_app(url, false);
+    put(&mut a, "lib", lib(vec![playlist("p", "c")], vec![]));
+    a.history = vec!["home".into()];
+    let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
+    let delete = a.delete_playlist("p".into());
+    let t = Task::batch([edit, delete].into_iter().flatten());
+    drain_all(&mut a, t, |a| a.writes == 0).await;
+    let order = [
+        "updatePlaylist start",
+        "updatePlaylist end",
+        "deletePlaylist start",
+    ];
+    assert_eq!(log.lock().expect("a log")[..3], order);
+}
