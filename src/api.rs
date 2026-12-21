@@ -83,10 +83,11 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
         _ => "The request failed.",
     };
     let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
-    match cause.filter(|_| !e.is_timeout()) {
-        Some(cause) => anyhow!("{text} {cause}."),
-        None => anyhow!(text),
-    }
+    let text = match cause.filter(|_| !e.is_timeout()) {
+        Some(cause) => format!("{text} {cause}."),
+        None => text.into(),
+    };
+    Error::new(ErrorKind::NotConnected, text).into()
 }
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {

@@ -3689,6 +3689,21 @@ async fn covers_that_share_a_file_load_it_with_one_request() {
 }
 
 #[tokio::test]
+async fn a_cover_that_fails_while_the_server_is_away_loads_when_it_shows_again() {
+    let _disk = DISK.lock().await;
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(url, false);
+    a.session.as_mut().expect("a session").server.id = "away".into();
+    let key = [("al#h".into(), 128)];
+    let load = a.want_covers(&key);
+    drain_all(&mut a, load, |a| a.covers.want.is_empty()).await;
+    assert!(a.toast.is_some() && a.covers.failed.is_empty());
+    assert!(a.want_covers(&key).is_some());
+}
+
+#[tokio::test]
 async fn a_damaged_smaller_cover_on_disk_loads_each_size_one_time() {
     use ::image::{ImageFormat, Rgb, RgbImage};
     let _disk = DISK.lock().await;
