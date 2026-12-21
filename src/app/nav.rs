@@ -45,9 +45,7 @@ impl App {
             self.covers.failed.clear();
             self.covers.shown.clear();
         }
-        if self.panel == panel::ADD {
-            self.panel = 0;
-        }
+        self.panel = either(self.panel == panel::ADD, 0, self.panel);
         self.menu = None;
         self.deselect();
         self.hover

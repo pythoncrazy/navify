@@ -492,9 +492,7 @@ impl App {
             for (key, _) in items {
                 let edit = a.busy.get_mut(&key).expect("a pending item");
                 edit.count -= 1;
-                if result.is_ok() {
-                    edit.saved = Some(to);
-                }
+                edit.saved = either(result.is_ok(), Some(to), edit.saved);
                 let saved = edit.saved;
                 if edit.count == 0 {
                     a.busy.remove(&key);

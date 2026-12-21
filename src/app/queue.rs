@@ -348,11 +348,10 @@ impl App {
         self.ask(load, move |a, saved| {
             let away = saved.as_ref().err().and_then(error_kind);
             a.saving.restore = away == Some(std::io::ErrorKind::NotConnected);
+            let fail = "Could not restore the play queue.";
             let ((songs, index, position), order) = match saved {
                 Ok(saved) => saved,
-                Err(e) => {
-                    return Some(a.toast(&format!("Could not restore the play queue. {e:#}")));
-                }
+                Err(e) => return Some(a.toast(&format!("{fail} {e:#}"))),
             };
             if seq != a.play_seq || !a.cfg.settings.queue_sync {
                 return None;

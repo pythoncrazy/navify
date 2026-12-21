@@ -337,11 +337,8 @@ impl App {
         let build = || {
             let starts = (1..songs.len()).filter(|&i| songs[i - 1].disc != songs[i].disc);
             let discs = std::iter::once(0).chain(starts).enumerate();
-            let mut headers: Vec<_> = discs.map(|(n, first)| (first + n, first)).collect();
-            if headers.len() == 1 {
-                headers.clear();
-            }
-            ((), headers)
+            let headers: Vec<_> = discs.map(|(n, first)| (first + n, first)).collect();
+            ((), either(headers.len() == 1, Vec::new(), headers))
         };
         Some(Self::page_index(page, &self.headers, |()| true, build))
     }
