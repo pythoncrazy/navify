@@ -496,7 +496,12 @@ impl App {
             self.stale.insert(key.clone());
         }
         self.asked.remove(&key);
-        if self.cache.contains_key(&key) || key != self.key_of(&self.route) {
+        let dialog = match &self.modal {
+            Some((id, modal::SONG)) => format!("song:{id}"),
+            Some((id, modal::ARTIST)) => format!("artist:{id}"),
+            _ => String::new(),
+        };
+        if self.cache.contains_key(&key) || key != self.key_of(&self.route) && key != dialog {
             return self.warn(error, "");
         }
         self.cache.insert(key, (Instant::now(), Arc::new(error)));

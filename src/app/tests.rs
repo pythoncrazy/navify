@@ -5495,3 +5495,23 @@ fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
     drop(a.update_media(false));
     assert!(get("CanGoPrevious").expect("a value"));
 }
+
+#[test]
+fn the_details_dialogs_show_a_load_error_in_place_of_the_load_note() {
+    for (kind, key, what) in [
+        (modal::SONG, "song:s", "song"),
+        (modal::ARTIST, "artist:s", "artist"),
+    ] {
+        let mut a = test_app();
+        drop(a.update(Message::Modal("s".into(), kind)));
+        drop(a.update(Message::Loaded(
+            key.into(),
+            0,
+            Err("The server is down.".into()),
+        )));
+        let mut ui = window_ui(&a);
+        let loading = format!("Loading the {what} details.");
+        assert!(ui.find(loading.as_str()).is_err(), "{key}");
+        assert!(ui.find("The server is down.").is_ok(), "{key}");
+    }
+}

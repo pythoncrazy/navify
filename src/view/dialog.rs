@@ -130,7 +130,8 @@ fn shortcuts(app: &App) -> El<'_> {
 
 fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     const PHOTO_HEIGHT: f32 = 432.0;
-    let artist = app.data::<ArtistPage>(&format!("artist:{id}"));
+    let key = format!("artist:{id}");
+    let artist = app.data::<ArtistPage>(&key);
     let info = app.data::<Info>(&format!("info:{id}"));
     let biography = info.map_or(String::new(), |i| pages::plain(&i.biography));
     let photo = app.image(&format!("b18:{}", app.artist_cover(id)), LARGE);
@@ -145,8 +146,10 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let counts = counts.filter(|(count, _)| *count > 0);
     let counts = counts
         .map(|(count, label)| down![0; bold(fmt_n(count as usize), 32.0), sub(label, 14.0)].into());
-    let loading = sub("Loading the artist details.", 14.0);
-    let counts = Column::with_children(counts).push(artist.is_none().then_some(loading));
+    let note = app
+        .data::<String>(&key)
+        .map_or("Loading the artist details.", String::as_str);
+    let counts = Column::with_children(counts).push(artist.is_none().then(|| sub(note, 14.0)));
     let counts = counts.spacing(40).width(180);
     let body = row![counts, sub(biography, 16.0).width(Fill)].padding(40);
     let size = [768.0, app.view_size().1 * 0.7];
