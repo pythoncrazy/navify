@@ -104,7 +104,7 @@ impl State {
             *ANCHOR.lock().expect("the anchor lock") = area + shift;
         }
         let leave = click || key(Named::Escape);
-        let submit = !leave && enter && !shell.is_event_captured();
+        let submit = enter && !shell.is_event_captured();
         if !self.focused || !leave && !submit {
             return false;
         }
