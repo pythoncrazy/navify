@@ -5,6 +5,9 @@ const ROUTES: [&str; 4] = ["artist", "album", "", "playlist"];
 const WIDTH: f32 = 1152.0;
 pub(super) const CARDS_TOP: f32 = 27.0;
 const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
+const ALBUMS_TAB: usize = 2;
+const ARTISTS_TAB: usize = 3;
+const PLAYLISTS_TAB: usize = 4;
 
 type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
@@ -248,18 +251,18 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let body: El = match app.search_tab {
         LYRICS_TAB => lyric_results(app, &format!("words:{find}")),
         0 if nothing => no_results(find),
-        tab if counts[tab.min(4)] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
+        tab if counts[tab] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
         SONGS_TAB => {
             let columns = columns(app, true, false, songs, 0);
             let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
             down![0; table_head(app, columns, 16.0), rows].into()
         }
-        2 => cards(albums.len(), &|n| {
+        ALBUMS_TAB => cards(albums.len(), &|n| {
             let album = &albums[n];
             album_card(app, album, year(album) + &album.artist)
         }),
-        3 => cards(artists.len(), &|n| artist_card(app, &artists[n])),
-        tab if tab == 4 || only_playlists => {
+        ARTISTS_TAB => cards(artists.len(), &|n| artist_card(app, &artists[n])),
+        tab if tab == PLAYLISTS_TAB || only_playlists => {
             cards(playlists.len(), &|n| playlist_card(app, playlists[n].1))
         }
         _ => {
@@ -268,7 +271,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let top = found.next().map(|top| top_result(app, top, width));
             let rows = found.enumerate();
             let rows = rows.map(|(n, found)| found_row(app, n, found, width));
-            container(container(down![16; top, Column::with_children(rows)]).width(width))
+            let list = container(down![16; top, Column::with_children(rows)]).width(width);
+            container(list)
                 .padding(Padding::new(PAD).top(0).left(left))
                 .into()
         }
