@@ -4723,3 +4723,14 @@ async fn tab_during_a_shortcut_record_moves_the_focus() {
     assert!(a.recording.is_none() && a.cfg.settings.keys.is_empty());
     assert!(!is_empty(Some(moved)));
 }
+
+#[tokio::test]
+async fn a_held_key_does_not_run_the_shortcut_that_it_records() {
+    let mut a = test_app();
+    (a.volume, a.recording) = (0.5, Some("vol_up"));
+    let press = |repeat| Message::Key("U".into(), repeat);
+    send(&mut a, [press(false), press(true), press(true)]);
+    assert_eq!((a.binding("vol_up"), a.volume), ("U", 0.5));
+    send(&mut a, [press(false), press(true)]);
+    assert!(a.volume > 0.55, "{}", a.volume);
+}
