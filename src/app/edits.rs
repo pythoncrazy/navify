@@ -40,10 +40,7 @@ fn star_rows<T>(
     }
     let selected: HashSet<&Id> = ids.iter().collect();
     if !on {
-        let old = std::mem::take(rows).into_iter();
-        let (gone, kept): (Vec<_>, _) = old.partition(|row| selected.contains(id(row)));
-        items.extend(gone);
-        *rows = kept;
+        items.extend(rows.extract_if(.., |row| selected.contains(id(row))));
         return;
     }
     let present: HashSet<&Id> = rows.iter().map(id).collect();
@@ -93,10 +90,6 @@ impl App {
     pub(crate) fn star_state(&self, kind: usize, id: &str) -> Option<bool> {
         let like = || Some(self.catalog.as_ref()?.likes.as_ref()?[kind].contains(id));
         self.stars[kind].get(id).copied().or_else(like)
-    }
-
-    pub fn is_starred(&self, id: &str, server: bool) -> bool {
-        self.star_state(SONG, id).unwrap_or(server)
     }
 
     fn edit_playlist(&mut self, id: &str, edit: impl Fn(&mut Playlist)) {
@@ -154,10 +147,9 @@ impl App {
         let undo = self.undo_playlist(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.cache.remove(&route);
-        let (earlier, undos) = match self.dirty.remove(&route) {
-            Some(edit) => (Some(edit.result), edit.undo),
-            None => (None, Vec::new()),
-        };
+        let edit = self.dirty.remove(&route);
+        let edit = edit.map(|edit| (Some(edit.result), edit.undo));
+        let (earlier, undos) = edit.unwrap_or_default();
         let leave = (self.route == route).then(|| self.nav("home".into()));
         let forward = self.history.split_off(self.history_at + 1);
         self.history.retain(|shown| *shown != route);
@@ -168,9 +160,7 @@ impl App {
         self.history.dedup();
         let delete = |s: Session| async move {
             let failed = match earlier {
-                Some(earlier) => earlier
-                    .await
-                    .map_or(Some(0), |done| done.err().map(|e| e.0)),
+                Some(earlier) => earlier.await.map_or(Some(0), |done| Some(done.err()?.0)),
                 None => None,
             };
             anyhow::Ok((failed, s.playlist_delete(&id).await))
@@ -222,8 +212,7 @@ impl App {
                 false => a.handle(Message::AddToPlaylist(id, songs)),
             }
         };
-        let fail = "Could not add the songs.";
-        self.load_songs(route, false, true, "Nothing to add.", fail, add)
+        self.load_songs(route, false, true, "Could not add the songs.", add)
     }
 
     pub(super) fn remove_rows(&mut self, mut rows: Vec<(usize, Id)>) -> Effect {
@@ -254,10 +243,9 @@ impl App {
         if loading {
             self.outdated.insert(key.clone());
         }
-        let (earlier, again, checks, mut undos) = match self.dirty.remove(&key) {
-            Some(edit) => (Some(edit.result), edit.reload, edit.cover_checks, edit.undo),
-            None => (None, false, 0, Vec::new()),
-        };
+        let edit = self.dirty.remove(&key);
+        let edit = edit.map(|edit| (Some(edit.result), edit.reload, edit.cover_checks, edit.undo));
+        let (earlier, again, checks, mut undos) = edit.unwrap_or_default();
         let step = undos.len();
         undos.push(undo);
         let (done, result) = oneshot::channel();

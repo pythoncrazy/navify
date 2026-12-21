@@ -12,7 +12,7 @@ fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message
 }
 
 fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
-    let on = app.is_starred(&song.id, song.starred);
+    let on = app.star_state(SONG, &song.id).unwrap_or(song.starred);
     let label = either(on, "Remove from Liked Songs", "Add to Liked Songs");
     let like = Message::Star(SONG, vec![song.id.clone()], !on);
     let like = || bar_btn(theme::saved(on, 16.0), false, label, like);

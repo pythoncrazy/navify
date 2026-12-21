@@ -1,7 +1,7 @@
 use super::glide::{Child, FRAME, Glide, Shell};
 use super::{El, GLOW, Message, fmt_dur};
 use crate::api::PARAGRAPHS;
-use crate::app::{ANCHOR, DOWN, PICKED, SHIFT, bits, cursor, point};
+use crate::app::{ANCHOR, App, DOWN, PICKED, SHIFT, bits, cursor, point, task};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
 use iced::advanced::clipboard::Kind;
 use iced::advanced::image::{Handle, Image, Renderer as _};
@@ -392,7 +392,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         match &mut self.mode {
             Mode::Root(smooth, lyric_line, load_covers) => {
                 if frame.is_some() && std::mem::take(load_covers) {
-                    shell.publish(Message::Covers);
+                    shell.publish(task(App::show_covers));
                 }
                 let mut event = event.clone();
                 if let Event::Keyboard(KeyPressed {

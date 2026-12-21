@@ -351,10 +351,8 @@ impl App {
     pub(super) fn load_lyrics(&mut self) -> Effect {
         let head = self.lyrics_head();
         let head = head.filter(|_| self.cfg.settings.lyrics_search);
-        let (running, done) = (&self.lyrics.head, &self.lyrics.done);
-        if head
-            .as_ref()
-            .is_some_and(|head| head == running || head == done)
+        if let Some(head) = &head
+            && (*head == self.lyrics.head || *head == self.lyrics.done)
         {
             return None;
         }
@@ -485,12 +483,8 @@ impl App {
             let mut old_marks = old_marks.split('\n');
             let [old_scan, old_play, old_rating] =
                 [(); 3].map(|()| old_marks.next().unwrap_or_default());
-            let data = async {
-                match old {
-                    Some(_) => Ok(None),
-                    None => s.everything().await.map(Some),
-                }
-            };
+            let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
+            let data = async { data.await.transpose() };
             let played = s.newer("play_date", "playDate", old_play, fresh);
             let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
             let (scan, data, (play, played), (rating, rated)) =
