@@ -533,16 +533,18 @@ impl App {
             artist.music_brainz_id = id;
         }
         self.cache.insert(key.clone(), (Instant::now(), page));
-        if key == "lib" && self.catalog.is_some() {
-            self.stars = Default::default();
-        }
-        let due = key == "lib" && self.index_due.is_some_and(|due| Instant::now() >= due);
-        let index = due.then(|| self.check_index()).flatten();
-        let pages = (key == "lib").then(|| self.refresh_pages(false));
+        let lib = (key == "lib").then(|| {
+            if self.catalog.is_some() {
+                self.stars = Default::default();
+            }
+            let due = self.index_due.is_some_and(|due| Instant::now() >= due);
+            let index = due.then(|| self.check_index()).flatten();
+            batch![index, self.refresh_pages(false)]
+        });
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
         let shown = key == self.key_of(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
-        batch![index, pages, banner, self.load_near()]
+        batch![lib.flatten(), banner, self.load_near()]
     }
 
     pub(super) fn trim_cache(&mut self) {
