@@ -1,11 +1,11 @@
 use super::*;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::*;
 use symphonia::core::errors::{Error, SeekErrorKind};
 use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
-use symphonia::core::io::{MediaSourceStream, ReadBytes, SeekBuffered};
+use symphonia::core::io::MediaSourceStream;
 use symphonia::core::units::Time;
 
 pub const CHUNK: usize = 512;
@@ -70,7 +70,7 @@ impl Source {
             http: io.1.clone(),
             url,
         };
-        let response = wait(remote.connect(!track.transcoded, &mut tasks))??;
+        let response = wait(remote.connect(!track.transcoded))??;
         let no_ranges = net.buffer().len.is_none();
         if no_ranges && !track.transcoded && at >= 1.0 {
             drop(response);
@@ -78,16 +78,19 @@ impl Source {
             return Source::try_open(track, io, at, net);
         }
         track.transcoded = no_ranges;
-        net.buffer().probed = Some(Vec::new());
-        tasks.spawn(remote.fetch(response));
-        let http = Http {
+        tasks.spawn(remote.clone().fetch(response));
+        let http = |tasks| Http {
             net: net.clone(),
             pos: 0,
             _tasks: Arc::new(tasks),
         };
-        let mut stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
-        let ogg = stream.read_quad_bytes().is_ok_and(|head| head == *b"OggS");
-        stream.seek_buffered(0);
+        let mut head = Vec::new();
+        http(JoinSet::new()).take(64).read_to_end(&mut head)?;
+        remote.fetch_tail(&head, &mut tasks);
+        let ogg = head.starts_with(b"OggS");
+        net.buffer().probed = Some(Vec::new());
+        let http = http(tasks);
+        let stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
         let mut demux: Box<dyn FormatReader> = if ogg {
             Box::new(Ogg::new(stream)?)
         } else {
