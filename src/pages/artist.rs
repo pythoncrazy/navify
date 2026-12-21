@@ -168,10 +168,8 @@ pub(super) fn discography(app: &App) -> Option<El<'_>> {
 }
 
 fn release_songs<'a>(app: &'a App, album: &Album) -> Option<&'a [Song]> {
-    let songs = app.data::<AlbumPage>(&format!("album:{}", album.id));
-    songs
-        .map(|(_, songs)| &songs[..])
-        .filter(|songs| !songs.is_empty())
+    let (_, songs) = app.data::<AlbumPage>(&format!("album:{}", album.id))?;
+    (!songs.is_empty()).then_some(songs)
 }
 
 fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {

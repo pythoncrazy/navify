@@ -272,9 +272,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let rows = found.enumerate();
             let rows = rows.map(|(n, found)| found_row(app, n, found, width));
             let list = container(down![16; top, Column::with_children(rows)]).width(width);
-            container(list)
-                .padding(Padding::new(PAD).top(0).left(left))
-                .into()
+            let around = Padding::new(PAD).top(0).left(left);
+            container(list).padding(around).into()
         }
     };
     Some(down![0; chips, body].width(Fill).into())
