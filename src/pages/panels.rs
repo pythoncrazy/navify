@@ -157,8 +157,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
     let play = place.map_or_else(again, Message::PlayQueue);
     let play = either(current, Message::Toggle, play);
     let hot = hovered(app, &tag);
-    let glyph = icon(play_icon(app, current), 20.0);
-    let over = hot.then(|| shade(glyph, 48.0, 4.0, play.clone()));
+    let over = hot.then(|| shade(icon(play_icon(app, current), 20.0), 48.0, 4.0, play.clone()));
     let art = stack![cover(app, &song.cover, 48.0, false), over];
     let remove = place.filter(|_| hot && !current);
     let remove = remove.map(|n| icon_btn(icon::X, 14.0, Message::RemoveFromQueue(n)));
@@ -256,26 +255,17 @@ pub fn queue_panel(app: &App) -> El<'_> {
         let songs: Vec<_> = recent(app).collect();
         let row = |n: usize| queue_row(app, songs[n], None, width);
         let none = || note("You did not play a track.", 14.0, 8);
-        down![0; queue_rows(app, 0.0, songs.len(), row), songs.is_empty().then(none)]
+        let empty = songs.is_empty() && !app.pending.contains("songs:recent#0");
+        down![0; queue_rows(app, 0.0, songs.len(), row), empty.then(none)]
     } else {
         queue_list(app, width)
     };
-    let row = |y: f32| (y / QUEUE_ROW) as usize;
-    let shown = row(app.side_at().get());
     let list = list.padding(Padding::new(8.0).top(0));
-    let list = scroll(list).id(SIDE).on_scroll(move |v| {
-        let offset = v.absolute_offset().y;
-        app.side_at().set(offset);
-        either(row(offset) == shown, Message::Noop, act(|_| {}))
-    });
-    down![0; head, list].into()
+    down![0; head, stepped(list, SIDE, app.side_at(), QUEUE_ROW)].into()
 }
 
 fn side_scroll<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
-    scroll(content).id(SIDE).on_scroll(|v| {
-        app.side_at().set(v.absolute_offset().y);
-        Message::Noop
-    })
+    stepped(content, SIDE, app.side_at(), f32::INFINITY)
 }
 
 fn queue_rows<'a>(app: &App, above: f32, count: usize, row: impl Fn(usize) -> El<'a>) -> El<'a> {

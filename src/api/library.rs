@@ -1,6 +1,4 @@
 use std::collections::HashSet;
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,7 +42,7 @@ fn native_query(kind: &str, sort: &str, start: usize, count: usize) -> Value {
         "_end": start + count,
     });
     if sort == "random" {
-        static SEED: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0));
+        static SEED: LazyLock<u64> = LazyLock::new(|| fastrand::u64(..));
         query["seed"] = SEED.to_string().into();
     }
     let only = match (sort, kind) {

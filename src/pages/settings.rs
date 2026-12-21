@@ -242,9 +242,12 @@ pub(super) fn settings(app: &App) -> El<'_> {
         if !contains(&format!("{} {}", server.name, server.url), &form.find) {
             continue;
         }
-        let address = format!("{}{DOT}{}", server.user, server.url);
-        let info = down![2; txt(&server.name, 14.0), sub(address, 14.0)];
         let is_active = app.cfg.active.as_ref() == Some(&server.id);
+        let pill_w = theme::width("Log out", 14.0, Bold) + 2.0 * theme::PILL_X + 16.0;
+        let room = (app.pane_w() - 64.0).min(836.0) - either(is_active, pill_w, 0.0);
+        let address = format!("{}{DOT}{}", server.user, server.url);
+        let address = ell(address, room, 14.0, Normal).color(SUB);
+        let info = down![2; ell(&*server.name, room, 14.0, Medium), address];
         let log_out = is_active.then(|| pill("Log out", Message::LogOut));
         form.push(across![0; info.width(Fill), log_out].height(56));
     }
@@ -309,8 +312,7 @@ pub fn login(app: &App) -> El<'_> {
     });
     let flip = || act(|a| a.login.remember = !a.login.remember);
     let switch = theme::switch(login.remember, flip());
-    let remember = across![12; switch, txt("Remember password", 14.0)];
-    let remember = btn(remember, flip());
+    let remember = btn(across![12; switch, txt("Remember password", 14.0)], flip());
     let submit = (!login.busy).then(|| task(App::submit_login));
     let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
     let label = label.color(BG).center().width(Fill);

@@ -538,6 +538,11 @@ impl App {
         if let (Some(lib), Some(catalog)) = (lib, &mut self.catalog) {
             catalog.likes = Some([ARTIST, ALBUM, SONG].map(|kind| lib.ids(kind)));
         }
+        if let Some(new) = self.known_data("home").filter(|_| new_catalog) {
+            let new = new.downcast_ref::<Home>().expect("home lists");
+            let new = (new[1].clone(), new[3].clone());
+            self.edit::<Home>("home", |home| (home[1], home[3]) = new);
+        }
         self.cache.retain(|key, (_, page)| {
             if self.dirty.contains_key(key) {
                 return true;

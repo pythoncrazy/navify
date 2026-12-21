@@ -1393,7 +1393,7 @@ async fn shuffle_keeps_the_current_song() {
     assert!(playing(&a) == "a" && !a.playing && a.position == 0.0);
     assert_eq!(a.title(), "Navify");
     let _ = a.update(Message::Toggle);
-    assert!(a.playing && a.title().starts_with("a "));
+    assert!(a.playing && a.title() == "a");
     let _ = a.update(play("abcd", 0));
     a.queue_drag = Some((1, 3));
     let _ = a.drop_queue_row();
@@ -3776,6 +3776,31 @@ async fn the_cover_of_all_albums_in_your_library_opens_the_page() {
 }
 
 #[tokio::test]
+async fn the_play_button_of_the_paused_list_in_your_library_resumes_it() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![playlist("p", "")], vec![]));
+    put(&mut a, "home", Home::default());
+    (a.queue, a.queue_page, a.playing) = (songs("a").into(), "playlist:p".into(), false);
+    a.hover = Some("lib:playlist:p".into());
+    let mut ui = window_ui(&a);
+    let (_, name) = text_with(&mut ui, "Mix");
+    let position = iced::Point::new(name.x - 36.0, name.center_y());
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        !messages.iter().any(|m| matches!(m, Message::PlayPage(..))),
+        "restarts"
+    );
+    assert!(
+        messages.iter().any(|m| matches!(m, Message::Toggle)),
+        "resumes"
+    );
+}
+
+#[tokio::test]
 async fn the_genres_from_the_server_are_in_name_order_as_from_the_index() {
     let url = serve(|_| {
         let genres = json!([{"value": "Pop"}, {"value": "rock"}, {"value": "Jazz"}]);
@@ -4966,4 +4991,205 @@ async fn the_queue_filter_does_not_remove_a_radio_station() {
 
 fn queue_message(songs: Vec<Song>, next: bool) -> Message {
     task(move |a| a.add_to_queue(songs.clone(), next))
+}
+
+#[test]
+fn a_shortcut_for_the_hidden_page_leaves_full_screen() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    put(&mut a, "lib", lib(vec![], songs("ab")));
+    for (route, combo) in [("settings", "C+F"), ("home", "C+Alt+F"), ("search", "C+L")] {
+        a.route = route.into();
+        let _ = a.set_full(true);
+        let _ = a.update(key(combo));
+        assert!(!a.full, "{combo}");
+    }
+    a.route = "liked".into();
+    a.pick("liked".into(), 1, Modifiers::empty());
+    let _ = a.set_full(true);
+    assert!(a.selection.is_none());
+    let _ = a.update(key("C+A"));
+    assert!(!a.full && a.picked.len() == 2);
+}
+
+#[test]
+fn a_pointer_on_a_home_tile_does_not_ask_for_its_large_cover_at_once() {
+    let mut a = test_app();
+    let album = |id: &str| item::<Album>(json!({"id": id, "coverArt": format!("c{id}")}));
+    put(
+        &mut a,
+        "home",
+        [vec![album("a"), album("b")], vec![], vec![], vec![]],
+    );
+    (a.route, a.hover) = ("home".into(), Some("tile:album:b".into()));
+    drop(a.view(iced::window::Id::unique()));
+    let large = |a: &App, id: &str| a.covers.frame.borrow().contains(&(id.into(), LARGE));
+    assert!(
+        large(&a, "ca") && !large(&a, "cb"),
+        "{:?}",
+        a.covers.frame.borrow()
+    );
+}
+
+#[test]
+fn a_new_index_gives_home_the_random_and_new_albums_of_the_index() {
+    let mut a = test_app();
+    put(
+        &mut a,
+        "home",
+        [albums(0..2), albums(5..7), albums(0..1), albums(7..9)],
+    );
+    a.catalog = catalog(albums(0..30), vec![]);
+    let _ = a.refresh_pages(true);
+    let c = a.catalog.as_ref().expect("an index");
+    let home = a.data::<Home>("home").expect("home");
+    let names = |albums: &[Album]| albums.iter().map(|a| a.id.to_string()).collect::<Vec<_>>();
+    let index = |key| {
+        let order = c.order(key).expect("an order");
+        let albums = order.iter().take(12).map(|&i| c.data.1[i as usize].clone());
+        names(&albums.collect::<Vec<_>>())
+    };
+    assert_eq!(names(&home[3]), index("albums:random"));
+    assert_eq!(names(&home[1]), index("albums:newest"));
+    assert_eq!(names(&home[0]), ["0", "1"]);
+}
+
+#[tokio::test]
+async fn full_screen_ends_when_the_window_manager_ends_it() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream, window::Action as W};
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let _ = a.set_full(true);
+    let _ = a.resized(1600.0, 900.0, false);
+    for mode in [window::Mode::Fullscreen, window::Mode::Windowed] {
+        let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
+        let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("a task");
+        while let Some(action) = actions.next().await {
+            match action {
+                Action::Window(W::GetMode(_, reply)) => drop(reply.send(mode)),
+                Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+                Action::Output(m) => drop(a.update(m)),
+                _ => {}
+            }
+        }
+        assert_eq!(a.full, mode == window::Mode::Fullscreen);
+    }
+    assert_eq!(a.cfg.settings.window, (900.0, 600.0));
+}
+
+#[tokio::test]
+async fn a_click_on_a_lyric_line_plays_from_that_line() {
+    let _input = INPUT.lock().await;
+    let mut a = player_app();
+    let _ = a.update(Message::Play(songs("a"), 0, String::new(), 0.0));
+    let _ = a.update(Message::Toggle);
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let lyrics = crate::api::Lyrics {
+        synced: true,
+        offset: 0,
+        lines: vec![
+            (Some(1000), "First line".into()),
+            (Some(9000), "Second line".into()),
+        ],
+    };
+    loaded(&mut a, "lyrics:a", vec![lyrics]);
+    assert!(!a.playing);
+    let mut ui = window_ui(&a);
+    let position = text_with(&mut ui, "Second line").1.center();
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    let messages: Vec<_> = ui.into_messages().collect();
+    messages.into_iter().for_each(|m| drop(a.update(m)));
+    assert!(a.playing && a.position == 9.0, "{}", a.position);
+}
+
+#[test]
+fn a_long_server_address_stays_clear_of_the_log_out_button() {
+    use iced::font::Weight::{Medium, Normal};
+    let mut a = test_app();
+    let server = Server {
+        id: "x".into(),
+        name: "Music server of the family in the house at the lake".into(),
+        url: "https://music.a-very-long-host-name-for-a-server.example.com:4533".into(),
+        user: "listener".into(),
+        ..Default::default()
+    };
+    (a.cfg.servers, a.cfg.active) = (vec![server], Some("x".into()));
+    a.cfg.settings.window = (800.0, 600.0);
+    a.route = "settings".into();
+    let mut ui = window_ui(&a);
+    let (_, address) = text_with(&mut ui, "listener");
+    let log_out = ui.find(|found: iced_test::selector::Candidate<'_>| match found {
+        iced_test::selector::Candidate::Text {
+            content, bounds, ..
+        } if content == "Log out" && (bounds.y - address.y).abs() < 40.0 => Some(bounds),
+        _ => None,
+    });
+    let log_out = log_out.expect("a Log out button");
+    for (start, weight) in [("Music server", Medium), ("listener", Normal)] {
+        let (content, text) = text_with(&mut ui, start);
+        let right = text.x + crate::theme::width(&content, 14.0, weight);
+        assert!(
+            right <= log_out.x - 16.0 && text.height < 20.0,
+            "{content} {text:?}"
+        );
+    }
+}
+
+#[test]
+fn the_window_title_of_a_station_has_no_empty_artist() {
+    let mut a = test_app();
+    let station = Song {
+        url: "http://radio.example/live".into(),
+        ..song("Radio X")
+    };
+    (a.queue, a.playing) = (vec![station].into(), true);
+    assert_eq!(a.title(), "Radio X");
+    a.queue = vec![Song {
+        artist: "Band".into(),
+        ..song("Hit")
+    }]
+    .into();
+    assert_eq!(a.title(), "Hit \u{2022} Band");
+}
+
+#[test]
+fn the_radio_page_tells_when_the_server_has_no_stations() {
+    let mut a = test_app();
+    let _ = a.update(Message::Nav("radio".into()));
+    put(&mut a, "radio", Vec::<Song>::new());
+    assert!(
+        window_ui(&a)
+            .find("The server has no radio stations.")
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn add_to_queue_adds_all_songs_of_a_filtered_playlist() {
+    let mut a = index_app();
+    let find = act(|a| (a.playlist_search, a.playlist_sort) = (Some("a".into()), 17));
+    assert_eq!(
+        rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
+        "bb"
+    );
+    let _ = a.update(Message::PlayPage(MIX.into(), 2));
+    assert_eq!(queue(&a), "bab");
+}
+
+#[test]
+fn the_recently_played_tab_does_not_say_that_it_is_empty_while_it_loads() {
+    let mut a = server_app("http://127.0.0.1:9".into(), true);
+    let _ = a.update(Message::Panel(panel::QUEUE));
+    let _ = a.update(task(|a| {
+        a.recent_tab = true;
+        a.panel_changed()
+    }));
+    assert!(a.pending.contains("songs:recent#0"));
+    assert!(window_ui(&a).find("You did not play a track.").is_err());
+    loaded(&mut a, "songs:recent", (Vec::<Song>::new(), 0usize));
+    assert!(window_ui(&a).find("You did not play a track.").is_ok());
 }

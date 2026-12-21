@@ -405,9 +405,10 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
     let tiles: Vec<Tile> = tiles.collect();
     let hot = app.hover.as_deref().and_then(|h| h.strip_prefix("tile:"));
+    let first = recent.first().map_or(GREY, |a| head_color(app, &a.cover));
     let color = match tiles.iter().find(|(.., route)| Some(route.as_str()) == hot) {
-        Some((_, id, ..)) => id.map_or(LIKED, |id| head_color(app, id)),
-        None => recent.first().map_or(GREY, |a| head_color(app, &a.cover)),
+        Some((_, id, ..)) => id.map_or(LIKED, |id| app.covers.color(id).unwrap_or(GREY)),
+        None => first,
     };
     let (per_line, size, gap) = home_tiles(app);
     let line_count = tiles.len().div_ceil(per_line);

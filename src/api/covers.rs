@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail, ensure};
@@ -19,18 +19,13 @@ impl Session {
     }
 
     pub async fn cover(&self, key: &str, size: u32) -> Result<Bytes> {
-        type Loads = Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>;
+        type Loads = Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
         static LOADS: LazyLock<Loads> = LazyLock::new(Default::default);
         let file = self.cover_file(key, size);
         let load = {
             let mut loads = LOADS.lock().expect("cover loads");
-            loads.retain(|_, load| load.strong_count() > 0);
-            let load = loads.entry(file.clone()).or_default();
-            load.upgrade().unwrap_or_else(|| {
-                let new = Arc::default();
-                *load = Arc::downgrade(&new);
-                new
-            })
+            loads.retain(|_, load| Arc::strong_count(load) > 1);
+            loads.entry(file.clone()).or_default().clone()
         };
         let _turn = load.lock().await;
         if let Some(saved) = fs::read(&file).await.ok().filter(|s| !s.is_empty()) {

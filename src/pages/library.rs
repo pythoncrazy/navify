@@ -37,7 +37,6 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
         kind: "Profile",
         title: user,
         meta: sub(count, 14.0).color(TEXT).into(),
-        note: "",
         color: initial(user).1,
         tools: vec![tip(settings, "Go to settings", Top)],
     };
@@ -119,6 +118,8 @@ pub(super) fn folders(app: &App) -> El<'_> {
         line(icon::RADIO, &song.title, &song.url, play)
     });
     let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(HEADER_TOP));
-    let list = container(list).padding(Padding::new(PAD).top(0));
+    let none =
+        (count == 0 && key == "radio").then(|| sub("The server has no radio stations.", 16.0));
+    let list = container(down![0; list, none]).padding(Padding::new(PAD).top(0));
     down![0; title.width(Fill).height(DIR_Y), list].into()
 }

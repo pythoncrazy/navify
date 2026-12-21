@@ -168,10 +168,8 @@ pub(super) fn discography(app: &App) -> Option<El<'_>> {
 }
 
 fn release_songs<'a>(app: &'a App, album: &Album) -> Option<&'a [Song]> {
-    let songs = app.data::<AlbumPage>(&format!("album:{}", album.id));
-    songs
-        .map(|(_, songs)| &songs[..])
-        .filter(|songs| !songs.is_empty())
+    let (_, songs) = app.data::<AlbumPage>(&format!("album:{}", album.id))?;
+    (!songs.is_empty()).then_some(songs)
 }
 
 fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
@@ -282,8 +280,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
 fn about_card<'a>(app: &'a App, artist: &'a Artist, biography: &str) -> El<'a> {
     let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
     let aspect = (width / (ABOUT_HEIGHT / 10.0)).round();
-    let key = format!("b{aspect}:{}", artist.cover);
-    let photo = app.image(&key, LARGE);
+    let photo = app.image(&format!("b{aspect}:{}", artist.cover), LARGE);
     let photo = photo.map(|handle| wide_photo(handle, ABOUT_HEIGHT, 8.0));
     let shadow = theme::gradient(PI, CLEAR, BG.scale_alpha(0.7));
     let plays = fmt_n(artist.play_count as usize);
@@ -335,7 +332,6 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
         kind: "",
         title: &artist.name,
         meta: sub(counts.join(DOT), 14.0).color(TEXT).into(),
-        note: "",
         color: head_color(app, banner.as_deref().unwrap_or(&artist.cover)),
         tools: vec![follow, dots(format!("artist:{}", artist.id))],
     };

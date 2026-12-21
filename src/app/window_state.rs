@@ -96,7 +96,14 @@ impl App {
             E::Resized(size) => {
                 let resize =
                     move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
-                return Some(window::is_maximized(id).map(resize));
+                let left = |mode| {
+                    task(move |a| {
+                        let left = a.full && mode != Mode::Fullscreen;
+                        left.then(|| a.set_full(false)).flatten()
+                    })
+                };
+                let left = window::mode(id).map(left);
+                return Some(left.chain(window::is_maximized(id).map(resize)));
             }
             _ => {}
         }
@@ -198,6 +205,9 @@ impl App {
 
     pub fn set_full(&mut self, on: bool) -> Effect {
         self.full = on;
+        if on {
+            self.deselect();
+        }
         self.window.size.take_if(|_| !on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
         let lists = (!on).then(|| Task::batch([self.keep_scrolls(), self.about()]));

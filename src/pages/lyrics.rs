@@ -72,7 +72,10 @@ pub(super) fn lyrics(app: &App) -> El<'_> {
         let words = words.align_x(either(natural, text::Alignment::Default, align.into()));
         let ms = time.filter(|_| synced).map(|t| line_ms(app, lyrics, t));
         let words: El = match ms {
-            Some(ms) => link_btn(words, color, Message::Seek(ms.max(0) as f32 / 1000.0)).into(),
+            Some(ms) => {
+                let at = Some(ms.max(0) as f32 / 1000.0);
+                link_btn(words, color, task(move |a| a.play_here(at))).into()
+            }
             None => words.color(color).into(),
         };
         let words = match n == line.unwrap_or(0) {
