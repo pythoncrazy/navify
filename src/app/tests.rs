@@ -5297,3 +5297,31 @@ async fn enter_plays_nothing_after_a_control_click_clears_the_selection() {
     send(&mut a, [key("Enter")]);
     assert!(a.queue.is_empty());
 }
+
+#[test]
+fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 800.0);
+    let route = "discography:ar";
+    let _ = a.update(Message::Nav(route.into()));
+    let album: Album = item(json!({"id": "al", "name": "Long", "songCount": 40}));
+    put(
+        &mut a,
+        "artist:ar",
+        (item::<Artist>(json!({"id": "ar"})), vec![album.clone()]),
+    );
+    let tracks: Vec<Song> = (0..40).map(|n| song(&format!("s{n}"))).collect();
+    put(&mut a, "album:al", (album, tracks));
+    let _ = a.update(act(|a| a.pick("album:al".into(), 0, Modifiers::empty())));
+    let down = || Message::Arrow(false, Modifiers::empty());
+    send(&mut a, [(); 30].map(|()| down()));
+    let (offset, height) = a.scroll();
+    assert!(offset > 0.0 && offset == a.at.get(), "{offset}");
+    let first = a.scroll();
+    send(&mut a, [down()]);
+    let step = a.scroll().0 - first.0;
+    assert!(step > 0.0 && step <= a.row_h(), "{step}");
+    let up = || Message::Arrow(true, Modifiers::empty());
+    send(&mut a, [(); 31].map(|()| up()));
+    assert!(a.scroll().0 < offset - height / 2.0, "{:?}", a.scroll());
+}

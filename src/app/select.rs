@@ -93,18 +93,16 @@ impl App {
         };
         let row = next.unwrap_or(row);
         self.pick(key.clone(), row, mods);
-        if key != self.route {
-            return None;
-        }
-        let next_page = self.next_offset(&key);
-        let next_page = next_page.filter(|&loaded| row + LOAD_AHEAD >= loaded);
-        let more = next_page.and_then(|offset| self.request(&key, offset));
-        let headers = self.disc_headers(&key);
-        let headers = headers.map_or(0, |h| h.partition_point(|&(_, first)| first <= row));
         let list = match key.split(':').next() {
+            _ if key != self.route => crate::pages::release_top(self, &key)?,
             Some("folder") => crate::pages::DIR_Y,
             _ => crate::pages::list_y(self),
         };
+        let next_page = self.next_offset(&key);
+        let next_page = next_page.filter(|&loaded| row + LOAD_AHEAD >= loaded);
+        let more = next_page.and_then(|offset| self.request(&key, offset));
+        let headers = self.disc_headers(&self.route);
+        let headers = headers.map_or(0, |h| h.partition_point(|&(_, first)| first <= row));
         let top = list + (row + headers) as f32 * self.row_h();
         let bottom = top + self.row_h();
         let (offset, height) = (self.at.get(), self.scroll().1);
@@ -113,7 +111,7 @@ impl App {
             _ if bottom > offset + height => (bottom - height).max(0.0),
             _ => return more,
         };
-        self.scrolls.insert(key, (target, height));
+        self.scrolls.insert(self.route.clone(), (target, height));
         batch![more, self.scroll_to(target)]
     }
 }
