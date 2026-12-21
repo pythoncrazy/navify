@@ -3289,6 +3289,22 @@ fn a_menu_and_its_submenu_stay_in_a_small_window() {
 }
 
 #[test]
+fn the_volume_bar_stays_in_a_narrow_window_at_a_large_zoom() {
+    use crate::theme::icon::{FULL, VOL2};
+    for zoom in [1.0, 1.25, 1.5] {
+        let mut a = test_app();
+        (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), zoom);
+        (a.queue, a.index, a.volume) = (songs("a").into(), 0, 0.8);
+        let mut ui = window_ui(&a);
+        let mut at = |glyph: char| ui.find(glyph.to_string()).expect("a button").bounds();
+        let (mute, full) = (at(VOL2), at(FULL));
+        let bar = full.x - mute.x - 32.0 - 8.0;
+        assert!(bar >= 16.0, "{zoom} {mute:?} {full:?}");
+        assert!(full.x + 24.0 <= a.view_size().0 - 8.0, "{zoom} {full:?}");
+    }
+}
+
+#[test]
 fn a_long_device_name_stays_in_the_connect_panel() {
     use iced_test::selector::Candidate;
     let mut a = test_app();

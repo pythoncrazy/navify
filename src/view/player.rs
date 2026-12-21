@@ -122,7 +122,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let mute = either(app.muted, "Unmute", "Mute");
     let mute = bar_btn(glyph(speaker), false, mute, act(|a| a.muted = !a.muted));
     let volume = slider(0.0..=1.0, volume, Message::Volume).step(0.01f32);
-    let volume = volume.width(free.min(93.0)).style(theme::seek);
+    let volume = volume.width(free.clamp(16.0, 93.0)).style(theme::seek);
     let volume = mouse_area(volume).on_scroll(|delta| match delta {
         ScrollDelta::Lines { y, .. } => Message::Step(true, y.clamp(-1.0, 1.0)),
         ScrollDelta::Pixels { y, .. } => Message::Step(true, y.clamp(-60.0, 60.0) / 60.0),
