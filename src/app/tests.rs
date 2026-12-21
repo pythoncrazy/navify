@@ -6025,3 +6025,16 @@ fn the_song_details_show_the_artist_of_a_plain_subsonic_song() {
     let mut ui = window_ui(&a);
     assert!(ui.find("Ann").is_ok());
 }
+
+#[test]
+fn a_library_search_with_no_match_says_so() {
+    let mut a = test_app();
+    put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
+    put(&mut a, "lib", lib(vec![playlist("a", "c")], vec![]));
+    a.library_search = Some("Zed".into());
+    let mut ui = window_ui(&a);
+    assert!(
+        ui.find("No item in Your Library matches \u{201c}Zed\u{201d}.")
+            .is_ok()
+    );
+}

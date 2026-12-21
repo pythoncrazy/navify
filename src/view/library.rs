@@ -202,11 +202,9 @@ fn lib_tools(app: &App) -> El<'_> {
 }
 
 fn lib_list(app: &App) -> El<'_> {
-    let find = app
-        .library_search
-        .as_deref()
-        .filter(|_| !app.library_is_narrow());
-    let find = find.unwrap_or("").to_lowercase();
+    let typed = app.library_search.as_deref();
+    let typed = typed.filter(|t| !t.is_empty() && !app.library_is_narrow());
+    let find = typed.unwrap_or("").to_lowercase();
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
     let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
@@ -238,6 +236,10 @@ fn lib_list(app: &App) -> El<'_> {
         lib_item(app, art, name, "Library".into(), route.into())
     };
     let total = pins.len() + order.len();
+    if let Some(typed) = typed.filter(|_| total == 0 && lib.is_some()) {
+        let none = format!("No item in Your Library matches \u{201c}{typed}\u{201d}.");
+        return container(sub(none, 14.0)).padding(8).into();
+    }
     let shown = (app.lib_scroll.get(), app.view_size().1);
     let list = pages::long_list(shown, height, total.div_ceil(columns), 6, |line| {
         let cells = (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
