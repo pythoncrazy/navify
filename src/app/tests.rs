@@ -6453,3 +6453,27 @@ async fn a_play_after_a_held_load_with_no_songs_plays_at_once() {
     let _ = a.update(Message::Play(songs("cd"), 0, "t".into(), 0.0));
     assert!(playing(&a) == "c" && a.playing);
 }
+
+#[tokio::test]
+async fn a_recently_played_row_keeps_its_hover_tag_after_a_reload() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    (a.panel, a.recent_tab, a.cfg.settings.window) = (panel::QUEUE, true, (1280.0, 800.0));
+    let mut tags = Vec::new();
+    for _ in 0..2 {
+        put(
+            &mut a,
+            "songs:recent",
+            (vec![song("first"), song("second")], 2usize),
+        );
+        a.hover = None;
+        let mut ui = window_ui(&a);
+        let position = text_with(&mut ui, "second").1.center();
+        ui.point_at(position);
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+        ui.simulate([moved]);
+        ui.into_messages().for_each(|m| drop(a.update(m)));
+        tags.push(a.hover.clone().expect("a lit row"));
+    }
+    assert_eq!(tags[0], tags[1]);
+}
