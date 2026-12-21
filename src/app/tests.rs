@@ -4145,3 +4145,25 @@ async fn a_maximized_window_keeps_its_size_after_a_server_change() {
     let _ = a.update(Message::UseServer("x".into()));
     assert_eq!(a.window.size, Some((2560.0, 1400.0)));
 }
+
+#[tokio::test]
+async fn an_index_check_after_the_lyrics_load_does_not_read_the_file_again() {
+    let _disk = DISK.lock().await;
+    let url = serve(|head| {
+        let lyrics = json!([{"line": [{"value": "Hello"}]}]).to_string();
+        let rows = either(
+            head.contains("_start=0"),
+            json!([{"id": "a", "lyrics": lyrics}]),
+            json!([]),
+        );
+        ("200 OK", rows.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("S\n\n".into(), (vec![], vec![], songs("a"))));
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
+    assert!(a.load_lyrics().is_none());
+    a.catalog = Some(Catalog::new("T\n\n".into(), (vec![], vec![], songs("a"))));
+    assert!(a.load_lyrics().is_some());
+}

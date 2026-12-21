@@ -41,6 +41,7 @@ pub struct LyricsLoad {
     pub status: String,
     turn: u64,
     pub(super) head: String,
+    pub(super) done: String,
 }
 
 pub(crate) struct Catalog {
@@ -350,11 +351,15 @@ impl App {
     pub(super) fn load_lyrics(&mut self) -> Effect {
         let head = self.lyrics_head();
         let head = head.filter(|_| self.cfg.settings.lyrics_search);
-        if head.as_ref() == Some(&self.lyrics.head) {
+        let (running, done) = (&self.lyrics.head, &self.lyrics.done);
+        if head
+            .as_ref()
+            .is_some_and(|head| head == running || head == done)
+        {
             return None;
         }
         self.lyrics.turn += 1;
-        self.lyrics.head = head.clone().unwrap_or_default();
+        (self.lyrics.head, self.lyrics.done) = (head.clone().unwrap_or_default(), String::new());
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.turn);
         let drop_parts = || {
             let dir = crate::api::cache_dir("");
@@ -390,7 +395,7 @@ impl App {
 
     fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
-        self.lyrics.head.clear();
+        self.lyrics.done = std::mem::take(&mut self.lyrics.head);
         self.cache.retain(|key, _| !key.starts_with("words:"));
         Some(self.request_all(self.page_keys()))
     }

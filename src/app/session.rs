@@ -212,7 +212,7 @@ impl App {
         clear!(stars, ratings, writes, busy, dirty);
         clear!(cache, seeds, stale, pending, asked, outdated, covers, warm);
         clear!(catalog, index_due, prefetch, home_wait, renewal);
-        (self.lyrics.status, self.lyrics.head) = Default::default();
+        (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
         clear!(sidebar, disc_order, shelf, headers);
         clear!(route, history, history_at, scrolls, panel, full);
         clear!(menu, modal, recording, hover, selection, picked);

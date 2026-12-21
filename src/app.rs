@@ -479,7 +479,7 @@ impl App {
             }
         };
         let lyrics = task(|a| {
-            a.lyrics.head.clear();
+            (a.lyrics.head, a.lyrics.done) = Default::default();
             a.load_lyrics()
         });
         let size = self.cache_size(None).chain(Task::done(lyrics));
