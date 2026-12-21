@@ -5053,3 +5053,28 @@ fn a_new_index_gives_home_the_random_and_new_albums_of_the_index() {
     assert_eq!(names(&home[1]), index("albums:newest"));
     assert_eq!(names(&home[0]), ["0", "1"]);
 }
+
+#[tokio::test]
+async fn full_screen_ends_when_the_window_manager_ends_it() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream, window::Action as W};
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let _ = a.set_full(true);
+    let _ = a.resized(1600.0, 900.0, false);
+    for mode in [window::Mode::Fullscreen, window::Mode::Windowed] {
+        let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
+        let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("a task");
+        while let Some(action) = actions.next().await {
+            match action {
+                Action::Window(W::GetMode(_, reply)) => drop(reply.send(mode)),
+                Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+                Action::Output(m) => drop(a.update(m)),
+                _ => {}
+            }
+        }
+        assert_eq!(a.full, mode == window::Mode::Fullscreen);
+    }
+    assert_eq!(a.cfg.settings.window, (900.0, 600.0));
+}

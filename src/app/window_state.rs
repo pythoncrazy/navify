@@ -96,7 +96,14 @@ impl App {
             E::Resized(size) => {
                 let resize =
                     move |maximized| task(move |a| a.resized(size.width, size.height, maximized));
-                return Some(window::is_maximized(id).map(resize));
+                let left = |mode| {
+                    task(move |a| {
+                        let left = a.full && mode != Mode::Fullscreen;
+                        left.then(|| a.set_full(false)).flatten()
+                    })
+                };
+                let left = window::mode(id).map(left);
+                return Some(left.chain(window::is_maximized(id).map(resize)));
             }
             _ => {}
         }
