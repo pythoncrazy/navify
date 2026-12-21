@@ -83,26 +83,33 @@ struct Speaker {
 }
 
 impl Speaker {
+    fn drop_stale(&mut self, out: &mut [f32], flush_to: u64) -> usize {
+        let stale = flush_to.saturating_sub(self.read) as usize;
+        if stale == 0 {
+            return 0;
+        }
+        let old = self.samples.read_chunk(stale.min(self.samples.slots()));
+        let old = old.expect("samples in the ring buffer");
+        let mut cut = 0;
+        if self.gap == 0 {
+            let old = old.as_slices().0;
+            cut = old.len().min(out.len()).min(self.rate as usize / 100) & !1;
+            for (i, (out, old)) in out[..cut].iter_mut().zip(old).enumerate() {
+                *out = old * self.volume * (1.0 - (i / 2 * 2) as f32 / cut as f32);
+            }
+        }
+        self.volume = 0.0;
+        self.read += old.len() as u64;
+        old.commit_all();
+        cut
+    }
+
     fn fill(&mut self, out: &mut [f32], delay: Duration) {
         let period = out.len() as u64;
         let lag = (delay.as_secs_f64() * f64::from(self.rate)) as u64 * 2 + period;
         let (before, quarter_second) = (self.read, self.rate as usize / 2);
         let flush_to = self.shared.flush_to.load(Relaxed);
-        let (stale, mut cut) = (flush_to.saturating_sub(self.read) as usize, 0);
-        if stale > 0 {
-            let old = self.samples.read_chunk(stale.min(self.samples.slots()));
-            let old = old.expect("samples in the ring buffer");
-            if self.gap == 0 {
-                let old = old.as_slices().0;
-                cut = old.len().min(out.len()).min(self.rate as usize / 100) & !1;
-                for (i, (out, old)) in out[..cut].iter_mut().zip(old).enumerate() {
-                    *out = old * self.volume * (1.0 - (i / 2 * 2) as f32 / cut as f32);
-                }
-            }
-            self.volume = 0.0;
-            self.read += old.len() as u64;
-            old.commit_all();
-        }
+        let cut = self.drop_stale(out, flush_to);
         self.gap += period;
         let out = &mut out[cut..];
 
