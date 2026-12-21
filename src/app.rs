@@ -588,6 +588,9 @@ impl App {
                 self.show()
             }
             Message::Warm(route) => self.warm_page(route),
+            Message::Panel(_) if !self.side_room() => {
+                Some(self.toast("The window is too narrow for this panel."))
+            }
             Message::Panel(panel) => {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);

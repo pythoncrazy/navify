@@ -6000,3 +6000,15 @@ fn a_collapsed_library_shows_the_items_that_its_hidden_search_text_does_not_matc
     );
     assert!(shown.is_ok());
 }
+
+#[test]
+fn a_panel_key_in_a_narrow_window_tells_the_user_why_no_panel_shows() {
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.1);
+    drop(a.update(Message::Panel(panel::QUEUE)));
+    assert_eq!(a.side(), 0);
+    let toast = a.toast.as_ref().map(|(_, text)| text.as_str());
+    assert_eq!(toast, Some("The window is too narrow for this panel."));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Show Now Playing view").is_err());
+}

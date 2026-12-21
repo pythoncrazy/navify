@@ -82,9 +82,12 @@ impl App {
         self.cfg.settings.panels.1
     }
 
+    pub fn side_room(&self) -> bool {
+        self.view_size().0 - 24.0 - 72.0 - 8.0 - self.right_w() >= 360.0
+    }
+
     pub fn side(&self) -> u8 {
-        let page = self.view_size().0 - 24.0 - 72.0 - 8.0 - self.right_w();
-        either(page < 360.0, 0, self.panel)
+        either(self.side_room(), self.panel, 0)
     }
 
     fn panel_space(&self) -> f32 {

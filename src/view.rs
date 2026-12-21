@@ -484,7 +484,9 @@ fn panels(app: &App) -> Row<'_, Message> {
         panel::ADD => pages::add_panel(app),
         _ => {
             let show = icon_btn(icon::LEFT, 16.0, Message::Panel(panel::PLAYING));
-            let show = (app.panel == 0).then(|| tip(show, "Show Now Playing view", Left));
+            let show = app
+                .side_room()
+                .then(|| tip(show, "Show Now Playing view", Left));
             return panels
                 .push(gap())
                 .push(container(show).center_x(40).center_y(Fill));
