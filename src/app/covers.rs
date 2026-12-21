@@ -164,7 +164,7 @@ fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Ve
 
 pub(super) fn decode(
     raw: Bytes,
-    key: &str,
+    id: &str,
     size: u32,
     color: Option<Color>,
     file: &Path,
@@ -172,10 +172,10 @@ pub(super) fn decode(
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     static SCALED: Mutex<Vec<(u64, Decoded)>> = Mutex::new(Vec::new());
     let paint = color.is_none() && size >= LARGE;
-    let round = key.starts_with("o:");
-    let (size, aspect) = match crate::api::crop(key) {
+    let round = id.starts_with("o:");
+    let (size, aspect) = match crate::api::crop(id) {
         Some((tenths, _)) => (BANNER, Some(tenths / 10.0)),
-        None => (size, key.starts_with("w:").then_some(5.0 / 3.0)),
+        None => (size, id.starts_with("w:").then_some(5.0 / 3.0)),
     };
     let plain = aspect.is_none() && !round;
     let reader = || ImageReader::new(Cursor::new(&raw)).with_guessed_format();
@@ -309,16 +309,16 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
 async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
     let (files, mut missing, s) = off(move || {
         let (mut files, mut missing) = (Vec::new(), Vec::new());
-        for (key, visible) in wanted {
-            let file = larger_first(key.1).find_map(|size| {
-                let raw = std::fs::read(s.cover_file(&key.0, size)).ok()?;
-                (!raw.is_empty()).then_some((size, raw))
+        for ((id, size), visible) in wanted {
+            let file = larger_first(size).find_map(|found| {
+                let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
+                (!raw.is_empty()).then_some((found, raw))
             });
             let found = file.as_ref().map_or(0, |file| file.0);
-            let id = (key.0.clone(), found.min(key.1));
-            files.extend(file.map(|(_, raw)| (id, Ok(raw.into()))));
-            if found < key.1 {
-                missing.push((key, visible));
+            let key = (id.clone(), found.min(size));
+            files.extend(file.map(|(_, raw)| (key, Ok(raw.into()))));
+            if found < size {
+                missing.push(((id, size), visible));
             }
         }
         (files, missing, s)
