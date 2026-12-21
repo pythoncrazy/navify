@@ -390,16 +390,16 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
     let rows = items.len() - lines + usize::from(find.is_some());
     let height = rows as f32 * ROW + lines as f32 + AROUND;
     let height = either(level == MAIN, height, height.min(400.0));
-    let mut top = 0.0;
-    let rows = items.into_iter().map(|item| {
+    let (mut top, mut list) = (0.0, Column::new());
+    for item in items {
         let Some(item) = item else {
             top += 1.0;
-            return rule();
+            list = list.push(rule());
+            continue;
         };
-        let at = top;
+        let (at, opens) = (top, item.opens);
         top += ROW;
         let room = width - 36.0 - signs(&item);
-        let opens = item.opens;
         let label = ell(item.label, room, 14.0, Medium).width(Fill);
         let sign = item.glyph.map(|glyph| match glyph {
             theme::fill::HEART => liked_art(16.0),
@@ -414,12 +414,12 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items) -> MenuPanel<'a> {
         });
         let message = either(opens > MAIN, enter.clone(), item.message);
         let entry = entry(across![12; first, label, last, arrow], message, ROW);
-        match level {
-            MAIN => mouse_area(entry).on_enter(enter).into(),
-            _ => entry,
-        }
-    });
-    let list = scroll(Column::with_children(rows));
+        list = match level {
+            MAIN => list.push(mouse_area(entry).on_enter(enter)),
+            _ => list.push(entry),
+        };
+    }
+    let list = scroll(list);
     panel(down![0; find, list], 4.0, width, height)
 }
 
