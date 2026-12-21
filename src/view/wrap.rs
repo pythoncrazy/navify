@@ -223,11 +223,15 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             let (widget, tree) = (self.content.as_widget(), &tree.children[0]);
             widget.draw(tree, renderer, theme, style, layout, cursor, view);
         };
-        let moved = match &self.mode {
-            Mode::Rise(..) if state.risen == 0.0 => return,
+        let moved = |renderer: &mut Renderer, by: Transformation, on: bool| match on {
+            true => renderer.with_transformation(by, |r| content(r, view)),
+            false => content(renderer, view),
+        };
+        match &self.mode {
+            Mode::Rise(..) if state.risen == 0.0 => {}
             Mode::Rise(..) => {
                 let down = RISE_PX * (1.0 - eased(state.risen));
-                (down > 0.0).then(|| Transformation::translate(0.0, down))
+                moved(renderer, Transformation::translate(0.0, down), down > 0.0);
             }
             Mode::Grow(shadow) => {
                 for i in (0..4).filter(|_| *shadow > 0.0) {
@@ -239,36 +243,31 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 let scale = either(cursor.is_over(bounds), hot, 1.0);
                 let Point { x, y } = bounds.center();
                 let back = Transformation::scale(scale) * Transformation::translate(-x, -y);
-                (scale != 1.0).then(|| Transformation::translate(x, y) * back)
+                let grown = Transformation::translate(x, y) * back;
+                moved(renderer, grown, scale != 1.0);
             }
-            _ => None,
-        };
-        if let Some(moved) = moved {
-            return renderer.with_transformation(moved, |r| content(r, view));
-        }
-        match &self.mode {
             Mode::Bands(stops, height) => {
                 let height = height.map_or(bounds.height, |h| h.min(bounds.height));
                 let area = Rectangle { height, ..bounds };
                 if area.intersects(view) {
                     draw_bands(renderer, stops, area, view);
                 }
+                content(renderer, view);
             }
             Mode::Glow => {
                 let area = bounds.expand(bounds.width * 60.0 / 232.0);
                 renderer.draw_image(Image::new(GLOW.clone()), area, area);
+                content(renderer, view);
             }
-            Mode::Pane => {
-                if let Some(mut clip) = bounds.intersection(view) {
+            Mode::Pane => match bounds.intersection(view) {
+                Some(mut clip) => {
                     clip.height -= (view.y * 0.618).fract() * 0.01;
-                    return renderer.with_layer(clip, |r| content(r, &clip.expand(1.0)));
+                    renderer.with_layer(clip, |r| content(r, &clip.expand(1.0)));
                 }
-            }
-            _ => {}
-        }
-        content(renderer, view);
-        match &self.mode {
+                None => content(renderer, view),
+            },
             Mode::Turned(image, size) => {
+                content(renderer, view);
                 if let Some(clip) = bounds.intersection(view) {
                     let x = bounds.x + bounds.width * 0.85 - size / 2.0;
                     let y = bounds.y + bounds.height * 0.64 - size / 2.0;
@@ -278,16 +277,18 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
             }
             Mode::Scrub(position, length) => {
+                content(renderer, view);
                 if let Some(at) = cursor.position_over(bounds) {
                     draw_scrub(renderer, bounds, at.x - bounds.x, *position, *length);
                 }
             }
             Mode::Focus(_, radius, _) if state.focused => {
+                content(renderer, view);
                 let gap = radius.min(4.0);
                 let edge = border::rounded(radius + gap).color(TEXT).width(2);
                 fill(renderer, bounds.expand(gap), edge, CLEAR);
             }
-            _ => {}
+            _ => content(renderer, view),
         }
     }
     fn tag(&self) -> tree::Tag {
