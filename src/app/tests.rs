@@ -4210,3 +4210,12 @@ async fn a_login_with_the_api_path_in_the_address_reaches_the_server() {
         assert_eq!(s.server.url, url, "{address}");
     }
 }
+
+#[tokio::test]
+async fn an_unknown_server_keeps_the_active_server() {
+    let mut a = test_app();
+    a.cfg.servers = vec![a.session.as_ref().expect("a session").server.clone()];
+    a.cfg.active = Some("x".into());
+    let _ = a.update(Message::UseServer("gone".into()));
+    assert_eq!(a.cfg.active.as_deref(), Some("x"));
+}

@@ -141,9 +141,10 @@ impl App {
     }
 
     pub(super) fn use_server(&mut self, id: String) -> Effect {
-        self.cfg.active = Some(id.clone());
+        let at = self.cfg.servers.iter().position(|s| s.id == id)?;
+        self.cfg.active = Some(id);
         let saved = self.persist();
-        let server = self.cfg.servers.iter().find(|s| s.id == id).cloned()?;
+        let server = self.cfg.servers[at].clone();
         let reset = self.reset();
         (self.session, self.login) = (Some(Session::new(server)), Login::default());
         batch![reset, saved, self.open_session()]
