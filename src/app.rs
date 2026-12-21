@@ -653,6 +653,7 @@ impl App {
                 } else if self.playlist(&id).is_some_and(|p| p.song_count > 0)
                     && self.playlist_ids(&id).is_none()
                 {
+                    self.menu = None;
                     let pid = id.clone();
                     let load = |s: Session| async move { s.playlist(&pid).await };
                     return self.call(load, "Could not add the songs.", move |a, page| {

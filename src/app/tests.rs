@@ -6093,7 +6093,9 @@ async fn add_to_playlist_asks_about_a_song_in_a_playlist_that_is_not_loaded() {
     assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
     (a.modal, a.held_message) = (None, None);
     a.cache.remove("lists");
+    let _ = a.open_menu(MenuKind::Song(songs("a"), None));
     let t = a.update(add());
+    assert!(a.menu.is_none());
     drain(&mut a, t, |a| a.modal.is_some()).await;
     assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
     assert!(a.dirty.is_empty() && a.writes == 0);
