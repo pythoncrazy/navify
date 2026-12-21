@@ -4,6 +4,7 @@ use navify_audio::{Event, Player, Track};
 use super::*;
 
 const NOTHING_TO_PLAY: &str = "Nothing to play.";
+const RADIO_SONGS: usize = 30;
 const RECENT: usize = 50;
 const SCROBBLE_MAX: f32 = 240.0;
 const WARM_WAIT: f32 = 0.3;
@@ -518,7 +519,7 @@ impl App {
     pub(super) fn start_radio(&mut self, id: Id) -> Effect {
         self.menu = None;
         let seq = self.replace_play();
-        let load = |s: Session| async move { s.similar_songs(&id, 30).await };
+        let load = |s: Session| async move { s.similar_songs(&id, RADIO_SONGS).await };
         let play = move |a: &mut App, songs: Vec<Song>| match songs.is_empty() {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),

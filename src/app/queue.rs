@@ -1,5 +1,7 @@
 use super::*;
 
+const SAVE_WAIT: f32 = 5.0;
+
 pub(crate) struct Rows<'a, T>(pub &'a [T], pub Option<&'a [u32]>);
 
 impl<'a, T> Rows<'a, T> {
@@ -301,7 +303,10 @@ impl App {
         self.saving.seq += 1;
         let seq = self.saving.seq;
         let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue()).flatten());
-        batch![covers, stoppable(later(5.0, save), &mut self.saving.timer)]
+        batch![
+            covers,
+            stoppable(later(SAVE_WAIT, save), &mut self.saving.timer)
+        ]
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
