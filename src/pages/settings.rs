@@ -164,14 +164,11 @@ pub(super) fn settings(app: &App) -> El<'_> {
     }
 
     form.section = Some("Playback");
-    let devices = devices(app)
-        .into_iter()
-        .map(|device| (device.clone(), device.1));
-    let saved = devices
-        .clone()
-        .find(|d| d.0.0 == settings.device)
-        .unwrap_or_default();
-    form.line("Output device", choice_box(devices, saved.0, use_device));
+    let devices = devices(app);
+    let saved = devices.iter().find(|(id, _)| *id == settings.device);
+    let saved = saved.cloned().unwrap_or_default();
+    let options = devices.into_iter().map(|device| (device.clone(), device.1));
+    form.line("Output device", choice_box(options, saved, use_device));
     choice! { "ReplayGain", replaygain, [("off", "Off"), ("track", "Track"), ("album", "Album")] }
     number! { "Preamp", preamp_db, -15.0..=15.0, " dB" }
     number! { "Gain for tracks without ReplayGain", fallback_db, -15.0..=15.0, " dB" }

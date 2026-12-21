@@ -127,10 +127,8 @@ pub(crate) fn disc_keys(app: &App) -> Vec<String> {
 pub fn release_top(app: &App, key: &str) -> Option<f32> {
     let id = key.strip_prefix("album:")?;
     let shown = Discography::of(app).filter(|_| !app.cfg.settings.disc_grid)?;
-    let mut releases = shown.releases(app);
-    releases
-        .find(|(album, ..)| *album.id == *id)
-        .map(|(_, y, _)| y + RELEASE_HEAD)
+    let (_, y, _) = shown.releases(app).find(|(album, ..)| *album.id == *id)?;
+    Some(y + RELEASE_HEAD)
 }
 
 fn group_label(group: &str) -> &'static str {
