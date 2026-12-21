@@ -3849,9 +3849,9 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
     let mut ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
     let mut paste = iced_test::simulator::press_key(Key::Character("v".into()), None);
     if let iced::Event::Keyboard(KeyPressed { modifiers, .. }) = &mut paste {
-        *modifiers = Modifiers::CTRL;
+        *modifiers = Modifiers::COMMAND;
     }
-    let ctrl = iced::Event::Keyboard(ModifiersChanged(Modifiers::CTRL));
+    let ctrl = iced::Event::Keyboard(ModifiersChanged(Modifiers::COMMAND));
     let typed = iced_test::simulator::typewrite("\u{2029}\u{5d0}");
     let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: field });
     let click = std::iter::once(moved).chain(iced_test::simulator::click());
@@ -4121,16 +4121,16 @@ async fn the_user_menu_names_the_user_of_each_other_server() {
     let mut a = test_app();
     let server = |id: &str, user: &str| Server {
         id: id.into(),
-        name: "music.example".into(),
+        name: "m".into(),
         user: user.into(),
         ..Default::default()
     };
-    a.cfg.servers = vec![server("x", "me"), server("a", "alice"), server("b", "bob")];
+    a.cfg.servers = vec![server("x", "me"), server("a", "al"), server("b", "bo")];
     a.cfg.active = Some("x".into());
     let menu = Menu::default();
     let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0).0);
-    for user in ["alice", "bob"] {
-        let label = format!("Switch to {user} on music.example");
+    for user in ["al", "bo"] {
+        let label = format!("Switch to {user} on m");
         ui.find(label.as_str())
             .expect("a menu item for each server");
     }
