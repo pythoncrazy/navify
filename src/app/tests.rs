@@ -4194,3 +4194,19 @@ async fn an_empty_queue_save_on_a_server_that_needs_a_song_shows_no_error() {
         "{asked:?}"
     );
 }
+
+#[tokio::test]
+async fn a_login_with_the_api_path_in_the_address_reaches_the_server() {
+    let url = serve(|head| match head.starts_with("GET /rest/ping?") {
+        true => (
+            "200 OK",
+            json!({"subsonic-response": {"status": "ok"}}).to_string(),
+        ),
+        false => ("404 Not Found", String::new()),
+    });
+    for path in ["/rest", "/rest/", "/rest/ping.view?u=me"] {
+        let address = format!("{url}{path}");
+        let s = Session::login(&address, "me", "pw").await.expect("a login");
+        assert_eq!(s.server.url, url, "{address}");
+    }
+}
