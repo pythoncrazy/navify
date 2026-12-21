@@ -34,6 +34,7 @@ use self::wrap::Wrap;
 
 pub const SCROLL: &str = "main-scroll";
 pub const SIDE: &str = "side-scroll";
+pub const MENU_SCROLL: &str = "menu-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
 const PLAYER_BAR: f32 = 88.0;
 const TOP_BAR: f32 = 64.0;
@@ -375,19 +376,19 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let room = max_y - GAP;
     let fit = |(panel, size): (El<'a>, Size)| match size.height > room {
         true => (
-            scroll(panel).height(room).into(),
+            scroll(panel).id(MENU_SCROLL).height(room).into(),
             Size::new(size.width, room),
         ),
         false => (panel, size),
     };
-    let (panel, Size { width, height }) = fit(pages::menu(app, menu, 0));
+    let (panel, Size { width, height }) = fit(pages::menu(app, menu, 0, room));
     let x = either(menu.x + width > max_x, menu.x + menu.dx - width, menu.x);
     let above = menu.y - 2.0 * menu.dy - height;
     let y = either(menu.y + height > max_y, above, menu.y);
     let x = x.min(max_x - width).max(GAP);
     let y = y.min(max_y - height).max(GAP);
     let submenu = (menu.sub > 0).then(|| {
-        let (sub, size) = fit(pages::menu(app, menu, menu.sub));
+        let (sub, size) = fit(pages::menu(app, menu, menu.sub, room));
         let fits = x + width + size.width + 4.0 <= view_width;
         let left = x + either(fits, width - 4.0, 4.0 - size.width);
         let top = (y + menu.sub_y).min(max_y - size.height).max(GAP);

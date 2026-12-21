@@ -4128,7 +4128,7 @@ async fn the_user_menu_names_the_user_of_each_other_server() {
     a.cfg.servers = vec![server("x", "me"), server("a", "al"), server("b", "bo")];
     a.cfg.active = Some("x".into());
     let menu = Menu::default();
-    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0).0);
+    let mut ui = iced_test::simulator(crate::pages::menu(&a, &menu, 0, f32::INFINITY).0);
     for user in ["al", "bo"] {
         let label = format!("Switch to {user} on m");
         ui.find(label.as_str())
@@ -4296,4 +4296,79 @@ async fn a_playlist_delete_waits_for_an_earlier_change() {
         "deletePlaylist start",
     ];
     assert_eq!(log.lock().expect("a log")[..3], order);
+}
+
+#[tokio::test]
+async fn the_arrow_keys_keep_the_focused_menu_item_in_view() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::futures::StreamExt;
+    use iced::{Rectangle, Vector};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use iced_test::runtime::{Action, task::into_stream};
+    struct Seen(Vec<(Rectangle, f32)>, Option<Rectangle>);
+    impl Operation for Seen {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            _: Rectangle,
+            inner: Rectangle,
+            at: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            self.0.push((inner, at.y));
+        }
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            self.1 = self.1.or(state.is_focused().then_some(bounds));
+        }
+    }
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    (a.cfg.settings.window, a.cfg.settings.zoom) = ((800.0, 600.0), 1.5);
+    let found = item(json!({"id": "a", "title": "t", "artistId": "ar", "albumId": "al"}));
+    let remove = Some(("Remove from queue", Message::Noop));
+    a.menu = Some(Menu {
+        x: 300.0,
+        y: 200.0,
+        kind: MenuKind::Song(vec![found], remove),
+        ..Default::default()
+    });
+    let renderer = iced::Renderer::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let mut renderer = renderer.await.expect("a renderer");
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    for press in 0..11 {
+        let task = a.update(key("ArrowDown"));
+        let view = a.view(window::Id::unique());
+        let mut ui = UserInterface::build(view, size.into(), cache, &mut renderer);
+        let mut actions = into_stream(task).expect("a focus change");
+        while let Some(action) = actions.next().await {
+            let Action::Widget(op) = action else { continue };
+            let mut op = Some(op);
+            while let Some(mut now) = op.take() {
+                ui.operate(&renderer, now.as_mut());
+                op = match now.finish() {
+                    Outcome::Chain(next) => Some(next),
+                    _ => None,
+                };
+            }
+        }
+        let mut seen = Seen(Vec::new(), None);
+        ui.operate(&renderer, &mut seen);
+        let focused = seen.1.expect("a focused item");
+        let around = seen
+            .0
+            .iter()
+            .filter(|(inner, _)| inner.contains(focused.center()));
+        let top = focused.y - around.map(|(_, y)| y).sum::<f32>();
+        let bottom = top + focused.height;
+        assert!(
+            top.round() >= 8.0 && bottom.round() <= (size.1 - 8.0).round(),
+            "{press} {top} {bottom}"
+        );
+        cache = ui.into_cache();
+    }
 }
