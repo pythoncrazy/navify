@@ -90,12 +90,11 @@ impl App {
     pub(super) fn start(
         &mut self,
         mut queue: Queue,
-        source: String,
+        (source, page): (String, String),
         row: Option<usize>,
         shuffled: bool,
         mut at: f32,
     ) -> Effect {
-        let done = self.listen(false);
         let filtered = !queue.is_empty();
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         let has_dirs = queue.base().iter().any(|s| s.is_dir);
@@ -105,8 +104,14 @@ impl App {
             first -= all.iter().take(first).filter(|s| !kept(s)).count();
             let songs = all.base();
             queue.order().retain(|&row| kept(&songs[row as usize]));
+            if row.is_some() && first == queue.len() && !queue.is_empty() {
+                let note = "The queue filter removed this song and the songs after it.";
+                return Some(self.toast(note));
+            }
         }
+        let done = self.listen(false);
         (self.queue, self.queue_name, self.listening) = (queue, source, Default::default());
+        self.queue_page = page;
         self.queue_rest = None;
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
@@ -459,8 +464,7 @@ impl App {
             if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
-                let source = source.to_owned();
-                self.queue_page.clone_from(&key);
+                let source = (source.to_owned(), key.clone());
                 let now = self.start(queue, source, row, shuffled, 0.0);
                 if !partial {
                     return now;
@@ -478,9 +482,8 @@ impl App {
             if add {
                 return a.add_to_queue(songs, next);
             }
-            a.queue_page = queue_page;
             let shuffled = mode == 1 || a.shuffle.is_some();
-            a.start(songs.into(), source, row, shuffled, 0.0)
+            a.start(songs.into(), (source, queue_page), row, shuffled, 0.0)
         };
         self.load_songs(key, !add, false, NOTHING_TO_PLAY, "Could not play.", play)
     }
@@ -525,8 +528,8 @@ impl App {
             true => Some(a.toast("No similar songs were found.")),
             false => {
                 let shuffled = a.shuffle.is_some();
-                a.queue_page.clear();
-                a.start(songs.into(), "Radio".into(), Some(0), shuffled, 0.0)
+                let source = ("Radio".into(), String::new());
+                a.start(songs.into(), source, Some(0), shuffled, 0.0)
             }
         };
         self.call(load, "Could not start the radio.", play)

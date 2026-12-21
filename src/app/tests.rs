@@ -3520,6 +3520,23 @@ async fn a_click_on_a_skipped_last_row_plays_the_next_song_of_the_full_list() {
 }
 
 #[tokio::test]
+async fn a_click_on_a_skipped_last_row_of_a_full_list_keeps_the_queue() {
+    let mut a = player_app();
+    send(&mut a, [Message::Play(songs("xy"), 1, "t".into(), 0.0)]);
+    a.cfg.settings.queue_skip = "c".into();
+    loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
+    for play in [
+        Message::PlayAt("album:a1".into(), 2),
+        Message::Play(songs("abc"), 2, "u".into(), 0.0),
+    ] {
+        a.toast = None;
+        send(&mut a, [play]);
+        assert_eq!((queue(&a).as_str(), playing(&a)), ("xy", "y"));
+        assert!(a.queue_page.is_empty() && a.queue_name == "t" && a.toast.is_some());
+    }
+}
+
+#[tokio::test]
 async fn a_hover_opens_no_song_that_the_queue_filter_skips() {
     let mut a = player_app();
     loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
