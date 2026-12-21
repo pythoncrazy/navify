@@ -543,7 +543,7 @@ async fn only_pending_queue_changes_need_a_save_before_playback() {
     a.saving.dirty = false;
     let _ = a.update(Message::Next(false));
     assert!(!is_empty(a.save_queue()));
-    let _ = a.q_clear();
+    let _ = a.clear_queue();
     let clear = a.save_queue();
     *a.save_lock().lock().await = a.saving.seq;
     drain(&mut a, old, |_| false).await;
@@ -684,7 +684,7 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     );
     assert_eq!(ids(saved.iter()), "bca");
     a.queue_drag = Some((3, 2));
-    let _ = a.q_drop();
+    let _ = a.drop_queue_row();
     assert_eq!(&*a.queue[2].id, "a");
     assert_eq!(playing(send(&mut a, [Message::RemoveFromQueue(0)])), "c");
     a.cfg.settings.queue_skip = "A".into();
@@ -1389,10 +1389,10 @@ async fn shuffle_keeps_the_current_song() {
     assert!(a.playing && a.title().starts_with("a "));
     let _ = a.update(play("abcd", 0));
     a.queue_drag = Some((1, 3));
-    let _ = a.q_drop();
+    let _ = a.drop_queue_row();
     assert!(queue(&a) == "acdb" && a.queue_drag.is_none());
     a.queue_drag = Some((0, 2));
-    let _ = a.q_drop();
+    let _ = a.drop_queue_row();
     assert_eq!(&*a.queue[0].id, "a");
 }
 
@@ -1457,7 +1457,7 @@ async fn log_out_clears_the_play_state() {
     assert!(a.pending.contains("lyrics:b#0"));
     assert_eq!(a.plays.get("b"), Some(&6));
     (a.queue_page, a.queue_drag) = ("album:a1".into(), Some((1, 2)));
-    let _ = a.q_clear();
+    let _ = a.clear_queue();
     assert!(a.queue_page.is_empty() && a.queue_name.is_empty() && a.queue_drag.is_none());
     let _ = a.update(Message::Shuffle);
     a.stars[SONG].insert("a".into(), true);
@@ -1919,7 +1919,7 @@ async fn playback_does_not_count_a_track_before_it_starts() {
     let short = item(json!({"id": "short", "duration": 3}));
     let _ = a.update(Message::Play(vec![short], 0, String::new(), 0.0));
     assert!(!a.plays.contains_key("short"));
-    let _ = a.q_clear();
+    let _ = a.clear_queue();
     assert!(a.plays.is_empty());
 }
 
@@ -3258,7 +3258,7 @@ async fn a_click_in_the_queue_keeps_the_load_of_the_full_list() {
     let mut a = server_app(url, false);
     a.cfg.settings.scrobble = false;
     let other = Message::Play(songs("xy"), 0, String::new(), 0.0);
-    let clear = task(App::q_clear);
+    let clear = task(App::clear_queue);
     let clicks = [
         (Message::PlayQueue(2), "abcdef c"),
         (other, "xy x"),

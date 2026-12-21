@@ -207,7 +207,7 @@ impl App {
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
-        self.empty_queue();
+        self.reset_queue();
         clear!(recent, sleep, plays, listening);
         clear!(stars, ratings, writes, busy, dirty);
         self.covers.visible.lock().expect("cover set").clear();

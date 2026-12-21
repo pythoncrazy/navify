@@ -740,7 +740,7 @@ impl App {
         });
         let queue_row = self.queue_drag.map(|_| {
             listen_with(|event, _, _| {
-                matches!(event, Event::Mouse(ButtonReleased(_))).then(|| task(App::q_drop))
+                matches!(event, Event::Mouse(ButtonReleased(_))).then(|| task(App::drop_queue_row))
             })
         });
         let lyrics = self.route == "lyrics" || self.panel == panel::PLAYING;

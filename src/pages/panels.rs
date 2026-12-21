@@ -301,7 +301,7 @@ fn queue_list(app: &App, width: f32) -> Column<'_, Message> {
         let from = format!("Next from: {}", app.queue_name);
         let title = either(app.queue_name.is_empty(), "Next in queue".into(), from);
         let title = ell(title, width - 116.0, 16.0, Bold).width(Fill);
-        across![0; title, more_link("Clear queue", task(App::q_clear))].padding(above)
+        across![0; title, more_link("Clear queue", task(App::clear_queue))].padding(above)
     });
     let more = || note(plural((left - count) as u32, "more song"), 14.0, 8);
     down![0; current, next, list, (left > count).then(more)]

@@ -247,7 +247,7 @@ impl App {
         self.queue_edited()
     }
 
-    pub(super) fn q_drop(&mut self) -> Effect {
+    pub(super) fn drop_queue_row(&mut self) -> Effect {
         let (from, to) = self.queue_drag.take()?;
         let (first, last) = (from.min(to), from.max(to));
         if from == to || first <= self.index || last >= self.queue.len() {
@@ -263,14 +263,14 @@ impl App {
         self.queue_edited()
     }
 
-    pub fn q_clear(&mut self) -> Effect {
+    pub fn clear_queue(&mut self) -> Effect {
         self.replace_play();
         let done = self.halt();
-        self.empty_queue();
+        self.reset_queue();
         batch![done, self.save_later()]
     }
 
-    pub(super) fn empty_queue(&mut self) {
+    pub(super) fn reset_queue(&mut self) {
         (self.queue, self.index, self.position, self.queue_y) = Default::default();
         (
             self.queue_page,
@@ -364,7 +364,7 @@ impl App {
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
                     (a.index, a.shuffle) = (at, Some(order));
                 }
-                a.ready(false);
+                a.warm_current(false);
             }
             Some(a.about())
         };

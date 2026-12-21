@@ -110,7 +110,7 @@ impl App {
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
         if self.queue.is_empty() {
-            self.empty_queue();
+            self.reset_queue();
             let note = filtered.then(|| self.toast("The queue filter removed all the songs."));
             return batch![done, self.halt(), note];
         }
@@ -319,7 +319,7 @@ impl App {
         batch![note, wait.map(|s| later(s, stop))]
     }
 
-    pub(crate) fn ready(&self, device: bool) {
+    pub(crate) fn warm_current(&self, device: bool) {
         let Some((player, song)) = self.player.as_ref().zip(self.current_song()) else {
             return;
         };
