@@ -64,10 +64,10 @@ pub(super) fn finder_text(app: &App) -> &str {
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
     let find = finder_text(app);
-    let found = app.data::<Trio>(&format!("search:{find}"));
-    let found = found.map_or(&[][..], |(_, _, songs)| songs);
-    let songs = either(find.is_empty(), &app.recent[..], found);
-    songs.iter().filter(|s| s.url.is_empty()).take(20)
+    let played = find.is_empty().then(|| recent(app)).into_iter().flatten();
+    let found = (!find.is_empty()).then(|| app.data::<Trio>(&format!("search:{find}")));
+    let found = found.flatten().into_iter().flat_map(|(_, _, songs)| songs);
+    played.chain(found).filter(|s| s.url.is_empty()).take(20)
 }
 
 pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
@@ -366,7 +366,7 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
         album_card(app, a, year)
     });
     let all = Some(format!("discography:{}", album.artist_id));
-    let more = shelf(format!("More by {artist}"), all, more);
+    let more = shelf(app, format!("More by {artist}"), all, more);
     let notes = notes.padding(Padding::from([0.0, PAD]).top(9));
     down![66; notes, more].padding(padding::bottom(PAD)).into()
 }
@@ -446,8 +446,7 @@ pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<
     }
     let [grid, hero, banner_end, list] = sticky_steps(app);
     if let Some(discography) = Discography::of(app) {
-        let shown = (offset > grid).then_some(discography);
-        return shown.and_then(|discography| discography.sticky(app, offset));
+        return (offset > grid).then_some(discography)?.sticky(app, offset);
     }
     if offset <= hero {
         return None;

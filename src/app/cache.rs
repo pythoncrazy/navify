@@ -337,11 +337,8 @@ impl App {
         let build = || {
             let starts = (1..songs.len()).filter(|&i| songs[i - 1].disc != songs[i].disc);
             let discs = std::iter::once(0).chain(starts).enumerate();
-            let mut headers: Vec<_> = discs.map(|(n, first)| (first + n, first)).collect();
-            if headers.len() == 1 {
-                headers.clear();
-            }
-            ((), headers)
+            let headers: Vec<_> = discs.map(|(n, first)| (first + n, first)).collect();
+            ((), either(headers.len() == 1, Vec::new(), headers))
         };
         Some(Self::page_index(page, &self.headers, |()| true, build))
     }
@@ -461,6 +458,11 @@ impl App {
         }
     }
 
+    pub(super) fn refetch(&mut self, key: &str) -> Effect {
+        self.stale.insert(key.into());
+        self.request(key, 0)
+    }
+
     pub(super) fn request_all(&mut self, keys: impl IntoIterator<Item = String>) -> Task<Message> {
         Task::batch(keys.into_iter().filter_map(|key| self.request(&key, 0)))
     }
@@ -481,8 +483,7 @@ impl App {
             if self.dirty.contains_key(&key) {
                 return None;
             }
-            self.stale.insert(key.clone());
-            return self.request(&key, 0);
+            return self.refetch(&key);
         }
         let error = match page {
             Ok(page) => return self.store_page(key, offset, page),
@@ -496,7 +497,12 @@ impl App {
             self.stale.insert(key.clone());
         }
         self.asked.remove(&key);
-        if self.cache.contains_key(&key) || key != self.key_of(&self.route) {
+        let dialog = match &self.modal {
+            Some((id, modal::SONG)) => format!("song:{id}"),
+            Some((id, modal::ARTIST)) => format!("artist:{id}"),
+            _ => String::new(),
+        };
+        if self.cache.contains_key(&key) || key != self.key_of(&self.route) && key != dialog {
             return self.warn(error, "");
         }
         self.cache.insert(key, (Instant::now(), Arc::new(error)));

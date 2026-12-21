@@ -111,7 +111,13 @@ pub(super) fn rate(song: &Song, rating: u8, stars: u8) -> Message {
     task(move |a| a.set_rating(id.clone(), rating))
 }
 
-pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Columns) -> El<'a> {
+pub fn track<'a>(
+    app: &'a App,
+    song: &'a Song,
+    (n, shown): (usize, usize),
+    key: &str,
+    columns: Columns,
+) -> El<'a> {
     let settings = &app.cfg.settings;
     let tag = format!("{key}#{n}");
     let is_popular = key.starts_with("artist:");
@@ -130,7 +136,7 @@ pub fn track<'a>(app: &'a App, song: &'a Song, n: usize, key: &str, columns: Col
         let glyph = icon(play_icon(app, current), 16.0).center();
         btn(glyph, toggle).width(columns.number).into()
     } else {
-        let number = either(columns.has_numbers, song.track as usize, n + 1);
+        let number = either(columns.has_numbers, song.track as usize, shown);
         let number = match current && app.playing {
             true => icon(icon::EQ, 16.0),
             false => sub(number, 16.0),
@@ -223,7 +229,7 @@ pub(super) fn hot_row<'a>(app: &App, tag: String, line: impl Into<El<'a>>) -> El
 
 pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Column<'a, Message> {
     let rows = songs.iter().enumerate();
-    Column::with_children(rows.map(|(n, song)| track(app, song, n, &app.route, columns)))
+    Column::with_children(rows.map(|(n, song)| track(app, song, (n, n + 1), &app.route, columns)))
 }
 
 pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Columns) -> El<'a> {
@@ -234,7 +240,8 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Colu
     let list = long_list(app.list_window(top), app.row_h(), count, 6, |line| {
         let before = discs.partition_point(|(at, _)| *at < line);
         let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
-            return track(app, songs.at(line - before), line - before, key, columns);
+            let n = line - before;
+            return track(app, songs.at(n), (n, n + 1), key, columns);
         };
         let disc = songs.at(first).disc;
         let tag = format!("{key}#d{disc}");

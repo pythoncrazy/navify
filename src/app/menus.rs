@@ -157,12 +157,7 @@ impl Operation<Message> for Focus {
             })),
             (None, Some(row)) => {
                 let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
-                Outcome::Chain(Box::new(Reveal {
-                    list,
-                    row,
-                    in_list: false,
-                    moved: None,
-                }))
+                Outcome::Chain(Box::new(Reveal::new(list, row, false)))
             }
             _ => Outcome::None,
         }
@@ -170,10 +165,21 @@ impl Operation<Message> for Focus {
 }
 
 pub(super) struct Reveal {
-    pub(super) list: &'static str,
-    pub(super) row: iced::Rectangle,
-    pub(super) in_list: bool,
-    pub(super) moved: Option<(f32, f32)>,
+    list: &'static str,
+    row: iced::Rectangle,
+    in_list: bool,
+    moved: Option<(f32, f32)>,
+}
+
+impl Reveal {
+    pub(super) fn new(list: &'static str, row: iced::Rectangle, in_list: bool) -> Self {
+        Self {
+            list,
+            row,
+            in_list,
+            moved: None,
+        }
+    }
 }
 
 impl Operation<Message> for Reveal {

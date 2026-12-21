@@ -45,9 +45,7 @@ impl App {
             self.covers.failed.clear();
             self.covers.shown.clear();
         }
-        if self.panel == panel::ADD {
-            self.panel = 0;
-        }
+        self.panel = either(self.panel == panel::ADD, 0, self.panel);
         self.menu = None;
         self.deselect();
         self.hover
@@ -71,12 +69,20 @@ impl App {
         let near = self.load_near();
         let system = || Task::batch([scan_devices(), self.cache_size(None)]);
         let system = (route == "settings").then(system);
-        batch![pages, window, near, scroll, system]
+        batch![pages, window, near, scroll, system, self.trim_later()]
     }
 
     pub(crate) fn scrolled(&mut self, offset: f32, height: f32) -> Effect {
         self.scrolls.insert(self.route.clone(), (offset, height));
-        Some(self.load_near())
+        batch![self.load_near(), self.trim_later()]
+    }
+
+    fn trim_later(&mut self) -> Effect {
+        let trim = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            crate::api::off(crate::api::trim).await
+        };
+        Some(stoppable(Task::future(trim).discard(), &mut self.trim))
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {

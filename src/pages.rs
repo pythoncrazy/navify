@@ -178,13 +178,15 @@ fn dots<'a>(route: String) -> El<'a> {
     focus_btn(tool_btn(icon(icon::DOTS, 24.0), open.clone()), open, 16.0)
 }
 
-fn heading<'a>(title: impl text::IntoFragment<'a>, all: Option<String>) -> El<'a> {
-    let all = all.map(|route| {
+fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -> El<'a> {
+    let label = all.as_ref().map(|route| {
         let discography = route.starts_with("discography:") && route.matches(':').count() == 1;
-        let label = either(discography, "See discography", "Show all");
-        more_link(label, Message::Nav(route))
+        either(discography, "See discography", "Show all")
     });
-    let head = across![0; bold(title, 24.0).width(Fill), all];
+    let link = label.map_or(0.0, |label| theme::width(label, 14.0, Bold) + 16.0);
+    let title = ell(title, app.main_w() - 2.0 * PAD - link, 24.0, Bold).width(Fill);
+    let all = all.map(Message::Nav).zip(label);
+    let head = across![0; title, all.map(|(open, label)| more_link(label, open))];
     head.padding([0.0, PAD]).into()
 }
 
@@ -193,7 +195,8 @@ fn more_link<'a>(label: &'static str, message: Message) -> El<'a> {
 }
 
 fn shelf<'a>(
-    title: impl text::IntoFragment<'a>,
+    app: &App,
+    title: impl Into<Cow<'a, str>>,
     all: Option<String>,
     cards: impl Iterator<Item = El<'a>>,
 ) -> El<'a> {
@@ -201,7 +204,7 @@ fn shelf<'a>(
     if cards.peek().is_none() {
         return Space::new().height(0).into();
     }
-    down![8; heading(title, all), Row::with_children(cards).padding([0, 12])].into()
+    down![8; heading(app, title, all), Row::with_children(cards).padding([0, 12])].into()
 }
 
 fn card<'a>(
@@ -435,7 +438,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     for (title, all, cards) in albums.chain([("Your playlists", None, own)]) {
         let height = either(cards.len() == 0, 0.0, full_height);
         body = if near.contains(&shelf_y) {
-            body.push(shelf(title, all, cards))
+            body.push(shelf(app, title, all, cards))
         } else {
             body.push(Space::new().height(height))
         };

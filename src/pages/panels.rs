@@ -22,8 +22,7 @@ fn follow_btn<'a>(app: &App, id: &str) -> El<'a> {
 fn about_artist<'a>(app: &'a App, id: &'a str, name: &'a str, width: f32) -> El<'a> {
     let head = container(bold("About the artist", 16.0)).padding(16);
     let face = app.artist_cover(id);
-    let photo = format!("w:{face}");
-    let photo = app.image(&photo, app.bucket(width));
+    let photo = app.image(&format!("w:{face}"), app.bucket(width));
     let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
     let (top, face): (El, _) = if let Some(handle) = photo {
         let photo = wide_photo(handle, width * 0.6, border::top(8)).content_fit(ContentFit::Cover);
@@ -45,8 +44,7 @@ fn about_artist<'a>(app: &'a App, id: &'a str, name: &'a str, width: f32) -> El<
         lines.max_height(59.0).clip(true)
     });
     let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-    let name = btn(name, go("artist", id));
-    let body = down![8; face, name, counts, biography].width(Fill);
+    let body = down![8; face, btn(name, go("artist", id)), counts, biography].width(Fill);
     let card = container(down![0; top, body.padding(around)]).style(fill(ELEVATED, 8.0));
     btn(card, Message::Modal(id.into(), modal::ARTIST)).into()
 }
@@ -183,22 +181,27 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Option<usize>, width: f32)
 }
 
 pub fn device_panel(app: &App) -> El<'_> {
-    let selected = &app.cfg.settings.device;
+    let settings = &app.cfg.settings;
     let mut others = devices(app);
-    let current = others.iter().position(|(id, _)| id == selected);
-    let name = current.map_or_else(|| selected.clone(), |n| others.remove(n).1);
+    let current = others.iter().position(|(id, _)| *id == settings.device);
+    let missing = current.is_none() && app.data::<Vec<(String, String)>>("devices").is_some();
+    let (id, saved) = (&settings.device, &settings.device_name);
+    let saved = either(saved.is_empty(), id, saved);
+    let name = current.map_or_else(|| saved.clone(), |n| others.remove(n).1);
     let room = app.right_w() - 2.0 * 8.0 - 24.0 - 12.0;
-    let name = ell(name, room - 2.0 * 20.0, 16.0, Medium);
-    let current = across![12; icon(icon::LAPTOP, 24.0).color(ACCENT), name.color(ACCENT)];
+    let color = either(missing, SUB, ACCENT);
+    let name = ell(name, room - 2.0 * 20.0, 16.0, Medium).color(either(missing, TEXT, ACCENT));
+    let note = missing.then(|| sub("This device is not available.", 14.0));
+    let current = across![12; icon(icon::LAPTOP, 24.0).color(color), down![2; name, note]];
     let current = container(current.padding([0, 20]).height(64).width(Fill));
     let current = current.style(fill(ELEVATED, 8.0));
     let empty = others.is_empty();
     let title = either(empty, "No other devices found", "Select another device");
     let title = container(bold(title, 16.0)).padding(Padding::new(20.0).top(24).bottom(12));
-    let rows = others.into_iter().map(|(id, name)| {
-        let name = ell(name, room - 2.0 * 12.0, 16.0, Medium);
+    let rows = others.into_iter().map(|device| {
+        let name = ell(device.1.clone(), room - 2.0 * 12.0, 16.0, Medium);
         let line = across![12; icon(icon::DEVICE, 24.0), name].width(Fill);
-        press(line, 12, theme::track(), set(|s, id| s.device = id, id)).into()
+        press(line, 12, theme::track(), set(use_device, device)).into()
     });
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
@@ -213,8 +216,14 @@ pub fn add_panel(app: &App) -> El<'_> {
     };
     let field = song_finder(app, "pladd", 500.0).size(16);
     let field = container(field.padding(Padding::new(12.0).left(16)));
-    let label = (finder_text(app).is_empty() && add_songs(app).next().is_some())
-        .then(|| note("Recently played", 14.0, Padding::new(16.0).bottom(8)));
+    let find = finder_text(app);
+    let searched = app.data::<Trio>(&format!("search:{find}")).is_some();
+    let label = match (find.is_empty(), add_songs(app).next().is_some()) {
+        (true, true) => Some("Recently played"),
+        (false, false) => searched.then_some("No songs match your search."),
+        _ => None,
+    };
+    let label = label.map(|label| note(label, 14.0, Padding::new(16.0).bottom(8)));
     let width = app.right_w() - 152.0;
     let rows = add_songs(app).map(|song| {
         let is_added = songs.iter().any(|s| s.id == song.id);

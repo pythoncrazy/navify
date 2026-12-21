@@ -12,6 +12,10 @@ pub(super) fn devices(app: &App) -> Vec<(String, String)> {
     std::iter::once(default).chain(found).collect()
 }
 
+pub(super) fn use_device(s: &mut Settings, (id, name): (String, String)) {
+    (s.device, s.device_name) = (id, name);
+}
+
 fn choice_box<'a, T: Clone + Send + Sync + 'static>(
     options: impl IntoIterator<Item = (T, impl Into<String>)>,
     saved: impl PartialEq<T>,
@@ -111,17 +115,18 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     }
     (new.window, new.maximized) = (old.window, old.maximized);
     (new.shuffle, new.repeat) = (old.shuffle, old.repeat);
-    new.device.clone_from(&old.device);
+    (new.device, new.device_name) = (old.device.clone(), old.device_name.clone());
     Ok(new)
 }
 
-fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
+pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
     match parse_settings(&text.unwrap_or_default(), &app.cfg.settings) {
         Ok(new) => {
-            app.volume = new.volume;
+            let volume = Message::Volume(new.volume);
             let old = std::mem::replace(&mut app.cfg.settings, new);
             let save = app.settings(old);
-            iced::Task::batch([save, app.toast("Applied the settings from the clipboard.")])
+            let toast = app.toast("Applied the settings from the clipboard.");
+            iced::Task::batch([app.update(volume), save, toast])
         }
         Err(error) => app.toast(&format!(
             "The clipboard does not contain Navify settings. {error}"
@@ -159,7 +164,11 @@ pub(super) fn settings(app: &App) -> El<'_> {
     }
 
     form.section = Some("Playback");
-    choice! { "Output device", device, devices(app) }
+    let devices = devices(app);
+    let saved = devices.iter().find(|(id, _)| *id == settings.device);
+    let saved = saved.cloned().unwrap_or_default();
+    let options = devices.into_iter().map(|device| (device.clone(), device.1));
+    form.line("Output device", choice_box(options, saved, use_device));
     choice! { "ReplayGain", replaygain, [("off", "Off"), ("track", "Track"), ("album", "Album")] }
     number! { "Preamp", preamp_db, -15.0..=15.0, " dB" }
     number! { "Gain for tracks without ReplayGain", fallback_db, -15.0..=15.0, " dB" }

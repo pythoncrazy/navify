@@ -118,7 +118,7 @@ impl Catalog {
     }
 }
 
-pub(super) fn range(n: usize) -> Vec<u32> {
+pub(crate) fn range(n: usize) -> Vec<u32> {
     (0..u32::try_from(n).expect("row count")).collect()
 }
 
@@ -127,7 +127,11 @@ fn by_key<'a, T, K: Ord>(rows: &'a [T], mut order: Vec<u32>, key: impl Fn(&'a T)
     order
 }
 
-fn by_text<T>(rows: &[T], mut order: Vec<u32>, field: impl Fn(&T) -> (&str, bool)) -> Vec<u32> {
+pub(crate) fn by_text<'a, T>(
+    rows: &'a [T],
+    mut order: Vec<u32>,
+    field: impl Fn(&'a T) -> (&'a str, bool),
+) -> Vec<u32> {
     let mut text = Vec::new();
     let mut ends = Vec::with_capacity(rows.len() + 1);
     ends.push(0u32);

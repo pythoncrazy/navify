@@ -56,8 +56,7 @@ fn native_query(kind: &str, sort: &str, start: usize, count: usize) -> Value {
 }
 
 pub(super) fn all_songs_query(start: usize, count: usize) -> Value {
-    json!({"query": "", "songCount": count, "songOffset": start,
-        "artistCount": 0, "albumCount": 0})
+    json!({"query": "", "songCount": count, "songOffset": start, "artistCount": 0, "albumCount": 0})
 }
 
 async fn collect<T, F: Future<Output = Paged<T>>>(

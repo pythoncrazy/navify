@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Settings;
 
 pub(super) const BAR: f32 = 72.0;
 const OFF: Color = Color { a: 0.3, ..SUB };
@@ -119,9 +120,14 @@ fn tools(app: &App, room: f32) -> El<'_> {
         v if v > 0.0 => icon::VOL1,
         _ => icon::MUTE,
     };
-    let mute = either(app.muted, "Unmute", "Mute");
-    let mute = bar_btn(glyph(speaker), false, mute, act(|a| a.muted = !a.muted));
-    let volume = slider(0.0..=1.0, volume, Message::Volume).step(0.01f32);
+    let loud = either(app.loud > 0.0, app.loud, Settings::default().volume);
+    let unmute = Message::Volume(either(app.volume > 0.0, app.volume, loud));
+    let mute = act(|a| a.muted = true);
+    let (label, mute) = either(volume == 0.0, ("Unmute", unmute), ("Mute", mute));
+    let mute = bar_btn(glyph(speaker), false, label, mute);
+    let drag = |v| act(move |a| (a.volume, a.muted) = (v, false));
+    let volume = slider(0.0..=1.0, volume, drag).step(0.01f32);
+    let volume = volume.on_release(task(|a| a.update(Message::Volume(a.volume))));
     let volume = volume.width(free.clamp(16.0, 93.0)).style(theme::seek);
     let volume = mouse_area(volume).on_scroll(|delta| match delta {
         ScrollDelta::Lines { y, .. } => Message::Step(true, y.clamp(-1.0, 1.0)),

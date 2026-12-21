@@ -280,10 +280,7 @@ impl App {
                 let undo: Vec<_> = undo.filter_map(|undo| undo(a)).collect();
                 return batch![Task::batch(undo), note];
             }
-            let page = edit.reload.then(|| {
-                a.stale.insert(key.clone());
-                a.request(&key, 0)
-            });
+            let page = edit.reload.then(|| a.refetch(&key));
             let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
             batch![page.flatten(), cover]
         })
@@ -455,8 +452,7 @@ impl App {
             if a.writes > 0 || a.pending.contains("lib#0") || !a.outdated.remove("lib") {
                 return done;
             }
-            a.stale.insert("lib".into());
-            batch![done, a.request("lib", 0)]
+            batch![done, a.refetch("lib")]
         })
     }
 
@@ -496,9 +492,7 @@ impl App {
             for (key, _) in items {
                 let edit = a.busy.get_mut(&key).expect("a pending item");
                 edit.count -= 1;
-                if result.is_ok() {
-                    edit.saved = Some(to);
-                }
+                edit.saved = either(result.is_ok(), Some(to), edit.saved);
                 let saved = edit.saved;
                 if edit.count == 0 {
                     a.busy.remove(&key);

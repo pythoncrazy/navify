@@ -1,6 +1,6 @@
 use super::*;
 
-const EDGE: f32 = 100.0;
+const EDGE: f32 = 120.0;
 const LOAD_AHEAD: usize = 20;
 
 impl App {
@@ -13,17 +13,20 @@ impl App {
         self.picked.clear();
     }
 
-    pub(crate) fn pick(&mut self, key: String, n: usize, mods: Modifiers) {
+    pub(crate) fn pick(&mut self, key: String, mut n: usize, mods: Modifiers) {
         let same = self.selected(&key);
         if same && mods.shift() {
             self.picked = (self.anchor.min(n)..=self.anchor.max(n)).collect();
         } else {
-            self.anchor = n;
             if !(same && mods.command()) {
                 self.picked = [n].into();
-            } else if !self.picked.remove(&n) {
+            } else if self.picked.remove(&n) {
+                let near = self.picked.iter().min_by_key(|i| i.abs_diff(n));
+                n = near.copied().unwrap_or(n);
+            } else {
                 self.picked.insert(n);
             }
+            self.anchor = n;
         }
         self.selection = (!self.picked.is_empty()).then_some((key, n));
     }

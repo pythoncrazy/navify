@@ -60,10 +60,8 @@ fn serve(conn: Connection, tx: Sender) -> Tray {
         host.send(task(move |app| app.tray_host_changed(has_host)))
             .is_ok()
     };
-    for rule in hosts
-        .into_iter()
-        .chain([MatchRule::new_signal(BUS, "NameOwnerChanged")])
-    {
+    let owner_changed = MatchRule::new_signal(BUS, "NameOwnerChanged");
+    for rule in hosts.into_iter().chain([owner_changed]) {
         conn.start_receive(rule, Box::new(host_changed.clone()));
     }
     conn.start_receive(

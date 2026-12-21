@@ -366,6 +366,15 @@ fn a_lyrics_line_wraps_into_lines_of_almost_equal_width() {
 }
 
 #[test]
+fn the_text_width_memo_keeps_at_most_two_generations() {
+    let width = |n| crate::theme::width(&format!("song {n}"), 14.0, iced::font::Weight::Normal);
+    let first = width(0);
+    (1..5000).for_each(|n| _ = width(n));
+    assert!(crate::theme::shaped() <= 2048, "{}", crate::theme::shaped());
+    assert_eq!(width(0), first);
+}
+
+#[test]
 fn a_lyrics_line_with_a_line_break_after_accents_has_a_width() {
     let wrap = |s, px| crate::theme::balance(s, px, 32.0, iced::font::Weight::Bold);
     let (one, two) = (wrap("été", 900.0), wrap("été\rab", 900.0));
@@ -899,6 +908,25 @@ fn playlist_app(rules: serde_json::Value) -> App {
 }
 
 #[tokio::test]
+async fn the_add_panel_shows_the_play_history_and_a_note_for_no_match() {
+    let mut a = server_app("http://127.0.0.1:9".into(), true);
+    put(&mut a, "lib", lib(vec![playlist("p", "")], vec![]));
+    put(&mut a, MIX, (playlist("p", ""), songs("abc")));
+    let _ = a.nav(MIX.into());
+    let _ = a.update(Message::Panel(panel::ADD));
+    assert!(a.pending.contains("songs:recent#0"));
+    loaded(&mut a, "songs:recent", (songs("xy"), 2usize));
+    assert_eq!(ids(crate::pages::add_songs(&a)), "xy");
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Recently played").is_ok() && ui.find("No songs match your search.").is_err());
+    drop(ui);
+    a.song_finder = Some("zzz".into());
+    put(&mut a, "search:zzz", Trio::default());
+    let mut ui = window_ui(&a);
+    assert!(ui.find("No songs match your search.").is_ok());
+}
+
+#[tokio::test]
 async fn smart_playlists_keep_their_songs() {
     for (rules, left) in [(json!({"all": []}), "abc"), (().into(), "")] {
         let mut a = playlist_app(rules);
@@ -1079,6 +1107,16 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let n = a.player.as_ref().map_or(0, |p| p.plays());
     let _ = a.audio_event(n, navify_audio::Event::Started("b".into()));
     assert_eq!((playing(&a), a.index), ("c", 1));
+}
+
+#[tokio::test]
+async fn a_route_change_or_a_scroll_step_starts_a_heap_trim() {
+    let mut a = test_app();
+    assert!(a.trim.is_none());
+    let _ = a.nav("songs".into());
+    assert!(a.trim.take().is_some());
+    let _ = a.scrolled(224.0, 800.0);
+    assert!(a.trim.is_some());
 }
 
 #[tokio::test]
@@ -2529,6 +2567,17 @@ fn a_settings_paste_changes_only_the_given_settings() {
 }
 
 #[test]
+fn a_settings_paste_sets_the_volume_as_the_volume_bar_does() {
+    let mut a = test_app();
+    (a.volume, a.loud, a.muted) = (0.0, 0.3, true);
+    drop(crate::pages::apply_settings(
+        &mut a,
+        Some(r#"{"volume": 0.5}"#.into()),
+    ));
+    assert_eq!((a.volume, a.loud, a.muted), (0.5, 0.5, false));
+}
+
+#[test]
 fn a_settings_paste_cannot_give_a_fixed_key_to_a_shortcut() {
     let old = config::Settings::default();
     for combo in "Tab Escape Enter Shift+Delete ArrowLeft Shift+ArrowUp".split(' ') {
@@ -3008,6 +3057,26 @@ fn more_by_names_the_artist_of_the_shown_albums() {
 }
 
 #[test]
+fn more_by_stays_on_one_line_for_a_long_artist_name() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 2000.0);
+    let ann = json!({"id": "a", "name": "Words of a long artist name ".repeat(8)});
+    let album = json!({"id": "al", "name": "Pair", "artistId": "a", "songCount": 2});
+    let _ = a.update(Message::Nav("album:al".into()));
+    put(&mut a, "album:al", (item::<Album>(album), songs("ab")));
+    let other = item::<Album>(json!({"id": "o", "name": "Other", "artistId": "a"}));
+    put(&mut a, "artist:a", (item::<Artist>(ann), vec![other]));
+    let mut ui = window_ui(&a);
+    let (title, at) = text_with(&mut ui, "More by");
+    let all = ui.find("See discography").expect("the link").bounds();
+    assert!(
+        title.ends_with('\u{2026}') && at.height < 24.0 * 1.5,
+        "{title} {at:?}"
+    );
+    assert!(at.x + crate::theme::width(&title, 24.0, iced::font::Weight::Bold) <= all.x);
+}
+
+#[test]
 fn the_playlist_header_shows_the_owner_line_with_any_description() {
     let words = "Words of a long description ";
     for (width, comment, repeat) in [(800.0, "", 0), (1280.0, words, 9), (1280.0, "W", 300)] {
@@ -3177,6 +3246,24 @@ fn a_song_of_ten_hours_keeps_its_length_in_the_duration_column() {
 }
 
 #[test]
+fn folder_track_numbers_count_only_the_songs() {
+    let mut a = test_app();
+    let dir = |id: &str| Song {
+        is_dir: true,
+        ..song(id)
+    };
+    let rows = vec![dir("d1"), dir("d2"), dir("d3"), song("one"), song("two")];
+    let _ = a.update(Message::Nav("folder:f".into()));
+    put(&mut a, "folder:f", ("F".to_string(), rows));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("1").is_ok() && ui.find("2").is_ok());
+    assert!(ui.find("4").is_err() && ui.find("5").is_err());
+    drop(ui);
+    let _ = a.update(Message::PlayAt("folder:f".into(), 4));
+    assert_eq!(playing(&a), "two");
+}
+
+#[test]
 fn a_large_track_number_stays_left_of_the_title() {
     let mut a = test_app();
     let album = json!({"id": "al", "name": "A", "artist": "B", "songCount": 2, "duration": 120});
@@ -3337,6 +3424,32 @@ fn the_volume_bar_stays_in_a_narrow_window_at_a_large_zoom() {
         assert!(bar >= 16.0, "{zoom} {mute:?} {full:?}");
         assert!(full.x + 24.0 <= a.view_size().0 - 8.0, "{zoom} {full:?}");
     }
+}
+
+#[tokio::test]
+async fn the_connect_panel_names_a_saved_device_that_is_not_available() {
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    a.panel = panel::DEVICES;
+    let id = "alsa:hw:CARD=Gone,DEV=0";
+    a.cfg.settings.device = id.into();
+    a.cfg.settings.device_name = "USB DAC".into();
+    let mut ui = window_ui(&a);
+    assert!(ui.find("USB DAC").is_ok() && ui.find("This device is not available.").is_err());
+    drop(ui);
+    let speakers = ("x".to_string(), "Speakers".to_string());
+    put(&mut a, "devices", vec![speakers.clone()]);
+    let mut ui = window_ui(&a);
+    assert!(ui.find(id).is_err() && ui.find("USB DAC").is_ok());
+    assert!(ui.find("This device is not available.").is_ok());
+    assert!(ui.find("System default").is_ok());
+    let position = ui.find("Speakers").expect("a device").bounds().center();
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    let settings = a.cfg.settings;
+    assert_eq!((settings.device, settings.device_name), speakers);
 }
 
 #[test]
@@ -5114,6 +5227,17 @@ fn queue_message(songs: Vec<Song>, next: bool) -> Message {
 }
 
 #[test]
+fn the_library_search_key_does_nothing_without_room_for_the_library() {
+    let mut a = test_app();
+    (a.cfg.settings.lib_collapsed, a.cfg.settings.window) = (true, (700.0, 800.0));
+    let _ = a.update(key("C+Alt+F"));
+    assert!(a.cfg.settings.lib_collapsed && a.library_search.is_none());
+    a.cfg.settings.window = (1280.0, 800.0);
+    let _ = a.update(key("C+Alt+F"));
+    assert!(!a.cfg.settings.lib_collapsed && a.library_search.is_some());
+}
+
+#[test]
 fn a_shortcut_for_the_hidden_page_leaves_full_screen() {
     let mut a = test_app();
     a.queue = songs("a").into();
@@ -5376,6 +5500,29 @@ async fn enter_plays_nothing_after_a_control_click_clears_the_selection() {
     assert!(a.queue.is_empty());
 }
 
+#[tokio::test]
+async fn enter_plays_a_selected_row_after_a_control_click_removes_one() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav("album:x".into()));
+    put(&mut a, "album:x", (Album::default(), songs("abcde")));
+    let click = |n, mods| act(move |a| a.pick("album:x".into(), n, mods));
+    let ctrl = Modifiers::COMMAND;
+    send(
+        &mut a,
+        [
+            click(1, Modifiers::empty()),
+            click(4, ctrl),
+            click(3, ctrl),
+            click(3, ctrl),
+        ],
+    );
+    assert_eq!(a.selection.as_ref().map(|s| s.1), Some(4));
+    send(&mut a, [click(1, Modifiers::SHIFT)]);
+    assert!(a.picked.iter().eq(&[1, 2, 3, 4]));
+    send(&mut a, [click(4, ctrl), key("Enter")]);
+    assert_eq!(playing(&a), "d");
+}
+
 #[test]
 fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     let mut a = test_app();
@@ -5400,6 +5547,151 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     let step = a.scroll().0 - first.0;
     assert!(step > 0.0 && step <= a.row_h(), "{step}");
     let up = || Message::Arrow(true, Modifiers::empty());
-    send(&mut a, [(); 31].map(|()| up()));
+    let top = crate::pages::release_top(&a, "album:al").expect("the release");
+    for _ in 0..31 {
+        send(&mut a, [up()]);
+        let row = a.selection.as_ref().expect("a selection").1;
+        let below_bar = top + row as f32 * a.row_h() - a.scroll().0;
+        assert!(
+            below_bar >= 120.0 || a.scroll().0 == 0.0,
+            "{row} {below_bar}"
+        );
+    }
     assert!(a.scroll().0 < offset - height / 2.0, "{:?}", a.scroll());
+}
+
+#[tokio::test]
+async fn the_speaker_at_volume_zero_brings_back_the_last_volume() {
+    use crate::theme::icon::{MUTE, VOL2};
+    use iced::mouse::{Button::Left, Event::*};
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    (a.queue, a.index) = (songs("a").into(), 0);
+    let _ = a.update(Message::Volume(0.6));
+    let mut ui = window_ui(&a);
+    let speaker = ui.find(VOL2.to_string()).expect("the speaker").bounds();
+    let y = speaker.center_y();
+    for (x, button) in [
+        (72.0, Some(ButtonPressed(Left))),
+        (36.0, None),
+        (-40.0, None),
+    ] {
+        let position = iced::Point::new(speaker.x + x, y);
+        ui.point_at(position);
+        let events = std::iter::once(CursorMoved { position }).chain(button);
+        ui.simulate(events.map(iced::Event::Mouse));
+    }
+    ui.simulate([iced::Event::Mouse(ButtonReleased(Left))]);
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    assert_eq!((a.volume, a.cfg.settings.volume), (0.0, 0.0));
+    let mut ui = window_ui(&a);
+    let position = ui.find(MUTE.to_string()).expect("muted").bounds().center();
+    ui.point_at(position);
+    let moved = iced::Event::Mouse(CursorMoved { position });
+    ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    assert_eq!(
+        (a.volume, a.cfg.settings.volume, a.muted),
+        (0.6, 0.6, false)
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn a_failed_notification_shows_its_error_one_time() {
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    let mut a = test_app();
+    for shown in [true, false, false] {
+        a.toast = None;
+        let note = a.notify(song("a"));
+        drain(&mut a, note, |_| false).await;
+        assert_eq!(a.toast.is_some(), shown);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
+    use crate::power::tests::{bus, channel};
+    use dbus::arg::{PropMap, prop_cast};
+    use dbus::blocking::{Connection, stdintf::org_freedesktop_dbus::Properties};
+    let bus = bus();
+    let config = media::PlatformConfig {
+        display_name: "navify",
+        dbus_name: "navify",
+        hwnd: None,
+    };
+    let mut controls = media::MediaControls::new(config).expect("the media controls");
+    let serve = controls.serve(channel(&bus.1), |_| {});
+    serve.expect("the media controls start");
+    let client = Connection::from(channel(&bus.1));
+    let path = "/org/mpris/MediaPlayer2";
+    let player = client.with_proxy(
+        "org.mpris.MediaPlayer2.navify",
+        path,
+        Duration::from_secs(5),
+    );
+    let get = |name| player.get::<bool>("org.mpris.MediaPlayer2.Player", name);
+    let mut a = test_app();
+    a.media = Some(controls);
+    let station = |id| Song {
+        url: "http://127.0.0.1:9/radio".into(),
+        artist: "".into(),
+        ..song(id)
+    };
+    (a.queue, a.index) = (vec![station("a"), station("b")].into(), 0);
+    drop(a.update_media(false));
+    assert!(!get("CanGoPrevious").expect("a value"));
+    let metadata: PropMap = player
+        .get("org.mpris.MediaPlayer2.Player", "Metadata")
+        .expect("a value");
+    let artists = prop_cast::<Vec<String>>(&metadata, "xesam:artist");
+    assert_eq!(artists, Some(&vec![]));
+    a.index = 1;
+    drop(a.update_media(false));
+    assert!(get("CanGoPrevious").expect("a value"));
+}
+
+#[test]
+fn the_details_dialogs_show_a_load_error_in_place_of_the_load_note() {
+    for (kind, key, what) in [
+        (modal::SONG, "song:s", "song"),
+        (modal::ARTIST, "artist:s", "artist"),
+    ] {
+        let mut a = test_app();
+        drop(a.update(Message::Modal("s".into(), kind)));
+        drop(a.update(Message::Loaded(
+            key.into(),
+            0,
+            Err("The server is down.".into()),
+        )));
+        let mut ui = window_ui(&a);
+        let loading = format!("Loading the {what} details.");
+        assert!(ui.find(loading.as_str()).is_err(), "{key}");
+        assert!(ui.find("The server is down.").is_ok(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_counted_play_loads_the_open_song_details_again() {
+    let url = serve(|head| {
+        let song = json!({"id": "a", "title": "A", "playCount": 1});
+        let reply = match head.contains("/rest/scrobble") {
+            true => json!({"subsonic-response": {"status": "ok"}}),
+            false => json!({"subsonic-response": {"status": "ok", "song": song}}),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, false);
+    let _ = a.update(Message::Play(songs("a"), 0, "t".into(), 0.0));
+    put(&mut a, "song:a", json!({"id": "a", "title": "A"}));
+    assert!(a.update(Message::Modal("a".into(), modal::SONG)).units() == 0);
+    a.listening.heard = 60.0;
+    let sent = a.listen(false);
+    let counted = |a: &App| {
+        a.data::<Value>("song:a")
+            .is_some_and(|s| s["playCount"] == 1)
+    };
+    drain_all(&mut a, sent, counted).await;
+    assert!(counted(&a));
 }

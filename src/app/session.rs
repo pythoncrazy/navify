@@ -163,8 +163,7 @@ impl App {
         self.pending.retain(|pending| !pending.starts_with(&page));
         let s = self.session.as_ref()?;
         if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
-            self.stale.insert(key.clone());
-            return self.request(&key, 0);
+            return self.refetch(&key);
         }
         self.renewal.keys.push(key);
         if self.renewal.keys.len() > 1 {

@@ -206,7 +206,13 @@ impl App {
         let played = id.clone();
         let send = |s: Session| async move { s.scrobble(&played, true).await };
         self.ask(send, move |a, result| {
-            let error = result.err()?;
+            let Err(error) = result else {
+                let key = format!("song:{id}");
+                a.cache.get(&key)?;
+                a.stale.insert(key.clone());
+                let open = matches!(&a.modal, Some((open, modal::SONG)) if *open == id);
+                return open.then(|| a.request(&key, 0)).flatten();
+            };
             a.plays.entry(id).and_modify(|n| *n -= 1);
             let note = format!("Could not send the played track to the server. {error}");
             Some(a.toast(&note))

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::catalog;
 
 const COMPACT: u8 = 0;
 const SMALL_GRID: u8 = 2;
@@ -43,10 +44,12 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
             _ => 0..end,
         };
         let mut order: Vec<_> = range.filter(|&i| contains(row(i).1, find)).collect();
-        match sort {
-            1 => order.sort_by_cached_key(|&i| row(i).1.to_lowercase()),
-            2 => order.sort_by_cached_key(|&i| (row(i).4.to_lowercase(), row(i).1.to_lowercase())),
-            _ => {}
+        if sort == 1 {
+            let name = |&i: &usize| (row(i).1, row(i).2 != "playlist");
+            let sorted = catalog::by_text(&order, catalog::range(order.len()), name);
+            order = sorted.into_iter().map(|n| order[n as usize]).collect();
+        } else if sort == 2 {
+            order.sort_by_cached_key(|&i| (row(i).4.to_lowercase(), row(i).1.to_lowercase()));
         }
         if !pins.is_empty() {
             order.sort_by_cached_key(|&i| {

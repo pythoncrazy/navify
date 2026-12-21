@@ -25,7 +25,7 @@ macro_rules! batch {
 
 #[macro_use]
 mod cache;
-mod catalog;
+pub(crate) mod catalog;
 mod controls;
 mod covers;
 mod edits;
@@ -245,6 +245,7 @@ pub struct App {
     pub(crate) catalog: Option<Catalog>,
     index_due: Option<Instant>,
     prefetch: Timer,
+    trim: Timer,
     home_wait: Option<bool>,
 
     player: Option<navify_audio::Player>,
@@ -260,6 +261,7 @@ pub struct App {
     pub seek_preview: Option<f32>,
     pub volume: f32,
     pub muted: bool,
+    pub loud: f32,
     pub sleep: Option<Option<Instant>>,
     pub recent: Vec<Song>,
     listening: Listening,
@@ -361,6 +363,7 @@ impl App {
             session,
             player,
             volume: cfg.settings.volume,
+            loud: cfg.settings.volume,
             shuffle: cfg.settings.shuffle.then(Vec::new),
             repeat: cfg.settings.repeat,
             cfg,
@@ -457,8 +460,9 @@ impl App {
     pub(crate) fn panel_changed(&mut self) -> Effect {
         self.queue_drag = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
-        let shown = native && self.panel == panel::QUEUE && self.recent_tab;
-        let load = shown.then(|| self.request("songs:recent", 0)).flatten();
+        let (queue, add) = (self.panel == panel::QUEUE, self.panel == panel::ADD);
+        let load = native && (queue && self.recent_tab || add);
+        let load = load.then(|| self.request("songs:recent", 0)).flatten();
         batch![load, self.scroll_side()]
     }
 
@@ -624,6 +628,7 @@ impl App {
             Message::Shuffle => self.toggle_shuffle(),
             Message::Volume(volume) => {
                 (self.volume, self.cfg.settings.volume, self.muted) = (volume, volume, false);
+                self.loud = either(volume > 0.0, volume, self.loud);
                 None
             }
             Message::Step(true, steps) => {

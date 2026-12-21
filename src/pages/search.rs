@@ -140,8 +140,7 @@ fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let lines = down![2; ell(found.name, room, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
     let play = square(glyph, play, theme::accent(1.0), found.play.clone());
-    let heart = found.heart(app);
-    let tools = across![edge; heart, grow(play, 1.0)];
+    let tools = across![edge; found.heart(app), grow(play, 1.0)];
     let art = cover(app, found.cover, art, found.kind == ARTIST);
     let line = across![gap; art, lines.width(Fill), tools];
     let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);
@@ -215,7 +214,7 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
         let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
         let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
         let lyric = container(lyric).padding(padding::left(left).right(18).bottom(10));
-        down![0; track(app, song, n, words, columns), lyric].into()
+        down![0; track(app, song, (n, n + 1), words, columns), lyric].into()
     });
     let rows = Column::with_children(rows).padding([0.0, PAD]);
     down![0; table_head(app, columns, 16.0), rows].into()

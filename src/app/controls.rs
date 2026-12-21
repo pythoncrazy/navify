@@ -6,7 +6,7 @@ pub(super) struct OsMedia {
     song: String,
     playing: bool,
     pub(super) art: Option<String>,
-    controls: Option<(f64, [bool; 3])>,
+    controls: Option<(f64, [bool; 4])>,
     pub(super) moved: bool,
 }
 
@@ -59,7 +59,9 @@ impl App {
         let new_state = new_song || moved || self.playing != self.os.playing;
         let volume = f64::from(if self.muted { 0.0 } else { self.volume });
         let can_seek = song.is_some_and(|s| s.url.is_empty() && s.duration > 0.0);
-        let can = [song.is_some(), can_seek, self.next_index(true).is_some()];
+        let next = self.next_index(true).is_some();
+        let back = can_seek || song.is_some() && self.index > 0;
+        let can = [song.is_some(), can_seek, next, back];
         let new_controls = LINUX && self.os.controls != Some((volume, can));
         if self.media.is_none() || !(new_state || new_art || new_controls) {
             return None;
@@ -142,7 +144,7 @@ impl App {
 
     pub(super) fn notify(&self, song: Song) -> Task<Message> {
         static LATEST: AtomicU32 = AtomicU32::new(0);
-        static TURN: Mutex<()> = Mutex::new(());
+        static SHOWN: Mutex<String> = Mutex::new(String::new());
         let seq = LATEST.fetch_add(1, Relaxed) + 1;
         #[cfg(all(unix, not(target_os = "macos")))]
         let covers = self
@@ -150,7 +152,6 @@ impl App {
             .as_ref()
             .map(|s| SIZES.map(|size| s.cover_file(self.cover_key(&song.cover), size)));
         let show = move || {
-            let _turn = TURN.lock().expect("the notification lock");
             if LATEST.load(Relaxed) != seq {
                 return Ok(());
             }
@@ -178,6 +179,11 @@ impl App {
             #[cfg(not(all(unix, not(target_os = "macos"))))]
             note.show().map(drop).map_err(|e| e.to_string())
         };
-        blocking("Could not show a notification. ", show)
+        blocking("Could not show a notification. ", move || {
+            let mut shown = SHOWN.lock().expect("the notification lock");
+            let error = show().err();
+            let new = error.filter(|e| std::mem::replace(&mut *shown, e.clone()) != *e);
+            new.map_or(Ok(()), Err)
+        })
     }
 }

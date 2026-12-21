@@ -45,14 +45,11 @@ pub struct Source {
 impl Source {
     pub fn open(track: Track, io: &Io, at: f32, net: Arc<Net>) -> Result<Source, String> {
         let url = track.url.clone();
-        Self::try_open(track, io, at, net.clone()).map_err(|e| {
-            match (net.buffer().error.clone(), e.downcast_ref()) {
-                (Some(failed), _) => failed,
-                (None, Some(Error::Unsupported(_))) => {
-                    "Navify cannot play this audio format.".into()
-                }
-                _ => e.to_string().replace(&url, "<stream>"),
-            }
+        let opened = Self::try_open(track, io, at, net.clone());
+        opened.map_err(|e| match (net.buffer().error.clone(), e.downcast_ref()) {
+            (Some(failed), _) => failed,
+            (None, Some(Error::Unsupported(_))) => "Navify cannot play this audio format.".into(),
+            _ => e.to_string().replace(&url, "<stream>"),
         })
     }
 
