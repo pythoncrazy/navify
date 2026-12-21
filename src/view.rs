@@ -306,13 +306,11 @@ pub fn tip<'a>(content: impl Into<El<'a>>, label: &'a str, side: Position) -> El
 }
 
 fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
-    text_input(HINT, find)
-        .id(id)
-        .on_input(move |text| task(move |a| a.type_search(text.clone(), field, false)))
-        .icon(theme::glass(24.0, 12.0))
-        .font(theme::figtree(Medium))
-        .size(16)
-        .line_height(theme::line_height(22.0))
+    let typed = move |text: String| task(move |a| a.type_search(text.clone(), field, false));
+    let input = text_input(HINT, find).id(id).on_input(typed);
+    let input = input.icon(theme::glass(24.0, 12.0)).size(16);
+    let input = input.font(theme::figtree(Medium));
+    input.line_height(theme::line_height(22.0))
 }
 
 fn search_bar(app: &App) -> El<'_> {
@@ -322,11 +320,10 @@ fn search_bar(app: &App) -> El<'_> {
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
     let width = (app.view_size().0 - 272.0).min(WIDTH);
-    let field = big_search(&app.search_text, "search", 0)
-        .on_submit(task(|a| a.search(a.search_text.clone())))
-        .style(style)
-        .padding(Padding::new(13.0).left(12.0).right(100.0))
-        .width(width);
+    let field = big_search(&app.search_text, "search", 0).style(style);
+    let field = field.on_submit(task(|a| a.search(a.search_text.clone())));
+    let field = field.padding(Padding::new(13.0).left(12.0).right(100.0));
+    let field = field.width(width);
     let open = Message::Nav("search".into());
     let click = either(empty && !is_open, open.clone(), Message::Noop);
     let clear = task(|a| a.search(String::new()));

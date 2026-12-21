@@ -348,7 +348,7 @@ async fn download(s: Session, key: CoverId, shown: bool, visible: Arc<Visible>) 
 
 impl App {
     pub fn bucket(&self, px: f32) -> u32 {
-        let need = px * self.scale() * self.window.scale.unwrap_or(1.0);
+        let need = px * self.cfg.settings.zoom * self.window.scale.unwrap_or(1.0);
         let size = SIZES.into_iter().find(|&size| size as f32 >= need);
         size.unwrap_or(LARGE)
     }

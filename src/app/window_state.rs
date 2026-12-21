@@ -23,7 +23,7 @@ impl App {
         let settings = &self.cfg.settings;
         let size = Size::new(settings.window.0, settings.window.1).max(MIN_SIZE);
         let (id, open) = window::open(window::Settings {
-            size: size * (1.0 / self.scale()),
+            size: size * (1.0 / settings.zoom),
             min_size: Some(MIN_SIZE),
             exit_on_close_request: false,
             visible: !(minimize && (settings.tray || settings.min_tray)),
@@ -114,7 +114,8 @@ impl App {
         if width <= 100.0 || height <= 100.0 {
             return None;
         }
-        let size = (width * self.scale(), height * self.scale());
+        let zoom = self.cfg.settings.zoom;
+        let size = (width * zoom, height * zoom);
         self.cfg.settings.maximized = either(self.full, self.cfg.settings.maximized, maximized);
         if self.full || maximized {
             self.window.size = Some(size);

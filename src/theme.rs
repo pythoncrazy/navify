@@ -251,9 +251,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         }
         let key = hash.finish();
         let kept = old.remove(&key);
-        new.entry(key)
-            .or_insert_with(|| kept.unwrap_or_else(shape))
-            .clone()
+        let glyphs = new.entry(key).or_insert_with(|| kept.unwrap_or_else(shape));
+        glyphs.clone()
     })
 }
 

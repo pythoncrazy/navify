@@ -104,12 +104,12 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     let mut new = crate::config::renamed_keys(Value::from(known)).map_err(|e| e.to_string())?;
     new.check()?;
     let keys = &crate::app::KEYS;
-    let combo = |k: &crate::app::KeyAction| new.keys.get(k.0).map_or(k.2, String::as_str);
+    let combo = |k: &crate::app::KeyAction| new.keys.get(k.id).map_or(k.combo, String::as_str);
     let mut combos: Vec<&str> = keys.iter().map(combo).filter(|c| !c.is_empty()).collect();
     let count = combos.len();
     combos.sort_unstable();
     combos.dedup();
-    let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.0 != id));
+    let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.id != id));
     if unknown || combos.len() < count || combos.iter().any(|c| crate::app::fixed(c)) {
         return Err("Two shortcuts use the same keys, or a shortcut is not known or fixed.".into());
     }
@@ -229,7 +229,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     toggle! { "Hide in the tray when you minimize the window", min_tray }
 
     form.section = Some("Keyboard shortcuts");
-    for &(id, label, ..) in &crate::app::KEYS {
+    for &crate::app::KeyAction { id, label, .. } in &crate::app::KEYS {
         let recording = app.recording == Some(id);
         let keys = match crate::app::key_label(app.binding(id)) {
             _ if recording => "Press a key".into(),
