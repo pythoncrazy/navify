@@ -323,7 +323,7 @@ impl App {
         let step = self.edits.playlist_steps;
         let check = move |a: &mut App, playlists: Vec<Playlist>| {
             let key = format!("playlist:{id}");
-            let busy = a.edits.playlist_steps != step || a.edits.playlists.contains_key(&key);
+            let busy = a.edits.playlist_steps != step;
             let new = playlists.iter().find(|p| p.id == id && !busy);
             if let Some(new) = new {
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
