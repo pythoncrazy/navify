@@ -1,0 +1,658 @@
+use super::*;
+
+#[test]
+fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
+    let mut a = test_app();
+    let songs = (0..24).map(|i| Song {
+        album_id: if i % 2 == 0 { "z" } else { "a" }.into(),
+        artist_id: "x".into(),
+        play_count: i % 3,
+        disc: 2 - i % 4 / 2,
+        track: 1,
+        ..song(&format!("{i} "))
+    });
+    let album = json!([{"id": "z", "coverArt": "z#art"}]);
+    a.catalog = catalog(item(album), songs.collect());
+    assert_eq!(a.cover_key("z"), "z#art");
+    let page = a.seed("album:z").expect("preview");
+    let (_, tracks) = page.downcast_ref::<AlbumPage>().expect("album");
+    assert_eq!(ids(tracks), "2 6 10 14 18 22 0 4 8 12 16 20 ");
+    let top = a.local("top:x").expect("top");
+    let top = top.downcast_ref::<Vec<Song>>().expect("tracks");
+    assert_eq!(ids(top), "2 5 8 11 14 17 20 23 1 4 ");
+}
+
+#[test]
+fn a_whole_songs_page_keeps_the_shown_order() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    let got = Arc::new(std::sync::Mutex::new(String::new()));
+    let out = got.clone();
+    let then = move |_: &mut App, songs: Vec<Song>, _| {
+        *out.lock().expect("lock") = songs.iter().map(|s| &*s.id).collect();
+        None
+    };
+    let _ = a.load_songs("songs".into(), false, true, "", then);
+    assert_eq!(*got.lock().expect("lock"), "bca");
+}
+
+fn indexed_song(a: &App, i: usize) -> *const Song {
+    &a.catalog.as_ref().expect("catalog").data.2[i]
+}
+
+#[tokio::test]
+async fn catalog_pages_share_tracks_and_keep_display_order() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    let first = a.songs_of("songs").expect("songs").0.at(0);
+    assert!(std::ptr::eq(first, indexed_song(&a, 1)));
+    loaded(&mut a, "songs", (Vec::<Song>::new(), 0usize));
+    assert_eq!(
+        queue(send(&mut a, [Message::PlayAt("songs".into(), 1)])),
+        "bca"
+    );
+    assert_eq!(playing(&a), "c");
+    assert!(std::ptr::eq(&a.queue[1], indexed_song(&a, 2)));
+    let saved = a.queue.clone();
+    let add = queue_message(songs("de"), true);
+    assert_eq!(
+        queue(send(&mut a, [add, Message::RemoveFromQueue(2)])),
+        "bcea"
+    );
+    assert_eq!(ids(saved.iter()), "bca");
+    a.queue_drag = Some((3, 2));
+    let _ = a.drop_queue_row();
+    assert_eq!(&*a.queue[2].id, "a");
+    assert_eq!(playing(send(&mut a, [Message::RemoveFromQueue(0)])), "c");
+    a.cfg.settings.queue_skip = "A".into();
+    assert_eq!(
+        queue(send(&mut a, [Message::PlayAt("songs".into(), 2)])),
+        "a"
+    );
+    a.cfg.settings.queue_skip.clear();
+    let _ = a.update(Message::PlayPage("songs".into(), 0));
+    assert_eq!(a.queue.len(), 3);
+}
+
+#[tokio::test]
+async fn library_loads_keep_the_playlists_that_did_not_change() {
+    let mut a = index_app();
+    assert_eq!(rows(send(&mut a, [Message::Nav(MIX.into())]), MIX), "bab");
+    let old = a.pages.cache[MIX].page.clone();
+    a.selection.at = Some((MIX.into(), 2));
+    a.selection.rows.insert(2);
+    let same = a.data::<Lib>("lib").expect("library").clone();
+    loaded(&mut a, "lib", same.clone());
+    assert!(Arc::ptr_eq(&old, &a.pages.cache[MIX].page));
+    assert!(a.selection.rows.contains(&2));
+    loaded(&mut a, "lib", lib(vec![playlist("p", "v2")], vec![]));
+    assert!(a.pages.cache[MIX].stale && a.pages.is_loading("playlist:p"));
+    assert!(a.selection.rows.contains(&2));
+    a.pages.pending.remove("playlist:p#0");
+    a.pages.asked.remove(MIX);
+    loaded(&mut a, "lib", same);
+    let dest = playlist("dest", "");
+    a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
+    let copy = || task(|a| a.add_page(MIX.into(), "dest".into()));
+    let _ = a.update(copy());
+    let p = a.playlist("dest").expect("destination");
+    assert_eq!((p.song_count, p.duration), (3, 180.0));
+    let key = "playlist:dest";
+    assert!(!a.pages.cache.contains_key(key) && !a.edits.playlists[key].reload);
+    put(&mut a, key, (dest, Vec::<Song>::new()));
+    assert_eq!(rows(send(&mut a, [copy()]), key), "bab");
+    let old = a.pages.cache[MIX].page.clone();
+    drop(a.refresh_pages(true));
+    assert!(!Arc::ptr_eq(&old, &a.pages.cache[MIX].page));
+}
+
+#[tokio::test]
+async fn the_index_answers_searches_and_keeps_likes() {
+    let mut a = index_app();
+    let open = Message::Nav("songs".into());
+    send(&mut a, [open, Message::PlayAt("songs".into(), 1)]);
+    let _ = a.type_search("Z".into(), 1, false);
+    let found = crate::pages::add_songs(&a).next().expect("local match");
+    assert_eq!(&*found.id, "a");
+    assert!(!a.pages.is_loading("search:Z"));
+    let _ = a.type_search("Z".into(), 0, false);
+    assert_eq!(a.route, "search:Z");
+    loaded(&mut a, "search:Z", Trio::default());
+    let kept = a.data::<Trio>("search:Z").expect("local match kept");
+    assert_eq!(&*kept.2.first().expect("a song").id, "a");
+    let _ = a.type_search("z".into(), 2, false);
+    drop(a.refresh_pages(true));
+    assert!(a.data::<Trio>("search:z").is_some(), "quick search");
+    let current = a.current_song().expect("playing").clone();
+    let id = current.id.clone();
+    a.edits.stars[SONG].insert(id.clone(), false);
+    loaded(&mut a, "lib", lib(vec![], vec![current]));
+    let track = a.current_song().expect("playing");
+    assert!(a.star_state(SONG, &id).unwrap_or(track.starred));
+    assert_eq!(a.star_state(ALBUM, &id), Some(false));
+    let indexed = a.catalog.as_ref().expect("catalog").song(&id);
+    assert!(std::ptr::eq(track, indexed.expect("song")));
+    loaded(&mut a, "lib", Lib::default());
+    assert!(!a.star_state(SONG, &id).unwrap_or(true));
+}
+
+#[tokio::test]
+async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
+    let mut a = test_app();
+    let ids = ["a", "b", "c"];
+    let liked = ids.map(|id| json!({"id": id, "starred": true}));
+    let lib = json!({"songs": liked, "artists": liked, "albums": liked});
+    let lib: Lib = serde_json::from_value(lib).expect("liked items");
+    put(&mut a, "lib", lib);
+    put(&mut a, "songs", (songs("bd"), 2usize));
+    for m in [
+        star(SONG, &["b", "d", "b"], true),
+        star(SONG, &["b"], false),
+        star(ALBUM, &["b"], false),
+        star(ARTIST, &["b"], false),
+        star(SONG, &["a", "c"], false),
+        star(SONG, &ids, false),
+    ] {
+        a.toast = None;
+        let t = a.update(m);
+        drain(&mut a, t, |_| false).await;
+        assert!(a.toast.is_some());
+        let l = a.data::<Lib>("lib").expect("library");
+        assert!(l.songs.iter().map(|x| &*x.id).eq(ids));
+        assert!(l.albums.iter().map(|x| &*x.id).eq(ids));
+        assert!(l.artists.iter().map(|x| &*x.id).eq(ids));
+        assert!(
+            a.star_state(SONG, "b").unwrap_or(true) && !a.star_state(SONG, "d").unwrap_or(false)
+        );
+    }
+    for (id, on) in [("d", true), ("b", false)] {
+        let toggles = [on, !on].map(|on| a.update(star(SONG, &[id], on)));
+        let rates = [3, 5].map(|n| a.update(task(move |a| a.set_rating(id.into(), n))));
+        let all = Task::batch(toggles.into_iter().chain(rates));
+        drain(&mut a, all, |_| false).await;
+        assert_eq!(a.star_state(SONG, id).unwrap_or(!on), !on);
+        assert!(a.edits.ratings.is_empty() && a.edits.items.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn failed_unlikes_keep_library_order_in_each_undo_order() {
+    let liked = ["a", "b", "c", "d"].map(|id| json!({"id": id, "starred": true}));
+    let lib = json!({"songs": liked, "artists": liked, "albums": liked});
+    let lib: Lib = serde_json::from_value(lib).expect("liked items");
+    let shown = |a: &App, kind| -> String {
+        let l = a.data::<Lib>("lib").expect("library");
+        match kind {
+            ARTIST => l.artists.iter().map(|x| &*x.id).collect(),
+            ALBUM => l.albums.iter().map(|x| &*x.id).collect(),
+            _ => ids(l.songs.iter()),
+        }
+    };
+    let only_b = serve(|head| {
+        let status = either(
+            head.contains("id=b") || head.contains("Id=b"),
+            "ok",
+            "failed",
+        );
+        subsonic(json!({"status": status, "error": {"code": 0}}))
+    });
+    for (url, saved) in [("http://127.0.0.1:9".into(), ' '), (only_b.clone(), 'b')] {
+        for kind in [ARTIST, ALBUM, SONG] {
+            for order in ["abc", "acb", "bac", "bca", "cab", "cba"] {
+                let mut a = server_app(url.clone(), false);
+                put(&mut a, "lib", lib.clone());
+                let mut tasks: HashMap<char, _> = "abc"
+                    .chars()
+                    .map(|id| (id, a.update(star(kind, &[&id.to_string()], false))))
+                    .collect();
+                let mut back = String::new();
+                for id in order.chars() {
+                    back.push(id);
+                    drain(&mut a, tasks.remove(&id).expect("a task"), |_| false).await;
+                    let kept = |c: &char| *c == 'd' || back.contains(*c) && *c != saved;
+                    let want: String = "abcd".chars().filter(kept).collect();
+                    assert_eq!(
+                        shown(&a, kind),
+                        want,
+                        "kind {kind}, order {order}, saved {saved}"
+                    );
+                }
+            }
+        }
+    }
+    for (kind, want) in [(ARTIST, "acdb"), (ALBUM, "acdb"), (SONG, "bacd")] {
+        let mut a = server_app(only_b.clone(), false);
+        let all = (lib.artists.clone(), lib.albums.clone(), lib.songs.to_vec());
+        a.catalog = Some(Catalog::new("scan".into(), all));
+        put(&mut a, "lib", lib.clone());
+        let fail = a.update(star(kind, &["a"], false));
+        for on in [false, true] {
+            let t = a.update(star(kind, &["b"], on));
+            drain(&mut a, t, |_| false).await;
+        }
+        drain(&mut a, fail, |_| false).await;
+        assert_eq!(shown(&a, kind), want, "kind {kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_library_load_keeps_unchanged_playlists_without_an_index() {
+    let mut a = test_app();
+    let load = |a: &mut App, changed| loaded(a, "lib", lib(vec![playlist("p", changed)], vec![]));
+    for (changed, again) in [("v1", false), ("", true)] {
+        put(&mut a, MIX, (playlist("p", changed), songs("a")));
+        let _ = a.update(Message::Nav(MIX.into()));
+        load(&mut a, changed);
+        assert!(a.pages.cache.contains_key(MIX), "{changed}");
+        assert_eq!(a.pages.pending.remove("playlist:p#0"), again);
+        load(&mut a, "v2");
+        assert!(a.pages.cache[MIX].stale && a.pages.pending.remove("playlist:p#0"));
+    }
+}
+
+#[tokio::test]
+async fn a_route_change_or_a_scroll_step_starts_a_heap_trim() {
+    let mut a = test_app();
+    assert!(a.trim.is_none());
+    let _ = a.nav("songs".into());
+    assert!(a.trim.take().is_some());
+    let _ = a.scrolled(224.0, 800.0);
+    assert!(a.trim.is_some());
+}
+
+#[tokio::test]
+async fn an_album_from_the_index_stays_after_a_failed_load() {
+    let mut a = test_app();
+    let (album, song) = (json!([{"id": "x"}]), json!([{"id": "s", "albumId": "x"}]));
+    a.catalog = catalog(item(album), item(song));
+    let _ = a.nav("album:x".into());
+    let _ = a.update(Message::Loaded("album:x".into(), 0, Err("down".into())));
+    let page = a.data::<AlbumPage>("album:x");
+    assert!(page.is_some_and(|p| p.1.len() == 1) && a.toast.is_some());
+}
+
+#[test]
+fn a_page_reload_keeps_the_rows_after_it_with_estimated_totals() {
+    let mut a = test_app();
+    for start in [0, 100, 200] {
+        loaded_at(
+            &mut a,
+            "albums",
+            start,
+            (albums(start..start + 100), start + 101),
+        );
+    }
+    loaded(&mut a, "albums", (albums(0..100), 101usize));
+    let (rows, total) = a.data::<Page<Album>>("albums").expect("merged page");
+    assert_eq!((rows.len(), *total), (300, 301));
+    loaded_at(&mut a, "albums", 300, (albums(299..399), 400usize));
+    let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
+    let unique: HashSet<_> = rows.iter().map(|a| &a.id).collect();
+    assert!(rows.len() == 399 && unique.len() == 399);
+}
+
+#[test]
+fn page_navigation_keeps_rows_and_artist_data() {
+    let mut a = test_app();
+    for rows in [0..100, 100..150] {
+        loaded_at(&mut a, "albums", rows.start, (albums(rows), 150usize));
+    }
+    let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
+    assert!(rows.len() == 150 && &*rows[120].id == "120");
+    let _ = a.update(Message::Nav("album:120".into()));
+    assert!(a.pages.seeds.contains_key("album:120"));
+    let _ = a.update(Message::Nav("search:long".into()));
+    assert!(a.pages.seeds.is_empty());
+    assert_eq!(a.search.text, "long");
+    let _ = a.update(task(|a| a.search(String::new())));
+    assert_eq!(a.route, "search");
+    let _ = a.update(Message::Back);
+    assert!(a.search.text.is_empty());
+    let artist = |mbid| item::<Artist>(json!({"id": "ar1", "mbzArtistId": mbid}));
+    loaded(&mut a, "artists", (vec![artist("m1")], 1usize));
+    let _ = a.update(Message::Nav("artist:ar1".into()));
+    assert!(a.pages.is_loading("banner:mb:m1") && banner(&a) == Some(String::new()));
+    loaded(&mut a, "artist:ar1", (artist(""), Vec::<Album>::new()));
+    let known = a.find_artist("ar1").expect("the artist");
+    assert_eq!(known.music_brainz_id, "m1");
+    loaded(&mut a, "banner:mb:m1", String::new());
+    assert!(banner(&a).is_none());
+    send(
+        &mut a,
+        ["home", "artist:ar1"].map(|route| Message::Nav(route.into())),
+    );
+    assert!(!a.pages.is_loading("banner:mb:m1"));
+}
+
+#[test]
+fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
+    let mut a = test_app();
+    loaded(&mut a, "songs:recent", (songs("a"), 1usize));
+    loaded(&mut a, "lib", Lib::default());
+    let _ = a.update(Message::Nav("album:a".into()));
+    loaded(&mut a, "album:a", AlbumPage::default());
+    for n in 0..100 {
+        loaded(&mut a, &format!("search:{n:02}"), Trio::default());
+    }
+    assert_eq!(a.pages.cache.len(), KEEP);
+    for key in ["lib", "album:a", "songs:recent", "search:99"] {
+        assert!(a.pages.cache.contains_key(key));
+    }
+    assert!(!a.pages.cache.contains_key("search:00"));
+}
+
+#[test]
+fn batch_likes_keep_order_counts_and_shared_snapshots() {
+    let mut a = test_app();
+    loaded(&mut a, "songs", (songs("abc"), 3usize));
+    loaded(&mut a, "lib", Lib::default());
+    assert!(a.pages.cache.contains_key("songs"));
+    let _ = a.update(Message::Nav("liked".into()));
+    let old = a.pages.cache["lib"].page.clone();
+    let likes = [(&["a", "b", "a", "c"][..], true), (&["b"], false)];
+    send(&mut a, likes.map(|(ids, on)| star(SONG, ids, on)));
+    let old = old.downcast_ref::<Lib>().expect("snapshot");
+    assert!(old.songs.is_empty());
+    assert_eq!(rows(&a, "liked"), "ca");
+}
+
+#[test]
+fn index_sorts_ignore_accents_and_articles_as_the_server() {
+    let names = |list: &[&str]| -> serde_json::Value {
+        let rows = list.iter().enumerate();
+        rows.map(|(i, name)| json!({"id": i.to_string(), "name": name, "title": name}))
+            .collect()
+    };
+    let artists = names(&["Zed", "The Beatles", "Édith Piaf", "abba"]);
+    let albums = names(&["La Vie", "Help", "Éclair", "Øresund"]);
+    let songs = names(&["The Apple", "Éclair", "Dos"]);
+    let c = Catalog::new("scan".into(), (item(artists), item(albums), item(songs)));
+    let order = |key: &str| {
+        c.order(key)
+            .expect("an order")
+            .iter()
+            .map(u32::to_string)
+            .collect::<String>()
+    };
+    assert_eq!(order("artists"), "3120");
+    assert_eq!(order("albums:name"), "2130");
+    assert_eq!(order("songs:name"), "210");
+}
+
+#[test]
+fn index_sorts_read_curly_quotes_and_dashes_as_plain_ones_as_the_server() {
+    let titles = [
+        "Don't Stop",
+        "Don\u{2019}t Go",
+        "Don't Cry",
+        "\u{201c}B\u{201d}",
+        "\"A\"",
+        "A\u{2013}B",
+        "A-C",
+    ];
+    let order = catalog::by_text(&titles, catalog::range(titles.len()), |title| {
+        (title, false)
+    });
+    assert_eq!(order, [4, 3, 5, 6, 2, 1, 0]);
+}
+
+#[test]
+fn the_artist_sort_of_the_index_puts_compilations_last_as_the_server() {
+    let albums = json!([
+        {"id": "0", "name": "Beta", "artist": "Zed", "year": 2001},
+        {"id": "1", "name": "Alpha", "artist": "Zed", "year": 2010},
+        {"id": "2", "name": "Mix", "artist": "Various Artists", "isCompilation": true},
+        {"id": "3", "name": "Omega", "artist": "Abe", "year": 2010},
+    ]);
+    let c = Catalog::new("scan".into(), (vec![], item(albums), vec![]));
+    let order = c.order("albums:artist").expect("an order");
+    assert_eq!(order.iter().map(u32::to_string).collect::<String>(), "3102");
+}
+
+#[test]
+fn the_album_sort_keeps_albums_with_the_same_name_apart() {
+    let track = |album: &str, track| Song {
+        album: "Hits".into(),
+        album_id: album.into(),
+        track,
+        ..song(&format!("{album}{track}"))
+    };
+    let songs = vec![track("b", 1), track("a", 2), track("b", 2), track("a", 1)];
+    let c = Catalog::new("scan".into(), (vec![], vec![], songs.clone()));
+    let order = c.order("songs:album").expect("an order");
+    assert_eq!(ids(order.iter().map(|&i| &songs[i as usize])), "a1a2b1b2");
+}
+
+#[test]
+fn an_album_belongs_to_each_of_its_album_artists() {
+    let artists = json!([{"id": "j", "name": "J"}, {"id": "k", "name": "K"}]);
+    let album: Album =
+        item(json!({"id": "w", "artistId": "j", "artist": "J / K", "artists": artists}));
+    assert!(album.by("j") && album.by("k") && !album.by("x"));
+}
+
+#[test]
+fn a_song_without_an_artist_id_shows_its_artist() {
+    let song: Song = item(json!({"id": "s", "title": "T", "artist": "Solo"}));
+    assert_eq!(
+        song.artists
+            .iter()
+            .map(|a| (&*a.id, &*a.name))
+            .collect::<Vec<_>>(),
+        [("", "Solo")]
+    );
+}
+
+fn param(head: &str, key: &str) -> usize {
+    let value = head.split(&format!("{key}=")).nth(1).expect("a parameter");
+    let digits = value.split(|c: char| !c.is_ascii_digit()).next();
+    digits.and_then(|n| n.parse().ok()).expect("a number")
+}
+
+fn rows_in(head: &str, rows: &[Value]) -> Value {
+    let end = param(head, "_end").min(rows.len());
+    json!(rows[param(head, "_start").min(end)..end])
+}
+
+fn scan_status(scan: &str) -> Value {
+    let status = json!({"scanning": false, "lastScan": scan});
+    json!({"subsonic-response": {"status": "ok", "scanStatus": status}})
+}
+
+#[tokio::test]
+async fn the_index_takes_new_plays_and_ratings_from_the_server() {
+    let url = serve(|head| {
+        let plays = [
+            json!({"id": "a", "playCount": 7, "playDate": "2"}),
+            json!({"id": "b", "playDate": "1"}),
+        ];
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("play_date") => rows_in(head, &plays),
+            _ => rows_in(head, &[json!({"id": "b", "rating": 4, "ratedAt": "2"})]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.catalog = index_of("S\n1\n1", songs("abc"));
+    let t = a.check_index();
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.marks.clone());
+    drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n1\n1")).await;
+    assert_eq!(scan(&a).as_deref(), Some("S\n2\n2"));
+    let songs = &a.catalog.as_ref().expect("an index").data.2;
+    let marks: Vec<_> = songs
+        .iter()
+        .map(|s| (s.play_count, s.user_rating))
+        .collect();
+    assert_eq!(marks, [(7, 0), (0, 4), (0, 0)]);
+}
+
+#[tokio::test]
+async fn the_index_takes_all_new_ratings_after_an_empty_mark() {
+    let url = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("rated_at") => {
+                let rows = [("b", 4, "2"), ("c", 2, "1")]
+                    .map(|(id, rating, at)| json!({"id": id, "rating": rating, "ratedAt": at}));
+                rows_in(head, &rows)
+            }
+            _ => json!([]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    let index = (vec![], vec![], songs("abc"));
+    a.catalog = Some(Catalog::new("S\n\n".into(), index));
+    let t = a.check_index();
+    let scan = |a: &App| a.catalog.as_ref().map(|c| c.marks.clone());
+    drain(&mut a, t, |a| scan(a).as_deref() != Some("S\n\n")).await;
+    let songs = &a.catalog.as_ref().expect("an index").data.2;
+    let ratings: Vec<_> = songs.iter().map(|s| s.user_rating).collect();
+    assert_eq!(ratings, [0, 4, 2]);
+    server_mut(&mut a).native = false;
+    assert!(a.check_index().is_none());
+}
+
+#[tokio::test]
+async fn an_index_check_with_no_new_plays_or_ratings_asks_for_one_row_of_each() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        let row = json!({"id": "a", "playDate": "2", "ratedAt": "2"});
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ => {
+                log.lock().expect("the request log").push(line);
+                rows_in(head, &vec![row; 30])
+            }
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url, true);
+    a.catalog = index_of("S\n2\n2", songs("abc"));
+    let t = a.check_index();
+    drain(&mut a, t, |_| false).await;
+    let asked = asked.lock().expect("the request log");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let one_row = |line: &String| param(line, "_start") == 0 && param(line, "_end") == 1;
+    assert!(asked.iter().all(one_row), "{asked:?}");
+    assert_eq!(a.catalog.as_ref().map(|c| &*c.marks), Some("S\n2\n2"));
+}
+
+#[test]
+fn popular_has_the_songs_of_the_own_albums_of_an_artist() {
+    let mut a = test_app();
+    let album = json!([{"id": "h", "artistId": "host", "artist": "Host"}]);
+    let guest = Song {
+        album_id: "h".into(),
+        artist_id: "guest".into(),
+        ..song("g")
+    };
+    a.catalog = catalog(item(album), vec![guest, song("x")]);
+    let top = a.local("top:host").expect("top");
+    assert_eq!(ids(top.downcast_ref::<Vec<Song>>().expect("tracks")), "g");
+}
+
+#[tokio::test]
+async fn an_expired_session_during_the_index_check_checks_the_index_again() {
+    let scan = r#"{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"1"}}}"#;
+    let url = serve(move |head| match head.contains("/api/") {
+        true => ("401 Unauthorized", String::new()),
+        false => ("200 OK", scan.into()),
+    });
+    let mut a = server_app(url, true);
+    let t = a.check_index();
+    drain(&mut a, t, |a| !a.renewal.keys.is_empty()).await;
+    assert!(a.toast.is_none() && a.renewal.keys == ["lib"]);
+    assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
+}
+
+#[tokio::test]
+async fn an_index_check_that_the_network_stopped_runs_again_at_the_next_library_load() {
+    let gone = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let away = format!("http://{}", gone.local_addr().expect("address"));
+    drop(gone);
+    let mut a = server_app(away, true);
+    let t = a.check_index();
+    drain(&mut a, t, |a| a.toast.is_some()).await;
+    assert!(a.index_due.is_some_and(|due| due <= Instant::now()));
+}
+
+#[test]
+fn the_genre_list_shows_a_genre_one_time_in_any_case() {
+    let mut a = test_app();
+    let albums = [
+        ("a", "Rock"),
+        ("b", "rock"),
+        ("c", "Jazz"),
+        ("d", "électro"),
+        ("e", "ÉLECTRO"),
+    ];
+    let albums = albums.map(|(id, genre)| item(json!({"id": id, "genre": genre})));
+    a.catalog = Some(Catalog::new(
+        "S\n\n".into(),
+        (vec![], albums.to_vec(), vec![]),
+    ));
+    let _ = a.request("genres", 0);
+    let genres = a
+        .data::<Vec<crate::api::Genre>>("genres")
+        .expect("the genres");
+    let names: Vec<&str> = genres.iter().map(|g| &*g.name).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    let _ = a.request("genre:Électro", 0);
+    let rows = a.data::<Vec<u32>>("genre:Électro").expect("the genre page");
+    assert_eq!(rows.len(), 2);
+}
+
+#[tokio::test]
+async fn the_genres_from_the_server_are_in_name_order_as_from_the_index() {
+    let url = serve(|_| {
+        let genres = json!([{"value": "Pop"}, {"value": "rock"}, {"value": "Jazz"}]);
+        subsonic(json!({"status": "ok", "genres": {"genre": genres}}))
+    });
+    let mut a = server_app(url, false);
+    load(&mut a, "genres").await;
+    let genres: &Vec<crate::api::Genre> = a.data("genres").expect("the genres");
+    let names: Vec<_> = genres.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Jazz", "Pop", "rock"]);
+}
+
+#[test]
+fn a_new_index_gives_home_the_random_and_new_albums_of_the_index() {
+    let mut a = test_app();
+    put(
+        &mut a,
+        "home",
+        [albums(0..2), albums(5..7), albums(0..1), albums(7..9)],
+    );
+    a.catalog = catalog(albums(0..30), vec![]);
+    let _ = a.refresh_pages(true);
+    let c = a.catalog.as_ref().expect("an index");
+    let home = a.data::<Home>("home").expect("home");
+    let names = |albums: &[Album]| albums.iter().map(|a| a.id.to_string()).collect::<Vec<_>>();
+    let index = |key| {
+        let order = c.order(key).expect("an order");
+        let albums = order.iter().take(12).map(|&i| c.data.1[i as usize].clone());
+        names(&albums.collect::<Vec<_>>())
+    };
+    assert_eq!(names(&home[3]), index("albums:random"));
+    assert_eq!(names(&home[1]), index("albums:newest"));
+    assert_eq!(names(&home[0]), ["0", "1"]);
+}
+
+#[test]
+fn a_new_index_keeps_the_selection_on_the_same_songs() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav("songs".into()));
+    assert_eq!(rows(&a, "songs"), "bca");
+    let _ = a.update(act(|a| {
+        a.selection.pick("songs".into(), 2, Modifiers::empty())
+    }));
+    let new = [("a", "Z"), ("b", "A"), ("c", "A"), ("d", "B")];
+    let new = new.map(|(id, title)| with(song(id), |v| v.title = title.into()));
+    let _ = a.set_catalog(catalog(vec![], new.into()).expect("an index"));
+    assert_eq!(rows(&a, "songs"), "bcda");
+    assert_eq!(a.selection.at, Some(("songs".into(), 3)));
+}
