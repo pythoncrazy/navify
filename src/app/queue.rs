@@ -231,9 +231,11 @@ pub(super) struct SavedQueue {
 }
 
 pub(super) fn queue_hash(queue: &Queue) -> u64 {
-    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-    let ids: Vec<&str> = queue.iter().map(|s| &*s.id).collect();
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(ids)
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    queue.len().hash(&mut hash);
+    queue.iter().for_each(|s| s.id.hash(&mut hash));
+    hash.finish()
 }
 
 pub(super) fn shuffle(rows: std::ops::Range<usize>, first: usize) -> Vec<u32> {
@@ -427,7 +429,18 @@ impl App {
                 if shuffled {
                     let found = Some(saved.order).filter(|order| order.len() == n);
                     let found = found.and_then(|order| {
-                        Some((order.iter().position(|&row| row as usize == index)?, order))
+                        let mut seen = vec![false; n];
+                        let mut at = None;
+                        for (i, &row) in order.iter().enumerate() {
+                            let row = row as usize;
+                            if std::mem::replace(seen.get_mut(row)?, true) {
+                                return None;
+                            }
+                            if row == index {
+                                at = Some(i);
+                            }
+                        }
+                        Some((at?, order))
                     });
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
                     (a.queue.index, a.queue.shuffle) = (at, Some(order));

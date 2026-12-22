@@ -229,6 +229,8 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
             "a",
             "Hello [darkness,] / [my] [old] friend",
         ),
+        ("ness my", "a", "Hello [darkness,] / [my] old friend"),
+        ("old hello", "a", "[Hello] darkness, / my [old] friend"),
         ("old friend", "ad", "my [old] [friend], An [old] [friend]"),
         (
             "hold on",
@@ -639,4 +641,47 @@ fn new_lyrics_keep_the_selected_song_of_the_lyrics_chip() {
     assert!(a.pages.is_loading("words:x") && a.selection.is_in("words:x"));
     loaded(&mut a, "words:x", (found, hits));
     assert_eq!(a.selection.at, Some(("words:x".into(), 0)));
+}
+
+#[tokio::test]
+async fn the_nearest_copy_of_a_lyric_line_includes_the_offset() {
+    let mut a = player_app();
+    let mut lyrics = sung([(9000, "Again"), (13000, "Again")]);
+    lyrics[0].offset = 5000;
+    put(&mut a, "lyrics:a", lyrics);
+    let hit = LyricHit {
+        time: Some(8.0),
+        copy: 0,
+        words: vec![("Again".into(), true)],
+    };
+    put(&mut a, "words:again", (songs("a"), vec![hit]));
+    let _ = a.update(task(|a| a.play_line("words:again", 0, true)));
+    assert_eq!((playing(&a), a.position), ("a", 8.0));
+}
+
+#[tokio::test]
+async fn a_lyrics_search_keeps_the_best_fifty_in_order() {
+    let _disk = DISK.lock().await;
+    let mut text = String::from("head\n");
+    let songs = (0..54)
+        .map(|i| {
+            let id = format!("s{i}");
+            let words = if i == 0 { "go and go" } else { "go go go" };
+            text.push_str(&format!("{id}\t{words}\t1000\x1e{words}\n"));
+            with(song(&id), |s| {
+                s.play_count = match i {
+                    0 => 99,
+                    53 => 1,
+                    _ => 0,
+                }
+            })
+        })
+        .collect();
+    config::write(&crate::api::cache_dir("lyrics"), text.as_bytes(), false).expect("lyrics");
+    let data = (vec![], vec![], songs);
+    let (found, hits) = search_lyrics(&data, "head", "go go").expect("hits");
+    let expected = std::iter::once(53).chain(1..50).map(|i| format!("s{i}"));
+    assert!(found.iter().map(|s| &*s.id).eq(expected));
+    assert_eq!(hits.len(), 50);
+    assert!(hits.iter().all(|hit| hit.words.iter().all(|w| w.1)));
 }

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 use crate::pages::Found;
 use iced::widget::text::{Rich, Span};
@@ -218,8 +220,14 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     let cancel = ("Cancel", Message::MenuClose);
     let (title, message, cancel, accept) = match (kind, &app.held_message) {
         (modal::DUPLICATE, Some(Message::AddToPlaylist(playlist, ids))) => {
-            let songs = app.playlist_ids(playlist).unwrap_or_default();
-            let is_new = |id: &&_| !songs.contains(id);
+            let mut new_ids: HashSet<_> = ids.iter().collect();
+            for id in app.playlist_ids(playlist).into_iter().flatten() {
+                new_ids.remove(id);
+                if new_ids.is_empty() {
+                    break;
+                }
+            }
+            let is_new = |id: &&_| new_ids.contains(id);
             let new: Vec<_> = ids.iter().filter(is_new).cloned().collect();
             let what = either(ids.len() > 1, "These are", "This is");
             let (what, all, accept) = match new.is_empty() {

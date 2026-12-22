@@ -515,10 +515,7 @@ impl App {
             Message::PlayPage(key, 1) => *key != self.source.page,
             Message::AddToPlaylist(id, ids) => {
                 let ids: HashSet<_> = ids.iter().collect();
-                let duplicate = self
-                    .playlist_ids(id)?
-                    .into_iter()
-                    .any(|id| ids.contains(id));
+                let duplicate = self.playlist_ids(id)?.any(|id| ids.contains(id));
                 return duplicate.then(|| (id.clone(), modal::DUPLICATE));
             }
             _ => false,
@@ -529,16 +526,28 @@ impl App {
 
     fn hold_for_confirm(&mut self, m: Message, modal: (Id, u8)) -> Effect {
         let clicked = match &m {
-            Message::PlayAt(key, row) => self.songs_of(key).and_then(|(songs, _)| songs.get(*row)),
+            Message::PlayAt(key, row) => self.songs_of(key).and_then(|(songs, _)| {
+                let id = songs.get(*row)?.id.clone();
+                let copy = key
+                    .starts_with("playlist:")
+                    .then(|| songs.iter().take(*row).filter(|s| s.id == id).count());
+                Some((id, copy))
+            }),
             _ => None,
         };
-        let held = match (m, clicked.map(|song| song.id.clone())) {
-            (Message::PlayAt(key, row), Some(id)) => task(move |a| {
-                let row = match a.songs_of(&key) {
-                    Some((songs, _)) if songs.get(row).is_none_or(|s| s.id != id) => {
-                        songs.iter().position(|s| s.id == id)?
+        let held = match (m, clicked) {
+            (Message::PlayAt(key, row), Some((id, copy))) => task(move |a| {
+                let (songs, _) = a.songs_of(&key)?;
+                let row = match copy {
+                    None if songs.get(row).is_some_and(|s| s.id == id) => row,
+                    _ => {
+                        songs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| s.id == id)
+                            .nth(copy.unwrap_or_default())?
+                            .0
                     }
-                    _ => row,
                 };
                 a.play_from(key.clone(), 0, Some(row))
             }),

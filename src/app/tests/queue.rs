@@ -503,6 +503,25 @@ async fn a_list_that_loads_again_during_the_queue_question_plays_the_clicked_son
 }
 
 #[tokio::test]
+async fn the_queue_question_keeps_the_chosen_copy_after_a_playlist_reload() {
+    for (after, at) in [("bxax", Some(3)), ("bxxa", Some(2)), ("bxa", None)] {
+        let mut a = player_app();
+        let _ = a.update(play(songs("q")));
+        a.cfg.settings.confirm_queue = true;
+        loaded(&mut a, MIX, (playlist("p", "v1"), songs("xax")));
+        let _ = a.update(Message::PlayAt(MIX.into(), 2));
+        assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+        loaded(&mut a, MIX, (playlist("p", "v2"), songs(after)));
+        let _ = a.update(Message::Confirm);
+        if let Some(at) = at {
+            assert_eq!((queue(&a).as_str(), a.queue.index), (after, at));
+        } else {
+            assert_eq!(queue(&a), "q");
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_rest_of_a_list_that_changed_on_the_server_starts_after_the_last_loaded_song() {
     let url = serve(|head| song_page(head, "zabcdef"));
     let mut a = server_app(url, false);
@@ -597,4 +616,41 @@ async fn the_first_song_of_the_queue_loads_its_lyrics() {
     let mut a = app_at("lyrics");
     let _ = a.update(queue_message(songs("ab"), false));
     assert!(a.pages.is_loading("lyrics:a"));
+}
+
+#[tokio::test]
+async fn a_bad_shuffle_order_cannot_skip_or_repeat_songs() {
+    let _disk = DISK.lock().await;
+    let url = serve(|_| {
+        let queue = json!({"entry": [{"id":"a"},{"id":"b"},{"id":"c"}], "current":"b"});
+        subsonic(json!({"status":"ok", "playQueue":queue}))
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.queue_sync = true;
+    for order in [vec![1, 0, 0], vec![1, 2, 9]] {
+        let hash = queue_hash(&Queue::from(songs("abc")));
+        let save = a.save_snapshot("order", 1, String::new(), move || SavedQueue {
+            hash,
+            order,
+            ..Default::default()
+        });
+        drain(&mut a, save, |_| false).await;
+        a.queue = Queue {
+            shuffle: Some(vec![]),
+            ..Default::default()
+        };
+        let restore = a.restore();
+        drain(&mut a, restore, |a| !a.queue.is_empty()).await;
+        assert_eq!(playing(&a), "b");
+        let mut order = a.queue.shuffle.take().expect("shuffle");
+        order.sort_unstable();
+        assert_eq!(order, [0, 1, 2]);
+    }
+}
+
+#[test]
+fn the_queue_hash_matches_the_saved_format() {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let expected = BuildHasherDefault::<DefaultHasher>::default().hash_one(vec!["x", "a", "x"]);
+    assert_eq!(queue_hash(&Queue::from(songs("xax"))), expected);
 }

@@ -198,14 +198,16 @@ impl App {
         let queue = self.save_queue();
         let cache = self.pages.cache.clone();
         let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
-        let queue_source = SavedQueue {
-            hash: queue_hash(&self.queue),
-            order: self.queue.shuffle.clone().unwrap_or_default(),
-            page: self.source.page.clone(),
-            name: self.source.name.clone(),
-        };
         let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
-        let order = sync.then(|| self.save_snapshot("order", 1, String::new(), || queue_source));
+        let order = sync.then(|| {
+            let queue_source = SavedQueue {
+                hash: queue_hash(&self.queue),
+                order: self.queue.shuffle.clone().unwrap_or_default(),
+                page: self.source.page.clone(),
+                name: self.source.name.clone(),
+            };
+            self.save_snapshot("order", 1, String::new(), || queue_source)
+        });
         batch![queue, self.persist(), pages, order.flatten()]
     }
 

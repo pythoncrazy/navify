@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -51,18 +50,22 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
             (_, Some(id), Some(text)) => {
                 if finders.iter().all(|word| word.find(text).is_some()) {
                     let id = std::str::from_utf8(id)?.to_owned();
-                    hits.insert(id, (phrase.find(text).is_some(), start, buf.len()));
+                    let exact = words.len() == 1 || phrase.find(text).is_some();
+                    hits.insert(id, (exact, start, buf.len()));
                 }
             }
             _ => anyhow::bail!("A bad lyrics file"),
         }
         buf.clear();
     }
-    let found = data.2.iter().filter(|s| hits.contains_key(&*s.id));
-    let mut found: Vec<Song> = found.cloned().collect();
-    found.sort_by_key(|s| (!hits[&*s.id].0, Reverse(s.play_count)));
-    found.truncate(LYRIC_HITS);
-    let mut shown = Vec::new();
+    let songs = &data.2;
+    let ranks = songs.iter().enumerate().filter_map(|(i, s)| {
+        let (phrase, ..) = hits.get(&*s.id)?;
+        Some((i, u8::from(!phrase)))
+    });
+    let best = crate::api::top(songs, LYRIC_HITS, ranks, |s| s.play_count);
+    let found: Vec<_> = best.map(|i| songs[i].clone()).collect();
+    let mut shown = Vec::with_capacity(found.len());
     for song in &found {
         let (_, start, len) = hits[&*song.id];
         file.seek(SeekFrom::Start(start))?;
@@ -88,25 +91,40 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let best = spans.rev().max_by_key(|&(_, span)| score(span));
     let (first, best) = best.unwrap_or_default();
     let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
-    let copy = (0..first).filter(|&n| fold(n) == fold(first)).count();
+    let first_text = fold(first);
+    let copy = (0..first).filter(|&n| fold(n) == first_text).count();
     let text = join(best, " / ");
     let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
     let line: Vec<&str> = text.split(' ').collect();
-    let folds: Vec<String> = line.iter().map(|w| crate::api::fold(w)).collect();
-    let joined = |r: std::ops::RangeInclusive<usize>| {
-        let folds = folds[r].iter().filter(|f| !f.is_empty());
-        folds.map(String::as_str).collect::<Vec<_>>().join(" ")
-    };
+    let letters = query.chars().any(char::is_alphanumeric);
+    let tokens = line.iter().enumerate().filter_map(|(i, word)| {
+        let folded = crate::api::fold(word);
+        let keep = !folded.is_empty() && (!letters || folded.chars().any(char::is_alphanumeric));
+        keep.then_some((i, folded))
+    });
+    let tokens: Vec<_> = tokens.collect();
     let mut marks = vec![false; line.len()];
-    for i in 0..line.len() {
-        let end = (i..line.len()).find(|&j| joined(i..=j).contains(query));
-        if let Some(end) = end.filter(|&j| !joined(i + 1..=j).contains(query)) {
-            marks[i..=end].fill(true);
+    for span in tokens.windows(words.len()) {
+        let matches = span
+            .iter()
+            .zip(words)
+            .enumerate()
+            .all(|(i, ((_, text), word))| match i {
+                _ if words.len() == 1 => text.contains(*word),
+                0 => text.ends_with(*word),
+                i if i + 1 == words.len() => text.starts_with(*word),
+                _ => text.as_str() == *word,
+            });
+        if matches {
+            for (i, _) in span {
+                marks[*i] = true;
+            }
         }
     }
     if !marks.contains(&true) {
-        let starts = |f: &String| words.iter().any(|w| f.starts_with(w));
-        marks = folds.iter().map(|f| !f.is_empty() && starts(f)).collect();
+        for (i, text) in tokens {
+            marks[i] = words.iter().any(|word| text.contains(*word));
+        }
     }
     LyricHit {
         time: ms.map(|ms| ms / 1000.0),
@@ -125,15 +143,18 @@ fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
         (line == want, common.count())
     };
     let lines = lyrics.lines.iter();
-    let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
+    let lines = lines.filter_map(|(time, line)| {
+        let ms = i128::from((*time)?) - i128::from(lyrics.offset);
+        Some((ms, likeness(line)))
+    });
     let lines: Vec<_> = lines.collect();
     let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
     let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
     let time = match hit.time {
-        Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
+        Some(at) => hits.min_by_key(|&time| time.abs_diff((at * 1000.0).round() as i128)),
         None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
     };
-    time.map(|time| (time as i64 - lyrics.offset) as f32 / 1000.0)
+    time.map(|ms| ms as f32 / 1000.0)
 }
 
 impl App {
@@ -280,8 +301,8 @@ impl App {
     }
 
     pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
-        let (songs, shown) = self.data::<LyricHits>(key)?.clone();
-        let (song, hit) = (songs.get(row)?.clone(), shown.get(row)?);
+        let (songs, shown) = self.data::<LyricHits>(key)?;
+        let (song, hit) = (songs.get(row)?, shown.get(row)?);
         let lyrics = format!("lyrics:{}", song.id);
         let all = self.data::<Vec<Lyrics>>(&lyrics);
         let synced = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
@@ -311,7 +332,7 @@ impl App {
             self.play_here(at)
         } else {
             let at = at.unwrap_or(0.0);
-            self.handle(Message::Play(songs, row, "Lyrics".into(), at))
+            self.handle(Message::Play(songs.clone(), row, "Lyrics".into(), at))
         };
         if no_dialog && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
             let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);

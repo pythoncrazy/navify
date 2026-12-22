@@ -37,8 +37,36 @@ impl App {
             page,
             rows: rows.map(Arc::new),
         };
-        let reads = |a: &Self, sel: &String| same_route && reorder && *sel == a.route;
-        self.keep_picked(reads, |a| a.playlist_view = view);
+        if playlist
+            && same_route
+            && reorder
+            && let Some((sel, row)) = self
+                .selection
+                .at
+                .clone()
+                .filter(|(sel, _)| *sel == self.route)
+        {
+            let old = self.playlist_rows(&sel);
+            let picked = self.selection.rows.iter().filter_map(|&i| {
+                let n = match old {
+                    Some(rows) => *rows.get(i)?,
+                    None => row32(i),
+                };
+                Some((n, i))
+            });
+            let moved = match &view.rows {
+                Some(rows) => {
+                    let picked: HashMap<_, _> = picked.collect();
+                    rows.iter()
+                        .enumerate()
+                        .filter_map(|(i, n)| Some((*picked.get(n)?, i)))
+                        .collect()
+                }
+                None => picked.map(|(n, i)| (i, n as usize)).collect(),
+            };
+            self.move_picked(sel, row, moved);
+        }
+        self.playlist_view = view;
     }
 
     fn sort_playlist<'a>(&'a self) -> Option<Vec<u32>> {

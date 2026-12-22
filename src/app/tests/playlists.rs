@@ -595,3 +595,55 @@ async fn an_old_cover_check_keeps_the_song_count() {
     drain(&mut a, check, |_| true).await;
     assert_eq!(a.playlist("p").map(|p| p.song_count), Some(3));
 }
+
+#[test]
+fn a_sort_keeps_the_selected_copy_when_a_song_occurs_twice() {
+    let mut a = mix_app("v", "xax");
+    let _ = a.update(Message::RowMenu(MIX.into(), 2));
+    let _ = a.update(act(|a| a.playlist_sort = 1 | crate::pages::SORT_DOWN));
+    assert_eq!(a.selection.rows, [0].into());
+    assert_eq!(a.menu.as_ref().expect("menu").row, format!("{MIX}#0"));
+    let _ = a.delete_selected();
+    assert_eq!(ids(&a.data::<PlaylistPage>(MIX).expect("playlist").1), "xa");
+}
+
+#[tokio::test]
+async fn two_adds_that_load_the_playlist_still_ask_about_duplicates() {
+    let mut a = old_playlist_app();
+    let add = || Message::AddToPlaylist("p".into(), vec!["a".into()]);
+    let (first, second) = (a.update(add()), a.update(add()));
+    drain(&mut a, first, |a| a.edits.playlists.contains_key(MIX)).await;
+    assert_eq!(rows(&a, MIX), "xya");
+    drain(&mut a, second, |_| true).await;
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+    assert_eq!(rows(&a, MIX), "xya");
+}
+
+#[tokio::test]
+async fn a_late_duplicate_check_does_not_restore_a_deleted_playlist() {
+    let mut a = old_playlist_app();
+    a.history.routes = vec!["home".into()];
+    let pending = a.update(Message::AddToPlaylist("p".into(), vec!["a".into()]));
+    let _delete = a.delete_playlist("p".into());
+    drain(&mut a, pending, |_| true).await;
+    assert!(a.playlist("p").is_none());
+    assert!(!a.pages.cache.contains_key(MIX) && a.edits.playlists.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_successful_delete_discards_the_saved_song_ids() {
+    for ok in [true, false] {
+        let url = serve(move |_| subsonic(json!({"status": either(ok, "ok", "failed")})));
+        let mut a = server_app(url, false);
+        a.history.routes = vec!["home".into()];
+        put_mix(&mut a, "v1");
+        let lists = Lists::from([("p".into(), ("v1".into(), vec!["x".into()]))]);
+        put(&mut a, "lists", lists);
+        let delete = a.delete_playlist("p".into());
+        drain(&mut a, delete, |a| a.edits.writes == 0).await;
+        assert_eq!(
+            a.data::<Lists>("lists").expect("lists").contains_key("p"),
+            !ok
+        );
+    }
+}
