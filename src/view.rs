@@ -355,22 +355,15 @@ fn search_bar(app: &App) -> El<'_> {
 }
 
 fn top_bar(app: &App) -> El<'_> {
-    let arrow = |glyph: char, on: bool, label: &'static str, message: Message| {
+    let arrow = |glyph: char, step, label: &'static str, message: Message| {
+        let on = app.history.step(step).is_some();
         let style = theme::link(either(on, SUB, theme::DIM));
         let glyph = icon(glyph, 24.0).center();
         let arrow = square(glyph, 32.0, style, on.then_some(message));
         tip(arrow, label, Bottom)
     };
-    let newer = app.history.step(1).is_some();
-    let arrows = row![
-        arrow(
-            icon::LEFT,
-            app.history.step(-1).is_some(),
-            "Go back",
-            Message::Back
-        ),
-        arrow(icon::RIGHT, newer, "Go forward", Message::Forward)
-    ];
+    let back = arrow(icon::LEFT, -1, "Go back", Message::Back);
+    let arrows = row![back, arrow(icon::RIGHT, 1, "Go forward", Message::Forward)];
     let on = app.route == "home";
     let home = icon(either(on, icon::HOME_ON, icon::HOME), 24.0).center();
     let home = home.color_maybe(on.then_some(TEXT));

@@ -15,13 +15,13 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 macro_rules! models {
     ($($(#[$meta:meta])* pub struct $name:ident {
-        $($(#[$field_meta:meta])* pub $field:ident: $kind:ty $(=> $read:literal)?,)*
+        $(pub $field:ident: $kind:ty $([$attr:meta])? $(=> $read:literal)?,)*
     })*) => {
         $(#[derive(Clone, Debug, Default, Serialize, Deserialize)]
         $(#[$meta])*
         #[serde(default, rename_all = "camelCase")]
         pub struct $name {
-            $($(#[$field_meta])* $(#[serde(deserialize_with = $read)])?
+            $($(#[serde($attr)])? $(#[serde(deserialize_with = $read)])?
             #[serde(skip_serializing_if = "is_default")]
             pub $field: $kind,)*
         })*
@@ -31,20 +31,15 @@ macro_rules! models {
 models! {
     #[derive(Copy, PartialEq)]
     pub struct Rg {
-        #[serde(alias = "rgTrackGain")]
-        pub track_gain: Option<f32>,
-        #[serde(alias = "rgAlbumGain")]
-        pub album_gain: Option<f32>,
-        #[serde(alias = "rgTrackPeak")]
-        pub track_peak: Option<f32>,
-        #[serde(alias = "rgAlbumPeak")]
-        pub album_peak: Option<f32>,
+        pub track_gain: Option<f32> [alias = "rgTrackGain"],
+        pub album_gain: Option<f32> [alias = "rgAlbumGain"],
+        pub track_peak: Option<f32> [alias = "rgTrackPeak"],
+        pub album_peak: Option<f32> [alias = "rgAlbumPeak"],
     }
 
     #[derive(PartialEq)]
     pub struct Genre {
-        #[serde(alias = "value")]
-        pub name: String,
+        pub name: String [alias = "value"],
     }
 
     #[derive(PartialEq, Eq, Hash)]
@@ -56,30 +51,24 @@ models! {
         pub song_count: u32,
         pub play_count: u32,
         pub starred: bool,
-        #[serde(alias = "mbzArtistId")]
-        pub music_brainz_id: String,
+        pub music_brainz_id: String [alias = "mbzArtistId"],
     }
 
     pub struct Album {
         pub id: Id => "pooled",
         pub name: Arc<str> => "pooled",
-        #[serde(alias = "albumArtist")]
-        pub artist: Arc<str> => "pooled",
-        #[serde(alias = "albumArtistId")]
-        pub artist_id: Id => "pooled",
-        #[serde(alias = "maxYear")]
-        pub year: u32,
+        pub artist: Arc<str> [alias = "albumArtist"] => "pooled",
+        pub artist_id: Id [alias = "albumArtistId"] => "pooled",
+        pub year: u32 [alias = "maxYear"],
         pub song_count: u32,
         pub duration: f32,
         pub play_count: u32,
         pub starred: bool,
         pub cover: Arc<str> => "pooled",
-        #[serde(alias = "isCompilation")]
-        pub compilation: bool,
+        pub compilation: bool [alias = "isCompilation"],
         pub release_types: Vec<String>,
         pub release_date: Arc<str> => "pooled",
-        #[serde(alias = "createdAt")]
-        pub created: Arc<str> => "pooled",
+        pub created: Arc<str> [alias = "createdAt"] => "pooled",
         pub genre: Arc<str> => "pooled",
         pub genres: Vec<Genre>,
         pub labels: Vec<String>,
@@ -90,10 +79,8 @@ models! {
     pub struct Song {
         pub id: Id => "text",
         pub title: Box<str> => "text",
-        #[serde(alias = "trackNumber")]
-        pub track: u32,
-        #[serde(rename = "discNumber")]
-        pub disc: u32,
+        pub track: u32 [alias = "trackNumber"],
+        pub disc: u32 [rename = "discNumber"],
         pub duration: f32,
         pub album: Arc<str> => "pooled",
         pub album_id: Arc<str> => "pooled",
@@ -101,25 +88,20 @@ models! {
         pub artist_id: Id => "pooled",
         pub genre: Arc<str> => "pooled",
         pub year: u32,
-        #[serde(alias = "sampleRate")]
-        pub sampling_rate: u32,
+        pub sampling_rate: u32 [alias = "sampleRate"],
         pub bit_rate: u32,
         pub suffix: Arc<str> => "pooled",
         pub play_count: u32,
-        #[serde(alias = "rating")]
-        pub user_rating: u8,
+        pub user_rating: u8 [alias = "rating"],
         pub starred: bool,
         pub starred_at: Box<str>,
-        #[serde(alias = "createdAt")]
-        pub created: Box<str>,
+        pub created: Box<str> [alias = "createdAt"],
         pub cover: Arc<str> => "pooled",
         pub is_dir: bool,
         pub explicit: bool,
         pub artists: Arc<[Artist]> => "shared_list",
-        #[serde(alias = "streamUrl")]
-        pub url: Box<str>,
-        #[serde(flatten)]
-        pub rg: Rg,
+        pub url: Box<str> [alias = "streamUrl"],
+        pub rg: Rg [flatten],
     }
 
     #[derive(PartialEq)]
@@ -127,28 +109,24 @@ models! {
         pub id: Id => "text",
         pub name: String,
         pub comment: String,
-        #[serde(alias = "ownerName")]
-        pub owner: String,
+        pub owner: String [alias = "ownerName"],
         pub public: bool,
         pub song_count: u32,
         pub duration: f32,
         pub cover: Arc<str>,
-        #[serde(alias = "updatedAt")]
-        pub changed: String,
+        pub changed: String [alias = "updatedAt"],
         pub rules: Value,
     }
 
     pub struct Info {
         pub biography: String,
-        #[serde(rename = "similarArtist")]
-        pub similar: Vec<Artist>,
+        pub similar: Vec<Artist> [rename = "similarArtist"],
     }
 
     pub struct Lyrics {
         pub synced: bool,
         pub offset: i64,
-        #[serde(rename = "line")]
-        pub lines: Vec<(Option<u64>, String)>,
+        pub lines: Vec<(Option<u64>, String)> [rename = "line"],
     }
 }
 

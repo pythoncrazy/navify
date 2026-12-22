@@ -59,8 +59,7 @@ pub fn key_label(combo: &str) -> String {
 impl App {
     pub fn binding(&self, id: &str) -> &str {
         let key = KEYS.iter().find(|k| k.id == id).expect("a known action");
-        let changed = self.cfg.settings.keys.get(id);
-        changed.map_or(key.combo, String::as_str)
+        key.binding(&self.cfg.settings)
     }
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
@@ -68,10 +67,11 @@ impl App {
             return None;
         }
         self.recorded.clear();
+        let binding = |k: &KeyAction| k.binding(&self.cfg.settings);
         if let Some(action) = self.recording.take()
             && !fixed(&combo)
         {
-            let taken = KEYS.iter().filter(|key| self.binding(key.id) == combo);
+            let taken = KEYS.iter().filter(|key| binding(key) == combo);
             let taken: Vec<_> = taken.map(|key| (key.id.into(), String::new())).collect();
             self.recorded.clone_from(&combo);
             let keys = &mut self.cfg.settings.keys;
@@ -83,9 +83,10 @@ impl App {
         let open = self.session.is_some() && self.modal.is_none();
         let no_layer = open && self.menu.is_none();
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
-        let action = KEYS.iter().find(|&&KeyAction { id, .. }| {
+        let action = KEYS.iter().find(|k| {
+            let id = k.id;
             let allowed = open || matches!(id, "close" | "quit") || help && id == "shortcuts";
-            allowed && self.binding(id) == combo
+            allowed && binding(k) == combo
         });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
@@ -174,6 +175,13 @@ pub struct KeyAction {
     pub label: &'static str,
     pub combo: &'static str,
     pub message: fn() -> Message,
+}
+
+impl KeyAction {
+    pub(crate) fn binding<'a>(&self, settings: &'a config::Settings) -> &'a str {
+        let changed = settings.keys.get(self.id);
+        changed.map_or(self.combo, String::as_str)
+    }
 }
 
 pub const KEY_GROUPS: [(&str, usize); 4] =

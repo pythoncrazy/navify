@@ -103,12 +103,13 @@ fn quick_search(app: &App) -> El<'_> {
 }
 
 fn shortcuts(app: &App) -> El<'_> {
-    let keys = |id| {
-        let keys = key_label(app.binding(id));
+    let keys = |combo: &str| {
+        let keys = key_label(combo);
         keycaps(if keys.is_empty() { "Not set" } else { &keys }, 16.0, TEXT)
     };
-    let line = |&crate::app::KeyAction { id, label, .. }| {
-        let line = across![0; txt(label, 16.0).width(Fill), keys(id)];
+    let line = |key: &crate::app::KeyAction| {
+        let keys = keys(key.binding(&app.cfg.settings));
+        let line = across![0; txt(key.label, 16.0).width(Fill), keys];
         line.height(32).into()
     };
     let mut actions = crate::app::KEYS.iter();
@@ -120,7 +121,7 @@ fn shortcuts(app: &App) -> El<'_> {
     let list = list.padding(padding::right(16));
     let end = txt("to open or close this dialog.", 16.0);
     let hint = (!app.binding("shortcuts").is_empty())
-        .then(|| across![6; txt("Press", 16.0), keys("shortcuts"), end]);
+        .then(|| across![6; txt("Press", 16.0), keys(app.binding("shortcuts")), end]);
     let title = container(bold("Keyboard Shortcuts", 32.0)).center_y(42);
     let close = container(close_btn(32.0)).align_right(Fill);
     let body = down![0;

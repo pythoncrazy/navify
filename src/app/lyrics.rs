@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
 
 use anyhow::Context;
 use memchr::memmem::Finder;
@@ -54,10 +53,8 @@ pub(super) fn search_lyrics(
         let start = at;
         at += buf.len() as u64;
         if start == 0 {
-            anyhow::ensure!(
-                buf.strip_suffix(b"\n").unwrap_or(&buf) == head.as_bytes(),
-                "The lyrics are not ready."
-            );
+            let header = buf.strip_suffix(b"\n").unwrap_or(&buf);
+            anyhow::ensure!(header == head.as_bytes(), "The lyrics are not ready.");
         } else {
             let tab = memchr::memchr(b'\t', &buf).context("A bad lyrics file")?;
             let text = &buf[tab + 1..];
@@ -299,33 +296,24 @@ impl App {
                 a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
                 return a.lyrics_step(turn, Some(out), start, songs);
             }
-            a.save_lyrics(turn, out, part, songs)
-        })
-    }
-
-    fn save_lyrics(
-        &mut self,
-        turn: u64,
-        out: BufWriter<File>,
-        part: PathBuf,
-        songs: usize,
-    ) -> Effect {
-        let path = crate::api::cache_dir("lyrics");
-        let finish = move |_| {
-            off(move || {
+            let path = crate::api::cache_dir("lyrics");
+            let finish = move || {
                 out.into_inner()?.sync_all()?;
                 crate::api::trim();
                 std::fs::rename(part, path)
-            })
-        };
-        self.ask(finish, move |a, done| match done {
-            _ if turn != a.lyrics.turn => None,
-            Ok(()) => a.lyrics_ready(songs),
-            Err(e) => {
-                a.lyrics.status = format!("Could not save the lyrics. {e}");
-                a.lyrics.head.clear();
-                None
-            }
+            };
+            a.ask(
+                |_| off(finish),
+                move |a, done| match done {
+                    _ if turn != a.lyrics.turn => None,
+                    Ok(()) => a.lyrics_ready(songs),
+                    Err(e) => {
+                        a.lyrics.status = format!("Could not save the lyrics. {e}");
+                        a.lyrics.head.clear();
+                        None
+                    }
+                },
+            )
         })
     }
 

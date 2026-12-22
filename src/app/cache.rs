@@ -390,8 +390,7 @@ impl App {
         }
         if let Some(query) = key.strip_prefix("words:") {
             self.pages.stop_words();
-            let pending = format!("{key}#{offset}").into();
-            let active = Arc::downgrade(self.pages.words.insert(pending));
+            let active = Arc::downgrade(self.pages.words.insert(format!("{key}#{offset}").into()));
             let current = active.clone();
             let data = self.catalog.as_ref().map(|c| c.data.clone());
             let data = data.zip(self.lyrics_head());

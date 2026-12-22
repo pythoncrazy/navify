@@ -12,26 +12,19 @@ pub(super) const GROUPS: [(&str, &str); 4] = pairs! {
     "compilation" => "Compilations"
 };
 
-pub(super) fn release_kind(album: &Album) -> &'static str {
+pub(super) fn release_kind(album: &Album) -> (&'static str, &'static str) {
     let types = &album.release_types;
     let is = |kind: &str| types.iter().any(|t| t.eq_ignore_ascii_case(kind));
     match () {
-        _ if album.compilation || is("compilation") => "Compilation",
-        _ if is("single") => "Single",
-        _ => either(is("ep"), "EP", "Album"),
-    }
-}
-
-fn release_group(album: &Album) -> &'static str {
-    match release_kind(album) {
-        "Compilation" => "compilation",
-        "Album" => "album",
-        _ => "single",
+        _ if album.compilation || is("compilation") => ("Compilation", "compilation"),
+        _ if is("single") => ("Single", "single"),
+        _ if is("ep") => ("EP", "single"),
+        _ => ("Album", "album"),
     }
 }
 
 pub(super) fn has_group(albums: &[Album], group: &str) -> bool {
-    group == "all" || albums.iter().any(|a| release_group(a) == group)
+    group == "all" || albums.iter().any(|a| release_kind(a).1 == group)
 }
 
 pub(super) fn year(album: &Album) -> String {
@@ -40,7 +33,7 @@ pub(super) fn year(album: &Album) -> String {
 }
 
 fn year_kind(album: &Album) -> String {
-    year(album) + release_kind(album)
+    year(album) + release_kind(album).0
 }
 
 pub(super) struct Discography<'a> {
@@ -70,7 +63,7 @@ impl<'a> Discography<'a> {
         let same = |(g, n, r): &(String, bool, bool)| (&**g, *n, *r) == (group, by_name, reverse);
         App::page_index(page, &app.artist.order, same, || {
             let mut order = catalog::range(albums.len());
-            order.retain(|&i| group == "all" || release_group(&albums[i as usize]) == group);
+            order.retain(|&i| group == "all" || release_kind(&albums[i as usize]).1 == group);
             if by_name {
                 order = catalog::by_text(albums, order, |a| (&a.name, true));
             }
@@ -191,7 +184,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let open = Message::Nav(key.clone());
     let width = app.main_w() - 3.0 * PAD - (COVER + INDENT);
     let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
-    let (kind, count) = (release_kind(album), plural(album.song_count, "song"));
+    let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
     let meta = format!("{kind}{DOT}{}{count}", year(album));
     let info = down![8; name, sub(meta, 14.0), vertical(), tools].padding(padding::bottom(8));
     let art = btn(cover(app, &album.cover, COVER, false), open);
@@ -259,7 +252,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let shown = App::page_index(data, &app.artist.shelf, same, || {
         let groups = GROUPS.map(|(group, _)| has_group(albums, group));
         let rows = 0..albums.len();
-        let in_group = |&i: &usize| release_group(&albums[i]) == group;
+        let in_group = |&i: &usize| release_kind(&albums[i]).1 == group;
         let rows = if selected > 0 {
             rows.filter(in_group).take(columns).collect()
         } else {
@@ -276,7 +269,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let cards = rows.iter().enumerate().map(|(n, &row)| {
         let album = &albums[row];
         let line = match (n, selected) {
-            (0, 0) => format!("Latest Release{DOT}{}", release_kind(album)),
+            (0, 0) => format!("Latest Release{DOT}{}", release_kind(album).0),
             _ => year_kind(album),
         };
         album_card(app, album, line)

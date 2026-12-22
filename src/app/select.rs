@@ -75,13 +75,16 @@ impl App {
                 self.selection.clear();
                 return result;
             };
-            let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+            let mut places: HashMap<_, _> =
+                kept.iter().map(|(_, id, _)| (&**id, Vec::new())).collect();
             for (i, song) in songs.iter().enumerate() {
-                places.entry(&song.id).or_default().push(i);
+                if let Some(rows) = places.get_mut(&*song.id) {
+                    rows.push(i);
+                }
             }
-            let moved = kept.into_iter().filter_map(|(old, id, copy)| {
-                let rows = places.get(&*id)?;
-                Some((old, *rows.get(copy).or(rows.last())?))
+            let moved = kept.iter().filter_map(|(old, id, copy)| {
+                let rows = places.get(&**id)?;
+                Some((*old, *rows.get(*copy).or(rows.last())?))
             });
             self.move_picked(sel, row, moved.collect());
         }
