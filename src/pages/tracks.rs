@@ -130,11 +130,11 @@ pub fn track<'a>(
     let is_album = key.starts_with("album:");
     let is_compact = app.row_h() < COMPACT_ROW;
     let hot = hovered(app, &tag) || app.menu.as_ref().is_some_and(|menu| menu.row == tag);
-    let selected = app.selection.as_ref().is_some_and(|s| s.0 == key) && app.picked.contains(&row);
+    let selected = app.selection.is_in(key) && app.selection.rows.contains(&row);
     let is_row =
         |(songs, _): (Rows<Song>, _)| app.queue.is_row(app.real_at(app.index), &songs, row);
     let current = app.current_song().is_some_and(|s| s.id == song.id)
-        && (app.queue_page != key || app.songs_of(key).is_none_or(is_row));
+        && (app.source.page != key || app.songs_of(key).is_none_or(is_row));
     let starred = app.star_state(SONG, &song.id).unwrap_or(song.starred);
     let dim = either(hot || selected, TEXT, SUB);
     let play = Message::PlayAt(key.into(), row);
@@ -162,7 +162,7 @@ pub fn track<'a>(
     };
     let title = across![12; art, title];
     let plays = |width: f32| {
-        let saved = app.plays.get(&song.id).copied().unwrap_or(0);
+        let saved = app.edits.plays.get(&song.id).copied().unwrap_or(0);
         let plays = sub(fmt_n(saved.max(song.play_count) as usize), 14.0);
         plays.width(width).align_x(Right)
     };
@@ -182,7 +182,7 @@ pub fn track<'a>(
         sub(date(day, false), 14.0).width(columns.added)
     });
     let ratings = settings.ratings.then(|| {
-        let rating = *app.ratings.get(&song.id).unwrap_or(&song.user_rating);
+        let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
         let off = either(hot, SUB, CLEAR);
         Row::with_children((1..=5).map(|stars| {
             let style = theme::link(either(stars <= rating, ACCENT, off));
@@ -209,7 +209,7 @@ pub fn track<'a>(
     let line = mouse_area(container(line.height(app.row_h())).style(wash));
     let line = line.on_right_press(Message::RowMenu(key.into(), row));
     let list = key.to_string();
-    let pick = act(move |a| a.pick(list.clone(), row, pressed_mods()));
+    let pick = act(move |a| a.selection.pick(list.clone(), row, pressed_mods()));
     track_hover(line.on_press(pick).on_double_click(play), tag).into()
 }
 

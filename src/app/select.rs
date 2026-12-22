@@ -6,39 +6,49 @@ use super::*;
 const EDGE: f32 = 120.0;
 const LOAD_AHEAD: usize = 20;
 
-impl App {
-    pub(super) fn selected(&self, key: &str) -> bool {
-        matches!(&self.selection, Some((selected, _)) if selected == key)
+#[derive(Default)]
+pub struct Selection {
+    pub at: Option<(String, usize)>,
+    pub rows: BTreeSet<usize>,
+    anchor: usize,
+}
+
+impl Selection {
+    pub(crate) fn is_in(&self, key: &str) -> bool {
+        self.at
+            .as_ref()
+            .is_some_and(|(selected, _)| selected == key)
     }
 
-    pub(super) fn deselect(&mut self) {
-        self.selection = None;
-        self.picked.clear();
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
     }
 
     pub(crate) fn pick(&mut self, key: String, mut n: usize, mods: Modifiers) {
-        let same = self.selected(&key);
+        let same = self.is_in(&key);
         if same && mods.shift() {
-            self.picked = (self.anchor.min(n)..=self.anchor.max(n)).collect();
+            self.rows = (self.anchor.min(n)..=self.anchor.max(n)).collect();
         } else {
             if !(same && mods.command()) {
-                self.picked = [n].into();
-            } else if self.picked.remove(&n) {
-                let near = self.picked.iter().min_by_key(|i| i.abs_diff(n));
+                self.rows = [n].into();
+            } else if self.rows.remove(&n) {
+                let near = self.rows.iter().min_by_key(|i| i.abs_diff(n));
                 n = near.copied().unwrap_or(n);
             } else {
-                self.picked.insert(n);
+                self.rows.insert(n);
             }
             self.anchor = n;
         }
-        self.selection = (!self.picked.is_empty()).then_some((key, n));
+        self.at = (!self.rows.is_empty()).then_some((key, n));
     }
+}
 
+impl App {
     pub(super) fn replace_rows(&mut self, key: String, page: AnyData) {
         let artist = key.strip_prefix("top:").map(|id| format!("artist:{id}"));
         let reads = |a: &Self, sel: &String| a.key_of(sel) == key || artist.as_ref() == Some(sel);
         self.keep_picked(reads, |a| {
-            a.cache.insert(key.clone(), (Instant::now(), page));
+            a.pages.put(key.clone(), page);
             a.update_playlist_view();
         });
     }
@@ -48,14 +58,18 @@ impl App {
         reads: impl Fn(&Self, &String) -> bool,
         change: impl FnOnce(&mut Self),
     ) {
-        let selection = self.selection.clone().filter(|(sel, _)| reads(self, sel));
+        let selection = self
+            .selection
+            .at
+            .clone()
+            .filter(|(sel, _)| reads(self, sel));
         let kept = selection.and_then(|(sel, row)| {
             let (songs, _) = self.songs_of(&sel)?;
             let mut copies: HashMap<&str, usize> = HashMap::new();
             let mut picked = Vec::new();
             for (i, song) in songs.iter().enumerate() {
                 let copy = copies.entry(&song.id).or_default();
-                if self.picked.contains(&i) {
+                if self.selection.rows.contains(&i) {
                     picked.push((i, song.id.clone(), *copy));
                 }
                 *copy += 1;
@@ -67,7 +81,7 @@ impl App {
             return;
         };
         let Some((rows, _)) = self.songs_of(&sel) else {
-            return self.deselect();
+            return self.selection.clear();
         };
         let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, song) in rows.iter().enumerate() {
@@ -85,38 +99,38 @@ impl App {
             let n = n.parse().ok().and_then(|n| moved.get(&n));
             menu.row = n.map_or_else(String::new, |n| format!("{sel}#{n}"));
         }
-        self.picked = moved.values().copied().collect();
-        let Some(row) = moved.get(&row).or(self.picked.first()).copied() else {
-            return self.deselect();
+        self.selection.rows = moved.values().copied().collect();
+        let Some(row) = moved.get(&row).or(self.selection.rows.first()).copied() else {
+            return self.selection.clear();
         };
-        self.anchor = moved.get(&self.anchor).copied().unwrap_or(row);
-        self.selection = Some((sel, row));
+        self.selection.anchor = moved.get(&self.selection.anchor).copied().unwrap_or(row);
+        self.selection.at = Some((sel, row));
     }
 
     pub(super) fn shown_rows(&self, key: &str) -> usize {
-        let popular = either(self.popular_all, crate::api::POPULAR, 5);
+        let popular = either(self.artist.popular_all, crate::api::POPULAR, 5);
         either(key.starts_with("artist:"), popular, usize::MAX)
     }
 
     pub(super) fn select_all(&mut self) -> Effect {
         let key = match self.route.strip_prefix("search:") {
-            Some(find) if self.search_tab == LYRICS_TAB => format!("words:{find}"),
+            Some(find) if self.search.tab == LYRICS_TAB => format!("words:{find}"),
             _ => self.route.clone(),
         };
         let (songs, _) = self.songs_of(&key)?;
         let rows = songs.iter().take(self.shown_rows(&key)).enumerate();
         let tracks = rows.filter(|(_, s)| !s.is_dir && s.url.is_empty());
-        self.picked = tracks.map(|(i, _)| i).collect();
-        let first = self.picked.first().copied();
-        self.anchor = first.unwrap_or(0);
-        self.selection = first.map(|i| (key, i));
+        self.selection.rows = tracks.map(|(i, _)| i).collect();
+        let first = self.selection.rows.first().copied();
+        self.selection.anchor = first.unwrap_or(0);
+        self.selection.at = first.map(|i| (key, i));
         self.set_full(false)
     }
 
     fn picked_songs(&self, key: &str) -> Vec<(usize, &Song)> {
         let songs = self.songs_of(key).map(|(songs, _)| songs);
         let song = |&i: &usize| Some((i, songs.as_ref()?.get(i)?));
-        self.picked.iter().filter_map(song).collect()
+        self.selection.rows.iter().filter_map(song).collect()
     }
 
     fn remove_picked(&self, key: &str) -> Option<Message> {
@@ -136,12 +150,12 @@ impl App {
 
     pub(super) fn delete_selected(&mut self) -> Effect {
         let remove = self.remove_picked(&self.route);
-        self.handle(remove.filter(|_| self.selected(&self.route))?)
+        self.handle(remove.filter(|_| self.selection.is_in(&self.route))?)
     }
 
     pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
-        if !self.selected(&key) || !self.picked.contains(&n) {
-            self.pick(key.clone(), n, Modifiers::empty());
+        if !self.selection.is_in(&key) || !self.selection.rows.contains(&n) {
+            self.selection.pick(key.clone(), n, Modifiers::empty());
         }
         let songs = self.picked_songs(&key).into_iter().map(|(_, s)| s);
         let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
@@ -159,7 +173,7 @@ impl App {
         if self.menu.is_some() {
             return Some(self.focus_move(up));
         }
-        let (key, row) = self.selection.clone().filter(|_| self.modal.is_none())?;
+        let (key, row) = self.selection.at.clone().filter(|_| self.modal.is_none())?;
         let (songs, _) = self.songs_of(&key).filter(|(songs, _)| !songs.is_empty())?;
         let len = songs.len().min(self.shown_rows(&key));
         let (playable, row) = (|&i: &usize| !songs.at(i).is_dir, row.min(len - 1));
@@ -168,7 +182,7 @@ impl App {
             false => (row + 1..len).find(playable),
         };
         let row = next.unwrap_or(row);
-        self.pick(key.clone(), row, mods);
+        self.selection.pick(key.clone(), row, mods);
         let list = match key.split(':').next() {
             Some("words") => return Some(iced::advanced::widget::operate(Nth(row, None))),
             _ if key != self.route => crate::pages::release_top(self, &key)?,

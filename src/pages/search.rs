@@ -172,9 +172,9 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     let line = across![16; lead.width(Fill), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));
     let is_song = found.kind == SONG;
-    let selected = app.selection.as_ref().is_some_and(|s| s.0 == app.route);
+    let selected = app.selection.at.as_ref().is_some_and(|s| s.0 == app.route);
     let has_menu = match is_song {
-        true => app.menu.is_some() && selected && app.picked.contains(&found.row),
+        true => app.menu.is_some() && selected && app.selection.rows.contains(&found.row),
         false => app.menu_on(&format!("{}:{}", ROUTES[found.kind], found.id)),
     };
     let line = container(line).style(theme::wash(either(hot || has_menu, 0.1, 0.0)));
@@ -242,7 +242,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     }
     let (tabs, left) = search_tabs(app);
     let chips = tabs.iter().enumerate().map(|(n, label)| {
-        theme::chip_btn(label, app.search_tab == n, task(move |a| a.show_tab(n)))
+        theme::chip_btn(label, app.search.tab == n, task(move |a| a.show_tab(n)))
     });
     let chips = theme::chips(chips).padding(Padding::new(16.0).left(left).right(PAD));
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
@@ -250,7 +250,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         cards.padding(Padding::from([0, 12]).top(CARDS_TOP)).into()
     };
     let counts = [1, songs.len(), albums.len(), artists.len(), playlists.len()];
-    let body: El = match app.search_tab {
+    let body: El = match app.search.tab {
         LYRICS_TAB => lyric_results(app, &format!("words:{find}")),
         0 if nothing => no_results(find),
         tab if counts[tab] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
@@ -282,7 +282,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
 }
 
 pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
-    let find = app.quick_text.as_deref().unwrap_or("").trim();
+    let find = app.search.quick.as_deref().unwrap_or("").trim();
     let key = format!("search:{find}");
     let rows: Vec<_> = if find.is_empty() {
         let albums = app.data::<Home>("home").map_or(&[][..], |home| &home[0]);
@@ -294,7 +294,7 @@ pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
             ranked(app, &key, (artists, albums, songs), find)
         })
     };
-    let pick = app.quick_pick.as_ref();
+    let pick = app.search.quick_pick.as_ref();
     let at = rows
         .iter()
         .position(|f| pick.is_some_and(|p| (p.0, &*p.1) == (f.kind, f.id)));

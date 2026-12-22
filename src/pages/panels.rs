@@ -109,7 +109,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         (!is_station && !song.artists.is_empty()).then(|| credits(app, song)), next
     ];
     let body = body.padding(Padding::new(16.0).top(0));
-    let source = either(app.queue_name.is_empty(), &*song.album, &*app.queue_name);
+    let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
     let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
     down![0; panel_head(source, panel::PLAYING), side_scroll(app, body)].into()
 }
@@ -264,7 +264,7 @@ pub fn queue_panel(app: &App) -> El<'_> {
         let songs: Vec<_> = recent(app).collect();
         let row = |n: usize| queue_row(app, songs[n], Err(n), width);
         let none = || note("You did not play a track.", 14.0, 8);
-        let empty = songs.is_empty() && !app.pending.contains("songs:recent#0");
+        let empty = songs.is_empty() && !app.pages.is_loading("songs:recent");
         down![0; queue_rows(app, 0.0, songs.len(), row), empty.then(none)]
     } else {
         queue_list(app, width)
@@ -297,8 +297,8 @@ fn queue_list(app: &App, width: f32) -> Column<'_, Message> {
         down![0; container(title).padding(above), queue_row(app, song, Ok(app.index), width)]
     });
     let next = (count > 0).then(|| {
-        let from = format!("Next from: {}", app.queue_name);
-        let title = either(app.queue_name.is_empty(), "Next in queue".into(), from);
+        let from = format!("Next from: {}", app.source.name);
+        let title = either(app.source.name.is_empty(), "Next in queue".into(), from);
         let title = ell(title, width - 116.0, 16.0, Bold).width(Fill);
         across![0; title, more_link("Clear queue", task(App::clear_queue))].padding(above)
     });

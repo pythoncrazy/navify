@@ -140,7 +140,7 @@ pub fn rule<'a>() -> El<'a> {
 }
 
 fn is_current(app: &App, route: &str) -> bool {
-    app.queue_page == route && app.current_song().is_some()
+    app.source.page == route && app.current_song().is_some()
 }
 
 fn play_icon(app: &App, current: bool) -> char {
@@ -230,7 +230,7 @@ fn card<'a>(
     let style = theme::btn([idle, ELEVATED, BG], [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
-    let card = stack![card, rise(app.playing && app.queue_page == route, play)];
+    let card = stack![card, rise(app.playing && app.source.page == route, play)];
     let menu_route = route.clone();
     let menu = task(move |a| {
         a.hover = Some(tag.clone());
@@ -285,9 +285,10 @@ fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
         let body = container(body.align_x(Center)).center_x(Fill);
         return Some(body.padding(80).into());
     }
-    let waits = key == "home" && app.pending.contains("lib#0") && !app.cache.contains_key("lib");
-    let is_cached = app.cache.contains_key(key) && !waits;
-    let is_seeded = app.route == key && app.seeds.contains_key(key);
+    let waits =
+        key == "home" && app.pages.is_loading("lib") && !app.pages.cache.contains_key("lib");
+    let is_cached = app.pages.cache.contains_key(key) && !waits;
+    let is_seeded = app.route == key && app.pages.seeds.contains_key(key);
     (!is_cached && !is_seeded).then(|| skeleton(app, key))
 }
 
@@ -383,7 +384,7 @@ fn home_tile<'a>(app: &'a App, (name, id, route): Tile<'a>, size: Size) -> El<'a
     let open = Message::Nav(route.clone());
     let body = press(across![gap; art, name], 0, style, open);
     let body = body.width(size.width).height(height).clip(true);
-    let shown = app.playing && app.queue_page == route;
+    let shown = app.playing && app.source.page == route;
     let (tag, menu) = (format!("tile:{route}"), Message::LibraryMenu(route.clone()));
     let play = move |alpha| {
         let play = container(play_btn(app, play_size, &route, alpha));

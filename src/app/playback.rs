@@ -112,7 +112,7 @@ impl App {
     }
 
     fn shared_queue(&self, key: &str) -> Option<Queue> {
-        let page = || Some(self.cache.get(key)?.1.clone());
+        let page = || self.pages.get(key).cloned();
         let mut queue = Queue::default();
         let songs: AnyData = match key.split(':').next()? {
             "liked" => self.data::<Lib>("lib")?.songs.clone(),
@@ -138,7 +138,7 @@ impl App {
     pub(super) fn start(
         &mut self,
         mut queue: Queue,
-        (source, page): (String, String),
+        source: Source,
         row: Option<usize>,
         shuffled: bool,
         mut at: f32,
@@ -158,8 +158,7 @@ impl App {
             }
         }
         let done = self.listen(false);
-        (self.queue, self.queue_name, self.listening) = (queue, source, Default::default());
-        self.queue_page = page;
+        (self.queue, self.source, self.listening) = (queue, source, Default::default());
         self.queue_rest = None;
         self.replace_play();
         self.shuffle = shuffled.then(|| shuffle(0..self.queue.len(), first));
@@ -254,19 +253,18 @@ impl App {
         }
         let (id, count) = (song.id.clone(), song.play_count);
         self.listening.sent = true;
-        let plays = self.plays.entry(id.clone()).or_default();
+        let plays = self.edits.plays.entry(id.clone()).or_default();
         *plays = count.max(*plays) + 1;
         let played = id.clone();
         let send = |s: Session| async move { s.scrobble(&played, true).await };
         self.ask(send, move |a, result| {
             let Err(error) = result else {
                 let key = format!("song:{id}");
-                a.cache.get(&key)?;
-                a.stale.insert(key.clone());
+                a.pages.cache.get_mut(&key)?.stale = true;
                 let open = matches!(&a.modal, Some((open, modal::SONG)) if *open == id);
                 return open.then(|| a.request(&key, 0)).flatten();
             };
-            a.plays.entry(id).and_modify(|n| *n -= 1);
+            a.edits.plays.entry(id).and_modify(|n| *n -= 1);
             let note = format!("Could not send the played track to the server. {error}");
             Some(a.toast(&note))
         })
@@ -495,7 +493,8 @@ impl App {
             if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
                 let copy = || list.iter().cloned().collect::<Vec<_>>().into();
                 let queue = self.shared_queue(&key).unwrap_or_else(copy);
-                let now = self.start(queue, (source.to_owned(), key.clone()), row, shuffled, 0.0);
+                let source = Source::new(source, &key);
+                let now = self.start(queue, source, row, shuffled, 0.0);
                 if !partial {
                     return now;
                 }
@@ -508,13 +507,14 @@ impl App {
         } else if row.is_some() {
             return self.handle(Message::PlayPage(key, 0));
         }
-        let queue_page = key.clone();
+        let page = key.clone();
         let play = move |a: &mut App, songs: Vec<Song>, source| {
             if add {
                 return a.add_to_queue(songs, next);
             }
             let shuffled = mode == 1 || a.shuffle.is_some();
-            a.start(songs.into(), (source, queue_page), row, shuffled, 0.0)
+            let source = Source::new(source, &page);
+            a.start(songs.into(), source, row, shuffled, 0.0)
         };
         self.load_songs(key, !add, add, "Could not play.", play)
     }
@@ -563,7 +563,7 @@ impl App {
             _ if a.play_seq != seq => None,
             true => Some(a.toast("No similar songs were found.")),
             false => {
-                let source = ("Radio".into(), String::new());
+                let source = Source::new("Radio", "");
                 a.play_stop = None;
                 a.start(songs.into(), source, Some(0), a.shuffle.is_some(), 0.0)
             }

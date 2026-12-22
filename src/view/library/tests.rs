@@ -4,10 +4,7 @@ use crate::api::Album;
 #[test]
 fn sidebar_caches_sorted_filtered_rows() {
     let mut app = App::default();
-    let put = |app: &mut App, lib: Lib| {
-        let page = (std::time::Instant::now(), std::sync::Arc::new(lib) as _);
-        app.cache.insert("lib".into(), page);
-    };
+    let put = |app: &mut App, lib: Lib| app.pages.put("lib".into(), std::sync::Arc::new(lib));
     let albums = ["z", "a"].map(|name| Album {
         id: name.into(),
         name: name.into(),
@@ -47,8 +44,7 @@ fn the_alphabetical_sort_ignores_accents_and_articles_as_the_index() {
         albums: albums.into(),
         ..Default::default()
     };
-    let page = (std::time::Instant::now(), std::sync::Arc::new(lib) as _);
-    app.cache.insert("lib".into(), page);
+    app.pages.put("lib".into(), std::sync::Arc::new(lib));
     app.cfg.settings.lib_sort = 1;
     let (lib, order) = lib_order(&app, "").unwrap();
     let names: Vec<_> = order.iter().map(|&i| lib_row(lib, i).1).collect();

@@ -65,11 +65,12 @@ fn create_menu<'a>() -> MenuPanel<'a> {
 }
 
 fn release_sorts<'a>(app: &App) -> Vec<El<'a>> {
-    let arrow = either(app.disc_old, icon::ARROW_UP, icon::ARROW_DOWN);
+    let arrow = either(app.artist.reversed, icon::ARROW_UP, icon::ARROW_DOWN);
     let sorts = [("Release date", false), ("Name", true)].map(|(label, by_name)| {
-        let on = app.disc_name == by_name;
+        let on = app.artist.by_name == by_name;
         let select = task(move |a| {
-            (a.menu, a.disc_old, a.disc_name) = (None, on && !a.disc_old, by_name);
+            (a.menu, a.artist.reversed, a.artist.by_name) =
+                (None, on && !a.artist.reversed, by_name);
             a.load_near()
         });
         choice(label, None, on, arrow, select)
@@ -177,7 +178,7 @@ fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
 }
 
 fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
-    let rating = *app.ratings.get(&song.id).unwrap_or(&song.user_rating);
+    let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
     let stars = (1..=5u8).map(|n| {
         let (color, rate) = (either(n <= rating, ACCENT, SUB), rate(song, rating, n));
         let star = icon(icon::STAR, 20.0).center();

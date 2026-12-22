@@ -326,13 +326,13 @@ fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
 
 fn search_bar(app: &App) -> El<'_> {
     const WIDTH: f32 = 474.0;
-    let empty = app.search_text.is_empty();
+    let empty = app.search.text.is_empty();
     let is_open = app.route.starts_with("search");
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
     let style = theme::input([idle, CHIP], [BG, TEXT], [0.0, 2.0], 500.0);
     let width = (app.view_size().0 - 272.0).min(WIDTH);
-    let field = big_search(&app.search_text, "search", 0).style(style);
-    let field = field.on_submit(task(|a| a.search(a.search_text.clone())));
+    let field = big_search(&app.search.text, "search", 0).style(style);
+    let field = field.on_submit(task(|a| a.search(a.search.text.clone())));
     let field = field.padding(Padding::new(13.0).left(12.0).right(100.0));
     let field = field.width(width);
     let open = Message::Nav("search".into());
@@ -361,9 +361,14 @@ fn top_bar(app: &App) -> El<'_> {
         let arrow = square(glyph, 32.0, style, on.then_some(message));
         tip(arrow, label, Bottom)
     };
-    let newer = app.history_at + 1 < app.history.len();
+    let newer = app.history.step(1).is_some();
     let arrows = row![
-        arrow(icon::LEFT, app.history_at > 0, "Go back", Message::Back),
+        arrow(
+            icon::LEFT,
+            app.history.step(-1).is_some(),
+            "Go back",
+            Message::Back
+        ),
         arrow(icon::RIGHT, newer, "Go forward", Message::Forward)
     ];
     let on = app.route == "home";
@@ -444,7 +449,7 @@ fn full_screen(app: &App) -> El<'_> {
     let color = song.and_then(|s| app.covers.color(&s.cover));
     let (view_width, view_height) = app.view_size();
     let source = song.map(|s| {
-        let name = either(app.queue_name.is_empty(), &*s.album, &*app.queue_name);
+        let name = either(app.source.name.is_empty(), &*s.album, &*app.source.name);
         down![4; txt("Playing from", 12.0), ell(name, view_width - 2.0 * 48.0, 14.0, Bold)]
     });
     let info = song.map(|s| {

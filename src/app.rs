@@ -40,6 +40,7 @@ mod select;
 mod session;
 mod window_state;
 
+pub use select::Selection;
 pub use {cache::*, catalog::*, covers::*, keys::*, queue::*, session::*};
 use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*, window_state::*};
 
@@ -229,18 +230,13 @@ pub struct App {
     renewal: Renewal,
 
     pub route: String,
-    pub history: Vec<String>,
-    pub history_at: usize,
+    pub history: History,
     pub scrolls: HashMap<String, (f32, f32)>,
     pub at: Cell<f32>,
     warm: Warm,
 
-    pub cache: Cache,
-    pub seeds: HashMap<String, AnyData>,
-    pub pending: HashSet<String>,
-    stale: HashSet<String>,
-    asked: HashMap<String, String>,
-    outdated: HashSet<String>,
+    pub pages: Pages,
+    pub(crate) edits: Edits,
     pub covers: Covers,
     pub(crate) catalog: Option<Catalog>,
     index_due: Option<Instant>,
@@ -250,11 +246,10 @@ pub struct App {
 
     player: Option<navify_audio::Player>,
     pub queue: Queue,
+    pub source: Source,
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,
     pub repeat: u8,
-    pub queue_name: String,
-    pub queue_page: String,
     pub playing: bool,
     loaded: bool,
     pub position: f32,
@@ -282,20 +277,8 @@ pub struct App {
     pub hidden: bool,
     pub full: bool,
 
-    stars: [HashMap<Id, bool>; 3],
-    star_order: [Vec<Id>; 3],
-    pub ratings: HashMap<Id, u8>,
-    pub plays: HashMap<Id, u32>,
-    writes: usize,
-    busy: HashMap<(usize, Id), ItemEdit>,
-    dirty: HashMap<String, PlaylistEdit>,
-
-    pub search_text: String,
-    pub search_tab: usize,
+    pub search: Search,
     pub lyrics: LyricsLoad,
-    search_stop: [Timer; 3],
-    pub quick_text: Option<String>,
-    pub quick_pick: Option<(usize, String)>,
 
     pub panel: u8,
     drag: Option<u8>,
@@ -304,7 +287,6 @@ pub struct App {
     pub recent_tab: bool,
     pub lyric: bool,
     pub lib_filter: u8,
-    pub library_search: Option<String>,
     pub lib_scroll: Cell<f32>,
     pub(crate) sidebar: PageIndex<Sidebar, Vec<usize>>,
 
@@ -316,25 +298,14 @@ pub struct App {
     pub toast: Option<(u64, String)>,
     toast_seq: u64,
     last_warning: Option<String>,
-    pub playlist_name: String,
-    pub playlist_description: Option<text_editor::Content>,
-    pub playlist_public: bool,
 
-    pub selection: Option<(String, usize)>,
-    pub picked: BTreeSet<usize>,
-    anchor: usize,
+    pub selection: Selection,
     pub hover: Option<String>,
-    pub playlist_search: Option<String>,
-    pub song_finder: Option<String>,
+    pub form: PlaylistForm,
     pub playlist_sort: u8,
     playlist_view: PlaylistView,
+    pub artist: ArtistView,
     headers: PageIndex<(), DiscHeaders>,
-    pub popular_all: bool,
-    pub disc_chip: u8,
-    pub disc_old: bool,
-    pub disc_name: bool,
-    pub(crate) disc_order: PageIndex<(String, bool, bool), Vec<usize>>,
-    pub(crate) shelf: PageIndex<(usize, usize), ([bool; 4], Vec<usize>)>,
 }
 
 impl App {
@@ -344,7 +315,6 @@ impl App {
         let active = servers.find(|s| cfg.active.as_ref() == Some(&s.id));
         let session = active.cloned().map(Session::new);
         let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
-        let cache = cache.unwrap_or_default();
         let route = session.as_ref().map_or("login", |_| "home").to_string();
         let runtime = tokio::runtime::Handle::try_current().ok();
         let player = runtime.map(|runtime| {
@@ -360,8 +330,10 @@ impl App {
             player
         });
         Self {
-            stale: cache.keys().cloned().collect(),
-            cache,
+            pages: Pages {
+                cache: cache.unwrap_or_default(),
+                ..Pages::default()
+            },
             session,
             player,
             volume: cfg.settings.volume,
@@ -369,7 +341,7 @@ impl App {
             shuffle: cfg.settings.shuffle.then(Vec::new),
             repeat: cfg.settings.repeat,
             cfg,
-            history: vec![route.clone()],
+            history: History::new(&route),
             route,
             ..Self::default()
         }
@@ -390,7 +362,7 @@ impl App {
         } else {
             app.show()
         };
-        app.covers.wait = !app.stale.is_empty();
+        app.covers.wait = !app.pages.cache.is_empty();
         let tasks = [app.cache_size(Some(COVER_DISK)), open];
         (app, Task::batch(tasks.into_iter().chain(start)))
     }
@@ -490,13 +462,13 @@ impl App {
     pub fn update(&mut self, m: Message) -> Task<Message> {
         let had_art = self.os.art.is_some();
         let task = self.handle(m);
-        let selection = self.selection.as_ref();
+        let selection = self.selection.at.as_ref();
         let search = selection.is_some_and(|s| s.0.starts_with("search"));
-        let last = self.picked.last().copied().unwrap_or_default();
+        let last = self.selection.rows.last().copied().unwrap_or_default();
         let hidden = selection.is_some_and(|s| last >= self.shown_rows(&s.0));
         let grid = self.cfg.settings.disc_grid && self.route.starts_with("discography:");
-        if search && self.search_tab != SONGS_TAB && self.menu.is_none() || hidden || grid {
-            self.deselect();
+        if search && self.search.tab != SONGS_TAB && self.menu.is_none() || hidden || grid {
+            self.selection.clear();
         }
         self.trim_cache();
         self.update_playlist_view();
@@ -531,10 +503,10 @@ impl App {
             Message::PlayAt(key, row) => {
                 let songs = self.songs_of(key).map(|(songs, _)| songs);
                 let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);
-                settings.play_mode < 2 && *key != self.queue_page && songs.is_none_or(playable)
+                settings.play_mode < 2 && *key != self.source.page && songs.is_none_or(playable)
             }
-            Message::PlayPage(key, 0) => settings.play_mode < 2 && *key != self.queue_page,
-            Message::PlayPage(key, 1) => *key != self.queue_page,
+            Message::PlayPage(key, 0) => settings.play_mode < 2 && *key != self.source.page,
+            Message::PlayPage(key, 1) => *key != self.source.page,
             Message::AddToPlaylist(id, ids) => {
                 let ids: HashSet<_> = ids.iter().collect();
                 let duplicate = self
@@ -589,11 +561,7 @@ impl App {
             Message::Nav(route) => self.nav(route),
             Message::Back | Message::Forward => {
                 let step = if matches!(m, Message::Back) { -1 } else { 1 };
-                let history_at = self.history_at.wrapping_add_signed(step);
-                if history_at >= self.history.len() || self.modal.is_some() {
-                    return None;
-                }
-                self.history_at = history_at;
+                self.history.at = self.history.step(step).filter(|_| self.modal.is_none())?;
                 self.show()
             }
             Message::Warm(route) => self.warm_page(route),
@@ -604,7 +572,7 @@ impl App {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);
                 let window = self.set_full(false);
-                self.song_finder.take_if(|_| self.panel != panel::ADD);
+                self.search.songs.take_if(|_| self.panel != panel::ADD);
                 let devices = (self.panel == panel::DEVICES).then(scan_devices);
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
                 batch![window, self.panel_changed(), devices, find]
@@ -615,7 +583,7 @@ impl App {
             }
 
             Message::Play(songs, i, source, at) => {
-                let source = (source, String::new());
+                let source = Source::new(source, "");
                 self.start(songs.into(), source, Some(i), self.shuffle.is_some(), at)
             }
             Message::PlayPage(key, mode) => self.play_from(key, mode, None),

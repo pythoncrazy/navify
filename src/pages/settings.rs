@@ -137,7 +137,7 @@ pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message
 }
 
 pub(super) fn settings(app: &App) -> El<'_> {
-    let find = app.playlist_search.as_deref().unwrap_or_default();
+    let find = app.search.page.as_deref().unwrap_or_default();
     let mut form = Form {
         find: find.to_lowercase(),
         section: None,

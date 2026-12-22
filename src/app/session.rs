@@ -81,7 +81,7 @@ impl App {
         self.ask(load, |a, extensions| {
             let server = &mut a.session.as_mut().expect("a session").server;
             server.ext = extensions.ok().filter(|ext| server.ext != *ext)?;
-            a.cache.retain(|key, _| !key.starts_with("lyrics:"));
+            a.pages.cache.retain(|key, _| !key.starts_with("lyrics:"));
             batch![a.persist(), a.about()]
         })
     }
@@ -132,7 +132,7 @@ impl App {
 
     pub(super) fn open_session(&mut self) -> Effect {
         let index = self.load_index();
-        (self.history, self.history_at) = (vec!["home".into()], 0);
+        self.history = History::new("home");
         batch![self.show(), self.restore(), index]
     }
 
@@ -160,7 +160,9 @@ impl App {
 
     pub(super) fn renew_session(&mut self, key: String, sent: Instant) -> Effect {
         let page = format!("{key}#");
-        self.pending.retain(|pending| !pending.starts_with(&page));
+        self.pages
+            .pending
+            .retain(|pending| !pending.starts_with(&page));
         let s = self.session.as_ref()?;
         if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
             return self.refetch(&key);
@@ -194,7 +196,7 @@ impl App {
             };
             s.server.native &= error.is_none();
             let note = error.map(|e| a.toast(&e));
-            a.stale.extend(keys.iter().cloned());
+            keys.iter().for_each(|key| a.pages.mark_stale(key));
             batch![a.request_all(keys), note, a.persist()]
         };
         self.ask(|_| login, done)
@@ -210,17 +212,14 @@ impl App {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
         self.reset_queue();
-        clear!(recent, sleep, plays, listening);
-        clear!(stars, ratings, writes, busy, dirty);
+        clear!(recent, sleep, listening, edits, pages, warm);
         self.covers.visible.lock().expect("cover set").clear();
-        clear!(cache, seeds, stale, pending, asked, outdated, covers, warm);
-        clear!(catalog, index_due, prefetch, home_wait, renewal);
+        clear!(covers, catalog, index_due, prefetch, home_wait, renewal);
         (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
-        clear!(sidebar, disc_order, shelf, headers);
-        clear!(route, history, history_at, scrolls, panel, full);
-        clear!(menu, modal, recording, hover, selection, picked);
-        clear!(search_text, search_stop, quick_text, last_warning);
-        clear!(playlist_search, song_finder, library_search);
+        clear!(
+            route, history, scrolls, panel, full, search, selection, hover
+        );
+        clear!(menu, modal, held_message, recording, form, last_warning);
         self.saving.cancel();
         self.replace_play();
         batch![save, halt, unfull, self.lib_top()]
