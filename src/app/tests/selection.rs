@@ -257,3 +257,21 @@ fn a_playlist_sort_or_filter_keeps_the_selected_songs() {
         (Some((MIX.into(), 0)), [0].into())
     );
 }
+
+#[test]
+fn the_name_sort_of_the_discography_ignores_accents_and_articles() {
+    let mut a = app_at("discography:ar");
+    let albums = ["Zed", "The Cat", "\u{c9}clair", "Fig"];
+    let albums = albums.map(|name| item::<Album>(json!({"id": name, "name": name})));
+    let artist = item::<Artist>(json!({"id": "ar"}));
+    put(&mut a, "artist:ar", (artist, albums.to_vec()));
+    let _ = a.update(set(|s, on| s.disc_grid = on, true));
+    a.artist.by_name = true;
+    let mut ui = window_ui(&a);
+    let mut place = |name: &str| {
+        let bounds = ui.find(name).expect("a card").bounds();
+        (bounds.y as i32, bounds.x as i32)
+    };
+    let places = ["The Cat", "\u{c9}clair", "Fig", "Zed"].map(&mut place);
+    assert!(places.is_sorted(), "{places:?}");
+}

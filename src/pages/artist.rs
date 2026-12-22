@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::catalog;
 
 const COVER: f32 = 136.0;
 const INDENT: f32 = 32.0;
@@ -62,16 +63,16 @@ impl<'a> Discography<'a> {
             albums,
         })
     }
-    fn order(&self, app: &App) -> Arc<Vec<usize>> {
+    fn order(&self, app: &App) -> Arc<Vec<u32>> {
         let (group, albums) = (self.group, self.albums);
         let (by_name, reverse) = (app.artist.by_name, app.artist.reversed);
         let page = app.page(&app.key_of(&app.route)).expect("artist page");
         let same = |(g, n, r): &(String, bool, bool)| (&**g, *n, *r) == (group, by_name, reverse);
         App::page_index(page, &app.artist.order, same, || {
-            let in_group = |&i: &usize| group == "all" || release_group(&albums[i]) == group;
-            let mut order: Vec<_> = (0..albums.len()).filter(in_group).collect();
+            let mut order = catalog::range(albums.len());
+            order.retain(|&i| group == "all" || release_group(&albums[i as usize]) == group);
             if by_name {
-                order.sort_by_cached_key(|&i| albums[i].name.to_lowercase());
+                order = catalog::by_text(albums, order, |a| (&a.name, true));
             }
             if reverse {
                 order.reverse();
@@ -83,7 +84,7 @@ impl<'a> Discography<'a> {
         let (albums, order) = (self.albums, self.order(app));
         let (mut top, row_height) = (grid_y(app), app.row_h());
         (0..order.len()).map(move |i| {
-            let album = &albums[order[i]];
+            let album = &albums[order[i] as usize];
             let count = release_songs(app, album).map_or(album.song_count as usize, <[Song]>::len);
             let height = RELEASE_HEAD + count as f32 * row_height + RELEASE_GAP;
             top += height;
@@ -156,7 +157,7 @@ pub(super) fn discography(app: &App) -> Option<El<'_>> {
     if app.cfg.settings.disc_grid {
         let order = discography.order(app);
         let cards = card_grid(app, order.len(), |n| {
-            let album = &discography.albums[order[n]];
+            let album = &discography.albums[order[n] as usize];
             album_card(app, album, year_kind(album))
         });
         return Some(down![0; head, cards].into());

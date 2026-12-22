@@ -25,6 +25,8 @@ async fn a_partly_known_add_keeps_the_server_rows() {
     let counts = |p: &Playlist| p.song_count;
     assert_eq!(a.data::<PlaylistPage>(MIX).map(|p| counts(&p.0)), Some(5));
     assert_eq!(a.playlist("p").map(counts), Some(5));
+    let _ = a.change_rows("p".into(), vec!["a".into()], Vec::new());
+    assert_eq!(a.playlist("p").map(counts), Some(6));
 }
 
 #[tokio::test]
@@ -195,6 +197,22 @@ async fn playlist_search_and_sort_keep_the_server_order() {
     a.search.library = Some("P".into());
     let _ = a.update(Message::MenuClose);
     assert!(a.search.page.is_none() && a.search.library.is_none());
+}
+
+#[tokio::test]
+async fn playlist_search_and_sort_ignore_accents() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    let mut rows = songs("abc");
+    for (song, title) in rows.iter_mut().zip(["Zed", "\u{c9}clair", "Fig"]) {
+        song.title = title.into();
+    }
+    loaded(&mut a, MIX, (playlist("p", ""), rows));
+    let shown = |a: &App| ids(a.songs_of(MIX).expect("rows").0.iter());
+    let _ = a.update(act(|a| a.playlist_sort = 1));
+    assert_eq!(shown(&a), "bca");
+    let _ = a.update(act(|a| a.search.page = Some("ecl".into())));
+    assert_eq!(shown(&a), "b");
 }
 
 #[tokio::test]
@@ -541,4 +559,39 @@ async fn an_add_to_a_loading_playlist_finds_the_songs_that_it_has() {
     let t = a.update(Message::AddToPlaylist("p".into(), vec!["a".into()]));
     drain(&mut a, t, |a| a.modal.is_some()).await;
     assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+}
+
+fn old_playlist_app() -> App {
+    let row = json!({"id": "p", "name": "Mix", "songCount": 2});
+    let songs_xy = json!([{"id": "x"}, {"id": "y"}]);
+    let entries = with(row.clone(), |p| p["entry"] = songs_xy);
+    let reply = json!({"playlist": entries, "playlists": {"playlist": [row]}});
+    let url = serve(move |_| subsonic(reply.clone()));
+    let mut a = server_app(url, false);
+    let p = with(playlist("p", ""), |p| p.song_count = 2);
+    put(&mut a, "lib", lib(vec![p], vec![]));
+    a.queue = songs("ab").into();
+    a
+}
+
+#[tokio::test]
+async fn an_old_reply_does_not_remove_the_songs_of_an_earlier_add() {
+    let mut a = old_playlist_app();
+    let add = |id: &str| Message::AddToPlaylist("p".into(), vec![id.into()]);
+    let (first, second) = (a.update(add("a")), a.update(add("b")));
+    for (task, rows_now) in [(first, "xya"), (second, "xyab")] {
+        let done = |a: &App| rows(a, MIX) == rows_now && a.edits.playlists.is_empty();
+        drain_all(&mut a, task, |a| done(a) || rows(a, MIX) == "xyb").await;
+        assert_eq!(rows(&a, MIX), rows_now);
+    }
+}
+
+#[tokio::test]
+async fn an_old_cover_check_keeps_the_song_count() {
+    let mut a = old_playlist_app();
+    let check = a.check_cover("p".into(), "".into(), 0);
+    let add = a.change_rows("p".into(), vec!["a".into()], Vec::new());
+    drain_all(&mut a, add, |a| a.edits.playlists.is_empty()).await;
+    drain(&mut a, check, |_| true).await;
+    assert_eq!(a.playlist("p").map(|p| p.song_count), Some(3));
 }

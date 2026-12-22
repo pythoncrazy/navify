@@ -300,7 +300,11 @@ impl App {
             return Some(self.toast("The queue filter removed all the songs."));
         }
         self.queue.add(songs, next);
-        batch![self.queue_edited(), self.toast("Added to queue")]
+        batch![
+            self.queue_edited(),
+            self.about(),
+            self.toast("Added to queue")
+        ]
     }
 
     pub(super) fn remove_from_queue(&mut self, i: usize) -> Effect {

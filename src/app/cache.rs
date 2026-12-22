@@ -76,7 +76,7 @@ pub struct ArtistView {
     pub chip: u8,
     pub reversed: bool,
     pub by_name: bool,
-    pub(crate) order: PageIndex<(String, bool, bool), Vec<usize>>,
+    pub(crate) order: PageIndex<(String, bool, bool), Vec<u32>>,
     pub(crate) shelf: PageIndex<(usize, usize), ([bool; 4], Vec<usize>)>,
 }
 

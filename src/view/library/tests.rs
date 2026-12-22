@@ -17,7 +17,7 @@ fn sidebar_caches_sorted_filtered_rows() {
     put(&mut app, lib);
     let first = |app: &App, find: &str| {
         let (lib, order) = lib_order(app, find).unwrap();
-        lib_row(lib, order[0]).1.to_string()
+        lib_row(lib, order[0] as usize).1.to_string()
     };
     assert_eq!(first(&app, ""), "z");
     app.cfg.settings.lib_sort = 1;
@@ -47,6 +47,16 @@ fn the_alphabetical_sort_ignores_accents_and_articles_as_the_index() {
     app.pages.put("lib".into(), std::sync::Arc::new(lib));
     app.cfg.settings.lib_sort = 1;
     let (lib, order) = lib_order(&app, "").unwrap();
-    let names: Vec<_> = order.iter().map(|&i| lib_row(lib, i).1).collect();
+    let names: Vec<_> = order.iter().map(|&i| lib_row(lib, i as usize).1).collect();
     assert_eq!(names, ["apple", "The Cat", "Dog", "\u{c9}clair", "Fig"]);
+    let mut lib = lib.clone();
+    for (album, artist) in lib.albums.iter_mut().zip(["Zoe", "The Bug", "\u{c0}ra"]) {
+        album.artist = artist.into();
+    }
+    lib.albums.truncate(3);
+    app.pages.put("lib".into(), std::sync::Arc::new(lib));
+    app.cfg.settings.lib_sort = 2;
+    let (lib, order) = lib_order(&app, "").unwrap();
+    let names: Vec<_> = order.iter().map(|&i| lib_row(lib, i as usize).4).collect();
+    assert_eq!(names, ["\u{c0}ra", "The Bug", "Zoe"]);
 }

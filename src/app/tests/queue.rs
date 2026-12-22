@@ -591,3 +591,10 @@ fn the_recently_played_tab_does_not_say_that_it_is_empty_while_it_loads() {
     loaded(&mut a, "songs:recent", (Vec::<Song>::new(), 0usize));
     assert!(window_ui(&a).find("You did not play a track.").is_ok());
 }
+
+#[tokio::test]
+async fn the_first_song_of_the_queue_loads_its_lyrics() {
+    let mut a = app_at("lyrics");
+    let _ = a.update(queue_message(songs("ab"), false));
+    assert!(a.pages.is_loading("lyrics:a"));
+}
