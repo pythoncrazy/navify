@@ -1,6 +1,5 @@
 use super::*;
 
-pub(super) type TrackList<'a> = (Page<'a>, Rows<'a, Song>, Columns);
 pub(super) type Header<'a> = (&'a str, Color, Option<Columns>);
 
 pub(super) struct Page<'a> {
@@ -10,6 +9,7 @@ pub(super) struct Page<'a> {
     pub(super) meta: El<'a>,
     pub(super) color: Color,
     pub(super) tools: Vec<El<'a>>,
+    pub(super) playable: bool,
 }
 
 const FACE: f32 = 24.0;
@@ -147,19 +147,11 @@ pub(super) fn page<'a>(app: &'a App, mut page: Page<'a>, body: El<'a>) -> El<'a>
     let low = theme::deep(page.color);
     let colors = [(0.0, theme::limit(page.color, theme::HEAD)), (1.0, low)];
     let tools = std::mem::take(&mut page.tools);
+    let playable = page.playable;
     let hero = match banner(app) {
         Some(key) => banner_hero(app, &key, page.title, page.meta, bands(&colors)),
         None => back(&colors, None, cover_hero(app, page)),
     };
-    let playlist = app.data::<PlaylistPage>(&app.route);
-    let songs = app.data::<SongsPage>(&app.route);
-    let index = app.data::<Vec<u32>>(&app.route);
-    let liked = app.data::<Lib>("lib").filter(|_| app.route == "liked");
-    let is_empty = playlist.is_some_and(|playlist| !has_songs(playlist))
-        || songs.is_some_and(|(_, total)| *total == 0)
-        || index.is_some_and(Vec::is_empty)
-        || liked.is_some_and(|lib| lib.songs.is_empty());
-    let playable = app.route != "profile" && !is_empty;
     let has_table = matches!(route_kind(app), "album" | "playlist" | "liked" | "songs");
     let view = (playable && has_table).then(|| {
         let (compact, list) = ((icon::COMPACT, "Compact"), (icon::LIST, "List"));
@@ -170,8 +162,10 @@ pub(super) fn page<'a>(app: &'a App, mut page: Page<'a>, body: El<'a>) -> El<'a>
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
     });
     let play = playable.then(|| play_btn(app, 56.0, &app.route, 1.0));
-    let shuffle = Message::PlayPage(app.route.clone(), 1);
-    let shuffle = playable.then(|| tool_btn(icon(icon::SHUFFLE_BIG, 32.0), shuffle));
+    let shuffle = playable.then(|| {
+        let shuffle = Message::PlayPage(app.route.clone(), 1);
+        tool_btn(icon(icon::SHUFFLE_BIG, 32.0), shuffle)
+    });
     let bar = across![PAD; play, shuffle].extend(tools).push(view);
     let bar = bar.padding([0.0, PAD]).height(BAR);
     let [r, g, b] = [low.r, low.g, low.b].map(|part| part * 0.7 + 0.3 * theme::PANEL.r);
@@ -206,118 +200,96 @@ fn album_meta<'a>(app: &'a App, album: &'a Album) -> El<'a> {
     across![0; lead, ell(rest, meta_w - names_w + room, 14.0, Normal).color(SUB)].into()
 }
 
-fn album_list<'a>(app: &'a App, (album, songs): &'a AlbumPage) -> TrackList<'a> {
-    let meta = album_meta(app, album);
-    let heart = heart_btn(app, ALBUM, &album.id, album.starred, 32.0);
-    let art = large_cover(app, &album.cover, art_px(app), false);
-    let dots = dots(format!("album:{}", album.id));
-    let page = Page {
-        art: wrap(art, Mode::Glow),
-        kind: release_kind(album).0,
-        title: &album.name,
-        meta,
-        color: head_color(app, &album.cover),
-        tools: vec![heart, dots, horizontal().into()],
+pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Header<'a>)> {
+    let key = app.route.as_str();
+    let (songs, title, data) = app.songs_of(key)?;
+    let size = art_px(app);
+    let mut tools = Vec::with_capacity(3);
+    let (kind, art, meta, color, playable, count) = match route {
+        "album" => {
+            let (a, _) = data.downcast_ref::<AlbumPage>()?;
+            let art = large_cover(app, &a.cover, size, false);
+            let heart = heart_btn(app, ALBUM, &a.id, a.starred, 32.0);
+            let menu = dots(format!("album:{}", a.id));
+            tools.extend([heart, menu, horizontal().into()]);
+            let color = head_color(app, &a.cover);
+            let meta = album_meta(app, a);
+            let count = a.song_count as usize;
+            (release_kind(a).0, art, meta, color, true, count)
+        }
+        "playlist" => {
+            let page = data.downcast_ref::<PlaylistPage>()?;
+            let (p, _) = page;
+            let playable = has_songs(page);
+            let kind = either(p.public, "Public Playlist", "Private Playlist");
+            let count = plural(p.song_count, "song");
+            let rest = format!("{DOT}{count}, {}", fmt_long(p.duration));
+            let rest = either(p.song_count > 0, rest, String::new());
+            let find = playable.then(|| {
+                let open = |message| tool_btn(icon(icon::SEARCH, 20.0), message).into();
+                find_box(app, "Search in playlist", "plfind", 220.0, open)
+            });
+            let menu = dots(format!("playlist:{}", p.id));
+            tools.extend([menu, horizontal().into(), find.into()]);
+            let art = large_cover(app, &p.cover, size, false);
+            let meta = owner_line(app, &p.owner, rest);
+            let color = head_color(app, &p.cover);
+            (kind, art, meta, color, playable, p.song_count as usize)
+        }
+        "liked" => {
+            let lib = data.downcast_ref::<Lib>()?;
+            let mut rest = format!("{DOT}{}", plural(songs.len() as u32, "song"));
+            if !songs.is_empty() {
+                let sum = || lib.songs.iter().map(|s| s.duration).sum();
+                rest = format!("{rest}, {}", fmt_long(*lib.duration.get_or_init(sum)));
+            }
+            tools.push(horizontal().into());
+            let meta = owner_line(app, user(app), rest);
+            let playable = !songs.is_empty();
+            ("Playlist", liked_art(size), meta, LIKED, playable, 0)
+        }
+        "songs" => {
+            const SORTS: [(&str, &str); 8] = pairs! {
+                "name" => "Title", "artist" => "Artist", "album" => "Album",
+                "newest" => "Recently added", "recent" => "Recently played",
+                "frequent" => "Most played", "year" => "Year", "rating" => "Rating"
+            };
+            let total = data
+                .downcast_ref::<SongsPage>()
+                .map_or(songs.len(), |p| p.1);
+            let count = total.max(songs.len());
+            let native = app.session.as_ref().is_some_and(|s| s.server.native);
+            let rest = native.then(|| format!("{DOT}{}", plural(count as u32, "song")));
+            let sort = native.then(|| {
+                let saved = key.strip_prefix("songs:").unwrap_or("name");
+                settings::choice_box(SORTS, saved, |sort| go("songs", sort), true)
+            });
+            tools.extend([horizontal().into(), sort.into()]);
+            let glyph = icon(icon::MUSIC, 0.0).color(ACCENT);
+            let art = art(size, glyph, SONGS_BG);
+            let meta = owner_line(app, user(app), rest.unwrap_or_default());
+            ("Library", art, meta, color!(0x1e6b52), total > 0, count)
+        }
+        _ => return None,
     };
-    let mut columns = columns(app, true, false, songs, album.song_count as usize);
-    if columns.second > 0.0 {
+    let top = Page {
+        art: wrap(art, Mode::Glow),
+        kind,
+        title,
+        meta,
+        color,
+        tools,
+        playable,
+    };
+    let mut columns = columns(app, true, route != "album", songs.0, count);
+    if route == "album" && columns.second > 0.0 {
         let both = columns.title + columns.second;
         let part = (app.main_w() - 2.0 * PAD - 80.0 - columns.number) / 7.0;
         (columns.title, columns.second) = (4.0 * part, both - 4.0 * part);
     }
-    (page, Rows(songs, None), columns)
-}
-
-fn playlist_list<'a>(app: &'a App, page: &'a PlaylistPage) -> TrackList<'a> {
-    let (playlist, songs) = page;
-    let count = plural(playlist.song_count, "song");
-    let rest = format!("{DOT}{count}, {}", fmt_long(playlist.duration));
-    let rest = either(playlist.song_count > 0, rest, String::new());
-    let find = has_songs(page).then(|| {
-        let open = |message| tool_btn(icon(icon::SEARCH, 20.0), message).into();
-        find_box(app, "Search in playlist", "plfind", 220.0, open)
-    });
-    let art = large_cover(app, &playlist.cover, art_px(app), false);
-    let dots = dots(format!("playlist:{}", playlist.id));
-    let page = Page {
-        art: wrap(art, Mode::Glow),
-        kind: either(playlist.public, "Public Playlist", "Private Playlist"),
-        title: &playlist.name,
-        meta: owner_line(app, &playlist.owner, rest),
-        color: head_color(app, &playlist.cover),
-        tools: vec![dots, horizontal().into(), find.into()],
-    };
-    let rows = app.songs_of(&app.route);
-    let songs = rows.map_or(Rows(songs, None), |(rows, _)| rows);
-    let columns = columns(app, true, true, songs.0, playlist.song_count as usize);
-    (page, songs, columns)
-}
-
-fn liked_list(app: &App) -> Option<TrackList<'_>> {
-    let (songs, _) = app.songs_of("liked")?;
-    let mut rest = format!("{DOT}{}", plural(songs.len() as u32, "song"));
-    if !songs.is_empty() {
-        let lib = app.data::<Lib>("lib").expect("loaded liked songs");
-        let sum = || lib.songs.iter().map(|s| s.duration).sum();
-        rest = format!("{rest}, {}", fmt_long(*lib.duration.get_or_init(sum)));
-    }
-    let page = Page {
-        art: wrap(liked_art(art_px(app)), Mode::Glow),
-        kind: "Playlist",
-        title: "Liked Songs",
-        meta: owner_line(app, user(app), rest),
-        color: LIKED,
-        tools: vec![horizontal().into()],
-    };
-    let columns = columns(app, true, true, songs.0, 0);
-    Some((page, songs, columns))
-}
-
-fn song_list(app: &App) -> Option<TrackList<'_>> {
-    const SORTS: [(&str, &str); 8] = pairs! {
-        "name" => "Title", "artist" => "Artist", "album" => "Album", "newest" => "Recently added",
-        "recent" => "Recently played", "frequent" => "Most played", "year" => "Year",
-        "rating" => "Rating"
-    };
-    let key = app.route.as_str();
-    let (songs, _) = app.songs_of(key)?;
-    let total = app.data::<SongsPage>(key).map_or(0, |(_, total)| *total);
-    let count = total.max(songs.len());
-    let native = app.session.as_ref().is_some_and(|s| s.server.native);
-    let rest = native.then(|| format!("{DOT}{}", plural(count as u32, "song")));
-    let sort = native.then(|| {
-        let saved = key.strip_prefix("songs:").unwrap_or("name");
-        let saved = SORTS.iter().find(|(id, _)| *id == saved);
-        let saved = saved.map(|(_, label)| *label);
-        let open = |label: &str| {
-            let sort = SORTS.iter().find(|(_, l)| *l == label);
-            go("songs", sort.expect("a sort label").0)
-        };
-        let sort = pick_list(SORTS.map(|(_, label)| label), saved, open);
-        let sort = sort.text_size(14).padding([8, 12]).style(theme::pick(true));
-        wrap(sort.menu_style(theme::pick_menu), Mode::Pick)
-    });
-    let glyph = icon(icon::MUSIC, 0.0).color(ACCENT);
-    let page = Page {
-        art: wrap(art(art_px(app), glyph, SONGS_BG), Mode::Glow),
-        kind: "Library",
-        title: "Songs",
-        meta: owner_line(app, user(app), rest.unwrap_or_default()),
-        color: color!(0x1e6b52),
-        tools: vec![horizontal().into(), sort.into()],
-    };
-    let columns = columns(app, true, true, songs.0, count);
-    Some((page, songs, columns))
-}
-
-pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
-    match route_kind(app) {
-        "album" => app.data(&app.route).map(|page| album_list(app, page)),
-        "playlist" => app.data(&app.route).map(|page| playlist_list(app, page)),
-        "liked" => liked_list(app),
-        "songs" => song_list(app),
-        _ => None,
-    }
+    let head = (title, color, (!songs.is_empty()).then_some(columns));
+    let body = track_body(app, &songs, columns);
+    Some((page(app, top, body), head))
 }
 
 fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
@@ -367,7 +339,7 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
     down![66; notes, more].padding(padding::bottom(PAD)).into()
 }
 
-pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> El<'a> {
+fn track_body<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Columns) -> El<'a> {
     let liked = app.route == "liked";
     let loaded = liked || app.pages.cache.contains_key(&app.route);
     let own = own_playlist(app);
@@ -388,7 +360,7 @@ pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> 
     });
     let has_table = !is_new && !(liked && songs.is_empty());
     let head = has_table.then(|| table_head(app, columns, 16.0));
-    let rows = track_rows(app, &songs, columns);
+    let rows = track_rows(app, songs, columns);
     let none = (loaded && songs.is_empty() && !is_new).then(|| -> El<'a> {
         if !liked {
             return note("There are no songs to show.", 16.0, PAD);
@@ -402,7 +374,7 @@ pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> 
     let album = app.data::<AlbumPage>(&app.route).filter(|_| loaded);
     let notes = album.map(|(album, _)| album_notes(app, album));
     let body = down![0; tools, head, rows, none, find.map(|(p, _)| finder(app, p, is_new)), notes];
-    page(app, top, body.into())
+    body.into()
 }
 
 pub(super) fn empty_state<'a>(

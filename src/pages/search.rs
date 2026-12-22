@@ -103,7 +103,9 @@ impl<'a> Found<'a> {
             (live, Message::PlayAt(key.into(), row), open, menu)
         } else {
             let route = format!("{}:{id}", ROUTES[kind]);
-            let (live, open) = (is_current(app, &route), go(ROUTES[kind], id));
+            let live = is_current(app, &route);
+            let open = (!id.is_empty()).then(|| Message::Nav(route.clone()));
+            let open = open.unwrap_or(Message::Noop);
             let menu = Message::LibraryMenu(route.clone());
             (live, Message::PlayPage(route, 0), open, menu)
         };
@@ -141,8 +143,9 @@ fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let line = ell(found.line(), room, 14.0, Normal).color(SUB);
     let lines = down![2; ell(found.name, room, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
-    let play = square(glyph, play, theme::accent(1.0), found.play.clone());
-    let tools = across![edge; found.heart(app), grow(play, 1.0)];
+    let heart = found.heart(app);
+    let play = square(glyph, play, theme::accent(1.0), found.play);
+    let tools = across![edge; heart, grow(play, 1.0)];
     let art = cover(app, found.cover, art, found.kind == ARTIST);
     let line = across![gap; art, lines.width(Fill), tools];
     let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);
@@ -166,7 +169,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     let lead = across![12; stack![cover(app, found.cover, 64.0, is_artist), over], lines];
     let dots = hot.then(|| {
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
-        focus_btn(icon_btn(icon::DOTS, 16.0, open.clone()), open, 16.0)
+        focus_btn(icon_btn(icon::DOTS, 16.0, None), open, 16.0)
     });
     let tools = container(across![8; dots, found.heart(app)]).align_right(tools_w);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(kind_w);
@@ -176,7 +179,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     let selected = app.selection.is_in(&app.route);
     let has_menu = match is_song {
         true => app.menu.is_some() && selected && app.selection.rows.contains(&found.row),
-        false => app.menu_on(&format!("{}:{}", ROUTES[found.kind], found.id)),
+        false => matches!(&found.menu, Message::LibraryMenu(route) if app.menu_on(route)),
     };
     let line = container(line).style(theme::wash(either(hot || has_menu, 0.1, 0.0)));
     let mut line = mouse_area(line).on_right_press(found.menu);

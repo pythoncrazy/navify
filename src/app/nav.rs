@@ -104,12 +104,10 @@ impl App {
         if self.search.text.trim() != query {
             self.search.text = query.into();
         }
-        self.pages.seeds.clear();
+        self.pages.seed = None;
         let pages = self.request_all(self.page_keys());
         let key = self.key_of(&route);
-        self.pages
-            .seeds
-            .extend(self.seed(&key).map(|page| (key, page)));
+        self.pages.seed = self.seed(&key).map(|page| (key, page));
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
         let window = self.set_full(false);
@@ -187,10 +185,10 @@ impl App {
                 _ => a.request(&key, 0),
             }
         };
-        let Some(session) = self.session.clone().filter(|_| wait) else {
+        let Some(session) = self.session.as_ref().filter(|_| wait) else {
             return batch![top, run(self)];
         };
-        let delay = later(SEARCH_DELAY, reply(session, run));
+        let delay = later(SEARCH_DELAY, reply(session.guard(), run));
         batch![top, stoppable(delay, &mut self.search.stop[i])]
     }
 
@@ -205,10 +203,9 @@ impl App {
             "artist" => self.find_artist(id).map(|a| a.cover.clone()),
             _ => None,
         };
-        let parts = ["top", "info"].map(|part| format!("{part}:{id}"));
-        let parts = parts.into_iter().filter(|_| kind == "artist");
+        let parts = (kind == "artist").then(|| ["top", "info"].map(|part| format!("{part}:{id}")));
         let page = (!in_index).then(|| key.clone());
-        let now = self.request_all(page.into_iter().chain(parts));
+        let now = self.request_all(page.into_iter().chain(parts.into_iter().flatten()));
         let banner = self.banner_of(&route);
         let rest = move |a: &mut App| {
             if a.warm.aim.as_ref() != Some(&route) {

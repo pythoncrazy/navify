@@ -396,7 +396,7 @@ pub fn ulink<'a>(
 
 pub const PILL_X: f32 = 15.0;
 
-pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: Message) -> Btn<'a> {
+pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: impl Into<Option<Message>>) -> Btn<'a> {
     let style = |theme: &Theme, status| {
         let edge = either(status == Status::Active, FIELD, TEXT);
         let mut style = link(TEXT)(theme, status);

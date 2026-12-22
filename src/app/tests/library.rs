@@ -23,6 +23,20 @@ fn album_previews_and_top_songs_keep_ties_in_catalog_order() {
 }
 
 #[test]
+fn an_unrelated_reply_keeps_the_album_preview() {
+    let mut a = test_app();
+    loaded(&mut a, "albums", (albums(0..2), 2usize));
+    let _ = a.update(Message::Nav("album:1".into()));
+    loaded(&mut a, "album:0", (albums(0..1).remove(0), songs("a")));
+    let preview = a.data::<AlbumPage>("album:1").expect("the preview");
+    assert_eq!(&*preview.0.id, "1");
+    assert!(preview.1.is_empty());
+    loaded(&mut a, "album:1", (albums(1..2).remove(0), songs("b")));
+    assert!(a.pages.seed.is_none());
+    assert_eq!(rows(&a, "album:1"), "b");
+}
+
+#[test]
 fn a_whole_songs_page_keeps_the_shown_order() {
     let mut a = index_app();
     let _ = a.update(Message::Nav("songs".into()));
@@ -300,9 +314,9 @@ fn page_navigation_keeps_rows_and_artist_data() {
     let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
     assert!(rows.len() == 150 && &*rows[120].id == "120");
     let _ = a.update(Message::Nav("album:120".into()));
-    assert!(a.pages.seeds.contains_key("album:120"));
+    assert!(a.pages.seed.as_ref().is_some_and(|(k, _)| k == "album:120"));
     let _ = a.update(Message::Nav("search:long".into()));
-    assert!(a.pages.seeds.is_empty());
+    assert!(a.pages.seed.is_none());
     assert_eq!(a.search.text, "long");
     let _ = a.update(task(|a| a.search(String::new())));
     assert_eq!(a.route, "search");
@@ -655,4 +669,18 @@ fn a_new_index_keeps_the_selection_on_the_same_songs() {
     let _ = a.set_catalog(catalog(vec![], new.into()).expect("an index"));
     assert_eq!(rows(&a, "songs"), "bcda");
     assert_eq!(a.selection.at, Some(("songs".into(), 3)));
+}
+
+#[test]
+fn a_new_index_keeps_the_selection_in_a_sorted_playlist() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.playlist_sort = 1));
+    assert_eq!(rows(&a, MIX), "bba");
+    a.selection.pick(MIX.into(), 2, Modifiers::empty());
+    let _ = a.update(task(|a| {
+        a.set_catalog(catalog(vec![], songs("abc")).expect("index"))
+    }));
+    assert_eq!(rows(&a, MIX), "abb");
+    assert_eq!(a.selection.at, Some((MIX.into(), 0)));
 }

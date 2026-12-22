@@ -9,10 +9,10 @@ macro_rules! stored {
     ($key:expr, $m:ident) => {
         match $key.split(':').next().unwrap_or_default() {
             "home" => $m!(Home),
-            "lib" => $m!(Lib),
-            "album" => $m!(AlbumPage),
-            "playlist" => $m!(PlaylistPage),
-            "artist" => $m!(ArtistPage),
+            "lib" => $m!(Lib, l => Arc::make_mut(&mut l.songs)),
+            "album" => $m!(AlbumPage, p => p.1),
+            "playlist" => $m!(PlaylistPage, p => p.1),
+            "artist" => $m!(ArtistPage, p => p.1),
             "top" => $m!(Vec<Song>),
             "info" => $m!(Info),
             "lists" => $m!(Lists),
@@ -48,7 +48,7 @@ pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
     });
     let pages = pages.into_iter().filter_map(|(key, cached)| {
         macro_rules! write {
-            ($t:ty) => {
+            ($t:ty $(, $p:ident => $rows:expr)?) => {
                 Some(to_raw_value(cached.page.downcast_ref::<$t>()?))
             };
         }
@@ -62,22 +62,16 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
     let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 1)?;
     let pages = saved.data.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
-            ($t:ty) => {
-                Some(Arc::new(serde_json::from_str::<$t>(raw.get()).ok()?) as AnyData)
-            };
+            ($t:ty $(, $p:ident => $rows:expr)?) => {{
+                let page = serde_json::from_str::<$t>(raw.get()).ok()?;
+                $(let mut $p = page;
+                ($rows).shrink_to_fit();
+                let page = $p;)?
+                Some(Arc::new(page) as AnyData)
+            }};
         }
-        let mut page = stored!(key, read)?;
+        let page = stored!(key, read)?;
         drop(raw);
-        let data = Arc::get_mut(&mut page).expect("new cache entry");
-        if let Some(lib) = data.downcast_mut::<Lib>() {
-            Arc::make_mut(&mut lib.songs).shrink_to_fit();
-        } else if let Some((_, songs)) = data.downcast_mut::<PlaylistPage>() {
-            songs.shrink_to_fit();
-        } else if let Some((_, songs)) = data.downcast_mut::<AlbumPage>() {
-            songs.shrink_to_fit();
-        } else if let Some((_, albums)) = data.downcast_mut::<ArtistPage>() {
-            albums.shrink_to_fit();
-        }
         Some((key, CachedPage::new(page, true)))
     });
     Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))

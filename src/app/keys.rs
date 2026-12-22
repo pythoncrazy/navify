@@ -102,8 +102,7 @@ impl App {
                 self.search.quick_pick = rows.get(at).map(|found| (found.kind, found.id.into()));
                 let top = iced::Point::new(0.0, at as f32 * QUICK_ROW);
                 let row = iced::Rectangle::new(top, iced::Size::new(0.0, QUICK_ROW));
-                let (list, moved) = (QUICK_LIST, None);
-                let reveal = Reveal { list, row, moved };
+                let reveal = Focus::reveal(QUICK_LIST, row);
                 return Some(iced::advanced::widget::operate(reveal));
             }
             (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),

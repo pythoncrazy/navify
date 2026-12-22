@@ -139,7 +139,7 @@ impl App {
             }
             None
         };
-        self.ask(|_| off(find), set)
+        self.perform(off(find), set)
     }
 
     pub(super) fn notify(&self, song: Song) -> Task<Message> {

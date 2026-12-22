@@ -28,12 +28,15 @@ pub(super) fn is_expired(e: &anyhow::Error) -> bool {
     error_kind(e) == Some(std::io::ErrorKind::PermissionDenied)
 }
 
-pub(super) fn reply(s: Session, done: impl FnOnce(&mut App) -> Effect + Send + 'static) -> Message {
-    let done = Mutex::new(Some(done));
+pub(super) fn reply(
+    current: impl FnOnce(&Session) -> bool + Send + 'static,
+    done: impl FnOnce(&mut App) -> Effect + Send + 'static,
+) -> Message {
+    let reply = Mutex::new(Some((current, done)));
     task(move |a| {
-        let done = done.lock().expect("server reply").take();
-        let current = a.session.as_ref().is_some_and(|session| session.same(&s));
-        done.filter(|_| current)?(a)
+        let (current, done) = reply.lock().expect("server reply").take()?;
+        a.session.as_ref().filter(|s| current(s))?;
+        done(a)
     })
 }
 
@@ -49,14 +52,22 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
 }
 
 impl App {
+    pub(super) fn perform<T: Send + 'static>(
+        &self,
+        load: impl Future<Output = T> + Send + 'static,
+        done: impl FnOnce(&mut App, T) -> Effect + Send + 'static,
+    ) -> Effect {
+        let current = self.session.as_ref()?.guard();
+        let finish = move |r| reply(current, move |a| done(a, r));
+        Some(Task::perform(load, finish))
+    }
+
     pub(super) fn ask<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         &self,
         send: impl FnOnce(Session) -> F,
         done: impl FnOnce(&mut App, T) -> Effect + Send + 'static,
     ) -> Effect {
-        let s = self.session.clone()?;
-        let load = send(s.clone());
-        Some(Task::perform(load, move |r| reply(s, move |a| done(a, r))))
+        self.perform(send(self.session.clone()?), done)
     }
 
     pub(super) fn call<T: Send + 'static, F: Reply<T>>(
@@ -159,10 +170,9 @@ impl App {
     }
 
     pub(super) fn renew_session(&mut self, key: String, sent: Instant) -> Effect {
-        let page = format!("{key}#");
         self.pages
             .pending
-            .retain(|pending| !pending.starts_with(&page));
+            .retain(|p| !p.rsplit_once('#').is_some_and(|(k, _)| k == key));
         let s = self.session.as_ref()?;
         if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
             return self.refetch(&key);
@@ -199,7 +209,7 @@ impl App {
             keys.iter().for_each(|key| a.pages.mark_stale(key));
             batch![a.request_all(keys), note, a.persist()]
         };
-        self.ask(|_| login, done)
+        self.perform(login, done)
     }
 
     fn reset(&mut self) -> Effect {

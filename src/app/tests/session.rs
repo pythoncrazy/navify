@@ -8,14 +8,25 @@ fn replies_apply_once_and_only_to_the_original_session() {
         a.queue.index += 1;
         None
     };
-    let done = reply(session.clone(), change);
+    let done = reply(session.guard(), change);
     let _ = app.handle(done.clone());
     let _ = app.handle(done);
     assert_eq!(app.queue.index, 1);
-    let late = reply(session.clone(), change);
+    let late = reply(session.guard(), change);
     app.session = Some(Session::new(session.server));
     let _ = app.handle(late);
     assert_eq!(app.queue.index, 1);
+}
+
+#[test]
+fn renewal_keeps_other_queries_with_the_same_prefix() {
+    let mut a = test_app();
+    a.pages
+        .pending
+        .extend(["search:abc#100".into(), "search:abc#1#0".into()]);
+    let _ = a.renew_session("search:abc".into(), Instant::now());
+    assert!(!a.pages.pending.contains("search:abc#100"));
+    assert!(a.pages.is_loading("search:abc#1"));
 }
 
 #[test]

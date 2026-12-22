@@ -147,16 +147,19 @@ fn play_icon(app: &App, current: bool) -> char {
     either(current && app.playing, icon::PAUSE, icon::PLAY)
 }
 
-fn play_message(app: &App, route: &str) -> Message {
-    let play = Message::PlayPage(route.into(), 0);
-    either(is_current(app, route), Message::Toggle, play)
+pub(crate) fn play_message(current: bool, route: &str) -> Message {
+    match current {
+        true => Message::Toggle,
+        false => Message::PlayPage(route.into(), 0),
+    }
 }
 
 fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     let current = is_current(app, route);
     let glyph = icon(play_icon(app, current), size * 0.4);
     let glyph = glyph.color(BG.scale_alpha(alpha)).center();
-    let play = square(glyph, size, theme::accent(alpha), play_message(app, route));
+    let message = play_message(current, route);
+    let play = square(glyph, size, theme::accent(alpha), message);
     let play = grow(play, either(size < 56.0, alpha, 0.0));
     if current {
         return play;
@@ -176,7 +179,7 @@ fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> 
 
 fn dots<'a>(route: String) -> El<'a> {
     let open = Message::MenuBelow(Box::new(Message::LibraryMenu(route)), 4.0, 16.0);
-    focus_btn(tool_btn(icon(icon::DOTS, 24.0), open.clone()), open, 16.0)
+    focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0)
 }
 
 fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -> El<'a> {
@@ -223,8 +226,9 @@ fn card<'a>(
         let play = play.align_right(width).align_bottom(12.0 + size);
         play.padding(padding::right(20).bottom(8)).into()
     };
-    let tag = format!("card:{:p}", title.as_ptr());
-    let idle = either(app.menu_on(&route) && hovered(app, &tag), ELEVATED, CLEAR);
+    let key = title.as_ptr() as usize;
+    let idle = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
+    let idle = either(idle, ELEVATED, CLEAR);
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, route.starts_with("artist:"));
     let style = theme::btn([idle, ELEVATED, BG], [TEXT; 3], 6.0);
@@ -233,7 +237,7 @@ fn card<'a>(
     let card = stack![card, rise(app.playing && app.source.page == route, play)];
     let menu_route = route.clone();
     let menu = task(move |a| {
-        a.hover = Some(tag.clone());
+        a.hover = Some(format!("card:{key:#x}"));
         a.update(Message::LibraryMenu(menu_route.clone()))
     });
     let warm = Message::Warm(route);
@@ -279,7 +283,8 @@ fn grid<'a>(
 }
 
 fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
-    if let Some(error) = app.data::<String>(key) {
+    let page = app.page(key);
+    if let Some(error) = page.and_then(|page| page.downcast_ref::<String>()) {
         let title = bold("Could not load this page.", 24.0);
         let body = down![16; title, sub(error, 14.0), pill("Try again", task(App::retry))];
         let body = container(body.align_x(Center)).center_x(Fill);
@@ -287,9 +292,8 @@ fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
     }
     let waits =
         key == "home" && app.pages.is_loading("lib") && !app.pages.cache.contains_key("lib");
-    let is_cached = app.pages.cache.contains_key(key) && !waits;
-    let is_seeded = app.route == key && app.pages.seeds.contains_key(key);
-    (!is_cached && !is_seeded).then(|| skeleton(app, key))
+    let ready = page.is_some() && !waits && (app.route == key || app.pages.cache.contains_key(key));
+    (!ready).then(|| skeleton(app, key))
 }
 
 fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
@@ -327,20 +331,16 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
     let genres_failed = app.data::<String>("genres").is_some();
     let loads = !is_plain || is_search && (!arg.is_empty() || genres_failed);
-    if loads && let Some(state) = load_state(app, &app.key_of(route)) {
+    if loads && let Some(state) = load_state(app, &app.page_key(route)) {
         return (state, None);
     }
-    let list = track_list(app);
-    let header = list.as_ref().map(|(page, songs, columns)| {
-        (
-            page.title,
-            page.color,
-            (!songs.is_empty()).then_some(*columns),
-        )
-    });
+    let mut header = None;
     let page = match kind {
         "home" => home(app),
-        "album" | "playlist" | "liked" | "songs" => list.map(|list| detail(app, list)),
+        "album" | "playlist" | "liked" | "songs" => detail(app, kind).map(|(body, head)| {
+            header = Some(head);
+            body
+        }),
         "artist" => artist(app),
         "discography" => discography(app).map(centered),
         "search" | "genres" => search(app, arg).map(centered),
@@ -420,40 +420,38 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     });
     let tiles = Column::with_children(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
-    let shelf_y = PAD + line_count as f32 * (size.height + gap) - gap + 16.0 + SHELF_GAP;
-    let body = down![SHELF_GAP; tiles].extend(home_shelves(app, home, shelf_y));
-    let top = theme::dim(theme::limit(color, theme::HEAD));
-    Some(fade(top, 256.0, body.padding([PAD, 16.0])))
-}
-
-fn home_shelves<'a>(app: &'a App, home: &'a Home, mut shelf_y: f32) -> Vec<El<'a>> {
     const TITLES: [(&str, &str); 4] = pairs! {
         "Recently played" => "recent", "Recently added" => "newest", "Most played" => "frequent",
         "Random picks" => "random"
     };
-    type Cards<'a> = Box<dyn ExactSizeIterator<Item = El<'a>> + 'a>;
+    let mut shelf_y = PAD + line_count as f32 * (size.height + gap) - gap + 16.0 + SHELF_GAP;
     let (columns, width) = app.grid();
-    let full_height = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
+    let full = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
     let (top, height) = app.list_window(0.0);
-    let near = top - full_height..top + height;
-    let albums = TITLES.into_iter().zip(home).map(|((title, sort), albums)| {
-        let cards = albums.iter().take(columns);
-        let cards: Cards = Box::new(cards.map(|a| album_card(app, a, a.artist.as_ref())));
-        (title, Some(format!("albums:{sort}")), cards)
-    });
-    let own = playlists(app).iter().take(columns);
-    let own: Cards = Box::new(own.map(|p| playlist_card(app, p)));
-    let mut shelves = Vec::new();
-    for (title, all, cards) in albums.chain([("Your playlists", None, own)]) {
-        let height = either(cards.len() == 0, 0.0, full_height);
-        shelves.push(if near.contains(&shelf_y) {
-            shelf(app, title, all, cards)
-        } else {
-            Space::new().height(height).into()
-        });
+    let near = top - full..top + height;
+    let shelves = (0..=home.len()).map(|i| {
+        let albums = home.get(i);
+        let count = albums.map_or(playlists.len(), Vec::len);
+        let height = either(count == 0, 0.0, full);
+        let shown = near.contains(&shelf_y);
         shelf_y += height + SHELF_GAP;
-    }
-    shelves
+        if !shown {
+            return Space::new().height(height).into();
+        }
+        if let Some(albums) = albums {
+            let (title, sort) = TITLES[i];
+            let cards = albums.iter().take(columns);
+            let cards = cards.map(|a| album_card(app, a, &*a.artist));
+            shelf(app, title, Some(format!("albums:{sort}")), cards)
+        } else {
+            let cards = playlists.iter().take(columns);
+            let cards = cards.map(|p| playlist_card(app, p));
+            shelf(app, "Your playlists", None, cards)
+        }
+    });
+    let body = down![SHELF_GAP; tiles].extend(shelves);
+    let top = theme::dim(theme::limit(color, theme::HEAD));
+    Some(fade(top, 256.0, body.padding([PAD, 16.0])))
 }
 
 fn initial(name: &str) -> (char, Color) {

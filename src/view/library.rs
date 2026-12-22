@@ -42,21 +42,23 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
             3 => artists..end,
             _ => 0..end,
         };
-        let rows: Vec<_> = (0..end).map(|i| lib_row(lib, i)).collect();
-        let mut order = catalog::range(end);
-        order.retain(|&i| range.contains(&(i as usize)));
+        let mut order: Vec<_> = range
+            .map(|i| u32::try_from(i).expect("library row"))
+            .collect();
+        let row = |i: u32| lib_row(lib, i as usize);
         if !find.is_empty() {
-            order.retain(|&i| crate::api::fold(rows[i as usize].1).contains(find));
+            order.retain(|&i| crate::api::fold(row(i).1).contains(find));
         }
         if sort > 0 {
-            order = catalog::by_text(&rows, order, |row| (row.1, row.2 != "playlist"));
-        }
-        if sort == 2 {
-            order = catalog::by_text(&rows, order, |row| (row.4, row.2 != "playlist"));
+            let rows: Vec<_> = (0..end).map(|i| lib_row(lib, i)).collect();
+            order = catalog::by_text(&rows, order, |r| (r.1, r.2 != "playlist"));
+            if sort == 2 {
+                order = catalog::by_text(&rows, order, |r| (r.4, r.2 != "playlist"));
+            }
         }
         if !pins.is_empty() {
             order.sort_by_cached_key(|&i| {
-                let (_, _, kind, id, _) = rows[i as usize];
+                let (_, _, kind, id, _) = row(i);
                 let pin = |p: &String| p.split_once(':') == Some((kind, id));
                 pins.iter().position(pin).unwrap_or(usize::MAX)
             });
@@ -90,7 +92,7 @@ fn art_size(app: &App) -> f32 {
 
 fn play_cover<'a>(app: &App, route: &str, current: bool, plays: bool) -> El<'a> {
     let glyph = either(plays, icon::PAUSE, icon::PLAY);
-    let message = either(current, Message::Toggle, Message::PlayPage(route.into(), 0));
+    let message = pages::play_message(current, route);
     if !matches!(app.lib_layout().0, SMALL_GRID | GRID) {
         let radius = either(route.starts_with("artist:"), 24.0, 4.0);
         return shade(icon(glyph, 20.0), 48.0, radius, message);
@@ -211,7 +213,8 @@ fn lib_list(app: &App) -> El<'_> {
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
     let fits = |filters: &[u8], name| {
-        filters.contains(&app.lib_filter) && crate::api::fold(name).contains(&find)
+        filters.contains(&app.lib_filter)
+            && (find.is_empty() || crate::api::fold(name).contains(&find))
     };
     let pins: Vec<_> = PINS.iter().filter(|pin| fits(pin.0, pin.2)).collect();
     let (lib, order) = lib_order(app, &find).unzip();

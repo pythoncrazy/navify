@@ -210,6 +210,7 @@ pub enum Message {
     Drag(Option<u8>),
     LogOut,
     UseServer(String),
+    Hover(Arc<str>, bool),
     Do(Arc<Action>),
     Close,
     Noop,
@@ -494,47 +495,47 @@ impl App {
         let side = self.side();
         let shown = std::mem::replace(&mut self.side_shown, side) != side;
         let about = shown.then(|| self.about());
-        match (task, warm, media, about) {
-            (task, None, None, None) => task.unwrap_or_else(Task::none),
-            (task, warm, media, about) => {
-                Task::batch([task, warm, media, about].into_iter().flatten())
-            }
+        if warm.is_none() && media.is_none() && about.is_none() {
+            return task.unwrap_or_else(Task::none);
         }
+        Task::batch([task, warm, media, about].into_iter().flatten())
     }
 
     fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
+        use Message::*;
+
         let settings = &self.cfg.settings;
-        let replaces = match m {
-            Message::Play(..) | Message::Radio(_) => true,
-            Message::PlayAt(key, row) => {
-                let songs = self.songs_of(key).map(|(songs, _)| songs);
-                let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);
-                settings.play_mode < 2 && *key != self.source.page && songs.is_none_or(playable)
-            }
-            Message::PlayPage(key, 0) => settings.play_mode < 2 && *key != self.source.page,
-            Message::PlayPage(key, 1) => *key != self.source.page,
-            Message::AddToPlaylist(id, ids) => {
+        let replace = match m {
+            AddToPlaylist(id, ids) => {
                 let ids: HashSet<_> = ids.iter().collect();
                 let duplicate = self.playlist_ids(id)?.any(|id| ids.contains(id));
                 return duplicate.then(|| (id.clone(), modal::DUPLICATE));
             }
+            _ if !settings.confirm_queue || self.queue.is_empty() => false,
+            Play(..) | Radio(_) => true,
+            PlayAt(key, row) => {
+                let songs = self.songs_of(key).map(|(songs, ..)| songs);
+                let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);
+                settings.play_mode < 2 && *key != self.source.page && songs.is_none_or(playable)
+            }
+            PlayPage(key, 0) => settings.play_mode < 2 && *key != self.source.page,
+            PlayPage(key, 1) => *key != self.source.page,
             _ => false,
         };
-        let ask = replaces && settings.confirm_queue && !self.queue.is_empty();
-        ask.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
+        replace.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
     }
 
     fn hold_for_confirm(&mut self, m: Message, modal: (Id, u8)) -> Effect {
         let held = match m {
             Message::PlayAt(key, row)
-                if let Some((songs, _)) = self.songs_of(&key)
+                if let Some((songs, ..)) = self.songs_of(&key)
                     && let Some(song) = songs.get(row) =>
             {
                 let id = song.id.clone();
                 let copies = || songs.iter().take(row).filter(|s| s.id == id).count();
                 let copy = key.starts_with("playlist:").then(copies);
                 task(move |a| {
-                    let (songs, _) = a.songs_of(&key)?;
+                    let (songs, ..) = a.songs_of(&key)?;
                     let row = if copy.is_none() && songs.get(row).is_some_and(|s| s.id == id) {
                         row
                     } else {
@@ -551,32 +552,42 @@ impl App {
     }
 
     fn handle(&mut self, m: Message) -> Effect {
+        use Message::*;
+
         if self.modal.is_none()
             && let Some(modal) = self.confirm_first(&m)
         {
             return self.hold_for_confirm(m, modal);
         }
         match m {
-            Message::Do(f) => f(self),
-            Message::Noop => None,
-            Message::Loaded(key, offset, result) => self.page_loaded(key, offset, result),
-            Message::Confirm => {
+            Hover(tag, on) => {
+                if on {
+                    self.hover = Some(tag.to_string());
+                } else if self.hover.as_deref() == Some(&*tag) || self.hover.is_none() {
+                    self.hover = tag.starts_with("lib:").then(|| "lib".into());
+                }
+                None
+            }
+            Do(f) => f(self),
+            Noop => None,
+            Loaded(key, offset, result) => self.page_loaded(key, offset, result),
+            Confirm => {
                 let held = self.held_message.take().map(|held| self.update(held));
                 self.modal = None;
                 held
             }
 
-            Message::Nav(route) => self.nav(route),
-            Message::Back | Message::Forward => {
-                let step = if matches!(m, Message::Back) { -1 } else { 1 };
+            Nav(route) => self.nav(route),
+            Back | Forward => {
+                let step = if matches!(m, Back) { -1 } else { 1 };
                 self.history.at = self.history.step(step).filter(|_| self.modal.is_none())?;
                 self.show()
             }
-            Message::Warm(route) => self.warm_page(route),
-            Message::Panel(_) if !self.side_room() => {
+            Warm(route) => self.warm_page(route),
+            Panel(_) if !self.side_room() => {
                 Some(self.toast("The window is too narrow for this panel."))
             }
-            Message::Panel(panel) => {
+            Panel(panel) => {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);
                 let window = self.set_full(false);
@@ -585,56 +596,56 @@ impl App {
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
                 batch![window, self.panel_changed(), devices, find]
             }
-            Message::Drag(divider) => {
+            Drag(divider) => {
                 self.drag = divider.filter(|_| DOWN.load(Relaxed));
                 divider.is_none().then(|| self.persist())
             }
 
-            Message::Play(songs, i, source, at) => {
+            Play(songs, i, source, at) => {
                 let source = Source::new(source, "");
                 self.start(songs.into(), source, Some(i), self.queue.shuffled(), at)
             }
-            Message::PlayPage(key, mode) => self.play_from(key, mode, None),
-            Message::PlayAt(key, row) => self.play_from(key, 0, Some(row)),
-            Message::PlayQueue(i) => {
+            PlayPage(key, mode) => self.play_from(key, mode, None),
+            PlayAt(key, row) => self.play_from(key, 0, Some(row)),
+            PlayQueue(i) => {
                 self.replace_play();
                 self.play_index(i, 0.0)
             }
-            Message::Radio(id) => self.start_radio(id),
-            Message::Toggle => self.toggle(),
-            Message::Prev => {
+            Radio(id) => self.start_radio(id),
+            Toggle => self.toggle(),
+            Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
                 match self.queue.index.checked_sub(1) {
                     Some(i) if !track || self.pos() <= RESTART_SECS => self.play_index(i, 0.0),
                     _ => self.seek(0.0),
                 }
             }
-            Message::Next(manual) => match self.next_index(manual) {
+            Next(manual) => match self.next_index(manual) {
                 Some(next) => self.play_index(next, 0.0),
                 None => self.stop_at(0),
             },
-            Message::Seek(position) => self.seek(position),
-            Message::Shuffle => self.toggle_shuffle(),
-            Message::Volume(volume) => {
+            Seek(position) => self.seek(position),
+            Shuffle => self.toggle_shuffle(),
+            Volume(volume) => {
                 (self.volume, self.cfg.settings.volume, self.muted) = (volume, volume, false);
                 self.loud = either(volume > 0.0, volume, self.loud);
                 None
             }
-            Message::Step(true, steps) => {
+            Step(true, steps) => {
                 let volume = self.volume + steps * self.cfg.settings.vol_step / 100.0;
-                self.handle(Message::Volume(volume.clamp(0.0, 1.0)))
+                self.handle(Volume(volume.clamp(0.0, 1.0)))
             }
-            Message::Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
-            Message::RemoveFromQueue(i) => self.remove_from_queue(i),
+            Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
+            RemoveFromQueue(i) => self.remove_from_queue(i),
 
-            Message::Star(kind, ids, on) => self.set_starred(kind, ids, on),
-            Message::CreatePlaylist(name, ids) => self.create_playlist(name, ids),
-            Message::AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
-            Message::EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
+            Star(kind, ids, on) => self.set_starred(kind, ids, on),
+            CreatePlaylist(name, ids) => self.create_playlist(name, ids),
+            AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
+            EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
-            Message::MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
-            Message::MenuClose => self.close_layer(),
-            Message::LibraryMenu(route) => {
+            MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
+            MenuClose => self.close_layer(),
+            LibraryMenu(route) => {
                 let kind = match route.split_once(':')? {
                     ("playlist", id) => MenuKind::Playlist(self.playlist(id)?.clone()),
                     ("album", id) => MenuKind::Album(self.find_album(id)?.clone().into()),
@@ -643,24 +654,24 @@ impl App {
                 };
                 self.open_menu(kind)
             }
-            Message::RowMenu(key, row) => self.open_row_menu(key, row),
-            Message::Modal(id, kind) => self.open_modal(id, kind),
-            Message::Arrow(up, mods) => self.move_selection(up, mods),
-            Message::Key(combo, repeat) => self.key_pressed(combo, repeat),
+            RowMenu(key, row) => self.open_row_menu(key, row),
+            Modal(id, kind) => self.open_modal(id, kind),
+            Arrow(up, mods) => self.move_selection(up, mods),
+            Key(combo, repeat) => self.key_pressed(combo, repeat),
 
-            Message::LogOut => self.log_out(),
-            Message::UseServer(id) => self.use_server(id),
+            LogOut => self.log_out(),
+            UseServer(id) => self.use_server(id),
 
-            Message::Window(id, _) | Message::Minimized(id) if self.window.id != Some(id) => None,
-            Message::Window(id, event) => self.window_event(id, event),
-            Message::Minimized(_) => {
+            Window(id, _) | Minimized(id) if self.window.id != Some(id) => None,
+            Window(id, event) => self.window_event(id, event),
+            Minimized(_) => {
                 self.hidden = true;
                 let to_tray = self.cfg.settings.min_tray && self.tray_host;
                 to_tray.then(|| self.hide()).flatten()
             }
-            Message::ShowWindow => Some(self.show_window()),
-            Message::CloseWindow => self.close_window(),
-            Message::Close => self.quit(),
+            ShowWindow => Some(self.show_window()),
+            CloseWindow => self.close_window(),
+            Close => self.quit(),
         }
     }
 

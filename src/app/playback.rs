@@ -89,30 +89,6 @@ impl App {
         }
     }
 
-    fn shared_queue(&self, key: &str) -> Option<Queue> {
-        let page = || self.pages.get(key).cloned();
-        let mut queue = Queue::default();
-        let songs: AnyData = match key.split(':').next()? {
-            "liked" => self.data::<Lib>("lib")?.songs.clone(),
-            "album" => page()?,
-            "playlist" => {
-                queue.order = self.playlist_rows(key).cloned();
-                page()?
-            }
-            "songs" => match page()?.downcast::<Vec<u32>>() {
-                Ok(order) => {
-                    queue.order = Some(order);
-                    self.catalog.as_ref()?.data.clone()
-                }
-                Err(page) => page,
-            },
-            _ => return None,
-        };
-        song_list(&songs)?;
-        queue.page = Some(songs);
-        Some(queue)
-    }
-
     pub(super) fn start(
         &mut self,
         mut queue: Queue,
@@ -376,7 +352,7 @@ impl App {
             false => then(a, songs, name),
         };
         if self.next_offset(&route).is_none()
-            && let Some((Rows(all, order), name)) = self.songs_of(&route)
+            && let Some((Rows(all, order), name, _)) = self.songs_of(&route)
             && !all.is_empty()
         {
             let order = order.filter(|_| !adding || self.playlist_rows(&route).is_none());
@@ -416,7 +392,7 @@ impl App {
         let mode = either(mode > 0, mode, self.cfg.settings.play_mode);
         let (shuffled, add, next) = (mode == 1 || self.queue.shuffled(), mode >= 2, mode == 3);
         self.menu.take_if(|_| row.is_none());
-        if let Some((list, source)) = self.songs_of(&key) {
+        if let Some((list, source, page)) = self.songs_of(&key) {
             if let Some(row) = row {
                 let song = list.get(row).filter(|s| !s.is_dir)?;
                 if add {
@@ -424,11 +400,23 @@ impl App {
                 }
             }
             let partial = self.next_offset(&key).is_some();
-            let needs_all =
-                shuffled && row.is_none() || !list.iter().skip(row.unwrap_or(0)).any(self.kept());
-            if !add && !(partial && needs_all) && list.iter().any(|s| !s.is_dir) {
-                let copy = || list.iter().cloned().collect::<Vec<_>>().into();
-                let queue = self.shared_queue(&key).unwrap_or_else(copy);
+            let needs_all = partial
+                && (shuffled && row.is_none()
+                    || !list.iter().skip(row.unwrap_or(0)).any(self.kept()));
+            if !add && !needs_all && list.iter().any(|s| !s.is_dir) {
+                let (page, order): (AnyData, _) = match page.clone().downcast::<Vec<u32>>() {
+                    Ok(order) => {
+                        let catalog = self.catalog.as_ref().expect("song index");
+                        (catalog.data.clone(), Some(order))
+                    }
+                    Err(page) if key == "liked" => {
+                        let lib = page.downcast_ref::<Lib>().expect("liked songs");
+                        (lib.songs.clone(), None)
+                    }
+                    Err(page) => (page, self.playlist_rows(&key).cloned()),
+                };
+                let mut queue = Queue::default();
+                (queue.page, queue.order) = (Some(page), order);
                 let source = Source::new(source, &key);
                 let now = self.start(queue, source, row, shuffled, 0.0);
                 if !partial {
@@ -503,7 +491,7 @@ impl App {
         let aim = self.warm.aim.as_ref().filter(|_| first);
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
-        let (songs, _) = self.songs_of(artist.as_deref().unwrap_or(key))?;
+        let (songs, ..) = self.songs_of(artist.as_deref().unwrap_or(key))?;
         let kept = self.kept();
         let song = songs.iter().skip(row).find(|s| kept(s));
         let song = song.filter(|s| s.url.is_empty())?;

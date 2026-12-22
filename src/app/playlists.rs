@@ -338,8 +338,8 @@ impl App {
             }
             let hash = old.split('#').nth(1);
             let same = busy || new.is_some_and(|p| p.cover.split('#').nth(1) == hash);
-            let again = a.session.clone().filter(|_| tries > 0 && same);
-            let check = reply(again?, move |a| a.check_cover(id, old, tries - 1));
+            let again = a.session.as_ref().filter(|_| tries > 0 && same);
+            let check = reply(again?.guard(), move |a| a.check_cover(id, old, tries - 1));
             Some(later(COVER_WAIT, check))
         };
         let load = |s: Session| async move { s.playlists().await };

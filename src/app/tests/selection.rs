@@ -140,6 +140,18 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
 }
 
 #[test]
+fn fewer_copies_move_the_selection_and_its_menu_to_the_last_copy() {
+    let mut a = mix_app("", "abaca");
+    a.selection.pick(MIX.into(), 2, Modifiers::empty());
+    a.selection.pick(MIX.into(), 4, Modifiers::SHIFT);
+    let _ = a.update(Message::RowMenu(MIX.into(), 4));
+    loaded(&mut a, MIX, (playlist("p", ""), songs("caba")));
+    assert_eq!(a.selection.rows, [0, 3].into());
+    assert_eq!(a.selection.at, Some((MIX.into(), 3)));
+    assert_eq!(a.menu.as_ref().expect("song menu").row, "playlist:p#3");
+}
+
+#[test]
 fn a_library_reload_keeps_the_liked_selection_on_the_same_songs() {
     let mut a = test_app();
     loaded(&mut a, "lib", lib(vec![], songs("abc")));

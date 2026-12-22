@@ -276,9 +276,25 @@ async fn a_row_of_an_album_that_loads_plays_from_that_row() {
     let tracks = vec![track("a", 1), track("b", 2), track("c", 3)];
     a.catalog = catalog(item(json!([{"id": "x"}])), tracks);
     let _ = a.update(Message::Nav("album:x".into()));
-    assert!(a.pages.seeds.contains_key("album:x") && !a.pages.cache.contains_key("album:x"));
+    assert!(a.pages.seed.as_ref().is_some_and(|(k, _)| k == "album:x"));
+    assert!(!a.pages.cache.contains_key("album:x"));
     let _ = a.update(Message::PlayAt("album:x".into(), 1));
     assert_eq!(playing(&a), "b");
+}
+
+#[test]
+fn a_search_queue_shares_the_result_and_survives_a_new_result() {
+    let mut a = test_app();
+    let key = "search:mix";
+    let trio = |ids| (Vec::<Artist>::new(), Vec::<Album>::new(), songs(ids));
+    put(&mut a, key, trio("abb"));
+    let _ = a.update(Message::PlayAt(key.into(), 2));
+    let rows = &a.data::<Trio>(key).expect("search page").2;
+    assert!(std::ptr::eq(&a.queue[2], &rows[2]));
+    loaded(&mut a, key, trio("cd"));
+    assert_eq!(queue(&a), "abb");
+    assert_eq!(a.queue.index, 2);
+    assert!(a.queue.get(usize::MAX).is_none());
 }
 
 #[tokio::test]

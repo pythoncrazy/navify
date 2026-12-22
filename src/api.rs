@@ -170,6 +170,11 @@ impl Session {
         }
     }
 
+    pub(crate) fn guard(&self) -> impl FnOnce(&Self) -> bool + use<> {
+        let jwt = self.jwt.clone();
+        move |s| Arc::ptr_eq(&s.jwt, &jwt)
+    }
+
     pub fn same(&self, other: &Session) -> bool {
         Arc::ptr_eq(&self.jwt, &other.jwt)
     }
