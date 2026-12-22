@@ -386,7 +386,7 @@ impl App {
 
     pub(crate) fn persist(&mut self) -> Task<Message> {
         (self.cfg.settings.shuffle, self.cfg.settings.repeat) =
-            (self.shuffle.is_some(), self.repeat);
+            (self.queue.shuffled(), self.repeat);
         if let Some(s) = &self.session
             && let Some(saved) = self.cfg.servers.iter_mut().find(|v| v.id == s.server.id)
         {
@@ -584,7 +584,7 @@ impl App {
 
             Message::Play(songs, i, source, at) => {
                 let source = Source::new(source, "");
-                self.start(songs.into(), source, Some(i), self.shuffle.is_some(), at)
+                self.start(songs.into(), source, Some(i), self.queue.shuffled(), at)
             }
             Message::PlayPage(key, mode) => self.play_from(key, mode, None),
             Message::PlayAt(key, row) => self.play_from(key, 0, Some(row)),
@@ -596,7 +596,7 @@ impl App {
             Message::Toggle => self.toggle(),
             Message::Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
-                match self.index.checked_sub(1) {
+                match self.queue.index.checked_sub(1) {
                     Some(i) if !track || self.pos() <= RESTART_SECS => self.play_index(i, 0.0),
                     _ => self.seek(0.0),
                 }

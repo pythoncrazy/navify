@@ -319,17 +319,17 @@ fn replies_apply_once_and_only_to_the_original_session() {
     let mut app = test_app();
     let session = app.session.clone().expect("a session");
     let change = |a: &mut App| {
-        a.index += 1;
+        a.queue.index += 1;
         None
     };
     let done = reply(session.clone(), change);
     let _ = app.handle(done.clone());
     let _ = app.handle(done);
-    assert_eq!(app.index, 1);
+    assert_eq!(app.queue.index, 1);
     let late = reply(session.clone(), change);
     app.session = Some(Session::new(session.server));
     let _ = app.handle(late);
-    assert_eq!(app.index, 1);
+    assert_eq!(app.queue.index, 1);
 }
 
 #[test]
@@ -720,8 +720,8 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     send(&mut a, [Message::Noop, Message::PlayAt(MIX.into(), 2)]);
     let list = a.songs_of(MIX).expect("playlist").0;
     assert!(std::ptr::eq(&a.queue[2], list.at(2)));
-    assert!(a.queue.is_row(2, &list, 2) && !a.queue.is_row(2, &list, 1));
-    assert_eq!((a.index, a.source.name.as_str()), (2, "Mix"));
+    assert!(a.queue.is_row(&list, 2) && !a.queue.is_row(&list, 1));
+    assert_eq!((a.queue.index, a.source.name.as_str()), (2, "Mix"));
     assert_eq!(
         rows(send(&mut a, [task(|a| a.remove_rows(vec![0]))]), MIX).len(),
         2
@@ -738,13 +738,62 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
         [Message::PlayAt(MIX.into(), 1), Message::RemoveFromQueue(0)],
     );
     let list = a.songs_of(MIX).expect("playlist").0;
-    assert!(a.queue.is_row(0, &list, 1) && !a.queue.is_row(0, &list, 0));
+    assert!(a.queue.is_row(&list, 1) && !a.queue.is_row(&list, 0));
     let mut q = Queue::from(songs("abb"));
     let saved = q.clone();
     q.insert(1, songs("x"));
     q.remove(2);
     assert!(std::ptr::eq(&saved[2], &q[2]));
     assert_eq!(ids(q.iter()), "axb");
+}
+
+#[test]
+fn queue_changes_keep_the_two_orders() {
+    let played = |q: &Queue| -> String {
+        let songs = (0..q.len()).map(|i| q.song(i).expect("a song"));
+        songs.map(|s| &*s.id).collect()
+    };
+    for seed in 0..200 {
+        fastrand::seed(seed);
+        let (mut q, mut normal) = (Queue::from(songs("abc")), String::from("abc"));
+        let mut order = normal.clone();
+        for new in 'd'..='z' {
+            let (at, len) = (q.index, q.len());
+            let (i, j) = (fastrand::usize(..len), fastrand::usize(..len));
+            let mut current = order.as_bytes()[at] as char;
+            let place = |text: &str, c: char| text.find(c).expect("a song of the queue");
+            match fastrand::u8(..5) {
+                0 => {
+                    q.add(songs(&new.to_string()), false);
+                    normal.push(new);
+                    order.push(new);
+                }
+                1 => {
+                    q.add(songs(&new.to_string()), true);
+                    normal.insert(place(&normal, current) + 1, new);
+                    order.insert(at + 1, new);
+                }
+                2 if i != at => {
+                    q.remove(i);
+                    normal.remove(place(&normal, order.remove(i)));
+                }
+                3 if i != j && i.min(j) > at => {
+                    q.move_song(i, j);
+                    let moved = order.remove(i);
+                    order.insert(j, moved);
+                    normal = either(q.shuffled(), normal, order.clone());
+                }
+                4 => {
+                    q.toggle_shuffle();
+                    order = either(q.shuffled(), played(&q), normal.clone());
+                }
+                _ => (q.index, current) = (i, order.as_bytes()[i] as char),
+            }
+            assert_eq!((played(&q), ids(q.iter())), (order.clone(), normal.clone()));
+            let shown = &q.song(q.index).expect("the current song").id;
+            assert_eq!(**shown, current.to_string(), "seed {seed}");
+        }
+    }
 }
 
 fn index_app() -> App {
@@ -1198,7 +1247,7 @@ async fn a_removed_song_does_not_play_after_a_late_start_event() {
     send(&mut a, [play(songs("abcb")), Message::RemoveFromQueue(1)]);
     let n = plays(&a);
     let _ = a.audio_event(n, Event::Started("b".into()));
-    assert_eq!((playing(&a), a.index), ("c", 1));
+    assert_eq!((playing(&a), a.queue.index), ("c", 1));
 }
 
 #[tokio::test]
@@ -1363,7 +1412,7 @@ async fn a_restart_keeps_the_shuffle_order() {
     });
     let mut a = server_app(url, false);
     a.cfg.settings.queue_sync = true;
-    (a.queue, a.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
+    (a.queue, a.queue.shuffle) = (songs("abcde").into(), Some(vec![2, 4, 0, 1, 3]));
     let _disk = DISK.lock().await;
     let save = a.save();
     let saved = |_: &App| {
@@ -1371,11 +1420,11 @@ async fn a_restart_keeps_the_shuffle_order() {
         order.is_some_and(|o| o.data.order == [2, 4, 0, 1, 3])
     };
     drain(&mut a, save, saved).await;
-    (a.queue, a.shuffle) = (Queue::default(), Some(Vec::new()));
+    (a.queue, a.queue.shuffle) = (Queue::default(), Some(Vec::new()));
     let restore = a.restore();
     drain(&mut a, restore, |a| !a.queue.is_empty()).await;
-    assert_eq!(a.shuffle, Some(vec![2, 4, 0, 1, 3]));
-    assert_eq!((a.index, playing(&a)), (0, "c"));
+    assert_eq!(a.queue.shuffle, Some(vec![2, 4, 0, 1, 3]));
+    assert_eq!((a.queue.index, playing(&a)), (0, "c"));
 }
 
 #[tokio::test]
@@ -1406,7 +1455,10 @@ async fn a_restart_keeps_the_source_of_the_queue() {
         let restore = a.restore();
         drain(&mut a, restore, |a| !a.queue.is_empty()).await;
         assert_eq!((a.source.page.as_str(), a.source.name.as_str()), source);
-        assert_eq!((a.index, playing(&a), a.shuffle.as_ref()), (1, "b", None));
+        assert_eq!(
+            (a.queue.index, playing(&a), a.queue.shuffle.as_ref()),
+            (1, "b", None)
+        );
     }
 }
 
@@ -1440,9 +1492,9 @@ async fn the_lyrics_stay_on_disk_after_a_restart() {
 async fn a_server_change_keeps_shuffle_and_repeat() {
     let mut a = test_app();
     a.cfg.servers = vec![server(&a)];
-    (a.queue, a.shuffle, a.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
+    (a.queue, a.queue.shuffle, a.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
     let _ = a.update(Message::UseServer("x".into()));
-    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.repeat == 1);
+    assert!(a.queue.is_empty() && a.queue.shuffle == Some(Vec::new()) && a.repeat == 1);
     assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
 }
 
@@ -1559,7 +1611,7 @@ async fn shuffle_keeps_the_current_song() {
     assert_eq!(playing(send(&mut a, [Message::Shuffle])), "d");
     assert_eq!(playing(send(&mut a, [play("abcdef", 2)])), "c");
     let _ = a.update(queue_message(songs("z"), false));
-    let order = a.shuffle.clone().expect("shuffle is on");
+    let order = a.queue.shuffle.clone().expect("shuffle is on");
     let last = *order.last().expect("order") as usize;
     assert_eq!(&*a.queue[last].id, "z");
     let _ = a.update(Message::PlayQueue(2));
@@ -1569,8 +1621,8 @@ async fn shuffle_keeps_the_current_song() {
         current
     );
     let _ = a.update(Message::RemoveFromQueue(99));
-    assert!(a.real_at(99) == 99 && playing(&a) == current);
-    assert!(playing(send(&mut a, [Message::Shuffle])) == current && a.shuffle.is_none());
+    assert!(a.queue.real_at(99) == 99 && playing(&a) == current);
+    assert!(playing(send(&mut a, [Message::Shuffle])) == current && !a.queue.shuffled());
     assert!(playing(send(&mut a, [play("ab", 0), Message::Prev])) == "a" && a.playing);
     send(&mut a, [Message::Next(true), Message::Next(false)]);
     assert!(playing(&a) == "a" && !a.playing && a.position == 0.0);
@@ -1592,9 +1644,9 @@ async fn play_button_keeps_shuffle_and_shuffle_starts_anywhere() {
     loaded(&mut a, "album:a1", (Album::default(), songs("abcdef")));
     let play = |mode| Message::PlayPage("album:a1".into(), mode);
     let _ = a.update(play(0));
-    assert!(a.shuffle.is_none());
+    assert!(!a.queue.shuffled());
     send(&mut a, [Message::Shuffle, play(0)]);
-    assert!(a.shuffle.is_some());
+    assert!(a.queue.shuffled());
     let _ = a.update(Message::Shuffle);
     let first = (0..30).map(|_| {
         let _ = a.update(play(1));
@@ -1652,7 +1704,9 @@ async fn log_out_clears_the_play_state() {
     let _ = a.update(Message::Shuffle);
     a.edits.stars[SONG].insert("a".into(), true);
     let _ = a.update(Message::LogOut);
-    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.edits.stars[SONG].is_empty());
+    assert!(
+        a.queue.is_empty() && a.queue.shuffle == Some(Vec::new()) && a.edits.stars[SONG].is_empty()
+    );
     assert!(a.edits.plays.is_empty());
     assert!(a.current_song().is_none() && a.route == "login");
     let _ = a.update(key("C+,"));
@@ -1736,7 +1790,7 @@ async fn queue_and_pages_stay_in_order() {
     let play = Message::Play(songs("abc"), 0, "t".into(), 0.0);
     let last = queue_message(songs("z"), false);
     send(&mut a, [Message::Shuffle, play, last]);
-    assert!(queue(&a) == "z" && a.shuffle.as_ref().is_some_and(|o| o.len() == 1));
+    assert!(queue(&a) == "z" && a.queue.shuffle.as_ref().is_some_and(|o| o.len() == 1));
     let _ = a.update(Message::Nav("albums".into()));
     let page = |rows| (albums(rows), 300usize);
     loaded(&mut a, "albums", page(0..100));
@@ -1960,7 +2014,7 @@ fn a_link_to_the_shown_page_leaves_full_screen() {
 fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
     let mut a = test_app();
     let song = with(song("a"), |v| v.album = "Album A".into());
-    (a.queue, a.index, a.full) = (vec![song].into(), 0, true);
+    (a.queue, a.full) = (vec![song].into(), true);
     assert!(window_ui(&a).find("Album A").is_ok());
 }
 
@@ -2167,7 +2221,7 @@ async fn the_queue_panel_counts_the_hidden_songs() {
 async fn now_playing_shows_the_first_song_next_with_repeat_all() {
     let mut a = player_app();
     a.queue = vec![song("a"), with(song("b"), |v| v.title = "Last".into())].into();
-    (a.index, a.repeat) = (1, 1);
+    (a.queue.index, a.repeat) = (1, 1);
     let mut panel = ui(
         window::Settings::default().size,
         crate::pages::now_playing(&a),
@@ -3282,7 +3336,7 @@ fn the_top_bar_keeps_its_buttons_in_a_small_window() {
 #[test]
 fn a_long_lyrics_word_wraps_in_the_column() {
     let mut a = test_app();
-    (a.queue, a.index) = (songs("a").into(), 0);
+    a.queue = songs("a").into();
     let _ = a.update(Message::Nav("lyrics".into()));
     let word = "W".repeat(40);
     let line = json!([{"line": [{"value": word}, {"value": "after"}]}]);
@@ -3322,7 +3376,7 @@ fn a_long_artist_name_wraps_in_the_now_playing_cards() {
     let name = "W".repeat(60);
     let artists = json!([{"id": "ar", "name": name}, {"id": "b", "name": "B"}]);
     let found = json!({"id": "s", "title": "t", "artist": name, "artists": artists});
-    (a.queue, a.index, a.panel) = (vec![item(found)].into(), 0, panel::PLAYING);
+    (a.queue, a.panel) = (vec![item(found)].into(), panel::PLAYING);
     let mut ui = window_ui(&a);
     let names = texts(&mut ui, |content| content == name);
     let full = width(&name, 16.0, Normal);
@@ -3338,7 +3392,7 @@ fn a_long_artist_name_wraps_in_the_now_playing_cards() {
 fn the_credits_offer_no_follow_for_an_artist_with_no_id() {
     let mut a = test_app();
     let found = item(json!({"id": "s", "title": "t", "artist": "Solo"}));
-    (a.queue, a.index, a.panel) = (vec![found].into(), 0, panel::PLAYING);
+    (a.queue, a.panel) = (vec![found].into(), panel::PLAYING);
     let mut ui = window_ui(&a);
     assert!(ui.find("Credits").is_ok() && ui.find("Follow").is_err());
 }
@@ -3449,7 +3503,7 @@ fn a_home_shelf_above_the_view_shows_when_the_page_scrolls_up_in_one_step() {
 #[test]
 fn the_full_screen_cover_stays_square_in_a_small_window() {
     let mut a = small_app(1.5);
-    (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
+    (a.queue, a.full) = (songs("a").into(), true);
     let mut ui = window_ui(&a);
     let glyph = ui.find(crate::theme::icon::MUSIC.to_string());
     let glyph = glyph.expect("the cover glyph").bounds();
@@ -3470,7 +3524,7 @@ fn the_full_screen_cover_stays_square_in_a_small_window() {
 #[test]
 fn a_long_source_name_stays_on_one_line_in_full_screen() {
     let mut a = test_app();
-    (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
+    (a.queue, a.full) = (songs("a").into(), true);
     a.source.name = "Words of a long playlist name ".repeat(12);
     let mut ui = window_ui(&a);
     let (_, at) = text_with(&mut ui, "Words");
@@ -3480,7 +3534,7 @@ fn a_long_source_name_stays_on_one_line_in_full_screen() {
 #[test]
 fn a_long_word_wraps_in_the_lyrics_preview() {
     let mut a = test_app();
-    (a.queue, a.index, a.panel) = (songs("a").into(), 0, panel::PLAYING);
+    (a.queue, a.panel) = (songs("a").into(), panel::PLAYING);
     let word = "W".repeat(40);
     let line = json!([{"line": [{"value": word}]}]);
     put(&mut a, "lyrics:a", item::<Vec<crate::api::Lyrics>>(line));
@@ -3537,7 +3591,7 @@ fn the_volume_bar_stays_in_a_narrow_window_at_a_large_zoom() {
     use crate::theme::icon::{FULL, VOL2};
     for zoom in [1.0, 1.25, 1.5] {
         let mut a = small_app(zoom);
-        (a.queue, a.index, a.volume) = (songs("a").into(), 0, 0.8);
+        (a.queue, a.volume) = (songs("a").into(), 0.8);
         let mut ui = window_ui(&a);
         let mut at = |glyph: char| ui.find(glyph.to_string()).expect("a button").bounds();
         let (mute, full) = (at(VOL2), at(FULL));
@@ -5109,7 +5163,7 @@ async fn a_queue_edit_keeps_the_load_of_the_full_list() {
     let _ = a.update(add(false));
     drain(&mut a, rest, |_| false).await;
     let order: String = (0..a.queue.len())
-        .map(|i| &*a.queue[a.real_at(i)].id)
+        .map(|i| &*a.queue.song(i).expect("a song").id)
         .collect();
     let mut all: Vec<char> = order.chars().collect();
     all.sort_unstable();
@@ -5506,7 +5560,7 @@ async fn the_speaker_at_volume_zero_brings_back_the_last_volume() {
     use iced::mouse::{Button::Left, Event::*};
     let _input = INPUT.lock().await;
     let mut a = test_app();
-    (a.queue, a.index) = (songs("a").into(), 0);
+    a.queue = songs("a").into();
     let _ = a.update(Message::Volume(0.6));
     let mut ui = window_ui(&a);
     let speaker = ui.find(VOL2.to_string()).expect("the speaker").bounds();
@@ -5583,7 +5637,7 @@ fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
         artist: "".into(),
         ..song(id)
     };
-    (a.queue, a.index) = (vec![station("a"), station("b")].into(), 0);
+    a.queue = vec![station("a"), station("b")].into();
     drop(a.update_media(false));
     assert!(!get("CanGoPrevious").expect("a value"));
     let metadata: PropMap = player
@@ -5591,7 +5645,7 @@ fn the_media_controls_show_no_previous_and_no_artist_for_the_first_station() {
         .expect("a value");
     let artists = prop_cast::<Vec<String>>(&metadata, "xesam:artist");
     assert_eq!(artists, Some(&vec![]));
-    a.index = 1;
+    a.queue.index = 1;
     drop(a.update_media(false));
     assert!(get("CanGoPrevious").expect("a value"));
 }
@@ -5631,7 +5685,7 @@ fn a_song_with_a_duration_out_of_range_keeps_the_media_controls() {
     let bus = bus();
     let mut a = media_app(&bus.1);
     let far: Song = crate::api::parse(json!({"id": "a", "duration": 1e20})).expect("a song");
-    (a.queue, a.index) = (vec![far].into(), 0);
+    a.queue = vec![far].into();
     drop(a.update_media(false));
     drop(a.update(Message::Seek(1e20)));
     let client = dbus::blocking::Connection::from(channel(&bus.1));
