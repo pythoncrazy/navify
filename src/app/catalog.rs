@@ -95,6 +95,14 @@ impl Catalog {
         find_id(&self.data.1, &self.albums_by_id, id, |a| &a.id)
     }
 
+    pub(super) fn home(&self) -> [Vec<Album>; 2] {
+        ["albums:newest", "albums:random"].map(|key| {
+            let order = self.order(key).expect("album order");
+            let album = |&i: &u32| self.data.1[i as usize].clone();
+            order.iter().take(HOME_ROW).map(album).collect()
+        })
+    }
+
     fn releases(&self, artist: &str) -> Vec<Album> {
         let albums = self.data.1.iter().filter(|a| a.by(artist));
         let mut albums: Vec<_> = albums.cloned().collect();
@@ -330,10 +338,12 @@ impl App {
         if let (Some(lib), Some(catalog)) = (lib, &mut self.catalog) {
             catalog.likes = Some([ARTIST, ALBUM, SONG].map(|kind| lib.ids(kind)));
         }
-        if let Some(new) = new_catalog.then(|| self.known_data("home")).flatten() {
-            let new = new.downcast_ref::<Home>().expect("home lists");
-            let new = (new[1].clone(), new[3].clone());
-            self.edit::<Home>("home", |home| (home[1], home[3]) = new);
+        if new_catalog
+            && self.pages.get("home").is_some_and(|p| p.is::<Home>())
+            && let Some(catalog) = &self.catalog
+        {
+            let lists = catalog.home();
+            self.edit::<Home>("home", |home| [home[1], home[3]] = lists);
         }
         let shown = self.key_of(&self.route);
         self.pages.cache.retain(|key, cached| {

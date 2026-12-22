@@ -279,7 +279,8 @@ fn grid<'a>(
 }
 
 fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
-    if let Some(error) = app.data::<String>(key) {
+    let page = app.page(key);
+    if let Some(error) = page.and_then(|page| page.downcast_ref::<String>()) {
         let title = bold("Could not load this page.", 24.0);
         let body = down![16; title, sub(error, 14.0), pill("Try again", task(App::retry))];
         let body = container(body.align_x(Center)).center_x(Fill);
@@ -287,9 +288,8 @@ fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
     }
     let waits =
         key == "home" && app.pages.is_loading("lib") && !app.pages.cache.contains_key("lib");
-    let is_cached = app.pages.cache.contains_key(key) && !waits;
-    let is_seeded = app.route == key && app.pages.seeds.contains_key(key);
-    (!is_cached && !is_seeded).then(|| skeleton(app, key))
+    let ready = page.is_some() && !waits && (app.route == key || app.pages.cache.contains_key(key));
+    (!ready).then(|| skeleton(app, key))
 }
 
 fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {

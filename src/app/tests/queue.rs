@@ -276,7 +276,8 @@ async fn a_row_of_an_album_that_loads_plays_from_that_row() {
     let tracks = vec![track("a", 1), track("b", 2), track("c", 3)];
     a.catalog = catalog(item(json!([{"id": "x"}])), tracks);
     let _ = a.update(Message::Nav("album:x".into()));
-    assert!(a.pages.seeds.contains_key("album:x") && !a.pages.cache.contains_key("album:x"));
+    assert!(a.pages.seed.as_ref().is_some_and(|(k, _)| k == "album:x"));
+    assert!(!a.pages.cache.contains_key("album:x"));
     let _ = a.update(Message::PlayAt("album:x".into(), 1));
     assert_eq!(playing(&a), "b");
 }

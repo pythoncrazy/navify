@@ -5,7 +5,7 @@ use super::*;
 pub const PAGE: usize = 100;
 pub(super) const STALE: Duration = Duration::from_secs(300);
 pub(super) const KEEP: usize = 64;
-const HOME_ROW: usize = 12;
+pub(super) const HOME_ROW: usize = 12;
 pub(super) const SEARCH_HITS: usize = 20;
 
 pub type AnyData = Arc<dyn Any + Send + Sync>;
@@ -40,7 +40,7 @@ impl CachedPage {
 #[derive(Default)]
 pub struct Pages {
     pub(crate) cache: Cache,
-    pub(crate) seeds: HashMap<String, AnyData>,
+    pub(crate) seed: Option<(String, AnyData)>,
     pub(crate) pending: HashSet<String>,
     pub(super) words: Option<Arc<str>>,
     pub(super) asked: HashMap<String, String>,
@@ -50,6 +50,10 @@ pub struct Pages {
 impl Pages {
     pub(crate) fn get(&self, key: &str) -> Option<&AnyData> {
         Some(&self.cache.get(key)?.page)
+    }
+
+    fn take_seed(&mut self, key: &str) -> Option<AnyData> {
+        self.seed.take_if(|(k, _)| k == key).map(|(_, page)| page)
     }
 
     pub(super) fn all(&self) -> impl Iterator<Item = &AnyData> + Clone {
@@ -146,16 +150,20 @@ macro_rules! list_in {
     }};
 }
 
-async fn load_home(s: &Session, old: Option<&Home>) -> anyhow::Result<Home> {
-    let list = async |sort| anyhow::Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0);
-    let indexed = async |i: usize, sort| match old {
-        Some(home) => Ok(home[i].clone()),
-        None => list(sort).await,
+async fn load_home(s: &Session, old: Option<[Vec<Album>; 2]>) -> anyhow::Result<Home> {
+    let list = async |sort, known| match known {
+        Some(rows) => anyhow::Ok(rows),
+        None => Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0),
     };
-    let (recent, frequent) = (list("recent"), list("frequent"));
-    let (newest, random) = (indexed(1, "newest"), indexed(3, "random"));
-    let lists = tokio::try_join!(recent, newest, frequent, random)?;
-    Ok(Home::from(lists))
+    let [newest, random] = old.map(|v| v.map(Some)).unwrap_or_default();
+    let (recent, frequent) = (list("recent", None), list("frequent", None));
+    let lists = tokio::try_join!(
+        recent,
+        list("newest", newest),
+        frequent,
+        list("random", random)
+    )?;
+    Ok(lists.into())
 }
 
 async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
@@ -179,16 +187,17 @@ async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
 
 async fn fetch(
     s: Session,
-    key: String,
+    key: &str,
     offset: usize,
-    known: Option<AnyData>,
+    lib: Option<Arc<Lib>>,
+    home: Option<[Vec<Album>; 2]>,
     artist: Option<Arc<str>>,
 ) -> anyhow::Result<AnyData> {
-    let (kind, arg) = key.split_once(':').unwrap_or((&key, ""));
+    let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
     let sort = |default: &'static str| if arg.is_empty() { default } else { arg };
     Ok(match kind {
-        "home" => Arc::new(load_home(&s, known.as_ref().and_then(|k| k.downcast_ref())).await?),
-        "lib" => Arc::new(load_lib(&s, known.as_ref().and_then(|k| k.downcast_ref())).await?),
+        "home" => Arc::new(load_home(&s, home).await?),
+        "lib" => Arc::new(load_lib(&s, lib.as_deref()).await?),
         "album" => Arc::new(s.album(arg).await?),
         "artist" => {
             let (artist, mut albums) = s.artist(arg).await?;
@@ -266,7 +275,8 @@ pub(super) fn artist_list(page: &AnyData) -> Option<&[Artist]> {
 
 impl App {
     pub(crate) fn page(&self, key: &str) -> Option<&AnyData> {
-        self.pages.get(key).or_else(|| self.pages.seeds.get(key))
+        let seed = || self.pages.seed.as_ref().filter(|(k, _)| k == key);
+        self.pages.get(key).or_else(|| Some(&seed()?.1))
     }
 
     pub fn data<T: 'static>(&self, key: &str) -> Option<&T> {
@@ -374,7 +384,7 @@ impl App {
         if offset == 0
             && let Some(page) = self.local(key)
         {
-            self.pages.seeds.remove(key);
+            self.pages.take_seed(key);
             self.pages.put(key.into(), page);
             return None;
         }
@@ -388,55 +398,51 @@ impl App {
         if !self.pages.pending.insert(format!("{key}#{offset}")) {
             return None;
         }
-        if let Some(query) = key.strip_prefix("words:") {
+        let words = key.strip_prefix("words:").map(|query| {
             self.pages.stop_words();
             let active = Arc::downgrade(self.pages.words.insert(format!("{key}#{offset}").into()));
             let current = active.clone();
             let data = self.catalog.as_ref().map(|c| c.data.clone());
             let data = data.zip(self.lyrics_head());
-            let (query, key) = (crate::api::fold(query), key.to_owned());
+            let query = crate::api::fold(query);
             let load = move || {
                 let (data, head) = data.context("The library index did not load.")?;
                 let hits = search_lyrics(&data, &head, &query, || active.strong_count() != 0)?;
                 anyhow::Ok(Arc::new(hits) as AnyData)
             };
-            let done = move |a: &mut App, page: anyhow::Result<AnyData>| {
-                current.upgrade()?;
-                a.pages.words = None;
-                a.page_loaded(key, offset, page.map_err(|e| e.to_string()))
-            };
-            return self.ask(|_| off(load), done);
-        }
+            (current, load)
+        });
+        let (current, words) = words.unzip();
         if offset == 0
             && let Some(id) = key.strip_prefix("playlist:")
             && let Some(p) = self.playlist(id)
         {
             self.pages.asked.insert(key.into(), p.changed.clone());
         }
-        let known = self.known_data(key);
+        let cached = || self.pages.get(key)?.clone().downcast::<Lib>().ok();
+        let lib = (key == "lib").then(cached).flatten();
+        let home = (key == "home")
+            .then(|| self.catalog.as_ref().map(Catalog::home))
+            .flatten();
         let name = |id| Some(self.find_artist(id)?.name.clone());
         let artist = key.strip_prefix("top:").filter(|_| !native).and_then(name);
-        let (wanted, key, sent) = (key.to_string(), key.to_string(), Instant::now());
-        let load = move |s| fetch(s, wanted, offset, known, artist);
-        self.ask(load, move |a, page| match page {
-            Err(e) if is_expired(&e) => a.renew_session(key, sent),
-            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
+        let (key, sent) = (key.to_owned(), Instant::now());
+        let load = move |s| async move {
+            let page = match words {
+                Some(load) => off(load).await,
+                None => fetch(s, &key, offset, lib, home, artist).await,
+            };
+            (key, page)
+        };
+        self.ask(load, move |a, (key, page)| {
+            if let Some(current) = current {
+                current.upgrade()?;
+                a.pages.words = None;
+            } else if page.as_ref().is_err_and(is_expired) {
+                return a.renew_session(key, sent);
+            }
+            a.page_loaded(key, offset, page.map_err(|e| e.to_string()))
         })
-    }
-
-    pub(super) fn known_data(&self, key: &str) -> Option<AnyData> {
-        match key {
-            "lib" => self.pages.get(key).cloned(),
-            "home" => self.catalog.as_ref().map(|c| {
-                let top = |key| {
-                    let order = c.order(key).expect("album order");
-                    let albums = order.iter().map(|&i| &c.data.1[i as usize]);
-                    albums.take(HOME_ROW).cloned().collect::<Vec<_>>()
-                };
-                Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
-            }),
-            _ => None,
-        }
     }
 
     pub(super) fn refetch(&mut self, key: &str) -> Effect {
@@ -472,7 +478,7 @@ impl App {
             Ok(page) => return self.store_page(key, offset, page),
             Err(error) => error,
         };
-        if let Some(seed) = self.pages.seeds.remove(&key)
+        if let Some(seed) = self.pages.take_seed(&key)
             && self.catalog.is_some()
             && !key.starts_with("playlist:")
         {
@@ -504,7 +510,7 @@ impl App {
         }
         let known = |id| Some(self.find_artist(id)?.music_brainz_id.clone());
         let music_brainz_id = key.strip_prefix("artist:").and_then(known);
-        let seeded = self.pages.seeds.remove(&key).is_some();
+        let seeded = self.pages.take_seed(&key).is_some();
         let estimated = !self.session.as_ref().is_some_and(|s| s.server.native);
         let old = self.pages.cache.get_mut(&key).map(|old| &mut old.page);
         let missing = old.is_none();

@@ -30,7 +30,7 @@ async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     put_mix(&mut a, "");
     a.hover = Some("lib:playlist:p".into());
     let _ = a.update(nav(MIX));
-    assert!(a.pages.seeds.contains_key(MIX));
+    assert!(a.pages.seed.as_ref().is_some_and(|(k, _)| k == MIX));
     assert_eq!(a.hover.as_deref(), Some("lib:playlist:p"));
     a.hover = Some("playlist:p#0".into());
     let _ = a.update(nav("liked"));
