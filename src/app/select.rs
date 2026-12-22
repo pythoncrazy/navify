@@ -92,6 +92,10 @@ impl App {
             Some((*old, *places.get(*copy).or(places.last())?))
         };
         let moved: HashMap<_, _> = kept.iter().filter_map(new).collect();
+        self.move_picked(sel, row, moved);
+    }
+
+    pub(super) fn move_picked(&mut self, sel: String, row: usize, moved: HashMap<usize, usize>) {
         if let Some(menu) = &mut self.menu
             && let Some((key, n)) = menu.row.rsplit_once('#')
             && key == sel

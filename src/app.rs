@@ -515,10 +515,7 @@ impl App {
             Message::PlayPage(key, 1) => *key != self.source.page,
             Message::AddToPlaylist(id, ids) => {
                 let ids: HashSet<_> = ids.iter().collect();
-                let duplicate = self
-                    .playlist_ids(id)?
-                    .into_iter()
-                    .any(|id| ids.contains(id));
+                let duplicate = self.playlist_ids(id)?.any(|id| ids.contains(id));
                 return duplicate.then(|| (id.clone(), modal::DUPLICATE));
             }
             _ => false,
