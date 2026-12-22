@@ -17,6 +17,7 @@ pub(crate) struct Edits {
     pub(super) writes: usize,
     pub(super) items: HashMap<ItemKey, ItemEdit>,
     pub(super) playlists: HashMap<String, PlaylistEdit>,
+    pub(super) playlist_steps: usize,
 }
 
 pub(super) struct ItemEdit {

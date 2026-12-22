@@ -217,6 +217,7 @@ impl App {
             undo: undos,
         };
         self.edits.playlists.insert(key.clone(), edit);
+        self.edits.playlist_steps += 1;
         let send = |s| {
             let send = send(s);
             async move {
@@ -232,6 +233,7 @@ impl App {
             }
         };
         self.write(send, move |a, _| {
+            a.edits.playlist_steps += 1;
             let result = a.edits.playlists.get_mut(&key)?.result.try_recv().ok()?;
             let edit = a.edits.playlists.remove(&key).expect("the edit is pending");
             if let Err((step, e)) = result {
@@ -255,12 +257,15 @@ impl App {
             self.menu = None;
             let pid = id.clone();
             let load = |s: Session| async move { s.playlist(&pid).await };
+            let step = self.edits.playlist_steps;
             return self.call(load, "Could not add the songs.", move |a, page| {
                 let key = format!("playlist:{id}");
                 if a.edits.playlists.contains_key(&key) {
                     return a.change_rows(id, ids, Vec::new());
                 }
-                a.replace_rows(key, Arc::new(page));
+                if a.edits.playlist_steps == step {
+                    a.replace_rows(key, Arc::new(page));
+                }
                 a.handle(Message::AddToPlaylist(id, ids))
             });
         }
@@ -274,7 +279,8 @@ impl App {
         let songs = self.find_songs(&add).into_iter().flatten();
         let songs: Vec<Song> = songs.cloned().collect();
         let (count, missing) = (add.len() as u32, songs.len() < add.len());
-        let duration: f32 = songs.iter().map(|s| s.duration).sum();
+        let seconds = |songs: &[Song]| songs.iter().map(|s| s.duration).sum::<f32>();
+        let duration = seconds(&songs);
         let (songs, unknown) = either(missing, (Vec::new(), (count, duration)), (songs, (0, 0.0)));
         let fresh = self.pages.cache.get(&key).is_some_and(CachedPage::is_fresh);
         let old = !fresh || self.pages.is_loading(&key);
@@ -283,11 +289,13 @@ impl App {
         let expected: Option<Vec<Id>> = page.map(|p| p.1.iter().map(|s| s.id.clone()).collect());
         let mut total = None;
         self.edit::<PlaylistPage>(&key, |(p, rows)| {
+            let absent = p.song_count.saturating_sub(rows.len() as u32);
+            let absent_secs = (p.duration - seconds(rows)).max(0.0);
             let mut row = 0..;
             rows.retain(|_| row.next().is_some_and(|i| rm.binary_search(&i).is_err()));
             rows.extend(songs);
-            p.song_count = rows.len() as u32 + unknown.0;
-            p.duration = rows.iter().map(|s| s.duration).sum::<f32>() + unknown.1;
+            p.song_count = rows.len() as u32 + absent + unknown.0;
+            p.duration = seconds(rows) + absent_secs + unknown.1;
             total = Some((p.song_count, p.duration));
         });
         self.edit_playlist(&id, |p| {
@@ -311,10 +319,11 @@ impl App {
         batch![sent, self.toast(&note)]
     }
 
-    fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
+    pub(super) fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
+        let step = self.edits.playlist_steps;
         let check = move |a: &mut App, playlists: Vec<Playlist>| {
             let key = format!("playlist:{id}");
-            let busy = a.edits.playlists.contains_key(&key);
+            let busy = a.edits.playlist_steps != step || a.edits.playlists.contains_key(&key);
             let new = playlists.iter().find(|p| p.id == id && !busy);
             if let Some(new) = new {
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
