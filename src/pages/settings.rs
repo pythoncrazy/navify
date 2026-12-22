@@ -95,9 +95,10 @@ impl<'a> Form<'a> {
 }
 
 pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
-    use serde_json::{Map, Value, from_str, from_value, to_value};
-    let mut known: Map<String, Value> =
-        from_value(to_value(old).expect("settings are JSON")).expect("settings are a JSON object");
+    use serde_json::{Map, Value, from_str, to_value};
+    let Value::Object(mut known) = to_value(old).expect("settings are JSON") else {
+        unreachable!("settings are a JSON object")
+    };
     let new: Map<String, Value> = from_str(text).map_err(|e| e.to_string())?;
     if !new.keys().any(|key| known.contains_key(key)) {
         return Err("The text has no known setting.".into());
@@ -106,13 +107,11 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     let mut new = crate::config::renamed_keys(Value::from(known)).map_err(|e| e.to_string())?;
     new.check()?;
     let keys = &crate::app::KEYS;
-    let combo = |k: &crate::app::KeyAction| new.keys.get(k.id).map_or(k.combo, String::as_str);
-    let mut combos: Vec<&str> = keys.iter().map(combo).filter(|c| !c.is_empty()).collect();
-    let count = combos.len();
-    combos.sort_unstable();
-    combos.dedup();
+    let combo = |k: &crate::app::KeyAction| k.binding(&new);
+    let mut used = std::collections::HashSet::with_capacity(keys.len());
+    let mut combos = keys.iter().map(combo).filter(|c| !c.is_empty());
     let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.id != id));
-    if unknown || combos.len() < count || combos.iter().any(|c| crate::app::fixed(c)) {
+    if unknown || combos.any(|c| crate::app::fixed(c) || !used.insert(c)) {
         return Err("Two shortcuts use the same keys, or a shortcut is not known or fixed.".into());
     }
     (new.window, new.maximized) = (old.window, old.maximized);
@@ -259,9 +258,10 @@ fn option_lines<'a>(app: &'a App, form: &mut Form<'a>) {
 
 fn shortcut_lines<'a>(app: &'a App, form: &mut Form<'a>) {
     form.section = Some("Keyboard shortcuts");
-    for &crate::app::KeyAction { id, label, .. } in &crate::app::KEYS {
+    for key in &crate::app::KEYS {
+        let id = key.id;
         let recording = app.recording == Some(id);
-        let keys = match crate::app::key_label(app.binding(id)) {
+        let keys = match crate::app::key_label(key.binding(&app.cfg.settings)) {
             _ if recording => "Press a key".into(),
             keys if keys.is_empty() => "Not set".into(),
             keys => keys,
@@ -270,7 +270,7 @@ fn shortcut_lines<'a>(app: &'a App, form: &mut Form<'a>) {
         let shades = either(recording, [ACCENT; 3], shades);
         let style = theme::solid(shades, either(recording, BG, TEXT));
         let record = act(move |a| a.recording = (!recording).then_some(id));
-        form.line(label, press(bold(keys, 12.0), [6, 12], style, record));
+        form.line(key.label, press(bold(keys, 12.0), [6, 12], style, record));
     }
     let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
     form.line("Use the default shortcuts", reset);

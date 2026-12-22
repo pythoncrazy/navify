@@ -12,8 +12,9 @@ pub const LYRIC_ROW: &str = "lyric row";
 
 type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
+type Match<'a> = (usize, &'a Playlist);
 
-pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<(usize, &'a Playlist)> {
+pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<Match<'a>> {
     let find = crate::api::fold(find);
     let matches = |(_, p): &(usize, &Playlist)| crate::api::fold(&p.name).contains(&find);
     playlists(app).iter().enumerate().filter(matches).collect()
@@ -172,7 +173,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
     let line = across![16; lead.width(Fill), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));
     let is_song = found.kind == SONG;
-    let selected = app.selection.at.as_ref().is_some_and(|s| s.0 == app.route);
+    let selected = app.selection.is_in(&app.route);
     let has_menu = match is_song {
         true => app.menu.is_some() && selected && app.selection.rows.contains(&found.row),
         false => app.menu_on(&format!("{}:{}", ROUTES[found.kind], found.id)),
@@ -233,7 +234,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     if find.is_empty() {
         return browse(app);
     }
-    let (artists, albums, songs) = app.data::<Trio>(&app.route)?;
+    let lists @ (artists, albums, songs) = app.data::<Trio>(&app.route)?;
     let playlists = matching_playlists(app, find);
     let only_playlists = artists.is_empty() && albums.is_empty() && songs.is_empty();
     let nothing = only_playlists && playlists.is_empty();
@@ -269,7 +270,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         }
         _ => {
             let width = (app.main_w() - 2.0 * PAD).min(WIDTH);
-            let mut found = ranked(app, &app.route, (artists, albums, songs), find).into_iter();
+            let mut found = ranked(app, &app.route, lists, (find, &playlists)).into_iter();
             let top = found.next().map(|top| top_result(app, top, width));
             let rows = found.enumerate();
             let rows = rows.map(|(n, found)| found_row(app, n, found, width));
@@ -288,51 +289,47 @@ pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
         let albums = app.data::<Home>("home").map_or(&[][..], |home| &home[0]);
         let found = |row| Found::new(app, &key, (&[], albums, &[]), (ALBUM, row));
         (0..albums.len()).map(found).collect()
+    } else if let Some(lists) = app.data::<Trio>(&key) {
+        ranked(app, &key, lists, (find, &matching_playlists(app, find)))
     } else {
-        let lists = app.data::<Trio>(&key);
-        lists.map_or_else(Vec::new, |(artists, albums, songs)| {
-            ranked(app, &key, (artists, albums, songs), find)
-        })
+        Vec::new()
     };
     let pick = app.search.quick_pick.as_ref();
-    let at = rows
-        .iter()
-        .position(|f| pick.is_some_and(|p| (p.0, &*p.1) == (f.kind, f.id)));
-    (rows, at.unwrap_or(0))
+    let chosen = |f: &Found| pick.is_some_and(|p| (p.0, &*p.1) == (f.kind, f.id));
+    let at = rows.iter().position(chosen).unwrap_or(0);
+    (rows, at)
 }
 
-fn ranked<'a>(app: &'a App, key: &str, lists: Lists<'a>, find: &str) -> Vec<Found<'a>> {
+fn ranked<'a>(app: &'a App, key: &str, lists: &'a Trio, query: (&str, &[Match])) -> Vec<Found<'a>> {
+    let (find, playlists) = query;
+    let lists: Lists = (&lists.0, &lists.1, &lists.2);
     let (top, mix) = search_hits(lists, find);
-    let playlists = matching_playlists(app, find).into_iter().take(3);
-    let playlists = playlists.map(|(row, _)| (PLAYLIST, row));
+    let playlists = playlists.iter().take(3).map(|&(row, _)| (PLAYLIST, row));
     let hits = top.into_iter().chain(playlists).chain(mix);
-    let found = hits.map(|hit| Found::new(app, key, lists, hit));
-    let mut found: Vec<_> = found.collect();
-    found.sort_by_cached_key(|f| match_class(f.kind, f.name, find));
+    let mut found: Vec<_> = hits.map(|hit| Found::new(app, key, lists, hit)).collect();
+    let find = crate::api::fold(find);
+    found.sort_by_cached_key(|f| match_class(f.kind, f.name, &find));
     found
 }
 
 fn match_class(kind: usize, name: &str, find: &str) -> u8 {
-    let (name, find) = (crate::api::fold(name), crate::api::fold(find));
+    let name = crate::api::fold(name);
     let skip = |text: &str| either(kind == ARTIST && text.starts_with("the "), 4, 0);
-    let class = crate::api::rank(&name[skip(&name)..], &find[skip(&find)..]);
+    let class = crate::api::rank(&name[skip(&name)..], &find[skip(find)..]);
     class.map_or(4, |class| class.min(4))
 }
 
 pub fn search_hits((artists, albums, songs): Lists, find: &str) -> (Option<Hit>, Vec<Hit>) {
-    const ORDER: [(usize, std::ops::Range<usize>); 4] =
-        [(SONG, 0..6), (ARTIST, 0..2), (ALBUM, 0..4), (SONG, 6..10)];
-    let mut mix = Vec::new();
-    for (kind, rows) in ORDER {
-        for row in rows {
-            let name = match kind {
-                ARTIST => artists.get(row).map(|a| &*a.name),
-                ALBUM => albums.get(row).map(|a| &*a.name),
-                _ => songs.get(row).map(|s| &*s.title),
-            };
-            mix.extend(name.map(|name| (match_class(kind, name, find), (kind, row))));
-        }
-    }
+    let find = &*crate::api::fold(find);
+    let artists = artists.iter().take(2).map(|a| &*a.name);
+    let albums = albums.iter().take(4).map(|a| &*a.name);
+    let songs = songs.iter().take(10).map(|s| &*s.title);
+    let score = |kind| move |(row, name)| (match_class(kind, name, find), (kind, row));
+    let mut songs = songs.enumerate().map(score(SONG));
+    let mut mix: Vec<_> = songs.by_ref().take(6).collect();
+    mix.extend(artists.enumerate().map(score(ARTIST)));
+    mix.extend(albums.enumerate().map(score(ALBUM)));
+    mix.extend(songs);
     let order = |&&(class, (kind, _)): &&(u8, Hit)| (class, either(class > 3, SONG - kind, kind));
     let top = mix.iter().min_by_key(order).map(|(_, hit)| *hit);
     let hits = mix.into_iter().map(|(_, hit)| hit);

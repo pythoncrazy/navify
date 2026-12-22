@@ -112,9 +112,20 @@ pub fn date(day: &str, full: bool) -> String {
     }
 }
 
-pub(super) fn rate(song: &Song, rating: u8, stars: u8) -> Message {
-    let (id, rating) = (song.id.clone(), either(stars == rating, 0, stars));
-    task(move |a| a.set_rating(id.clone(), rating))
+pub(super) fn stars<'a>(app: &App, song: &Song, off: Color, menu: bool) -> Row<'a, Message> {
+    let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
+    let (size, width) = either(menu, (20.0, 36.0), (14.0, 18.0));
+    Row::with_children((1..=5).map(|n| {
+        let (id, value) = (song.id.clone(), either(n == rating, 0, n));
+        let rate = task(move |a| a.set_rating(id.clone(), value));
+        let style = theme::link(either(n <= rating, ACCENT, off));
+        let star = square(icon(icon::STAR, size).center(), width, style, None);
+        if menu {
+            layer_btn(star, rate, 18.0)
+        } else {
+            star.on_press(rate).into()
+        }
+    }))
 }
 
 pub fn track<'a>(
@@ -180,15 +191,8 @@ pub fn track<'a>(
         let day = either(key == "liked", &song.starred_at, &song.created);
         sub(date(day, false), 14.0).width(columns.added)
     });
-    let ratings = settings.ratings.then(|| {
-        let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
-        let off = either(hot, SUB, CLEAR);
-        Row::with_children((1..=5).map(|stars| {
-            let style = theme::link(either(stars <= rating, ACCENT, off));
-            let star = icon(icon::STAR, 14.0).center();
-            square(star, 18.0, style, rate(song, rating, stars)).into()
-        }))
-    });
+    let off = either(hot, SUB, CLEAR);
+    let ratings = settings.ratings.then(|| stars(app, song, off, false));
     let count = columns.plays.then(|| plays(PLAYS_W));
     let heart = hot || starred && key != "liked";
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));

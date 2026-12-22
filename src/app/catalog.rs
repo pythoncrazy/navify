@@ -315,15 +315,13 @@ impl App {
     }
 
     pub(super) fn set_catalog(&mut self, catalog: Catalog) -> Task<Message> {
-        let mut pages = Task::none();
         self.keep_picked(
             |_, _| true,
             |a| {
                 a.catalog = Some(catalog);
-                pages = a.refresh_pages(true);
+                a.refresh_pages(true)
             },
-        );
-        pages
+        )
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {

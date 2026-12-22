@@ -1,4 +1,4 @@
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, to_raw_value};
 
 use super::*;
 use crate::api::Data;
@@ -49,9 +49,7 @@ pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
     let pages = pages.into_iter().filter_map(|(key, cached)| {
         macro_rules! write {
             ($t:ty) => {
-                Some(serde_json::value::to_raw_value(
-                    cached.page.downcast_ref::<$t>()?,
-                ))
+                Some(to_raw_value(cached.page.downcast_ref::<$t>()?))
             };
         }
         let page = stored!(key, write)?.expect("a page has a JSON form");

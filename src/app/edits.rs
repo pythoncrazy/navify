@@ -189,17 +189,14 @@ impl App {
         let (done, last) = watch::channel(());
         let mut earlier = Vec::new();
         for (key, was) in &items {
-            let edit = self
-                .edits
-                .items
-                .entry(key.clone())
-                .or_insert_with(|| ItemEdit {
-                    count: 0,
-                    saved: *was,
-                    last: last.clone(),
-                });
+            let entry = self.edits.items.entry(key.clone());
+            let edit = entry.or_insert_with(|| ItemEdit {
+                count: 0,
+                saved: *was,
+                last: last.clone(),
+            });
             if edit.count > 0 {
-                earlier.push(std::mem::replace(&mut edit.last, last.clone()));
+                earlier.push(replace(&mut edit.last, last.clone()));
             }
             edit.count += 1;
         }

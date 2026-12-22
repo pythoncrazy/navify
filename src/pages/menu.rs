@@ -150,7 +150,7 @@ fn release_menu<'a>(shown: Discography) -> MenuPanel<'a> {
 }
 
 fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
-    let (settings, is_album) = (&app.cfg.settings, in_album(app));
+    let (s, is_album) = (&app.cfg.settings, in_album(app));
     let has_dates = matches!(route_kind(app), "playlist" | "liked" | "songs");
     let check = |(_, label, on, change): (bool, _, bool, Change)| {
         let mark = container(on.then(|| icon(icon::CHECK, 12.0).color(BG))).center(16);
@@ -161,31 +161,20 @@ fn columns_menu<'a>(app: &App) -> MenuPanel<'a> {
         let label = txt(label, 14.0).color(color).width(Fill);
         entry(across![12; label, mark], set(change, !on), 48.0)
     };
-    let album: Change = |s, on| s.hide_album = !on;
-    let added: Change = |s, on| s.hide_added = !on;
-    let album_plays: Change = |s, on| s.hide_plays = !on;
-    let duration: Change = |s, on| s.hide_duration = !on;
     let rows: [(bool, &str, bool, Change); 6] = [
-        (!is_album, "Album", !settings.hide_album, album),
-        (has_dates, "Date added", !settings.hide_added, added),
-        (is_album, "Plays", !settings.hide_plays, album_plays),
-        (true, "Rating", settings.ratings, |s, on| s.ratings = on),
-        (!is_album, "Plays", settings.plays, |s, on| s.plays = on),
-        (true, "Duration", !settings.hide_duration, duration),
+        (!is_album, "Album", !s.hide_album, |s, v| s.hide_album = !v),
+        (has_dates, "Date added", !s.hide_added, |s, v| {
+            s.hide_added = !v
+        }),
+        (is_album, "Plays", !s.hide_plays, |s, v| s.hide_plays = !v),
+        (true, "Rating", s.ratings, |s, v| s.ratings = v),
+        (!is_album, "Plays", s.plays, |s, v| s.plays = v),
+        (true, "Duration", !s.hide_duration, |s, v| {
+            s.hide_duration = !v
+        }),
     ];
     let rows = rows.into_iter().filter(|(is_shown, ..)| *is_shown);
     choices([("Columns", rows.map(check).collect())], 48.0)
-}
-
-fn rating_menu<'a>(app: &App, song: &Song) -> MenuPanel<'a> {
-    let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
-    let stars = (1..=5u8).map(|n| {
-        let (color, rate) = (either(n <= rating, ACCENT, SUB), rate(song, rating, n));
-        let star = icon(icon::STAR, 20.0).center();
-        let star = square(star, 36.0, theme::link(color), rate.clone());
-        layer_btn(star, rate, 18.0)
-    });
-    panel(Row::with_children(stars).padding(2), 4.0, 192.0, 48.0)
 }
 
 fn item(icon: impl Into<Option<char>>, label: impl Into<String>, message: Message) -> Option<Item> {
@@ -438,7 +427,10 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             return Discography::of(app).map_or_else(none, release_menu);
         }
         MenuKind::Columns => return columns_menu(app),
-        MenuKind::Song(s, _) if level == RATE && s.len() == 1 => return rating_menu(app, &s[0]),
+        MenuKind::Song(s, _) if level == RATE && s.len() == 1 => {
+            let stars = stars(app, &s[0], SUB, true).padding(2);
+            return panel(stars, 4.0, 192.0, 48.0);
+        }
         MenuKind::User => user_items(app),
         _ if level == PLAYLISTS => add_to_playlist_items(app, menu),
         MenuKind::Song(..) if level == SLEEP => sleep_items(app),

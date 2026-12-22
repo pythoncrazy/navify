@@ -15,9 +15,7 @@ pub struct Selection {
 
 impl Selection {
     pub(crate) fn is_in(&self, key: &str) -> bool {
-        self.at
-            .as_ref()
-            .is_some_and(|(selected, _)| selected == key)
+        matches!(&self.at, Some((selected, _)) if selected == key)
     }
 
     pub(super) fn clear(&mut self) {
@@ -53,18 +51,13 @@ impl App {
         });
     }
 
-    pub(super) fn keep_picked(
+    pub(super) fn keep_picked<T>(
         &mut self,
         reads: impl Fn(&Self, &String) -> bool,
-        change: impl FnOnce(&mut Self),
-    ) {
-        let selection = self
-            .selection
-            .at
-            .clone()
-            .filter(|(sel, _)| reads(self, sel));
-        let kept = selection.and_then(|(sel, row)| {
-            let (songs, _) = self.songs_of(&sel)?;
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let kept = self.selection.at.as_ref().and_then(|(sel, row)| {
+            let (songs, _) = reads(self, sel).then(|| self.songs_of(sel))??;
             let mut copies: HashMap<&str, usize> = HashMap::new();
             let mut picked = Vec::new();
             for (i, song) in songs.iter().enumerate() {
@@ -74,25 +67,28 @@ impl App {
                 }
                 *copy += 1;
             }
-            Some((sel, row, picked))
+            Some((sel.clone(), *row, picked))
         });
-        change(self);
-        let Some((sel, row, kept)) = kept else {
-            return;
-        };
-        let Some((rows, _)) = self.songs_of(&sel) else {
-            return self.selection.clear();
-        };
-        let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (i, song) in rows.iter().enumerate() {
-            places.entry(&song.id).or_default().push(i);
+        let result = change(self);
+        if let Some((sel, row, kept)) = kept {
+            let Some((songs, _)) = self.songs_of(&sel) else {
+                self.selection.clear();
+                return result;
+            };
+            let mut places: HashMap<_, _> =
+                kept.iter().map(|(_, id, _)| (&**id, Vec::new())).collect();
+            for (i, song) in songs.iter().enumerate() {
+                if let Some(rows) = places.get_mut(&*song.id) {
+                    rows.push(i);
+                }
+            }
+            let moved = kept.iter().filter_map(|(old, id, copy)| {
+                let rows = places.get(&**id)?;
+                Some((*old, *rows.get(*copy).or(rows.last())?))
+            });
+            self.move_picked(sel, row, moved.collect());
         }
-        let new = |(old, id, copy): &(usize, Id, usize)| {
-            let places = places.get(&**id)?;
-            Some((*old, *places.get(*copy).or(places.last())?))
-        };
-        let moved: HashMap<_, _> = kept.iter().filter_map(new).collect();
-        self.move_picked(sel, row, moved);
+        result
     }
 
     pub(super) fn move_picked(&mut self, sel: String, row: usize, moved: HashMap<usize, usize>) {
@@ -131,10 +127,10 @@ impl App {
         self.set_full(false)
     }
 
-    fn picked_songs(&self, key: &str) -> Vec<(usize, &Song)> {
+    fn picked_songs(&self, key: &str) -> impl Iterator<Item = (usize, &Song)> {
         let songs = self.songs_of(key).map(|(songs, _)| songs);
-        let song = |&i: &usize| Some((i, songs.as_ref()?.get(i)?));
-        self.selection.rows.iter().filter_map(song).collect()
+        let selected = self.selection.rows.iter();
+        selected.filter_map(move |&i| Some((i, songs.as_ref()?.get(i)?)))
     }
 
     fn remove_picked(&self, key: &str) -> Option<Message> {
@@ -142,11 +138,7 @@ impl App {
         let key = key.to_owned();
         let remove = task(move |a| {
             let server_row = |i: usize| a.playlist_rows(&key).map_or(i, |rows| rows[i] as usize);
-            let rows = a
-                .picked_songs(&key)
-                .into_iter()
-                .map(|(i, _)| server_row(i))
-                .collect();
+            let rows = a.picked_songs(&key).map(|(i, _)| server_row(i)).collect();
             a.remove_rows(rows)
         });
         owns.then_some(remove)
@@ -161,7 +153,7 @@ impl App {
         if !self.selection.is_in(&key) || !self.selection.rows.contains(&n) {
             self.selection.pick(key.clone(), n, Modifiers::empty());
         }
-        let songs = self.picked_songs(&key).into_iter().map(|(_, s)| s);
+        let songs = self.picked_songs(&key).map(|(_, s)| s);
         let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
         if songs.is_empty() {
             return None;
