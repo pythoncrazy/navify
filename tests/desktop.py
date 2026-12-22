@@ -468,14 +468,15 @@ def case_cold():
     wait("random0")
     click(140, 146)
     click(140, 244)
-    wait("grid0")
+    for i in range(16):
+        wait(f"grid{i}")
     assert ("getCoverArt", "grid30") not in requests
     click(405, 366)
     wait("detail")
     header = "750x190+355+120"
     detail = pixels(header)
-    xdo("key", "alt+Left", "sleep", 0.4)
-    assert pixels(header) != detail
+    xdo("key", "alt+Left")
+    wait_for(lambda: pixels(header) != detail, "Back did not close the album.")
     before = len(requests)
     click(405, 366)
     assert pixels(header) == detail
@@ -618,11 +619,7 @@ def case_warm():
     assert pixels(beside) != shut, "The submenu did not open next to its item."
     xdo("key", "Escape", "sleep", 0.2)
 
-    for _ in range(22):
-        if ("getCoverArt", "s70") in requests:
-            break
-        scroll(2)
-        time.sleep(0.12)
+    scroll(14)
     wait("s70")
     assert ("s70", "128") in covers
     assert ("getCoverArt", "s99") not in requests
@@ -1466,6 +1463,7 @@ if len(sys.argv) != 3 or sys.argv[2] != "xvfb":
     sys.exit(__doc__)
 
 DBusGMainLoop(set_as_default=True)
+ThreadingHTTPServer.request_queue_size = 128
 with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Library) as server:
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
