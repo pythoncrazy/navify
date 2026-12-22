@@ -25,6 +25,7 @@ mod lyrics;
 mod playback;
 mod playlists;
 mod queue;
+mod random;
 mod search;
 mod selection;
 mod session;
