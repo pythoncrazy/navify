@@ -21,7 +21,7 @@ fn lib_row(lib: &Lib, i: usize) -> LibRow<'_> {
     }
 }
 
-fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Vec<usize>>)> {
+fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Vec<u32>>)> {
     let data = app.pages.get("lib")?;
     let lib = data.downcast_ref::<Lib>()?;
     if app.pages.is_loading("home") && !app.pages.cache.contains_key("home") {
@@ -32,7 +32,6 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
     let albums = lib.playlists.len();
     let artists = albums + lib.albums.len();
     let end = artists + lib.artists.len();
-    let row = |i| lib_row(lib, i);
     let same = |(f, s, q, saved): &(u8, u8, String, Vec<String>)| {
         (*f, *s, q.as_str(), saved) == (filter, sort, find, pins)
     };
@@ -43,17 +42,21 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
             3 => artists..end,
             _ => 0..end,
         };
-        let mut order: Vec<_> = range.filter(|&i| contains(row(i).1, find)).collect();
-        if sort == 1 {
-            let name = |&i: &usize| (row(i).1, row(i).2 != "playlist");
-            let sorted = catalog::by_text(&order, catalog::range(order.len()), name);
-            order = sorted.into_iter().map(|n| order[n as usize]).collect();
-        } else if sort == 2 {
-            order.sort_by_cached_key(|&i| (row(i).4.to_lowercase(), row(i).1.to_lowercase()));
+        let rows: Vec<_> = (0..end).map(|i| lib_row(lib, i)).collect();
+        let mut order = catalog::range(end);
+        order.retain(|&i| range.contains(&(i as usize)));
+        if !find.is_empty() {
+            order.retain(|&i| crate::api::fold(rows[i as usize].1).contains(find));
+        }
+        if sort > 0 {
+            order = catalog::by_text(&rows, order, |row| (row.1, row.2 != "playlist"));
+        }
+        if sort == 2 {
+            order = catalog::by_text(&rows, order, |row| (row.4, row.2 != "playlist"));
         }
         if !pins.is_empty() {
             order.sort_by_cached_key(|&i| {
-                let (_, _, kind, id, _) = row(i);
+                let (_, _, kind, id, _) = rows[i as usize];
                 let pin = |p: &String| p.split_once(':') == Some((kind, id));
                 pins.iter().position(pin).unwrap_or(usize::MAX)
             });
@@ -204,17 +207,19 @@ fn lib_tools(app: &App) -> El<'_> {
 fn lib_list(app: &App) -> El<'_> {
     let typed = app.search.library.as_deref();
     let typed = typed.filter(|t| !t.is_empty() && !app.library_is_narrow());
-    let find = typed.unwrap_or("").to_lowercase();
+    let find = crate::api::fold(typed.unwrap_or(""));
     let (view, columns, _, height) = app.lib_layout();
     let size = art_size(app);
-    let fits = |filters: &[u8], name| filters.contains(&app.lib_filter) && contains(name, &find);
+    let fits = |filters: &[u8], name| {
+        filters.contains(&app.lib_filter) && crate::api::fold(name).contains(&find)
+    };
     let pins: Vec<_> = PINS.iter().filter(|pin| fits(pin.0, pin.2)).collect();
     let (lib, order) = lib_order(app, &find).unzip();
     let order = order.unwrap_or_default();
     let item = |n: usize| {
         let Some(&&(_, glyph, name, route)) = pins.get(n) else {
             let lib = lib.expect("the order comes from the library");
-            let (art, name, kind, id, owner) = lib_row(lib, order[n - pins.len()]);
+            let (art, name, kind, id, owner) = lib_row(lib, order[n - pins.len()] as usize);
             let line = match kind {
                 "artist" => "Artist".into(),
                 "album" => format!("Album{DOT}{owner}"),

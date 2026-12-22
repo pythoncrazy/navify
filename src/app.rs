@@ -292,7 +292,7 @@ pub struct App {
     pub lyric: bool,
     pub lib_filter: u8,
     pub lib_scroll: Cell<f32>,
-    pub(crate) sidebar: PageIndex<Sidebar, Vec<usize>>,
+    pub(crate) sidebar: PageIndex<Sidebar, Vec<u32>>,
 
     pub menu: Option<Menu>,
     pub modal: Option<(Id, u8)>,

@@ -41,18 +41,21 @@ impl App {
         self.keep_picked(reads, |a| a.playlist_view = view);
     }
 
-    fn sort_playlist(&self) -> Option<Vec<u32>> {
-        let query = self.search.page.as_deref().unwrap_or("").to_lowercase();
+    fn sort_playlist<'a>(&'a self) -> Option<Vec<u32>> {
+        let query = crate::api::fold(self.search.page.as_deref().unwrap_or(""));
         if query.is_empty() && self.playlist_sort == 0 {
             return None;
         }
         let songs = &self.data::<PlaylistPage>(&self.route)?.1;
         let song = |i: u32| &songs[i as usize];
-        let texts = |i| [&*song(i).title, &song(i).artist, &song(i).album];
+        let texts = |s: &'a Song| [&*s.title, &s.artist, &s.album];
         let mut rows = range(songs.len());
-        rows.retain(|&i| texts(i).iter().any(|text| contains(text, &query)));
+        if !query.is_empty() {
+            let has_query = |text: &str| crate::api::fold(text).contains(&query);
+            rows.retain(|&i| texts(song(i)).into_iter().any(has_query));
+        }
         match usize::from(self.playlist_sort & crate::pages::SORT_KEY) {
-            n @ 1..=3 => rows.sort_by_cached_key(|&i| texts(i)[n - 1].to_lowercase()),
+            n @ 1..=3 => rows = catalog::by_text(songs, rows, |s| (texts(s)[n - 1], n > 1)),
             4 => rows.sort_by_key(|&i| &song(i).created),
             5 => rows.sort_by_key(|&i| song(i).year),
             6 => rows.sort_by_key(|&i| (song(i).duration * 1000.0) as u32),

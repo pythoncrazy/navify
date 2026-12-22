@@ -200,6 +200,22 @@ async fn playlist_search_and_sort_keep_the_server_order() {
 }
 
 #[tokio::test]
+async fn playlist_search_and_sort_ignore_accents() {
+    let mut a = player_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    let mut rows = songs("abc");
+    for (song, title) in rows.iter_mut().zip(["Zed", "\u{c9}clair", "Fig"]) {
+        song.title = title.into();
+    }
+    loaded(&mut a, MIX, (playlist("p", ""), rows));
+    let shown = |a: &App| ids(a.songs_of(MIX).expect("rows").0.iter());
+    let _ = a.update(act(|a| a.playlist_sort = 1));
+    assert_eq!(shown(&a), "bca");
+    let _ = a.update(act(|a| a.search.page = Some("ecl".into())));
+    assert_eq!(shown(&a), "b");
+}
+
+#[tokio::test]
 async fn a_rename_after_a_failed_change_restores_the_queue_name() {
     let url = serve(|head| {
         let status = either(head.contains("songIdToAdd"), "failed", "ok");

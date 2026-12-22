@@ -954,3 +954,15 @@ fn a_library_search_with_no_match_says_so() {
             .is_ok()
     );
 }
+
+#[test]
+fn the_library_search_ignores_accents() {
+    let mut a = test_app();
+    put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
+    let mut beyonce = playlist("a", "c");
+    beyonce.name = "Beyonc\u{e9}".into();
+    put(&mut a, "lib", lib(vec![beyonce], vec![]));
+    a.search.library = Some("beyonce".into());
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Beyonc\u{e9}").is_ok());
+}
