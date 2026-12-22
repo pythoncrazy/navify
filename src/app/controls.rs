@@ -60,7 +60,7 @@ impl App {
         let volume = f64::from(if self.muted { 0.0 } else { self.volume });
         let can_seek = song.is_some_and(|s| s.url.is_empty() && s.duration > 0.0);
         let next = self.next_index(true).is_some();
-        let back = can_seek || song.is_some() && self.index > 0;
+        let back = can_seek || song.is_some() && self.queue.index > 0;
         let can = [song.is_some(), can_seek, next, back];
         let new_controls = LINUX && self.os.controls != Some((volume, can));
         if self.media.is_none() || !(new_state || new_art || new_controls) {

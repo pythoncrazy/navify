@@ -131,8 +131,7 @@ pub fn track<'a>(
     let is_compact = app.row_h() < COMPACT_ROW;
     let hot = hovered(app, &tag) || app.menu.as_ref().is_some_and(|menu| menu.row == tag);
     let selected = app.selection.is_in(key) && app.selection.rows.contains(&row);
-    let is_row =
-        |(songs, _): (Rows<Song>, _)| app.queue.is_row(app.real_at(app.index), &songs, row);
+    let is_row = |(songs, _): (Rows<Song>, _)| app.queue.is_row(&songs, row);
     let current = app.current_song().is_some_and(|s| s.id == song.id)
         && (app.source.page != key || app.songs_of(key).is_none_or(is_row));
     let starred = app.star_state(SONG, &song.id).unwrap_or(song.starred);

@@ -63,7 +63,7 @@ fn controls(app: &App) -> El<'_> {
     let style = theme::solid([either(song.is_some(), TEXT, tint(0.3)); 3], BG);
     let play = square(play.color(BG).center(), 32.0, style, Message::Toggle);
     let play = mouse_area(grow(play, 0.0)).on_enter(act(|a| a.warm_current(true)));
-    let shuffles = app.shuffle.is_some();
+    let shuffles = app.queue.shuffled();
     let shuffle = either(shuffles, "Disable shuffle", "Enable shuffle");
     let (repeat, repeat_label) = match app.repeat {
         0 => (icon::REPEAT, "Enable repeat"),

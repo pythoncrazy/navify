@@ -31,18 +31,22 @@ mod covers;
 mod edits;
 mod keys;
 mod layout;
+mod lyrics;
 mod menus;
 mod nav;
 mod palette;
 mod playback;
+mod playlist_view;
 mod queue;
 mod select;
 mod session;
+mod snapshot;
 mod window_state;
 
 pub use select::Selection;
-pub use {cache::*, catalog::*, covers::*, keys::*, queue::*, session::*};
-use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*, window_state::*};
+pub use {cache::*, catalog::*, covers::*, keys::*, lyrics::*, queue::*, session::*};
+use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*};
+use {playlist_view::*, snapshot::*, window_state::*};
 
 pub const ICON: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/navify.png");
 
@@ -247,8 +251,6 @@ pub struct App {
     player: Option<navify_audio::Player>,
     pub queue: Queue,
     pub source: Source,
-    pub index: usize,
-    pub shuffle: Option<Vec<u32>>,
     pub repeat: u8,
     pub playing: bool,
     loaded: bool,
@@ -309,8 +311,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
-        let cfg = Config::load();
+    pub fn new(cfg: Config) -> Self {
         let mut servers = cfg.servers.iter();
         let active = servers.find(|s| cfg.active.as_ref() == Some(&s.id));
         let session = active.cloned().map(Session::new);
@@ -338,7 +339,10 @@ impl App {
             player,
             volume: cfg.settings.volume,
             loud: cfg.settings.volume,
-            shuffle: cfg.settings.shuffle.then(Vec::new),
+            queue: Queue {
+                shuffle: cfg.settings.shuffle.then(Vec::new),
+                ..Queue::default()
+            },
             repeat: cfg.settings.repeat,
             cfg,
             history: History::new(&route),
@@ -348,7 +352,7 @@ impl App {
     }
 
     pub fn boot() -> (Self, Task<Message>) {
-        let mut app = Self::new();
+        let mut app = Self::new(Config::load());
         let env = |key| std::env::var(key).ok();
         let open = app.open(app.cfg.settings.start_min);
         let start = if app.session.is_some() {
@@ -386,7 +390,7 @@ impl App {
 
     pub(crate) fn persist(&mut self) -> Task<Message> {
         (self.cfg.settings.shuffle, self.cfg.settings.repeat) =
-            (self.shuffle.is_some(), self.repeat);
+            (self.queue.shuffled(), self.repeat);
         if let Some(s) = &self.session
             && let Some(saved) = self.cfg.servers.iter_mut().find(|v| v.id == s.server.id)
         {
@@ -584,7 +588,7 @@ impl App {
 
             Message::Play(songs, i, source, at) => {
                 let source = Source::new(source, "");
-                self.start(songs.into(), source, Some(i), self.shuffle.is_some(), at)
+                self.start(songs.into(), source, Some(i), self.queue.shuffled(), at)
             }
             Message::PlayPage(key, mode) => self.play_from(key, mode, None),
             Message::PlayAt(key, row) => self.play_from(key, 0, Some(row)),
@@ -596,7 +600,7 @@ impl App {
             Message::Toggle => self.toggle(),
             Message::Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
-                match self.index.checked_sub(1) {
+                match self.queue.index.checked_sub(1) {
                     Some(i) if !track || self.pos() <= RESTART_SECS => self.play_index(i, 0.0),
                     _ => self.seek(0.0),
                 }

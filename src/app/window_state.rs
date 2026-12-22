@@ -200,7 +200,7 @@ impl App {
         let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
         let queue_source = SavedQueue {
             hash: queue_hash(&self.queue),
-            order: self.shuffle.clone().unwrap_or_default(),
+            order: self.queue.shuffle.clone().unwrap_or_default(),
             page: self.source.page.clone(),
             name: self.source.name.clone(),
         };

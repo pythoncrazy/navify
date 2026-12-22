@@ -1,0 +1,251 @@
+use super::*;
+
+#[tokio::test]
+async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
+    let mut a = player_app();
+    let nav = |route: &str| Message::Nav(route.into());
+    send(
+        &mut a,
+        [nav("settings"), Message::LibraryMenu("liked".into())],
+    );
+    assert!(a.menu.is_none());
+    a.search.songs = Some("x".into());
+    let _ = a.update(Message::MenuClose);
+    assert!(a.search.songs.is_none());
+    let _ = a.update(Message::Panel(panel::ADD));
+    a.search.songs = Some("y".into());
+    let _ = a.update(Message::Panel(panel::ADD));
+    assert!(a.panel == 0 && a.search.songs.is_none());
+    a.selection.at = Some(("settings".into(), 1));
+    let _ = a.update(star(SONG, &["a"], true));
+    assert_eq!(a.selection.at, Some(("settings".into(), 1)));
+    a.full = true;
+    let _ = a.update(nav("liked"));
+    assert!(!a.full && a.route == "liked");
+    a.selection.at = Some(("liked".into(), 0));
+    let _ = a.update(star(SONG, &["a"], false));
+    assert!(a.selection.at.is_none());
+    assert!(matches!(crate::view::go("album", ""), Message::Noop));
+    put(&mut a, MIX, "Failed".to_string());
+    put_mix(&mut a, "");
+    a.hover = Some("lib:playlist:p".into());
+    let _ = a.update(nav(MIX));
+    assert!(a.pages.seeds.contains_key(MIX));
+    assert_eq!(a.hover.as_deref(), Some("lib:playlist:p"));
+    a.hover = Some("playlist:p#0".into());
+    let _ = a.update(nav("liked"));
+    assert!(a.hover.is_none());
+    (a.full, a.panel, a.search.library) = (true, panel::QUEUE, Some("a".into()));
+    let _ = a.update(Message::LogOut);
+    assert!(!a.full && a.panel == 0 && a.search.library.is_none());
+}
+
+#[test]
+fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
+    let mut a = test_app();
+    let by = |id| with(song(id), |v| v.artist_id = "ar".into());
+    (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Next(true));
+    assert!(!a.pages.is_loading("lyrics:b"));
+    let _ = a.update(Message::MenuClose);
+    assert!(!a.full && a.pages.is_loading("lyrics:b") && a.pages.is_loading("info:ar"));
+}
+
+#[test]
+fn a_panel_from_full_screen_shows_in_the_window() {
+    let mut a = test_app();
+    (a.queue, a.panel) = (songs("a").into(), panel::PLAYING);
+    for shown in [panel::PLAYING, panel::DEVICES] {
+        let _ = a.set_full(true);
+        let _ = a.update(Message::Panel(shown));
+        assert!(!a.full && a.panel == shown, "{shown} {}", a.panel);
+    }
+}
+
+#[test]
+fn a_link_to_the_shown_page_leaves_full_screen() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Nav(a.route.clone()));
+    assert!(!a.full);
+}
+
+#[test]
+fn the_full_screen_view_names_the_album_of_a_queue_with_no_source() {
+    let mut a = test_app();
+    let song = with(song("a"), |v| v.album = "Album A".into());
+    (a.queue, a.full) = (vec![song].into(), true);
+    assert!(window_ui(&a).find("Album A").is_ok());
+}
+
+#[test]
+fn fullscreen_and_transient_sizes_do_not_replace_the_window_size() {
+    let mut a = App::default();
+    a.cfg.settings.zoom = 1.25;
+    let sizes = [(960.0, 640.0), (1.0, 480.0)];
+    sizes
+        .into_iter()
+        .for_each(|(w, h)| drop(a.resized(w, h, false)));
+    assert_eq!(a.view_size(), (960.0, 640.0));
+    let _ = a.set_full(true);
+    let _ = a.resized(1600.0, 900.0, false);
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+    assert_eq!(a.cfg.settings.window, (1200.0, 800.0));
+    let _ = a.set_full(false);
+    assert_eq!(a.view_size(), (960.0, 640.0));
+}
+
+#[test]
+fn a_maximized_window_keeps_the_normal_size() {
+    let mut a = App::default();
+    let _ = a.resized(960.0, 640.0, false);
+    let _ = a.resized(1600.0, 900.0, true);
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+    assert_eq!(a.cfg.settings.window, (960.0, 640.0));
+    assert!(a.cfg.settings.maximized);
+    let _ = a.resized(960.0, 640.0, false);
+    assert_eq!(a.view_size(), (960.0, 640.0));
+    assert!(!a.cfg.settings.maximized);
+}
+
+#[tokio::test]
+async fn a_maximized_window_keeps_its_size_after_the_tray_hides_it() {
+    let mut a = App::default();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    let _ = a.resized(960.0, 640.0, false);
+    let _ = a.resized(1600.0, 900.0, true);
+    let _ = a.hide();
+    let _ = a.show_window();
+    assert_eq!(a.view_size(), (1600.0, 900.0));
+}
+
+#[tokio::test]
+async fn the_now_playing_panel_loads_the_new_song_after_the_tray_hides_full_screen() {
+    let mut a = test_app();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    (a.queue, a.panel) = (songs("ab").into(), panel::PLAYING);
+    let _ = a.set_full(true);
+    let _ = a.update(Message::Next(true));
+    let _ = a.hide();
+    assert!(!a.full && a.pages.is_loading("lyrics:b"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_window_shows_when_the_tray_host_stops() {
+    let mut a = App::default();
+    (a.cfg.settings.tray, a.tray_host) = (true, true);
+    send(&mut a, [Message::ShowWindow, Message::CloseWindow]);
+    assert!(a.hidden);
+    send(&mut a, [task(|a| a.tray_host_changed(false))]);
+    assert!(!a.hidden && !a.tray_host);
+}
+
+#[test]
+fn a_late_window_event_cannot_change_a_new_window() {
+    let mut a = App::default();
+    let old = window::Id::unique();
+    let _ = a.update(Message::ShowWindow);
+    let size = a.view_size();
+    let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
+    send(
+        &mut a,
+        [Message::Window(old, resize), Message::Minimized(old)],
+    );
+    assert_eq!(a.view_size(), size);
+    assert!(!a.hidden);
+}
+
+#[test]
+fn the_full_screen_cover_stays_square_in_a_small_window() {
+    let mut a = small_app(1.5);
+    (a.queue, a.full) = (songs("a").into(), true);
+    let mut ui = window_ui(&a);
+    let glyph = ui.find(crate::theme::icon::MUSIC.to_string());
+    let glyph = glyph.expect("the cover glyph").bounds();
+    let mut cover: Option<iced::Rectangle> = None;
+    let _ = ui.find(|found: Candidate<'_>| {
+        if let Candidate::Container { bounds, .. } = found
+            && bounds.contains(glyph.center())
+            && cover.is_none_or(|c| bounds.width * bounds.height < c.width * c.height)
+        {
+            cover = Some(bounds);
+        }
+        None::<()>
+    });
+    let cover = cover.expect("the cover");
+    assert_eq!(cover.width.round(), cover.height.round(), "{cover:?}");
+}
+
+#[test]
+fn a_long_source_name_stays_on_one_line_in_full_screen() {
+    let mut a = test_app();
+    (a.queue, a.full) = (songs("a").into(), true);
+    a.source.name = "Words of a long playlist name ".repeat(12);
+    let mut ui = window_ui(&a);
+    let (_, at) = text_with(&mut ui, "Words");
+    assert!(at.height < 2.0 * 14.0, "{at:?}");
+}
+
+#[tokio::test]
+async fn full_screen_ends_when_the_window_manager_ends_it() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let _ = a.set_full(true);
+    let _ = a.resized(1600.0, 900.0, false);
+    for mode in [window::Mode::Fullscreen, window::Mode::Windowed] {
+        let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
+        let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("a task");
+        while let Some(action) = actions.next().await {
+            match action {
+                Action::Window(W::GetMode(_, reply)) => drop(reply.send(mode)),
+                Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+                Action::Output(m) => drop(a.update(m)),
+                _ => {}
+            }
+        }
+        assert_eq!(a.full, mode == window::Mode::Fullscreen);
+    }
+    assert_eq!(a.cfg.settings.window, (900.0, 600.0));
+}
+
+#[tokio::test]
+async fn a_late_reply_for_an_old_window_size_does_not_change_the_size() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let mut resize = |height| {
+        let resize = window::Event::Resized(iced::Size::new(1280.0, height));
+        into_stream(a.update(Message::Window(id, resize))).expect("a task")
+    };
+    let (old, new) = (resize(799.0), resize(800.0));
+    let mut actions = new.chain(old);
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMode(_, reply)) => drop(reply.send(window::Mode::Windowed)),
+            Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert_eq!(a.view_size(), (1280.0, 800.0));
+}
+
+#[test]
+fn a_hidden_now_playing_panel_loads_the_artist_info_when_it_shows() {
+    let mut a = test_app();
+    let by = |id| with(song(id), |v| v.artist_id = "ar".into());
+    (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
+    let _ = a.resized(500.0, 800.0, false);
+    let _ = a.update(Message::Next(true));
+    assert!(a.side() == 0 && !a.pages.is_loading("info:ar"));
+    assert!(!a.pages.is_loading("lyrics:b"));
+    let _ = a.update(task(|a| a.resized(1600.0, 900.0, false)));
+    assert!(a.side() == panel::PLAYING && a.pages.is_loading("info:ar"));
+    assert!(a.pages.is_loading("lyrics:b"));
+}
