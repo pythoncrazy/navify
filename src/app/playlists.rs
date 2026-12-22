@@ -125,15 +125,18 @@ impl App {
         let (earlier, undos) = edit.unwrap_or_default();
         let leave = (self.route == route).then(|| self.nav("home".into()));
         self.history.remove(&route);
+        let pid = id.clone();
         let delete = |s: Session| async move {
             let failed = match earlier {
                 Some(earlier) => earlier.await.map_or(Some(0), |done| Some(done.err()?.0)),
                 None => None,
             };
-            anyhow::Ok((failed, s.playlist_delete(&id).await))
+            anyhow::Ok((failed, s.playlist_delete(&pid).await))
         };
-        let sent = self.write(delete, |a, result| {
-            let Ok((failed, Err(e))) = result else {
+        let sent = self.write(delete, move |a, result| {
+            let (failed, result) = result.ok()?;
+            let Err(e) = result else {
+                a.edit::<Lists>("lists", |lists| drop(lists.remove(&id)));
                 return None;
             };
             let note = a.toast(&format!("Could not delete the playlist. {e}"));
@@ -261,6 +264,7 @@ impl App {
             let load = |s: Session| async move { s.playlist(&pid).await };
             let step = self.edits.playlist_steps;
             return self.call(load, "Could not add the songs.", move |a, page| {
+                a.playlist(&id)?;
                 let key = format!("playlist:{id}");
                 if a.edits.playlists.contains_key(&key) {
                     if a.playlist_ids(&id).is_none() {
