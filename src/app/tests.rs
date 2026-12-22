@@ -185,7 +185,7 @@ fn server_app(url: String, native: bool) -> App {
 }
 
 fn put(a: &mut App, key: &str, page: impl Any + Send + Sync) {
-    a.cache.insert(key.into(), (Instant::now(), Arc::new(page)));
+    a.pages.put(key.into(), Arc::new(page));
 }
 
 fn put_mix(a: &mut App, changed: &str) {
@@ -282,7 +282,7 @@ async fn drain_all(a: &mut App, task: impl Into<Effect>, done: impl Fn(&App) -> 
 
 async fn load(a: &mut App, key: &str) {
     let task = a.request(key, 0);
-    drain(a, task, |a| a.cache.contains_key(key)).await;
+    drain(a, task, |a| a.pages.cache.contains_key(key)).await;
 }
 
 fn serve(reply: impl Fn(&str) -> (&'static str, String) + Send + Clone + 'static) -> String {
@@ -555,8 +555,8 @@ async fn a_canceled_edit_releases_the_playlist() {
     let edit = |a: &mut App| a.change_rows("p".into(), vec!["s".into()], Vec::new());
     drop(edit(&mut a));
     let t = edit(&mut a);
-    drain(&mut a, t, |a| a.dirty.is_empty()).await;
-    assert!(a.dirty.is_empty());
+    drain(&mut a, t, |a| a.edits.playlists.is_empty()).await;
+    assert!(a.edits.playlists.is_empty());
     let (_, note) = a.toast.expect("a note");
     assert!(note.contains("earlier playlist change"));
 }
@@ -580,17 +580,17 @@ async fn a_partly_known_add_keeps_the_server_rows() {
 async fn a_failed_rename_restores_the_queue_name() {
     let mut a = test_app();
     put_mix(&mut a, "v1");
-    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
     let t = a.update(Message::EditPlaylist(
         "p".into(),
         "New".into(),
         String::new(),
         false,
     ));
-    assert_eq!(a.queue_name, "New");
-    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    assert_eq!(a.source.name, "New");
+    drain(&mut a, t, |a| a.edits.playlists.is_empty()).await;
     assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
-    assert_eq!(a.queue_name, "Mix");
+    assert_eq!(a.source.name, "Mix");
 }
 
 #[tokio::test]
@@ -601,14 +601,14 @@ async fn a_failed_change_after_a_rename_keeps_the_new_name() {
     });
     let mut a = server_app(url, false);
     put_mix(&mut a, "v1");
-    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
     let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
     let first = a.update(rename);
     let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
     let t = batch![first, add];
-    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    drain(&mut a, t, |a| a.edits.playlists.is_empty()).await;
     assert_eq!(a.playlist("p").map(|p| &*p.name), Some("New"));
-    assert_eq!(a.queue_name, "New");
+    assert_eq!(a.source.name, "New");
 }
 
 #[tokio::test]
@@ -616,10 +616,10 @@ async fn a_read_from_before_a_playlist_edit_cannot_replace_it() {
     let mut a = test_app();
     let _ = a.request(MIX, 0);
     let _ = a.change_rows("p".into(), vec!["s".into()], Vec::new());
-    a.dirty.clear();
+    a.edits.playlists.clear();
     loaded(&mut a, MIX, (Playlist::default(), Vec::<Song>::new()));
-    assert!(!a.cache.contains_key(MIX));
-    assert!(a.pending.contains("playlist:p#0"));
+    assert!(!a.pages.cache.contains_key(MIX));
+    assert!(a.pages.is_loading("playlist:p"));
 }
 
 #[tokio::test]
@@ -638,9 +638,9 @@ async fn a_remove_from_an_old_playlist_page_checks_the_server_order() {
     put(&mut a, MIX, (playlist("p", "v1"), songs("abc")));
     let _ = a.update(Message::Nav(MIX.into()));
     let old = Instant::now().checked_sub(STALE + Duration::from_secs(1));
-    a.cache.get_mut(MIX).expect("the playlist").0 = old.expect("an old time");
+    a.pages.cache.get_mut(MIX).expect("the playlist").at = old.expect("an old time");
     let t = a.update(task(|a| a.remove_rows(vec![0])));
-    drain(&mut a, t, |a| a.dirty.is_empty()).await;
+    drain(&mut a, t, |a| a.edits.playlists.is_empty()).await;
     assert_eq!(*asked.lock().expect("a log"), ["getPlaylist"]);
     assert_eq!(rows(&a, MIX), "abc");
     let (_, note) = a.toast.expect("a note");
@@ -680,9 +680,9 @@ async fn failed_scrobbles_do_not_count() {
     let _ = a.update(Message::Play(songs("a"), 0, "t".into(), 0.0));
     a.listening.heard = 60.0;
     let sent = a.listen(false);
-    assert_eq!(a.plays["a"], 1);
+    assert_eq!(a.edits.plays["a"], 1);
     drain(&mut a, sent, |_| false).await;
-    assert!(a.toast.is_some() && a.plays["a"] == 0);
+    assert!(a.toast.is_some() && a.edits.plays["a"] == 0);
 }
 
 #[tokio::test]
@@ -721,7 +721,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     let list = a.songs_of(MIX).expect("playlist").0;
     assert!(std::ptr::eq(&a.queue[2], list.at(2)));
     assert!(a.queue.is_row(2, &list, 2) && !a.queue.is_row(2, &list, 1));
-    assert_eq!((a.index, a.queue_name.as_str()), (2, "Mix"));
+    assert_eq!((a.index, a.source.name.as_str()), (2, "Mix"));
     assert_eq!(
         rows(send(&mut a, [task(|a| a.remove_rows(vec![0]))]), MIX).len(),
         2
@@ -819,16 +819,16 @@ async fn a_loaded_list_goes_to_the_queue_without_a_request() {
     send(&mut a, [Message::PlayPage("search:x".into(), 2)]);
     assert_eq!(queue(&a), "abc");
     let _ = a.update(task(|a| a.add_page("search:x".into(), "p1".into())));
-    assert!(a.dirty.contains_key("playlist:p1"));
+    assert!(a.edits.playlists.contains_key("playlist:p1"));
     let public = task(|a| a.edit_info("p1".into(), "n".into(), String::new(), true));
     let _ = a.update(public);
-    assert_eq!(a.dirty["playlist:p1"].cover_checks, 3);
+    assert_eq!(a.edits.playlists["playlist:p1"].cover_checks, 3);
 }
 
 #[tokio::test]
 async fn add_to_playlist_adds_all_songs_of_a_filtered_playlist() {
     let mut a = index_app();
-    let find = act(|a| (a.playlist_search, a.playlist_sort) = (Some("a".into()), 17));
+    let find = act(|a| (a.search.page, a.playlist_sort) = (Some("a".into()), 17));
     assert_eq!(
         rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
         "bb"
@@ -844,18 +844,18 @@ async fn add_to_playlist_adds_all_songs_of_a_filtered_playlist() {
 async fn library_loads_keep_the_playlists_that_did_not_change() {
     let mut a = index_app();
     assert_eq!(rows(send(&mut a, [Message::Nav(MIX.into())]), MIX), "bab");
-    let old = a.cache[MIX].1.clone();
-    a.selection = Some((MIX.into(), 2));
-    a.picked.insert(2);
+    let old = a.pages.cache[MIX].page.clone();
+    a.selection.at = Some((MIX.into(), 2));
+    a.selection.rows.insert(2);
     let same = a.data::<Lib>("lib").expect("library").clone();
     loaded(&mut a, "lib", same.clone());
-    assert!(Arc::ptr_eq(&old, &a.cache[MIX].1));
-    assert!(a.picked.contains(&2));
+    assert!(Arc::ptr_eq(&old, &a.pages.cache[MIX].page));
+    assert!(a.selection.rows.contains(&2));
     loaded(&mut a, "lib", lib(vec![playlist("p", "v2")], vec![]));
-    assert!(a.stale.contains(MIX) && a.pending.contains("playlist:p#0"));
-    assert!(a.picked.contains(&2));
-    a.pending.remove("playlist:p#0");
-    a.asked.remove(MIX);
+    assert!(a.pages.cache[MIX].stale && a.pages.is_loading("playlist:p"));
+    assert!(a.selection.rows.contains(&2));
+    a.pages.pending.remove("playlist:p#0");
+    a.pages.asked.remove(MIX);
     loaded(&mut a, "lib", same);
     let dest = playlist("dest", "");
     a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
@@ -864,12 +864,12 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
     let p = a.playlist("dest").expect("destination");
     assert_eq!((p.song_count, p.duration), (3, 180.0));
     let key = "playlist:dest";
-    assert!(!a.cache.contains_key(key) && !a.dirty[key].reload);
+    assert!(!a.pages.cache.contains_key(key) && !a.edits.playlists[key].reload);
     put(&mut a, key, (dest, Vec::<Song>::new()));
     assert_eq!(rows(send(&mut a, [copy()]), key), "bab");
-    let old = a.cache[MIX].1.clone();
+    let old = a.pages.cache[MIX].page.clone();
     drop(a.refresh_pages(true));
-    assert!(!Arc::ptr_eq(&old, &a.cache[MIX].1));
+    assert!(!Arc::ptr_eq(&old, &a.pages.cache[MIX].page));
 }
 
 #[tokio::test]
@@ -880,7 +880,7 @@ async fn the_index_answers_searches_and_keeps_likes() {
     let _ = a.type_search("Z".into(), 1, false);
     let found = crate::pages::add_songs(&a).next().expect("local match");
     assert_eq!(&*found.id, "a");
-    assert!(!a.pending.contains("search:Z#0"));
+    assert!(!a.pages.is_loading("search:Z"));
     let _ = a.type_search("Z".into(), 0, false);
     assert_eq!(a.route, "search:Z");
     loaded(&mut a, "search:Z", Trio::default());
@@ -891,7 +891,7 @@ async fn the_index_answers_searches_and_keeps_likes() {
     assert!(a.data::<Trio>("search:z").is_some(), "quick search");
     let current = a.current_song().expect("playing").clone();
     let id = current.id.clone();
-    a.stars[SONG].insert(id.clone(), false);
+    a.edits.stars[SONG].insert(id.clone(), false);
     loaded(&mut a, "lib", lib(vec![], vec![current]));
     let track = a.current_song().expect("playing");
     assert!(a.star_state(SONG, &id).unwrap_or(track.starred));
@@ -937,7 +937,7 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
         let all = Task::batch(toggles.into_iter().chain(rates));
         drain(&mut a, all, |_| false).await;
         assert_eq!(a.star_state(SONG, id).unwrap_or(!on), !on);
-        assert!(a.ratings.is_empty() && a.busy.is_empty());
+        assert!(a.edits.ratings.is_empty() && a.edits.items.is_empty());
     }
 }
 
@@ -1018,13 +1018,13 @@ async fn the_add_panel_shows_the_play_history_and_a_note_for_no_match() {
     put(&mut a, MIX, (playlist("p", ""), songs("abc")));
     let _ = a.nav(MIX.into());
     let _ = a.update(Message::Panel(panel::ADD));
-    assert!(a.pending.contains("songs:recent#0"));
+    assert!(a.pages.is_loading("songs:recent"));
     loaded(&mut a, "songs:recent", (songs("xy"), 2usize));
     assert_eq!(ids(crate::pages::add_songs(&a)), "xy");
     let mut ui = window_ui(&a);
     assert!(ui.find("Recently played").is_ok() && ui.find("No songs match your search.").is_err());
     drop(ui);
-    a.song_finder = Some("zzz".into());
+    a.search.songs = Some("zzz".into());
     put(&mut a, "search:zzz", Trio::default());
     let mut ui = window_ui(&a);
     assert!(ui.find("No songs match your search.").is_ok());
@@ -1062,7 +1062,7 @@ async fn failed_playlist_changes_keep_the_library() {
     ] {
         let mut a = playlist_app(().into());
         let t = a.update(m);
-        drain(&mut a, t, |a| a.writes == 0).await;
+        drain(&mut a, t, |a| a.edits.writes == 0).await;
         let l = a.data::<Lib>("lib").expect("the library");
         assert!(l.playlists.iter().map(|p| p.name.as_str()).eq(["Mix"]));
         assert_eq!(rows(&a, MIX), "abc");
@@ -1088,10 +1088,10 @@ async fn a_library_load_keeps_unchanged_playlists_without_an_index() {
         put(&mut a, MIX, (playlist("p", changed), songs("a")));
         let _ = a.update(Message::Nav(MIX.into()));
         load(&mut a, changed);
-        assert!(a.cache.contains_key(MIX), "{changed}");
-        assert_eq!(a.pending.remove("playlist:p#0"), again);
+        assert!(a.pages.cache.contains_key(MIX), "{changed}");
+        assert_eq!(a.pages.pending.remove("playlist:p#0"), again);
         load(&mut a, "v2");
-        assert!(a.stale.contains(MIX) && a.pending.remove("playlist:p#0"));
+        assert!(a.pages.cache[MIX].stale && a.pages.pending.remove("playlist:p#0"));
     }
 }
 
@@ -1289,7 +1289,7 @@ async fn a_late_expired_reply_after_a_failed_login_causes_no_new_login() {
         a.renew_session("songs:frequent".into(), Instant::now())
             .is_some()
     );
-    assert!(a.renewal.keys.is_empty() && a.pending.contains("songs:frequent#0"));
+    assert!(a.renewal.keys.is_empty() && a.pages.is_loading("songs:frequent"));
 }
 
 #[tokio::test]
@@ -1298,7 +1298,7 @@ async fn a_late_expired_reply_after_a_new_login_keeps_the_native_api() {
     let sent = Instant::now() - Duration::from_millis(1);
     a.renewal.last = Some(Instant::now());
     let t = a.renew_session("lib".into(), sent);
-    assert!(a.pending.contains("lib#0"), "{:?}", a.pending);
+    assert!(a.pages.is_loading("lib"), "{:?}", a.pages.pending);
     drop(t);
     assert!(a.session.as_ref().is_some_and(|s| s.server.native) && a.toast.is_none());
 }
@@ -1317,7 +1317,7 @@ fn quick_search_folds_the_playlist_names() {
     let cafe = with(playlist("p", "v1"), |v| v.name = "Café Jazz".into());
     put(&mut a, "lib", lib(vec![cafe], vec![]));
     put(&mut a, "search:cafe", Trio::default());
-    a.quick_text = Some("cafe".into());
+    a.search.quick = Some("cafe".into());
     let (found, _) = crate::pages::quick(&a);
     assert_eq!(found.first().map(|f| f.name), Some("Café Jazz"));
 }
@@ -1327,8 +1327,8 @@ fn a_second_open_of_the_search_page_adds_no_history() {
     let mut a = test_app();
     let open = |route: &str| Message::Nav(route.into());
     send(&mut a, [open("home"), open("search")]);
-    let history = a.history.clone();
-    assert_eq!(&send(&mut a, [open("search")]).history, &history);
+    let history = a.history.routes.clone();
+    assert_eq!(&send(&mut a, [open("search")]).history.routes, &history);
 }
 
 #[tokio::test]
@@ -1395,7 +1395,7 @@ async fn a_restart_keeps_the_source_of_the_queue() {
         let mut a = server_app(serve(reply(queue)), false);
         a.cfg.settings.queue_sync = true;
         a.queue = songs("abc").into();
-        (a.queue_page, a.queue_name) = ("songs".into(), "Songs".into());
+        (a.source.page, a.source.name) = ("songs".into(), "Songs".into());
         let save = a.save();
         let saved = |_: &App| {
             let order = super::cache::read_snapshot::<SavedQueue>("order", "x", 1);
@@ -1405,7 +1405,7 @@ async fn a_restart_keeps_the_source_of_the_queue() {
         a.reset_queue();
         let restore = a.restore();
         drain(&mut a, restore, |a| !a.queue.is_empty()).await;
-        assert_eq!((a.queue_page.as_str(), a.queue_name.as_str()), source);
+        assert_eq!((a.source.page.as_str(), a.source.name.as_str()), source);
         assert_eq!((a.index, playing(&a), a.shuffle.as_ref()), (1, "b", None));
     }
 }
@@ -1425,7 +1425,7 @@ async fn the_lyrics_stay_on_disk_after_a_restart() {
     let saved = |_: &App| super::cache::load_pages("x").filter(|p| p.contains_key("lyrics:e"));
     drain(&mut a, save, |a| saved(a).is_some()).await;
     let pages = saved(&a).expect("saved pages");
-    let (_, page) = &pages["lyrics:e"];
+    let page = &pages["lyrics:e"].page;
     let saved = page
         .downcast_ref::<Vec<crate::api::Lyrics>>()
         .expect("lyrics");
@@ -1471,7 +1471,7 @@ async fn a_row_of_an_album_that_loads_plays_from_that_row() {
     let tracks = vec![track("a", 1), track("b", 2), track("c", 3)];
     a.catalog = catalog(item(json!([{"id": "x"}])), tracks);
     let _ = a.update(Message::Nav("album:x".into()));
-    assert!(a.seeds.contains_key("album:x") && !a.cache.contains_key("album:x"));
+    assert!(a.pages.seeds.contains_key("album:x") && !a.pages.cache.contains_key("album:x"));
     let _ = a.update(Message::PlayAt("album:x".into(), 1));
     assert_eq!(playing(&a), "b");
 }
@@ -1480,7 +1480,7 @@ async fn a_row_of_an_album_that_loads_plays_from_that_row() {
 fn quick_search_loads_the_home_data_again_after_a_trim() {
     let mut a = test_app();
     let _ = a.update(key("C+K"));
-    assert!(a.quick_text.is_some() && a.pending.contains("home#0"));
+    assert!(a.search.quick.is_some() && a.pages.is_loading("home"));
 }
 
 #[test]
@@ -1527,18 +1527,18 @@ fn page_navigation_keeps_rows_and_artist_data() {
     let (rows, _) = a.data::<Page<Album>>("albums").expect("merged page");
     assert!(rows.len() == 150 && &*rows[120].id == "120");
     let _ = a.update(Message::Nav("album:120".into()));
-    assert!(a.seeds.contains_key("album:120"));
+    assert!(a.pages.seeds.contains_key("album:120"));
     let _ = a.update(Message::Nav("search:long".into()));
-    assert!(a.seeds.is_empty());
-    assert_eq!(a.search_text, "long");
+    assert!(a.pages.seeds.is_empty());
+    assert_eq!(a.search.text, "long");
     let _ = a.update(task(|a| a.search(String::new())));
     assert_eq!(a.route, "search");
     let _ = a.update(Message::Back);
-    assert!(a.search_text.is_empty());
+    assert!(a.search.text.is_empty());
     let artist = |mbid| item::<Artist>(json!({"id": "ar1", "mbzArtistId": mbid}));
     loaded(&mut a, "artists", (vec![artist("m1")], 1usize));
     let _ = a.update(Message::Nav("artist:ar1".into()));
-    assert!(a.pending.contains("banner:mb:m1#0") && banner(&a) == Some(String::new()));
+    assert!(a.pages.is_loading("banner:mb:m1") && banner(&a) == Some(String::new()));
     loaded(&mut a, "artist:ar1", (artist(""), Vec::<Album>::new()));
     let known = a.find_artist("ar1").expect("the artist");
     assert_eq!(known.music_brainz_id, "m1");
@@ -1548,7 +1548,7 @@ fn page_navigation_keeps_rows_and_artist_data() {
         &mut a,
         ["home", "artist:ar1"].map(|route| Message::Nav(route.into())),
     );
-    assert!(!a.pending.contains("banner:mb:m1#0"));
+    assert!(!a.pages.is_loading("banner:mb:m1"));
 }
 
 #[tokio::test]
@@ -1642,18 +1642,18 @@ async fn log_out_clears_the_play_state() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let _ = a.update(Message::Toggle);
     }
-    assert!(!a.pending.contains("lyrics:b#0"));
+    assert!(!a.pages.is_loading("lyrics:b"));
     let _ = a.update(Message::Panel(panel::PLAYING));
-    assert!(a.pending.contains("lyrics:b#0"));
-    assert_eq!(a.plays.get("b"), Some(&6));
-    (a.queue_page, a.queue_drag) = ("album:a1".into(), Some((1, 2)));
+    assert!(a.pages.is_loading("lyrics:b"));
+    assert_eq!(a.edits.plays.get("b"), Some(&6));
+    (a.source.page, a.queue_drag) = ("album:a1".into(), Some((1, 2)));
     let _ = a.clear_queue();
-    assert!(a.queue_page.is_empty() && a.queue_name.is_empty() && a.queue_drag.is_none());
+    assert!(a.source.page.is_empty() && a.source.name.is_empty() && a.queue_drag.is_none());
     let _ = a.update(Message::Shuffle);
-    a.stars[SONG].insert("a".into(), true);
+    a.edits.stars[SONG].insert("a".into(), true);
     let _ = a.update(Message::LogOut);
-    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.stars[SONG].is_empty());
-    assert!(a.plays.is_empty());
+    assert!(a.queue.is_empty() && a.shuffle == Some(Vec::new()) && a.edits.stars[SONG].is_empty());
+    assert!(a.edits.plays.is_empty());
     assert!(a.current_song().is_none() && a.route == "login");
     let _ = a.update(key("C+,"));
     assert_eq!(a.route, "login");
@@ -1675,14 +1675,14 @@ async fn playlist_search_and_sort_keep_the_server_order() {
     );
     a.cfg.settings.play_mode = 3;
     assert_eq!(queue(send(&mut a, [play(2)])), "acbc");
-    let find = act(|a| a.playlist_search = Some("B".into()));
+    let find = act(|a| a.search.page = Some("B".into()));
     send(&mut a, [find, key("C+A"), key("Delete")]);
     let (p, left) = a.data::<PlaylistPage>(MIX).expect("playlist");
     assert_eq!(ids(left), "ca");
     assert_eq!((p.song_count, p.duration), (2, 120.0));
-    a.library_search = Some("P".into());
+    a.search.library = Some("P".into());
     let _ = a.update(Message::MenuClose);
-    assert!(a.playlist_search.is_none() && a.library_search.is_none());
+    assert!(a.search.page.is_none() && a.search.library.is_none());
 }
 
 #[tokio::test]
@@ -1700,7 +1700,7 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
     assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))) && playing(&a) == "c");
     let _ = a.update(Message::Confirm);
     assert!(a.modal.is_none() && playing(&a) == "a");
-    a.selection = Some(("album:gone".into(), 3));
+    a.selection.at = Some(("album:gone".into(), 3));
     let queue = queue_message(Vec::new(), false);
     send(&mut a, [Message::Arrow(false, Modifiers::empty()), queue]);
     assert!(a.toast.is_none());
@@ -1710,9 +1710,9 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
         "folder:f1",
         ("F".to_string(), vec![folder, song("s1")]),
     );
-    a.selection = Some(("folder:f1".into(), 1));
+    a.selection.at = Some(("folder:f1".into(), 1));
     let _ = a.update(Message::Arrow(true, Modifiers::empty()));
-    assert_eq!(a.selection.as_ref().map(|s| s.1), Some(1));
+    assert_eq!(a.selection.at.as_ref().map(|s| s.1), Some(1));
     let _ = a.update(Message::PlayAt("folder:f1".into(), 0));
     assert!(a.modal.is_none() && a.toast.is_none() && playing(&a) == "a");
     let _ = a.update(Message::Seek(99.0));
@@ -1740,13 +1740,13 @@ async fn queue_and_pages_stay_in_order() {
     let _ = a.update(Message::Nav("albums".into()));
     let page = |rows| (albums(rows), 300usize);
     loaded(&mut a, "albums", page(0..100));
-    a.selection = Some(("albums".into(), 5));
-    let old = a.cache["albums"].1.clone();
+    a.selection.at = Some(("albums".into(), 5));
+    let old = a.pages.cache["albums"].page.clone();
     loaded_at(&mut a, "albums", 100, page(100..200));
     loaded_at(&mut a, "albums", 100, page(100..200));
     let rows = |a: &App| a.data::<Page<Album>>("albums").expect("pages").0.clone();
     assert!(rows(&a).len() == 200 && &*rows(&a)[150].id == "150");
-    assert_eq!(a.selection, Some(("albums".into(), 5)));
+    assert_eq!(a.selection.at, Some(("albums".into(), 5)));
     let (old, _) = old.downcast_ref::<Page<Album>>().expect("old page");
     assert_eq!(old.len(), 100);
     let mut first = page(0..100);
@@ -1769,35 +1769,35 @@ async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
         [nav("settings"), Message::LibraryMenu("liked".into())],
     );
     assert!(a.menu.is_none());
-    a.song_finder = Some("x".into());
+    a.search.songs = Some("x".into());
     let _ = a.update(Message::MenuClose);
-    assert!(a.song_finder.is_none());
+    assert!(a.search.songs.is_none());
     let _ = a.update(Message::Panel(panel::ADD));
-    a.song_finder = Some("y".into());
+    a.search.songs = Some("y".into());
     let _ = a.update(Message::Panel(panel::ADD));
-    assert!(a.panel == 0 && a.song_finder.is_none());
-    a.selection = Some(("settings".into(), 1));
+    assert!(a.panel == 0 && a.search.songs.is_none());
+    a.selection.at = Some(("settings".into(), 1));
     let _ = a.update(star(SONG, &["a"], true));
-    assert_eq!(a.selection, Some(("settings".into(), 1)));
+    assert_eq!(a.selection.at, Some(("settings".into(), 1)));
     a.full = true;
     let _ = a.update(nav("liked"));
     assert!(!a.full && a.route == "liked");
-    a.selection = Some(("liked".into(), 0));
+    a.selection.at = Some(("liked".into(), 0));
     let _ = a.update(star(SONG, &["a"], false));
-    assert!(a.selection.is_none());
+    assert!(a.selection.at.is_none());
     assert!(matches!(crate::view::go("album", ""), Message::Noop));
     put(&mut a, MIX, "Failed".to_string());
     put_mix(&mut a, "");
     a.hover = Some("lib:playlist:p".into());
     let _ = a.update(nav(MIX));
-    assert!(a.seeds.contains_key(MIX));
+    assert!(a.pages.seeds.contains_key(MIX));
     assert_eq!(a.hover.as_deref(), Some("lib:playlist:p"));
     a.hover = Some("playlist:p#0".into());
     let _ = a.update(nav("liked"));
     assert!(a.hover.is_none());
-    (a.full, a.panel, a.library_search) = (true, panel::QUEUE, Some("a".into()));
+    (a.full, a.panel, a.search.library) = (true, panel::QUEUE, Some("a".into()));
     let _ = a.update(Message::LogOut);
-    assert!(!a.full && a.panel == 0 && a.library_search.is_none());
+    assert!(!a.full && a.panel == 0 && a.search.library.is_none());
 }
 
 #[test]
@@ -1931,9 +1931,9 @@ fn the_now_playing_panel_loads_the_new_song_after_full_screen() {
     (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
     let _ = a.set_full(true);
     let _ = a.update(Message::Next(true));
-    assert!(!a.pending.contains("lyrics:b#0"));
+    assert!(!a.pages.is_loading("lyrics:b"));
     let _ = a.update(Message::MenuClose);
-    assert!(!a.full && a.pending.contains("lyrics:b#0") && a.pending.contains("info:ar#0"));
+    assert!(!a.full && a.pages.is_loading("lyrics:b") && a.pages.is_loading("info:ar"));
 }
 
 #[test]
@@ -2042,7 +2042,7 @@ async fn the_now_playing_panel_loads_the_new_song_after_the_tray_hides_full_scre
     let _ = a.set_full(true);
     let _ = a.update(Message::Next(true));
     let _ = a.hide();
-    assert!(!a.full && a.pending.contains("lyrics:b#0"));
+    assert!(!a.full && a.pages.is_loading("lyrics:b"));
 }
 
 #[cfg(target_os = "linux")]
@@ -2104,11 +2104,11 @@ fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
     for n in 0..100 {
         loaded(&mut a, &format!("search:{n:02}"), Trio::default());
     }
-    assert_eq!(a.cache.len(), KEEP);
+    assert_eq!(a.pages.cache.len(), KEEP);
     for key in ["lib", "album:a", "songs:recent", "search:99"] {
-        assert!(a.cache.contains_key(key));
+        assert!(a.pages.cache.contains_key(key));
     }
-    assert!(!a.cache.contains_key("search:00"));
+    assert!(!a.pages.cache.contains_key("search:00"));
 }
 
 #[tokio::test]
@@ -2117,9 +2117,9 @@ async fn playback_does_not_count_a_track_before_it_starts() {
     a.cfg.settings.crossfade_secs = 12.0;
     let short = item(json!({"id": "short", "duration": 3}));
     let _ = a.update(play(vec![short]));
-    assert!(!a.plays.contains_key("short"));
+    assert!(!a.edits.plays.contains_key("short"));
     let _ = a.clear_queue();
-    assert!(a.plays.is_empty());
+    assert!(a.edits.plays.is_empty());
 }
 
 #[test]
@@ -2127,9 +2127,9 @@ fn batch_likes_keep_order_counts_and_shared_snapshots() {
     let mut a = test_app();
     loaded(&mut a, "songs", (songs("abc"), 3usize));
     loaded(&mut a, "lib", Lib::default());
-    assert!(a.cache.contains_key("songs"));
+    assert!(a.pages.cache.contains_key("songs"));
     let _ = a.update(Message::Nav("liked".into()));
-    let old = a.cache["lib"].1.clone();
+    let old = a.pages.cache["lib"].page.clone();
     let likes = [(&["a", "b", "a", "c"][..], true), (&["b"], false)];
     send(&mut a, likes.map(|(ids, on)| star(SONG, ids, on)));
     let old = old.downcast_ref::<Lib>().expect("snapshot");
@@ -2182,10 +2182,10 @@ fn a_like_on_liked_songs_clears_the_selection() {
     let liked = with(song("a"), |v| v.starred = true);
     loaded(&mut a, "lib", lib(vec![], vec![liked]));
     let _ = a.update(Message::Nav("liked".into()));
-    a.pick("liked".into(), 0, Modifiers::empty());
+    a.selection.pick("liked".into(), 0, Modifiers::empty());
     send(&mut a, [star(SONG, &["b"], true)]);
     assert_eq!(rows(&a, "liked"), "ba");
-    assert!(a.selection.is_none() && a.picked.is_empty());
+    assert!(a.selection.at.is_none() && a.selection.rows.is_empty());
 }
 
 #[test]
@@ -2199,10 +2199,10 @@ fn select_all_on_an_artist_page_picks_only_the_shown_songs() {
     loaded(&mut a, "artist:x", (artist, Vec::<Album>::new()));
     loaded(&mut a, "top:x", songs("abcdefghijkl"));
     send(&mut a, [Message::Nav("artist:x".into()), key("C+A")]);
-    assert_eq!(a.picked.len(), 5);
-    a.popular_all = true;
+    assert_eq!(a.selection.rows.len(), 5);
+    a.artist.popular_all = true;
     send(&mut a, [key("C+A")]);
-    assert_eq!(a.picked.len(), 10);
+    assert_eq!(a.selection.rows.len(), 10);
 }
 
 #[tokio::test]
@@ -2218,7 +2218,7 @@ async fn show_less_keeps_no_hidden_popular_song_in_the_selection() {
     loaded(&mut a, "artist:x", (artist, Vec::<Album>::new()));
     loaded(&mut a, "top:x", songs("abcdefghijkl"));
     let _ = a.update(Message::Nav("artist:x".into()));
-    a.popular_all = true;
+    a.artist.popular_all = true;
     send(&mut a, [key("C+A")]);
     let mut ui = window_ui(&a);
     let (_, less) = text_with(&mut ui, "Show less");
@@ -2229,7 +2229,7 @@ async fn show_less_keeps_no_hidden_popular_song_in_the_selection() {
     let moved = std::iter::once(iced::Event::Mouse(moved));
     ui.simulate(moved.chain(iced_test::simulator::click()));
     ui.into_messages().for_each(|m| drop(a.update(m)));
-    assert!(!a.popular_all);
+    assert!(!a.artist.popular_all);
     let _ = a.update(Message::RowMenu("artist:x".into(), 0));
     let Some(MenuKind::Song(picked, _)) = a.menu.map(|menu| menu.kind) else {
         panic!("no song menu");
@@ -2247,7 +2247,7 @@ fn the_all_tab_of_search_keeps_no_hidden_selection() {
     assert!(a.menu.is_some());
     send(&mut a, [Message::MenuClose, key("C+A")]);
     let _ = a.update(Message::Arrow(false, Modifiers::empty()));
-    assert!(a.selection.is_none() && a.picked.is_empty());
+    assert!(a.selection.at.is_none() && a.selection.rows.is_empty());
 }
 
 #[tokio::test]
@@ -2553,7 +2553,7 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     ] {
         let key = format!("words:{words}");
         let t = a.request(&key, 0);
-        drain(&mut a, t, |a| a.cache.contains_key(&key)).await;
+        drain(&mut a, t, |a| a.pages.cache.contains_key(&key)).await;
         let (songs, shown) = a.data::<LyricHits>(&key).expect("lyrics hits");
         assert_eq!(ids(songs), found);
         assert_eq!(shown.iter().map(show).collect::<Vec<_>>().join(", "), lines);
@@ -2569,12 +2569,12 @@ async fn lyrics_search_finds_the_songs_with_the_words() {
     let t = a.update(task(|a| a.play_line("words:hold on", 0, true)));
     drain(&mut a, Some(t), |a| a.route == "lyrics").await;
     assert!(playing(&a) == "e" && a.position == 8.75, "{}", a.position);
-    assert!(a.cache.contains_key("lyrics:e"));
+    assert!(a.pages.cache.contains_key("lyrics:e"));
     load(&mut a, "words:bridge falls").await;
     let _ = a.update(Message::Nav("search:bridge".into()));
     let t = a.update(task(|a| a.play_line("words:bridge falls", 0, true)));
     let _ = a.update(play(songs("x")));
-    drain(&mut a, Some(t), |a| a.cache.contains_key("lyrics:f")).await;
+    drain(&mut a, Some(t), |a| a.pages.cache.contains_key("lyrics:f")).await;
     assert!(playing(&a) == "x" && a.route == "search:bridge");
     let _ = a.update(task(|a| a.play_line("words:bridge falls", 0, true)));
     assert!(playing(&a) == "f" && a.position == 9.25, "{}", a.position);
@@ -2838,13 +2838,16 @@ async fn a_rename_after_a_failed_change_restores_the_queue_name() {
     });
     let mut a = server_app(url, false);
     put_mix(&mut a, "v1");
-    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
     let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
     let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
     let second = a.update(rename);
-    drain(&mut a, batch![add, second], |a| a.dirty.is_empty()).await;
+    drain(&mut a, batch![add, second], |a| {
+        a.edits.playlists.is_empty()
+    })
+    .await;
     assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
-    assert_eq!(a.queue_name, "Mix");
+    assert_eq!(a.source.name, "Mix");
 }
 
 #[test]
@@ -2913,7 +2916,7 @@ async fn a_key_press_closes_an_open_settings_list() {
     let _input = INPUT.lock().await;
     use iced::keyboard::key::Named::Escape;
     let mut a = app_at("settings");
-    a.playlist_search = Some("zoom".into());
+    a.search.page = Some("zoom".into());
     let size = (1280.0, 800.0);
     a.cfg.settings.window = size;
     for key in [false, true] {
@@ -2961,10 +2964,10 @@ async fn a_click_with_no_drag_starts_no_drag() {
 #[test]
 fn a_menu_item_for_the_shown_page_closes_the_menu() {
     let mut a = app_at("profile");
-    let pages = a.history.len();
+    let pages = a.history.routes.len();
     let _ = a.update(crate::view::open_menu(MenuKind::User));
     let _ = a.update(Message::Nav("profile".into()));
-    assert!(a.menu.is_none() && a.history.len() == pages);
+    assert!(a.menu.is_none() && a.history.routes.len() == pages);
 }
 
 #[tokio::test]
@@ -2975,7 +2978,7 @@ async fn back_to_search_does_not_use_the_offset_of_another_tab() {
     let _ = a.update(task(|a| a.scrolled(900.0, 600.0)));
     let _ = a.update(Message::Nav("settings".into()));
     let _ = a.update(Message::Back);
-    assert_eq!((a.search_tab, a.scrolls.get("search:x")), (0, None));
+    assert_eq!((a.search.tab, a.scrolls.get("search:x")), (0, None));
 }
 
 #[tokio::test]
@@ -3346,7 +3349,7 @@ fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
     let name = "Words of a long album name ".repeat(4);
     let album = item::<Album>(json!({"id": "al", "name": name}));
     put(&mut a, "home", [vec![album], vec![], vec![], vec![]]);
-    (a.modal, a.quick_text) = (Some(("".into(), modal::QUICK)), Some(String::new()));
+    (a.modal, a.search.quick) = (Some(("".into(), modal::QUICK)), Some(String::new()));
     let mut ui = window_ui(&a);
     let (shown, at) = text_with(&mut ui, "Words");
     let right = at.x + width(&shown, 16.0, Medium);
@@ -3468,7 +3471,7 @@ fn the_full_screen_cover_stays_square_in_a_small_window() {
 fn a_long_source_name_stays_on_one_line_in_full_screen() {
     let mut a = test_app();
     (a.queue, a.index, a.full) = (songs("a").into(), 0, true);
-    a.queue_name = "Words of a long playlist name ".repeat(12);
+    a.source.name = "Words of a long playlist name ".repeat(12);
     let mut ui = window_ui(&a);
     let (_, at) = text_with(&mut ui, "Words");
     assert!(at.height < 2.0 * 14.0, "{at:?}");
@@ -3729,10 +3732,10 @@ async fn a_song_that_fades_into_the_next_song_counts_as_played() {
         let _ = a.update(play(vec![long, song("b")]));
         a.listening.heard = 173.0;
         drop(a.listen(true));
-        assert!(!a.plays.contains_key("a"));
+        assert!(!a.edits.plays.contains_key("a"));
         a.listening.heard = 174.3;
         let _ = a.audio_event(0, Event::Started("b".into()));
-        assert_eq!((playing(&a), a.plays.get("a")), ("b", Some(&1)));
+        assert_eq!((playing(&a), a.edits.plays.get("a")), ("b", Some(&1)));
     }
 }
 
@@ -3744,16 +3747,16 @@ async fn a_new_play_of_the_last_song_at_a_line_counts_again() {
     let _ = a.update(play(long.clone()));
     a.listening.heard = 100.0;
     let _ = a.update(play(songs("b")));
-    assert!(a.plays.is_empty());
+    assert!(a.edits.plays.is_empty());
     let _ = a.update(play(long.clone()));
     a.listening.heard = 300.0;
     drop(a.listen(true));
     let _ = a.audio_event(0, Event::Ended);
-    assert!(!a.loaded && a.plays["a"] == 1);
+    assert!(!a.loaded && a.edits.plays["a"] == 1);
     let _ = a.update(Message::Play(long, 0, String::new(), 60.0));
     a.listening.heard = 300.0;
     drop(a.listen(true));
-    assert_eq!((a.position, a.plays["a"]), (60.0, 2));
+    assert_eq!((a.position, a.edits.plays["a"]), (60.0, 2));
 }
 
 #[tokio::test]
@@ -4003,7 +4006,7 @@ async fn a_click_on_a_skipped_last_row_of_a_full_list_keeps_the_queue() {
         a.toast = None;
         send(&mut a, [play]);
         assert_eq!((queue(&a).as_str(), playing(&a)), ("xy", "y"));
-        assert!(a.queue_page.is_empty() && a.queue_name == "t" && a.toast.is_some());
+        assert!(a.source.page.is_empty() && a.source.name == "t" && a.toast.is_some());
     }
 }
 
@@ -4061,7 +4064,7 @@ async fn the_play_button_of_the_paused_list_in_your_library_resumes_it() {
     let mut a = test_app();
     put_mix(&mut a, "");
     put(&mut a, "home", Home::default());
-    (a.queue, a.queue_page, a.playing) = (songs("a").into(), "playlist:p".into(), false);
+    (a.queue, a.source.page, a.playing) = (songs("a").into(), "playlist:p".into(), false);
     a.hover = Some("lib:playlist:p".into());
     let mut ui = window_ui(&a);
     let (_, name) = text_with(&mut ui, "Mix");
@@ -4126,7 +4129,7 @@ async fn a_tall_window_loads_the_pages_that_fill_it_with_no_scroll() {
         (a.cfg.settings.window, a.route) = ((1280.0, height), "songs".into());
         let rows = (0..PAGE).map(|n| song(&n.to_string())).collect::<Vec<_>>();
         loaded(&mut a, "songs", (rows, 500_usize));
-        assert_eq!(a.pending.contains("songs#100"), more, "{height}");
+        assert_eq!(a.pages.pending.contains("songs#100"), more, "{height}");
     }
 }
 
@@ -4156,7 +4159,10 @@ fn the_search_tabs_without_song_rows_keep_no_hidden_selection() {
         let _ = a.update(Message::Nav("search:a".into()));
         let _ = a.show_tab(tab);
         send(&mut a, [key("C+A"), key("Enter")]);
-        assert!(a.selection.is_none() && a.picked.is_empty(), "{tab}");
+        assert!(
+            a.selection.at.is_none() && a.selection.rows.is_empty(),
+            "{tab}"
+        );
         assert!(a.queue.is_empty(), "{tab}");
     }
 }
@@ -4379,7 +4385,7 @@ fn the_lyrics_chip_asks_for_no_lyrics_before_they_are_ready() {
         a.lyrics.head = either(loading, "a lyrics load", "").into();
         let _ = a.update(Message::Nav("search:x".into()));
         let _ = a.show_tab(LYRICS_TAB);
-        let asked = a.pending.contains("words:x#0");
+        let asked = a.pages.is_loading("words:x");
         assert_eq!(asked, indexed && !loading, "{indexed} {loading}");
     }
 }
@@ -4399,7 +4405,7 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
     let mut a = test_app();
     put_mix(&mut a, "c");
     let _ = a.update(Message::Modal("p".into(), modal::EDIT));
-    a.playlist_name = "zz".into();
+    a.form.name = "zz".into();
     let field = window_ui(&a)
         .find("zz")
         .expect("the name field")
@@ -4422,9 +4428,9 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
     let _ = ui.update(&events, cursor, &mut renderer, &mut Copied, &mut messages);
     drop(ui);
     messages.into_iter().for_each(|m| drop(a.update(m)));
-    assert_eq!(a.playlist_name, "zz \u{5d0}b \u{5d1}");
+    assert_eq!(a.form.name, "zz \u{5d0}b \u{5d1}");
     window_ui(&a)
-        .find(a.playlist_name.as_str())
+        .find(a.form.name.as_str())
         .expect("the new name");
 }
 
@@ -4884,11 +4890,11 @@ async fn a_playlist_delete_waits_for_an_earlier_change() {
     });
     let mut a = server_app(url, false);
     put_mix(&mut a, "c");
-    a.history = vec!["home".into()];
+    a.history.routes = vec!["home".into()];
     let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
     let delete = a.delete_playlist("p".into());
     let t = Task::batch([edit, delete].into_iter().flatten());
-    drain_all(&mut a, t, |a| a.writes == 0).await;
+    drain_all(&mut a, t, |a| a.edits.writes == 0).await;
     let order = [
         "updatePlaylist start",
         "updatePlaylist end",
@@ -4968,7 +4974,7 @@ async fn the_arrow_keys_keep_the_focused_menu_item_in_view() {
 #[test]
 fn the_settings_search_shows_the_text_as_typed_when_no_setting_matches() {
     let mut a = app_at("settings");
-    a.playlist_search = Some("Zqx".into());
+    a.search.page = Some("Zqx".into());
     window_ui(&a)
         .find("No settings match \"Zqx\"")
         .expect("the text as typed");
@@ -5006,15 +5012,15 @@ async fn a_failed_playlist_delete_undoes_a_failed_earlier_change() {
     });
     let mut a = server_app(url, false);
     put_mix(&mut a, "c");
-    a.history = vec!["home".into()];
-    (a.queue_page, a.queue_name) = (MIX.into(), "Mix".into());
+    a.history.routes = vec!["home".into()];
+    (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
     let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
     let delete = a.delete_playlist("p".into());
     let t = Task::batch([edit, delete].into_iter().flatten());
-    drain_all(&mut a, t, |a| a.writes == 0).await;
+    drain_all(&mut a, t, |a| a.edits.writes == 0).await;
     let lists = &a.data::<Lib>("lib").expect("the library").playlists;
     let names: Vec<_> = lists.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!((names, a.queue_name.as_str()), (vec!["Mix"], "Mix"));
+    assert_eq!((names, a.source.name.as_str()), (vec!["Mix"], "Mix"));
 }
 
 #[tokio::test]
@@ -5054,7 +5060,7 @@ fn select_all_and_enter_on_the_radio_page_play_nothing() {
     });
     put(&mut a, "radio", Vec::from(stations));
     send(&mut a, [key("C+A"), key("Enter")]);
-    assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
+    assert!(a.selection.at.is_none() && a.selection.rows.is_empty() && a.queue.is_empty());
 }
 
 #[tokio::test]
@@ -5162,10 +5168,10 @@ fn the_library_search_key_does_nothing_without_room_for_the_library() {
     let mut a = test_app();
     (a.cfg.settings.lib_collapsed, a.cfg.settings.window) = (true, (700.0, 800.0));
     let _ = a.update(key("C+Alt+F"));
-    assert!(a.cfg.settings.lib_collapsed && a.library_search.is_none());
+    assert!(a.cfg.settings.lib_collapsed && a.search.library.is_none());
     a.cfg.settings.window = (1280.0, 800.0);
     let _ = a.update(key("C+Alt+F"));
-    assert!(!a.cfg.settings.lib_collapsed && a.library_search.is_some());
+    assert!(!a.cfg.settings.lib_collapsed && a.search.library.is_some());
 }
 
 #[test]
@@ -5180,11 +5186,11 @@ fn a_shortcut_for_the_hidden_page_leaves_full_screen() {
         assert!(!a.full, "{combo}");
     }
     a.route = "liked".into();
-    a.pick("liked".into(), 1, Modifiers::empty());
+    a.selection.pick("liked".into(), 1, Modifiers::empty());
     let _ = a.set_full(true);
-    assert!(a.selection.is_none());
+    assert!(a.selection.at.is_none());
     let _ = a.update(key("C+A"));
-    assert!(!a.full && a.picked.len() == 2);
+    assert!(!a.full && a.selection.rows.len() == 2);
 }
 
 #[test]
@@ -5348,7 +5354,7 @@ fn the_radio_page_tells_when_the_server_has_no_stations() {
 #[tokio::test]
 async fn add_to_queue_adds_all_songs_of_a_filtered_playlist() {
     let mut a = index_app();
-    let find = act(|a| (a.playlist_search, a.playlist_sort) = (Some("a".into()), 17));
+    let find = act(|a| (a.search.page, a.playlist_sort) = (Some("a".into()), 17));
     assert_eq!(
         rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
         "bb"
@@ -5365,7 +5371,7 @@ fn the_recently_played_tab_does_not_say_that_it_is_empty_while_it_loads() {
         a.recent_tab = true;
         a.panel_changed()
     }));
-    assert!(a.pending.contains("songs:recent#0"));
+    assert!(a.pages.is_loading("songs:recent"));
     assert!(window_ui(&a).find("You did not play a track.").is_err());
     loaded(&mut a, "songs:recent", (Vec::<Song>::new(), 0usize));
     assert!(window_ui(&a).find("You did not play a track.").is_ok());
@@ -5422,12 +5428,12 @@ async fn enter_plays_nothing_after_a_control_click_clears_the_selection() {
     let mut a = player_app();
     let _ = a.update(Message::Nav("album:x".into()));
     put(&mut a, "album:x", (Album::default(), songs("abc")));
-    let click = |mods| act(move |a| a.pick("album:x".into(), 1, mods));
+    let click = |mods| act(move |a| a.selection.pick("album:x".into(), 1, mods));
     send(
         &mut a,
         [click(Modifiers::empty()), click(Modifiers::COMMAND)],
     );
-    assert!(a.picked.is_empty());
+    assert!(a.selection.rows.is_empty());
     send(&mut a, [key("Enter")]);
     assert!(a.queue.is_empty());
 }
@@ -5437,7 +5443,7 @@ async fn enter_plays_a_selected_row_after_a_control_click_removes_one() {
     let mut a = player_app();
     let _ = a.update(Message::Nav("album:x".into()));
     put(&mut a, "album:x", (Album::default(), songs("abcde")));
-    let click = |n, mods| act(move |a| a.pick("album:x".into(), n, mods));
+    let click = |n, mods| act(move |a| a.selection.pick("album:x".into(), n, mods));
     let ctrl = Modifiers::COMMAND;
     send(
         &mut a,
@@ -5448,9 +5454,9 @@ async fn enter_plays_a_selected_row_after_a_control_click_removes_one() {
             click(3, ctrl),
         ],
     );
-    assert_eq!(a.selection.as_ref().map(|s| s.1), Some(4));
+    assert_eq!(a.selection.at.as_ref().map(|s| s.1), Some(4));
     send(&mut a, [click(1, Modifiers::SHIFT)]);
-    assert!(a.picked.iter().eq(&[1, 2, 3, 4]));
+    assert!(a.selection.rows.iter().eq(&[1, 2, 3, 4]));
     send(&mut a, [click(4, ctrl), key("Enter")]);
     assert_eq!(playing(&a), "d");
 }
@@ -5469,7 +5475,9 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     );
     let tracks: Vec<Song> = (0..40).map(|n| song(&format!("s{n}"))).collect();
     put(&mut a, "album:al", (album, tracks));
-    let _ = a.update(act(|a| a.pick("album:al".into(), 0, Modifiers::empty())));
+    let _ = a.update(act(|a| {
+        a.selection.pick("album:al".into(), 0, Modifiers::empty())
+    }));
     let down = || Message::Arrow(false, Modifiers::empty());
     send(&mut a, [(); 30].map(|()| down()));
     let (offset, height) = a.scroll();
@@ -5482,7 +5490,7 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     let top = crate::pages::release_top(&a, "album:al").expect("the release");
     for _ in 0..31 {
         send(&mut a, [up()]);
-        let row = a.selection.as_ref().expect("a selection").1;
+        let row = a.selection.at.as_ref().expect("a selection").1;
         let below_bar = top + row as f32 * a.row_h() - a.scroll().0;
         assert!(
             below_bar >= 120.0 || a.scroll().0 == 0.0,
@@ -5688,7 +5696,7 @@ async fn a_counted_play_loads_the_open_song_details_again() {
 fn lyric_hits(a: &mut App, count: usize) {
     a.cfg.settings.lyrics_search = true;
     let _ = a.update(Message::Nav("search:x".into()));
-    a.search_tab = LYRICS_TAB;
+    a.search.tab = LYRICS_TAB;
     put(a, "search:x", (vec![], vec![], songs("abc")) as Trio);
     let found: Vec<Song> = (0..count).map(|n| song(&format!("song{n:02}"))).collect();
     let hit = |n: usize| LyricHit {
@@ -5707,7 +5715,7 @@ fn select_all_on_the_lyrics_chip_selects_the_shown_songs() {
     let mut a = test_app();
     lyric_hits(&mut a, 3);
     let _ = a.update(key("C+A"));
-    assert!(a.selected("words:x") && a.picked == [0, 1, 2].into());
+    assert!(a.selection.is_in("words:x") && a.selection.rows == [0, 1, 2].into());
 }
 #[tokio::test]
 async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
@@ -5736,7 +5744,7 @@ async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
     }
     let mut a = test_app();
     lyric_hits(&mut a, 30);
-    a.pick("words:x".into(), 0, Modifiers::empty());
+    a.selection.pick("words:x".into(), 0, Modifiers::empty());
     let mut renderer = renderer().await;
     let (mut cache, size) = (Cache::default(), a.view_size());
     let presses = std::iter::repeat_n("ArrowDown", 29).chain(std::iter::repeat_n("ArrowUp", 29));
@@ -5763,7 +5771,7 @@ async fn the_arrow_keys_keep_the_selected_lyric_result_in_view() {
                 };
             }
         }
-        let row = a.selection.as_ref().expect("a selection").1;
+        let row = a.selection.at.as_ref().expect("a selection").1;
         let mut seen = Seen(format!("song{row:02}"), None, None);
         ui.operate(&renderer, &mut seen);
         let (row, (view, at)) = (seen.1.expect("the row"), seen.2.expect("the page"));
@@ -5884,7 +5892,7 @@ fn a_collapsed_library_shows_the_items_that_its_hidden_search_text_does_not_matc
     beta.name = "Beta".into();
     put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
     put(&mut a, "lib", lib(vec![playlist("a", "c"), beta], vec![]));
-    (a.library_search, a.cfg.settings.lib_collapsed) = (Some("mix".into()), true);
+    (a.search.library, a.cfg.settings.lib_collapsed) = (Some("mix".into()), true);
     a.hover = Some("lib:playlist:b".into());
     let (play, left) = (crate::theme::icon::PLAY.to_string(), a.library_width());
     let mut ui = window_ui(&a);
@@ -5921,7 +5929,7 @@ fn a_library_search_with_no_match_says_so() {
     let mut a = test_app();
     put(&mut a, "home", [vec![], vec![], vec![], vec![]] as Home);
     put(&mut a, "lib", lib(vec![playlist("a", "c")], vec![]));
-    a.library_search = Some("Zed".into());
+    a.search.library = Some("Zed".into());
     let mut ui = window_ui(&a);
     assert!(
         ui.find("No item in Your Library matches \u{201c}Zed\u{201d}.")
@@ -5934,7 +5942,7 @@ fn the_settings_title_keeps_a_gap_to_the_open_search_field() {
     for zoom in [1.0, 1.25, 1.5] {
         let mut a = small_app(zoom);
         let _ = a.update(Message::Nav("settings".into()));
-        a.playlist_search = Some(String::new());
+        a.search.page = Some(String::new());
         let mut ui = window_ui(&a);
         let title = text_with(&mut ui, "Settings").1;
         let field = ui
@@ -5951,11 +5959,11 @@ fn the_settings_title_keeps_a_gap_to_the_open_search_field() {
 async fn a_read_from_before_a_playlist_delete_does_not_bring_it_back() {
     let mut a = test_app();
     put_mix(&mut a, "c");
-    a.history = vec!["home".into()];
+    a.history.routes = vec!["home".into()];
     let _ = a.request(MIX, 0);
     let _ = a.delete_playlist("p".into());
     loaded(&mut a, MIX, (playlist("p", "c"), songs("a")));
-    assert!(a.playlist("p").is_none() && !a.cache.contains_key(MIX));
+    assert!(a.playlist("p").is_none() && !a.pages.cache.contains_key(MIX));
     assert!(
         a.data::<Lists>("lists")
             .is_none_or(|l| !l.contains_key("p"))
@@ -5978,13 +5986,13 @@ async fn add_to_playlist_asks_about_a_song_in_a_playlist_that_is_not_loaded() {
     let _ = a.update(add());
     assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
     (a.modal, a.held_message) = (None, None);
-    a.cache.remove("lists");
+    a.pages.cache.remove("lists");
     let _ = a.open_menu(MenuKind::Song(songs("a"), None));
     let t = a.update(add());
     assert!(a.menu.is_none());
     drain(&mut a, t, |a| a.modal.is_some()).await;
     assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
-    assert!(a.dirty.is_empty() && a.writes == 0);
+    assert!(a.edits.playlists.is_empty() && a.edits.writes == 0);
 }
 
 #[test]
@@ -5992,10 +6000,12 @@ fn a_library_reload_keeps_the_liked_selection_on_the_same_songs() {
     let mut a = test_app();
     loaded(&mut a, "lib", lib(vec![], songs("abc")));
     let _ = a.update(Message::Nav("liked".into()));
-    let _ = a.update(act(|a| a.pick("liked".into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| {
+        a.selection.pick("liked".into(), 1, Modifiers::empty())
+    }));
     loaded(&mut a, "lib", lib(vec![], songs("dabc")));
-    assert_eq!(a.selection, Some(("liked".into(), 2)));
-    assert_eq!(a.picked, [2].into());
+    assert_eq!(a.selection.at, Some(("liked".into(), 2)));
+    assert_eq!(a.selection.rows, [2].into());
     let _ = a.update(Message::Key("Enter".into(), false));
     assert_eq!(playing(&a), "b");
 }
@@ -6005,11 +6015,15 @@ fn a_new_selection_after_a_reload_keeps_the_clicked_row() {
     let mut a = test_app();
     loaded(&mut a, "lib", lib(vec![], songs("abc")));
     let _ = a.update(Message::Nav("liked".into()));
-    let _ = a.update(act(|a| a.pick("liked".into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| {
+        a.selection.pick("liked".into(), 1, Modifiers::empty())
+    }));
     let _ = a.update(Message::MenuClose);
     loaded(&mut a, "lib", lib(vec![], songs("dabc")));
-    let _ = a.update(act(|a| a.pick("liked".into(), 0, Modifiers::empty())));
-    assert_eq!(a.selection, Some(("liked".into(), 0)));
+    let _ = a.update(act(|a| {
+        a.selection.pick("liked".into(), 0, Modifiers::empty())
+    }));
+    assert_eq!(a.selection.at, Some(("liked".into(), 0)));
 }
 
 #[test]
@@ -6018,23 +6032,23 @@ fn a_playlist_reload_keeps_the_selection_on_the_same_songs() {
     put_mix(&mut a, "c");
     loaded(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
     let _ = a.update(Message::Nav(MIX.into()));
-    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
-    let _ = a.update(act(|a| a.pick(MIX.into(), 2, Modifiers::SHIFT)));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 2, Modifiers::SHIFT)));
     loaded(&mut a, MIX, (playlist("p", "d"), songs("xbcd")));
-    assert_eq!(a.selection, Some((MIX.into(), 2)));
-    assert_eq!(a.picked, [1, 2].into());
+    assert_eq!(a.selection.at, Some((MIX.into(), 2)));
+    assert_eq!(a.selection.rows, [1, 2].into());
     loaded(&mut a, MIX, (playlist("p", "e"), songs("cxb")));
-    assert_eq!(a.selection, Some((MIX.into(), 0)));
-    assert_eq!(a.picked, [0, 2].into());
+    assert_eq!(a.selection.at, Some((MIX.into(), 0)));
+    assert_eq!(a.selection.rows, [0, 2].into());
 }
 
 #[tokio::test]
 async fn a_playlist_rename_keeps_the_selection() {
     let mut a = mix_app("c", "abcd");
-    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 1, Modifiers::empty())));
     let rename = task(|a| a.edit_info("p".into(), "New".into(), String::new(), false));
     let _ = a.update(rename);
-    assert_eq!(a.selection, Some((MIX.into(), 1)));
+    assert_eq!(a.selection.at, Some((MIX.into(), 1)));
 }
 
 #[test]
@@ -6044,9 +6058,11 @@ fn enter_plays_no_hidden_release_row_in_the_discography_grid() {
     let artist = (item::<Artist>(json!({"id": "ar"})), vec![album.clone()]);
     put(&mut a, "artist:ar", artist);
     put(&mut a, "album:al", (album, songs("ab")));
-    let _ = a.update(act(|a| a.pick("album:al".into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| {
+        a.selection.pick("album:al".into(), 1, Modifiers::empty())
+    }));
     send(&mut a, [set(|s, on| s.disc_grid = on, true), key("Enter")]);
-    assert!(a.selection.is_none() && a.picked.is_empty() && a.queue.is_empty());
+    assert!(a.selection.at.is_none() && a.selection.rows.is_empty() && a.queue.is_empty());
 }
 
 #[tokio::test]
@@ -6082,7 +6098,7 @@ fn a_reload_without_the_chosen_release_kind_shows_the_popular_releases() {
     let one: Album = item(json!({"id": "al", "name": "Long Play"}));
     let two: Album = item(json!({"id": "si", "name": "Short", "releaseTypes": ["Single"]}));
     put(&mut a, "artist:ar", (artist(), vec![one.clone(), two]));
-    a.disc_chip = 2;
+    a.artist.chip = 2;
     loaded(&mut a, "artist:ar", (artist(), vec![one]));
     let mut ui = window_ui(&a);
     assert!(ui.find("Long Play").is_ok());
@@ -6130,17 +6146,17 @@ fn the_row_of_an_open_song_menu_follows_its_song_after_a_reload() {
 fn a_playlist_sort_or_filter_keeps_the_selected_songs() {
     use crate::pages::SORT_DOWN;
     let mut a = mix_app("c", "abcd");
-    let _ = a.update(act(|a| a.pick(MIX.into(), 1, Modifiers::empty())));
-    let _ = a.update(act(|a| a.pick(MIX.into(), 3, Modifiers::COMMAND)));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 1, Modifiers::empty())));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 3, Modifiers::COMMAND)));
     let _ = a.update(act(|a| a.playlist_sort = 1 | SORT_DOWN));
     assert_eq!(rows(&a, MIX), "dcba");
     assert_eq!(
-        (a.selection.clone(), a.picked.clone()),
+        (a.selection.at.clone(), a.selection.rows.clone()),
         (Some((MIX.into(), 0)), [0, 2].into())
     );
-    let _ = a.update(act(|a| a.playlist_search = Some("b".into())));
+    let _ = a.update(act(|a| a.search.page = Some("b".into())));
     assert_eq!(
-        (a.selection.clone(), a.picked.clone()),
+        (a.selection.at.clone(), a.selection.rows.clone()),
         (Some((MIX.into(), 0)), [0].into())
     );
 }
@@ -6175,12 +6191,14 @@ fn a_new_index_keeps_the_selection_on_the_same_songs() {
     let mut a = index_app();
     let _ = a.update(Message::Nav("songs".into()));
     assert_eq!(rows(&a, "songs"), "bca");
-    let _ = a.update(act(|a| a.pick("songs".into(), 2, Modifiers::empty())));
+    let _ = a.update(act(|a| {
+        a.selection.pick("songs".into(), 2, Modifiers::empty())
+    }));
     let new = [("a", "Z"), ("b", "A"), ("c", "A"), ("d", "B")];
     let new = new.map(|(id, title)| with(song(id), |v| v.title = title.into()));
     let _ = a.set_catalog(catalog(vec![], new.into()).expect("an index"));
     assert_eq!(rows(&a, "songs"), "bcda");
-    assert_eq!(a.selection, Some(("songs".into(), 3)));
+    assert_eq!(a.selection.at, Some(("songs".into(), 3)));
 }
 
 #[tokio::test]
@@ -6190,15 +6208,15 @@ async fn an_add_to_a_sorted_playlist_and_its_undo_keep_the_selected_songs() {
     put(&mut a, MIX, (playlist("p", "c"), songs("abcd")));
     let _ = a.update(Message::Nav(MIX.into()));
     let _ = a.update(act(|a| a.playlist_sort = 1 | crate::pages::SORT_DOWN));
-    let _ = a.update(act(|a| a.pick(MIX.into(), 0, Modifiers::empty())));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 0, Modifiers::empty())));
     let add = a.update(task(|a| {
         a.change_rows("p".into(), vec!["e".into()], Vec::new())
     }));
     assert_eq!(rows(&a, MIX), "edcba");
-    assert_eq!(a.selection, Some((MIX.into(), 1)));
-    drain(&mut a, add, |a| a.writes == 0).await;
+    assert_eq!(a.selection.at, Some((MIX.into(), 1)));
+    drain(&mut a, add, |a| a.edits.writes == 0).await;
     assert_eq!(rows(&a, MIX), "dcba");
-    assert_eq!(a.selection, Some((MIX.into(), 0)));
+    assert_eq!(a.selection.at, Some((MIX.into(), 0)));
 }
 
 #[tokio::test]
@@ -6220,12 +6238,12 @@ fn a_playlist_reload_keeps_the_selection_on_the_chosen_copy_of_a_song() {
     put_mix(&mut a, "c");
     loaded(&mut a, MIX, (playlist("p", "c"), songs("xax")));
     let _ = a.update(Message::Nav(MIX.into()));
-    let _ = a.update(act(|a| a.pick(MIX.into(), 2, Modifiers::empty())));
+    let _ = a.update(act(|a| a.selection.pick(MIX.into(), 2, Modifiers::empty())));
     loaded(&mut a, MIX, (playlist("p", "d"), songs("xax")));
-    assert_eq!(a.selection, Some((MIX.into(), 2)));
+    assert_eq!(a.selection.at, Some((MIX.into(), 2)));
     loaded(&mut a, MIX, (playlist("p", "e"), songs("bxax")));
-    assert_eq!(a.selection, Some((MIX.into(), 3)));
-    assert_eq!(a.picked, [3].into());
+    assert_eq!(a.selection.at, Some((MIX.into(), 3)));
+    assert_eq!(a.selection.rows, [3].into());
 }
 
 #[test]
@@ -6269,7 +6287,7 @@ async fn a_play_after_a_held_load_that_the_queue_filter_stopped_plays_at_once() 
     a.cfg.settings.queue_skip = "y".into();
     let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
     let start = |a: &mut App, songs: Vec<Song>, name| {
-        a.start(songs.into(), (name, String::new()), Some(1), false, 0.0)
+        a.start(songs.into(), Source::new(name, ""), Some(1), false, 0.0)
     };
     let t = a.load_songs("album:a1".into(), true, false, "Could not play.", start);
     let _ = a.update(Message::Toggle);
@@ -6288,11 +6306,11 @@ fn a_hidden_now_playing_panel_loads_the_artist_info_when_it_shows() {
     (a.queue, a.panel) = (vec![by("a"), by("b")].into(), panel::PLAYING);
     let _ = a.resized(500.0, 800.0, false);
     let _ = a.update(Message::Next(true));
-    assert!(a.side() == 0 && !a.pending.contains("info:ar#0"));
-    assert!(!a.pending.contains("lyrics:b#0"));
+    assert!(a.side() == 0 && !a.pages.is_loading("info:ar"));
+    assert!(!a.pages.is_loading("lyrics:b"));
     let _ = a.update(task(|a| a.resized(1600.0, 900.0, false)));
-    assert!(a.side() == panel::PLAYING && a.pending.contains("info:ar#0"));
-    assert!(a.pending.contains("lyrics:b#0"));
+    assert!(a.side() == panel::PLAYING && a.pages.is_loading("info:ar"));
+    assert!(a.pages.is_loading("lyrics:b"));
 }
 
 #[tokio::test]
@@ -6346,12 +6364,12 @@ fn a_changed_playlist_keeps_its_selected_songs_while_it_loads_again() {
     let _ = a.update(Message::Nav(MIX.into()));
     let _ = a.update(Message::RowMenu(MIX.into(), 2));
     loaded(&mut a, "lib", lib(lists("v2"), vec![]));
-    assert!(a.pending.contains("playlist:p#0") && a.selected(MIX));
-    assert!(!a.cache.contains_key("playlist:q"));
+    assert!(a.pages.is_loading("playlist:p") && a.selection.is_in(MIX));
+    assert!(!a.pages.cache.contains_key("playlist:q"));
     assert_eq!(rows(&a, MIX), "abc");
     loaded(&mut a, MIX, (playlist("p", "v2"), songs("xcab")));
     assert_eq!(
-        (a.selection.clone(), a.picked.clone()),
+        (a.selection.at.clone(), a.selection.rows.clone()),
         (Some((MIX.into(), 1)), [1].into())
     );
     assert_eq!(a.menu.map(|m| m.row), Some(format!("{MIX}#1")));
@@ -6371,10 +6389,10 @@ async fn an_add_that_loads_the_playlist_keeps_the_selected_songs() {
     let _ = a.update(Message::Nav(MIX.into()));
     loaded(&mut a, MIX, (p, songs("abc")));
     let _ = a.update(Message::RowMenu(MIX.into(), 2));
-    drain(&mut a, t, |a| a.dirty.contains_key(MIX)).await;
+    drain(&mut a, t, |a| a.edits.playlists.contains_key(MIX)).await;
     assert_eq!(rows(&a, MIX), "cab");
     assert_eq!(
-        (a.selection.clone(), a.picked.clone()),
+        (a.selection.at.clone(), a.selection.rows.clone()),
         (Some((MIX.into(), 0)), [0].into())
     );
 }
@@ -6388,9 +6406,9 @@ fn new_lyrics_keep_the_selected_song_of_the_lyrics_chip() {
     found.reverse();
     let _ = a.update(Message::RowMenu("words:x".into(), 1));
     let _ = a.update(task(|a| a.lyrics_ready(2)));
-    assert!(a.pending.contains("words:x#0") && a.selected("words:x"));
+    assert!(a.pages.is_loading("words:x") && a.selection.is_in("words:x"));
     loaded(&mut a, "words:x", (found, hits));
-    assert_eq!(a.selection, Some(("words:x".into(), 0)));
+    assert_eq!(a.selection.at, Some(("words:x".into(), 0)));
 }
 
 #[tokio::test]

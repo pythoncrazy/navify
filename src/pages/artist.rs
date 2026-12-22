@@ -64,10 +64,10 @@ impl<'a> Discography<'a> {
     }
     fn order(&self, app: &App) -> Arc<Vec<usize>> {
         let (group, albums) = (self.group, self.albums);
-        let (by_name, reverse) = (app.disc_name, app.disc_old);
+        let (by_name, reverse) = (app.artist.by_name, app.artist.reversed);
         let page = app.page(&app.key_of(&app.route)).expect("artist page");
         let same = |(g, n, r): &(String, bool, bool)| (&**g, *n, *r) == (group, by_name, reverse);
-        App::page_index(page, &app.disc_order, same, || {
+        App::page_index(page, &app.artist.order, same, || {
             let in_group = |&i: &usize| group == "all" || release_group(&albums[i]) == group;
             let mut order: Vec<_> = (0..albums.len()).filter(in_group).collect();
             if by_name {
@@ -138,7 +138,7 @@ fn group_label(group: &str) -> &'static str {
 }
 
 fn order_label(app: &App) -> &'static str {
-    either(app.disc_name, "Name", "Release date")
+    either(app.artist.by_name, "Name", "Release date")
 }
 
 pub fn disc_x(app: &App) -> f32 {
@@ -213,7 +213,7 @@ fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
 }
 
 fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El<'a> {
-    let all = app.popular_all;
+    let all = app.artist.popular_all;
     let width = app.main_w() - 2.0 * PAD;
     let latest_width = latest.map_or(0.0, |_| 3.0 * (width + PAD) / artist_columns(app));
     let room = width - latest_width;
@@ -225,7 +225,7 @@ fn popular<'a>(app: &'a App, songs: &'a [Song], latest: Option<&'a Album>) -> El
     let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
     let more = (songs.len() > 5).then(|| {
         let label = bold(either(all, "Show less", "See more"), 14.0);
-        let flip = act(|a| a.popular_all = !a.popular_all);
+        let flip = act(|a| a.artist.popular_all = !a.artist.popular_all);
         let more = press(label, 16, theme::link(SUB), flip);
         container(more).padding(Padding::from([0.0, PAD]).bottom(19))
     });
@@ -250,12 +250,12 @@ fn artist_columns(app: &App) -> f32 {
 fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let data = app.page(&app.route).expect("artist page");
     let columns = app.grid().0;
-    let chosen = usize::from(app.disc_chip);
+    let chosen = usize::from(app.artist.chip);
     let selected = either(has_group(albums, GROUPS[chosen].0), chosen, 0);
     let (group, _) = GROUPS[selected];
     let options = (columns, selected);
     let same = |saved: &_| *saved == options;
-    let shown = App::page_index(data, &app.shelf, same, || {
+    let shown = App::page_index(data, &app.artist.shelf, same, || {
         let groups = GROUPS.map(|(group, _)| has_group(albums, group));
         let rows = 0..albums.len();
         let in_group = |&i: &usize| release_group(&albums[i]) == group;
@@ -270,7 +270,7 @@ fn releases_shelf<'a>(app: &'a App, id: &str, albums: &'a [Album]) -> El<'a> {
     let (groups, rows) = &*shown;
     let chips = GROUPS.iter().enumerate().filter(|(n, _)| groups[*n]);
     let chips = chips.map(|(n, (_, label))| {
-        theme::chip_btn(label, selected == n, act(move |a| a.disc_chip = n as u8))
+        theme::chip_btn(label, selected == n, act(move |a| a.artist.chip = n as u8))
     });
     let cards = rows.iter().enumerate().map(|(n, &row)| {
         let album = &albums[row];

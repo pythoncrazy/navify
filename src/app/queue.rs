@@ -31,6 +31,21 @@ pub struct Queue {
 }
 
 #[derive(Default)]
+pub struct Source {
+    pub name: String,
+    pub page: String,
+}
+
+impl Source {
+    pub(super) fn new(name: impl Into<String>, page: &str) -> Self {
+        Self {
+            name: name.into(),
+            page: page.into(),
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct QueueSave {
     pub(super) seq: u64,
     pub(super) dirty: bool,
@@ -283,7 +298,7 @@ impl App {
 
     pub(super) fn reset_queue(&mut self) {
         (self.queue, self.index, self.position, self.queue_y) = Default::default();
-        (self.queue_page, self.queue_name, self.queue_drag) = Default::default();
+        (self.source, self.queue_drag) = Default::default();
         self.queue_rest = None;
         self.shuffle = self.shuffle.as_ref().map(|_| Vec::new());
     }
@@ -369,7 +384,7 @@ impl App {
                 a.queue = songs.into();
                 let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
                 let saved = order.filter(|saved| saved.hash == hash).unwrap_or_default();
-                (a.queue_page, a.queue_name) = (saved.page, saved.name);
+                (a.source.page, a.source.name) = (saved.page, saved.name);
                 if a.shuffle.is_some() {
                     let found = Some(saved.order).filter(|order| order.len() == n);
                     let found = found.and_then(|order| {

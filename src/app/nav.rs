@@ -11,22 +11,66 @@ pub(super) struct Warm {
     pub(super) timer: Timer,
 }
 
+#[derive(Default)]
+pub struct History {
+    pub(super) routes: Vec<String>,
+    pub(super) at: usize,
+}
+
+impl History {
+    pub(super) fn new(route: &str) -> Self {
+        let routes = vec![route.into()];
+        Self { routes, at: 0 }
+    }
+
+    pub fn step(&self, step: isize) -> Option<usize> {
+        let at = self.at.checked_add_signed(step);
+        at.filter(|&at| at < self.routes.len())
+    }
+
+    fn push(&mut self, route: String) {
+        self.routes.truncate(self.at + 1);
+        self.routes.push(route);
+        self.at = self.routes.len() - 1;
+    }
+
+    pub(super) fn remove(&mut self, route: &str) {
+        let forward = self.routes.split_off(self.at + 1);
+        self.routes.retain(|shown| shown != route);
+        self.routes.dedup();
+        self.at = self.routes.len() - 1;
+        let forward = forward.into_iter().filter(|shown| shown != route);
+        self.routes.extend(forward);
+        self.routes.dedup();
+    }
+}
+
+#[derive(Default)]
+pub struct Search {
+    pub text: String,
+    pub tab: usize,
+    stop: [Timer; 3],
+    pub page: Option<String>,
+    pub songs: Option<String>,
+    pub library: Option<String>,
+    pub quick: Option<String>,
+    pub quick_pick: Option<(usize, String)>,
+}
+
 impl App {
     pub(super) fn nav(&mut self, route: String) -> Effect {
         self.menu = None;
         if route == self.route {
             return self.set_full(false);
         }
-        self.history.truncate(self.history_at + 1);
         self.history.push(route);
-        self.history_at = self.history.len() - 1;
         self.show()
     }
 
     pub(super) fn show(&mut self) -> Effect {
-        self.search_stop = Default::default();
+        self.search.stop = Default::default();
         self.recording = None;
-        let route = self.history[self.history_at].clone();
+        let route = self.history.routes[self.history.at].clone();
         self.warm.aim.take_if(|aim| *aim != route);
         if self.warm.timer.is_some() && self.warm.opened.as_ref().is_none_or(|o| o.0 != route) {
             (self.warm.timer, self.warm.opened) = (None, None);
@@ -36,10 +80,10 @@ impl App {
             let scroll = (self.at.get(), height);
             self.scrolls.insert(self.route.clone(), scroll);
         }
-        if !route.starts_with("search") && std::mem::take(&mut self.search_tab) != 0 {
+        if !route.starts_with("search") && std::mem::take(&mut self.search.tab) != 0 {
             self.scrolls.remove(&self.route);
         }
-        (self.route, self.playlist_search, self.song_finder) = (route.clone(), None, None);
+        (self.route, self.search.page, self.search.songs) = (route.clone(), None, None);
         self.covers.wait = false;
         if !self.covers.failed.is_empty() {
             self.covers.failed.clear();
@@ -47,22 +91,24 @@ impl App {
         }
         self.panel = either(self.panel == panel::ADD, 0, self.panel);
         self.menu = None;
-        self.deselect();
+        self.selection.clear();
         self.hover
             .take_if(|h| !h.starts_with("lib") && h != "queue" && h != "search");
-        (self.popular_all, self.disc_chip) = (false, 0);
+        (self.artist.popular_all, self.artist.chip) = (false, 0);
         if !route.starts_with("discography:") {
-            self.disc_order.take();
+            self.artist.order.take();
         }
         self.headers.take();
         let query = route.strip_prefix("search:").unwrap_or("");
-        if self.search_text.trim() != query {
-            self.search_text = query.into();
+        if self.search.text.trim() != query {
+            self.search.text = query.into();
         }
-        self.seeds.clear();
+        self.pages.seeds.clear();
         let pages = self.request_all(self.page_keys());
         let key = self.key_of(&route);
-        self.seeds.extend(self.seed(&key).map(|page| (key, page)));
+        self.pages
+            .seeds
+            .extend(self.seed(&key).map(|page| (key, page)));
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
         let window = self.set_full(false);
@@ -86,15 +132,15 @@ impl App {
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {
-        (self.search_tab, self.selection, self.picked) = (n, None, Default::default());
+        (self.search.tab, self.selection) = (n, Selection::default());
         self.scrolls.remove(&self.route);
         Task::batch([self.scroll_to(0.0), self.request_all(self.page_keys())])
     }
 
     pub(crate) fn search(&mut self, text: String) -> Effect {
-        self.search_stop[0] = None;
-        self.search_text = text;
-        let route = match self.search_text.trim() {
+        self.search.stop[0] = None;
+        self.search.text = text;
+        let route = match self.search.text.trim() {
             "" => "search".into(),
             query => format!("search:{query}"),
         };
@@ -105,19 +151,19 @@ impl App {
         if !self.route.starts_with("search") {
             return self.nav(route);
         }
-        self.history.truncate(self.history_at + 1);
-        self.history[self.history_at] = route;
+        self.history.routes.truncate(self.history.at + 1);
+        self.history.routes[self.history.at] = route;
         self.show()
     }
 
     pub(crate) fn type_search(&mut self, text: String, i: usize, submit: bool) -> Effect {
         let field = match i {
-            0 => &mut self.search_text,
-            1 => self.song_finder.get_or_insert_default(),
-            _ => self.quick_text.get_or_insert_default(),
+            0 => &mut self.search.text,
+            1 => self.search.songs.get_or_insert_default(),
+            _ => self.search.quick.get_or_insert_default(),
         };
         field.clone_from(&text);
-        (self.search_stop[i], self.quick_pick) = (None, None);
+        (self.search.stop[i], self.search.quick_pick) = (None, None);
         let top = (i == 2).then(|| scroll_list(crate::view::dialog::QUICK_LIST, 0.0));
         let query = text.trim();
         if i > 0 && query.is_empty() {
@@ -127,11 +173,11 @@ impl App {
         let known = self.catalog.is_some() || self.data::<Trio>(&key).is_some();
         let wait = !submit && !query.is_empty() && !known;
         let run = move |a: &mut App| {
-            let (finder, quick) = (a.song_finder.as_ref(), a.quick_text.as_ref());
-            if [Some(&a.search_text), finder, quick][i] != Some(&text) {
+            let (finder, quick) = (a.search.songs.as_ref(), a.search.quick.as_ref());
+            if [Some(&a.search.text), finder, quick][i] != Some(&text) {
                 return None;
             }
-            a.search_stop[i] = None;
+            a.search.stop[i] = None;
             match i {
                 0 => a.search(text),
                 _ => a.request(&key, 0),
@@ -141,7 +187,7 @@ impl App {
             return batch![top, run(self)];
         };
         let delay = later(SEARCH_DELAY, reply(session, run));
-        batch![top, stoppable(delay, &mut self.search_stop[i])]
+        batch![top, stoppable(delay, &mut self.search.stop[i])]
     }
 
     pub(super) fn warm_page(&mut self, route: String) -> Effect {

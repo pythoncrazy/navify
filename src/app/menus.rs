@@ -60,11 +60,11 @@ impl App {
             if self.full {
                 return self.set_full(false);
             }
-            self.deselect();
-            (self.playlist_search, self.library_search, self.song_finder) = (None, None, None);
+            self.selection.clear();
+            (self.search.page, self.search.library, self.search.songs) = (None, None, None);
         }
         (self.menu, self.modal, self.recording) = (None, None, None);
-        (self.held_message, self.quick_text) = (None, None);
+        (self.held_message, self.search.quick) = (None, None);
         None
     }
 
@@ -79,8 +79,8 @@ impl App {
                 };
                 if kind == modal::EDIT {
                     let comment = text_editor::Content::with_text(&p.comment);
-                    (self.playlist_name, self.playlist_public) = (p.name.clone(), p.public);
-                    self.playlist_description = Some(comment);
+                    (self.form.name, self.form.public) = (p.name.clone(), p.public);
+                    self.form.description = Some(comment);
                 }
                 Some(focus_modal().chain(op::select_all("layer")))
             }

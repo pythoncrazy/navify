@@ -307,7 +307,7 @@ fn with_new_counts(data: &Trio, played: &[serde_json::Value], rated: &[serde_jso
 impl App {
     pub(super) fn find_songs<'a>(&'a self, ids: &'a [Id]) -> Vec<Option<&'a Song>> {
         let wanted: HashSet<&Id> = ids.iter().collect();
-        let pages = self.cache.values().filter_map(|(_, page)| song_list(page));
+        let pages = self.pages.all().filter_map(song_list);
         let liked = self.data::<Lib>("lib").map_or(&[][..], |l| &l.songs[..]);
         let songs = pages.flat_map(|(songs, _)| songs).chain(self.queue.iter());
         let songs = songs.chain(&self.recent).chain(liked);
@@ -324,7 +324,7 @@ impl App {
     }
 
     pub(super) fn find_album(&self, id: &str) -> Option<&Album> {
-        let mut cached = self.cache.values().flat_map(|(_, page)| {
+        let mut cached = self.pages.all().flat_map(|page| {
             let home = page.downcast_ref::<Home>().into_iter().flatten();
             let lists = album_list(page).into_iter();
             lists.chain(home.map(Vec::as_slice)).flatten()
@@ -334,8 +334,7 @@ impl App {
     }
 
     pub fn find_artist(&self, id: &str) -> Option<&Artist> {
-        let pages = self.cache.values().map(|(_, page)| page);
-        let artists = pages.filter_map(artist_list).flatten();
+        let artists = self.pages.all().filter_map(artist_list).flatten();
         let mut same = artists.filter(|a| *a.id == *id);
         let complete = same.clone().find(|a| !a.music_brainz_id.is_empty());
         let artist = complete.or_else(|| same.next());
@@ -417,8 +416,9 @@ impl App {
     pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = std::mem::take(&mut self.lyrics.head);
-        let words = self.cache.keys().filter(|key| key.starts_with("words:"));
-        self.stale.extend(words.cloned());
+        let pages = self.pages.cache.iter_mut();
+        let words = pages.filter(|(key, _)| key.starts_with("words:"));
+        words.for_each(|(_, cached)| cached.stale = true);
         Some(self.request_all(self.page_keys()))
     }
 
@@ -571,7 +571,7 @@ impl App {
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {
-        let page = self.cache.get("lib").map(|(_, page)| page.clone());
+        let page = self.pages.get("lib").cloned();
         let lib = page.as_ref().and_then(|page| page.downcast_ref::<Lib>());
         if let (Some(lib), Some(catalog)) = (lib, &mut self.catalog) {
             catalog.likes = Some([ARTIST, ALBUM, SONG].map(|kind| lib.ids(kind)));
@@ -582,20 +582,19 @@ impl App {
             self.edit::<Home>("home", |home| (home[1], home[3]) = new);
         }
         let shown = self.key_of(&self.route);
-        self.cache.retain(|key, (_, page)| {
-            if self.dirty.contains_key(key) {
+        self.pages.cache.retain(|key, cached| {
+            if self.edits.playlists.contains_key(key) {
                 return true;
             }
             let Some(id) = key.strip_prefix("playlist:") else {
                 return !new_catalog || !indexed(key);
             };
-            let Some((old, _)) = page.downcast_ref::<PlaylistPage>() else {
+            let Some((old, _)) = cached.page.downcast_ref::<PlaylistPage>() else {
                 return false;
             };
             let new = lib.and_then(|l| l.playlists.iter().find(|p| *p.id == *id));
-            if new_catalog || new != Some(old) || old.changed.is_empty() || !old.rules.is_null() {
-                self.stale.insert(key.clone());
-            }
+            cached.stale |=
+                new_catalog || new != Some(old) || old.changed.is_empty() || !old.rules.is_null();
             new_catalog || new.is_some_and(|p| p.changed == old.changed || *key == shown)
         });
         let artist = shown.strip_prefix("artist:");
@@ -679,7 +678,7 @@ impl App {
 
     pub(super) fn seed(&self, key: &str) -> Option<AnyData> {
         let (kind, id) = key.split_once(':')?;
-        if self.cache.get(key).is_some_and(|(_, v)| !v.is::<String>()) {
+        if self.pages.get(key).is_some_and(|page| !page.is::<String>()) {
             return None;
         }
         Some(match kind {

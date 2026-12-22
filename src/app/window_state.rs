@@ -196,13 +196,13 @@ impl App {
 
     pub(super) fn save(&mut self) -> Effect {
         let queue = self.save_queue();
-        let cache = self.cache.clone();
+        let cache = self.pages.cache.clone();
         let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
         let queue_source = SavedQueue {
             hash: queue_hash(&self.queue),
             order: self.shuffle.clone().unwrap_or_default(),
-            page: self.queue_page.clone(),
-            name: self.queue_name.clone(),
+            page: self.source.page.clone(),
+            name: self.source.name.clone(),
         };
         let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
         let order = sync.then(|| self.save_snapshot("order", 1, String::new(), || queue_source));
@@ -215,7 +215,7 @@ impl App {
         }
         self.full = on;
         if on {
-            self.deselect();
+            self.selection.clear();
         }
         self.window.size.take_if(|_| !on);
         let mode = if on { Mode::Fullscreen } else { Mode::Windowed };

@@ -20,7 +20,7 @@ pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
 pub(crate) type LyricHits = (Vec<Song>, Vec<LyricHit>);
-pub(super) type Cache = HashMap<String, (Instant, AnyData)>;
+type Cache = HashMap<String, CachedPage>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
 
@@ -29,6 +29,67 @@ pub(crate) struct LyricHit {
     pub(crate) time: Option<f32>,
     pub(crate) copy: usize,
     pub(crate) words: Vec<(String, bool)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedPage {
+    pub(super) at: Instant,
+    pub(super) page: AnyData,
+    pub(super) stale: bool,
+}
+
+impl CachedPage {
+    fn new(page: AnyData, stale: bool) -> Self {
+        let at = Instant::now();
+        Self { at, page, stale }
+    }
+
+    pub(super) fn is_fresh(&self) -> bool {
+        !self.stale && self.at.elapsed() < STALE
+    }
+}
+
+#[derive(Default)]
+pub struct Pages {
+    pub(crate) cache: Cache,
+    pub(crate) seeds: HashMap<String, AnyData>,
+    pub(crate) pending: HashSet<String>,
+    pub(super) asked: HashMap<String, String>,
+    pub(super) outdated: HashSet<String>,
+}
+
+impl Pages {
+    pub(crate) fn get(&self, key: &str) -> Option<&AnyData> {
+        Some(&self.cache.get(key)?.page)
+    }
+
+    pub(super) fn all(&self) -> impl Iterator<Item = &AnyData> + Clone {
+        self.cache.values().map(|cached| &cached.page)
+    }
+
+    pub(crate) fn put(&mut self, key: String, page: AnyData) {
+        self.cache.insert(key, CachedPage::new(page, false));
+    }
+
+    pub(super) fn mark_stale(&mut self, key: &str) {
+        if let Some(cached) = self.cache.get_mut(key) {
+            cached.stale = true;
+        }
+    }
+
+    pub(crate) fn is_loading(&self, key: &str) -> bool {
+        self.pending.contains(&format!("{key}#0"))
+    }
+}
+
+#[derive(Default)]
+pub struct ArtistView {
+    pub popular_all: bool,
+    pub chip: u8,
+    pub reversed: bool,
+    pub by_name: bool,
+    pub(crate) order: PageIndex<(String, bool, bool), Vec<usize>>,
+    pub(crate) shelf: PageIndex<(usize, usize), ([bool; 4], Vec<usize>)>,
 }
 
 #[derive(Default)]
@@ -136,14 +197,16 @@ pub(super) fn read_snapshot<T: Data>(name: &str, server: &str, v: u32) -> Option
 
 pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
     let mut pages: Vec<_> = cache.into_iter().collect();
-    pages.sort_unstable_by_key(|(key, (loaded, _))| {
+    pages.sort_unstable_by_key(|(key, cached)| {
         let first = matches!(key.as_str(), "home" | "lib" | "lists");
-        (!first, std::cmp::Reverse(*loaded))
+        (!first, std::cmp::Reverse(cached.at))
     });
-    let pages = pages.into_iter().filter_map(|(key, (_, page))| {
+    let pages = pages.into_iter().filter_map(|(key, cached)| {
         macro_rules! write {
             ($t:ty) => {
-                Some(serde_json::value::to_raw_value(page.downcast_ref::<$t>()?))
+                Some(serde_json::value::to_raw_value(
+                    cached.page.downcast_ref::<$t>()?,
+                ))
             };
         }
         let page = stored!(key, write)?.expect("a page has a JSON form");
@@ -154,7 +217,6 @@ pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
 
 pub(super) fn load_pages(server: &str) -> Option<Cache> {
     let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 1)?;
-    let now = Instant::now();
     let pages = saved.data.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
             ($t:ty) => {
@@ -173,7 +235,7 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
         } else if let Some((_, albums)) = data.downcast_mut::<ArtistPage>() {
             albums.shrink_to_fit();
         }
-        Some((key, (now, page)))
+        Some((key, CachedPage::new(page, true)))
     });
     Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
 }
@@ -305,8 +367,7 @@ pub(super) fn artist_list(page: &AnyData) -> Option<&[Artist]> {
 
 impl App {
     pub(crate) fn page(&self, key: &str) -> Option<&AnyData> {
-        let cached = self.cache.get(key).map(|(_, page)| page);
-        cached.or_else(|| self.seeds.get(key))
+        self.pages.get(key).or_else(|| self.pages.seeds.get(key))
     }
 
     pub fn data<T: 'static>(&self, key: &str) -> Option<&T> {
@@ -373,7 +434,7 @@ impl App {
     }
 
     pub(super) fn next_offset(&self, key: &str) -> Option<usize> {
-        let page = &self.cache.get(key)?.1;
+        let page = self.pages.get(key)?;
         pager!(page, p => (p.0.len() < p.1).then_some(p.0.len()))
     }
 
@@ -385,10 +446,10 @@ impl App {
                 if a.playlist_view.route == key {
                     a.playlist_view.page = 0;
                 }
-                if let Some((_, page)) = a.cache.get_mut(key)
-                    && page.is::<T>()
+                if let Some(cached) = a.pages.cache.get_mut(key)
+                    && cached.page.is::<T>()
                 {
-                    edit(unique(page));
+                    edit(unique(&mut cached.page));
                 }
                 a.update_playlist_view();
             },
@@ -397,27 +458,25 @@ impl App {
 
     pub(crate) fn request(&mut self, key: &str, offset: usize) -> Effect {
         if offset == 0
-            && !self.stale.contains(key)
-            && let Some((loaded, page)) = self.cache.get(key)
-            && loaded.elapsed() < STALE
-            && (key.starts_with("banner:") || !page.is::<String>())
+            && let Some(cached) = self.pages.cache.get(key)
+            && cached.is_fresh()
+            && (key.starts_with("banner:") || !cached.page.is::<String>())
         {
             return None;
         }
-        if key == "lib" && self.writes > 0 {
-            self.outdated.insert(key.into());
+        if key == "lib" && self.edits.writes > 0 {
+            self.pages.outdated.insert(key.into());
             return None;
         }
-        if let Some(edit) = self.dirty.get_mut(key) {
+        if let Some(edit) = self.edits.playlists.get_mut(key) {
             edit.reload = true;
             return None;
         }
         if offset == 0
             && let Some(page) = self.local(key)
         {
-            self.stale.remove(key);
-            self.seeds.remove(key);
-            self.cache.insert(key.into(), (Instant::now(), page));
+            self.pages.seeds.remove(key);
+            self.pages.put(key.into(), page);
             return None;
         }
         if key == "home"
@@ -427,14 +486,14 @@ impl App {
             return None;
         }
         let native = self.session.as_ref().map(|s| s.server.native)?;
-        if !self.pending.insert(format!("{key}#{offset}")) {
+        if !self.pages.pending.insert(format!("{key}#{offset}")) {
             return None;
         }
         if offset == 0
             && let Some(id) = key.strip_prefix("playlist:")
             && let Some(p) = self.playlist(id)
         {
-            self.asked.insert(key.into(), p.changed.clone());
+            self.pages.asked.insert(key.into(), p.changed.clone());
         }
         let known = self.known_data(key);
         let name = |id| Some(self.find_artist(id)?.name.clone());
@@ -449,7 +508,7 @@ impl App {
 
     pub(super) fn known_data(&self, key: &str) -> Option<AnyData> {
         match key {
-            "lib" => self.cache.get(key).map(|(_, page)| page.clone()),
+            "lib" => self.pages.get(key).cloned(),
             "home" => self.catalog.as_ref().map(|c| {
                 let top = |key| {
                     let order = c.order(key).expect("album order");
@@ -467,7 +526,7 @@ impl App {
     }
 
     pub(super) fn refetch(&mut self, key: &str) -> Effect {
-        self.stale.insert(key.into());
+        self.pages.mark_stale(key);
         self.request(key, 0)
     }
 
@@ -476,7 +535,7 @@ impl App {
     }
 
     pub(super) fn page_loaded(&mut self, key: String, offset: usize, page: PageResult) -> Effect {
-        self.pending.remove(&format!("{key}#{offset}"));
+        self.pages.pending.remove(&format!("{key}#{offset}"));
         if self.data::<Vec<u32>>(&key).is_some() {
             return None;
         }
@@ -486,11 +545,11 @@ impl App {
                 return None;
             }
         }
-        if offset == 0 && self.outdated.remove(&key) {
-            self.asked.remove(&key);
-            let gone = |id| self.playlist(id).is_none() && self.cache.contains_key("lib");
+        if offset == 0 && self.pages.outdated.remove(&key) {
+            self.pages.asked.remove(&key);
+            let gone = |id| self.playlist(id).is_none() && self.pages.cache.contains_key("lib");
             let gone = key.strip_prefix("playlist:").is_some_and(gone);
-            if self.dirty.contains_key(&key) || gone {
+            if self.edits.playlists.contains_key(&key) || gone {
                 return None;
             }
             return self.refetch(&key);
@@ -499,42 +558,41 @@ impl App {
             Ok(page) => return self.store_page(key, offset, page),
             Err(error) => error,
         };
-        if let Some(seed) = self.seeds.remove(&key)
+        if let Some(seed) = self.pages.seeds.remove(&key)
             && self.catalog.is_some()
             && !key.starts_with("playlist:")
         {
-            self.cache.insert(key.clone(), (Instant::now(), seed));
-            self.stale.insert(key.clone());
+            let page = CachedPage::new(seed, true);
+            self.pages.cache.insert(key.clone(), page);
         }
-        self.asked.remove(&key);
+        self.pages.asked.remove(&key);
         let dialog = match &self.modal {
             Some((id, modal::SONG)) => format!("song:{id}"),
             Some((id, modal::ARTIST)) => format!("artist:{id}"),
             _ => String::new(),
         };
-        if self.cache.contains_key(&key) || key != self.key_of(&self.route) && key != dialog {
+        if self.pages.cache.contains_key(&key) || key != self.key_of(&self.route) && key != dialog {
             return self.warn(error, "");
         }
-        self.cache.insert(key, (Instant::now(), Arc::new(error)));
+        self.pages.put(key, Arc::new(error));
         None
     }
 
     fn store_page(&mut self, key: String, offset: usize, page: AnyData) -> Effect {
         self.last_warning = None;
-        self.stale.remove(&key);
         if let Some((playlist, songs)) = page.downcast_ref::<PlaylistPage>()
-            && let Some(changed) = self.asked.remove(&key)
+            && let Some(changed) = self.pages.asked.remove(&key)
         {
-            let lists = self.cache.entry("lists".into());
-            let (_, lists) = lists.or_insert_with(|| (Instant::now(), Arc::new(Lists::new())));
+            let lists = self.pages.cache.entry("lists".into());
+            let lists = lists.or_insert_with(|| CachedPage::new(Arc::new(Lists::new()), false));
             let ids = songs.iter().map(|s| s.id.clone()).collect();
-            unique::<Lists>(lists).insert(playlist.id.clone(), (changed, ids));
+            unique::<Lists>(&mut lists.page).insert(playlist.id.clone(), (changed, ids));
         }
         let known = |id| Some(self.find_artist(id)?.music_brainz_id.clone());
         let music_brainz_id = key.strip_prefix("artist:").and_then(known);
-        let seeded = self.seeds.remove(&key).is_some();
+        let seeded = self.pages.seeds.remove(&key).is_some();
         let estimated = !self.session.as_ref().is_some_and(|s| s.server.native);
-        let old = self.cache.get_mut(&key).map(|(_, page)| page);
+        let old = self.pages.cache.get_mut(&key).map(|old| &mut old.page);
         let missing = old.is_none();
         let merged = old
             .and_then(|old| pager!(page, new => merge(old, new, offset, estimated, |row| &row.id)));
@@ -552,7 +610,7 @@ impl App {
         self.replace_rows(key.clone(), page);
         let lib = (key == "lib").then(|| {
             if self.catalog.is_some() {
-                self.stars = Default::default();
+                self.edits.stars = Default::default();
             }
             let due = self.index_due.is_some_and(|due| Instant::now() >= due);
             let index = due.then(|| self.check_index()).flatten();
@@ -566,7 +624,7 @@ impl App {
     }
 
     pub(super) fn trim_cache(&mut self) {
-        if self.cache.len() <= KEEP {
+        if self.pages.cache.len() <= KEEP {
             return;
         }
         let mut keep = self.page_keys();
@@ -575,14 +633,13 @@ impl App {
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
         keep.extend(self.finder_keys());
-        while self.cache.len() > KEEP {
-            let free = |key| !keep.contains(key) && !self.dirty.contains_key(key);
-            let unused = self.cache.iter().filter(|(key, _)| free(key));
-            let oldest = unused.min_by_key(|(k, (at, _))| (!self.stale.contains(*k), *at, *k));
+        while self.pages.cache.len() > KEEP {
+            let free = |key| !keep.contains(key) && !self.edits.playlists.contains_key(key);
+            let unused = self.pages.cache.iter().filter(|(key, _)| free(key));
+            let oldest = unused.min_by_key(|(key, cached)| (!cached.stale, cached.at, *key));
             let Some((key, _)) = oldest else { break };
             let key = key.clone();
-            self.cache.remove(&key);
-            self.stale.remove(&key);
+            self.pages.cache.remove(&key);
         }
     }
 
@@ -652,7 +709,7 @@ impl App {
     }
 
     pub(super) fn finder_keys(&self) -> impl Iterator<Item = String> {
-        let finders = self.song_finder.iter().chain(&self.quick_text);
+        let finders = self.search.songs.iter().chain(&self.search.quick);
         let keys = finders.map(|text| format!("search:{}", text.trim()));
         keys.filter(|key| key != "search:")
     }
@@ -666,7 +723,7 @@ impl App {
         }
         let find = self.route.strip_prefix("search:");
         let ready = self.catalog.is_some() && self.lyrics.head.is_empty();
-        let find = find.filter(|_| self.search_tab == LYRICS_TAB && ready);
+        let find = find.filter(|_| self.search.tab == LYRICS_TAB && ready);
         keys.extend(find.map(|find| format!("words:{find}")));
         keys
     }
@@ -678,7 +735,7 @@ impl App {
 
     pub fn retry(&mut self) -> Effect {
         let key = self.key_of(&self.route);
-        self.cache.remove(&key);
+        self.pages.cache.remove(&key);
         self.request(&key, 0)
     }
 
@@ -688,23 +745,23 @@ impl App {
     }
 
     pub(super) fn update_playlist_view(&mut self) {
-        let page = self.cache.get(&self.route);
-        let page = page.map_or(0, |(_, page)| Arc::as_ptr(page).cast::<()>() as usize);
+        let page = self.pages.get(&self.route);
+        let page = page.map_or(0, |page| Arc::as_ptr(page).cast::<()>() as usize);
         let view = &self.playlist_view;
         let same_route = view.route == self.route;
-        let same_order = view.find == self.playlist_search && view.sort == self.playlist_sort;
+        let same_order = view.find == self.search.page && view.sort == self.playlist_sort;
         if same_route && same_order && view.page == page {
             return;
         }
         let (playlist, reorder) = (self.route.starts_with("playlist:"), view.page == page);
         let gone = !same_order && !reorder || playlist && page == 0;
-        if same_route && gone && self.selected(&self.route) {
-            self.deselect();
+        if same_route && gone && self.selection.is_in(&self.route) {
+            self.selection.clear();
         }
         let rows = playlist.then(|| self.sort_playlist()).flatten();
         let view = PlaylistView {
             route: self.route.clone(),
-            find: self.playlist_search.clone(),
+            find: self.search.page.clone(),
             sort: self.playlist_sort,
             page,
             rows: rows.map(Arc::new),
@@ -714,7 +771,7 @@ impl App {
     }
 
     fn sort_playlist(&self) -> Option<Vec<u32>> {
-        let query = self.playlist_search.as_deref().unwrap_or("").to_lowercase();
+        let query = self.search.page.as_deref().unwrap_or("").to_lowercase();
         if query.is_empty() && self.playlist_sort == 0 {
             return None;
         }

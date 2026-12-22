@@ -22,9 +22,9 @@ fn lib_row(lib: &Lib, i: usize) -> LibRow<'_> {
 }
 
 fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Vec<usize>>)> {
-    let (_, data) = app.cache.get("lib")?;
+    let data = app.pages.get("lib")?;
     let lib = data.downcast_ref::<Lib>()?;
-    if app.pending.contains("home#0") && !app.cache.contains_key("home") {
+    if app.pages.is_loading("home") && !app.pages.cache.contains_key("home") {
         return None;
     }
     let settings = &app.cfg.settings;
@@ -102,7 +102,7 @@ fn play_cover<'a>(app: &App, route: &str, current: bool, plays: bool) -> El<'a> 
 fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: String) -> El<'a> {
     let (width, view) = (app.library_width(), app.lib_layout().0);
     let tag = format!("lib:{route}");
-    let is_current = app.current_song().is_some() && is_within(&app.queue_page, &route);
+    let is_current = app.current_song().is_some() && is_within(&app.source.page, &route);
     let color = either(is_current, ACCENT, TEXT);
     let plays = is_current && app.playing;
     let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
@@ -168,18 +168,18 @@ fn lib_head(app: &App) -> El<'_> {
 }
 
 fn lib_tools(app: &App) -> El<'_> {
-    let closed = app.library_search.is_none();
+    let closed = app.search.library.is_none();
     let flip = task(move |a| {
-        a.library_search = closed.then(String::new);
+        a.search.library = closed.then(String::new);
         iced::Task::batch(closed.then(|| iced::widget::operation::focus("libfind")))
     });
     let top = |a: &mut App, find| {
-        a.library_search = Some(find);
+        a.search.library = Some(find);
         a.lib_top()
     };
     let set_find = move |find: String| task(move |a| top(a, find.clone()));
     let search = tool_btn(icon(icon::SEARCH, 20.0), flip.clone());
-    let find: El = match &app.library_search {
+    let find: El = match &app.search.library {
         None => tip(search, "Search in Your Library", Bottom),
         Some(find) => {
             let style = theme::input([CHIP; 2], [CHIP; 2], [0.0; 2], 4.0);
@@ -202,7 +202,7 @@ fn lib_tools(app: &App) -> El<'_> {
 }
 
 fn lib_list(app: &App) -> El<'_> {
-    let typed = app.library_search.as_deref();
+    let typed = app.search.library.as_deref();
     let typed = typed.filter(|t| !t.is_empty() && !app.library_is_narrow());
     let find = typed.unwrap_or("").to_lowercase();
     let (view, columns, _, height) = app.lib_layout();

@@ -73,7 +73,7 @@ fn quick_search(app: &App) -> El<'_> {
         style.selection = BG.scale_alpha(0.2);
         style
     };
-    let find = app.quick_text.as_deref().unwrap_or("");
+    let find = app.search.quick.as_deref().unwrap_or("");
     let field = big_search(find, LAYER, 2);
     let field = field.on_submit(submit).style(style).padding(13);
     let hint = |keys: &[&str], label: &'static str| {
@@ -86,7 +86,7 @@ fn quick_search(app: &App) -> El<'_> {
         hint(&["Shift", "Enter"], "Play"),
     ];
     let text = find.trim();
-    let searched = !text.is_empty() && app.cache.contains_key(&format!("search:{text}"));
+    let searched = !text.is_empty() && app.pages.cache.contains_key(&format!("search:{text}"));
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
     let width = (app.view_size().0 - 32.0).min(722.0);
@@ -160,7 +160,7 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
 
 fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {
     let value = song.get(key)?;
-    let plays = || u64::from(app.plays.get(id).copied().unwrap_or(0));
+    let plays = || u64::from(app.edits.plays.get(id).copied().unwrap_or(0));
     let same = |other| song.get(other) == Some(value);
     let content = match key {
         "size" => format!("{:.1} MB", value.as_f64()? / 1e6),
@@ -260,10 +260,10 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
 }
 
 fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
-    let name = app.playlist_name.trim();
-    let public = app.playlist_public;
+    let name = app.form.name.trim();
+    let public = app.form.public;
     let save = (!name.is_empty()).then(|| {
-        let editor = app.playlist_description.as_ref().expect("an open editor");
+        let editor = app.form.description.as_ref().expect("an open editor");
         let description = editor.text().trim().to_string();
         Message::EditPlaylist(id.into(), name.into(), description, public)
     });
@@ -275,7 +275,7 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let glyph = either(public, icon::LOCK, icon::GLOBE);
     let label = either(public, "Make private", "Make public");
     let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
-    let flip = act(|a| a.playlist_public ^= true);
+    let flip = act(|a| a.form.public ^= true);
     let pill = theme::pill_btn(label, flip.clone()).padding(Padding::new(6.0).left(11).right(15));
     let flip = layer_btn(pill, flip, 500.0);
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
@@ -286,18 +286,18 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
 }
 
 fn playlist_fields(app: &App, save: Option<Message>) -> El<'_> {
-    let editor = app.playlist_description.as_ref().expect("an open editor");
+    let editor = app.form.description.as_ref().expect("an open editor");
     let error = save
         .is_none()
         .then(|| txt("Enter a name.", 12.0).color(theme::ERR));
     let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
-    let name = text_input("Add a name", &app.playlist_name).id(LAYER);
-    let name = name.on_input(|name| act(move |a| a.playlist_name.clone_from(&name)));
+    let name = text_input("Add a name", &app.form.name).id(LAYER);
+    let name = name.on_input(|name| act(move |a| a.form.name.clone_from(&name)));
     let name = name.on_submit_maybe(save).style(style);
     let name = name.padding(11).size(14);
     let edit = |action: text_editor::Action| {
         act(move |a| {
-            let editor = a.playlist_description.as_mut().expect("an open editor");
+            let editor = a.form.description.as_mut().expect("an open editor");
             editor.perform(action.clone());
         })
     };

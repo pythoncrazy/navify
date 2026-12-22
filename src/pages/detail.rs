@@ -59,7 +59,7 @@ pub(super) fn has_songs((playlist, songs): &PlaylistPage) -> bool {
 }
 
 pub(super) fn finder_text(app: &App) -> &str {
-    app.song_finder.as_deref().unwrap_or("").trim()
+    app.search.songs.as_deref().unwrap_or("").trim()
 }
 
 pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
@@ -71,8 +71,8 @@ pub fn add_songs(app: &App) -> impl Iterator<Item = &Song> {
 }
 
 pub(super) fn song_finder<'a>(app: &App, id: &'static str, radius: f32) -> Input<'a> {
-    let submit = task(|a| a.type_search(a.song_finder.clone().unwrap_or_default(), 1, true));
-    let find = app.song_finder.as_deref().unwrap_or("");
+    let submit = task(|a| a.type_search(a.search.songs.clone().unwrap_or_default(), 1, true));
+    let find = app.search.songs.as_deref().unwrap_or("");
     let field = find_field("Search for songs", find, ELEVATED, radius).id(id);
     let field = field.on_input(|text| task(move |a| a.type_search(text.clone(), 1, false)));
     field.on_submit(submit)
@@ -91,15 +91,14 @@ pub(super) fn find_box<'a>(
     width: f32,
     closed: impl FnOnce(Message) -> El<'a>,
 ) -> El<'a> {
-    let Some(find) = &app.playlist_search else {
+    let Some(find) = &app.search.page else {
         return closed(task(move |a| {
-            (a.recording, a.playlist_search) = (None, Some(String::new()));
+            (a.recording, a.search.page) = (None, Some(String::new()));
             iced::widget::operation::focus(id)
         }));
     };
-    let set_find = |find: Option<String>| {
-        act(move |a| (a.recording, a.playlist_search) = (None, find.clone()))
-    };
+    let set_find =
+        |find: Option<String>| act(move |a| (a.recording, a.search.page) = (None, find.clone()));
     let field = find_field(hint, find, ELEVATED, 4.0).id(id).width(width);
     let field = field.on_input(move |text| set_find(Some(text)));
     let field = field.padding(Padding::new(8.0).left(12).right(28));
@@ -323,13 +322,13 @@ pub(super) fn track_list(app: &App) -> Option<TrackList<'_>> {
 
 fn finder<'a>(app: &'a App, playlist: &'a Playlist, required: bool) -> El<'a> {
     let in_panel = app.side() == panel::ADD;
-    if !required && (in_panel || app.song_finder.is_none()) {
+    if !required && (in_panel || app.search.songs.is_none()) {
         let open = (!in_panel).then_some(Message::Panel(panel::ADD));
         let more = press(bold("Find more", 14.0), 0, theme::link(TEXT), open);
         return container(more).padding([16.0, PAD]).into();
     }
     let title = bold("Find songs for your playlist", 24.0).width(Fill);
-    let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), act(|a| a.song_finder = None)));
+    let close = (!required).then(|| tool_btn(icon(icon::X, 24.0), act(|a| a.search.songs = None)));
     let field = song_finder(app, "plmore", 4.0).width(360);
     let width = (app.main_w() - 2.0 * PAD - 200.0) / 2.0;
     let count = either(finder_text(app).is_empty(), 0, 10);
@@ -370,7 +369,7 @@ fn album_notes<'a>(app: &'a App, album: &'a Album) -> El<'a> {
 
 pub(super) fn detail<'a>(app: &'a App, (top, songs, columns): TrackList<'a>) -> El<'a> {
     let liked = app.route == "liked";
-    let loaded = liked || app.cache.contains_key(&app.route);
+    let loaded = liked || app.pages.cache.contains_key(&app.route);
     let own = own_playlist(app);
     let edits = app.owns_playlist(&app.route);
     let is_new = edits && own.is_some_and(|own| !has_songs(own));

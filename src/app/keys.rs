@@ -94,11 +94,11 @@ impl App {
                 self.menu = None;
                 message()
             }
-            (_, "ArrowUp" | "ArrowDown") if self.quick_text.is_some() => {
+            (_, "ArrowUp" | "ArrowDown") if self.search.quick.is_some() => {
                 let (rows, at) = crate::pages::quick(self);
                 let count = rows.len().max(1);
                 let at = (at + either(key == "ArrowUp", count - 1, 1)) % count;
-                self.quick_pick = rows.get(at).map(|found| (found.kind, found.id.into()));
+                self.search.quick_pick = rows.get(at).map(|found| (found.kind, found.id.into()));
                 let top = iced::Point::new(0.0, at as f32 * QUICK_ROW);
                 let row = iced::Rectangle::new(top, iced::Size::new(0.0, QUICK_ROW));
                 let (list, moved) = (QUICK_LIST, None);
@@ -112,7 +112,7 @@ impl App {
                 Message::Arrow(key == "ArrowUp", mods)
             }
             (_, "Enter") if no_layer => {
-                let (key, row) = self.selection.clone()?;
+                let (key, row) = self.selection.at.clone()?;
                 Message::PlayAt(key, row)
             }
             (_, "Delete" | "Backspace") if no_layer => task(App::delete_selected),
@@ -126,7 +126,7 @@ impl App {
 
     fn open_quick_search(&mut self) -> Effect {
         (self.menu, self.modal) = (None, Some((Arc::from(""), modal::QUICK)));
-        (self.quick_text, self.quick_pick) = (Some(String::new()), None);
+        (self.search.quick, self.search.quick_pick) = (Some(String::new()), None);
         batch![op::focus("layer"), self.request("home", 0)]
     }
 
@@ -141,7 +141,7 @@ impl App {
             route if route.starts_with("playlist:") => "plfind",
             _ => return None,
         };
-        self.playlist_search.get_or_insert_default();
+        self.search.page.get_or_insert_default();
         let height = self.scroll().1;
         self.scrolls.insert(self.route.clone(), (0.0, height));
         batch![self.set_full(false), self.scroll_to(0.0), op::focus(id)]
@@ -153,7 +153,7 @@ impl App {
             self.cfg.settings.lib_collapsed = collapsed;
             return None;
         }
-        self.library_search.get_or_insert_default();
+        self.search.library.get_or_insert_default();
         batch![self.set_full(false), op::focus("libfind")]
     }
 

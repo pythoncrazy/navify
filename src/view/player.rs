@@ -99,7 +99,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
     let on_lyrics = app.route == "lyrics";
     let flip_lyrics = match on_lyrics {
         false => Message::Nav("lyrics".into()),
-        true if app.history_at > 0 => Message::Back,
+        true if app.history.step(-1).is_some() => Message::Back,
         true => Message::Nav("home".into()),
     };
     let idle = either(hovered(app, "queue"), TEXT, SUB);
