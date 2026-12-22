@@ -129,10 +129,7 @@ fn mix_app(changed: &str, ids: &str) -> App {
 fn player_app() -> App {
     App {
         session: test_app().session,
-        cfg: Config::default(),
-        shuffle: None,
-        repeat: 0,
-        ..App::new()
+        ..App::new(Config::default())
     }
 }
 

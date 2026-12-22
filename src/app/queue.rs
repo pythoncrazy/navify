@@ -26,7 +26,7 @@ impl<'a, T> Rows<'a, T> {
 #[derive(Clone, Default)]
 pub struct Queue {
     pub(super) page: Option<AnyData>,
-    added: Arc<Vec<Song>>,
+    pub(super) added: Arc<Vec<Song>>,
     pub(super) order: Option<Arc<Vec<u32>>>,
     pub index: usize,
     pub shuffle: Option<Vec<u32>>,

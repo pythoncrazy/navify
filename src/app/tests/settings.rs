@@ -1,5 +1,14 @@
 use super::*;
 
+#[tokio::test]
+async fn a_start_uses_the_saved_player_settings() {
+    let mut cfg = Config::default();
+    let saved = &mut cfg.settings;
+    (saved.shuffle, saved.repeat, saved.volume) = (true, 1, 0.3);
+    let a = App::new(cfg);
+    assert_eq!((a.queue.shuffled(), a.repeat, a.volume), (true, 1, 0.3));
+}
+
 #[test]
 fn settings_check_rejects_values_out_of_range() {
     let read = |saved| -> config::Settings { serde_json::from_value(saved).expect("settings") };

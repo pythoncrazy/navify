@@ -251,8 +251,6 @@ pub struct App {
     player: Option<navify_audio::Player>,
     pub queue: Queue,
     pub source: Source,
-    pub index: usize,
-    pub shuffle: Option<Vec<u32>>,
     pub repeat: u8,
     pub playing: bool,
     loaded: bool,
@@ -313,8 +311,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
-        let cfg = Config::load();
+    pub fn new(cfg: Config) -> Self {
         let mut servers = cfg.servers.iter();
         let active = servers.find(|s| cfg.active.as_ref() == Some(&s.id));
         let session = active.cloned().map(Session::new);
@@ -342,7 +339,10 @@ impl App {
             player,
             volume: cfg.settings.volume,
             loud: cfg.settings.volume,
-            shuffle: cfg.settings.shuffle.then(Vec::new),
+            queue: Queue {
+                shuffle: cfg.settings.shuffle.then(Vec::new),
+                ..Queue::default()
+            },
             repeat: cfg.settings.repeat,
             cfg,
             history: History::new(&route),
@@ -352,7 +352,7 @@ impl App {
     }
 
     pub fn boot() -> (Self, Task<Message>) {
-        let mut app = Self::new();
+        let mut app = Self::new(Config::load());
         let env = |key| std::env::var(key).ok();
         let open = app.open(app.cfg.settings.start_min);
         let start = if app.session.is_some() {
