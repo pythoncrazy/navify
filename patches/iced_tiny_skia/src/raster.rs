@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::io::Cursor;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
 use wide::f32x4;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 // Entries and copies that were not used in the last `AGE` frames are
 // dropped. The copies of an image that is not in the frame are dropped at
@@ -161,7 +163,7 @@ impl Cache {
 impl Entry {
     fn source(&mut self, handle: &Handle) -> Option<&Pixmap> {
         if self.pixels.is_none() {
-            self.pixels = decode(handle);
+            self.pixels = decode_jpeg(handle).or_else(|| decode(handle));
         }
         self.pixels.as_ref()
     }
@@ -266,6 +268,27 @@ pub(crate) fn measure(bytes: &[u8]) -> Option<Size<u32>> {
         Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => Size::new(height, width),
         _ => Size::new(width, height),
     })
+}
+
+// The same pixels as `decode` gives, with no copy between the formats. A
+// photo with EXIF data can be turned, so it uses `decode`.
+pub(crate) fn decode_jpeg(handle: &Handle) -> Option<Pixmap> {
+    let Handle::Bytes(_, bytes) = handle else {
+        return None;
+    };
+    let options = DecoderOptions::default().set_strict_mode(false);
+    let options = options.jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&bytes[..]), options);
+    decoder.decode_headers().ok()?;
+    if decoder.input_colorspace() != Some(ColorSpace::YCbCr) || decoder.exif().is_some() {
+        return None;
+    }
+    let (width, height) = decoder.dimensions()?;
+    let mut data = decoder.decode().ok()?;
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Pixmap::from_vec(data, IntSize::from_wh(width as u32, height as u32)?)
 }
 
 pub(crate) fn decode(handle: &Handle) -> Option<Pixmap> {

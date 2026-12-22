@@ -231,6 +231,30 @@ fn the_measured_size_is_the_decoded_size_for_each_orientation() {
 }
 
 #[test]
+fn a_jpeg_decodes_to_the_same_pixels_without_the_copies() {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::{DynamicImage, RgbImage};
+    let photo = |w: u32, h: u32| {
+        RgbImage::from_fn(w, h, |x, y| image::Rgb([x * 7 + y, x * y, x ^ (y * 5)].map(|c| c as u8)))
+    };
+    let encoded = |image: DynamicImage, quality| {
+        let mut jpeg = Vec::new();
+        let encoder = JpegEncoder::new_with_quality(&mut jpeg, quality);
+        image.write_with_encoder(encoder).expect("Encode the JPEG");
+        crate::core::image::Handle::from_bytes(jpeg)
+    };
+    for (w, h) in [(1, 1), (17, 9), (192, 192), (301, 77)] {
+        for quality in [30, 90, 100] {
+            let jpeg = encoded(photo(w, h).into(), quality);
+            let pixels = crate::raster::decode_jpeg(&jpeg).expect("Decode the JPEG");
+            assert_eq!(Some(pixels), crate::raster::decode(&jpeg), "{w}x{h} {quality}");
+        }
+    }
+    let gray = encoded(DynamicImage::from(photo(20, 20)).grayscale(), 90);
+    assert!(crate::raster::decode_jpeg(&gray).is_none() && crate::raster::decode(&gray).is_some());
+}
+
+#[test]
 fn a_smaller_copy_has_the_same_bytes_as_the_bilinear_filter() {
     let mut seed = 1_u32;
     for (from, to) in [
