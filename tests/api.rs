@@ -484,7 +484,30 @@ fn local_search_preserves_rank_and_stable_ties() {
     assert_eq!(ids("CAFE", 8), "fdecba");
     assert_eq!(ids("cafe", 2), "fd");
     assert_eq!(ids("cafe x", 20), "a");
+    assert_eq!(ids("two", 20), "c");
+    assert_eq!(ids("hot", 20), "b");
     assert!(ids("?!", 3).is_empty() && ids("cafe", 0).is_empty());
+}
+
+#[test]
+fn local_search_keeps_separated_matches_in_catalog_order() {
+    let song = |id: &str, title: &str| api::Song {
+        id: id.into(),
+        title: title.into(),
+        ..Default::default()
+    };
+    let songs = vec![
+        song("a", "hit"),
+        song("b", "no"),
+        song("c", "hit"),
+        song("d", "skip"),
+        song("e", "last hit"),
+    ];
+    let library = (vec![], vec![], songs);
+    let hay = api::hay(&library);
+    let (_, _, found) = api::find(&library, &hay, "hit", 20);
+    let ids: String = found.iter().map(|song| song.id.as_ref()).collect();
+    assert_eq!(ids, "ace");
 }
 
 #[tokio::test]
