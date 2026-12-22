@@ -503,6 +503,25 @@ async fn a_list_that_loads_again_during_the_queue_question_plays_the_clicked_son
 }
 
 #[tokio::test]
+async fn the_queue_question_keeps_the_chosen_copy_after_a_playlist_reload() {
+    for (after, at) in [("bxax", Some(3)), ("bxxa", Some(2)), ("bxa", None)] {
+        let mut a = player_app();
+        let _ = a.update(play(songs("q")));
+        a.cfg.settings.confirm_queue = true;
+        loaded(&mut a, MIX, (playlist("p", "v1"), songs("xax")));
+        let _ = a.update(Message::PlayAt(MIX.into(), 2));
+        assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
+        loaded(&mut a, MIX, (playlist("p", "v2"), songs(after)));
+        let _ = a.update(Message::Confirm);
+        if let Some(at) = at {
+            assert_eq!((queue(&a).as_str(), a.queue.index), (after, at));
+        } else {
+            assert_eq!(queue(&a), "q");
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_rest_of_a_list_that_changed_on_the_server_starts_after_the_last_loaded_song() {
     let url = serve(|head| song_page(head, "zabcdef"));
     let mut a = server_app(url, false);
