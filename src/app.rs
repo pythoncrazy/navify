@@ -31,18 +31,22 @@ mod covers;
 mod edits;
 mod keys;
 mod layout;
+mod lyrics;
 mod menus;
 mod nav;
 mod palette;
 mod playback;
+mod playlist_view;
 mod queue;
 mod select;
 mod session;
+mod snapshot;
 mod window_state;
 
 pub use select::Selection;
-pub use {cache::*, catalog::*, covers::*, keys::*, queue::*, session::*};
-use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*, window_state::*};
+pub use {cache::*, catalog::*, covers::*, keys::*, lyrics::*, queue::*, session::*};
+use {controls::*, edits::*, layout::*, menus::*, nav::*, playback::*};
+use {playlist_view::*, snapshot::*, window_state::*};
 
 pub const ICON: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/navify.png");
 

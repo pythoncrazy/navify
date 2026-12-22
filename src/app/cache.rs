@@ -1,14 +1,10 @@
 use anyhow::Context;
-use serde_json::value::RawValue;
-
-use crate::api::Data;
 
 use super::*;
 
 pub const PAGE: usize = 100;
 pub(super) const STALE: Duration = Duration::from_secs(300);
 pub(super) const KEEP: usize = 64;
-const SAVED_PAGES: usize = 40;
 const HOME_ROW: usize = 12;
 pub(super) const SEARCH_HITS: usize = 20;
 
@@ -19,17 +15,9 @@ pub(super) type Page<T> = (Vec<T>, usize);
 pub(crate) type AlbumPage = (Album, Vec<Song>);
 pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
-pub(crate) type LyricHits = (Vec<Song>, Vec<LyricHit>);
-type Cache = HashMap<String, CachedPage>;
+pub(super) type Cache = HashMap<String, CachedPage>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
-
-#[derive(Clone)]
-pub(crate) struct LyricHit {
-    pub(crate) time: Option<f32>,
-    pub(crate) copy: usize,
-    pub(crate) words: Vec<(String, bool)>,
-}
 
 #[derive(Clone)]
 pub(crate) struct CachedPage {
@@ -39,7 +27,7 @@ pub(crate) struct CachedPage {
 }
 
 impl CachedPage {
-    fn new(page: AnyData, stale: bool) -> Self {
+    pub(super) fn new(page: AnyData, stale: bool) -> Self {
         let at = Instant::now();
         Self { at, page, stale }
     }
@@ -90,15 +78,6 @@ pub struct ArtistView {
     pub by_name: bool,
     pub(crate) order: PageIndex<(String, bool, bool), Vec<usize>>,
     pub(crate) shelf: PageIndex<(usize, usize), ([bool; 4], Vec<usize>)>,
-}
-
-#[derive(Default)]
-pub(super) struct PlaylistView {
-    route: String,
-    find: Option<String>,
-    sort: u8,
-    page: usize,
-    rows: Option<Arc<Vec<u32>>>,
 }
 
 pub(super) trait Shared: Clone + Any + Send + Sync {}
@@ -158,86 +137,6 @@ macro_rules! list_in {
         })+
         None
     }};
-}
-
-macro_rules! stored {
-    ($key:expr, $m:ident) => {
-        match $key.split(':').next().unwrap_or_default() {
-            "home" => $m!(Home),
-            "lib" => $m!(Lib),
-            "album" => $m!(AlbumPage),
-            "playlist" => $m!(PlaylistPage),
-            "artist" => $m!(ArtistPage),
-            "top" => $m!(Vec<Song>),
-            "info" => $m!(Info),
-            "lists" => $m!(Lists),
-            "lyrics" => $m!(Vec<crate::api::Lyrics>),
-            _ => None,
-        }
-    };
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Snapshot<T> {
-    server: String,
-    #[serde(default)]
-    v: u32,
-    #[serde(default)]
-    pub(super) scan: String,
-    pub(super) data: T,
-}
-
-pub(super) fn read_snapshot<T: Data>(name: &str, server: &str, v: u32) -> Option<Snapshot<T>> {
-    let file = std::fs::File::open(crate::api::cache_dir(name)).ok()?;
-    let mut raw = Vec::new();
-    std::io::Read::read_to_end(&mut flate2::read::DeflateDecoder::new(file), &mut raw).ok()?;
-    let saved: Snapshot<T> = serde_json::from_slice(&raw).ok()?;
-    (saved.server == server && saved.v == v).then_some(saved)
-}
-
-pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
-    let mut pages: Vec<_> = cache.into_iter().collect();
-    pages.sort_unstable_by_key(|(key, cached)| {
-        let first = matches!(key.as_str(), "home" | "lib" | "lists");
-        (!first, std::cmp::Reverse(cached.at))
-    });
-    let pages = pages.into_iter().filter_map(|(key, cached)| {
-        macro_rules! write {
-            ($t:ty) => {
-                Some(serde_json::value::to_raw_value(
-                    cached.page.downcast_ref::<$t>()?,
-                ))
-            };
-        }
-        let page = stored!(key, write)?.expect("a page has a JSON form");
-        Some((key, page))
-    });
-    pages.take(SAVED_PAGES).collect()
-}
-
-pub(super) fn load_pages(server: &str) -> Option<Cache> {
-    let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 1)?;
-    let pages = saved.data.into_iter().filter_map(|(key, raw)| {
-        macro_rules! read {
-            ($t:ty) => {
-                Some(Arc::new(serde_json::from_str::<$t>(raw.get()).ok()?) as AnyData)
-            };
-        }
-        let mut page = stored!(key, read)?;
-        drop(raw);
-        let data = Arc::get_mut(&mut page).expect("new cache entry");
-        if let Some(lib) = data.downcast_mut::<Lib>() {
-            Arc::make_mut(&mut lib.songs).shrink_to_fit();
-        } else if let Some((_, songs)) = data.downcast_mut::<PlaylistPage>() {
-            songs.shrink_to_fit();
-        } else if let Some((_, songs)) = data.downcast_mut::<AlbumPage>() {
-            songs.shrink_to_fit();
-        } else if let Some((_, albums)) = data.downcast_mut::<ArtistPage>() {
-            albums.shrink_to_fit();
-        }
-        Some((key, CachedPage::new(page, true)))
-    });
-    Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
 }
 
 async fn load_home(s: &Session, old: Option<&Home>) -> anyhow::Result<Home> {
@@ -643,49 +542,6 @@ impl App {
         }
     }
 
-    pub(super) fn save_snapshot<T: serde::Serialize>(
-        &self,
-        name: &'static str,
-        v: u32,
-        scan: String,
-        data: impl FnOnce() -> T + Send + 'static,
-    ) -> Effect {
-        use flate2::{Compression, write::DeflateEncoder};
-        let server = self.session.as_ref()?.server.id.clone();
-        let n = SAVES.fetch_add(1, Relaxed);
-        let save = move || {
-            let deflate = DeflateEncoder::new(Vec::new(), Compression::default());
-            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, deflate);
-            let snapshot = Snapshot {
-                server,
-                v,
-                scan,
-                data: data(),
-            };
-            serde_json::to_writer(&mut writer, &snapshot)?;
-            drop(snapshot);
-            let bytes = writer.into_inner()?.finish()?;
-            if name == "index" {
-                crate::api::trim();
-            }
-            let write = || config::write(&crate::api::cache_dir(name), &bytes, false);
-            anyhow::Ok(save_newest(name, n, write)?)
-        };
-        Some(blocking("Could not save the cache. ", save))
-    }
-
-    pub(super) fn cache_size(&self, cover_limit: Option<u64>) -> Task<Message> {
-        let dir = crate::api::cache_dir("");
-        let scan = move || {
-            let (files, covers) = (crate::api::cache_files(&dir), dir.join("covers"));
-            let total = files.iter().map(|(_, _, size)| size).sum::<u64>();
-            let covers = files.into_iter().filter(|file| file.0.starts_with(&covers));
-            total - cover_limit.map_or(0, |limit| crate::api::prune(covers.collect(), limit))
-        };
-        let done = |bytes| Message::Loaded("disk".into(), 0, Ok(Arc::new(bytes)));
-        Task::perform(off(scan), done)
-    }
-
     pub fn load_near(&mut self) -> Task<Message> {
         let key = self.key_of(&self.route);
         let (offset, view) = self.scroll();
@@ -737,59 +593,5 @@ impl App {
         let key = self.key_of(&self.route);
         self.pages.cache.remove(&key);
         self.request(&key, 0)
-    }
-
-    pub(super) fn playlist_rows(&self, key: &str) -> Option<&Arc<Vec<u32>>> {
-        let rows = self.playlist_view.rows.as_ref();
-        rows.filter(|_| self.playlist_view.route == key)
-    }
-
-    pub(super) fn update_playlist_view(&mut self) {
-        let page = self.pages.get(&self.route);
-        let page = page.map_or(0, |page| Arc::as_ptr(page).cast::<()>() as usize);
-        let view = &self.playlist_view;
-        let same_route = view.route == self.route;
-        let same_order = view.find == self.search.page && view.sort == self.playlist_sort;
-        if same_route && same_order && view.page == page {
-            return;
-        }
-        let (playlist, reorder) = (self.route.starts_with("playlist:"), view.page == page);
-        let gone = !same_order && !reorder || playlist && page == 0;
-        if same_route && gone && self.selection.is_in(&self.route) {
-            self.selection.clear();
-        }
-        let rows = playlist.then(|| self.sort_playlist()).flatten();
-        let view = PlaylistView {
-            route: self.route.clone(),
-            find: self.search.page.clone(),
-            sort: self.playlist_sort,
-            page,
-            rows: rows.map(Arc::new),
-        };
-        let reads = |a: &Self, sel: &String| same_route && reorder && *sel == a.route;
-        self.keep_picked(reads, |a| a.playlist_view = view);
-    }
-
-    fn sort_playlist(&self) -> Option<Vec<u32>> {
-        let query = self.search.page.as_deref().unwrap_or("").to_lowercase();
-        if query.is_empty() && self.playlist_sort == 0 {
-            return None;
-        }
-        let songs = &self.data::<PlaylistPage>(&self.route)?.1;
-        let song = |i: u32| &songs[i as usize];
-        let texts = |i| [&*song(i).title, &song(i).artist, &song(i).album];
-        let mut rows = range(songs.len());
-        rows.retain(|&i| texts(i).iter().any(|text| contains(text, &query)));
-        match usize::from(self.playlist_sort & crate::pages::SORT_KEY) {
-            n @ 1..=3 => rows.sort_by_cached_key(|&i| texts(i)[n - 1].to_lowercase()),
-            4 => rows.sort_by_key(|&i| &song(i).created),
-            5 => rows.sort_by_key(|&i| song(i).year),
-            6 => rows.sort_by_key(|&i| (song(i).duration * 1000.0) as u32),
-            _ => {}
-        }
-        if self.playlist_sort & crate::pages::SORT_DOWN != 0 {
-            rows.reverse();
-        }
-        Some(rows)
     }
 }

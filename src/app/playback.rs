@@ -1,4 +1,3 @@
-use crate::api::Lyrics;
 use navify_audio::{Event, Player, Track};
 
 use super::*;
@@ -15,27 +14,6 @@ pub(super) struct Listening {
     since: Option<Instant>,
     pub(super) sent: bool,
     timer: Timer,
-}
-
-fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
-    let words = hit.words.iter().map(|(word, _)| word.as_str());
-    let text = words.collect::<Vec<_>>().join(" ");
-    let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
-    let likeness = |line: &str| {
-        let line = crate::api::fold(line);
-        let common = line.split(' ').filter(|w| want.split(' ').any(|v| v == *w));
-        (line == want, common.count())
-    };
-    let lines = lyrics.lines.iter();
-    let lines = lines.filter_map(|(time, line)| Some(((*time)?, likeness(line))));
-    let lines: Vec<_> = lines.collect();
-    let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0);
-    let mut hits = lines.iter().filter(|l| Some(l.1) == top).map(|l| l.0);
-    let time = match hit.time {
-        Some(at) => hits.min_by_key(|&time| (time as f32 - at * 1000.0).abs() as u64),
-        None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
-    };
-    time.map(|time| (time as i64 - lyrics.offset) as f32 / 1000.0)
 }
 
 async fn route_songs(
@@ -283,48 +261,6 @@ impl App {
         }
         self.position = self.pos();
         batch![listen, self.save_queue()]
-    }
-
-    pub(crate) fn play_line(&mut self, key: &str, row: usize, wait: bool) -> Effect {
-        let (songs, shown) = self.data::<LyricHits>(key)?.clone();
-        let (song, hit) = (songs.get(row)?.clone(), shown.get(row)?);
-        let lyrics = format!("lyrics:{}", song.id);
-        let all = self.data::<Vec<Lyrics>>(&lyrics);
-        let synced = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
-        let lag = self.cfg.settings.lyrics_offset;
-        let at = if let Some(synced) = synced {
-            hit_time(synced, hit).map(|at| at + lag)
-        } else if all.is_none() && hit.time.is_none() && wait {
-            let (key, id, route) = (key.to_owned(), song.id.clone(), self.route.clone());
-            let (seq, now) = (self.play_seq, self.current_song().map(|s| s.id.clone()));
-            let wanted = id.clone();
-            let load = |s: Session| async move { s.lyrics(&wanted).await };
-            return self.ask(load, move |a, all| {
-                let all = all.map(|all| Arc::new(all) as AnyData);
-                let put = a.page_loaded(lyrics, 0, all.map_err(|e| e.to_string()));
-                let song = a.current_song().map(|s| s.id.clone());
-                let same = a.play_seq == seq && a.route == route && song == now;
-                let row = a.data::<LyricHits>(&key).filter(|_| same);
-                let row = row.and_then(|(songs, _)| songs.iter().position(|s| s.id == id));
-                batch![put, row.and_then(|row| a.play_line(&key, row, false))]
-            });
-        } else {
-            hit.time.map(|at| at + lag)
-        };
-        let at = at.map(|at| at.max(0.0));
-        let no_dialog = self.modal.is_none();
-        let play = if self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
-            self.play_here(at)
-        } else {
-            let at = at.unwrap_or(0.0);
-            self.handle(Message::Play(songs, row, "Lyrics".into(), at))
-        };
-        if no_dialog && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
-            let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);
-            self.held_message = Some(open);
-        }
-        let nav = self.modal.is_none().then(|| self.nav("lyrics".into()));
-        batch![play, nav.flatten()]
     }
 
     pub(crate) fn play_here(&mut self, at: Option<f32>) -> Effect {

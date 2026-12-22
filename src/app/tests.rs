@@ -1416,7 +1416,7 @@ async fn a_restart_keeps_the_shuffle_order() {
     let _disk = DISK.lock().await;
     let save = a.save();
     let saved = |_: &App| {
-        let order = super::cache::read_snapshot::<SavedQueue>("order", "x", 1);
+        let order = super::read_snapshot::<SavedQueue>("order", "x", 1);
         order.is_some_and(|o| o.data.order == [2, 4, 0, 1, 3])
     };
     drain(&mut a, save, saved).await;
@@ -1447,7 +1447,7 @@ async fn a_restart_keeps_the_source_of_the_queue() {
         (a.source.page, a.source.name) = ("songs".into(), "Songs".into());
         let save = a.save();
         let saved = |_: &App| {
-            let order = super::cache::read_snapshot::<SavedQueue>("order", "x", 1);
+            let order = super::read_snapshot::<SavedQueue>("order", "x", 1);
             order.is_some_and(|o| o.data.page == "songs")
         };
         drain(&mut a, save, saved).await;
@@ -1474,7 +1474,7 @@ async fn the_lyrics_stay_on_disk_after_a_restart() {
     };
     put(&mut a, "lyrics:e", vec![lyrics]);
     let save = a.save();
-    let saved = |_: &App| super::cache::load_pages("x").filter(|p| p.contains_key("lyrics:e"));
+    let saved = |_: &App| super::load_pages("x").filter(|p| p.contains_key("lyrics:e"));
     drain(&mut a, save, |a| saved(a).is_some()).await;
     let pages = saved(&a).expect("saved pages");
     let page = &pages["lyrics:e"].page;
