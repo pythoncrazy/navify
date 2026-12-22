@@ -42,6 +42,7 @@ pub struct Pages {
     pub(crate) cache: Cache,
     pub(crate) seeds: HashMap<String, AnyData>,
     pub(crate) pending: HashSet<String>,
+    pub(super) words: Option<Arc<str>>,
     pub(super) asked: HashMap<String, String>,
     pub(super) outdated: HashSet<String>,
 }
@@ -67,6 +68,12 @@ impl Pages {
 
     pub(crate) fn is_loading(&self, key: &str) -> bool {
         self.pending.contains(&format!("{key}#0"))
+    }
+
+    pub(super) fn stop_words(&mut self) {
+        if let Some(key) = self.words.take() {
+            self.pending.remove(&*key);
+        }
     }
 }
 
@@ -216,13 +223,6 @@ async fn fetch(
         "lyrics" => Arc::new(s.lyrics(arg).await?),
         "song" => Arc::new(s.song(arg).await?),
         "search" => Arc::new(s.search(arg, SEARCH_HITS).await?),
-        "words" => {
-            let known = known.and_then(|k| k.downcast::<(Arc<Trio>, String)>().ok());
-            let (data, head) =
-                Arc::unwrap_or_clone(known.context("The library index did not load.")?);
-            let query = crate::api::fold(arg);
-            Arc::new(off(move || search_lyrics(&data, &head, &query)).await?)
-        }
         "profile" => Arc::new(s.top().await?),
         _ => anyhow::bail!("unknown key {key}"),
     })
@@ -388,6 +388,35 @@ impl App {
         if !self.pages.pending.insert(format!("{key}#{offset}")) {
             return None;
         }
+        if let Some(query) = key.strip_prefix("words:") {
+            self.pages.stop_words();
+            let pending: Arc<str> = format!("{key}#{offset}").into();
+            let active = Arc::downgrade(&pending);
+            self.pages.words = Some(pending);
+            let current = active.clone();
+            let data = self
+                .catalog
+                .as_ref()
+                .map(|c| c.data.clone())
+                .zip(self.lyrics_head());
+            let query = crate::api::fold(query);
+            let key = key.to_owned();
+            let load = move || {
+                let (data, head) = data.context("The library index did not load.")?;
+                search_lyrics(&data, &head, &query, || active.strong_count() != 0)
+            };
+            return self.ask(
+                move |_| off(load),
+                move |a, page| {
+                    if current.strong_count() == 0 {
+                        return None;
+                    }
+                    a.pages.words = None;
+                    let page = page.map(|hits| Arc::new(hits) as AnyData);
+                    a.page_loaded(key, offset, page.map_err(|e| e.to_string()))
+                },
+            );
+        }
         if offset == 0
             && let Some(id) = key.strip_prefix("playlist:")
             && let Some(p) = self.playlist(id)
@@ -416,10 +445,6 @@ impl App {
                 };
                 Arc::new([vec![], top("albums:newest"), vec![], top("albums:random")]) as AnyData
             }),
-            _ if key.starts_with("words:") => {
-                let page = self.catalog.as_ref().zip(self.lyrics_head());
-                page.map(|(c, head)| Arc::new((c.data.clone(), head)) as AnyData)
-            }
             _ => None,
         }
     }

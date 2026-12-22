@@ -36,11 +36,17 @@ impl Index {
         plays: impl Fn(&T) -> u32,
     ) -> Vec<T> {
         let word = query.split(' ').max_by_key(|w| w.len()).unwrap_or(query);
-        let (finder, mut at) = (memchr::memmem::Finder::new(word), 0);
+        let (finder, mut at, mut next) = (memchr::memmem::Finder::new(word), 0, 0usize);
         let found = std::iter::from_fn(|| {
             let found = at + finder.find(&self.text.as_bytes()[at..])?;
-            let row = self.ends.partition_point(|&end| end as usize <= found);
+            let tail = &self.ends[next..];
+            let row = if (tail[0] as usize) > found {
+                next
+            } else {
+                next + tail.partition_point(|&end| end as usize <= found)
+            };
             let start = row.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+            next = row + 1;
             at = self.ends[row] as usize;
             Some((row, rank(&self.text[start..at], query)))
         });

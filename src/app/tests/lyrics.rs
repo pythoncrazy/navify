@@ -679,9 +679,40 @@ async fn a_lyrics_search_keeps_the_best_fifty_in_order() {
         .collect();
     config::write(&crate::api::cache_dir("lyrics"), text.as_bytes(), false).expect("lyrics");
     let data = (vec![], vec![], songs);
-    let (found, hits) = search_lyrics(&data, "head", "go go").expect("hits");
+    let (found, hits) = search_lyrics(&data, "head", "go go", || true).expect("hits");
     let expected = std::iter::once(53).chain(1..50).map(|i| format!("s{i}"));
     assert!(found.iter().map(|s| &*s.id).eq(expected));
     assert_eq!(hits.len(), 50);
     assert!(hits.iter().all(|hit| hit.words.iter().all(|w| w.1)));
+}
+
+#[tokio::test]
+async fn an_old_lyrics_search_cannot_finish_a_new_search_for_the_same_words() {
+    let _disk = DISK.lock().await;
+    let mut a = lyrics_app("http://127.0.0.1:9".into(), "T\n\n", songs("a"));
+    let head = a.lyrics_head().expect("lyrics header");
+    let file = format!("{head}\na\thold on\t1000\x1eHold on\n");
+    config::write(&crate::api::cache_dir("lyrics"), file.as_bytes(), false).expect("lyrics");
+    let first = a.request("words:hold", 0);
+    let other = a.request("words:hold on", 0);
+    let last = a.request("words:hold", 0);
+    drain(&mut a, first, |_| false).await;
+    drain(&mut a, other, |_| false).await;
+    assert!(a.pages.is_loading("words:hold"));
+    assert!(!a.pages.is_loading("words:hold on"));
+    assert!(a.data::<LyricHits>("words:hold").is_none());
+    assert!(a.data::<LyricHits>("words:hold on").is_none());
+    drain(&mut a, last, |_| false).await;
+    assert_eq!(rows(&a, "words:hold"), "a");
+    assert!(!a.pages.is_loading("words:hold"));
+}
+
+#[tokio::test]
+async fn a_whole_lyric_line_comes_before_an_earlier_pair() {
+    let _disk = DISK.lock().await;
+    let file = b"head\na\thold on hold on hold on\t1000\x1eHold\x1f2000\x1eon\x1f3000\x1eHold on\x1f4000\x1eHold on\n";
+    config::write(&crate::api::cache_dir("lyrics"), file, false).expect("lyrics");
+    let data = (vec![], vec![], songs("a"));
+    let (_, shown) = search_lyrics(&data, "head", "hold on", || true).expect("hits");
+    assert_eq!((shown[0].time, shown[0].copy), (Some(3.0), 0));
 }

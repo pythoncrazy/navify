@@ -29,32 +29,44 @@ pub struct LyricsLoad {
     pub(super) done: String,
 }
 
-pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Result<LyricHits> {
+pub(super) fn search_lyrics(
+    data: &Trio,
+    head: &str,
+    query: &str,
+    active: impl Fn() -> bool,
+) -> anyhow::Result<LyricHits> {
     let words: Vec<&str> = query.split(' ').collect();
-    let finders: Vec<_> = words.iter().map(Finder::new).collect();
+    let mut finders: Vec<_> = words.iter().map(Finder::new).collect();
+    finders.sort_unstable_by_key(|f| std::cmp::Reverse(f.needle().len()));
     let phrase = Finder::new(query);
+    if !active() {
+        return Ok(LyricHits::default());
+    }
     let file = File::open(crate::api::cache_dir("lyrics"));
     let file = file.context("The lyrics are not ready.")?;
     let mut file = BufReader::with_capacity(1 << 16, file);
     let (mut buf, mut at) = (Vec::new(), 0);
     let mut hits = HashMap::new();
     while file.read_until(b'\n', &mut buf)? > 0 {
+        if !active() {
+            return Ok(LyricHits::default());
+        }
         let start = at;
         at += buf.len() as u64;
-        let mut parts = buf.splitn(3, |&b| b == b'\t');
-        match (start, parts.next(), parts.next()) {
-            (0, ..) => anyhow::ensure!(
+        if start == 0 {
+            anyhow::ensure!(
                 buf.strip_suffix(b"\n").unwrap_or(&buf) == head.as_bytes(),
                 "The lyrics are not ready."
-            ),
-            (_, Some(id), Some(text)) => {
-                if finders.iter().all(|word| word.find(text).is_some()) {
-                    let id = std::str::from_utf8(id)?.to_owned();
-                    let exact = words.len() == 1 || phrase.find(text).is_some();
-                    hits.insert(id, (exact, start, buf.len()));
-                }
+            );
+        } else {
+            let tab = memchr::memchr(b'\t', &buf).context("A bad lyrics file")?;
+            let text = &buf[tab + 1..];
+            let text = &text[..memchr::memchr(b'\t', text).unwrap_or(text.len())];
+            if finders.iter().all(|word| word.find(text).is_some()) {
+                let id = std::str::from_utf8(&buf[..tab])?.to_owned();
+                let exact = words.len() == 1 || phrase.find(text).is_some();
+                hits.insert(id, (exact, start, buf.len()));
             }
-            _ => anyhow::bail!("A bad lyrics file"),
         }
         buf.clear();
     }
@@ -66,11 +78,15 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
     let best = crate::api::top(songs, LYRIC_HITS, ranks, |s| s.play_count);
     let found: Vec<_> = best.map(|i| songs[i].clone()).collect();
     let mut shown = Vec::with_capacity(found.len());
+    let raw = file.get_mut();
     for song in &found {
+        if !active() {
+            return Ok(LyricHits::default());
+        }
         let (_, start, len) = hits[&*song.id];
-        file.seek(SeekFrom::Start(start))?;
+        raw.seek(SeekFrom::Start(start))?;
         buf.resize(len, 0);
-        file.read_exact(&mut buf)?;
+        raw.read_exact(&mut buf)?;
         let text = std::str::from_utf8(&buf)?.trim_end();
         let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
         shown.push(best_lyric(lines, query, &words));
@@ -81,19 +97,38 @@ pub(super) fn search_lyrics(data: &Trio, head: &str, query: &str) -> anyhow::Res
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
     let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
-    let spans = (1..=2).flat_map(|n| lines.windows(n).enumerate());
-    let join = |span: &[(&str, &str)], gap| span.iter().map(|l| l.1).collect::<Vec<_>>().join(gap);
-    let score = |span: &[(&str, &str)]| {
-        let text = crate::api::fold(&join(span, " "));
-        let has = words.iter().filter(|w| text.contains(*w)).count();
-        (text.contains(query), has, 2 - span.len())
-    };
-    let best = spans.rev().max_by_key(|&(_, span)| score(span));
-    let (first, best) = best.unwrap_or_default();
+    let (mut first, mut size, mut most) = (0, 1, 0);
+    let mut pair = String::new();
+    'find: for n in 1..=2 {
+        for (i, span) in lines.windows(n).enumerate() {
+            let mut text = span[0].1;
+            if n == 2 {
+                pair.clear();
+                pair.push_str(text);
+                pair.push(' ');
+                pair.push_str(span[1].1);
+                text = &pair;
+            }
+            let text = crate::api::fold(text);
+            if text.contains(query) {
+                (first, size) = (i, n);
+                break 'find;
+            }
+            let count = words.iter().filter(|w| text.contains(*w)).count();
+            if count > most {
+                (first, size, most) = (i, n, count);
+            }
+        }
+    }
+    let best = &lines[first..first + size];
     let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
     let first_text = fold(first);
     let copy = (0..first).filter(|&n| fold(n) == first_text).count();
-    let text = join(best, " / ");
+    let text = best
+        .iter()
+        .map(|line| line.1)
+        .collect::<Vec<_>>()
+        .join(" / ");
     let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
     let line: Vec<&str> = text.split(' ').collect();
     let letters = query.chars().any(char::is_alphanumeric);
@@ -172,6 +207,7 @@ impl App {
         {
             return None;
         }
+        self.pages.stop_words();
         self.lyrics.turn += 1;
         (self.lyrics.head, self.lyrics.done) = (head.clone().unwrap_or_default(), String::new());
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.turn);
@@ -208,6 +244,7 @@ impl App {
     }
 
     pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
+        self.pages.stop_words();
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = std::mem::take(&mut self.lyrics.head);
         let pages = self.pages.cache.iter_mut();

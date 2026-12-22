@@ -69,6 +69,7 @@ impl App {
 
     pub(super) fn show(&mut self) -> Effect {
         self.search.stop = Default::default();
+        self.pages.stop_words();
         self.recording = None;
         let route = self.history.routes[self.history.at].clone();
         self.warm.aim.take_if(|aim| *aim != route);
@@ -132,6 +133,9 @@ impl App {
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {
+        if n != self.search.tab {
+            self.pages.stop_words();
+        }
         (self.search.tab, self.selection) = (n, Selection::default());
         self.scrolls.remove(&self.route);
         Task::batch([self.scroll_to(0.0), self.request_all(self.page_keys())])
