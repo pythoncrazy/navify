@@ -38,6 +38,7 @@ pub(super) fn profile(app: &App) -> Option<El<'_>> {
         meta: sub(count, 14.0).color(TEXT).into(),
         color: initial(user).1,
         tools: vec![tip(settings, "Go to settings", Top)],
+        playable: false,
     };
     Some(super::page(app, page, body.spacing(40).into()))
 }

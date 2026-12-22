@@ -25,7 +25,7 @@ fn card<'a>(body: impl Into<El<'a>>, color: Color, radius: f32, size: [f32; 2]) 
 
 fn close_btn<'a>(size: f32) -> El<'a> {
     let close = Message::MenuClose;
-    layer_btn(tool_btn(icon(icon::X, size), close.clone()), close, 16.0)
+    layer_btn(tool_btn(icon(icon::X, size), None), close, 16.0)
 }
 
 fn answer<'a>(
@@ -285,7 +285,7 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let label = either(public, "Make private", "Make public");
     let label = row![icon(glyph, 16.0), bold(label, 14.0)].spacing(8);
     let flip = act(|a| a.form.public ^= true);
-    let pill = theme::pill_btn(label, flip.clone()).padding(Padding::new(6.0).left(11).right(15));
+    let pill = theme::pill_btn(label, None).padding(Padding::new(6.0).left(11).right(15));
     let flip = layer_btn(pill, flip, 500.0);
     let white = [TEXT, color!(0xf0f0f0), color!(0xf0f0f0)];
     let buttons = across![0; grow(flip, 0.0), horizontal(), answer(("Save", save), white, BG, 32)];

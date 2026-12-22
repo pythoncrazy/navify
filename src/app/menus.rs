@@ -1,5 +1,7 @@
-use iced::advanced::widget::Operation;
+use iced::Rectangle;
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
+use iced::advanced::widget::{Operation, operate};
+use iced::widget::Id as WidgetId;
 
 use super::*;
 use crate::view::dialog::QUICK_LIST;
@@ -115,13 +117,33 @@ impl App {
 
 type Pick = fn(Option<usize>, usize) -> usize;
 
+pub(super) const EDGE: f32 = 120.0;
+
 #[derive(Default)]
-struct Focus {
+pub(super) struct Focus {
     layer: bool,
     pick: Option<Pick>,
     count: usize,
     target: Option<usize>,
-    row: Option<iced::Rectangle>,
+    row: Option<Rectangle>,
+    lyric: Option<usize>,
+    list: Option<&'static str>,
+    moved: Option<(f32, f32)>,
+}
+
+impl Focus {
+    pub(super) fn reveal(list: &'static str, row: Rectangle) -> Self {
+        let mut focus = Self::default();
+        (focus.list, focus.row) = (Some(list), Some(row));
+        focus
+    }
+
+    pub(super) fn lyric(n: usize) -> Task<Message> {
+        operate(Self {
+            lyric: Some(n),
+            ..Self::default()
+        })
+    }
 }
 
 impl Operation<Message> for Focus {
@@ -129,12 +151,44 @@ impl Operation<Message> for Focus {
         f(self);
     }
 
-    fn focusable(
+    fn container(&mut self, id: Option<&WidgetId>, mut bounds: Rectangle) {
+        if self.lyric.is_some() && id == Some(&crate::pages::LYRIC_ROW.into()) {
+            if self.lyric == Some(self.count) && self.row.is_none() {
+                bounds.y -= EDGE;
+                bounds.height += EDGE;
+                self.row = Some(bounds);
+            }
+            self.count += 1;
+        }
+    }
+
+    fn scrollable(
         &mut self,
-        id: Option<&iced::widget::Id>,
-        bounds: iced::Rectangle,
-        state: &mut dyn Focusable,
+        id: Option<&WidgetId>,
+        view: Rectangle,
+        content: Rectangle,
+        at: iced::Vector,
+        state: &mut dyn Scrollable,
     ) {
+        let (Some(list), Some(row)) = (self.list, self.row) else {
+            return;
+        };
+        let in_list = list == QUICK_LIST;
+        if id == Some(&list.into()) && (in_list || content.contains(row.center())) {
+            let top = row.y - either(in_list, 0.0, content.y);
+            let y = at.y.min(top).max(top + row.height - view.height);
+            state.scroll_to(AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            });
+            self.moved = (y != at.y).then_some((y, view.height));
+        }
+    }
+
+    fn focusable(&mut self, id: Option<&WidgetId>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if self.lyric.is_some() || self.list.is_some() {
+            return;
+        }
         let included = !self.layer || id == Some(&"layer".into());
         let target = included && self.target == Some(self.count);
         match self.pick {
@@ -150,60 +204,21 @@ impl Operation<Message> for Focus {
     }
 
     fn finish(&self) -> Outcome<Message> {
-        match (self.pick, self.row) {
-            (Some(pick), _) if self.count > 0 => Outcome::Chain(Box::new(Focus {
-                layer: self.layer,
-                target: Some(pick(self.target, self.count)),
-                ..Focus::default()
-            })),
-            (None, Some(row)) => {
-                let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
-                let moved = None;
-                Outcome::Chain(Box::new(Reveal { list, row, moved }))
-            }
-            _ => Outcome::None,
-        }
-    }
-}
-
-pub(super) struct Reveal {
-    pub(super) list: &'static str,
-    pub(super) row: iced::Rectangle,
-    pub(super) moved: Option<(f32, f32)>,
-}
-
-impl Operation<Message> for Reveal {
-    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
-        f(self);
-    }
-
-    fn scrollable(
-        &mut self,
-        id: Option<&iced::widget::Id>,
-        view: iced::Rectangle,
-        content: iced::Rectangle,
-        at: iced::Vector,
-        state: &mut dyn Scrollable,
-    ) {
-        let (row, in_list) = (self.row, self.list == QUICK_LIST);
-        if id == Some(&self.list.into()) && (in_list || content.contains(row.center())) {
-            let top = row.y - either(in_list, 0.0, content.y);
-            let y = at.y.min(top).max(top + row.height - view.height);
-            state.scroll_to(AbsoluteOffset {
-                x: None,
-                y: Some(y),
-            });
-            self.moved = (y != at.y).then_some((y, view.height));
-        }
-    }
-
-    fn finish(&self) -> Outcome<Message> {
-        match self.moved {
-            Some((y, height)) if self.list == crate::view::SCROLL => {
+        match (self.list, self.pick, self.row) {
+            (Some(crate::view::SCROLL), _, _) if let Some((y, height)) = self.moved => {
                 Outcome::Some(task(move |a| {
                     a.at.set(y);
                     a.scrolled(y, height)
                 }))
+            }
+            (None, Some(pick), _) if self.count > 0 => Outcome::Chain(Box::new(Focus {
+                layer: self.layer,
+                target: Some(pick(self.target, self.count)),
+                ..Focus::default()
+            })),
+            (None, None, Some(row)) => {
+                let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
+                Outcome::Chain(Box::new(Focus::reveal(list, row)))
             }
             _ => Outcome::None,
         }
@@ -215,9 +230,7 @@ pub(super) fn focus_modal() -> Task<Message> {
 }
 
 fn focus_by(layer: bool, pick: Pick) -> Task<Message> {
-    iced::advanced::widget::operate(Focus {
-        layer,
-        pick: Some(pick),
-        ..Focus::default()
-    })
+    let mut focus = Focus::default();
+    (focus.layer, focus.pick) = (layer, Some(pick));
+    operate(focus)
 }

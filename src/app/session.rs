@@ -52,15 +52,22 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
 }
 
 impl App {
+    pub(super) fn perform<T: Send + 'static>(
+        &self,
+        load: impl Future<Output = T> + Send + 'static,
+        done: impl FnOnce(&mut App, T) -> Effect + Send + 'static,
+    ) -> Effect {
+        let current = self.session.as_ref()?.guard();
+        let finish = move |r| reply(current, move |a| done(a, r));
+        Some(Task::perform(load, finish))
+    }
+
     pub(super) fn ask<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         &self,
         send: impl FnOnce(Session) -> F,
         done: impl FnOnce(&mut App, T) -> Effect + Send + 'static,
     ) -> Effect {
-        let s = self.session.as_ref()?;
-        let current = s.guard();
-        let finish = move |r| reply(current, move |a| done(a, r));
-        Some(Task::perform(send(s.clone()), finish))
+        self.perform(send(self.session.clone()?), done)
     }
 
     pub(super) fn call<T: Send + 'static, F: Reply<T>>(
@@ -202,7 +209,7 @@ impl App {
             keys.iter().for_each(|key| a.pages.mark_stale(key));
             batch![a.request_all(keys), note, a.persist()]
         };
-        self.ask(|_| login, done)
+        self.perform(login, done)
     }
 
     fn reset(&mut self) -> Effect {

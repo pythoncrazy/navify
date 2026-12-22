@@ -267,7 +267,7 @@ impl App {
             let home = home.then(|| a.request("home", 0)).flatten();
             batch![pages, home, a.check_index()]
         };
-        self.ask(|_| off(read), set)
+        self.perform(off(read), set)
     }
 
     pub(super) fn check_index(&mut self) -> Effect {
@@ -323,26 +323,21 @@ impl App {
     }
 
     pub(super) fn set_catalog(&mut self, catalog: Catalog) -> Task<Message> {
-        self.keep_picked(
-            |_, _| true,
-            |a| {
-                a.catalog = Some(catalog);
-                a.refresh_pages(true)
-            },
-        )
+        let change = |a: &mut App| {
+            a.catalog = Some(catalog);
+            a.refresh_pages(true)
+        };
+        self.keep_picked(|_, _| true, change)
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {
         let page = self.pages.get("lib").cloned();
-        let lib = page.as_ref().and_then(|page| page.downcast_ref::<Lib>());
+        let lib = page.as_deref().and_then(|page| page.downcast_ref::<Lib>());
         if let (Some(lib), Some(catalog)) = (lib, &mut self.catalog) {
             catalog.likes = Some([ARTIST, ALBUM, SONG].map(|kind| lib.ids(kind)));
         }
-        if new_catalog
-            && self.pages.get("home").is_some_and(|p| p.is::<Home>())
-            && let Some(catalog) = &self.catalog
-        {
-            let lists = catalog.home();
+        if new_catalog && self.data::<Home>("home").is_some() {
+            let lists = self.catalog.as_ref().expect("new catalog").home();
             self.edit::<Home>("home", |home| [home[1], home[3]] = lists);
         }
         let shown = self.key_of(&self.route);
@@ -363,10 +358,9 @@ impl App {
         });
         let artist = shown.strip_prefix("artist:");
         let parts = artist.map(|id| ["top", "appears"].map(|kind| format!("{kind}:{id}")));
-        let keys = [shown.clone()]
-            .into_iter()
-            .chain(parts.into_iter().flatten());
-        let keys: Vec<_> = keys.chain(self.finder_keys()).collect();
+        let mut keys = vec![shown];
+        keys.extend(parts.into_iter().flatten());
+        keys.extend(self.finder_keys());
         self.request_all(keys)
     }
 

@@ -282,6 +282,21 @@ async fn a_row_of_an_album_that_loads_plays_from_that_row() {
     assert_eq!(playing(&a), "b");
 }
 
+#[test]
+fn a_search_queue_shares_the_result_and_survives_a_new_result() {
+    let mut a = test_app();
+    let key = "search:mix";
+    let trio = |ids| (Vec::<Artist>::new(), Vec::<Album>::new(), songs(ids));
+    put(&mut a, key, trio("abb"));
+    let _ = a.update(Message::PlayAt(key.into(), 2));
+    let rows = &a.data::<Trio>(key).expect("search page").2;
+    assert!(std::ptr::eq(&a.queue[2], &rows[2]));
+    loaded(&mut a, key, trio("cd"));
+    assert_eq!(queue(&a), "abb");
+    assert_eq!(a.queue.index, 2);
+    assert!(a.queue.get(usize::MAX).is_none());
+}
+
 #[tokio::test]
 async fn shuffle_keeps_the_current_song() {
     let mut a = player_app();

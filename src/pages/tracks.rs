@@ -142,7 +142,7 @@ pub fn track<'a>(
     let is_compact = app.row_h() < COMPACT_ROW;
     let hot = hovered(app, &tag) || app.menu.as_ref().is_some_and(|menu| menu.row == tag);
     let selected = app.selection.is_in(key) && app.selection.rows.contains(&row);
-    let is_row = |(songs, _): (Rows<Song>, _)| app.queue.is_row(&songs, row);
+    let is_row = |(songs, ..): (Rows<Song>, _, _)| app.queue.is_row(&songs, row);
     let current = app.current_song().is_some_and(|s| s.id == song.id)
         && (app.source.page != key || app.songs_of(key).is_none_or(is_row));
     let starred = app.star_state(SONG, &song.id).unwrap_or(song.starred);
@@ -202,7 +202,7 @@ pub fn track<'a>(
         let dot = || theme::block(3, 3, TEXT, 1.5);
         let open = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), row)), 0.0, 8.0);
         let dots = across![3.5; dot(), dot(), dot()].height(32);
-        focus_btn(btn(dots, open.clone()), open, 4.0)
+        focus_btn(btn(dots, None), open, 4.0)
     });
     let tail = across![12; container(heart).width(16), length, container(more).width(16)];
     let tail = container(tail).align_right(either(is_popular, Fill, Shrink));

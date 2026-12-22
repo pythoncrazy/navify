@@ -203,10 +203,9 @@ impl App {
             "artist" => self.find_artist(id).map(|a| a.cover.clone()),
             _ => None,
         };
-        let parts = ["top", "info"].map(|part| format!("{part}:{id}"));
-        let parts = parts.into_iter().filter(|_| kind == "artist");
+        let parts = (kind == "artist").then(|| ["top", "info"].map(|part| format!("{part}:{id}")));
         let page = (!in_index).then(|| key.clone());
-        let now = self.request_all(page.into_iter().chain(parts));
+        let now = self.request_all(page.into_iter().chain(parts.into_iter().flatten()));
         let banner = self.banner_of(&route);
         let rest = move |a: &mut App| {
             if a.warm.aim.as_ref() != Some(&route) {

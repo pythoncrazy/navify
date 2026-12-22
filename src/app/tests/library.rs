@@ -670,3 +670,17 @@ fn a_new_index_keeps_the_selection_on_the_same_songs() {
     assert_eq!(rows(&a, "songs"), "bcda");
     assert_eq!(a.selection.at, Some(("songs".into(), 3)));
 }
+
+#[test]
+fn a_new_index_keeps_the_selection_in_a_sorted_playlist() {
+    let mut a = index_app();
+    let _ = a.update(Message::Nav(MIX.into()));
+    let _ = a.update(act(|a| a.playlist_sort = 1));
+    assert_eq!(rows(&a, MIX), "bba");
+    a.selection.pick(MIX.into(), 2, Modifiers::empty());
+    let _ = a.update(task(|a| {
+        a.set_catalog(catalog(vec![], songs("abc")).expect("index"))
+    }));
+    assert_eq!(rows(&a, MIX), "abb");
+    assert_eq!(a.selection.at, Some((MIX.into(), 0)));
+}

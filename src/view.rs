@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::sync::{LazyLock, atomic::Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, atomic::Ordering::Relaxed};
 use std::time::Duration;
 
 use iced::font::Weight::{self, Black, Bold, Medium, Normal};
@@ -71,8 +71,8 @@ static GLOW: LazyLock<image::Handle> = LazyLock::new(|| {
     image::Handle::from_rgba(352, 352, pixels.collect::<Vec<u8>>())
 });
 
-pub fn btn<'a>(content: impl Into<El<'a>>, message: Message) -> Btn<'a> {
-    link_btn(content, TEXT, message)
+pub fn btn<'a>(content: impl Into<El<'a>>, message: impl Into<Option<Message>>) -> Btn<'a> {
+    press(content, 0, theme::link(TEXT), message)
 }
 
 pub fn go(kind: &str, id: &str) -> Message {
@@ -88,12 +88,12 @@ pub fn hovered(app: &App, tag: &str) -> bool {
     app.hover.as_deref() == Some(tag)
 }
 
-pub fn icon_btn<'a>(glyph: char, size: f32, message: Message) -> Btn<'a> {
+pub fn icon_btn<'a>(glyph: char, size: f32, message: impl Into<Option<Message>>) -> Btn<'a> {
     let glyph = icon(glyph, size).center();
     square(glyph, size * 2.0, theme::link(SUB), message)
 }
 
-pub fn tool_btn<'a>(glyph: Text<'a>, message: Message) -> Btn<'a> {
+pub fn tool_btn<'a>(glyph: Text<'a>, message: impl Into<Option<Message>>) -> Btn<'a> {
     square(glyph.center(), 32.0, theme::link(SUB), message)
 }
 
@@ -139,13 +139,9 @@ pub fn stepped<'a>(
 }
 
 pub fn track_hover<'a>(area: MouseArea<'a, Message>, tag: String) -> MouseArea<'a, Message> {
-    let left = tag.clone();
-    let exit = act(move |a| {
-        let other = a.hover.take().filter(|h| *h != left);
-        a.hover = other.or_else(|| left.starts_with("lib:").then(|| "lib".into()));
-    });
-    area.on_enter(act(move |a| a.hover = Some(tag.clone())))
-        .on_exit(exit)
+    let tag: Arc<str> = tag.into();
+    area.on_enter(Message::Hover(tag.clone(), true))
+        .on_exit(Message::Hover(tag, false))
 }
 
 pub fn album_of(song: &Song) -> Message {

@@ -16,20 +16,24 @@ impl App {
     }
 
     pub(super) fn update_playlist_view(&mut self) {
+        if !self.route.starts_with("playlist:") {
+            self.playlist_view = PlaylistView::default();
+            return;
+        }
         let page = self.pages.get(&self.route);
         let page = page.map_or(0, |page| Arc::as_ptr(page).cast::<()>() as usize);
         let view = &self.playlist_view;
         let same_route = view.route == self.route;
         let same_order = view.find == self.search.page && view.sort == self.playlist_sort;
-        if same_route && same_order && view.page == page {
+        let reorder = view.page == page;
+        if same_route && same_order && reorder {
             return;
         }
-        let (playlist, reorder) = (self.route.starts_with("playlist:"), view.page == page);
-        let gone = !same_order && !reorder || playlist && page == 0;
+        let gone = !same_order && !reorder || page == 0;
         if same_route && gone && self.selection.is_in(&self.route) {
             self.selection.clear();
         }
-        let rows = playlist.then(|| self.sort_playlist()).flatten();
+        let rows = self.sort_playlist();
         let view = PlaylistView {
             route: self.route.clone(),
             find: self.search.page.clone(),
@@ -37,8 +41,7 @@ impl App {
             page,
             rows: rows.map(Arc::new),
         };
-        if playlist
-            && same_route
+        if same_route
             && reorder
             && let Some((sel, row)) = &self.selection.at
             && *sel == self.route

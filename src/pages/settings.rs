@@ -18,21 +18,25 @@ pub(super) fn use_device(s: &mut Settings, (id, name): (String, String)) {
     (s.device, s.device_name) = (id, name);
 }
 
-fn choice_box<'a, T: Clone + Send + Sync + 'static>(
-    options: impl IntoIterator<Item = (T, impl Into<String>)>,
+pub(super) fn choice_box<'a, T: Clone + 'a, L: ToString + PartialEq + Clone + 'a>(
+    options: impl IntoIterator<Item = (T, L)>,
     saved: impl PartialEq<T>,
-    change: fn(&mut Settings, T),
+    change: impl Fn(T) -> Message + 'a,
+    flat: bool,
 ) -> El<'a> {
-    let options = options.into_iter();
-    let options = options.map(|(option, label)| (option, label.into()));
-    let options: Vec<(T, String)> = options.collect();
+    let options: Vec<_> = options.into_iter().collect();
     let shown = options.iter().find(|(option, _)| saved == *option);
     let shown = shown.map(|(_, label)| label.clone());
     let labels: Vec<_> = options.iter().map(|(_, label)| label.clone()).collect();
     let select = move |label| {
         let chosen = options.iter().find(|(_, l)| *l == label);
-        set(change, chosen.expect("an option").0.clone())
+        change(chosen.expect("an option").0.clone())
     };
+    let pick = pick_list(labels, shown, select).text_size(14);
+    let pick = pick.style(theme::pick(flat)).menu_style(theme::pick_menu);
+    if flat {
+        return wrap(pick.padding([8, 12]), Mode::Pick);
+    }
     let arrow = pick_list::Icon {
         font: theme::LUCIDE,
         code_point: icon::DOWN,
@@ -40,10 +44,9 @@ fn choice_box<'a, T: Clone + Send + Sync + 'static>(
         line_height: Default::default(),
         shaping: Default::default(),
     };
-    let pick = pick_list(labels, shown, select).handle(pick_list::Handle::Static(arrow));
+    let pick = pick.handle(pick_list::Handle::Static(arrow));
     let pick = pick.placeholder("The saved value is not available");
-    let pick = pick.padding(Padding::from([7, 12]).left(16)).text_size(14);
-    let pick = pick.style(theme::pick(false)).menu_style(theme::pick_menu);
+    let pick = pick.padding(Padding::from([7, 12]).left(16));
     wrap(pick.width(CONTROL), Mode::Pick)
 }
 
@@ -179,8 +182,13 @@ fn option_lines<'a>(app: &'a App, form: &mut Form<'a>) {
     macro_rules! choice {
         ($label:expr, $field:ident, $options:expr) => {
             let saved = settings.$field.clone();
-            let choice = choice_box($options, saved, |s, v| s.$field = v.into());
-            form.line($label, choice)
+            let change = choice_box(
+                $options,
+                saved,
+                |v| set(|s, v| s.$field = v.into(), v),
+                false,
+            );
+            form.line($label, change)
         };
     }
     macro_rules! toggle {
@@ -195,7 +203,8 @@ fn option_lines<'a>(app: &'a App, form: &mut Form<'a>) {
     let saved = devices.iter().find(|(id, _)| *id == settings.device);
     let saved = saved.cloned().unwrap_or_default();
     let options = devices.into_iter().map(|device| (device.clone(), device.1));
-    form.line("Output device", choice_box(options, saved, use_device));
+    let change = |v| set(use_device, v);
+    form.line("Output device", choice_box(options, saved, change, false));
     choice! { "ReplayGain", replaygain, [("off", "Off"), ("track", "Track"), ("album", "Album")] }
     number! { "Preamp", preamp_db, -15.0..=15.0, " dB" }
     number! { "Gain for tracks without ReplayGain", fallback_db, -15.0..=15.0, " dB" }
@@ -339,11 +348,11 @@ pub fn login(app: &App) -> El<'_> {
     });
     let flip = || act(|a| a.login.remember = !a.login.remember);
     let switch = theme::switch(login.remember, flip());
-    let remember = btn(across![12; switch, txt("Remember password", 14.0)], flip());
+    let remember = btn(across![12; switch, txt("Remember password", 14.0)], None);
     let submit = (!login.busy).then(|| task(App::submit_login));
     let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
     let label = label.color(BG).center().width(Fill);
-    let submit_btn = press(label, 14, theme::accent(1.0), submit.clone()).width(Fill);
+    let submit_btn = press(label, 14, theme::accent(1.0), None).width(Fill);
     let form = down![16;
         login_field("Server address", &login.url, "login0", |l, v| l.url = v),
         login_field("Username", &login.user, "login1", |l, v| l.user = v),
@@ -354,11 +363,11 @@ pub fn login(app: &App) -> El<'_> {
     let servers = app.cfg.servers.iter().map(|server| {
         let id = server.id.clone();
         let drop = task(move |a| iced::Task::batch([a.drop_server(id.clone()), a.persist()]));
-        let drop_btn = focus_btn(icon_btn(icon::X, 14.0, drop.clone()), drop, 14.0);
+        let drop_btn = focus_btn(icon_btn(icon::X, 14.0, None), drop, 14.0);
         let face = avatar(&server.user, 40.0).into();
         let line = media(face, &server.name, &server.user, FORM_WIDTH - 120.0, TEXT);
         let pick = Message::UseServer(server.id.clone());
-        let server = press(line.push(drop_btn), 8, theme::track(), pick.clone());
+        let server = press(line.push(drop_btn), 8, theme::track(), None);
         focus_btn(server.width(Fill), pick, 4.0)
     });
     let servers = down![0; bold("Saved servers", 14.0)].extend(servers);

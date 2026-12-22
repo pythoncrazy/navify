@@ -84,8 +84,8 @@ impl Queue {
         self.page.as_ref().and_then(song_list).map_or(&[], |x| x.0)
     }
     pub fn len(&self) -> usize {
-        let songs = || self.base().len() + self.added.len();
-        self.order.as_ref().map_or_else(songs, |order| order.len())
+        let size = || self.base().len() + self.added.len();
+        self.order.as_ref().map_or_else(size, |rows| rows.len())
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -99,14 +99,16 @@ impl Queue {
         order.map_or(Some(i), |order| Some(*order.get(i)? as usize))
     }
     pub fn get(&self, i: usize) -> Option<&Song> {
-        let (row, base) = (self.row(i)?, self.base());
-        match row.checked_sub(base.len()) {
-            Some(row) => self.added.get(row),
-            None => base.get(row),
-        }
+        self.iter().nth(i)
     }
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Song> + Clone {
-        (0..self.len()).map(|i| &self[i])
+        let (base, added) = (self.base(), &self.added);
+        let size = base.len() + added.len();
+        let len = self.order.as_ref().map_or(size, |rows| rows.len());
+        (0..len).map(move |i| match self.row(i).expect("queue row") {
+            n if n < base.len() => &base[n],
+            n => &added[n - base.len()],
+        })
     }
     pub fn shuffled(&self) -> bool {
         self.shuffle.is_some()

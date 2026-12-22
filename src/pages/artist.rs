@@ -59,7 +59,7 @@ impl<'a> Discography<'a> {
     fn order(&self, app: &App) -> Arc<Vec<u32>> {
         let (group, albums) = (self.group, self.albums);
         let (by_name, reverse) = (app.artist.by_name, app.artist.reversed);
-        let page = app.page(&app.key_of(&app.route)).expect("artist page");
+        let page = app.page(&app.page_key(&app.route)).expect("artist page");
         let same = |(g, n, r): &(String, bool, bool)| (&**g, *n, *r) == (group, by_name, reverse);
         App::page_index(page, &app.artist.order, same, || {
             let mut order = catalog::range(albums.len());
@@ -176,9 +176,11 @@ fn release_songs<'a>(app: &'a App, album: &Album) -> Option<&'a [Song]> {
 
 fn release_section<'a>(app: &'a App, album: &'a Album, y: f32) -> El<'a> {
     let key = &format!("album:{}", album.id);
-    let play = icon(play_icon(app, is_current(app, key)), 14.0);
+    let current = is_current(app, key);
+    let play = icon(play_icon(app, current), 14.0);
     let style = theme::btn([TEXT; 3], [BG; 3], 16.0);
-    let play = square(play.color(BG).center(), 32.0, style, play_message(app, key));
+    let message = play_message(current, key);
+    let play = square(play.color(BG).center(), 32.0, style, message);
     let heart = container(heart_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
     let tools = across![16; play, heart, container(dots(key.clone())).width(24)];
     let open = Message::Nav(key.clone());
@@ -337,6 +339,7 @@ pub(super) fn artist(app: &App) -> Option<El<'_>> {
         meta: sub(counts.join(DOT), 14.0).color(TEXT).into(),
         color: head_color(app, banner.as_deref().unwrap_or(&artist.cover)),
         tools: vec![follow, dots(format!("artist:{}", artist.id))],
+        playable: true,
     };
     Some(super::page(app, page, body.into()))
 }

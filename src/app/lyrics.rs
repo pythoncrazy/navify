@@ -218,14 +218,12 @@ impl App {
             self.lyrics.status = "The lyrics load after the library index.".into();
             return None;
         };
-        let read = move |_| {
-            off(move || {
-                drop_parts();
-                let mut lines = BufReader::new(File::open(path).ok()?).lines();
-                (lines.next()?.ok()? == head).then(|| lines.count())
-            })
-        };
-        self.ask(read, move |a, songs| match songs {
+        let read = off(move || {
+            drop_parts();
+            let mut lines = BufReader::new(File::open(path).ok()?).lines();
+            (lines.next()?.ok()? == head).then(|| lines.count())
+        });
+        self.perform(read, move |a, songs| match songs {
             _ if turn != a.lyrics.turn => None,
             Some(songs) => a.lyrics_ready(songs),
             None => a.lyrics_step(turn, None, 0, 0),
@@ -302,18 +300,15 @@ impl App {
                 crate::api::trim();
                 std::fs::rename(part, path)
             };
-            a.ask(
-                |_| off(finish),
-                move |a, done| match done {
-                    _ if turn != a.lyrics.turn => None,
-                    Ok(()) => a.lyrics_ready(songs),
-                    Err(e) => {
-                        a.lyrics.status = format!("Could not save the lyrics. {e}");
-                        a.lyrics.head.clear();
-                        None
-                    }
-                },
-            )
+            a.perform(off(finish), move |a, done| match done {
+                _ if turn != a.lyrics.turn => None,
+                Ok(()) => a.lyrics_ready(songs),
+                Err(e) => {
+                    a.lyrics.status = format!("Could not save the lyrics. {e}");
+                    a.lyrics.head.clear();
+                    None
+                }
+            })
         })
     }
 
