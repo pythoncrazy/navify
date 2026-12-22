@@ -525,33 +525,26 @@ impl App {
     }
 
     fn hold_for_confirm(&mut self, m: Message, modal: (Id, u8)) -> Effect {
-        let clicked = match &m {
-            Message::PlayAt(key, row) => self.songs_of(key).and_then(|(songs, _)| {
-                let id = songs.get(*row)?.id.clone();
-                let copy = key
-                    .starts_with("playlist:")
-                    .then(|| songs.iter().take(*row).filter(|s| s.id == id).count());
-                Some((id, copy))
-            }),
-            _ => None,
-        };
-        let held = match (m, clicked) {
-            (Message::PlayAt(key, row), Some((id, copy))) => task(move |a| {
-                let (songs, _) = a.songs_of(&key)?;
-                let row = match copy {
-                    None if songs.get(row).is_some_and(|s| s.id == id) => row,
-                    _ => {
-                        songs
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, s)| s.id == id)
-                            .nth(copy.unwrap_or_default())?
-                            .0
-                    }
-                };
-                a.play_from(key.clone(), 0, Some(row))
-            }),
-            (m, _) => m,
+        let held = match m {
+            Message::PlayAt(key, row)
+                if let Some((songs, _)) = self.songs_of(&key)
+                    && let Some(song) = songs.get(row) =>
+            {
+                let id = song.id.clone();
+                let copies = || songs.iter().take(row).filter(|s| s.id == id).count();
+                let copy = key.starts_with("playlist:").then(copies);
+                task(move |a| {
+                    let (songs, _) = a.songs_of(&key)?;
+                    let row = if copy.is_none() && songs.get(row).is_some_and(|s| s.id == id) {
+                        row
+                    } else {
+                        let mut matches = songs.iter().enumerate().filter(|(_, s)| s.id == id);
+                        matches.nth(copy.unwrap_or_default())?.0
+                    };
+                    a.play_from(key.clone(), 0, Some(row))
+                })
+            }
+            m => m,
         };
         (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(held));
         Some(focus_modal())

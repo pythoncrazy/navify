@@ -384,38 +384,29 @@ impl App {
             *wanted = true;
             return None;
         }
-        let native = self.session.as_ref().map(|s| s.server.native)?;
+        let native = self.session.as_ref()?.server.native;
         if !self.pages.pending.insert(format!("{key}#{offset}")) {
             return None;
         }
         if let Some(query) = key.strip_prefix("words:") {
             self.pages.stop_words();
-            let pending: Arc<str> = format!("{key}#{offset}").into();
-            let active = Arc::downgrade(&pending);
-            self.pages.words = Some(pending);
+            let pending = format!("{key}#{offset}").into();
+            let active = Arc::downgrade(self.pages.words.insert(pending));
             let current = active.clone();
-            let data = self
-                .catalog
-                .as_ref()
-                .map(|c| c.data.clone())
-                .zip(self.lyrics_head());
-            let query = crate::api::fold(query);
-            let key = key.to_owned();
+            let data = self.catalog.as_ref().map(|c| c.data.clone());
+            let data = data.zip(self.lyrics_head());
+            let (query, key) = (crate::api::fold(query), key.to_owned());
             let load = move || {
                 let (data, head) = data.context("The library index did not load.")?;
-                search_lyrics(&data, &head, &query, || active.strong_count() != 0)
+                let hits = search_lyrics(&data, &head, &query, || active.strong_count() != 0)?;
+                anyhow::Ok(Arc::new(hits) as AnyData)
             };
-            return self.ask(
-                move |_| off(load),
-                move |a, page| {
-                    if current.strong_count() == 0 {
-                        return None;
-                    }
-                    a.pages.words = None;
-                    let page = page.map(|hits| Arc::new(hits) as AnyData);
-                    a.page_loaded(key, offset, page.map_err(|e| e.to_string()))
-                },
-            );
+            let done = move |a: &mut App, page: anyhow::Result<AnyData>| {
+                current.upgrade()?;
+                a.pages.words = None;
+                a.page_loaded(key, offset, page.map_err(|e| e.to_string()))
+            };
+            return self.ask(|_| off(load), done);
         }
         if offset == 0
             && let Some(id) = key.strip_prefix("playlist:")

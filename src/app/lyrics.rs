@@ -97,40 +97,35 @@ pub(super) fn search_lyrics(
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
     let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
-    let (mut first, mut size, mut most) = (0, 1, 0);
     let mut pair = String::new();
-    'find: for n in 1..=2 {
-        for (i, span) in lines.windows(n).enumerate() {
-            let mut text = span[0].1;
-            if n == 2 {
-                pair.clear();
-                pair.push_str(text);
-                pair.push(' ');
-                pair.push_str(span[1].1);
-                text = &pair;
-            }
-            let text = crate::api::fold(text);
-            if text.contains(query) {
-                (first, size) = (i, n);
-                break 'find;
-            }
-            let count = words.iter().filter(|w| text.contains(*w)).count();
-            if count > most {
-                (first, size, most) = (i, n, count);
-            }
+    let mut best = (0, &lines[..1]);
+    let mut most = 0;
+    for (i, span) in (1..=2).flat_map(|n| lines.windows(n).enumerate()) {
+        let mut text = span[0].1;
+        if let Some(next) = span.get(1) {
+            pair.clear();
+            pair.extend([text, " ", next.1]);
+            text = &pair;
+        }
+        let text = crate::api::fold(text);
+        if text.contains(query) {
+            best = (i, span);
+            break;
+        }
+        let count = words.iter().filter(|w| text.contains(*w)).count();
+        if count > most {
+            most = count;
+            best = (i, span);
         }
     }
-    let best = &lines[first..first + size];
-    let fold = |n: usize| lines.get(n).map(|l| crate::api::fold(l.1));
-    let first_text = fold(first);
-    let copy = (0..first).filter(|&n| fold(n) == first_text).count();
-    let text = best
-        .iter()
-        .map(|line| line.1)
-        .collect::<Vec<_>>()
-        .join(" / ");
-    let ms = best.first().and_then(|l| l.0.parse::<f32>().ok());
-    let line: Vec<&str> = text.split(' ').collect();
+    let (first, span) = best;
+    let (time, line) = span[0];
+    let folded = crate::api::fold(line);
+    let same = |l: &&(&str, &str)| crate::api::fold(l.1) == folded;
+    let copy = lines[..first].iter().filter(same).count();
+    let text = span.get(1).map(|next| format!("{line} / {}", next.1));
+    let ms = time.parse::<f32>().ok();
+    let line: Vec<_> = text.as_deref().unwrap_or(line).split(' ').collect();
     let letters = query.chars().any(char::is_alphanumeric);
     let tokens = line.iter().enumerate().filter_map(|(i, word)| {
         let folded = crate::api::fold(word);
@@ -139,18 +134,15 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     });
     let tokens: Vec<_> = tokens.collect();
     let mut marks = vec![false; line.len()];
+    let matches = |i, text: &str| match i {
+        _ if words.len() == 1 => text.contains(words[0]),
+        0 => text.ends_with(words[0]),
+        i if i + 1 == words.len() => text.starts_with(words[i]),
+        _ => text == words[i],
+    };
     for span in tokens.windows(words.len()) {
-        let matches = span
-            .iter()
-            .zip(words)
-            .enumerate()
-            .all(|(i, ((_, text), word))| match i {
-                _ if words.len() == 1 => text.contains(*word),
-                0 => text.ends_with(*word),
-                i if i + 1 == words.len() => text.starts_with(*word),
-                _ => text.as_str() == *word,
-            });
-        if matches {
+        let mut parts = span.iter().enumerate();
+        if parts.all(|(i, (_, text))| matches(i, text)) {
             for (i, _) in span {
                 marks[*i] = true;
             }

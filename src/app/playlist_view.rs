@@ -40,31 +40,24 @@ impl App {
         if playlist
             && same_route
             && reorder
-            && let Some((sel, row)) = self
-                .selection
-                .at
-                .clone()
-                .filter(|(sel, _)| *sel == self.route)
+            && let Some((sel, row)) = &self.selection.at
+            && *sel == self.route
         {
-            let old = self.playlist_rows(&sel);
+            let old = self.playlist_rows(sel);
             let picked = self.selection.rows.iter().filter_map(|&i| {
-                let n = match old {
-                    Some(rows) => *rows.get(i)?,
-                    None => row32(i),
-                };
+                let n = old.map_or_else(|| Some(row32(i)), |rows| rows.get(i).copied())?;
                 Some((n, i))
             });
             let moved = match &view.rows {
                 Some(rows) => {
                     let picked: HashMap<_, _> = picked.collect();
-                    rows.iter()
-                        .enumerate()
-                        .filter_map(|(i, n)| Some((*picked.get(n)?, i)))
+                    let all = rows.iter().enumerate();
+                    all.filter_map(|(i, n)| Some((*picked.get(n)?, i)))
                         .collect()
                 }
                 None => picked.map(|(n, i)| (i, n as usize)).collect(),
             };
-            self.move_picked(sel, row, moved);
+            self.move_picked(sel.clone(), *row, moved);
         }
         self.playlist_view = view;
     }
