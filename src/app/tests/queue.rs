@@ -598,3 +598,40 @@ async fn the_first_song_of_the_queue_loads_its_lyrics() {
     let _ = a.update(queue_message(songs("ab"), false));
     assert!(a.pages.is_loading("lyrics:a"));
 }
+
+#[tokio::test]
+async fn a_bad_shuffle_order_cannot_skip_or_repeat_songs() {
+    let _disk = DISK.lock().await;
+    let url = serve(|_| {
+        let queue = json!({"entry": [{"id":"a"},{"id":"b"},{"id":"c"}], "current":"b"});
+        subsonic(json!({"status":"ok", "playQueue":queue}))
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.queue_sync = true;
+    for order in [vec![1, 0, 0], vec![1, 2, 9]] {
+        let hash = queue_hash(&Queue::from(songs("abc")));
+        let save = a.save_snapshot("order", 1, String::new(), move || SavedQueue {
+            hash,
+            order,
+            ..Default::default()
+        });
+        drain(&mut a, save, |_| false).await;
+        a.queue = Queue {
+            shuffle: Some(vec![]),
+            ..Default::default()
+        };
+        let restore = a.restore();
+        drain(&mut a, restore, |a| !a.queue.is_empty()).await;
+        assert_eq!(playing(&a), "b");
+        let mut order = a.queue.shuffle.take().expect("shuffle");
+        order.sort_unstable();
+        assert_eq!(order, [0, 1, 2]);
+    }
+}
+
+#[test]
+fn the_queue_hash_matches_the_saved_format() {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let expected = BuildHasherDefault::<DefaultHasher>::default().hash_one(vec!["x", "a", "x"]);
+    assert_eq!(queue_hash(&Queue::from(songs("xax"))), expected);
+}
