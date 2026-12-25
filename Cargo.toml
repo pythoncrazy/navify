@@ -99,11 +99,11 @@ icu_normalizer = { version = "2.4.0", default-features = false, features = ["com
 md5 = { version = "0.8.1", default-features = false }
 memchr = "2.8.4"
 reqwest = { workspace = true, features = ["json", "gzip", "http2"] }
-rustls = { workspace = true, features = ["logging", "tls12"] }
+rustls = { workspace = true, features = ["tls12"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
-tokio = { workspace = true, features = ["fs"] }
+tokio.workspace = true
 iced = { version = "0.14.0", default-features = false, features = [
     "advanced",
     "advanced-shaping",

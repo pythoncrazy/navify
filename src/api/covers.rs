@@ -7,7 +7,6 @@ use anyhow::{Result, ensure};
 use bytes::Bytes;
 use reqwest::{Url, header};
 use serde_json::{Value, json};
-use tokio::fs;
 
 use super::{Session, net_err, off, send};
 
@@ -28,7 +27,12 @@ impl Session {
             loads.entry(file.clone()).or_default().clone()
         };
         let _turn = load.lock().await;
-        if let Some(saved) = fs::read(&file).await.ok().filter(|s| !s.is_empty()) {
+        let read = file.clone();
+        if let Some(saved) = off(move || std::fs::read(&read))
+            .await
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
             return Ok(saved.into());
         }
         let id = cover_id(key);

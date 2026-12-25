@@ -112,7 +112,9 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
         return Err("The text has no known setting.".into());
     }
     known.extend(new);
-    let mut new = crate::config::renamed_keys(Value::from(known)).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&Value::Object(known)).expect("settings are JSON");
+    let mut de = serde_json::Deserializer::from_str(&json);
+    let mut new = crate::config::renamed_keys(&mut de).map_err(|e| e.to_string())?;
     new.check()?;
     let keys = &crate::app::KEYS;
     let combo = |k: &crate::app::KeyAction| k.binding(&new);
