@@ -13,7 +13,7 @@ use iced::{Border, Color, Event, Length, Point, Radians, Rectangle, Renderer, Si
 use iced::{Transformation, Vector, border, color, widget::Space, window::Event::RedrawRequested};
 
 use super::glide::{Child, FRAME, Glide, Shell};
-use super::{El, GLOW, Message, fmt_dur};
+use super::{El, GLOW, GLOW_ROUND, Message, fmt_dur};
 use crate::api::PARAGRAPHS;
 use crate::app::{ANCHOR, App, DOWN, PICKED, SHIFT, bits, point, task, with};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
@@ -33,6 +33,8 @@ pub enum Mode<'a> {
     Bands([(f32, Color); 3], u8, Option<f32>),
     Turned(Handle, f32),
     Glow,
+    GlowRound,
+    Shadow(f32),
     Grow(f32),
     Rise(Build<'a>, bool),
     Scrub(f32, f32),
@@ -195,9 +197,18 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
                 content(renderer, cursor, view);
             }
-            (Mode::Glow, _) => {
+            (Mode::Glow | Mode::GlowRound, _) => {
+                let glow = either(matches!(self.1, Mode::GlowRound), &*GLOW_ROUND, &*GLOW);
                 let area = bounds.expand(bounds.width * 60.0 / 232.0);
-                renderer.draw_image(Image::new(GLOW.clone()), area, area);
+                renderer.draw_image(Image::new(glow.clone()), area, area);
+                content(renderer, cursor, view);
+            }
+            (Mode::Shadow(radius), _) => {
+                for (spread, dy, alpha) in [(8.0, 4.0, 0.08), (5.0, 3.0, 0.11), (2.0, 2.0, 0.14)] {
+                    let area = bounds.expand(spread) + Vector::new(0.0, dy);
+                    let edge = border::rounded(radius + spread);
+                    fill(renderer, area, edge, Color::BLACK.scale_alpha(alpha));
+                }
                 content(renderer, cursor, view);
             }
             (Mode::Pane, Some(State::Pane(scrolls, ..))) => {
@@ -216,8 +227,11 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     let x = bounds.x + bounds.width * 0.85 - size / 2.0;
                     let y = bounds.y + bounds.height * 0.64 - size / 2.0;
                     let area = Rectangle::new(Point::new(x, y), Size::new(*size, *size));
-                    let image = Image::new(image.clone()).rotation(Radians(25f32.to_radians()));
-                    renderer.with_layer(clip, |r| r.draw_image(image.snap(true), area, bounds));
+                    let mut image = Image::new(image.clone())
+                        .rotation(Radians(25f32.to_radians()))
+                        .snap(true);
+                    image.border_radius = 4.0.into();
+                    renderer.with_layer(clip, |r| r.draw_image(image, area, bounds));
                 }
             }
             (Mode::Scrub(position, length), _) => {
@@ -231,13 +245,14 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                         fill(renderer, bar, Border::default(), color!(0xcacaca));
                     }
                     let content = fmt_dur(x / bounds.width * length);
-                    let width = theme::width(&content, 14.0, Medium) + 16.0;
-                    let at = Point::new((bounds.x + x - width / 2.0).round(), y - 30.0);
-                    let area = Rectangle::new(at, Size::new(width.ceil(), 24.0));
+                    let width = theme::width(&content, 12.0, Medium) + 12.0;
+                    let top = (y + 5.0).min(view.y + view.height - 18.0);
+                    let at = Point::new((bounds.x + x - width / 2.0).round(), top);
+                    let area = Rectangle::new(at, Size::new(width.ceil(), 18.0));
                     let label = text::Text {
                         content,
                         bounds: area.size(),
-                        size: 14.0.into(),
+                        size: 12.0.into(),
                         line_height: Default::default(),
                         font: theme::figtree(Medium),
                         align_x: text::Alignment::Center,
@@ -263,7 +278,9 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     fn tag(&self) -> tree::Tag {
         use Mode::*;
         match self.1 {
-            Bands(..) | Glow | Grow(_) | Turned(..) | Live(..) | Pick => tree::Tag::stateless(),
+            Bands(..) | Glow | GlowRound | Shadow(_) | Grow(_) | Turned(..) | Live(..) | Pick => {
+                tree::Tag::stateless()
+            }
             _ => tree::Tag::of::<State>(),
         }
     }

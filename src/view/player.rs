@@ -61,7 +61,8 @@ pub(super) fn player_bar(app: &App) -> El<'_> {
                 let (sign, total) =
                     either(remaining && known, ("-", length - position), ("", duration));
                 let flip = set(|s, v| s.remaining = v, !remaining);
-                let total = link_btn(txt(format!("{sign}{}", fmt_dur(total)), 12.0), SUB, flip);
+                let total = txt(format!("{sign}{}", fmt_dur(total)), 12.0);
+                let total = link_btn(total.font(theme::figtree(Normal)), SUB, flip);
                 let drag = move |to| {
                     task(move |a| {
                         let seeks = a.seek_preview.is_none() && !DOWN.load(Relaxed);
@@ -73,7 +74,7 @@ pub(super) fn player_bar(app: &App) -> El<'_> {
                 let seek = slider(0.0..=length, position, drag).step(0.01f32);
                 let seek = seek.on_release(release).style(theme::seek);
                 let seek = wrap(seek, Mode::Scrub(position, length));
-                let now = txt(fmt_dur(now), 12.0).color(SUB).width(50);
+                let now = sub(fmt_dur(now), 12.0).width(50);
                 across![8; now.align_x(iced::Right), seek, total.width(50)].into()
             };
             let running = app.playing && !app.hidden && app.seek_preview.is_none();
