@@ -132,7 +132,8 @@ impl App {
 
     fn focus_search(&mut self) -> Effect {
         let route = either(self.route.starts_with("search"), &*self.route, "search");
-        batch![self.nav(route.into()), op::focus("search")]
+        let focus = op::focus("search").chain(op::select_all("search"));
+        batch![self.nav(route.into()), focus]
     }
 
     fn focus_filter(&mut self) -> Effect {

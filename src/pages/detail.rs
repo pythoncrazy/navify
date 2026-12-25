@@ -161,10 +161,17 @@ pub(super) fn page<'a>(app: &'a App, mut page: Page<'a>, body: El<'a>) -> El<'a>
         let label = either(app.main_w() < 600.0, "", label);
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
     });
-    let play = playable.then(|| play_btn(app, 56.0, &app.route, 1.0));
+    let play = playable.then(|| {
+        let label = either(is_current(app, &app.route) && app.playing, "Pause", "Play");
+        tip(play_btn(app, 56.0, &app.route, 1.0), label, Top)
+    });
     let shuffle = playable.then(|| {
         let shuffle = Message::PlayPage(app.route.clone(), 1);
-        tool_btn(icon(icon::SHUFFLE_BIG, 32.0), shuffle)
+        tip(
+            tool_btn(icon(icon::SHUFFLE_BIG, 32.0), shuffle),
+            "Shuffle",
+            Top,
+        )
     });
     let bar = across![PAD; play, shuffle].extend(tools).push(view);
     let bar = bar.padding([0.0, PAD]).height(BAR);
@@ -392,7 +399,7 @@ pub(super) fn empty_state<'a>(
 }
 
 fn sticky_bar<'a>(content: impl Into<El<'a>>, color: Color) -> El<'a> {
-    let content = container(content).padding([0, 16]).center_y(TITLE_BAR);
+    let content = container(content).padding([0.0, PAD]).center_y(TITLE_BAR);
     let style = fill(theme::deep(color), 0.0);
     container(centered(content.width(Fill))).style(style).into()
 }
@@ -400,7 +407,7 @@ fn sticky_bar<'a>(content: impl Into<El<'a>>, color: Color) -> El<'a> {
 pub fn title_bar<'a>(app: &App, route: &str, title: &'a str, color: Color, plays: bool) -> El<'a> {
     let play = plays.then(|| play_btn(app, 48.0, route, 1.0));
     let title = ell(title, app.main_w() - 120.0, 24.0, Bold);
-    sticky_bar(across![8; play, title], color)
+    sticky_bar(across![16; play, title], color)
 }
 
 pub(super) fn sticky<'a>(app: &'a App, header: Option<Header<'a>>) -> Option<El<'a>> {

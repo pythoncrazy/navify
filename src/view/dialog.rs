@@ -76,8 +76,18 @@ fn quick_search(app: &App) -> El<'_> {
         style
     };
     let find = app.search.quick.as_deref().unwrap_or("");
-    let field = big_search(find, LAYER, 2);
-    let field = field.on_submit(submit).style(style).padding(13);
+    let field = big_search(find, LAYER, 2).on_submit(submit).style(style);
+    let field = field.padding(Padding::new(13.0).right(either(find.is_empty(), 13.0, 44.0)));
+    let clear = (!find.is_empty()).then(|| {
+        let clear = task(|a| {
+            let top = a.type_search(String::new(), 2, false);
+            iced::Task::batch(top).chain(iced::widget::operation::focus(LAYER))
+        });
+        let style = theme::btn([CLEAR; 3], [color!(0x6a6a6a), BG, BG], 0.0);
+        let button = tip(press(icon(icon::X, 20.0), 0, style, clear), "Clear", Bottom);
+        right_center(container(button).padding(padding::right(14)))
+    });
+    let field = stack![field, clear];
     let hint = |keys: &[&str], label: &'static str| {
         let keys = keys.iter().map(|k| keycaps(k, 12.0, SUB).into());
         across![4; Row::with_children(keys).spacing(4), txt(label, 12.0).color(SUB)]
@@ -92,13 +102,13 @@ fn quick_search(app: &App) -> El<'_> {
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let rows = rows.into_iter().enumerate();
     let width = (app.view_size().0 - 32.0).min(722.0);
-    let rows = rows.map(|(n, found)| quick_row(app, found, n == at, width - 47.0));
+    let rows = rows.map(|(n, found)| quick_row(app, found, n == at, width - 32.0));
     let list = Column::with_children(rows.chain(none)).width(width - 16.0);
     let list = scroll(list).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])];
     let body = down![16; head.padding(padding::right(16)), list.height(Fill)];
     let height = (app.view_size().1 - 64.0).min(800.0);
-    let body = body.padding(padding::top(16).left(16));
+    let body = body.padding(Padding::new(16.0).right(0));
     card(body, color!(0x181818), 8.0, [width, height])
 }
 
@@ -323,6 +333,6 @@ fn playlist_fields(app: &App, save: Option<Message>) -> El<'_> {
     };
     let description = text_editor(editor).id(LAYER).on_action(edit);
     let description = description.placeholder("Add an optional description");
-    let description = description.height(124).padding(8).size(14).style(style);
+    let description = description.height(124).padding(11).size(14).style(style);
     down![16; down![6; name, error], description].into()
 }

@@ -172,7 +172,10 @@ pub fn track<'a>(
     let room = columns.title - either(art.is_some(), 52.0, 0.0);
     let room = either(is_compact, room / 2.0 - 8.0, room);
     let name = ell(&*song.title, room, 16.0, Medium).color(either(current, ACCENT, TEXT));
-    let artists = (!is_popular).then(|| byline(song, room, dim));
+    let artists = match is_popular {
+        false => Some(byline(song, room, dim)),
+        true => song.explicit.then(explicit_badge),
+    };
     let title: El = match is_compact {
         true => across![16; name.width(room), artists].into(),
         false => down![0; name, artists].padding(padding::top(2)).into(),
@@ -201,7 +204,7 @@ pub fn track<'a>(
     let off = either(hot, SUB, CLEAR);
     let ratings = settings.ratings.then(|| stars(app, song, off, false));
     let count = columns.plays.then(|| plays(PLAYS_W));
-    let heart = hot || starred && key != "liked";
+    let heart = hot || starred;
     let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
     let length = length.map(|length| length.width(columns.length).align_x(Right));

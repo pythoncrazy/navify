@@ -2,6 +2,7 @@ use std::{borrow::Cow, f32::consts::PI, sync::Arc};
 
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
+use iced::widget::tooltip::Position::Top;
 use iced::widget::{Column, Container, Row, Space, Text, container, text, text_input};
 use iced::widget::{mouse_area, pick_list, rich_text, right_center, row, slider, span, stack};
 use iced::{Center, Color, ContentFit, Fill, Padding, Right, Shrink, Size};
@@ -173,13 +174,22 @@ fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> 
     let flip = Message::Star(kind, vec![id.into()], !on);
     match kind {
         ARTIST => pill(either(on, "Following", "Follow"), flip),
-        _ => tool_btn(theme::saved(on, size), flip).into(),
+        _ => {
+            let label = match (kind, on) {
+                (ALBUM, true) => "Remove from Your Library",
+                (ALBUM, false) => "Add to Your Library",
+                (_, true) => "Remove from Liked Songs",
+                (_, false) => "Add to Liked Songs",
+            };
+            tip(tool_btn(theme::saved(on, size), flip), label, Top)
+        }
     }
 }
 
 fn dots<'a>(route: String) -> El<'a> {
     let open = Message::MenuBelow(Box::new(Message::LibraryMenu(route)), 4.0, 16.0);
-    focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0)
+    let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0);
+    tip(dots, "More options", Top)
 }
 
 fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -> El<'a> {

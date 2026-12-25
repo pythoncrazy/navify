@@ -7,7 +7,7 @@ pub const LYRIC_FREE: usize = usize::MAX - 1;
 pub(super) struct LyricPlace<'a> {
     pub(super) lyrics: &'a Lyrics,
     pub(super) line: Option<usize>,
-    synced: bool,
+    pub(super) synced: bool,
     wait: Option<i64>,
 }
 
