@@ -15,8 +15,8 @@ use iced::{Shrink, Size, border, border::Radius, color, padding};
 
 use crate::api::{Artist, Info, Song};
 use crate::app::{
-    ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, key_label,
-    modal, panel, pressed_mods, set, task, with,
+    ALBUM, ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act,
+    key_label, modal, panel, pressed_mods, set, task, with,
 };
 use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
@@ -59,9 +59,8 @@ static CORNERS: LazyLock<[image::Handle; 4]> = LazyLock::new(|| {
 
 fn glow_image(round: bool) -> image::Handle {
     let erf = |x: f32| {
-        let (square, a) = (x * x, 0.147);
-        let power = -square * (1.2732 + a * square) / (1.0 + a * square);
-        x.signum() * (1.0 - power.exp()).sqrt()
+        let s = x * x;
+        x.signum() * (1.0 - (-s * (1.2732 + 0.147 * s) / (1.0 + 0.147 * s)).exp()).sqrt()
     };
     let blur = |d: f32| (erf((116.0 - d) / 42.43) + erf((116.0 + d) / 42.43)) / 2.0;
     let pixels = (0..352 * 352).flat_map(|i: u32| {
@@ -96,6 +95,21 @@ pub fn icon_btn<'a>(glyph: char, size: f32, message: impl Into<Option<Message>>)
 
 pub fn tool_btn<'a>(glyph: Text<'a>, message: impl Into<Option<Message>>) -> Btn<'a> {
     square(glyph.center(), 32.0, theme::link(SUB), message)
+}
+
+pub fn star_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
+    let on = app.star_state(kind, id).unwrap_or(starred);
+    let args = (kind, id.into(), !on);
+    let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
+    if kind == ARTIST {
+        return pill(either(on, "Following", "Follow"), flip);
+    }
+    let labels = match kind {
+        ALBUM => ["Add to Your Library", "Remove from Your Library"],
+        _ => ["Add to Liked Songs", "Remove from Liked Songs"],
+    };
+    let label = labels[usize::from(on)];
+    tip(tool_btn(theme::saved(on, size), flip), label, Top)
 }
 
 pub fn picker<'a>(app: &App, kind: MenuKind, label: &'a str, glyph: char) -> Btn<'a> {
@@ -193,38 +207,27 @@ pub fn art_r<'a>(
     size: f32,
     glyph: Text<'a>,
     bg: impl Into<Background> + 'a,
-    radius: impl Into<border::Radius>,
+    r: impl Into<Radius>,
 ) -> El<'a> {
     let glyph = glyph.size(size * either(size <= 24.0, 0.5, 0.38)).center();
-    let style = fill(bg, radius.into());
+    let style = fill(bg, r.into());
     container(glyph).center(size).style(style).into()
-}
-
-pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background> + 'a) -> El<'a> {
-    let radius = either(size <= 24.0, 2.0, either(size < 100.0, 4.0, 6.0));
-    art_r(size, glyph, background, radius)
 }
 
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
     cover_at(app, id, app.bucket(size), size, round)
 }
 
-pub fn cover_r(
-    app: &App,
-    id: &str,
-    bucket: u32,
-    size: f32,
-    radius: impl Into<border::Radius>,
-) -> El<'static> {
-    let radius = radius.into();
+pub fn cover_r(app: &App, id: &str, bucket: u32, size: f32, r: impl Into<Radius>) -> El<'static> {
+    let r = r.into();
     if let Some(handle) = app.image(id, bucket) {
-        let img = image(handle).width(size).height(size).border_radius(radius);
+        let img = image(handle).width(size).height(size).border_radius(r);
         return img.content_fit(ContentFit::Cover).into();
     }
-    let round = <[f32; 4]>::from(radius) == [size / 2.0; 4];
+    let round = <[f32; 4]>::from(r) == [size / 2.0; 4];
     let glyph = icon(either(round, icon::USER, icon::MUSIC), size * 0.38);
     let blank = container(glyph.color(SUB)).center(size);
-    blank.style(fill(ELEVATED, radius)).into()
+    blank.style(fill(ELEVATED, r)).into()
 }
 
 pub fn cover_at(app: &App, id: &str, bucket: u32, size: f32, round: bool) -> El<'static> {
@@ -237,19 +240,10 @@ pub fn wide_photo(handle: image::Handle, height: f32, radius: impl Into<Radius>)
     photo.border_radius(radius).content_fit(ContentFit::Fill)
 }
 
-pub fn liked_art_r<'a>(size: f32, radius: impl Into<border::Radius>) -> El<'a> {
+pub fn liked_art_r<'a>(size: f32, radius: impl Into<Radius>) -> El<'a> {
     let colors = theme::gradient(2.4, color!(0x450af5), color!(0xc4efd9));
-    art_r(
-        size,
-        theme::filled(fill::HEART, 0.0).color(TEXT),
-        colors,
-        radius,
-    )
-}
-
-pub fn liked_art<'a>(size: f32) -> El<'a> {
-    let radius = either(size <= 24.0, 2.0, either(size < 100.0, 4.0, 6.0));
-    liked_art_r(size, radius)
+    let heart = theme::filled(fill::HEART, 0.0).color(TEXT);
+    art_r(size, heart, colors, radius)
 }
 
 pub fn media<'a>(
@@ -259,8 +253,7 @@ pub fn media<'a>(
     w: f32,
     c: Color,
 ) -> Row<'a, Message> {
-    let line = line.into();
-    let title = ell(title, w, 16.0, Medium).color(c);
+    let (line, title) = (line.into(), ell(title, w, 16.0, Medium).color(c));
     if line.is_empty() {
         return across![12; art, title.width(Fill)];
     }
@@ -277,17 +270,16 @@ pub fn artist_links<'a>(
     let w = |s: &str| theme::width(s, size, weight);
     let (mut line, mut gap_w) = (Row::new(), None);
     for (n, (id, raw)) in artists.into_iter().enumerate() {
-        let left = match n {
-            0 => 0.0,
-            _ => *gap_w.get_or_insert_with(|| w(gap)),
+        let (left, name): (f32, Cow<str>) = match n {
+            0 => (0.0, raw.into()),
+            _ => (
+                *gap_w.get_or_insert_with(|| w(gap)),
+                format!("{gap}{raw}").into(),
+            ),
         };
         if *room <= left {
             break;
         }
-        let name: Cow<str> = match n {
-            0 => raw.into(),
-            _ => format!("{gap}{raw}").into(),
-        };
         let (label, right) = theme::ell_fit(name, *room, size, weight);
         if right >= *room {
             let letter = raw.chars().next().map_or(0, char::len_utf8);
@@ -351,11 +343,10 @@ pub fn fmt_long(seconds: f32) -> String {
 }
 
 fn keycaps<'a>(combo: &str, size: f32, color: Color) -> Row<'a, Message> {
-    let style = container::Style::default().border(border::rounded(4).color(theme::DIM).width(1));
     let keycap = |key: &str| {
         let key = container(txt(key.to_string(), size).color(color));
         let key = key.padding([0, 6]).center_y(size * 1.75);
-        key.style(move |_| style).into()
+        key.style(theme::bordered(CLEAR, 4, theme::DIM, 1.0)).into()
     };
     let keys = combo.split('+').filter(|key| !key.is_empty());
     Row::with_children(keys.chain(combo.ends_with('+').then_some("+")).map(keycap)).spacing(4)
@@ -415,12 +406,11 @@ pub fn find_box<'a>(
     let f = text_input(hint, find).id(id).on_submit(Message::Noop);
     let f = f.on_input(input).size(14).style(style).padding(pad);
     let close = right_center(icon_btn(icon::X, 14.0, set(None, false)));
-    if !lib {
-        let f = f.icon(glass(16.0)).width(width);
-        return stack![f, close].width(width).into();
-    }
-    let f = f.width(Fill).line_height(theme::line_height(18.0));
-    let search = tool_btn(icon(icon::SEARCH, 17.5), set(None, false));
+    let f = match lib {
+        true => f.width(Fill).line_height(theme::line_height(18.0)),
+        false => f.icon(glass(16.0)).width(width),
+    };
+    let search = lib.then(|| tool_btn(icon(icon::SEARCH, 17.5), set(None, false)));
     container(stack![f, search, close]).max_width(width).into()
 }
 
@@ -497,12 +487,12 @@ fn shield<'a>(content: impl Into<El<'a>>, message: Message) -> El<'a> {
 fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let (vw, vh) = app.view_size();
     let (max_x, max_y, room) = (vw - GAP, vh - GAP, vh - 2.0 * GAP);
-    let fit = |(panel, size): (El<'a>, Size)| match size.height > room {
-        true => {
-            let panel = scroll(panel).id(LAYER_SCROLL).height(room).into();
-            (panel, Size::new(size.width, room))
-        }
-        false => (panel, size),
+    let fit = |(p, s): (El<'a>, Size)| match s.height > room {
+        true => (
+            scroll(p).id(LAYER_SCROLL).height(room).into(),
+            Size::new(s.width, room),
+        ),
+        false => (p, s),
     };
     let (panel, Size { width, height }) = fit(pages::menu(app, menu, 0, room));
     let x = either(menu.x + width > max_x, menu.x + menu.dx - width, menu.x);
@@ -604,10 +594,8 @@ pub fn view(app: &App) -> El<'_> {
         return stack![full].extend(overlays(app)).into();
     }
     let black = |bar| container(bar).style(fill(BG, 0.0));
-    let player = container(player::player_bar(app))
-        .center_y(PLAYER_BAR)
-        .into();
-    let window = down![0; black(top_bar(app)), panels(app).height(Fill), black(player)];
+    let player = container(player::player_bar(app)).center_y(PLAYER_BAR);
+    let window = down![0; black(top_bar(app)), panels(app).height(Fill), black(player.into())];
     let corners = |width: f32| {
         let c = |n: usize| image(CORNERS[n].clone()).width(8).height(8);
         let pair = |l, r| row![c(l), horizontal(), c(r)];

@@ -43,11 +43,12 @@ fn load_note<'a>(app: &'a App, key: &str, loaded: bool, wait: &'static str) -> O
     error.or((!loaded).then_some(wait)).map(|n| sub(n, 14.0))
 }
 
+fn close_and(a: &mut App, msg: Option<Message>) -> iced::Task<Message> {
+    let close = a.update(Message::MenuClose);
+    close.chain(iced::Task::batch(msg.map(|m| a.update(m))))
+}
+
 fn quick_search(app: &App) -> El<'_> {
-    let close_and = |a: &mut App, msg: Option<Message>| {
-        let close = a.update(Message::MenuClose);
-        close.chain(iced::Task::batch(msg.map(|m| a.update(m))))
-    };
     let (rows, at) = pages::quick(app);
     let chosen = rows.get(at).map(|f| (f.open.clone(), f.play.clone()));
     let pick = |(o, p)| either(pressed_mods().shift(), p, o);
@@ -97,13 +98,11 @@ fn quick_search(app: &App) -> El<'_> {
         let line = press(line.height(Fill), [0, 17], style, open);
         line.width(row_w).height(QUICK_ROW).into()
     });
-    let list = Column::with_children(rows.chain(none))
-        .width(width - 16.0)
-        .padding(padding::bottom(8));
+    let list = Column::with_children(rows.chain(none)).width(width - 16.0);
+    let list = scroll(list.padding(padding::bottom(8))).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])].padding(padding::right(16));
-    let body = down![16; head, scroll(list).id(QUICK_LIST).height(Fill)];
+    let body = down![16; head, list.height(Fill)].padding(Padding::new(16.0).right(0));
     let height = (app.view_size().1 - 64.0).min(800.0);
-    let body = body.padding(Padding::new(16.0).right(0));
     card(body, color!(0x181818), 8.0, width, height)
 }
 
@@ -194,37 +193,18 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
             };
             let content = (!content.is_empty() && content != "0").then(|| content + unit)?;
             let content = txt(content, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-            let artist_id = (key == "artist")
-                .then(|| {
-                    let first = || {
-                        song.get("artists")?
-                            .as_array()?
-                            .first()?
-                            .get("id")?
-                            .as_str()
-                    };
-                    song.get("artistId")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| first().filter(|s| !s.is_empty()))
-                })
-                .flatten();
-            if let Some(aid) = artist_id {
+            let row = down![2; content, sub(label, 14.0)];
+            let get = |v: &'a serde_json::Value| v.as_str().filter(|s| !s.is_empty());
+            if key == "artist"
+                && let Some(aid) = get(&song["artistId"]).or_else(|| get(&song["artists"][0]["id"]))
+            {
+                let open = go("artist", aid);
+                let open = task(move |a| close_and(a, Some(open.clone())));
                 let starred = app.find_artist(aid).is_some_and(|a| a.starred);
-                let on = app.star_state(ARTIST, aid).unwrap_or(starred);
-                let args = (ARTIST, Arc::from(aid), !on);
-                let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
-                let aid = aid.to_owned();
-                let open = task(move |a| {
-                    let close = a.update(Message::MenuClose);
-                    close.chain(a.update(go("artist", &aid)))
-                });
-                let info = btn(down![2; content, sub(label, 14.0)], open).width(Fill);
-                return Some(
-                    across![8; info, pill(either(on, "Following", "Follow"), flip)].into(),
-                );
+                let follow = star_btn(app, ARTIST, aid, starred, 0.0);
+                return Some(across![8; btn(row, open).width(Fill), follow].into());
             }
-            Some(down![2; content, sub(label, 14.0)].into())
+            Some(row.into())
         });
         let fields = Column::with_children([fields.next()?]).extend(fields);
         Some(down![24; bold(name, 20.0), fields.spacing(16)].into())
@@ -290,8 +270,8 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         let args = (id.into(), name.into(), editor.text().trim().into(), public);
         with(App::edit_info, args)
     });
-    let error = save.is_none();
-    let error = error.then(|| txt("Enter a name.", 12.0).color(theme::ERR));
+    let none = save.is_none();
+    let error = none.then(|| txt("Enter a name.", 12.0).color(theme::ERR));
     let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
     let name = text_input("Add a name", &app.form.name).id(LAYER).size(14);
     let name = name.line_height(theme::line_height(18.0));
@@ -303,25 +283,21 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
             editor.perform(action.clone());
         })
     };
-    let style = |_: &_, status| {
+    let style = |theme: &_, status| {
         let focused = matches!(status, text_editor::Status::Focused { .. });
-        text_editor::Style {
-            background: theme::MENU_HOVER.into(),
-            border: border::rounded(4).color(GREY).width(f32::from(focused)),
-            placeholder: SUB,
-            value: TEXT,
-            selection: tint(0.3),
-        }
+        let mut s = text_editor::default(theme, status);
+        s.border = border::rounded(4).color(GREY).width(f32::from(focused));
+        (s.background, s.selection) = (theme::MENU_HOVER.into(), tint(0.3));
+        (s.placeholder, s.value) = (SUB, TEXT);
+        s
     };
     let desc = text_editor(editor).id(LAYER).on_action(edit);
     let desc = desc.placeholder("Add an optional description");
     let desc = desc.height(124).padding(11).size(14).style(style);
     let fields = down![16; down![6; name, error], desc];
     let art = app.playlist(id).map_or("", |p| &*p.cover);
-    let art = wrap(
-        cover_r(app, art, app.bucket(180.0), 180.0, 4.0),
-        Mode::Shadow(4.0),
-    );
+    let art = cover_r(app, art, app.bucket(180.0), 180.0, 4.0);
+    let art = wrap(art, Mode::Shadow(4.0));
     let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
     let top = down![24; head, row![art, fields].spacing(16).padding(padding::right(9))];
     let glyph = either(public, icon::LOCK, icon::GLOBE);
