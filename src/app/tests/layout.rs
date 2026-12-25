@@ -1011,3 +1011,49 @@ async fn a_hovered_card_play_button_does_not_repeat_warm_on_rebuild() {
         "rebuilding the view repeated Message::Warm"
     );
 }
+
+#[test]
+fn narrow_track_table_with_ratings_and_plays_keeps_positive_title_width() {
+    let mut a = small_app(1.0);
+    a.panel = panel::QUEUE;
+    a.cfg.settings.ratings = true;
+    a.cfg.settings.plays = true;
+    let rows = vec![with(song("a"), |s| s.title = "Track Alpha".into())];
+    loaded(&mut a, "songs", (rows, 1usize));
+    let _ = a.update(Message::Nav("songs".into()));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Title").is_ok(), "Title column header missing");
+    let (shown, at) = text_with(&mut ui, "Track");
+    assert!(
+        at.width > 0.0 && at.x + at.width <= pane_right(&a),
+        "{shown} {at:?}"
+    );
+}
+
+#[test]
+fn ell_fit_respects_max_width_for_combining_and_rtl_text() {
+    let samples = [
+        "e\u{0301}e\u{0301}e\u{0301}e\u{0301}e\u{0301}e\u{0301}",
+        "Tie\u{0302}\u{0301}ng Vie\u{0302}\u{0323}t Nam",
+        "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{0628}\u{0627}\u{0644}\u{0639}\u{0627}\u{0644}\u{0645} \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}",
+        "\u{05e9}\u{05dc}\u{05d5}\u{05dd} \u{05e2}\u{05d5}\u{05dc}\u{05dd} \u{05d2}\u{05d3}\u{05d5}\u{05dc}",
+        "\u{0928}\u{092e}\u{0938}\u{094d}\u{0924}\u{0947} \u{0926}\u{0941}\u{0928}\u{093f}\u{092f}\u{093e}",
+        "a\u{093e}a\u{093e}a\u{093e}a\u{093e}a\u{093e}",
+    ];
+    let ell_w = width("\u{2026}", 16.0, Medium);
+    for text in samples {
+        for max in [1.0, ell_w + 1.0, 20.0, 35.0, 50.0, 75.0, 100.0] {
+            let mut ui = ui(
+                (400.0, 100.0),
+                crate::theme::ell_fit(text, max, 16.0, Medium).0,
+            );
+            let shown: Vec<_> = texts(&mut ui, |_| true);
+            if max >= ell_w
+                && let Some((s, _)) = shown.first()
+            {
+                let w = width(s, 16.0, Medium);
+                assert!(w <= max + 0.5, "text={text:?} max={max} shown={s:?} w={w}");
+            }
+        }
+    }
+}

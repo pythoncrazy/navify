@@ -37,6 +37,7 @@ pub struct Columns {
     pub(super) number: f32,
     length: f32,
     has_numbers: bool,
+    ratings: bool,
     plays: bool,
 }
 
@@ -80,17 +81,19 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let s = &app.cfg.settings;
-    let plays = s.plays && !is_album && route_kind(app) != "artist";
-    let extra = (STARS_W + 16.0) * f32::from(s.ratings) + (PLAYS_W + 16.0) * f32::from(plays)
-        - (length + 12.0) * f32::from(s.hide_duration);
-    let room = app.main_w() - 2.0 * PAD - 122.0 - length - number - extra;
+    let base = app.main_w() - 2.0 * PAD - 122.0 - number - either(s.hide_duration, -12.0, length);
+    let ratings = s.ratings && base - (STARS_W + 16.0) >= 120.0;
+    let room = base - (STARS_W + 16.0) * f32::from(ratings);
+    let plays =
+        s.plays && !is_album && route_kind(app) != "artist" && room - (PLAYS_W + 16.0) >= 120.0;
+    let room = room - (PLAYS_W + 16.0) * f32::from(plays);
     let hide = either(is_album, s.hide_plays, s.hide_album);
     let shows_second = f32::from(second && !hide && room > 480.0);
     let shows_added = f32::from(added && !s.hide_added && room > 640.0);
     let room = room - 16.0 * (shows_second + shows_added);
     let part = room / (6.0 + 4.0 * shows_second + 3.0 * shows_added);
     let (second, added) = (part * 4.0 * shows_second, part * 3.0 * shows_added);
-    let title = room - second - added;
+    let title = (room - second - added).max(0.0);
     Columns {
         title,
         second,
@@ -98,6 +101,7 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
         number,
         length,
         has_numbers,
+        ratings,
         plays,
     }
 }
@@ -124,7 +128,7 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
     let plays = c.plays.then(plays);
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", c.added),
-        s.ratings.then(star), plays, clock.padding(padding::right(32))
+        c.ratings.then(star), plays, clock.padding(padding::right(32))
     ];
     let head = head.padding(padding::left(16).right(18).top(2)).height(37);
     let head = mouse_area(head).on_right_press(open_menu(MenuKind::Columns));
@@ -229,7 +233,7 @@ pub fn track<'a>(
         sub(date(day, false), 14.0).width(c.added)
     });
     let off = either(hot, SUB, CLEAR);
-    let ratings = s.ratings.then(|| stars(app, song, off, false));
+    let ratings = c.ratings.then(|| stars(app, song, off, false));
     let count = c.plays.then(|| plays(PLAYS_W));
     let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!s.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
@@ -248,7 +252,7 @@ pub fn track<'a>(
     let line = hot_row(tag, alpha, line.height(app.row_h()));
     let line = line.on_right_press(Message::RowMenu(key.into(), row));
     let list = key.to_string();
-    let pick = act(move |a| a.selection.pick(list.clone(), row, pressed_mods()));
+    let pick = act(move |a| a.pick_row(list.clone(), row, pressed_mods()));
     line.on_press(pick).on_double_click(play).into()
 }
 

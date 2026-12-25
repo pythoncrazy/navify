@@ -678,3 +678,16 @@ async fn small_row_covers_reuse_192px_disk_thumbnails_without_reencoding() {
     assert!(a.want_covers(&[("al1#h".into(), 128)]).is_none());
     assert!(a.want_covers(&[("al1#h".into(), 192)]).is_none());
 }
+
+#[test]
+fn crop_of_an_extreme_aspect_image_keeps_non_zero_dimensions() {
+    let raw = png(&RgbImage::from_pixel(1, 64, Rgb([10, 20, 30])));
+    let file = config::dir("cache").join("thin-crop");
+    for id in ["w:thin", "b18:thin"] {
+        let (_, handle, bytes) = decode(raw.clone(), id, LARGE, None, &file).expect("cropped");
+        assert!(bytes > 0, "{id}");
+        if let image::Handle::Rgba { width, height, .. } = handle {
+            assert!(width >= 1 && height >= 1, "{id} {width}x{height}");
+        }
+    }
+}

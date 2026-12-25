@@ -24,8 +24,16 @@ fn all_albums(app: &App) -> impl Iterator<Item = &Album> {
     home.chain(saved).chain(all).flatten()
 }
 
+fn same_genre(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
 pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
-    let ok = |a: &&Album| a.genre_names().any(|g| g.eq_ignore_ascii_case(name));
+    let ok = |a: &&Album| !a.cover.is_empty() && a.genre_names().any(|g| same_genre(g, name));
     all_albums(app).find(ok).map(|a| &*a.cover)
 }
 
@@ -120,13 +128,13 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let first = at(top).min(last);
         let mut covers = vec![None; last - first];
         let mut todo: Vec<_> = (0..last - first).collect();
-        for album in all_albums(app) {
+        for album in all_albums(app).filter(|a| !a.cover.is_empty()) {
             if todo.is_empty() {
                 break;
             }
             for g in album.genre_names() {
                 todo.retain(|&i| {
-                    let hit = genres[first + i].name.eq_ignore_ascii_case(g);
+                    let hit = same_genre(&genres[first + i].name, g);
                     if hit {
                         covers[i] = Some(&*album.cover);
                     }
