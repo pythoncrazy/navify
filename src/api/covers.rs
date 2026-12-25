@@ -74,13 +74,18 @@ pub fn cache_dir(kind: &str) -> PathBuf {
 }
 
 pub fn cache_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    let files = entries.flat_map(|entry| match (entry.path(), entry.metadata()) {
-        (path, Ok(meta)) if meta.is_dir() => cache_files(&path),
-        (path, Ok(meta)) => vec![(path, meta.modified().unwrap_or(UNIX_EPOCH), meta.len())],
-        _ => Vec::new(),
-    });
-    files.collect()
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, SystemTime, u64)>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match (entry.path(), entry.metadata()) {
+                (p, Ok(m)) if m.is_dir() => walk(&p, out),
+                (p, Ok(m)) => out.push((p, m.modified().unwrap_or(UNIX_EPOCH), m.len())),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out
 }
 
 pub const THUMB: u32 = 192;

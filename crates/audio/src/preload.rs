@@ -1,8 +1,5 @@
 use super::*;
 
-const WARM_SECS: u64 = 4;
-const WARM_MIN: u64 = 64 << 10;
-
 pub struct Opening {
     worker: JoinHandle<()>,
     result: oneshot::Receiver<Result<Source, String>>,
@@ -74,7 +71,7 @@ impl Preload {
         }
         let net = Net::new(match self.track.kbps {
             0 => WARM_AHEAD,
-            kbps => (u64::from(kbps) * 1000 / 8 * WARM_SECS).clamp(WARM_MIN, WARM_AHEAD),
+            kbps => (u64::from(kbps) * 500).clamp(64 << 10, WARM_AHEAD),
         });
         let (track, at, stream) = (self.track.clone(), self.at, net.clone());
         self.opening = Some(Opening::new(io, net, delay, move |io| {

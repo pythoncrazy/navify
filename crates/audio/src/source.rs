@@ -1,19 +1,12 @@
 use super::*;
+use rubato::{audioadapter_buffers::direct::InterleavedSlice, *};
 use std::io::Read;
-
-use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::*;
 use symphonia::core::errors::{Error, SeekErrorKind};
-use symphonia::core::formats::{SeekMode, SeekTo, probe::Hint};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::units::Time;
+use symphonia::core::formats::SeekMode::{Accurate, Coarse};
+use symphonia::core::formats::{SeekTo, probe::Hint};
+use symphonia::core::{io::MediaSourceStream, units::Time};
 
 pub const CHUNK: usize = 512;
-const ACCURATE_MARGIN: u64 = 256 << 10;
-const SINC_LEN: usize = 128;
-const MATROSKA_BACK: f64 = 6.0;
-const MATROSKA_FAR_BACK: f64 = 33.0;
-const MATROSKA_LATE: f64 = 0.1;
 
 pub struct Source {
     pub track: Track,
@@ -145,13 +138,9 @@ impl Source {
             let buffer = self.net.buffer();
             let len = buffer.len.unwrap_or(0);
             let needed = (len as f64 * secs / self.duration) as u64;
-            buffer.start == 0 && buffer.end() >= needed.saturating_add(ACCURATE_MARGIN).min(len)
+            buffer.start == 0 && buffer.end() >= needed.saturating_add(256 << 10).min(len)
         };
-        let mode = if loaded {
-            SeekMode::Accurate
-        } else {
-            SeekMode::Coarse
-        };
+        let mode = if loaded { Accurate } else { Coarse };
         let mut shift = 0.0;
         if !loaded && !self.toc.is_empty() {
             let entry = |i: usize| match self.toc.get(i) {
@@ -162,8 +151,7 @@ impl Source {
             let (i, part) = (pct as usize, pct.fract());
             shift = (entry(i) * (1.0 - part) + entry(i + 1) * part - pct / 100.0) * self.duration;
         }
-        let target = target + shift;
-        let codec = &self.codec;
+        let (target, codec) = (target + shift, &self.codec);
         let matroska = self.demux.format_info().short_name == "matroska";
         let track = self.demux.tracks().iter().find(|t| t.id == codec.track_id);
         let first = track.ok_or("invalid track")?.start_ts;
@@ -186,10 +174,10 @@ impl Source {
         };
         let (mut base, mut past_end) = (secs, self.duration > 0.0 && secs >= self.duration);
         if !past_end {
-            let late = |at: f64| matroska && at > target + MATROSKA_LATE;
-            let mut found = seek_before(if matroska { MATROSKA_BACK } else { 0.0 });
+            let late = |at: f64| matroska && at > target + 0.1;
+            let mut found = seek_before(if matroska { 6.0 } else { 0.0 });
             if found.as_ref().map_or(matroska, |&at| late(at)) {
-                found = seek_before(MATROSKA_FAR_BACK);
+                found = seek_before(33.0);
             }
             self.skip_until = matroska.then_some(target);
             match found {
@@ -234,7 +222,7 @@ impl Source {
         if ratio == 1.0 {
             self.converter = None;
         } else if converter.is_none_or(|c| c.0.resample_ratio() != ratio) {
-            let sinc = SincInterpolationParameters::new(SINC_LEN, WindowFunction::Blackman2)
+            let sinc = SincInterpolationParameters::new(128, WindowFunction::Blackman2)
                 .interpolation(SincInterpolationType::Linear);
             let resampler = Async::new_sinc(ratio, 1.0, &sinc, CHUNK, 2, FixedAsync::Output)?;
             let delay = resampler.output_delay();
@@ -262,22 +250,17 @@ impl Source {
                     self.pcm.drain(..used * 2);
                     self.played += used as u64;
                     *owed += used as f64 * resampler.resample_ratio();
-                    let drop = (*delay).min(made);
-                    let mut keep = made - drop;
-                    if last {
-                        keep = keep.min(owed.round().max(0.0) as usize);
-                    }
+                    let (drop, cap) = ((*delay).min(made), owed.round().max(0.0) as usize);
+                    let keep = (made - drop).min(if last { cap } else { made });
                     (*delay, *owed) = (*delay - drop, *owed - keep as f64);
                     self.converted.truncate((drop + keep) * 2);
                     self.converted.drain(..drop * 2);
                     continue;
                 }
             }
-            let is_converted = !self.converted.is_empty();
-            let samples = match is_converted {
-                true => &mut self.converted,
-                false => &mut self.pcm,
-            };
+            let (c, p) = (&mut self.converted, &mut self.pcm);
+            let raw = c.is_empty();
+            let samples = if raw { p } else { c };
             let n = samples.len().min(out.len() - filled);
             if n == 0 {
                 break;
@@ -289,7 +272,7 @@ impl Source {
             }
             samples.drain(..n);
             filled += n;
-            self.played += if is_converted { 0 } else { n as u64 / 2 };
+            self.played += if raw { n as u64 / 2 } else { 0 };
         }
         Ok(filled / 2)
     }
@@ -324,9 +307,7 @@ impl Source {
             let cut = self.skip.min((self.pcm.len() - before) / 2);
             self.pcm.drain(before..before + cut * 2);
             self.skip -= cut;
-            if self.pcm.len() > before {
-                self.skip_until = None;
-            }
+            self.skip_until = self.skip_until.filter(|_| self.pcm.len() == before);
             if self.has_end_trim {
                 let left = (self.duration - self.base) * self.codec.rate - self.played as f64;
                 let end = left.round().max(0.0) as usize * 2;

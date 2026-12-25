@@ -154,10 +154,9 @@ pub(crate) fn play_message(current: bool, route: &str) -> Message {
 
 fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     let current = is_current(app, route);
-    let glyph = icon(play_icon(app, current), size * 0.4);
-    let glyph = glyph.color(BG.scale_alpha(alpha)).center();
+    let glyph = icon(play_icon(app, current), size * 0.4).color(BG.scale_alpha(alpha));
     let msg = play_message(current, route);
-    let play = square(glyph, size, theme::accent(alpha), msg);
+    let play = square(glyph.center(), size, theme::accent(alpha), msg);
     let play = grow(play, either(size < 56.0, alpha, 0.0));
     if current {
         return play;
@@ -196,8 +195,7 @@ fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -
     });
     let link = label.map_or(0.0, |l| theme::width(l, 14.0, Bold) + 16.0);
     let title = ell(title, app.main_w() - 2.0 * PAD - link, 24.0, Bold).width(Fill);
-    let all = all.map(Message::Nav).zip(label);
-    let head = across![0; title, all.map(|(open, label)| more_link(label, open))];
+    let head = across![0; title, all.map(Message::Nav).zip(label).map(|(open, label)| more_link(label, open))];
     head.padding([0.0, PAD]).into()
 }
 
@@ -225,8 +223,7 @@ fn card<'a>(
     line: impl Into<Cow<'a, str>>,
     route: String,
 ) -> El<'a> {
-    let width = app.grid().1;
-    let size = width - 24.0;
+    let (width, size) = (app.grid().1, app.grid().1 - 24.0);
     let play_route = route.clone();
     let play = move |alpha| {
         let play = container(play_btn(app, 48.0, &play_route, alpha));
@@ -234,11 +231,10 @@ fn card<'a>(
         play.padding(padding::right(20).bottom(8)).into()
     };
     let key = title.as_ptr() as usize;
-    let idle = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
-    let idle = either(idle, ELEVATED, CLEAR);
+    let hot = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, route.starts_with("artist:"));
-    let style = theme::btn([idle, ELEVATED, BG], [TEXT; 3], 6.0);
+    let style = theme::btn([either(hot, ELEVATED, CLEAR), ELEVATED, BG], [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
     let card = stack![card, rise(app.playing && app.source.page == route, play)];
@@ -339,8 +335,8 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let (kind, arg) = route.split_once(':').unwrap_or((route, ""));
     let is_search = matches!(kind, "search" | "genres");
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
-    let genres_failed = app.data::<String>("genres").is_some();
-    let loads = !is_plain || is_search && (!arg.is_empty() || genres_failed);
+    let loads =
+        !is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some());
     if loads && let Some(state) = load_state(app, &app.page_key(route)) {
         return (state, None);
     }
@@ -431,8 +427,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let near = top - full..top + height;
     let shelves = (0..=home.len()).map(|i| {
         let albums = home.get(i);
-        let count = albums.map_or(playlists.len(), Vec::len);
-        let height = either(count == 0, 0.0, full);
+        let height = either(albums.map_or(playlists.len(), Vec::len) == 0, 0.0, full);
         let shown = near.contains(&shelf_y);
         shelf_y += height + SHELF_GAP;
         if !shown {

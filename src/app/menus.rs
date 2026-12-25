@@ -1,53 +1,45 @@
 use iced::Rectangle;
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
-use iced::advanced::widget::{Operation, operate};
-use iced::widget::Id as WidgetId;
+use iced::advanced::widget::{Id as WidgetId, Operation, operate};
 
 use super::*;
-use crate::view::dialog::QUICK_LIST;
+use crate::view::{LAYER_SCROLL, SCROLL, dialog::QUICK_LIST};
 
 impl App {
     pub(crate) fn open_menu(&mut self, kind: MenuKind) -> Effect {
-        let (cx, cy) = cursor();
+        let ((cx, cy), lib) = (cursor(), self.library_width());
         let (x, y) = match kind {
             MenuKind::Create if self.library_is_narrow() => (64.0, 128.0),
-            MenuKind::Create => (self.library_width() - 108.0, 123.0),
+            MenuKind::Create => (lib - 108.0, 123.0),
             MenuKind::User => (self.view_size().0 - 10.0, 65.0),
-            MenuKind::View => {
-                let right = self.library_width() + (self.pane_w() + self.main_w()) / 2.0;
-                (right - 148.0, cy + 24.0)
-            }
+            MenuKind::View => (
+                lib + (self.pane_w() + self.main_w()) / 2.0 - 148.0,
+                cy + 24.0,
+            ),
             MenuKind::Disc => (crate::pages::disc_x(self), cy + 24.0),
-            MenuKind::LibSort => (self.library_width() - 220.0, cy + 24.0),
+            MenuKind::LibSort => (lib - 220.0, cy + 24.0),
             _ => (cx, cy + 8.0),
         };
-        let dy = y - cy;
-        self.menu = Some(Menu {
-            x,
-            y,
-            dy,
-            kind,
-            ..Default::default()
-        });
+        let mut menu = Menu::default();
+        (menu.x, menu.y, menu.dy, menu.kind) = (x, y, y - cy, kind);
+        self.menu = Some(menu);
         None
     }
-
     pub(crate) fn open_account(&mut self) -> Task<Message> {
         self.menu = None;
         let url = self.session.as_ref().map_or("", |s| &s.server.url);
-        let (command, args): (&str, &[&str]) = match std::env::consts::OS {
+        let (bin, args): (&str, &[&str]) = match std::env::consts::OS {
             "windows" => ("cmd", &["/c", "start", ""]),
             "macos" => ("open", &[]),
             _ => ("xdg-open", &[]),
         };
-        let mut cmd = std::process::Command::new(command);
+        let mut cmd = std::process::Command::new(bin);
         match cmd.args(args).arg(url).spawn() {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => return self.toast(&format!("Could not open the browser. {error}")),
         }
         Task::none()
     }
-
     pub(super) fn close_layer(&mut self) -> Effect {
         if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
             if self.full {
@@ -60,7 +52,6 @@ impl App {
         (self.held_message, self.search.quick) = (None, None);
         None
     }
-
     pub(super) fn open_modal(&mut self, id: Id, kind: u8) -> Effect {
         self.menu = None;
         let task = match kind {
@@ -81,12 +72,10 @@ impl App {
         self.modal = Some((id, kind));
         task
     }
-
     pub fn menu_is(&self, kind: &MenuKind) -> bool {
         let open = self.menu.as_ref().map(|m| std::mem::discriminant(&m.kind));
         open == Some(std::mem::discriminant(kind))
     }
-
     pub fn menu_on(&self, route: &str) -> bool {
         let (kind, id) = match self.menu.as_ref().map(|m| &m.kind) {
             Some(MenuKind::Album(a)) => ("album", &a.id),
@@ -96,16 +85,32 @@ impl App {
         };
         route.split_once(':') == Some((kind, &**id))
     }
-
     pub(super) fn focus_move(&self, back: bool) -> Task<Message> {
         let layer = self.modal.is_some() || self.menu.is_some();
-        operate(Focus::Pick(layer, back.into(), 0, None))
+        operate(Focus::new(Op::Pick(layer, back.into(), 0, None)))
+    }
+    pub(crate) fn find_scroll(
+        lyric: bool,
+        target: Option<f32>,
+        run: impl FnOnce(&mut dyn Operation),
+    ) -> (Option<(Rectangle, Rectangle, f32)>, Option<Rectangle>) {
+        let mut op = TreeOp(Op::Find(lyric, target, None, None), |_| Outcome::None);
+        run(&mut op);
+        match op.0 {
+            Op::Find(_, _, page, hit) => (page, hit),
+            _ => unreachable!(),
+        }
     }
 }
 
 pub(super) const EDGE: f32 = 120.0;
+pub(super) type Focus = TreeOp<Message>;
+type Page = (Rectangle, Rectangle, f32);
 
-pub(super) enum Focus {
+pub(super) struct TreeOp<T>(Op, fn(&Op) -> Outcome<T>);
+
+enum Op {
+    Find(bool, Option<f32>, Option<Page>, Option<Rectangle>),
     Pick(bool, u8, usize, Option<usize>),
     Set(bool, usize, Option<Rectangle>),
     Lyric(WidgetId, Option<Rectangle>),
@@ -113,35 +118,61 @@ pub(super) enum Focus {
 }
 
 impl Focus {
-    pub(super) fn reveal(list: &'static str, row: Rectangle) -> Self {
-        Self::Reveal(list, row, None)
+    fn new(op: Op) -> Self {
+        Self(op, |op| match op {
+            Op::Reveal(SCROLL, _, Some((y, h))) => {
+                let (y, h) = (*y, *h);
+                Outcome::Some(task(move |a| {
+                    a.at.set(y);
+                    a.scrolled(y, h)
+                }))
+            }
+            Op::Pick(layer, mode, n, at) if *n > 0 => {
+                let next = match mode {
+                    0 => at.map_or(0, |i| (i + 1) % n),
+                    1 => (at.unwrap_or(0) + n - 1) % n,
+                    _ => (*n).min(2) - 1,
+                };
+                Outcome::Chain(Box::new(Self::new(Op::Set(*layer, next, None))))
+            }
+            Op::Set(layer, _, Some(row)) => {
+                let list = either(*layer, LAYER_SCROLL, SCROLL);
+                Outcome::Chain(Box::new(Self::reveal(list, *row)))
+            }
+            Op::Lyric(_, Some(row)) => Outcome::Chain(Box::new(Self::reveal(SCROLL, *row))),
+            _ => Outcome::None,
+        })
     }
-
+    pub(super) fn reveal(list: &'static str, row: Rectangle) -> Self {
+        Self::new(Op::Reveal(list, row, None))
+    }
     pub(super) fn lyric(n: usize) -> Task<Message> {
-        operate(Self::Lyric(
+        operate(Self::new(Op::Lyric(
             format!("{}#{n}", crate::pages::LYRIC_ROW).into(),
             None,
-        ))
+        )))
     }
-
     pub(super) fn modal() -> Task<Message> {
-        operate(Self::Pick(true, 2, 0, None))
+        operate(Self::new(Op::Pick(true, 2, 0, None)))
     }
 }
 
-impl Operation<Message> for Focus {
-    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<Message>)) {
-        f(self);
-    }
-
-    fn container(&mut self, id: Option<&WidgetId>, mut b: Rectangle) {
-        let Self::Lyric(want, row) = self else { return };
-        if id == Some(want) && row.is_none() {
-            (b.y, b.height) = (b.y - EDGE, b.height + EDGE);
-            *row = Some(b);
+impl<T> Operation<T> for TreeOp<T> {
+    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        if !matches!(&self.0, &Op::Find(want, _, Some(_), lyric) if !want || lyric.is_some()) {
+            f(self);
         }
     }
-
+    fn container(&mut self, id: Option<&WidgetId>, mut b: Rectangle) {
+        match &mut self.0 {
+            Op::Find(_, _, _, hit) if id == Some(&"lyric".into()) => *hit = Some(b),
+            Op::Lyric(want, hit) if id == Some(want) && hit.is_none() => {
+                (b.y, b.height) = (b.y - EDGE, b.height + EDGE);
+                *hit = Some(b);
+            }
+            _ => {}
+        }
+    }
     fn scrollable(
         &mut self,
         id: Option<&WidgetId>,
@@ -150,29 +181,33 @@ impl Operation<Message> for Focus {
         at: iced::Vector,
         state: &mut dyn Scrollable,
     ) {
-        let Self::Reveal(list, row, moved) = self else {
-            return;
+        let (x, y) = match &mut self.0 {
+            Op::Find(_, target, page, _) if id == Some(&SCROLL.into()) => {
+                *page = Some((view, content, at.y));
+                (Some(0.0), *target)
+            }
+            Op::Reveal(list, row, moved)
+                if id == Some(&(*list).into())
+                    && (*list == QUICK_LIST || content.contains(row.center())) =>
+            {
+                let top = row.y - either(*list == QUICK_LIST, 0.0, content.y);
+                let y = at.y.min(top).max(top + row.height - view.height);
+                *moved = (y != at.y).then_some((y, view.height));
+                (None, Some(y))
+            }
+            _ => return,
         };
-        let quick = *list == QUICK_LIST;
-        if id == Some(&WidgetId::from(*list)) && (quick || content.contains(row.center())) {
-            let top = row.y - either(quick, 0.0, content.y);
-            let y = at.y.min(top).max(top + row.height - view.height);
-            state.scroll_to(AbsoluteOffset {
-                x: None,
-                y: Some(y),
-            });
-            *moved = (y != at.y).then_some((y, view.height));
-        }
+        y.into_iter()
+            .for_each(|y| state.scroll_to(AbsoluteOffset { x, y: Some(y) }));
     }
-
     fn focusable(&mut self, id: Option<&WidgetId>, b: Rectangle, state: &mut dyn Focusable) {
         let on = |layer: bool| !layer || id == Some(&"layer".into());
-        match self {
-            Self::Pick(layer, _, count, at) if on(*layer) => {
+        match &mut self.0 {
+            Op::Pick(layer, _, count, at) if on(*layer) => {
                 *at = state.is_focused().then_some(*count).or(*at);
                 *count += 1;
             }
-            Self::Set(layer, left, row) => {
+            Op::Set(layer, left, row) => {
                 let hit = on(*layer);
                 if hit && *left == 0 && row.is_none() {
                     state.focus();
@@ -185,28 +220,7 @@ impl Operation<Message> for Focus {
             _ => {}
         }
     }
-
-    fn finish(&self) -> Outcome<Message> {
-        match self {
-            &Self::Reveal(crate::view::SCROLL, _, Some((y, h))) => Outcome::Some(task(move |a| {
-                a.at.set(y);
-                a.scrolled(y, h)
-            })),
-            &Self::Pick(layer, mode, n, at) if n > 0 => {
-                let next = match mode {
-                    0 => at.map_or(0, |i| (i + 1) % n),
-                    1 => (at.unwrap_or(0) + n - 1) % n,
-                    _ => n.min(2) - 1,
-                };
-                Outcome::Chain(Box::new(Self::Set(layer, next, None)))
-            }
-            &Self::Set(true, _, Some(row)) => {
-                Outcome::Chain(Box::new(Self::reveal(crate::view::LAYER_SCROLL, row)))
-            }
-            Self::Set(false, _, Some(row)) | Self::Lyric(_, Some(row)) => {
-                Outcome::Chain(Box::new(Self::reveal(crate::view::SCROLL, *row)))
-            }
-            _ => Outcome::None,
-        }
+    fn finish(&self) -> Outcome<T> {
+        (self.1)(&self.0)
     }
 }

@@ -231,8 +231,7 @@ pub fn track<'a>(
     let off = either(hot, SUB, CLEAR);
     let ratings = s.ratings.then(|| stars(app, song, off, false));
     let count = c.plays.then(|| plays(PLAYS_W));
-    let heart = hot || starred;
-    let heart = heart.then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
+    let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!s.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
     let length = length.map(|l| l.width(c.length).align_x(Right));
     let more = hot.then(|| {
@@ -243,8 +242,7 @@ pub fn track<'a>(
     });
     let tail = across![12; container(heart).width(16), length, container(more).width(16)];
     let tail = container(tail).align_right(either(is_popular, Fill, Shrink));
-    let title = across![12; art, title];
-    let line = across![16; number, title.width(c.title), second, added, ratings, count, tail];
+    let line = across![16; number, across![12; art, title].width(c.title), second, added, ratings, count, tail];
     let line = line.padding(padding::left(16).right(18));
     let alpha = either(selected, 0.3, either(hot, 0.1, 0.0));
     let line = hot_row(tag, alpha, line.height(app.row_h()));

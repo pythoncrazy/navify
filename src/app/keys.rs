@@ -29,18 +29,10 @@ pub(super) fn key_event(
             latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect())
         }
     };
-    let flags = [
-        ("C+", mods.command()),
-        ("Alt+", mods.alt()),
-        ("Shift+", mods.shift()),
-    ];
-    let combo: String = flags
-        .into_iter()
-        .filter(|x| x.1)
-        .map(|x| x.0)
-        .chain([&*name])
-        .collect();
-    let alt = mods.alt() && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
+    let flags = [mods.command(), mods.alt(), mods.shift()];
+    let parts = flags.into_iter().zip(["C+", "Alt+", "Shift+"]);
+    let combo: String = parts.filter(|x| x.0).map(|x| x.1).chain([&*name]).collect();
+    let alt = flags[1] && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
     match status {
         _ if PICKED.swap(false, Relaxed) => None,
         _ if combo == "Escape" => Some(Message::MenuClose),
@@ -56,13 +48,13 @@ pub fn fixed(combo: &str) -> bool {
 }
 
 pub fn key_label(combo: &str) -> String {
-    let command = either(cfg!(target_os = "macos"), "Cmd+", "Ctrl+");
-    combo
-        .replace("C+", command)
-        .replace("ArrowLeft", "\u{2190}")
-        .replace("ArrowUp", "\u{2191}")
-        .replace("ArrowRight", "\u{2192}")
-        .replace("ArrowDown", "\u{2193}")
+    let cmd = either(cfg!(target_os = "macos"), "Cmd+", "Ctrl+");
+    let map = crate::theme::pairs! {
+        "C+" => cmd, "ArrowLeft" => "\u{2190}", "ArrowUp" => "\u{2191}",
+        "ArrowRight" => "\u{2192}", "ArrowDown" => "\u{2193}"
+    };
+    let rep = |s: String, (a, b)| s.replace(a, b);
+    map.into_iter().fold(combo.to_owned(), rep)
 }
 
 impl App {
@@ -72,9 +64,7 @@ impl App {
     }
 
     pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
-        if repeat && self.recorded == combo {
-            return None;
-        }
+        (!(repeat && self.recorded == combo)).then_some(())?;
         self.recorded.clear();
         let binding = |k: &KeyAction| k.binding(&self.cfg.settings);
         if let Some(action) = self.recording.take()
@@ -93,19 +83,16 @@ impl App {
         let no_layer = open && self.menu.is_none();
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
         let action = KEYS.iter().find(|k| {
-            let id = k.id;
-            let allowed = open || matches!(id, "close" | "quit") || help && id == "shortcuts";
-            allowed && binding(k) == combo
+            (open || matches!(k.id, "close" | "quit") || help && k.id == "shortcuts")
+                && binding(k) == combo
         });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
         match (action, key) {
             (Some(action), _) => {
                 self.menu = None;
-                const REPEATS: &str =
-                    "close prev next seek_back seek_fwd vol_up vol_down back forward";
-                let repeats = REPEATS.split(' ').any(|id| id == action.id);
-                (repeats || !repeat).then(|| (action.run)(self)).flatten()
+                let r = "close prev next seek_back seek_fwd vol_up vol_down back forward";
+                (r.split(' ').any(|id| id == action.id) || !repeat).then(|| (action.run)(self))?
             }
             (_, "ArrowUp" | "ArrowDown") if self.search.quick.is_some() => {
                 let (rows, at) = crate::pages::quick(self);
@@ -118,11 +105,8 @@ impl App {
             }
             (_, "Tab") => Some(self.focus_move(combo.contains("Shift+"))),
             (_, "ArrowUp" | "ArrowDown") if open => {
-                let mods = either(
-                    combo.contains("Shift+"),
-                    Modifiers::SHIFT,
-                    Modifiers::empty(),
-                );
+                let shift = combo.contains("Shift+");
+                let mods = either(shift, Modifiers::SHIFT, Modifiers::empty());
                 self.move_selection(key == "ArrowUp", mods)
             }
             (_, "Enter") if no_layer && !repeat => {
@@ -178,8 +162,7 @@ keys! {
             _ => return None,
         };
         a.search.page.get_or_insert_default();
-        let height = a.scroll().1;
-        a.scrolls.insert(a.route.clone(), (0.0, height));
+        a.scrolls.insert(a.route.clone(), (0.0, a.scroll().1));
         batch![a.set_full(false), a.scroll_to(0.0), op::focus(id)]
     };
     "library_search", "Search in Your Library", "C+Alt+F" => |a| {

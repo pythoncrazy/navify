@@ -47,9 +47,8 @@ impl App {
     }
 
     pub fn library_is_narrow(&self) -> bool {
-        let settings = &self.cfg.settings;
-        settings.lib_collapsed
-            || self.view_size().0 - 24.0 - settings.panels.0 - self.panel_space() < 400.0
+        let s = &self.cfg.settings;
+        s.lib_collapsed || self.view_size().0 - 24.0 - s.panels.0 - self.panel_space() < 400.0
     }
 
     pub fn library_width(&self) -> f32 {
@@ -66,14 +65,11 @@ impl App {
     }
 
     pub(super) fn drag_divider(&mut self, x: f32) {
-        let (width, settings) = (self.view_size().0, &mut self.cfg.settings);
+        let (width, s) = (self.view_size().0, &mut self.cfg.settings);
         match self.drag {
-            Some(0) if x < 208.0 => settings.lib_collapsed = true,
-            Some(0) => {
-                settings.lib_collapsed = false;
-                settings.panels.0 = (x - 12.0).clamp(280.0, 480.0);
-            }
-            Some(_) => settings.panels.1 = (width - 12.0 - x).clamp(280.0, 420.0),
+            Some(0) if x < 208.0 => s.lib_collapsed = true,
+            Some(0) => (s.lib_collapsed, s.panels.0) = (false, (x - 12.0).clamp(280.0, 480.0)),
+            Some(_) => s.panels.1 = (width - 12.0 - x).clamp(280.0, 420.0),
             None => {}
         }
     }

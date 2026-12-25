@@ -47,7 +47,6 @@ pub const DIM: Color = color!(0x7c7c7c);
 pub const ACCENT: Color = color!(0x1ed760);
 const GREEN: Color = color!(0x1db954);
 pub const ACCENT_HOVER: Color = color!(0x3be477);
-const ACCENT_LIGHT: Color = color!(0x1fdf64);
 pub const ACCENT_DARK: Color = color!(0x1abc54);
 pub const GREY: Color = color!(0x535353);
 pub const TRACK: Color = color!(0x4d4d4d);
@@ -258,8 +257,7 @@ pub(crate) fn shaped() -> usize {
 }
 
 pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
-    let glyphs = glyphs(content, size, weight);
-    glyphs.last().map_or(0.0, |g| g.0)
+    glyphs(content, size, weight).last().map_or(0.0, |g| g.0)
 }
 
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
@@ -324,8 +322,8 @@ pub fn ell_fit<'a>(
     let full = glyphs.last().map_or(0.0, |g| g.0);
     if full > max {
         let room = max - width("\u{2026}", size, weight);
-        let end = glyphs.iter().take_while(|g| g.0 <= room).last();
-        let cut = end.map_or(0, |g| g.1 as usize);
+        let end = glyphs.partition_point(|g| g.0 <= room);
+        let cut = end.checked_sub(1).map_or(0, |i| glyphs[i].1 as usize);
         content = format!("{}\u{2026}", content[..cut].trim_end()).into();
     }
     let label = txt(content, size).font(figtree(weight));
@@ -365,7 +363,7 @@ pub fn solid(shades: Shades, text: Color) -> impl Fn(&Theme, Status) -> button::
 }
 
 pub fn accent(alpha: f32) -> impl Fn(&Theme, Status) -> button::Style {
-    let shades = [ACCENT, ACCENT_LIGHT, ACCENT_DARK];
+    let shades = [ACCENT, color!(0x1fdf64), ACCENT_DARK];
     solid(shades.map(|c| c.scale_alpha(alpha)), BG)
 }
 

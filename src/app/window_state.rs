@@ -24,15 +24,13 @@ impl App {
     pub(super) fn open(&mut self, minimize: bool) -> Task<Message> {
         use window::raw_window_handle::RawWindowHandle;
         let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
-        let (width, height) = (png.width(), png.height());
-        let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), width, height);
-        let settings = &self.cfg.settings;
-        let size = Size::new(settings.window.0, settings.window.1).max(MIN_SIZE);
+        let (s, (w, h)) = (&self.cfg.settings, (png.width(), png.height()));
+        let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), w, h);
         let (id, open) = window::open(window::Settings {
-            size: size * (1.0 / settings.zoom),
+            size: Size::new(s.window.0, s.window.1).max(MIN_SIZE) * (1.0 / s.zoom),
             min_size: Some(MIN_SIZE),
             exit_on_close_request: false,
-            visible: !(minimize && (settings.tray || settings.min_tray)),
+            visible: !(minimize && (s.tray || s.min_tray)),
             icon: Some(icon.expect("the bundled icon has a valid size")),
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
@@ -42,7 +40,6 @@ impl App {
             ..Default::default()
         });
         self.window.id = Some(id);
-        let scrolls = self.keep_scrolls();
         let handle = open.then(|id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => (h.hwnd.get(), true),
@@ -50,15 +47,13 @@ impl App {
                 _ => (0, false),
             })
         });
-        let opened = handle.map(move |handle| task(move |a| a.opened(id, handle, minimize)));
-        opened.chain(scrolls)
+        let opened = handle.map(move |h| task(move |a| a.opened(id, h, minimize)));
+        opened.chain(self.keep_scrolls())
     }
 
     fn opened(&mut self, id: window::Id, (hwnd, stays): (isize, bool), minimize: bool) -> Effect {
         self.window.stays = stays;
-        if self.window.id != Some(id) {
-            return None;
-        }
+        (self.window.id == Some(id)).then_some(())?;
         let spawned = self.tray.is_none();
         if spawned {
             match crate::tray::spawn(CH.0.clone()) {
@@ -66,30 +61,25 @@ impl App {
                 Err(e) => eprintln!("The tray icon is not available. {e}"),
             }
         }
-        let media = self
-            .media
-            .is_none()
-            .then(|| self.media_init(hwnd))
-            .flatten();
-        let settings = &self.cfg.settings;
-        let want_tray = settings.tray || settings.min_tray;
-        let max = (!minimize && settings.maximized).then(|| window::maximize(id, true));
-        let minimize = minimize.then(|| {
+        let media = self.media.is_none().then(|| self.media_init(hwnd));
+        let s = &self.cfg.settings;
+        let max = (!minimize && s.maximized).then(|| window::maximize(id, true));
+        #[cfg(target_os = "linux")]
+        let want_tray = s.tray || s.min_tray;
+        let min = minimize.then(|| {
             #[cfg(target_os = "linux")]
             if spawned && self.tray.is_some() && want_tray {
                 (self.window.start_min, self.hidden) = (true, true);
                 return None;
             }
-            #[cfg(not(target_os = "linux"))]
-            let _ = (spawned, want_tray);
             self.minimize_start(id)
         });
-        batch![minimize.flatten(), media, max]
+        batch![min.flatten(), media.flatten(), max]
     }
 
     fn minimize_start(&mut self, id: window::Id) -> Effect {
-        let settings = &self.cfg.settings;
-        if self.tray_host && (settings.tray || settings.min_tray) {
+        let s = &self.cfg.settings;
+        if self.tray_host && (s.tray || s.min_tray) {
             return self.hide();
         }
         self.hidden = true;
@@ -97,12 +87,9 @@ impl App {
     }
 
     pub(super) fn minimized(&mut self, id: window::Id) -> Effect {
-        if self.window.id != Some(id) {
-            return None;
-        }
+        (self.window.id == Some(id)).then_some(())?;
         self.hidden = true;
-        let to_tray = self.cfg.settings.min_tray && self.tray_host;
-        to_tray.then(|| self.hide()).flatten()
+        (self.cfg.settings.min_tray && self.tray_host).then(|| self.hide())?
     }
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
@@ -120,104 +107,83 @@ impl App {
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } => {
-                let set = move |scale| act(move |a| a.window.scale = Some(scale));
+                let set = |s| act(move |a| a.window.scale = Some(s));
                 let scale = window::scale_factor(id).map(set);
-                let resize = self.apply_resize(id, size, false);
-                return batch![scale, resize];
+                return batch![scale, self.apply_resize(id, size, false)];
             }
             E::Rescaled(scale) => self.window.scale = Some(scale),
             E::Resized(size) => {
-                if self.window.newest_size == size && !self.window.resizing && !self.full {
-                    return None;
-                }
-                return self.apply_resize(id, size, true);
+                let same = self.window.newest_size == size && !self.window.resizing && !self.full;
+                return (!same).then(|| self.apply_resize(id, size, true))?;
             }
             _ => {}
         }
         None
     }
 
+    fn set_size(&mut self, w: f32, h: f32, max: Option<bool>) -> bool {
+        if w <= 100.0 || h <= 100.0 || max.is_none() && self.hidden {
+            return false;
+        }
+        let s = &mut self.cfg.settings;
+        let size = (w * s.zoom, h * s.zoom);
+        s.maximized = either(self.full, s.maximized, max.unwrap_or(s.maximized));
+        match max == Some(false) && !self.full {
+            true => (self.window.size, s.window) = (None, size),
+            false => self.window.size = Some(size),
+        }
+        self.scrolls.values_mut().for_each(|(_, v)| *v = h - BARS);
+        true
+    }
+
     fn apply_resize(&mut self, id: window::Id, size: Size, debounce: bool) -> Effect {
         self.window.newest_size = size;
-        if size.width > 100.0 && size.height > 100.0 && !self.hidden {
-            let zoom = self.cfg.settings.zoom;
-            self.window.size = Some((size.width * zoom, size.height * zoom));
-            for (_, view_height) in self.scrolls.values_mut() {
-                *view_height = size.height - BARS;
-            }
-        }
-        let check_full = self.full;
+        self.set_size(size.width, size.height, None);
+        let full = self.full;
         let query = move || {
-            let resize = move |maximized| {
+            let resize = move |max| {
                 task(move |a| {
-                    let newest = a.window.newest_size == size;
-                    if !newest {
-                        return None;
-                    }
+                    (a.window.newest_size == size).then_some(())?;
                     a.window.resizing = false;
-                    a.resized(size.width, size.height, maximized)
+                    a.resized(size.width, size.height, max)
                 })
             };
             let max = window::is_maximized(id).map(resize);
-            if !check_full {
+            if !full {
                 return max;
             }
-            let left = |mode| {
-                task(move |a| {
-                    let windowed = mode != Mode::Fullscreen;
-                    windowed.then(|| a.set_full(false)).flatten()
-                })
-            };
+            let left = |m| task(move |a| (m != Mode::Fullscreen).then(|| a.set_full(false))?);
             window::mode(id).map(left).chain(max)
         };
+        (self.window.resizing, self.window.resize_timer) = (debounce, None);
         if !debounce {
-            self.window.resizing = false;
-            self.window.resize_timer = None;
             return Some(query());
         }
-        self.window.resizing = true;
         let settle = later(RESIZE_SETTLE_SECS, Message::Noop).then(move |_| query());
         Some(stoppable(settle, &mut self.window.resize_timer))
     }
 
-    pub(super) fn resized(&mut self, width: f32, height: f32, maximized: bool) -> Effect {
-        if width <= 100.0 || height <= 100.0 {
-            return None;
-        }
-        let zoom = self.cfg.settings.zoom;
-        let size = (width * zoom, height * zoom);
-        self.cfg.settings.maximized = either(self.full, self.cfg.settings.maximized, maximized);
-        if self.full || maximized {
-            self.window.size = Some(size);
-        } else {
-            (self.window.size, self.cfg.settings.window) = (None, size);
-        }
-        for (_, view_height) in self.scrolls.values_mut() {
-            *view_height = height - BARS;
-        }
-        Some(self.load_near())
+    pub(super) fn resized(&mut self, w: f32, h: f32, max: bool) -> Effect {
+        self.set_size(w, h, Some(max)).then(|| self.load_near())
     }
 
     pub(super) fn hide(&mut self) -> Effect {
-        let (id, full) = (self.window.id?, self.full);
-        (self.hidden, self.full) = (true, false);
+        let (id, full, stays) = (self.window.id?, self.full, self.window.stays);
+        (self.hidden, self.full, self.window.in_tray) = (true, false, true);
         (self.window.resizing, self.window.resize_timer) = (false, None);
+        (self.recording, self.hover) = (None, None);
         self.window.size.take_if(|_| full);
-        (self.recording, self.hover, self.window.in_tray) = (None, None, true);
-        let hide = match self.window.stays {
-            true => set_mode(id, Mode::Hidden),
-            false => window::close(id),
-        };
-        self.window.id.take_if(|_| !self.window.stays);
-        let keep = move |maximized| {
+        self.window.id.take_if(|_| !stays);
+        let hide = either(stays, set_mode(id, Mode::Hidden), window::close(id));
+        let keep = move |max| {
             task(move |a| {
-                a.cfg.settings.maximized = either(full, a.cfg.settings.maximized, maximized);
+                a.cfg.settings.maximized = either(full, a.cfg.settings.maximized, max);
                 a.persist()
             })
         };
         let hide = window::is_maximized(id).map(keep).chain(hide);
         let about = full.then(|| self.about());
-        batch![Some(hide), self.keep_scrolls(), self.save(), about]
+        batch![hide, self.keep_scrolls(), self.save(), about]
     }
 
     #[cfg(target_os = "linux")]
@@ -256,8 +222,7 @@ impl App {
     }
 
     pub(super) fn quit(&mut self) -> Effect {
-        let save = self.save();
-        let player = self.player.take();
+        let (save, player) = (self.save(), self.player.take());
         let audio = player.map(|p| Task::perform(p.shutdown(), |()| Message::Noop));
         self.media = None;
         let done = Task::batch(audio.into_iter().chain(save)).collect();
@@ -266,32 +231,29 @@ impl App {
     }
 
     pub(super) fn save(&mut self) -> Effect {
-        let queue = self.save_queue();
-        let cache = self.pages.cache.clone();
+        let (queue, cache) = (self.save_queue(), self.pages.cache.clone());
         let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
         let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
         let order = sync.then(|| {
-            let queue_source = SavedQueue {
+            let saved = SavedQueue {
                 hash: queue_hash(&self.queue),
                 order: self.queue.shuffle.clone().unwrap_or_default(),
                 page: self.source.page.clone(),
                 name: self.source.name.clone(),
             };
-            self.save_snapshot("order", 1, String::new(), || queue_source)
+            self.save_snapshot("order", 1, String::new(), || saved)
         });
         batch![queue, self.persist(), pages, order.flatten()]
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {
-        if self.full == on {
-            return None;
-        }
+        (self.full != on).then_some(())?;
         self.full = on;
         if on {
             self.selection.clear();
         }
         self.window.size.take_if(|_| !on);
-        let mode = if on { Mode::Fullscreen } else { Mode::Windowed };
+        let mode = either(on, Mode::Fullscreen, Mode::Windowed);
         let lists = (!on).then(|| Task::batch([self.keep_scrolls(), self.about()]));
         batch![self.window.id.map(|id| set_mode(id, mode)), lists]
     }

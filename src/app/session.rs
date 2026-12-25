@@ -80,20 +80,16 @@ impl App {
         self.ask(send, move |a, result| match result {
             Ok(value) => done(a, value),
             Err(e) => {
-                let note = a.toast(&format!("{fail} {e:#}"));
                 let expired = is_expired(&e).then(|| a.renew_session(a.key_of(&a.route), sent));
-                batch![note, expired.flatten()]
+                batch![a.toast(&format!("{fail} {e:#}")), expired.flatten()]
             }
         })
     }
 
     pub(crate) fn submit_login(&mut self) -> Effect {
         let l = &mut self.login;
-        if l.busy {
-            return None;
-        }
-        let empty = [&l.url, &l.user].iter().position(|v| v.trim().is_empty());
-        if let Some(i) = empty {
+        (!l.busy).then_some(())?;
+        if let Some(i) = [&l.url, &l.user].iter().position(|v| v.trim().is_empty()) {
             l.error = ["Enter the server address.", "Enter the username."][i].into();
             return Some(op::focus(format!("login{i}")));
         }
@@ -102,9 +98,7 @@ impl App {
     }
 
     fn logged_in(&mut self, turn: u32, pass: String, result: Result<Session, String>) -> Effect {
-        if !self.login.busy || turn != LOGINS.load(Relaxed) {
-            return None;
-        }
+        (self.login.busy && turn == LOGINS.load(Relaxed)).then_some(())?;
         let mut s = match result {
             Ok(s) => s,
             Err(e) => {
@@ -112,11 +106,10 @@ impl App {
                 return None;
             }
         };
-        let server = &mut s.server;
-        let same =
-            |old: &&Server| old.url == server.url && old.user.eq_ignore_ascii_case(&server.user);
+        let srv = &mut s.server;
+        let same = |o: &&Server| o.url == srv.url && o.user.eq_ignore_ascii_case(&srv.user);
         if let Some(old) = self.cfg.servers.iter().find(same) {
-            server.id.clone_from(&old.id);
+            srv.id.clone_from(&old.id);
         }
         let id = s.server.id.clone();
         let password = match std::mem::take(&mut self.login).remember {
@@ -150,17 +143,14 @@ impl App {
     }
 
     pub(super) fn renew_session(&mut self, key: String, sent: Instant) -> Effect {
-        self.pages
-            .pending
-            .retain(|p| p.rsplit_once('#').map(|x| x.0) != Some(key.as_str()));
+        let keep = |p: &String| p.rsplit_once('#').map(|x| x.0) != Some(key.as_str());
+        self.pages.pending.retain(keep);
         let s = self.session.as_ref()?;
         if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
             return self.refetch(&key);
         }
         self.renewal.keys.push(key);
-        if self.renewal.keys.len() > 1 {
-            return None;
-        }
+        (self.renewal.keys.len() == 1).then_some(())?;
         let Server { id, url, user, .. } = s.server.clone();
         let wait = self.renewal.last.is_some_and(|t| t.elapsed() <= STALE);
         let login = async move {
@@ -185,31 +175,28 @@ impl App {
                 Err(e) => Some(format!("Could not log in again. {e:#}")),
             };
             s.server.native &= error.is_none();
-            let note = error.map(|e| a.toast(&e));
             keys.iter().for_each(|key| a.pages.mark_stale(key));
-            batch![a.request_all(keys), note, a.persist()]
+            batch![a.request_all(keys), error.map(|e| a.toast(&e)), a.persist()]
         };
         self.perform(login, done)
     }
 
     pub(super) fn reset(&mut self) -> Effect {
-        let save = self.save_queue();
-        let halt = self.halt();
+        let (save, halt) = (self.save_queue(), self.halt());
         self.window.size.take_if(|_| self.full);
         let window = self.window.id.filter(|_| self.full);
         let unfull = window.map(|id| window::set_mode(id, window::Mode::Windowed));
+        self.reset_queue();
+        self.covers.visible.lock().expect("cover set").clear();
+        (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };
         }
-        self.reset_queue();
-        clear!(recent, sleep, listening, edits, pages, warm);
-        self.covers.visible.lock().expect("cover set").clear();
-        clear!(covers, catalog, index_due, prefetch, renewal);
-        (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
-        clear!(
-            route, history, scrolls, panel, full, search, selection, hover
-        );
-        clear!(menu, modal, held_message, recording, form);
+        clear! {
+            recent, sleep, listening, edits, pages, warm, covers, catalog, index_due, prefetch,
+            renewal, route, history, scrolls, panel, full, search, selection, hover, menu, modal,
+            held_message, recording, form
+        };
         self.saving.cancel();
         self.replace_play();
         batch![save, halt, unfull, self.lib_top()]

@@ -1,19 +1,14 @@
-use std::collections::VecDeque;
-use std::error::Error;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use reqwest::{Client, Url};
 use std::io::{ErrorKind, Seek, SeekFrom};
 use std::mem::{replace, take};
-use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
-
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use reqwest::{Client, Url};
-use symphonia::core::formats::FormatReader;
-use symphonia::core::packet::Packet;
+use std::{collections::VecDeque, error::Error, ops::Range, sync::Arc};
 use symphonia::core::units::{TimeBase, Timestamp};
+use symphonia::core::{formats::FormatReader, packet::Packet};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
@@ -104,19 +99,18 @@ pub enum Event {
 }
 
 pub fn devices() -> Result<Vec<(String, String)>, String> {
-    let mut counts = std::collections::HashMap::new();
-    let mut out = Vec::new();
-    for d in cpal::default_host()
-        .output_devices()
-        .map_err(|e| e.to_string())?
-    {
+    let (mut counts, mut out) = (std::collections::HashMap::new(), Vec::new());
+    let host = cpal::default_host();
+    for d in host.output_devices().map_err(|e| e.to_string())? {
         let (id, name) = (d.id().map_err(|e| e.to_string())?, d.to_string());
-        let n = counts.entry(name.clone()).and_modify(|n| *n += 1);
-        let name = match *n.or_insert(1) {
-            1 => name,
-            n => format!("{name} ({n})"),
+        let n = counts.entry(name.clone()).or_insert(0);
+        *n += 1;
+        let label = if *n > 1 {
+            format!("{name} ({n})")
+        } else {
+            name
         };
-        out.push((id.to_string(), name));
+        out.push((id.to_string(), label));
     }
     Ok(out)
 }

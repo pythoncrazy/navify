@@ -381,8 +381,8 @@ pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
                 Some(to_raw_value(cached.page.downcast_ref::<$t>()?))
             };
         }
-        let page = stored!(key, write)?.expect("a page has a JSON form");
-        Some((key, page))
+        let raw = stored!(key, write)?.expect("a page has a JSON form");
+        Some((key, raw))
     });
     pages.take(SAVED_PAGES).collect()
 }
@@ -440,7 +440,7 @@ impl App {
         let n = SAVES.fetch_add(1, Relaxed);
         let save = move || {
             let deflate = DeflateEncoder::new(Vec::new(), Compression::default());
-            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, deflate);
+            let mut writer = std::io::BufWriter::with_capacity(64 << 10, deflate);
             let snapshot = Snapshot {
                 server,
                 v,

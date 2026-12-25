@@ -1,20 +1,14 @@
 use super::*;
-use std::cell::RefCell;
-use std::io::Read;
-use std::sync::{Mutex, MutexGuard};
-
 use reqwest::header::{CONNECTION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use reqwest::{Response, StatusCode, Version};
+use std::sync::{Mutex, MutexGuard};
+use std::{cell::RefCell, io::Read};
 use symphonia::core::io::MediaSource;
 use tokio::sync::Notify;
 
 const TAIL: u64 = 64 << 10;
 const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
-const MAX_RETRIES: u32 = 8;
-const NEAR: u64 = 64 << 10;
-const NEAR_UNMEASURED: u64 = 16 << 10;
-const MATROSKA: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3];
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 
@@ -24,10 +18,8 @@ pub struct Turn {
     pub seek: u64,
 }
 
-type Interrupt = Option<(watch::Receiver<Turn>, Turn)>;
-
 thread_local! {
-    pub static INTERRUPT: RefCell<Interrupt> = const { RefCell::new(None) };
+    pub static INTERRUPT: RefCell<Option<(watch::Receiver<Turn>, Turn)>> = const { RefCell::new(None) };
 }
 
 pub fn stopped() -> bool {
@@ -81,9 +73,8 @@ pub struct Net {
 impl Net {
     pub fn new(ahead: u64) -> Arc<Net> {
         let net = Arc::<Net>::default();
-        let mut buffer = net.buffer();
-        (buffer.ahead, buffer.refill_below) = (ahead, AHEAD);
-        drop(buffer);
+        net.buffer().ahead = ahead;
+        net.buffer().refill_below = AHEAD;
         net
     }
 
@@ -182,7 +173,7 @@ impl Remote {
         };
         let reads_end = atom(0).is_some_and(late_moov)
             || head.starts_with(b"OggS")
-            || head.starts_with(MATROSKA);
+            || head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
         let mut buffer = self.net.buffer();
         let Some(len) = buffer.len.filter(|&len| reads_end && len > 2 * TAIL) else {
             return;
@@ -210,7 +201,7 @@ impl Remote {
             let left = b.end().saturating_sub(b.wanted);
             let thin = left < RETRY && b.byte_rate == 0.0;
             b.retries = if b.jump { 0 } else { b.retries + 1 };
-            if !b.jump && (b.len.is_none() || thin || b.retries > MAX_RETRIES) {
+            if !b.jump && (b.len.is_none() || thin || b.retries > 8) {
                 b.error = Some(e);
                 break;
             }
@@ -232,10 +223,8 @@ impl Remote {
                 (b.start, b.data, b.refill_below) = (b.wanted, Vec::new(), AHEAD);
             }
             let (from, wanted) = (b.end(), b.wanted);
-            let ahead = match wanted >= from && !jumped {
-                true => AHEAD,
-                false => b.ahead,
-            };
+            let full = wanted >= from && !jumped;
+            let ahead = if full { AHEAD } else { b.ahead };
             (from < len && from < wanted.saturating_add(b.refill_below.min(b.ahead / 2)))
                 .then(|| (from, len.min(wanted.saturating_add(ahead)) - 1))
         };
@@ -302,9 +291,8 @@ impl Remote {
             }
         }
         let tail_due = self.net.buffer().tail.as_ref().is_some_and(Vec::is_empty);
-        let keep = !tail_due && reusable(&response) && size.is_some_and(|size| received < size);
-        drop(response);
-        if keep {
+        if !tail_due && reusable(&response) && size.is_some_and(|size| received < size) {
+            drop(response);
             let remote = self.clone();
             tokio::spawn(async move {
                 if let Ok(mut r) = remote.get(Some("0-0".into())).await
@@ -337,15 +325,12 @@ impl Read for Http {
         let tail_start = buffer.len.unwrap_or(0).saturating_sub(TAIL);
         loop {
             let b = &mut *buffer;
-            let in_tail =
-                b.tail.is_some() && pos >= tail_start && !(b.start..b.end()).contains(&pos);
-            if !in_tail {
-                b.wanted = pos;
-            }
-            let (start, data) = match &b.tail {
-                Some(tail) if in_tail => (tail_start, tail),
-                _ => (b.start, &b.data),
+            let at_tail = pos >= tail_start && !(b.start..b.end()).contains(&pos);
+            let (start, data, in_tail) = match &b.tail {
+                Some(tail) if at_tail => (tail_start, tail, true),
+                _ => (b.start, &b.data, false),
             };
+            b.wanted = if in_tail { b.wanted } else { pos };
             let ready = data.get(pos.wrapping_sub(start) as usize..);
             if let Some(mut ready) = ready.filter(|data| !data.is_empty()) {
                 let n = ready.read(out)?;
@@ -363,10 +348,8 @@ impl Read for Http {
                 _ => {}
             }
             if !in_tail {
-                let near = match b.byte_rate > 0.0 {
-                    true => b.byte_rate * b.latency + NEAR as f64,
-                    false => NEAR_UNMEASURED as f64,
-                };
+                let est = b.byte_rate * b.latency + (64 << 10) as f64;
+                let near = if b.byte_rate > 0.0 { est } else { 16384.0 };
                 b.jump |= b.len.is_some() && pos.wrapping_sub(b.end()) as f64 > near;
                 self.net.moved.notify_one();
             }

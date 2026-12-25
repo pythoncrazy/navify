@@ -23,6 +23,16 @@ pub(super) fn release_kind(album: &Album) -> (&'static str, &'static str) {
     }
 }
 
+pub(super) fn about_photo<'a>(
+    photo: Option<El<'a>>,
+    back: Option<El<'a>>,
+    over: Container<'a, Message>,
+    (c0, c1, r): (Color, Color, f32),
+) -> El<'a> {
+    let shade = fill(theme::gradient(PI, c0, c1), r);
+    stack![back, photo, over.style(shade)].into()
+}
+
 pub(super) fn has_group(albums: &[Album], group: &str) -> bool {
     group == "all" || albums.iter().any(|a| release_kind(a).1 == group)
 }
@@ -91,8 +101,7 @@ impl<'a> Discography<'a> {
         let width = app.main_w() - 2.0 * PAD - 280.0;
         let artist = theme::ulink(&*self.2.name, width, 24.0, Bold, TEXT, go("artist", self.0));
         let order = either(app.artist.by_name, "Name", "Release date");
-        let order = picker(app, MenuKind::View, order, view);
-        across![16; artist, horizontal(), group, order].into()
+        across![16; artist, horizontal(), group, picker(app, MenuKind::View, order, view)].into()
     }
 }
 
@@ -230,8 +239,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
             let card = container(card.width(Fill)).padding([0.0, PAD - 12.0]);
             down![8; heading(app, "Latest release", None), card].width(Fill)
         });
-        let popular = popular.width(width + PAD + right - latest_w);
-        row![popular, latest].padding(padding::top(5))
+        row![popular.width(width + PAD + right - latest_w), latest].padding(padding::top(5))
     });
     let releases = (!albums.is_empty()).then(|| {
         let data = app.page(&app.route).expect("artist page");
@@ -267,8 +275,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         });
         let all = Some(format!("discography:{id}:{group}"));
         let cards = Row::with_children(cards).padding(Padding::from([0, 12]).top(4));
-        let chips = theme::chips(chips).padding([0.0, PAD]);
-        down![14; heading(app, "Discography", all), chips, cards]
+        down![14; heading(app, "Discography", all), theme::chips(chips).padding([0.0, PAD]), cards]
     });
     let similar = info.into_iter().flat_map(|i| &i.similar).take(columns);
     let similar = similar.map(|a| artist_card(app, a));
@@ -280,15 +287,15 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
         let aspect = (width / (ABOUT_HEIGHT / 10.0)).round();
         let photo = app.image(&format!("b{aspect}:{}", artist.cover), LARGE);
-        let photo = photo.map(|handle| wide_photo(handle, ABOUT_HEIGHT, 8.0));
-        let shadow = theme::gradient(PI, CLEAR, BG.scale_alpha(0.7));
+        let photo = photo.map(|h| wide_photo(h, ABOUT_HEIGHT, 8.0).into());
         let plays = fmt_n(artist.play_count as usize);
         let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
         let lines = down![8; plays, container(txt(plain(bio), 16.0)).max_height(63.0).clip(true)];
-        let lines = container(container(lines).padding(40).max_width(672));
-        let lines = lines.align_bottom(Fill).width(Fill);
-        let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);
-        let card = stack![back, photo, container(lines).style(fill(shadow, 8.0))];
+        let over = container(container(lines).padding(40).max_width(672));
+        let over = over.align_bottom(Fill).width(Fill);
+        let back = Some(theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0).into());
+        let shade = (CLEAR, BG.scale_alpha(0.7), 8.0);
+        let card = about_photo(photo, back, over, shade);
         let card = btn(card, Message::Modal(artist.id.clone(), modal::ARTIST));
         down![8; heading(app, "About", None), container(card).padding([0.0, PAD])]
     });
@@ -296,7 +303,6 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         popular, releases, shelf(app, "Similar artists", None, similar),
         shelf(app, "Appears On", None, appears), about
     ];
-    let body = body.padding(padding::bottom(PAD * 2.0));
     let counts: Vec<_> = artist_counts(artist).collect();
     let banner = banner(app);
     let face = || cover_at(app, &artist.cover, LARGE, art_px(app), true);
@@ -306,6 +312,6 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let meta = sub(counts.join(DOT), 14.0).color(TEXT).into();
     let color = head_color(app, banner.as_deref().unwrap_or(&artist.cover));
     let head = (face, "", &*artist.name, meta);
-    let body = body.into();
+    let body = body.padding(padding::bottom(PAD * 2.0)).into();
     Some(super::page(app, head, (color, tools, true), body, None))
 }

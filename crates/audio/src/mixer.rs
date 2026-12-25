@@ -1,10 +1,6 @@
 use super::*;
 use std::f32::consts::FRAC_PI_2;
 
-const LOAD_FULL_SECS: f64 = 30.0;
-const LATE_FADE_SECS: f64 = 0.05;
-const MAX_REOPENS: u32 = 8;
-
 #[derive(Default)]
 pub struct Mixer {
     pub rate: u32,
@@ -41,7 +37,7 @@ impl Mixer {
             Err(_) if self.incoming.is_some() && !stopped() => 0,
             Err(_) if event.is_some() => return Ok((0, event)),
             Err(e) => {
-                reopen(&mut self.current, &mut self.reopened, io, e)?;
+                self.reopen(false, io, e)?;
                 return self.step(io, out, secs);
             }
             Ok(filled) => filled,
@@ -72,7 +68,7 @@ impl Mixer {
         let left = current.duration - f64::from(current.pos());
         let mut fade = crossfade.min(current.duration / 2.0);
         if let Some(next) = &mut self.next {
-            let near_end = left <= LOAD_FULL_SECS + crossfade;
+            let near_end = left <= 30.0 + crossfade;
             if near_end || !next.track.transcoded {
                 next.start(io, Duration::ZERO);
             }
@@ -90,7 +86,7 @@ impl Mixer {
         }
         match self.take_next(io) {
             Some((id, Ok(source))) => {
-                let secs = if left > 0.0 { left } else { LATE_FADE_SECS };
+                let secs = if left > 0.0 { left } else { 0.05 };
                 (self.fade_pos, self.fade_len) =
                     (0, ((secs * f64::from(self.rate)) as usize).max(1));
                 self.incoming = Some(source);
@@ -134,7 +130,7 @@ impl Mixer {
         self.incoming_samples.resize(out.len(), 0.0);
         let filled = match incoming.fill(&mut self.incoming_samples, self.rate) {
             Err(e) => {
-                reopen(&mut self.incoming, &mut self.reopened, io, e)?;
+                self.reopen(true, io, e)?;
                 return self.mix_incoming(io, out, current_filled);
             }
             Ok(filled) => filled,
@@ -154,27 +150,24 @@ impl Mixer {
         }
         Ok(filled)
     }
-}
 
-fn reopen(
-    slot: &mut Option<Source>,
-    reopened: &mut Option<(String, f32, u32)>,
-    io: &Io,
-    e: Box<dyn Error>,
-) -> Res<()> {
-    let source = slot.as_ref().expect("an open track");
-    if !source.track.transcoded || stopped() {
-        return Err(e);
+    fn reopen(&mut self, incoming: bool, io: &Io, e: Box<dyn Error>) -> Res<()> {
+        let (c, i) = (&mut self.current, &mut self.incoming);
+        let slot = if incoming { i } else { c };
+        let source = slot.as_ref().expect("an open track");
+        if !source.track.transcoded || stopped() {
+            return Err(e);
+        }
+        let (id, pos) = (source.track.id.clone(), source.pos());
+        let count = match &self.reopened {
+            Some((p, at, n)) if *p == id && (*at == pos || *n >= 8) => return Err(e),
+            Some((p, _, n)) if *p == id => *n + 1,
+            _ => 1,
+        };
+        *slot = Some(slot.take().expect("an open track").moved_to(io, pos)?);
+        self.reopened = Some((id, pos, count));
+        Ok(())
     }
-    let (id, pos) = (source.track.id.clone(), source.pos());
-    let count = match reopened {
-        Some((prev, at, n)) if *prev == id && (*at == pos || *n >= MAX_REOPENS) => return Err(e),
-        Some((prev, _, n)) if *prev == id => *n + 1,
-        _ => 1,
-    };
-    *slot = Some(slot.take().expect("an open track").moved_to(io, pos)?);
-    *reopened = Some((id, pos, count));
-    Ok(())
 }
 
 #[doc(hidden)]

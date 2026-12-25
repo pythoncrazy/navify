@@ -4,7 +4,6 @@ use rtrb::{Producer, RingBuffer};
 
 const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
-const PERIODS_PER_SECOND: u32 = 20;
 
 pub struct Output {
     pub stream: cpal::Stream,
@@ -32,25 +31,21 @@ impl Output {
         let nearest =
             |c: &SupportedStreamConfigRange| wanted.clamp(c.min_sample_rate(), c.max_sample_rate());
         let all = device.supported_output_configs().into_iter().flatten();
-        let (mut rates, mut best) = (Vec::new(), None);
-        for c in all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32) {
-            rates.push((c.min_sample_rate(), c.max_sample_rate()));
-            let d = nearest(&c).abs_diff(wanted);
-            if best
-                .as_ref()
-                .is_none_or(|b| d < nearest(b).abs_diff(wanted))
-            {
-                best = Some(c);
-            }
-        }
-        let best =
-            best.ok_or("The audio output device does not support 32-bit float stereo output.")?;
+        let mut rates = Vec::new();
+        let f32s = all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32);
+        let best = f32s
+            .inspect(|c| rates.push((c.min_sample_rate(), c.max_sample_rate())))
+            .reduce(|a, b| {
+                let better = nearest(&b).abs_diff(wanted) < nearest(&a).abs_diff(wanted);
+                if better { b } else { a }
+            })
+            .ok_or("The audio output device does not support 32-bit float stereo output.")?;
         let supported = best.with_sample_rate(nearest(&best));
         let rate = supported.sample_rate();
         shared.rate.store(rate, Relaxed);
         let mut config = supported.config();
         if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
-            config.buffer_size = BufferSize::Fixed((rate / PERIODS_PER_SECOND).clamp(min, max));
+            config.buffer_size = BufferSize::Fixed((rate / 20).clamp(min, max));
         }
         let (ring, mut samples) = RingBuffer::new(rate as usize * 2);
         let (s, eng) = (shared.clone(), thread::current());
@@ -61,10 +56,9 @@ impl Output {
             move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let time = info.timestamp();
                 let delay = time.playback.saturating_duration_since(time.callback);
-                let period = out.len() as u64;
+                let (period, before, quarter) = (out.len() as u64, read, rate as usize / 2);
                 let lag = (delay.as_secs_f64() * f64::from(rate)) as u64 * 2 + period;
-                let (before, quarter, flush_to) =
-                    (read, rate as usize / 2, s.flush_to.load(Relaxed));
+                let flush_to = s.flush_to.load(Relaxed);
                 let (mut cut, stale) = (0, flush_to.saturating_sub(read) as usize);
                 if stale > 0 {
                     let old = samples.read_chunk(stale.min(samples.slots()));
@@ -131,14 +125,13 @@ impl Output {
             },
             move |e: cpal::Error| {
                 use ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
-                if matches!(e.kind(), Xrun | DeviceChanged | RealtimeDenied) {
-                    return;
+                if !matches!(e.kind(), Xrun | DeviceChanged | RealtimeDenied) {
+                    if !shared.broken.swap(true, Relaxed) && !shared.paused.load(Relaxed) {
+                        let play = shared.handled_play.load(Relaxed);
+                        let _ = events.send((play, Event::Error(e.to_string())));
+                    }
+                    engine.unpark();
                 }
-                if !shared.broken.swap(true, Relaxed) && !shared.paused.load(Relaxed) {
-                    let play = shared.handled_play.load(Relaxed);
-                    let _ = events.send((play, Event::Error(e.to_string())));
-                }
-                engine.unpark();
             },
             None,
         )?;

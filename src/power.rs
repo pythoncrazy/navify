@@ -4,16 +4,35 @@ use crate::app::{Message, task};
 
 #[cfg(target_os = "linux")]
 pub use platform::cursor;
+#[cfg(target_os = "linux")]
+pub(crate) use platform::{serve_crossroads, str_props, val};
 
 #[cfg(target_os = "linux")]
 mod platform {
     use std::time::Duration;
 
     use dbus::arg::{PropMap, RefArg, Variant};
-    use dbus::{Path, blocking::Connection};
+    use dbus::{Path, blocking::Connection, channel::MatchingReceiver, message::MatchRule};
+    use dbus_crossroads::{Crossroads, IfaceBuilder};
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const DESKTOP: &str = "/org/freedesktop/portal/desktop";
+
+    pub(crate) fn val(v: impl RefArg + 'static) -> Variant<Box<dyn RefArg>> {
+        Variant(Box::new(v) as _)
+    }
+
+    pub(crate) fn str_props<T: Send + 'static>(b: &mut IfaceBuilder<T>, pairs: &[(&str, &str)]) {
+        for &(k, v) in pairs {
+            let v = v.to_owned();
+            b.property(k.to_owned()).get(move |_, _| Ok(v.clone()));
+        }
+    }
+
+    pub(crate) fn serve_crossroads(conn: &Connection, mut cr: Crossroads) {
+        let call = move |m, c: &Connection| cr.handle_message(m, c).is_ok();
+        conn.start_receive(MatchRule::new_method_call(), Box::new(call));
+    }
 
     pub fn cursor(conn: &Connection) -> Vec<(&'static str, String)> {
         let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_millis(500));
@@ -41,7 +60,7 @@ mod platform {
     pub fn hold() -> anyhow::Result<Hold> {
         let conn = Connection::new_session()?;
         let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_secs(5));
-        let reason = Variant(Box::new("Navify plays music".to_string()) as _);
+        let reason = val("Navify plays music".to_string());
         let args = ("", 4u32, PropMap::from([("reason".into(), reason)]));
         let (req,) = p.method_call("org.freedesktop.portal.Inhibit", "Inhibit", args)?;
         Ok(Hold(conn, req))

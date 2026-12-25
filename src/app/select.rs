@@ -25,10 +25,8 @@ impl Selection {
             if !(same && mods.command()) {
                 self.rows = [n].into();
             } else if self.rows.remove(&n) {
-                let near = [
-                    self.rows.range(..n).next_back(),
-                    self.rows.range(n..).next(),
-                ];
+                let r = &self.rows;
+                let near = [r.range(..n).next_back(), r.range(n..).next()];
                 let near = near.into_iter().flatten().min_by_key(|i| i.abs_diff(n));
                 n = near.copied().unwrap_or(n);
             } else {
@@ -159,12 +157,9 @@ impl App {
         }
         let songs = self.picked_songs(&key).map(|(_, s)| s);
         let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
-        if songs.is_empty() {
-            return None;
-        }
-        let remove = self
-            .remove_picked(&key)
-            .map(|m| ("Remove from this playlist", m));
+        (!songs.is_empty()).then_some(())?;
+        let remove = self.remove_picked(&key);
+        let remove = remove.map(|m| ("Remove from this playlist", m));
         self.open_menu(MenuKind::Song(songs, remove));
         self.menu.as_mut()?.row = format!("{key}#{n}");
         None
@@ -179,10 +174,9 @@ impl App {
         let len = songs.len().min(self.shown_rows(&key));
         let row = row.min(len.checked_sub(1)?);
         let playable = |&i: &usize| !songs.at(i).is_dir;
-        let next = if up {
-            (0..row).rev().find(playable)
-        } else {
-            (row + 1..len).find(playable)
+        let next = match up {
+            true => (0..row).rev().find(playable),
+            false => (row + 1..len).find(playable),
         };
         let row = next.unwrap_or(row);
         self.selection.pick(key.clone(), row, mods);

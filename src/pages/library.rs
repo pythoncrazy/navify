@@ -75,8 +75,7 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
     let stops = [(0.0, color), (1.0, theme::deep(color))];
     let head = container(heading(app, "Albums", None)).height(32);
     let body = down![8; head, album_grid(app)].padding(padding::top(PAD));
-    let body = fade(theme::dim(color), 232.0, body.width(Fill));
-    down![0; back(&stops, None, title), body].into()
+    down![0; back(&stops, None, title), fade(theme::dim(color), 232.0, body.width(Fill))].into()
 }
 
 pub(super) fn folders(app: &App) -> El<'_> {
@@ -122,6 +121,5 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(HEADER_TOP));
     let none =
         (count == 0 && key == "radio").then(|| sub("The server has no radio stations.", 16.0));
-    let list = container(down![0; list, none]).padding(Padding::new(PAD).top(0));
-    down![0; title.width(Fill).height(DIR_Y), list].into()
+    down![0; title.width(Fill).height(DIR_Y), container(down![0; list, none]).padding(Padding::new(PAD).top(0))].into()
 }

@@ -2,8 +2,21 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use memchr::memmem::Finder;
 
 use super::Trio;
+
+type Hit = (u8, Reverse<u32>, usize);
+
+fn push_hit(hits: &mut BinaryHeap<Hit>, limit: usize, hit: Hit) {
+    if hits.len() < limit {
+        hits.push(hit);
+    } else if let Some(mut worst) = hits.peek_mut()
+        && hit < *worst
+    {
+        *worst = hit;
+    }
+}
 
 pub struct Index {
     text: String,
@@ -38,32 +51,22 @@ impl Index {
         if limit == 0 {
             return Vec::new();
         }
-        let multi = query.contains(' ');
-        let mut words = Vec::new();
-        if multi {
-            for word in query.split(' ') {
-                if !words.contains(&word) {
-                    words.push(word);
+        let (mut words, mut anchor, multi) = (Vec::new(), 0, query.contains(' '));
+        for w in query.split(' ').filter(|_| multi) {
+            if !words.contains(&w) {
+                if words.get(anchor).is_none_or(|a: &&str| w.len() >= a.len()) {
+                    anchor = words.len();
                 }
+                words.push(w);
             }
         }
-        let anchor_at = words
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, w)| w.len())
-            .map_or(0, |(i, _)| i);
-        let word_finders: Vec<_> = words.iter().map(memchr::memmem::Finder::new).collect();
-        let single_finder = (!multi).then(|| memchr::memmem::Finder::new(query));
-        let finder = single_finder
-            .as_ref()
-            .unwrap_or_else(|| &word_finders[anchor_at]);
+        let finders: Vec<_> = words.iter().map(Finder::new).collect();
+        let qf = Finder::new(query);
+        let finder = finders.get(anchor).unwrap_or(&qf);
         let anchor_len = finder.needle().len();
-        let query_finder = multi.then(|| memchr::memmem::Finder::new(query));
-        let query_bytes = query.as_bytes();
-        let starts_a_word = |finder: &memchr::memmem::Finder<'_>, name: &[u8]| {
-            let step = finder.needle().len().max(1);
-            let mut off = 0;
-            while let Some(pos) = finder.find(&name[off..]) {
+        let starts_a_word = |f: &Finder<'_>, name: &[u8]| {
+            let (step, mut off) = (f.needle().len().max(1), 0);
+            while let Some(pos) = f.find(&name[off..]) {
                 let at = off + pos;
                 if at == 0 || name[at - 1] == b' ' {
                     return true;
@@ -74,14 +77,12 @@ impl Index {
         };
         let bytes = self.text.as_bytes();
         let (mut at, mut next) = (0usize, 0usize);
-        let mut hits: BinaryHeap<(u8, Reverse<u32>, usize)> = BinaryHeap::with_capacity(limit);
+        let mut hits: BinaryHeap<Hit> = BinaryHeap::with_capacity(limit);
         while let Some(pos) = finder.find(&bytes[at..]) {
             let found = at + pos;
-            let tail = &self.ends[next..];
-            let row = if (tail[0] as usize) > found {
-                next
-            } else {
-                next + tail.partition_point(|&end| end as usize <= found)
+            let row = match (self.ends[next] as usize) > found {
+                true => next,
+                false => next + self.ends[next..].partition_point(|&e| e as usize <= found),
             };
             let start = row.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
             next = row + 1;
@@ -90,72 +91,39 @@ impl Index {
                 continue;
             }
             let p = plays(&rows[row]);
-            let cap = if hits.len() < limit {
-                5
-            } else {
-                let &(worst_rank, Reverse(worst_plays), _) = hits.peek().expect("non-empty heap");
-                if p > worst_plays {
-                    worst_rank
-                } else {
-                    let Some(better) = worst_rank.checked_sub(1) else {
-                        continue;
-                    };
-                    better
-                }
+            let cap = match hits.peek().filter(|_| hits.len() == limit) {
+                None => 5,
+                Some(&(r, Reverse(wp), _)) if p > wp => r,
+                Some(&(r, ..)) if r > 0 => r - 1,
+                _ => continue,
             };
             let row_bytes = &bytes[start..at];
-            let r = if let Some(rest) = row_bytes.strip_prefix(query_bytes) {
+            let other = |(i, f): (usize, &Finder<'_>)| i == anchor || f.find(row_bytes).is_some();
+            let r = if let Some(rest) = row_bytes.strip_prefix(query.as_bytes()) {
                 let r = u8::from(!(rest.is_empty() || rest[0] == b'\n'));
                 if r <= cap { r } else { continue }
+            } else if cap < 2 || (multi && !finders.iter().enumerate().all(other)) {
+                continue;
             } else {
-                if cap < 2 {
-                    continue;
-                }
-                if multi
-                    && !word_finders
-                        .iter()
-                        .enumerate()
-                        .all(|(i, f)| i == anchor_at || f.find(row_bytes).is_some())
-                {
-                    continue;
-                }
                 let nl = memchr::memchr(b'\n', row_bytes).unwrap_or(row_bytes.len());
                 let name = &row_bytes[..nl];
-                let qf = query_finder.as_ref().unwrap_or(finder);
-                if !multi && found >= start + nl {
-                    if cap < 5 {
-                        continue;
-                    }
-                    5
-                } else if starts_a_word(qf, name) {
-                    2
-                } else if cap < 3 {
-                    continue;
-                } else if multi && word_finders.iter().all(|f| starts_a_word(f, name)) {
-                    3
-                } else if cap < 4 {
-                    continue;
-                } else if (!multi && found + anchor_len <= start + nl) || qf.find(name).is_some() {
-                    4
-                } else if cap == 5 {
-                    5
-                } else {
-                    continue;
+                let in_name = !multi && found + anchor_len <= start + nl;
+                match () {
+                    _ if !multi && found >= start + nl && cap == 5 => 5,
+                    _ if !multi && found >= start + nl => continue,
+                    _ if starts_a_word(&qf, name) => 2,
+                    _ if cap < 3 => continue,
+                    _ if multi && finders.iter().all(|f| starts_a_word(f, name)) => 3,
+                    _ if cap < 4 => continue,
+                    _ if in_name || qf.find(name).is_some() => 4,
+                    _ if cap == 5 => 5,
+                    _ => continue,
                 }
             };
-            let hit = (r, Reverse(p), row);
-            if hits.len() < limit {
-                hits.push(hit);
-            } else if let Some(mut worst) = hits.peek_mut()
-                && hit < *worst
-            {
-                *worst = hit;
-            }
+            push_hit(&mut hits, limit, (r, Reverse(p), row));
         }
-        hits.into_sorted_vec()
-            .into_iter()
-            .map(|(_, _, i)| rows[i].clone())
-            .collect()
+        let hits = hits.into_sorted_vec();
+        hits.into_iter().map(|(_, _, i)| rows[i].clone()).collect()
     }
 }
 
@@ -218,14 +186,7 @@ pub(crate) fn top<T>(
 ) -> impl Iterator<Item = usize> {
     let mut hits = BinaryHeap::new();
     for (i, rank) in ranks {
-        let hit = (rank, Reverse(plays(&rows[i])), i);
-        if hits.len() < limit {
-            hits.push(hit);
-        } else if let Some(mut worst) = hits.peek_mut()
-            && hit < *worst
-        {
-            *worst = hit;
-        }
+        push_hit(&mut hits, limit, (rank, Reverse(plays(&rows[i])), i));
     }
     hits.into_sorted_vec().into_iter().map(|(_, _, i)| i)
 }

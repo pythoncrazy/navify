@@ -15,9 +15,8 @@ struct Group {
 
 impl Session {
     pub async fn scanned(&self) -> Result<Option<String>> {
-        let status: Value = self.get("getScanStatus", (), "/scanStatus").await?;
-        let last = status["lastScan"].as_str().unwrap_or_default();
-        Ok((status["scanning"] != true).then(|| last.into()))
+        let s: Value = self.get("getScanStatus", (), "/scanStatus").await?;
+        Ok((s["scanning"] != true).then(|| s["lastScan"].as_str().unwrap_or_default().into()))
     }
 
     pub async fn newer(
@@ -28,15 +27,15 @@ impl Session {
         fresh: bool,
     ) -> Result<(String, Vec<Value>)> {
         let (mut rows, mut step, after) = (Vec::new(), 1, since.trim_end_matches('Z'));
+        let newer = |r: &Value| {
+            r[field]
+                .as_str()
+                .is_some_and(|s| s.trim_end_matches('Z') > after)
+        };
         loop {
             let start = rows.len();
             let q = json!({"_sort": sort, "_order": "DESC", "_start": start, "_end": start + step});
             let (page, _) = self.nd::<Value>("song", q).await?;
-            let newer = |r: &Value| {
-                r[field]
-                    .as_str()
-                    .is_some_and(|s| s.trim_end_matches('Z') > after)
-            };
             let full = page.len() == step && page.iter().all(newer);
             rows.extend(page.into_iter().take_while(newer));
             if fresh || !full {

@@ -81,10 +81,9 @@ impl App {
                 let found = ids.iter().map(|id| self.find_album(id));
                 star_copies(found, &mut items.1, on, |a| &mut a.starred)
             }
-            _ => {
-                let found = self.find_songs(&ids).into_iter();
-                star_copies(found, &mut items.2, on, |s| &mut s.starred)
-            }
+            _ => star_copies(self.find_songs(&ids).into_iter(), &mut items.2, on, |s| {
+                &mut s.starred
+            }),
         };
         items.2.reverse();
         let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));

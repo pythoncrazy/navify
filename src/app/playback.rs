@@ -41,7 +41,7 @@ async fn route_songs(
         "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
         "songs" => (s.all_songs(sort).await?, "Songs".into()),
         "similar" => (s.similar_songs(id, RADIO_SONGS).await?, "Radio".into()),
-        _ => (Vec::new(), String::new()),
+        _ => Default::default(),
     })
 }
 
@@ -109,8 +109,7 @@ impl App {
                     None
                 })
             };
-            let order: Vec<u32> = (0..queue.len()).filter_map(keep).collect();
-            queue.order = Some(Arc::new(order));
+            queue.order = Some(Arc::new((0..queue.len()).filter_map(keep).collect()));
             first -= skipped;
             if row.is_some() && first == queue.len() && !queue.is_empty() {
                 let note = "The queue filter removed this song and the songs after it.";
@@ -211,8 +210,7 @@ impl App {
             let Err(error) = result else {
                 let key = format!("song:{id}");
                 a.pages.cache.get_mut(&key)?.stale = true;
-                let open = a.modal == Some((id, modal::SONG));
-                return open.then(|| a.request(&key, 0)).flatten();
+                return (a.modal == Some((id, modal::SONG))).then(|| a.request(&key, 0))?;
             };
             a.edits.plays.entry(id).and_modify(|n| *n -= 1);
             let note = format!("Could not send the played track to the server. {error}");
@@ -388,9 +386,8 @@ impl App {
                 }
             }
             let partial = self.next_offset(&key).is_some();
-            let needs_all = partial
-                && (shuffled && row.is_none()
-                    || !list.iter().skip(row.unwrap_or(0)).any(self.kept()));
+            let any = || list.iter().skip(row.unwrap_or(0)).any(self.kept());
+            let needs_all = partial && (shuffled && row.is_none() || !any());
             if !add && !needs_all && list.iter().any(|s| !s.is_dir) {
                 let (page, order): (AnyData, _) = if let Ok(order) = page.clone().downcast() {
                     let data = self.catalog.as_ref().expect("song index").data.clone();

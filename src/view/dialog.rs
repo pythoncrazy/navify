@@ -50,10 +50,8 @@ fn quick_search(app: &App) -> El<'_> {
     };
     let (rows, at) = pages::quick(app);
     let chosen = rows.get(at).map(|f| (f.open.clone(), f.play.clone()));
-    let submit = task(move |a| {
-        let pick = |(open, play)| either(pressed_mods().shift(), play, open);
-        close_and(a, chosen.clone().map(pick))
-    });
+    let pick = |(o, p)| either(pressed_mods().shift(), p, o);
+    let submit = task(move |a| close_and(a, chosen.clone().map(pick)));
     let style = |theme: &_, status| {
         let mut style = theme::input([TEXT; 2], [CLEAR; 2], [0.0; 2], 24.0)(theme, status);
         (style.value, style.icon, style.placeholder) = (BG, BG, color!(0x6a6a6a));
@@ -162,44 +160,37 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     card(page, theme::PANEL, 8.0, 768.0, app.view_size().1 * 0.7)
 }
 
-fn song_field(app: &App, id: &str, song: &serde_json::Value, key: &str) -> Option<String> {
-    let value = song.get(key)?;
-    let plays = || u64::from(app.edits.plays.get(id).copied().unwrap_or(0));
-    let same = |other| song.get(other) == Some(value);
-    let content = match key {
-        "size" => format!("{:.1} MB", value.as_f64()? / 1e6),
-        "duration" => fmt_dur(value.as_f64()? as f32),
-        "created" | "played" => pages::date(value.as_str()?, false),
-        "playCount" => fmt_n(plays().max(value.as_u64()?) as usize),
-        "displayAlbumArtist" if same("artist") || same("displayArtist") => return None,
-        _ => value.as_str().map_or_else(|| value.to_string(), Into::into),
-    };
-    let unit = match key {
-        "bitRate" => " kbps",
-        "samplingRate" => " Hz",
-        "bitDepth" => " bits",
-        "trackGain" | "albumGain" => " dB",
-        _ => "",
-    };
-    (!content.is_empty() && content != "0").then(|| content + unit)
-}
-
 fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
     const GROUPS: &str = "Artist:Artist artist,Album artist displayAlbumArtist;\
         Composition & Lyrics:Composer displayComposer;\
         Your listening:Plays playCount,Last played played,Added created;\
         Song:Album album,Genre genre,Year year,Disc discNumber,Track track,\
         Duration duration,BPM bpm,Comment comment;\
-        File:Format suffix,Bit rate bitRate,Sample rate samplingRate,Bit depth bitDepth,\
-        Channels channelCount,Size size,Track gain trackGain,Album gain albumGain,Path path";
+        File:Format suffix,Bit rate bitRate/ kbps,Sample rate samplingRate/ Hz,\
+        Bit depth bitDepth/ bits,Channels channelCount,Size size,\
+        Track gain trackGain/ dB,Album gain albumGain/ dB,Path path";
     let key = format!("song:{id}");
     let song = app.data::<serde_json::Value>(&key);
+    let plays = u64::from(app.edits.plays.get(id).copied().unwrap_or(0));
     let groups = GROUPS.split(';').filter_map(|group| {
         let (name, fields) = group.split_once(':').expect("name and fields");
         let mut fields = fields.split(',').filter_map(|field| {
+            let (field, unit) = field.split_once('/').unwrap_or((field, ""));
             let (label, key) = field.rsplit_once(' ').expect("label and key");
-            let content = txt(song_field(app, id, song?, key)?, 16.0);
-            Some(down![2; content.wrapping(text::Wrapping::WordOrGlyph), sub(label, 14.0)].into())
+            let song = song?;
+            let value = song.get(key)?;
+            let same = |other| song.get(other) == Some(value);
+            let content = match key {
+                "size" => format!("{:.1} MB", value.as_f64()? / 1e6),
+                "duration" => fmt_dur(value.as_f64()? as f32),
+                "created" | "played" => pages::date(value.as_str()?, false),
+                "playCount" => fmt_n(plays.max(value.as_u64()?) as usize),
+                "displayAlbumArtist" if same("artist") || same("displayArtist") => return None,
+                _ => value.as_str().map_or_else(|| value.to_string(), Into::into),
+            };
+            let content = (!content.is_empty() && content != "0").then(|| content + unit)?;
+            let content = txt(content, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+            Some(down![2; content, sub(label, 14.0)].into())
         });
         let fields = Column::with_children([fields.next()?]).extend(fields);
         Some(down![16; bold(name, 20.0), fields.spacing(16)].into())
@@ -208,8 +199,8 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let list = Column::with_children(groups).push(note).spacing(32);
     let list = scroll(list.padding(24).width(Fill)).height(Fill);
     let title = song.and_then(|s| s["title"].as_str()).unwrap_or_default();
-    let head = row![bold("Song details", 24.0).width(Fill), close_btn(20.0)];
-    let head = down![0; head.align_y(Center), ell(title, 392.0, 16.0, Bold)];
+    let head = across![0; bold("Song details", 24.0).width(Fill), close_btn(20.0)];
+    let head = down![0; head, ell(title, 392.0, 16.0, Bold)];
     let body = down![0; container(head).padding(24), pages::rule(), list];
     card(body, theme::PANEL, 8.0, 440.0, 542.0)
 }

@@ -205,8 +205,7 @@ impl App {
             (a.warm.aim.as_ref() == Some(&route)).then_some(())?;
             let page = in_index.then(|| key.clone());
             let pages = a.request_all(banner.clone().into_iter().chain(page));
-            let cover = cover.as_deref();
-            let cover = cover.map(|id| (a.cover_key(id).to_owned(), LARGE));
+            let cover = cover.as_deref().map(|s| (a.cover_key(s).to_owned(), LARGE));
             batch![pages, a.want_covers(cover.as_slice())]
         };
         batch![now, later(HOVER_DELAY, task(rest))]

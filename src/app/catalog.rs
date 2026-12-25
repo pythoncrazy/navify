@@ -29,6 +29,7 @@ impl Lib {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
     pub(super) marks: String,
@@ -45,48 +46,34 @@ pub(crate) struct Catalog {
 impl Catalog {
     pub(super) fn new(marks: String, data: Trio) -> Self {
         let (artists, albums, songs) = &data;
-        let (artists_by_id, albums_by_id, songs_by_id, songs_by_album, max_duration) =
-            if songs.len() >= 1000 {
+        let n = songs.len();
+        let by_album = || by_key(songs, range(n), |s| (&s.album_id, s.disc, s.track));
+        let by_id = || by_key(songs, range(n), |s| &s.id);
+        let rest = || {
+            let a = by_key(artists, range(artists.len()), |a| &a.id);
+            let b = by_key(albums, range(albums.len()), |a| &a.id);
+            (a, b, songs.iter().map(|s| s.duration).fold(0.0, f32::max))
+        };
+        let (songs_by_id, songs_by_album, (artists_by_id, albums_by_id, max_duration)) =
+            if n >= 1000 {
                 std::thread::scope(|s| {
-                    let by_album = s.spawn(|| {
-                        by_key(songs, range(songs.len()), |s| {
-                            (&s.album_id, s.disc, s.track)
-                        })
-                    });
-                    let by_id = s.spawn(|| by_key(songs, range(songs.len()), |s| &s.id));
-                    let artists_by_id = by_key(artists, range(artists.len()), |a| &a.id);
-                    let albums_by_id = by_key(albums, range(albums.len()), |a| &a.id);
-                    let max_duration = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
-                    (
-                        artists_by_id,
-                        albums_by_id,
-                        by_id.join().expect("song id index"),
-                        by_album.join().expect("song album index"),
-                        max_duration,
-                    )
+                    let (al, id, r) = (s.spawn(by_album), s.spawn(by_id), rest());
+                    let id = id.join().expect("song id index");
+                    let al = al.join().expect("song album index");
+                    (id, al, r)
                 })
             } else {
-                (
-                    by_key(artists, range(artists.len()), |a| &a.id),
-                    by_key(albums, range(albums.len()), |a| &a.id),
-                    by_key(songs, range(songs.len()), |s| &s.id),
-                    by_key(songs, range(songs.len()), |s| {
-                        (&s.album_id, s.disc, s.track)
-                    }),
-                    songs.iter().map(|s| s.duration).fold(0.0, f32::max),
-                )
+                (by_id(), by_album(), rest())
             };
         Self {
             marks,
-            search_text: OnceLock::new(),
             artists_by_id,
             albums_by_id,
             songs_by_id: Arc::new(songs_by_id),
             songs_by_album,
             max_duration,
-            orders: Default::default(),
-            likes: None,
             data: Arc::new(data),
+            ..Default::default()
         }
     }
 
@@ -164,7 +151,6 @@ pub(crate) fn by_text<'a, T>(
 ) -> Vec<u32> {
     let mut text = Vec::with_capacity(rows.len().saturating_mul(16).min(1 << 20));
     let mut spans = Vec::with_capacity(rows.len());
-    let marks = '\u{300}'..='\u{36f}';
     let mut prev: Option<(*const u8, usize, bool, u32, u32)> = None;
     for (field, articles) in rows.iter().map(field) {
         if let Some((ptr, len, art, s, e)) = prev
@@ -189,7 +175,7 @@ pub(crate) fn by_text<'a, T>(
             text.extend(slice.bytes().map(|byte| byte.to_ascii_lowercase()));
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
-            let chars = chars.filter(|c| !marks.contains(c));
+            let chars = chars.filter(|c| !('\u{300}'..='\u{36f}').contains(c));
             for c in chars.flat_map(char::to_lowercase) {
                 let mut utf8 = [0; 4];
                 let plain = match c {
@@ -249,25 +235,20 @@ pub(crate) fn contains(text: &str, lower: &str) -> bool {
 
 impl App {
     pub(super) fn find_songs<'a>(&'a self, ids: &'a [Id]) -> Vec<Option<&'a Song>> {
-        let mut out: Vec<Option<&'a Song>> = match &self.catalog {
-            Some(c) => ids.iter().map(|id| c.song(id)).collect(),
-            None => vec![None; ids.len()],
-        };
-        let missing = ids
-            .iter()
-            .zip(&out)
-            .filter_map(|(id, h)| h.is_none().then_some(id));
-        let wanted: HashSet<&Id> = missing.collect();
+        let c = self.catalog.as_ref();
+        let mut out: Vec<_> = ids.iter().map(|id| c?.song(id)).collect();
+        let missing = ids.iter().zip(&out);
+        let wanted: HashSet<&Id> = missing
+            .filter_map(|(id, h)| h.is_none().then_some(id))
+            .collect();
         if wanted.is_empty() {
             return out;
         }
         let pages = self.pages.all().filter_map(song_list);
         let liked = self.data::<Lib>("lib").map_or(&[][..], |l| &l.songs[..]);
-        let songs = pages.flat_map(|(songs, _)| songs).chain(self.queue.iter());
-        let mut songs = songs
-            .chain(&self.recent)
-            .chain(liked)
-            .filter(|s| wanted.contains(&s.id));
+        let songs = pages.flat_map(|(s, _)| s).chain(self.queue.iter());
+        let songs = songs.chain(&self.recent).chain(liked);
+        let mut songs = songs.filter(|s| wanted.contains(&s.id));
         let mut found = HashMap::with_capacity(wanted.len());
         while found.len() < wanted.len()
             && let Some(song) = songs.next()
@@ -308,10 +289,9 @@ impl App {
         let server = s.server.id.clone();
         let read = move || {
             let (mut index, legacy) = read_index(&server, INDEX_VERSION)?;
-            let (artists, albums, songs) = &mut index.data;
-            artists.shrink_to_fit();
-            albums.shrink_to_fit();
-            songs.shrink_to_fit();
+            index.data.0.shrink_to_fit();
+            index.data.1.shrink_to_fit();
+            index.data.2.shrink_to_fit();
             crate::api::trim();
             Some((Catalog::new(index.scan, index.data), legacy))
         };
@@ -320,11 +300,10 @@ impl App {
             let upgrade = loaded.as_ref().and_then(|(c, legacy)| {
                 legacy.then(|| a.save_index(INDEX_VERSION, c.marks.clone(), c.data.clone()))
             });
-            let pages = loaded.map(|(catalog, _)| a.set_catalog(catalog));
+            let pages = loaded.map(|(c, _)| a.set_catalog(c));
             let native = a.session.as_ref().is_some_and(|s| s.server.native);
-            let rest = (pages.is_none() && need_rest && a.catalog.is_none() && native)
-                .then(|| a.load_home_rest())
-                .flatten();
+            let need = pages.is_none() && need_rest && a.catalog.is_none() && native;
+            let rest = need.then(|| a.load_home_rest()).flatten();
             batch![pages, rest, a.check_index(), upgrade.flatten()]
         };
         self.perform(off(read), set)
@@ -337,17 +316,15 @@ impl App {
         let old = old.map(|c| (c.marks.clone(), c.data.clone()));
         let fresh = old.is_none();
         let check = move |s: Session| async move {
-            let (scan, data, (play, played), (rating, rated)) = {
-                let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
-                let mut parts = old_marks.split('\n').skip(1);
-                let (old_play, old_rating) =
-                    (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-                let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
-                let data = async { data.await.transpose() };
-                let played = s.newer("play_date", "playDate", old_play, fresh);
-                let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
-                tokio::try_join!(s.scanned(), data, played, rated)?
-            };
+            let old_marks = old.as_ref().map_or("", |(m, _)| m.as_str());
+            let mut parts = old_marks.split('\n').skip(1);
+            let (old_play, old_rating) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
+            let data = async { data.await.transpose() };
+            let played = s.newer("play_date", "playDate", old_play, fresh);
+            let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
+            let (scan, data, (play, played), (rating, rated)) =
+                tokio::try_join!(s.scanned(), data, played, rated)?;
             let Some(scan) = scan else { return Ok(None) };
             let marks = format!("{scan}\n{play}\n{rating}");
             let data = match (data, old) {
@@ -375,10 +352,10 @@ impl App {
         let sent = Instant::now();
         self.ask(check, move |a, result| match result {
             Ok(catalog) => {
-                let pages = catalog.and_then(|catalog: Catalog| {
-                    let (marks, data) = (catalog.marks.clone(), catalog.data.clone());
+                let pages = catalog.and_then(|c: Catalog| {
+                    let (marks, data) = (c.marks.clone(), c.data.clone());
                     let save = a.save_index(INDEX_VERSION, marks, data);
-                    batch![a.set_catalog(catalog), save]
+                    batch![a.set_catalog(c), save]
                 });
                 let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());
                 batch![pages, a.prefetch(), lyrics.flatten()]
@@ -425,9 +402,9 @@ impl App {
                 let indexed = match kind {
                     "songs" | "albums" => !matches!(sort, "recent" | "frequent" | "rating"),
                     "search" => !sort.is_empty(),
-                    k => "artists genres genre artist top appears playlist"
-                        .split(' ')
-                        .any(|x| x == k),
+                    "artists" | "genres" | "genre" | "artist" => true,
+                    "top" | "appears" | "playlist" => true,
+                    _ => false,
                 };
                 return !new_catalog || !indexed;
             };
@@ -485,13 +462,16 @@ impl App {
                 Arc::new(genres.collect::<Vec<_>>())
             }
             "genre" => {
-                let arg = arg.to_lowercase();
-                let has_genre = |&i: &u32| {
-                    let mut names = albums[i as usize].genre_names();
-                    names.any(|name| name.to_lowercase() == arg)
+                let lower = (!arg.is_ascii()).then(|| arg.to_lowercase());
+                let eq = |n: &str| match &lower {
+                    None if n.is_ascii() => n.eq_ignore_ascii_case(arg),
+                    None => n.to_lowercase().eq_ignore_ascii_case(arg),
+                    Some(low) => n.to_lowercase() == *low,
                 };
                 let order = catalog.order("albums:newest")?;
-                Arc::new(order.iter().copied().filter(has_genre).collect::<Vec<_>>())
+                let rows = order.iter().copied();
+                let rows = rows.filter(|&i| albums[i as usize].genre_names().any(eq));
+                Arc::new(rows.collect::<Vec<_>>())
             }
             "artist" => {
                 let mut artist = catalog.artist(arg)?.clone();
