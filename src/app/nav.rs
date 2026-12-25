@@ -34,8 +34,8 @@ impl History {
         self.routes.retain(|shown| shown != route);
         self.routes.dedup();
         self.at = self.routes.len() - 1;
-        let forward = forward.into_iter().filter(|shown| shown != route);
-        self.routes.extend(forward);
+        self.routes
+            .extend(forward.into_iter().filter(|r| r != route));
         self.routes.dedup();
     }
 }
@@ -169,10 +169,8 @@ impl App {
             return top;
         }
         let key = format!("search:{query}");
-        let lyrics_scan = i == 0
-            && self.search.tab == LYRICS_TAB
-            && self.catalog.is_some()
-            && self.data::<LyricHits>(&format!("words:{query}")).is_none();
+        let scan = i == 0 && self.search.tab == LYRICS_TAB && self.catalog.is_some();
+        let lyrics_scan = scan && self.data::<LyricHits>(&format!("words:{query}")).is_none();
         let known = (self.catalog.is_some() || self.data::<Trio>(&key).is_some()) && !lyrics_scan;
         let wait = !submit && !query.is_empty() && !known;
         let run = move |a: &mut App| {
@@ -192,7 +190,7 @@ impl App {
         batch![top, stoppable(delay, &mut self.search.stop[i])]
     }
 
-    pub(super) fn warm_page(&mut self, route: String) -> Effect {
+    pub(crate) fn warm_page(&mut self, route: String) -> Effect {
         self.warm.aim = Some(route.clone());
         let key = self.key_of(&route);
         let (kind, id) = route.split_once(':').unwrap_or((&route, ""));

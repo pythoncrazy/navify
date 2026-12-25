@@ -44,7 +44,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     };
     put(&mut a, "lib", lib(vec![], vec![song("b"), song("a")]));
     let open = Message::Nav("liked".into());
-    send(&mut a, [open, Message::PlayAt("liked".into(), 1)]);
+    send(&mut a, [open, play_at("liked", 1)]);
     let liked = |a: &App| a.data::<Lib>("lib").expect("library").clone();
     assert!(std::ptr::eq(&a.queue[1], &liked(&a).songs[1]));
     let duration = |a: &App| {
@@ -66,7 +66,7 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     put(&mut a, MIX, page);
     let _ = a.update(Message::Nav(MIX.into()));
     a.playlist_sort = 1;
-    send(&mut a, [Message::Noop, Message::PlayAt(MIX.into(), 2)]);
+    send(&mut a, [Message::Noop, play_at(MIX, 2)]);
     let list = a.songs_of(MIX).expect("playlist").0;
     assert!(std::ptr::eq(&a.queue[2], list.at(2)));
     assert!(a.queue.is_row(&list, 2) && !a.queue.is_row(&list, 1));
@@ -77,15 +77,9 @@ async fn liked_and_playlist_edits_keep_the_playing_snapshot() {
     );
     assert_eq!(queue(&a), "abb");
     let add = queue_message(vec![song("x")], false);
-    assert_eq!(
-        queue(send(&mut a, [add, Message::RemoveFromQueue(1)])),
-        "abx"
-    );
+    assert_eq!(queue(send(&mut a, [add, remove_from_queue(1)])), "abx");
     assert_eq!(playing(&a), "b");
-    send(
-        &mut a,
-        [Message::PlayAt(MIX.into(), 1), Message::RemoveFromQueue(0)],
-    );
+    send(&mut a, [play_at(MIX, 1), remove_from_queue(0)]);
     let list = a.songs_of(MIX).expect("playlist").0;
     assert!(a.queue.is_row(&list, 1) && !a.queue.is_row(&list, 0));
     let mut q = Queue::from(songs("abb"));
@@ -150,11 +144,11 @@ async fn a_loaded_list_goes_to_the_queue_without_a_request() {
     let mut a = player_app();
     let found: Trio = (Vec::new(), Vec::new(), songs("abc"));
     loaded_at(&mut a, "search:x", 0, found);
-    send(&mut a, [Message::PlayPage("search:x".into(), 2)]);
+    send(&mut a, [play_page("search:x", 2)]);
     assert_eq!(queue(&a), "abc");
-    let _ = a.update(task(|a| a.add_page("search:x".into(), "p1".into())));
+    let _ = a.update(task(|a| a.add_page(("search:x".into(), "p1".into()))));
     assert!(a.edits.playlists.contains_key("playlist:p1"));
-    let public = task(|a| a.edit_info("p1".into(), "n".into(), String::new(), true));
+    let public = task(|a| a.edit_info(("p1".into(), "n".into(), String::new(), true)));
     let _ = a.update(public);
     assert_eq!(a.edits.playlists["playlist:p1"].cover_checks, 3);
 }
@@ -194,7 +188,7 @@ async fn a_restored_queue_waits_for_the_last_save() {
     a.cfg.servers = vec![server(&a)];
     a.queue = vec![song("new")].into();
     a.saving.dirty = true;
-    let t = a.update(Message::UseServer("x".into()));
+    let t = a.update(use_server("x"));
     drain(&mut a, t, |a| !a.queue.is_empty()).await;
     assert_eq!(&*a.queue[0].id, "new");
 }
@@ -215,7 +209,7 @@ async fn a_restart_keeps_the_shuffle_order() {
     let _disk = DISK.lock().await;
     let save = a.save();
     let saved = |_: &App| {
-        let order = super::read_snapshot::<SavedQueue>("order", "x", 1);
+        let order = super::read_snapshot::<SavedQueue>("order", "x");
         order.is_some_and(|o| o.data.order == [2, 4, 0, 1, 3])
     };
     drain(&mut a, save, saved).await;
@@ -246,7 +240,7 @@ async fn a_restart_keeps_the_source_of_the_queue() {
         (a.source.page, a.source.name) = ("songs".into(), "Songs".into());
         let save = a.save();
         let saved = |_: &App| {
-            let order = super::read_snapshot::<SavedQueue>("order", "x", 1);
+            let order = super::read_snapshot::<SavedQueue>("order", "x");
             order.is_some_and(|o| o.data.page == "songs")
         };
         drain(&mut a, save, saved).await;
@@ -274,7 +268,7 @@ async fn a_row_of_an_album_that_loads_plays_from_that_row() {
     let _ = a.update(Message::Nav("album:x".into()));
     assert!(a.pages.seed.as_ref().is_some_and(|(k, _)| k == "album:x"));
     assert!(!a.pages.cache.contains_key("album:x"));
-    let _ = a.update(Message::PlayAt("album:x".into(), 1));
+    let _ = a.update(play_at("album:x", 1));
     assert_eq!(playing(&a), "b");
 }
 
@@ -284,7 +278,7 @@ fn a_search_queue_shares_the_result_and_survives_a_new_result() {
     let key = "search:mix";
     let trio = |ids| (Vec::<Artist>::new(), Vec::<Album>::new(), songs(ids));
     put(&mut a, key, trio("abb"));
-    let _ = a.update(Message::PlayAt(key.into(), 2));
+    let _ = a.update(play_at(key, 2));
     let rows = &a.data::<Trio>(key).expect("search page").2;
     assert!(std::ptr::eq(&a.queue[2], &rows[2]));
     loaded(&mut a, key, trio("cd"));
@@ -298,21 +292,18 @@ async fn shuffle_keeps_the_current_song() {
     let mut a = player_app();
     let play = |ids, i| Message::Play(songs(ids), i, "t".into(), 0.0);
     assert_eq!(playing(send(&mut a, [play("abcdef", 3)])), "d");
-    assert_eq!(playing(send(&mut a, [Message::Shuffle])), "d");
+    assert_eq!(playing(send(&mut a, [task(App::toggle_shuffle)])), "d");
     assert_eq!(playing(send(&mut a, [play("abcdef", 2)])), "c");
     let _ = a.update(queue_message(songs("z"), false));
     let order = a.queue.shuffle.clone().expect("shuffle is on");
     let last = *order.last().expect("order") as usize;
     assert_eq!(&*a.queue[last].id, "z");
-    let _ = a.update(Message::PlayQueue(2));
+    let _ = a.update(play_queue(2));
     let current = playing(&a).to_owned();
-    assert_eq!(
-        playing(send(&mut a, [Message::RemoveFromQueue(0)])),
-        current
-    );
-    let _ = a.update(Message::RemoveFromQueue(99));
+    assert_eq!(playing(send(&mut a, [remove_from_queue(0)])), current);
+    let _ = a.update(remove_from_queue(99));
     assert!(a.queue.real_at(99) == 99 && playing(&a) == current);
-    assert!(playing(send(&mut a, [Message::Shuffle])) == current && !a.queue.shuffled());
+    assert!(playing(send(&mut a, [task(App::toggle_shuffle)])) == current && !a.queue.shuffled());
     assert!(playing(send(&mut a, [play("ab", 0), Message::Prev])) == "a" && a.playing);
     send(&mut a, [Message::Next(true), Message::Next(false)]);
     assert!(playing(&a) == "a" && !a.playing && a.position == 0.0);
@@ -332,12 +323,12 @@ async fn shuffle_keeps_the_current_song() {
 async fn play_button_keeps_shuffle_and_shuffle_starts_anywhere() {
     let mut a = player_app();
     loaded(&mut a, "album:a1", (Album::default(), songs("abcdef")));
-    let play = |mode| Message::PlayPage("album:a1".into(), mode);
+    let play = |mode| play_page("album:a1", mode);
     let _ = a.update(play(0));
     assert!(!a.queue.shuffled());
-    send(&mut a, [Message::Shuffle, play(0)]);
+    send(&mut a, [task(App::toggle_shuffle), play(0)]);
     assert!(a.queue.shuffled());
-    let _ = a.update(Message::Shuffle);
+    let _ = a.update(task(App::toggle_shuffle));
     let first = (0..30).map(|_| {
         let _ = a.update(play(1));
         playing(&a).to_owned()
@@ -362,7 +353,7 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
     assert!(a.modal.is_none() && playing(&a) == "a");
     a.selection.at = Some(("album:gone".into(), 3));
     let queue = queue_message(Vec::new(), false);
-    send(&mut a, [Message::Arrow(false, Modifiers::empty()), queue]);
+    send(&mut a, [arrow(false, Modifiers::empty()), queue]);
     assert!(a.toast.is_none());
     let folder = with(song("d1"), |v| v.is_dir = true);
     loaded(
@@ -371,9 +362,9 @@ async fn queue_filter_skips_songs_and_replace_asks_first() {
         ("F".to_string(), vec![folder, song("s1")]),
     );
     a.selection.at = Some(("folder:f1".into(), 1));
-    let _ = a.update(Message::Arrow(true, Modifiers::empty()));
+    let _ = a.update(arrow(true, Modifiers::empty()));
     assert_eq!(a.selection.at.as_ref().map(|s| s.1), Some(1));
-    let _ = a.update(Message::PlayAt("folder:f1".into(), 0));
+    let _ = a.update(play_at("folder:f1", 0));
     assert!(a.modal.is_none() && a.toast.is_none() && playing(&a) == "a");
     let _ = a.update(Message::Seek(99.0));
     assert_eq!(a.position, 0.0);
@@ -387,7 +378,12 @@ async fn queue_and_pages_stay_in_order() {
     assert_eq!(
         queue(send(
             &mut a,
-            [play, Message::Shuffle, next, Message::Shuffle]
+            [
+                play,
+                task(App::toggle_shuffle),
+                next,
+                task(App::toggle_shuffle)
+            ]
         )),
         "abxycdef"
     );
@@ -395,7 +391,7 @@ async fn queue_and_pages_stay_in_order() {
     a.cfg.settings.queue_skip = "a,b,c,d,e,f".into();
     let play = Message::Play(songs("abc"), 0, "t".into(), 0.0);
     let last = queue_message(songs("z"), false);
-    send(&mut a, [Message::Shuffle, play, last]);
+    send(&mut a, [task(App::toggle_shuffle), play, last]);
     assert!(queue(&a) == "z" && a.queue.shuffle.as_ref().is_some_and(|o| o.len() == 1));
     let _ = a.update(Message::Nav("albums".into()));
     let page = |rows| (albums(rows), 300usize);
@@ -457,14 +453,10 @@ async fn a_click_in_the_queue_keeps_the_load_of_the_full_list() {
     a.cfg.settings.scrobble = false;
     let other = play(songs("xy"));
     let clear = task(App::clear_queue);
-    let clicks = [
-        (Message::PlayQueue(2), "abcdef c"),
-        (other, "xy x"),
-        (clear, ""),
-    ];
+    let clicks = [(play_queue(2), "abcdef c"), (other, "xy x"), (clear, "")];
     for (click, want) in clicks {
         loaded(&mut a, "songs", (songs("abc"), 6usize));
-        let rest = a.update(Message::PlayAt("songs".into(), 1));
+        let rest = a.update(play_at("songs", 1));
         let _ = a.update(click);
         drain(&mut a, rest, |_| false).await;
         let now = a.current_song().map_or("", |s| &s.id);
@@ -479,7 +471,7 @@ async fn a_click_on_a_skipped_last_row_plays_the_next_song_of_the_full_list() {
     let mut a = server_app(url, false);
     (a.cfg.settings.scrobble, a.cfg.settings.queue_skip) = (false, "c".into());
     loaded(&mut a, "songs", (songs("abc"), 6usize));
-    let play = a.update(Message::PlayAt("songs".into(), 2));
+    let play = a.update(play_at("songs", 2));
     drain(&mut a, play, |_| false).await;
     assert_eq!((queue(&a).as_str(), playing(&a)), ("abdef", "d"));
 }
@@ -491,7 +483,7 @@ async fn a_click_on_a_skipped_last_row_of_a_full_list_keeps_the_queue() {
     a.cfg.settings.queue_skip = "c".into();
     loaded(&mut a, "album:a1", (Album::default(), songs("abc")));
     for play in [
-        Message::PlayAt("album:a1".into(), 2),
+        play_at("album:a1", 2),
         Message::Play(songs("abc"), 2, "u".into(), 0.0),
     ] {
         a.toast = None;
@@ -507,7 +499,7 @@ async fn a_list_that_loads_again_during_the_queue_question_plays_the_clicked_son
     let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
     a.cfg.settings.confirm_queue = true;
     loaded(&mut a, "lib", lib(vec![], songs("abc")));
-    let _ = a.update(Message::PlayAt("liked".into(), 1));
+    let _ = a.update(play_at("liked", 1));
     assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
     loaded(&mut a, "lib", lib(vec![], songs("nabc")));
     let _ = a.update(Message::Confirm);
@@ -521,7 +513,7 @@ async fn the_queue_question_keeps_the_chosen_copy_after_a_playlist_reload() {
         let _ = a.update(play(songs("q")));
         a.cfg.settings.confirm_queue = true;
         loaded(&mut a, MIX, (playlist("p", "v1"), songs("xax")));
-        let _ = a.update(Message::PlayAt(MIX.into(), 2));
+        let _ = a.update(play_at(MIX, 2));
         assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
         loaded(&mut a, MIX, (playlist("p", "v2"), songs(after)));
         let _ = a.update(Message::Confirm);
@@ -539,7 +531,7 @@ async fn the_rest_of_a_list_that_changed_on_the_server_starts_after_the_last_loa
     let mut a = server_app(url, false);
     a.cfg.settings.scrobble = false;
     loaded(&mut a, "songs", (songs("abc"), 6usize));
-    let rest = a.update(Message::PlayAt("songs".into(), 1));
+    let rest = a.update(play_at("songs", 1));
     let _ = a.update(queue_message(songs("x"), false));
     drain(&mut a, rest, |_| false).await;
     assert_eq!(format!("{} {}", queue(&a), playing(&a)), "abcdefx b");
@@ -558,24 +550,24 @@ async fn a_queue_edit_keeps_the_load_of_the_full_list() {
     let edits = [
         (vec![add(false)], "abcdefx b"),
         (vec![add(true)], "abxcdef b"),
-        (vec![Message::RemoveFromQueue(2)], "abdef b"),
-        (vec![add(false), Message::PlayQueue(3)], "abcdefx x"),
+        (vec![remove_from_queue(2)], "abdef b"),
+        (vec![add(false), play_queue(3)], "abcdefx x"),
     ];
     for (edit, want) in edits {
         loaded(&mut a, "songs", (songs("abc"), 6usize));
-        let rest = a.update(Message::PlayAt("songs".into(), 1));
+        let rest = a.update(play_at("songs", 1));
         edit.into_iter().for_each(|m| drop(a.update(m)));
         drain(&mut a, rest, |_| false).await;
         assert_eq!(format!("{} {}", queue(&a), playing(&a)), want);
     }
     loaded(&mut a, "songs", (songs("abc"), 6usize));
-    let rest = a.update(Message::PlayAt("songs".into(), 0));
+    let rest = a.update(play_at("songs", 0));
     let _ = a.update(drag);
     drain(&mut a, rest, |_| false).await;
     assert_eq!(format!("{} {}", queue(&a), playing(&a)), "acbdef a");
     let _ = a.toggle_shuffle();
     loaded(&mut a, "songs", (songs("abc"), 6usize));
-    let rest = a.update(Message::PlayAt("songs".into(), 1));
+    let rest = a.update(play_at("songs", 1));
     let _ = a.update(add(false));
     drain(&mut a, rest, |_| false).await;
     let order: String = (0..a.queue.len())
@@ -641,7 +633,7 @@ async fn a_bad_shuffle_order_cannot_skip_or_repeat_songs() {
     a.cfg.settings.queue_sync = true;
     for order in [vec![1, 0, 0], vec![1, 2, 9]] {
         let hash = queue_hash(&Queue::from(songs("abc")));
-        let save = a.save_snapshot("order", 1, String::new(), move || SavedQueue {
+        let save = a.save_snapshot("order", move || SavedQueue {
             hash,
             order,
             ..Default::default()

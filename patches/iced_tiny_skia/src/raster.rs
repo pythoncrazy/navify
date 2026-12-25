@@ -137,10 +137,28 @@ impl Pipeline {
         let phys = *bounds * scale;
         let (rw, rh) = (phys.width.round() as u32, phys.height.round() as u32);
         if image.rotation.0 != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
+            let rot_tag = image.rotation.0.to_bits();
+            let center = physical.center();
+            if entry.cached((rw, rh, rot_tag)).is_none()
+                && fast
+                && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == rot_tag)
+            {
+                let (sin, cos) = image.rotation.0.sin_cos();
+                let (wf, hf) = (rw as f32, rh as f32);
+                let tw = (wf * cos.abs() + hf * sin.abs()).ceil() + 2.0;
+                let th = (wf * sin.abs() + hf * cos.abs()).ceil() + 2.0;
+                let rect = Rectangle::new(
+                    crate::core::Point::new((center.x - tw / 2.0).round(), (center.y - th / 2.0).round()),
+                    Size::new(tw, th),
+                );
+                rounded(pixels, visible, radii, clip, |pixels| {
+                    blit_scaled(pixels, rect, (copy, *opaque), image.opacity, clip);
+                });
+                return true;
+            }
             let Some(turned) = entry.turned(&image.handle, (rw, rh), image.rotation.0) else {
                 return false;
             };
-            let center = physical.center();
             let x = (center.x - turned.0.width() as f32 / 2.0).round() as i32;
             let y = (center.y - turned.0.height() as f32 / 2.0).round() as i32;
             rounded(pixels, visible, radii, clip, |pixels| {

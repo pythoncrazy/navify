@@ -495,6 +495,27 @@ fn fast_resize_reuses_scaled_copy_and_settled_frame_matches_full_redraw() {
     let mut expected = Pixmap::new(128, 128).expect("expected");
     assert!(!fresh.draw(&make(80.0), Transformation::IDENTITY, &mut expected.as_mut(), screen, false));
     assert!(settled == expected, "settled frame matches full bilinear redraw");
+
+    let rotated = |side: f32| crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            rotation: crate::core::Radians(25f32.to_radians()),
+            ..crate::core::Image::new(handle.clone())
+        },
+        bounds: Rectangle::new(Point::new(24.0, 24.0), Size::new(side, side)),
+        clip_bounds: screen,
+    };
+    let mut rpipe = crate::raster::Pipeline::default();
+    let mut rinit = Pixmap::new(128, 128).expect("rinit");
+    assert!(!rpipe.draw(&rotated(48.0), Transformation::IDENTITY, &mut rinit.as_mut(), screen, false));
+    let mut rduring = Pixmap::new(128, 128).expect("rduring");
+    assert!(rpipe.draw(&rotated(60.0), Transformation::IDENTITY, &mut rduring.as_mut(), screen, true));
+    assert!(rduring.pixels().iter().any(|p| p.alpha() == 255));
+    let mut rsettled = Pixmap::new(128, 128).expect("rsettled");
+    assert!(!rpipe.draw(&rotated(60.0), Transformation::IDENTITY, &mut rsettled.as_mut(), screen, false));
+    let mut rfresh = crate::raster::Pipeline::default();
+    let mut rexpected = Pixmap::new(128, 128).expect("rexpected");
+    assert!(!rfresh.draw(&rotated(60.0), Transformation::IDENTITY, &mut rexpected.as_mut(), screen, false));
+    assert!(rsettled == rexpected, "rotated settled frame matches full redraw");
 }
 
 #[test]

@@ -268,11 +268,23 @@ impl App {
         self.queue_next_refresh();
     }
 
-    pub(super) fn toggle_shuffle(&mut self) -> Effect {
+    pub(crate) fn toggle_shuffle(&mut self) -> Effect {
         self.queue_drag = None;
         self.queue.toggle_shuffle();
         self.queue_next_refresh();
         (!self.queue.is_empty()).then(|| self.save_later())?
+    }
+
+    pub(crate) fn play_queue(&mut self, i: usize) -> Effect {
+        self.replace_play();
+        self.play_index(i, 0.0)
+    }
+
+    pub(crate) fn remove_from_queue(&mut self, i: usize) -> Effect {
+        (self.queue_drag, self.menu) = (None, None);
+        (i < self.queue.len() && i != self.queue.index).then_some(())?;
+        self.queue.remove(i);
+        self.queue_edited()
     }
 
     pub(super) fn kept(&self) -> impl Fn(&Song) -> bool + use<> {
@@ -379,7 +391,7 @@ impl App {
             let id = s.server.id.clone();
             let (queue, order) = tokio::join!(
                 s.play_queue(),
-                off(move || read_snapshot::<SavedQueue>("order", &id, 1)),
+                off(move || read_snapshot::<SavedQueue>("order", &id)),
             );
             anyhow::Ok((queue?, order.map(|saved| saved.data)))
         };
@@ -397,7 +409,7 @@ impl App {
                 (a.queue, a.position) = (songs.into(), position as f32 / 1000.0);
                 a.queue.index = index;
                 let (n, hash) = (a.queue.len(), queue_hash(&a.queue));
-                let saved = order.filter(|saved| saved.hash == hash).unwrap_or_default();
+                let saved = order.filter(|s| s.hash == hash).unwrap_or_default();
                 (a.source.page, a.source.name) = (saved.page, saved.name);
                 if shuffled {
                     let mut sorted = saved.order.clone();

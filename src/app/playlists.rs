@@ -106,7 +106,7 @@ impl App {
         batch![self.request("lib", 0), shown, note]
     }
 
-    pub(super) fn create_playlist(&mut self, mut name: String, ids: Vec<Id>) -> Effect {
+    pub(crate) fn create_playlist(&mut self, mut name: String, ids: Vec<Id>) -> Effect {
         self.menu = None;
         if name.is_empty() {
             let n = self.data::<Lib>("lib").map_or(0, |l| l.playlists.len()) + 1;
@@ -159,26 +159,29 @@ impl App {
         batch![leave.flatten(), sent]
     }
 
-    pub(super) fn edit_info(&mut self, id: Id, name: String, text: String, public: bool) -> Effect {
+    pub(crate) fn edit_info(
+        &mut self,
+        (id, name, text, pub_): (Id, String, String, bool),
+    ) -> Effect {
         (self.menu, self.modal) = (None, None);
         let (key, undo) = self.snap(&id);
         if self.source.page == key {
             self.source.name.clone_from(&name);
         }
         let set = |p: &mut Playlist| {
-            (p.name, p.comment, p.public) = (name.clone(), text.clone(), public);
+            (p.name, p.comment, p.public) = (name.clone(), text.clone(), pub_);
         };
         self.edit_playlist(&id, set);
         self.edit::<PlaylistPage>(&key, |(p, _)| set(p));
         let pid = id.clone();
         let send = |s: Session| async move {
-            let (name, text, public) = (Some(name.as_str()), Some(text.as_str()), Some(public));
+            let (name, text, public) = (Some(name.as_str()), Some(text.as_str()), Some(pub_));
             s.playlist_update(&pid, name, text, public, &[], &[]).await
         };
         self.change_playlist(id, key, undo, false, 0, send)
     }
 
-    pub(crate) fn add_page(&mut self, route: String, id: Id) -> Effect {
+    pub(crate) fn add_page(&mut self, (route, id): (String, Id)) -> Effect {
         self.menu = None;
         let add = move |a: &mut App, songs: Vec<Song>, name| {
             let songs = songs.into_iter().map(|s| s.id).collect();

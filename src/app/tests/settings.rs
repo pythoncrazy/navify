@@ -237,7 +237,7 @@ fn a_shortcut_closes_the_open_menu() {
     let _ = a.update(Message::Nav("songs".into()));
     for combo in ["C+/", "C+A"] {
         a.modal = None;
-        let _ = a.update(Message::RowMenu("songs".into(), 1));
+        let _ = a.update(row_menu("songs", 1));
         assert!(a.menu.is_some(), "{combo}");
         let _ = a.update(key(combo));
         assert!(a.menu.is_none(), "{combo}");

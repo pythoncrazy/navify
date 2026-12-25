@@ -14,7 +14,8 @@ fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message
 fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
     let on = app.star_state(SONG, &song.id).unwrap_or(song.starred);
     let label = either(on, "Remove from Liked Songs", "Add to Liked Songs");
-    let like = Message::Star(SONG, vec![song.id.clone()], !on);
+    let args = (song.id.clone(), !on);
+    let like = with(|a, (id, on)| a.set_starred(SONG, vec![id], on), args);
     let like = || bar_btn(theme::saved(on, 16.0), false, label, like);
     let like = song.url.is_empty().then(like);
     let art = cover(app, &song.cover, 56.0, false);
@@ -71,7 +72,7 @@ fn controls(app: &App) -> El<'_> {
         _ => (icon::REPEAT1, "Disable repeat"),
     };
     let buttons = across![8;
-        bar_btn(glyph(icon::SHUFFLE), shuffles, shuffle, Message::Shuffle),
+        bar_btn(glyph(icon::SHUFFLE), shuffles, shuffle, task(App::toggle_shuffle)),
         bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
         container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, 8]),
         bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),

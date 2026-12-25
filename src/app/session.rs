@@ -130,11 +130,20 @@ impl App {
         batch![self.show(), self.restore(), index]
     }
 
-    pub(super) fn log_out(&mut self) -> Effect {
+    pub(crate) fn log_out(&mut self) -> Effect {
         let active = self.cfg.active.take().map(|id| self.drop_server(id));
         let reset = self.reset();
         self.session = None;
         batch![reset, self.persist(), self.nav("login".into()), active]
+    }
+
+    pub(crate) fn use_server(&mut self, id: String) -> Effect {
+        let at = self.cfg.servers.iter().position(|s| s.id == id)?;
+        self.cfg.active = Some(id);
+        let saved = self.persist();
+        let (server, reset) = (self.cfg.servers[at].clone(), self.reset());
+        (self.session, self.login) = (Some(Session::new(server)), Login::default());
+        batch![reset, saved, self.open_session()]
     }
 
     pub(crate) fn drop_server(&mut self, id: String) -> Task<Message> {

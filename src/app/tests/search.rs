@@ -64,10 +64,10 @@ fn the_all_tab_of_search_keeps_no_hidden_selection() {
     let found: Trio = (vec![], vec![], songs("abcdefghijkl"));
     loaded(&mut a, "search:a", found);
     let _ = a.update(Message::Nav("search:a".into()));
-    let _ = a.update(Message::RowMenu("search:a".into(), 8));
+    let _ = a.update(row_menu("search:a", 8));
     assert!(a.menu.is_some());
     send(&mut a, [Message::MenuClose, key("C+A")]);
-    let _ = a.update(Message::Arrow(false, Modifiers::empty()));
+    let _ = a.update(arrow(false, Modifiers::empty()));
     assert!(a.selection.at.is_none() && a.selection.rows.is_empty());
 }
 

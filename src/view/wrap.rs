@@ -1,7 +1,7 @@
 use super::glide::{Child, FRAME, Glide, Shell};
 use super::{El, GLOW, Message, fmt_dur};
 use crate::api::PARAGRAPHS;
-use crate::app::{ANCHOR, App, DOWN, PICKED, SHIFT, bits, cursor, point, task};
+use crate::app::{ANCHOR, App, DOWN, PICKED, SHIFT, bits, cursor, point, task, with};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
 use iced::advanced::image::{Handle, Image, Renderer as _};
 use iced::advanced::text::{self, Renderer as _};
@@ -14,6 +14,7 @@ use iced::widget::Space;
 use iced::window::Event::RedrawRequested;
 use iced::{Border, Color, Event, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 use iced::{Transformation, Vector, border, color};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -187,6 +188,13 @@ fn draw_scrub(renderer: &mut Renderer, bounds: Rectangle, x: f32, position: f32,
     });
 }
 
+fn warm_hash(mode: &Mode<'_>) -> u64 {
+    match mode {
+        Mode::Warm(route) => BuildHasherDefault::<DefaultHasher>::default().hash_one(route),
+        _ => 0,
+    }
+}
+
 impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
@@ -293,17 +301,8 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         tree::Tag::of::<State>()
     }
     fn state(&self) -> tree::State {
-        let warm_hash = match &self.mode {
-            Mode::Warm(route) => {
-                use std::hash::{DefaultHasher, Hash, Hasher};
-                let mut h = DefaultHasher::new();
-                route.hash(&mut h);
-                h.finish()
-            }
-            _ => 0,
-        };
         tree::State::new(State {
-            warm_hash,
+            warm_hash: warm_hash(&self.mode),
             first_row: match self.mode {
                 Mode::Rows(first, _) => first,
                 _ => usize::MAX,
@@ -328,13 +327,9 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 rows[1..=count].rotate_left(either(first > old, moved, count - moved));
             }
         }
-        if let Mode::Warm(route) = &self.mode {
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut h = DefaultHasher::new();
-            route.hash(&mut h);
-            let hash = h.finish();
+        if matches!(self.mode, Mode::Warm(_)) {
             let state = tree.state.downcast_mut::<State>();
-            if std::mem::replace(&mut state.warm_hash, hash) != hash {
+            if std::mem::replace(&mut state.warm_hash, warm_hash(&self.mode)) != state.warm_hash {
                 (state.due, state.warmed) = (None, false);
             }
         }
@@ -390,7 +385,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                             .get_or_insert_with(|| frame.unwrap_or_else(Instant::now) + WARM_DELAY);
                         if frame.is_some_and(|now| now >= due) {
                             (state.due, state.warmed) = (None, true);
-                            shell.publish(Message::Warm(route.clone()));
+                            shell.publish(with(App::warm_page, route.clone()));
                         } else {
                             shell.request_redraw_at(due);
                         }

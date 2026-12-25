@@ -108,11 +108,11 @@ async fn a_new_song_at_a_saved_position_gets_its_own_scrobble_state() {
 #[tokio::test]
 async fn a_removed_song_does_not_play_after_a_late_start_event() {
     let mut a = test_app();
-    send(&mut a, [play(songs("abc")), Message::RemoveFromQueue(1)]);
+    send(&mut a, [play(songs("abc")), remove_from_queue(1)]);
     let n = plays(&a);
     let _ = a.audio_event(n, Event::Started("b".into()));
     assert_eq!(playing(&a), "c");
-    send(&mut a, [play(songs("abcb")), Message::RemoveFromQueue(1)]);
+    send(&mut a, [play(songs("abcb")), remove_from_queue(1)]);
     let n = plays(&a);
     let _ = a.audio_event(n, Event::Started("b".into()));
     assert_eq!((playing(&a), a.queue.index), ("c", 1));
@@ -273,7 +273,7 @@ async fn a_next_song_that_fails_to_start_becomes_the_current_song() {
     let _ = a.audio_event(0, Event::Failed("c".into(), "down".into()));
     let _ = a.update(Message::Next(true));
     assert_eq!((playing(&a), a.playing), ("d", true));
-    send(&mut a, [play(songs("abc")), Message::RemoveFromQueue(1)]);
+    send(&mut a, [play(songs("abc")), remove_from_queue(1)]);
     let _ = a.audio_event(0, Event::Failed("b".into(), "down".into()));
     assert_eq!((playing(&a), a.playing), ("c", true));
 }
@@ -305,10 +305,10 @@ async fn song_radio_asks_before_it_loads_and_replaces_the_queue() {
     a.session = server_app(url, false).session;
     let _ = a.update(Message::Play(songs("q"), 0, "t".into(), 0.0));
     a.cfg.settings.confirm_queue = true;
-    let _ = a.update(Message::Radio("q".into()));
+    let _ = a.update(radio("q"));
     assert!(matches!(a.modal, Some((_, modal::REPLACE_QUEUE))));
     let _ = a.update(Message::MenuClose);
-    let _ = a.update(Message::Radio("q".into()));
+    let _ = a.update(radio("q"));
     let t = a.update(Message::Confirm);
     drain_all(&mut a, t, |a| queue(a) == "rs").await;
     assert!(a.modal.is_none() && playing(&a) == "r");
@@ -502,7 +502,7 @@ async fn a_counted_play_loads_the_open_song_details_again() {
     let mut a = server_app(url, false);
     let _ = a.update(Message::Play(songs("a"), 0, "t".into(), 0.0));
     put(&mut a, "song:a", json!({"id": "a", "title": "A"}));
-    assert!(a.update(Message::Modal("a".into(), modal::SONG)).units() == 0);
+    assert!(a.update(open_modal("a", modal::SONG)).units() == 0);
     a.listening.heard = 60.0;
     let sent = a.listen(false);
     let counted = |a: &App| {
@@ -523,10 +523,7 @@ async fn a_pause_while_a_play_loads_opens_the_song_paused() {
     });
     let mut a = player_app();
     a.session = server_app(url, false).session;
-    for play in [
-        Message::PlayPage("album:a1".into(), 0),
-        Message::Radio("a".into()),
-    ] {
+    for play in [play_page("album:a1", 0), radio("a")] {
         let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
         let t = a.update(play);
         let _ = a.update(Message::Toggle);
@@ -621,7 +618,7 @@ async fn a_play_after_a_held_load_with_no_songs_plays_at_once() {
     let mut a = player_app();
     a.session = server_app(url, false).session;
     let _ = a.update(Message::Play(songs("ab"), 0, "t".into(), 0.0));
-    let t = a.update(Message::PlayPage("album:a1".into(), 0));
+    let t = a.update(play_page("album:a1", 0));
     let _ = a.update(Message::Toggle);
     drain(&mut a, t, |a| a.toast.is_some()).await;
     assert_eq!(a.toast.as_ref().map(|t| &*t.1), Some("Nothing to play."));

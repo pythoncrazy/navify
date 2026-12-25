@@ -111,7 +111,7 @@ impl App {
             }
             (_, "Enter") if no_layer && !repeat => {
                 let (key, row) = self.selection.at.clone()?;
-                self.handle(Message::PlayAt(key, row))
+                self.handle(Message::PlayFrom(key, 0, Some(row)))
             }
             (_, "Delete" | "Backspace") if no_layer && !repeat => self.delete_selected(),
             _ => None,

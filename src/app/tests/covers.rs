@@ -524,7 +524,7 @@ async fn a_server_change_stops_the_cover_downloads_that_wait() {
     }];
     a.covers.frame.borrow_mut().push(("c1".into(), 128));
     let downloads = cover_downloads(&mut a).await;
-    let _ = a.update(Message::UseServer("y".into()));
+    let _ = a.update(use_server("y"));
     drain_all(&mut a, downloads, |_| false).await;
     assert_eq!(asked.load(Relaxed), 0);
 }

@@ -34,12 +34,7 @@ async fn a_failed_rename_restores_the_queue_name() {
     let mut a = test_app();
     put_mix(&mut a, "v1");
     (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
-    let t = a.update(Message::EditPlaylist(
-        "p".into(),
-        "New".into(),
-        String::new(),
-        false,
-    ));
+    let t = a.update(edit_playlist("p", "New", "", false));
     assert_eq!(a.source.name, "New");
     drain(&mut a, t, |a| a.edits.playlists.is_empty()).await;
     assert_eq!(a.playlist("p").map(|p| &*p.name), Some("Mix"));
@@ -55,7 +50,7 @@ async fn a_failed_change_after_a_rename_keeps_the_new_name() {
     let mut a = server_app(url, false);
     put_mix(&mut a, "v1");
     (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
-    let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
+    let rename = edit_playlist("p", "New", "", false);
     let first = a.update(rename);
     let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
     let t = batch![first, add];
@@ -111,7 +106,7 @@ async fn add_to_playlist_adds_all_songs_of_a_filtered_playlist() {
     let dest = playlist("dest", "");
     a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
     put(&mut a, "playlist:dest", (dest, Vec::<Song>::new()));
-    let _ = a.update(task(|a| a.add_page(MIX.into(), "dest".into())));
+    let _ = a.update(task(|a| a.add_page((MIX.into(), "dest".into()))));
     assert_eq!(rows(&a, "playlist:dest"), "bab");
 }
 
@@ -138,7 +133,7 @@ async fn the_add_panel_shows_the_play_history_and_a_note_for_no_match() {
 async fn smart_playlists_keep_their_songs() {
     for (rules, left) in [(json!({"all": []}), "abc"), (().into(), "")] {
         let mut a = playlist_app(rules);
-        let _ = a.update(Message::RowMenu(MIX.into(), 0));
+        let _ = a.update(row_menu(MIX, 0));
         let kind = &a.menu.as_ref().expect("a menu").kind;
         assert_eq!(matches!(kind, MenuKind::Song(_, Some(_))), left.is_empty());
         let remove = [Message::MenuClose, key("C+A"), key("Delete")];
@@ -146,7 +141,7 @@ async fn smart_playlists_keep_their_songs() {
         assert_eq!(rows(&a, MIX), left);
     }
     let mut a = playlist_app(().into());
-    let _ = a.update(Message::RowMenu(MIX.into(), 1));
+    let _ = a.update(row_menu(MIX, 1));
     let menu = a.menu.take().expect("a menu").kind;
     a.edit::<PlaylistPage>(MIX, |p| drop(p.1.remove(0)));
     let MenuKind::Song(_, Some((_, remove))) = menu else {
@@ -159,8 +154,8 @@ async fn smart_playlists_keep_their_songs() {
 async fn failed_playlist_changes_keep_the_library() {
     for m in [
         task(|a| a.delete_playlist("p".into())),
-        Message::EditPlaylist("p".into(), "New".into(), String::new(), true),
-        Message::EditPlaylist("p".into(), " ".into(), String::new(), true),
+        edit_playlist("p", "New", "", true),
+        edit_playlist("p", " ", "", true),
         task(|a| a.remove_rows(vec![0])),
         Message::AddToPlaylist("p".into(), vec!["d".into()]),
     ] {
@@ -182,7 +177,7 @@ async fn playlist_search_and_sort_keep_the_server_order() {
     assert!(matches!(a.modal, Some((_, modal::DUPLICATE))) && a.held_message.is_some());
     let _ = a.update(Message::MenuClose);
     assert!(a.modal.is_none() && a.held_message.is_none());
-    let play = |row| Message::PlayAt(MIX.into(), row);
+    let play = |row| play_at(MIX, row);
     assert_eq!(
         queue(send(&mut a, [act(|a| a.playlist_sort = 1), play(0)])),
         "abc"
@@ -225,7 +220,7 @@ async fn a_rename_after_a_failed_change_restores_the_queue_name() {
     put_mix(&mut a, "v1");
     (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
     let add = a.change_rows("p".into(), vec!["s".into()], Vec::new());
-    let rename = Message::EditPlaylist("p".into(), "New".into(), String::new(), false);
+    let rename = edit_playlist("p", "New", "", false);
     let second = a.update(rename);
     drain(&mut a, batch![add, second], |a| {
         a.edits.playlists.is_empty()
@@ -249,7 +244,7 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
     let _input = INPUT.lock().await;
     let mut a = test_app();
     put_mix(&mut a, "c");
-    let _ = a.update(Message::Modal("p".into(), modal::EDIT));
+    let _ = a.update(open_modal("p", modal::EDIT));
     a.form.name = "zz".into();
     let field = window_ui(&a)
         .find("zz")
@@ -283,7 +278,7 @@ async fn a_paragraph_mark_before_hebrew_in_a_playlist_name_keeps_the_app_running
 fn each_button_of_the_playlist_dialog_takes_the_keyboard_focus() {
     let mut a = test_app();
     put_mix(&mut a, "c");
-    let _ = a.update(Message::Modal("p".into(), modal::EDIT));
+    let _ = a.update(open_modal("p", modal::EDIT));
     let mut ui = window_ui(&a);
     for label in ["Make public", "Save"] {
         let at = ui.find(label).expect("a button").bounds().center();
@@ -316,7 +311,7 @@ async fn a_playlist_delete_waits_for_an_earlier_change() {
     let mut a = server_app(url, false);
     put_mix(&mut a, "c");
     a.history.routes = vec!["home".into()];
-    let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
+    let edit = a.edit_info(("p".into(), "New".into(), String::new(), false));
     let delete = a.delete_playlist("p".into());
     let t = Task::batch([edit, delete].into_iter().flatten());
     drain_all(&mut a, t, |a| a.edits.writes == 0).await;
@@ -362,7 +357,7 @@ async fn a_failed_playlist_delete_undoes_a_failed_earlier_change() {
     put_mix(&mut a, "c");
     a.history.routes = vec!["home".into()];
     (a.source.page, a.source.name) = (MIX.into(), "Mix".into());
-    let edit = a.edit_info("p".into(), "New".into(), String::new(), false);
+    let edit = a.edit_info(("p".into(), "New".into(), String::new(), false));
     let delete = a.delete_playlist("p".into());
     let t = Task::batch([edit, delete].into_iter().flatten());
     drain_all(&mut a, t, |a| a.edits.writes == 0).await;
@@ -393,7 +388,7 @@ async fn add_to_queue_adds_all_songs_of_a_filtered_playlist() {
         rows(send(&mut a, [Message::Nav(MIX.into()), find]), MIX),
         "bb"
     );
-    let _ = a.update(Message::PlayPage(MIX.into(), 2));
+    let _ = a.update(play_page(MIX, 2));
     assert_eq!(queue(&a), "bab");
 }
 
@@ -441,7 +436,7 @@ async fn add_to_playlist_asks_about_a_song_in_a_playlist_that_is_not_loaded() {
 async fn a_playlist_rename_keeps_the_selection() {
     let mut a = mix_app("c", "abcd");
     let _ = a.update(act(|a| a.selection.pick(MIX.into(), 1, Modifiers::empty())));
-    let rename = task(|a| a.edit_info("p".into(), "New".into(), String::new(), false));
+    let rename = task(|a| a.edit_info(("p".into(), "New".into(), String::new(), false)));
     let _ = a.update(rename);
     assert_eq!(a.selection.at, Some((MIX.into(), 1)));
 }
@@ -449,7 +444,7 @@ async fn a_playlist_rename_keeps_the_selection() {
 #[tokio::test]
 async fn a_remove_after_a_playlist_reload_removes_the_chosen_song() {
     let mut a = mix_app("c", "abcd");
-    let _ = a.update(task(|a| a.open_row_menu(MIX.into(), 1)));
+    let _ = a.update(row_menu(MIX, 1));
     let menu = a.menu.as_ref().map(|menu| menu.kind.clone());
     let Some(MenuKind::Song(_, Some((_, remove)))) = menu else {
         panic!("no remove item");
@@ -493,7 +488,7 @@ fn a_playlist_reload_keeps_the_selection_on_the_chosen_copy_of_a_song() {
 #[test]
 fn a_remove_after_a_reload_removes_the_chosen_copy_of_a_song() {
     let mut a = mix_app("c", "xax");
-    let _ = a.update(task(|a| a.open_row_menu(MIX.into(), 2)));
+    let _ = a.update(row_menu(MIX, 2));
     let menu = a.menu.as_ref().map(|menu| menu.kind.clone());
     let Some(MenuKind::Song(_, Some((_, remove)))) = menu else {
         panic!("no remove item");
@@ -510,7 +505,7 @@ fn a_changed_playlist_keeps_its_selected_songs_while_it_loads_again() {
     put(&mut a, MIX, (playlist("p", "v1"), songs("abc")));
     put(&mut a, "playlist:q", (playlist("q", "v1"), songs("abc")));
     let _ = a.update(Message::Nav(MIX.into()));
-    let _ = a.update(Message::RowMenu(MIX.into(), 2));
+    let _ = a.update(row_menu(MIX, 2));
     loaded(&mut a, "lib", lib(lists("v2"), vec![]));
     assert!(a.pages.is_loading("playlist:p") && a.selection.is_in(MIX));
     assert!(!a.pages.cache.contains_key("playlist:q"));
@@ -536,7 +531,7 @@ async fn an_add_that_loads_the_playlist_keeps_the_selected_songs() {
     let t = a.update(Message::AddToPlaylist("p".into(), vec!["z".into()]));
     let _ = a.update(Message::Nav(MIX.into()));
     loaded(&mut a, MIX, (p, songs("abc")));
-    let _ = a.update(Message::RowMenu(MIX.into(), 2));
+    let _ = a.update(row_menu(MIX, 2));
     drain(&mut a, t, |a| a.edits.playlists.contains_key(MIX)).await;
     assert_eq!(rows(&a, MIX), "cab");
     assert_eq!(
@@ -599,7 +594,7 @@ async fn an_old_cover_check_keeps_the_song_count() {
 #[test]
 fn a_sort_keeps_the_selected_copy_when_a_song_occurs_twice() {
     let mut a = mix_app("v", "xax");
-    let _ = a.update(Message::RowMenu(MIX.into(), 2));
+    let _ = a.update(row_menu(MIX, 2));
     let _ = a.update(act(|a| a.playlist_sort = 1 | crate::pages::SORT_DOWN));
     assert_eq!(a.selection.rows, [0].into());
     assert_eq!(a.menu.as_ref().expect("menu").row, format!("{MIX}#0"));

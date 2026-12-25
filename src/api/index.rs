@@ -4,7 +4,8 @@ use anyhow::{Result, ensure};
 use iced::futures::future::try_join_all;
 use serde_json::{Value, json};
 
-use super::{Album, Artist, Data, Session, Song, Trio, pooled};
+use super::json::StreamRow;
+use super::{Album, Session, Song, Trio, pooled};
 
 impl Session {
     pub async fn scanned(&self) -> Result<Option<String>> {
@@ -76,40 +77,28 @@ impl Session {
             |start, size| json!({"type": "alphabeticalByName", "size": size, "offset": start}),
             |a: &Album| &a.id,
         );
-        let songs = self.pages_with(
+        let songs = self.pages(
             "search3",
+            ["searchResult3", "song"],
             (1250, 5000),
             |start, count| json!({"query": "", "songCount": count, "songOffset": start, "artistCount": 0, "albumCount": 0}),
             |s: &Song| &s.id,
-            |q| self.list_songs("search3", q, ["searchResult3", "song"]),
         );
-        let artists = self.grouped_artists("getArtists", "artists");
+        let artists = self.grouped_list("getArtists", "artists");
         pooled(async { tokio::try_join!(artists, albums, songs) }).await
     }
 
-    async fn pages<T: Data>(
+    async fn pages<T: StreamRow>(
         &self,
         method: &str,
         path: [&str; 2],
-        sizes: (usize, usize),
-        query: impl Fn(usize, usize) -> Value,
-        id: fn(&T) -> &str,
-    ) -> Result<Vec<T>> {
-        self.pages_with(method, sizes, query, id, |q| self.list(method, q, path))
-            .await
-    }
-
-    async fn pages_with<T, F: Future<Output = Result<(Value, Vec<T>)>>>(
-        &self,
-        _method: &str,
         (mut size, mut max_size): (usize, usize),
         query: impl Fn(usize, usize) -> Value,
         id: fn(&T) -> &str,
-        fetch: impl Fn(Value) -> F,
     ) -> Result<Vec<T>> {
         let (mut all, mut first_ids, mut batch) = (Vec::new(), HashSet::new(), 1);
         loop {
-            let page = |i| fetch(query(all.len() + i * size, size));
+            let page = |i| self.list(method, query(all.len() + i * size, size), path);
             let pages = try_join_all((0..batch).map(page)).await?;
             batch = 4;
             for (_, rows) in pages {
@@ -128,9 +117,5 @@ impl Session {
             }
             size = max_size.min(size * 2);
         }
-    }
-
-    pub(super) async fn grouped_artists(&self, method: &str, root: &str) -> Result<Vec<Artist>> {
-        self.grouped_list(method, root).await
     }
 }

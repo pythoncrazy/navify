@@ -62,10 +62,9 @@ pub(super) fn decode(
     }
     let shape = (size, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
-    let cached = {
-        let scaled = SCALED.lock().expect("cover lock");
-        scaled.iter().find(|e| e.0 == hash).cloned()
-    };
+    let scaled = SCALED.lock().expect("cover lock");
+    let cached = scaled.iter().find(|e| e.0 == hash).cloned();
+    drop(scaled);
     if let Some((_, image, bytes)) = cached {
         if let image::Handle::Bytes(_, scaled) = &image
             && !file.exists()

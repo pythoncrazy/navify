@@ -16,7 +16,7 @@ use iced::{Shrink, Size, border, border::Radius, color, padding};
 use crate::api::{Artist, Info, Song};
 use crate::app::{
     ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, key_label,
-    modal, panel, pressed_mods, set, task,
+    modal, panel, pressed_mods, set, task, with,
 };
 use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
@@ -81,10 +81,6 @@ pub fn go(kind: &str, id: &str) -> Message {
     either(id.is_empty(), Message::Noop, open)
 }
 
-pub fn open_menu(kind: MenuKind) -> Message {
-    task(move |a| a.open_menu(kind.clone()))
-}
-
 pub fn hovered(app: &App, tag: &str) -> bool {
     app.hover.as_deref() == Some(tag)
 }
@@ -101,7 +97,8 @@ pub fn tool_btn<'a>(glyph: Text<'a>, message: impl Into<Option<Message>>) -> Btn
 pub fn picker<'a>(app: &App, kind: MenuKind, label: &'a str, glyph: char) -> Btn<'a> {
     let color = either(app.menu_is(&kind), TEXT, SUB);
     let label = (!label.is_empty()).then(|| txt(label, 14.0).font(theme::figtree(Normal)));
-    link_btn(across![8; label, icon(glyph, 16.0)], color, open_menu(kind))
+    let open = with(App::open_menu, kind);
+    link_btn(across![8; label, icon(glyph, 16.0)], color, open)
 }
 
 pub fn wrap<'a>(content: impl Into<El<'a>>, mode: Mode<'a>) -> El<'a> {
@@ -448,7 +445,7 @@ fn top_bar(app: &App) -> El<'_> {
     let home = home.color_maybe(on.then_some(TEXT));
     let home = square(home, 48.0, style(), Message::Nav("home".into()));
     let user = pages::user(app);
-    let open = open_menu(MenuKind::User);
+    let open = with(App::open_menu, MenuKind::User);
     let avatar = press(pages::avatar(user, 32.0), 8, style(), open);
     let settings = icon_btn(icon::SETTINGS, 18.0, Message::Nav("settings".into()));
     let account = across![8; tip(settings, "Settings", Bottom), tip(avatar, user, Bottom)];
@@ -514,7 +511,7 @@ fn panels(app: &App) -> Row<'_, Message> {
     let gap = || theme::block(GAP, Fill, BG, 0.0);
     let grip = |n| {
         let grip = mouse_area(gap()).interaction(Interaction::ResizingHorizontally);
-        grip.on_press(Message::Drag(Some(n)))
+        grip.on_press(act(move |a| a.drag = DOWN.load(Relaxed).then_some(n)))
     };
     let (page, sticky) = pages::route(app);
     let (old_y, old_height) = app.scroll();
@@ -601,5 +598,6 @@ pub fn view(app: &App) -> El<'_> {
         return window.into();
     };
     let window = window.delay(Duration::from_millis(150));
-    window.on_show(move |_| Message::Warm(route.into())).into()
+    let warm = move |_| with(App::warm_page, route.into());
+    window.on_show(warm).into()
 }

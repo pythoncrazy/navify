@@ -49,34 +49,15 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let is_album = in_album(app);
     let rows = count.max(songs.len());
     let is_cat = |c: &&crate::app::Catalog| std::ptr::eq(songs, c.data.2.as_slice());
-    let cat = app.catalog.as_ref().filter(is_cat);
-    let meta = cat
-        .is_none()
-        .then(|| app.track_meta(&app.route, songs))
-        .flatten();
-    let (has_numbers, top, longest) = if let Some(c) = cat {
-        (false, rows, c.max_duration)
-    } else if let Some(m) = meta.as_deref() {
-        let has_numbers = is_album && m.all_numbered;
-        (
-            has_numbers,
-            either(has_numbers, rows.max(m.max_track), rows),
-            m.max_duration,
-        )
-    } else {
-        let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
-        let top = match has_numbers {
-            true => songs
-                .iter()
-                .map(|s| s.track as usize)
-                .fold(rows, usize::max),
-            false => rows,
-        };
-        (
-            has_numbers,
-            top,
-            songs.iter().map(|s| s.duration).fold(0.0, f32::max),
-        )
+    let (has_numbers, top, longest) = match app.catalog.as_ref().filter(is_cat) {
+        Some(c) => (false, rows, c.max_duration),
+        None => {
+            let m = app
+                .track_meta(&app.route, songs)
+                .unwrap_or_else(|| Arc::new(crate::app::TrackMeta::compute(songs, false)));
+            let n = is_album && m.all_numbered;
+            (n, either(n, rows.max(m.max_track), rows), m.max_duration)
+        }
     };
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
@@ -124,14 +105,16 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
         false => container(l),
     });
     let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(STARS_W);
-    let plays = || sub("Plays", 14.0).width(PLAYS_W).align_x(Right);
-    let plays = c.plays.then(plays);
+    let plays = c
+        .plays
+        .then(|| sub("Plays", 14.0).width(PLAYS_W).align_x(Right));
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", c.added),
         c.ratings.then(star), plays, clock.padding(padding::right(32))
     ];
     let head = head.padding(padding::left(16).right(18).top(2)).height(37);
-    let head = mouse_area(head).on_right_press(open_menu(MenuKind::Columns));
+    let cols = with(App::open_menu, MenuKind::Columns);
+    let head = mouse_area(head).on_right_press(cols);
     let pad = Padding::new(PAD).top(0).bottom(below);
     down![0; head, rule()].padding(pad).into()
 }
@@ -158,8 +141,10 @@ pub(super) fn stars<'a>(app: &App, song: &Song, off: Color, menu: bool) -> Row<'
     let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
     let (size, width) = either(menu, (20.0, 36.0), (14.0, 18.0));
     Row::with_children((1..=5).map(|n| {
-        let (id, value) = (song.id.clone(), either(n == rating, 0, n));
-        let rate = task(move |a| a.set_rating(id.clone(), value));
+        let rate = with(
+            App::set_rating,
+            (song.id.clone(), either(n == rating, 0, n)),
+        );
         let style = theme::link(either(n <= rating, ACCENT, off));
         let star = square(icon(icon::STAR, size).center(), width, style, None);
         match menu {
@@ -187,7 +172,7 @@ pub fn track<'a>(
         && (app.source.page != key || app.songs_of(key).is_none_or(is_row));
     let starred = app.star_state(SONG, &song.id).unwrap_or(song.starred);
     let dim = either(hot || selected, TEXT, SUB);
-    let play = Message::PlayAt(key.into(), row);
+    let play = Message::PlayFrom(key.into(), 0, Some(row));
     let number: El = if hot {
         let toggle = either(current, Message::Toggle, play.clone());
         let glyph = icon(play_icon(app, current), 16.0).center();
@@ -238,9 +223,10 @@ pub fn track<'a>(
     let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!s.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
     let length = length.map(|l| l.width(c.length).align_x(Right));
+    let row_open = with(App::open_row_menu, (key.into(), row));
     let more = hot.then(|| {
         let dot = || theme::block(3, 3, TEXT, 1.5);
-        let open = Message::MenuBelow(Box::new(Message::RowMenu(key.into(), row)), 0.0, 8.0);
+        let open = menu_below(row_open.clone(), 0.0, 8.0);
         let dots = across![3.5; dot(), dot(), dot()].height(32);
         focus_btn(btn(dots, None), open, 4.0, false)
     });
@@ -250,7 +236,7 @@ pub fn track<'a>(
     let line = line.padding(padding::left(16).right(18));
     let alpha = either(selected, 0.3, either(hot, 0.1, 0.0));
     let line = hot_row(tag, alpha, line.height(app.row_h()));
-    let line = line.on_right_press(Message::RowMenu(key.into(), row));
+    let line = line.on_right_press(row_open);
     let list = key.to_string();
     let pick = act(move |a| a.pick_row(list.clone(), row, pressed_mods()));
     line.on_press(pick).on_double_click(play).into()
@@ -306,7 +292,7 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Colu
             let tag = format!("{key}#d{disc}");
             let hot = hovered(app, &tag);
             let glyph: El = if hot {
-                let play = Message::PlayAt(key.into(), first);
+                let play = Message::PlayFrom(key.into(), 0, Some(first));
                 btn(icon(icon::PLAY, 16.0).center(), play).width(18).into()
             } else {
                 icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()

@@ -152,27 +152,27 @@ pub(crate) fn by_text<'a, T>(
     let mut text = Vec::with_capacity(rows.len().saturating_mul(16).min(1 << 20));
     let mut spans = Vec::with_capacity(rows.len());
     let mut prev: Option<(*const u8, usize, bool, u32, u32)> = None;
+    let is_art = |w: &[u8]| {
+        ARTICLES
+            .split(' ')
+            .any(|a| a.as_bytes().eq_ignore_ascii_case(w))
+    };
     for (field, articles) in rows.iter().map(field) {
         if let Some((ptr, len, art, s, e)) = prev
-            && ptr == field.as_ptr()
-            && len == field.len()
-            && art == articles
+            && (ptr, len, art) == (field.as_ptr(), field.len(), articles)
         {
             spans.push((s, e));
             continue;
         }
         let start = text.len();
         if field.is_ascii() {
-            let slice = if articles
-                && let Some(space) = field.as_bytes().iter().position(|&b| b == b' ')
-                && ARTICLES.split(' ').any(|a| {
-                    a.len() == space && field.as_bytes()[..space].eq_ignore_ascii_case(a.as_bytes())
-                }) {
-                &field[space + 1..]
-            } else {
-                field
-            };
-            text.extend(slice.bytes().map(|byte| byte.to_ascii_lowercase()));
+            let b = field.as_bytes();
+            let sp = articles.then(|| b.iter().position(|&c| c == b' '));
+            let cut = sp
+                .flatten()
+                .filter(|&p| is_art(&b[..p]))
+                .map_or(0, |p| p + 1);
+            text.extend(field[cut..].bytes().map(|byte| byte.to_ascii_lowercase()));
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
             let chars = chars.filter(|c| !('\u{300}'..='\u{36f}').contains(c));
@@ -187,11 +187,10 @@ pub(crate) fn by_text<'a, T>(
                 text.extend(plain.bytes());
             }
             if articles
-                && let Some(space) = text[start..].iter().position(|&byte| byte == b' ')
-                && let word = &text[start..start + space]
-                && ARTICLES.split(' ').any(|a| a.as_bytes() == word)
+                && let Some(p) = text[start..].iter().position(|&byte| byte == b' ')
+                && is_art(&text[start..start + p])
             {
-                text.drain(start..=start + space);
+                text.drain(start..=start + p);
             }
         }
         let s = u32::try_from(start).expect("catalog key size");
@@ -267,8 +266,14 @@ impl App {
         }
         let mut cached = self.pages.all().flat_map(|page| {
             let home = page.downcast_ref::<Home>().into_iter().flatten();
-            let lists = album_list(page).into_iter();
-            lists.chain(home.map(Vec::as_slice)).flatten()
+            let list = (|| -> Option<&[Album]> {
+                list_in! { page;
+                    Page<Album>, (a, _) => a; Trio, (_, a, _) => a; ArtistPage, (_, a) => a;
+                    Vec<Album>, a => a; Lib, l => &l.albums;
+                    AlbumPage, (a, _) => std::slice::from_ref(a);
+                }
+            })();
+            list.into_iter().chain(home.map(Vec::as_slice)).flatten()
         });
         cached.find(|a| *a.id == *id)
     }
@@ -277,7 +282,14 @@ impl App {
         if let Some(artist) = self.catalog.as_ref().and_then(|c| c.artist(id)) {
             return Some(artist);
         }
-        let artists = self.pages.all().filter_map(artist_list).flatten();
+        fn list(page: &AnyData) -> Option<&[Artist]> {
+            list_in! { page;
+                Lib, l => &l.artists; Page<Artist>, (a, _) => a; Trio, (a, _, _) => a;
+                ArtistPage, (a, _) => std::slice::from_ref(a); Vec<Artist>, a => a;
+                (Vec<Artist>, Vec<Song>), (a, _) => a; Info, i => &i.similar;
+            }
+        }
+        let artists = self.pages.all().filter_map(list).flatten();
         let mut same = artists.filter(|a| *a.id == *id);
         let complete = same.clone().find(|a| !a.music_brainz_id.is_empty());
         complete.or_else(|| same.next())
@@ -402,8 +414,9 @@ impl App {
                 let indexed = match kind {
                     "songs" | "albums" => !matches!(sort, "recent" | "frequent" | "rating"),
                     "search" => !sort.is_empty(),
-                    "artists" | "genres" | "genre" | "artist" => true,
-                    "top" | "appears" | "playlist" => true,
+                    "artists" | "genres" | "genre" | "artist" | "top" | "appears" | "playlist" => {
+                        true
+                    }
                     _ => false,
                 };
                 if new_catalog && matches!(kind, "folders" | "folder") {
@@ -451,9 +464,7 @@ impl App {
             "playlist" => {
                 let playlist = self.playlist(arg).filter(|p| p.rules.is_null())?;
                 let (changed, ids) = self.data::<Lists>("lists")?.get(arg)?;
-                if changed.is_empty() || *changed != playlist.changed {
-                    return None;
-                }
+                (!changed.is_empty() && *changed == playlist.changed).then_some(())?;
                 let songs = ids.iter().map(|id| catalog.song(id).cloned());
                 Arc::new((playlist.clone(), songs.collect::<Option<Vec<Song>>>()?))
             }
@@ -472,9 +483,8 @@ impl App {
                     Some(low) => n.to_lowercase() == *low,
                 };
                 let order = catalog.order("albums:newest")?;
-                let rows = order.iter().copied();
-                let rows = rows.filter(|&i| albums[i as usize].genre_names().any(eq));
-                Arc::new(rows.collect::<Vec<_>>())
+                let ok = |&i: &u32| albums[i as usize].genre_names().any(eq);
+                Arc::new(order.iter().copied().filter(ok).collect::<Vec<_>>())
             }
             "artist" => {
                 let mut artist = catalog.artist(arg)?.clone();
@@ -504,9 +514,7 @@ impl App {
 
     pub(super) fn seed(&self, key: &str) -> Option<AnyData> {
         let (kind, id) = key.split_once(':')?;
-        if self.pages.get(key).is_some_and(|page| !page.is::<String>()) {
-            return None;
-        }
+        (!self.pages.get(key).is_some_and(|p| !p.is::<String>())).then_some(())?;
         Some(match kind {
             "album" => {
                 let songs = self.catalog.iter().flat_map(|c| {

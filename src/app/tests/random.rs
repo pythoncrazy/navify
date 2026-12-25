@@ -169,10 +169,10 @@ fn random_action(a: &App) -> Vec<Message> {
             return ui.into_messages().collect();
         }
         (8 | 9, _) => Message::Nav(route),
-        (10, _) => Message::RowMenu(route, n),
-        (11, _) => Message::PlayPage(route, fastrand::u8(..4)),
+        (10, _) => row_menu(&route, n),
+        (11, _) => play_page(&route, fastrand::u8(..4)),
         (12, _) => Message::Key(any(KEYS), false),
-        (13, _) => either(on, Message::Back, Message::RemoveFromQueue(n)),
+        (13, _) => either(on, Message::Back, remove_from_queue(n)),
         (14, _) => {
             let (text, field) = (any("s|song s1||none"), fastrand::usize(..3));
             task(move |a| a.type_search(text.clone(), field, on))
@@ -181,11 +181,11 @@ fn random_action(a: &App) -> Vec<Message> {
             let (id, stars) = (song(), fastrand::u8(..6));
             let known = a.find_songs(std::slice::from_ref(&id))[0].is_some();
             match on && known {
-                true => Message::Star(SONG, vec![id], fastrand::bool()),
-                false => task(move |a| a.set_rating(id.clone(), stars)),
+                true => star(SONG, &[&id], fastrand::bool()),
+                false => crate::app::with(App::set_rating, (id, stars)),
             }
         }
-        (16, Some(id)) => Message::EditPlaylist(id, any("Q|B|Z"), String::new(), on),
+        (16, Some(id)) => edit_playlist(&id, &any("Q|B|Z"), "", on),
         (17, Some(id)) if fastrand::u8(..4) == 0 => task(move |a| a.delete_playlist(id.clone())),
         (18, Some(id)) => {
             let (key, ids) = (format!("playlist:{id}"), vec![song()]);
@@ -195,7 +195,7 @@ fn random_action(a: &App) -> Vec<Message> {
             })
         }
         (_, Some(id)) => Message::AddToPlaylist(id, vec![song(), song()]),
-        _ => Message::CreatePlaylist(any("|New"), vec![song()]),
+        _ => create_playlist(any("|New"), vec![song()]),
     };
     vec![message]
 }

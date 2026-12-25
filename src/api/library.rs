@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use iced::futures::future::try_join_all;
 use serde_json::{Value, json};
 
-use super::json::{parse, take};
+use super::json::{StreamRow, parse, take};
 use super::{Album, Artist, Genre, Info, Lyrics, POPULAR, Playlist, Session, Song, Trio, pooled};
 
 type Paged<T> = Result<(Vec<T>, usize)>;
@@ -65,12 +65,13 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
 }
 
 impl Session {
-    fn nd_query(
+    async fn nd_list<T: StreamRow>(
+        &self,
         kind: &str,
         sort: &str,
         (start, count): (usize, usize),
         extra: &[(&str, &str)],
-    ) -> Value {
+    ) -> Paged<T> {
         let [_, album, song] = sort_fields(sort);
         let asc = matches!(sort, "name" | "artist" | "album" | "genre" | "year");
         let mut q = json!({
@@ -89,32 +90,11 @@ impl Session {
             _ => {}
         }
         extra.iter().for_each(|&(k, v)| q[k] = v.into());
-        q
-    }
-
-    async fn nd_list<T: super::Data>(
-        &self,
-        kind: &str,
-        sort: &str,
-        range: (usize, usize),
-        extra: &[(&str, &str)],
-    ) -> Paged<T> {
-        self.nd(kind, Self::nd_query(kind, sort, range, extra))
-            .await
-    }
-
-    async fn nd_song_list(
-        &self,
-        sort: &str,
-        range: (usize, usize),
-        extra: &[(&str, &str)],
-    ) -> Paged<Song> {
-        self.nd_songs(Self::nd_query("song", sort, range, extra))
-            .await
+        self.nd(kind, q).await
     }
 
     async fn trio(&self, method: &str, query: Value, kind: &str) -> Result<Trio> {
-        let (mut meta, songs) = self.list_songs(method, query, [kind, "song"]).await?;
+        let (mut meta, songs) = self.list(method, query, [kind, "song"]).await?;
         let artists = parse(take(&mut meta, "artist"))?;
         Ok((artists, parse(take(&mut meta, "album"))?, songs))
     }
@@ -149,8 +129,8 @@ impl Session {
     }
 
     pub async fn album(&self, id: &str) -> Result<(Album, Vec<Song>)> {
-        let (a, mut songs) = self.pair_songs("getAlbum", id, ["album", "song"]).await?;
-        songs.sort_by_key(|s| (s.disc, s.track));
+        let (a, mut songs) = self.pair("getAlbum", id, ["album", "song"]).await?;
+        songs.sort_by_key(|s: &Song| (s.disc, s.track));
         Ok((a, songs))
     }
 
@@ -159,7 +139,7 @@ impl Session {
             let role = [("role", "albumartist")];
             return self.nd_list("artist", "name", (start, count), &role).await;
         }
-        let all = self.grouped_artists("getArtists", "artists").await?;
+        let all = self.grouped_list("getArtists", "artists").await?;
         let total = all.len();
         Ok((all.into_iter().skip(start).take(count).collect(), total))
     }
@@ -183,7 +163,7 @@ impl Session {
     pub async fn top_songs(&self, id: &str, name: Option<&str>) -> Result<Vec<Song>> {
         if self.server.native {
             let by = [("artists_id", id)];
-            return Ok(self.nd_song_list("frequent", (0, POPULAR), &by).await?.0);
+            return Ok(self.nd_list("song", "frequent", (0, POPULAR), &by).await?.0);
         }
         let query = match name.filter(|n| !n.is_empty()) {
             _ if self.server.supports("topSongsByArtistId") => json!({"id": id, "count": POPULAR}),
@@ -209,7 +189,7 @@ impl Session {
     }
 
     pub async fn playlist(&self, id: &str) -> Result<(Playlist, Vec<Song>)> {
-        pooled(self.pair_songs("getPlaylist", id, ["playlist", "entry"])).await
+        pooled(self.pair("getPlaylist", id, ["playlist", "entry"])).await
     }
 
     pub async fn all_songs(&self, sort: &str) -> Result<Vec<Song>> {
@@ -228,9 +208,9 @@ impl Session {
             if !self.server.native {
                 let q = json!({"query": "", "songCount": n, "songOffset": at, "artistCount": 0, "albumCount": 0});
                 let path = ["searchResult3", "song"];
-                return Ok((self.list_songs("search3", q, path).await?.1, 0));
+                return Ok((self.list("search3", q, path).await?.1, 0));
             }
-            let (mut page, mut total) = self.nd_song_list(sort, (at, n), &[]).await?;
+            let (mut page, mut total) = self.nd_list::<Song>("song", sort, (at, n), &[]).await?;
             if matches!(sort, "recent" | "frequent")
                 && let Some(played) = page.iter().position(|s| s.play_count == 0)
             {
@@ -308,12 +288,12 @@ impl Session {
     }
 
     pub async fn indexes(&self) -> Result<Vec<Artist>> {
-        pooled(self.grouped_artists("getIndexes", "indexes")).await
+        pooled(self.grouped_list("getIndexes", "indexes")).await
     }
 
     pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
         let (q, path) = (json!({"id": id}), ["directory", "child"]);
-        let (mut folder, songs) = pooled(self.list_songs("getMusicDirectory", q, path)).await?;
+        let (mut folder, songs) = pooled(self.list("getMusicDirectory", q, path)).await?;
         Ok((parse(folder["name"].take())?, songs))
     }
 

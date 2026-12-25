@@ -67,7 +67,7 @@ impl App {
         self.edits.stars[kind].get(id).copied().or_else(like)
     }
 
-    pub(super) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Effect {
+    pub(crate) fn set_starred(&mut self, kind: usize, mut ids: Vec<Id>, on: bool) -> Effect {
         self.menu = None;
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
@@ -135,7 +135,7 @@ impl App {
         self.edits.star_order[kind] = old;
     }
 
-    pub(crate) fn set_rating(&mut self, id: Id, rating: u8) -> Effect {
+    pub(crate) fn set_rating(&mut self, (id, rating): (Id, u8)) -> Effect {
         let old = self.edits.ratings.insert(id.clone(), rating);
         self.edit::<Lib>("lib", |l| l.seen.clear());
         self.menu = None;

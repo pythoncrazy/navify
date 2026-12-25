@@ -265,29 +265,37 @@ pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
     glyphs(content, size, weight).last().map_or(0.0, |g| g.0)
 }
 
+fn word_spans<'a>(content: &'a str, glyphs: &'a [Glyph]) -> impl Iterator<Item = (f32, f32)> + 'a {
+    let blank = move |g: &Glyph| content[..g.1 as usize].ends_with(char::is_whitespace);
+    glyphs.split_inclusive(blank).scan(0.0, move |left, word| {
+        let right = word.iter().rfind(|g| !blank(g)).map_or(*left, |g| g.0);
+        Some((std::mem::replace(left, word.last()?.0), right))
+    })
+}
+
+fn wrap_count(words: impl Iterator<Item = (f32, f32)>, width: f32) -> usize {
+    words
+        .fold((1, 0.0), |(n, s), (l, r)| {
+            either(r - s > width, (n + 1, l), (n, s))
+        })
+        .0
+}
+
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
     let glyphs = glyphs(content, size, weight);
     let total = glyphs.last().map_or(0.0, |g| g.0);
     if total <= max_width && !content.ends_with(char::is_whitespace) {
         return total.ceil() + 1.0;
     }
-    let blank = |g: &Glyph| content[..g.1 as usize].ends_with(char::is_whitespace);
-    let words = glyphs.split_inclusive(blank).scan(0.0, |left, word| {
-        let right = word.iter().rfind(|g| !blank(g)).map_or(*left, |g| g.0);
-        Some((std::mem::replace(left, word.last()?.0), right))
-    });
-    let words: Vec<(f32, f32)> = words.collect();
-    let lines = |width: f32| {
-        let wrap = |(count, start): (u32, f32), &(left, right): &(f32, f32)| {
-            either(right - start > width, (count + 1, left), (count, start))
-        };
-        words.iter().fold((1, 0.0), wrap).0
-    };
+    let words: Vec<_> = word_spans(content, &glyphs).collect();
+    let lines = |width| wrap_count(words.iter().copied(), width);
     let most = lines(max_width);
-    let widths = words.iter().map(|(left, right)| right - left);
-    let least = widths.fold(0.0, f32::max).min(max_width);
-    let (_, fits) = bisect(12, (least, max_width), |width| lines(width) > most);
-    fits.ceil() + 1.0
+    let least = words
+        .iter()
+        .map(|(l, r)| r - l)
+        .fold(0.0, f32::max)
+        .min(max_width);
+    bisect(12, (least, max_width), |w| lines(w) > most).1.ceil() + 1.0
 }
 
 pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -> usize {
@@ -298,18 +306,7 @@ pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -
     if glyphs.last().is_none_or(|g| g.0 <= max_width) {
         return 1;
     }
-    let blank = |g: &Glyph| content[..g.1 as usize].ends_with(char::is_whitespace);
-    let (mut count, mut start, mut left) = (1usize, 0.0f32, 0.0f32);
-    for word in glyphs.split_inclusive(blank) {
-        let Some(last) = word.last() else { continue };
-        let right = word.iter().rfind(|g| !blank(g)).map_or(left, |g| g.0);
-        if right - start > max_width {
-            count += 1;
-            start = left;
-        }
-        left = last.0;
-    }
-    count
+    wrap_count(word_spans(content, &glyphs), max_width)
 }
 
 pub fn ell_fit<'a>(

@@ -103,7 +103,8 @@ pub(super) fn page<'a>(
             let id = id.filter(|id| app.playlist(id).is_some_and(|p| app.owns(p)));
             let edit = |content: El<'a>| {
                 let Some(id) = id else { return content };
-                let edit = mouse_area(content).on_press(Message::Modal(id.into(), modal::EDIT));
+                let open = with(App::open_modal, (id.into(), modal::EDIT));
+                let edit = mouse_area(content).on_press(open);
                 edit.interaction(iced::mouse::Interaction::Pointer).into()
             };
             let info_w = app.main_w() - 3.0 * PAD - art_px(app);
@@ -138,7 +139,7 @@ pub(super) fn page<'a>(
         tip(play_btn(app, 56.0, &app.route, 1.0), label, Top)
     });
     let shuffle = playable.then(|| {
-        let msg = Message::PlayPage(app.route.clone(), 1);
+        let msg = Message::PlayFrom(app.route.clone(), 1, None);
         tip(tool_btn(icon(icon::SHUFFLE_BIG, 32.0), msg), "Shuffle", Top)
     });
     let bar = across![PAD; play, shuffle].extend(tools).push(view);
@@ -269,7 +270,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
     let pl_tools = own.filter(|_| !is_new).map(|(playlist, _)| {
         let (adds, add) = (app.side() == panel::ADD, Message::Panel(panel::ADD));
         let add = edits.then(|| tool(icon::PLUS, "Add", adds, add));
-        let edit = Message::Modal(playlist.id.clone(), modal::EDIT);
+        let edit = with(App::open_modal, (playlist.id.clone(), modal::EDIT));
         let edit = tool(icon::PENCIL, "Name & details", false, edit);
         row![add, edit].spacing(8).padding([6.0, PAD])
     });

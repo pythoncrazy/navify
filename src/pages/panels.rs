@@ -79,10 +79,11 @@ pub fn now_playing(app: &App) -> El<'_> {
         let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
         let body = down![8; face, btn(name, go("artist", id)), counts, bio].width(Fill);
         let card = elevated_card(down![0; top, body.padding(around)]);
-        btn(card, Message::Modal(id.into(), modal::ARTIST))
+        btn(card, with(App::open_modal, (id.into(), modal::ARTIST)))
     });
     let credits = (!is_station && !song.artists.is_empty()).then(|| {
-        let all = more_link("Show all", Message::Modal(song.id.clone(), modal::SONG));
+        let show = with(App::open_modal, (song.id.clone(), modal::SONG));
+        let all = more_link("Show all", show);
         let main = lead.map(|a| &a.id);
         let rows = song.artists.iter().take(5).map(|a| {
             let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
@@ -129,21 +130,18 @@ fn queue_menu(song: &Song, place: Option<usize>) -> Message {
         return Message::Noop;
     }
     let Some(place) = place else {
-        return open_menu(MenuKind::Song(vec![song.clone()], None));
+        return with(App::open_menu, MenuKind::Song(vec![song.clone()], None));
     };
     let (id, id2) = (song.id.clone(), song.id.clone());
     let remove = task(move |a| {
         let is_same = |&n: &usize| a.queue.song(n).is_some_and(|s| s.id == id2);
         let mut places = std::iter::once(place).chain(a.queue.index + 1..a.queue.len());
-        let found = places.find(is_same).map(Message::RemoveFromQueue);
-        iced::Task::batch(found.map(|remove| a.update(remove)))
+        a.remove_from_queue(places.find(is_same)?)
     });
     task(move |a| {
-        let Some(song) = a.queue.song(place).filter(|s| s.id == id).cloned() else {
-            return iced::Task::none();
-        };
+        let song = a.queue.song(place).filter(|s| s.id == id).cloned()?;
         let drop = (place != a.queue.index).then(|| ("Remove from queue", remove.clone()));
-        a.update(open_menu(MenuKind::Song(vec![song], drop)))
+        a.open_menu(MenuKind::Song(vec![song], drop))
     })
 }
 
@@ -153,12 +151,12 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     let is_playing = || app.current_song().is_some_and(|s| s.id == song.id);
     let current = place.map_or_else(is_playing, |n| n == app.queue.index);
     let again = || Message::Play(vec![song.clone()], 0, "Recently played".into(), 0.0);
-    let play = place.map_or_else(again, Message::PlayQueue);
+    let play = place.map_or_else(again, |n| with(App::play_queue, n));
     let (play, hot) = (either(current, Message::Toggle, play), hovered(app, &tag));
     let over = hot.then(|| (current && app.playing, play.clone()));
     let art = cover_play(cover(app, &song.cover, 48.0, false), 48.0, false, over);
     let remove = place.filter(|_| hot && !current);
-    let remove = remove.map(|n| icon_btn(icon::X, 14.0, Message::RemoveFromQueue(n)));
+    let remove = remove.map(|n| icon_btn(icon::X, 14.0, with(App::remove_from_queue, n)));
     let title = ell(&*song.title, width - 100.0, 16.0, Medium).color(either(current, ACCENT, TEXT));
     let line =
         across![12; art, down![2; title, byline(song, width - 100.0, SUB)].width(Fill), remove];
@@ -224,12 +222,9 @@ pub fn add_panel(app: &App) -> El<'_> {
     };
     let label = label.map(|l| note(l, 14.0, Padding::new(16.0).bottom(8)));
     let mut unseen: HashSet<&str> = picks.iter().map(|&s| &*s.id).collect();
-    for s in songs {
-        if unseen.is_empty() {
-            break;
-        }
-        unseen.remove(&*s.id);
-    }
+    let _ = songs
+        .iter()
+        .try_for_each(|s| (!unseen.is_empty()).then(|| _ = unseen.remove(&*s.id)));
     let width = app.right_w() - 152.0;
     let rows = picks.into_iter().map(|song| {
         let is_added = !unseen.contains(&*song.id);

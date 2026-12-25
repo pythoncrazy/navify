@@ -55,7 +55,7 @@ async fn show_less_keeps_no_hidden_popular_song_in_the_selection() {
     ui.simulate(moved.chain(iced_test::simulator::click()));
     ui.into_messages().for_each(|m| drop(a.update(m)));
     assert!(!a.artist.popular_all);
-    let _ = a.update(Message::RowMenu("artist:x".into(), 0));
+    let _ = a.update(row_menu("artist:x", 0));
     let Some(MenuKind::Song(picked, _)) = a.menu.map(|menu| menu.kind) else {
         panic!("no song menu");
     };
@@ -117,7 +117,7 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     let _ = a.update(act(|a| {
         a.selection.pick("album:al".into(), 0, Modifiers::empty())
     }));
-    let down = || Message::Arrow(false, Modifiers::empty());
+    let down = || arrow(false, Modifiers::empty());
     send(&mut a, [(); 30].map(|()| down()));
     let (offset, height) = a.scroll();
     assert!(offset > 0.0 && offset == a.at.get(), "{offset}");
@@ -125,7 +125,7 @@ fn the_arrow_keys_keep_the_selected_song_of_a_release_in_view() {
     send(&mut a, [down()]);
     let step = a.scroll().0 - first.0;
     assert!(step > 0.0 && step <= a.row_h(), "{step}");
-    let up = || Message::Arrow(true, Modifiers::empty());
+    let up = || arrow(true, Modifiers::empty());
     let top = crate::pages::release_top(&a, "album:al").expect("the release");
     for _ in 0..31 {
         send(&mut a, [up()]);
@@ -144,7 +144,7 @@ fn fewer_copies_move_the_selection_and_its_menu_to_the_last_copy() {
     let mut a = mix_app("", "abaca");
     a.selection.pick(MIX.into(), 2, Modifiers::empty());
     a.selection.pick(MIX.into(), 4, Modifiers::SHIFT);
-    let _ = a.update(Message::RowMenu(MIX.into(), 4));
+    let _ = a.update(row_menu(MIX, 4));
     loaded(&mut a, MIX, (playlist("p", ""), songs("caba")));
     assert_eq!(a.selection.rows, [0, 3].into());
     assert_eq!(a.selection.at, Some((MIX.into(), 3)));
@@ -241,7 +241,7 @@ fn a_discography_group_that_is_gone_shows_all_releases() {
 #[test]
 fn the_row_of_an_open_song_menu_follows_its_song_after_a_reload() {
     let mut a = mix_app("c", "abcd");
-    let _ = a.update(task(|a| a.open_row_menu(MIX.into(), 1)));
+    let _ = a.update(row_menu(MIX, 1));
     loaded(&mut a, MIX, (playlist("p", "d"), songs("xabcd")));
     assert_eq!(
         a.menu.as_ref().expect("the song menu").row,

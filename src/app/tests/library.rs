@@ -61,30 +61,21 @@ async fn catalog_pages_share_tracks_and_keep_display_order() {
     let first = a.songs_of("songs").expect("songs").0.at(0);
     assert!(std::ptr::eq(first, indexed_song(&a, 1)));
     loaded(&mut a, "songs", (Vec::<Song>::new(), 0usize));
-    assert_eq!(
-        queue(send(&mut a, [Message::PlayAt("songs".into(), 1)])),
-        "bca"
-    );
+    assert_eq!(queue(send(&mut a, [play_at("songs", 1)])), "bca");
     assert_eq!(playing(&a), "c");
     assert!(std::ptr::eq(&a.queue[1], indexed_song(&a, 2)));
     let saved = a.queue.clone();
     let add = queue_message(songs("de"), true);
-    assert_eq!(
-        queue(send(&mut a, [add, Message::RemoveFromQueue(2)])),
-        "bcea"
-    );
+    assert_eq!(queue(send(&mut a, [add, remove_from_queue(2)])), "bcea");
     assert_eq!(ids(saved.iter()), "bca");
     a.queue_drag = Some((3, 2));
     let _ = a.drop_queue_row();
     assert_eq!(&*a.queue[2].id, "a");
-    assert_eq!(playing(send(&mut a, [Message::RemoveFromQueue(0)])), "c");
+    assert_eq!(playing(send(&mut a, [remove_from_queue(0)])), "c");
     a.cfg.settings.queue_skip = "A".into();
-    assert_eq!(
-        queue(send(&mut a, [Message::PlayAt("songs".into(), 2)])),
-        "a"
-    );
+    assert_eq!(queue(send(&mut a, [play_at("songs", 2)])), "a");
     a.cfg.settings.queue_skip.clear();
-    let _ = a.update(Message::PlayPage("songs".into(), 0));
+    let _ = a.update(play_page("songs", 0));
     assert_eq!(a.queue.len(), 3);
 }
 
@@ -107,7 +98,7 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
     loaded(&mut a, "lib", same);
     let dest = playlist("dest", "");
     a.edit::<Lib>("lib", |l| l.playlists.push(dest.clone()));
-    let copy = || task(|a| a.add_page(MIX.into(), "dest".into()));
+    let copy = || task(|a| a.add_page((MIX.into(), "dest".into())));
     let _ = a.update(copy());
     let p = a.playlist("dest").expect("destination");
     assert_eq!((p.song_count, p.duration), (3, 180.0));
@@ -124,7 +115,7 @@ async fn library_loads_keep_the_playlists_that_did_not_change() {
 async fn the_index_answers_searches_and_keeps_likes() {
     let mut a = index_app();
     let open = Message::Nav("songs".into());
-    send(&mut a, [open, Message::PlayAt("songs".into(), 1)]);
+    send(&mut a, [open, play_at("songs", 1)]);
     let _ = a.type_search("Z".into(), 1, false);
     let found = crate::pages::add_songs(&a).next().expect("local match");
     assert_eq!(&*found.id, "a");
@@ -181,7 +172,7 @@ async fn failed_likes_keep_library_order_and_ignore_stale_song_flags() {
     }
     for (id, on) in [("d", true), ("b", false)] {
         let toggles = [on, !on].map(|on| a.update(star(SONG, &[id], on)));
-        let rates = [3, 5].map(|n| a.update(task(move |a| a.set_rating(id.into(), n))));
+        let rates = [3, 5].map(|n| a.update(crate::app::with(App::set_rating, (id.into(), n))));
         let all = Task::batch(toggles.into_iter().chain(rates));
         drain(&mut a, all, |_| false).await;
         assert_eq!(a.star_state(SONG, id).unwrap_or(!on), !on);

@@ -38,23 +38,46 @@ pub(super) struct Snapshot<T> {
     pub(super) data: T,
 }
 
-pub(super) fn read_snapshot<T: Data>(name: &str, server: &str, v: u32) -> Option<Snapshot<T>> {
+fn inflate(name: &str, magic: Option<&[u8]>) -> Option<(Vec<u8>, bool)> {
     let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
-    let mut json = Vec::new();
-    flate2::read::DeflateDecoder::new(raw.as_slice())
-        .read_to_end(&mut json)
+    let rest = magic.and_then(|m| raw.strip_prefix(m));
+    let mut out = Vec::new();
+    let body = rest.unwrap_or(&raw);
+    flate2::read::DeflateDecoder::new(body)
+        .read_to_end(&mut out)
         .ok()?;
-    drop(raw);
-    let saved: Snapshot<T> = serde_json::from_slice(&json).ok()?;
+    Some((out, rest.is_some()))
+}
+
+fn read_json<T: Data>(json: &[u8], server: &str, v: u32) -> Option<Snapshot<T>> {
+    let saved: Snapshot<T> = serde_json::from_slice(json).ok()?;
     (saved.server == server && saved.v == v).then_some(saved)
+}
+
+pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<Snapshot<T>> {
+    read_json(&inflate(name, None)?.0, server, 1)
+}
+
+#[derive(Default)]
+struct Table<K>(hashbrown::HashMap<K, u32>, Vec<K>);
+
+impl<K: Eq + std::hash::Hash + Copy> Table<K> {
+    fn id(&mut self, key: K) -> u32 {
+        *self.0.entry(key).or_insert_with(|| {
+            let id = u32::try_from(self.1.len()).expect("table fits in u32");
+            self.1.push(key);
+            id
+        })
+    }
+}
+
+fn bits(flags: &[bool]) -> u8 {
+    flags.iter().rfold(0, |m, &b| (m << 1) | u8::from(b))
 }
 
 struct BinOut(Vec<u8>);
 
 impl BinOut {
-    fn u8(&mut self, v: u8) {
-        self.0.push(v);
-    }
     fn u32(&mut self, mut v: u32) {
         while v >= 0x80 {
             self.0.push((v as u8) | 0x80);
@@ -65,32 +88,37 @@ impl BinOut {
     fn u32s(&mut self, items: &[u32]) {
         items.iter().for_each(|&v| self.u32(v));
     }
-    fn len(&mut self, n: usize) {
-        self.u32(u32::try_from(n).expect("length fits in u32"));
-    }
     fn f32(&mut self, v: f32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    fn str(&mut self, s: &str) {
-        self.len(s.len());
+    fn str(&mut self, s: impl AsRef<str>) {
+        let s = s.as_ref();
+        self.u32(u32::try_from(s.len()).expect("length fits in u32"));
         self.0.extend_from_slice(s.as_bytes());
     }
-    fn strs(&mut self, items: &[String]) {
-        self.len(items.len());
+    fn strs(&mut self, items: &[&str]) {
         items.iter().for_each(|s| self.str(s));
+    }
+    fn ids<'a>(&mut self, st: &mut Table<&'a str>, items: &[&'a str]) {
+        items.iter().for_each(|&s| self.u32(st.id(s)));
+    }
+    fn list<'a, T>(&mut self, items: &'a [T], mut write: impl FnMut(&mut Self, &'a T)) {
+        self.u32(u32::try_from(items.len()).expect("length fits in u32"));
+        items.iter().for_each(|item| write(self, item));
+    }
+    fn artist<'a>(&mut self, st: &mut Table<&'a str>, a: &'a Artist) {
+        self.ids(st, &[&a.id, &a.name, &a.cover]);
+        self.u32s(&[a.album_count, a.song_count, a.play_count]);
+        self.0.push(u8::from(a.starred));
+        self.str(&a.music_brainz_id);
     }
 }
 
 struct BinIn<'a>(&'a [u8]);
 
 impl<'a> BinIn<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(n)?;
-        self.0 = rest;
-        Some(head)
-    }
     fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
+        self.0.split_off_first().copied()
     }
     fn u32(&mut self) -> Option<u32> {
         let (mut out, mut shift) = (0u32, 0u32);
@@ -104,38 +132,23 @@ impl<'a> BinIn<'a> {
         }
     }
     fn f32(&mut self) -> Option<f32> {
-        Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
+        Some(f32::from_le_bytes(self.0.split_off(..4)?.try_into().ok()?))
+    }
+    fn opt_f32(&mut self, on: bool) -> Option<Option<f32>> {
+        if on { self.f32().map(Some) } else { Some(None) }
     }
     fn str(&mut self) -> Option<&'a str> {
-        let len = self.u32()? as usize;
-        std::str::from_utf8(self.take(len)?).ok()
+        let n = self.u32()? as usize;
+        std::str::from_utf8(self.0.split_off(..n)?).ok()
     }
-    fn strs(&mut self) -> Option<Vec<String>> {
-        self.list(|r| Some(r.str()?.into()))
+    fn id<T: Clone>(&mut self, table: &[T]) -> Option<T> {
+        Some(table.get(self.u32()? as usize)?.clone())
     }
     fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.u32()? as usize;
-        if n > self.0.len() {
-            return None;
-        }
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            out.push(read(self)?);
-        }
-        Some(out)
+        (n <= self.0.len()).then_some(())?;
+        (0..n).map(|_| read(self)).collect()
     }
-}
-
-fn intern<K: Eq + std::hash::Hash + Copy>(
-    map: &mut hashbrown::HashMap<K, u32>,
-    tab: &mut Vec<K>,
-    key: K,
-) -> u32 {
-    *map.entry(key).or_insert_with(|| {
-        let id = u32::try_from(tab.len()).expect("table fits in u32");
-        tab.push(key);
-        id
-    })
 }
 
 pub(super) fn encode_index<'a>(
@@ -144,111 +157,43 @@ pub(super) fn encode_index<'a>(
     scan: &str,
     (artists, albums, songs): &'a Trio,
 ) -> Vec<u8> {
-    let (mut sm, mut st) = (hashbrown::HashMap::<&'a str, u32>::new(), Vec::new());
-    let (mut lm, mut lt) = (hashbrown::HashMap::<&'a [Artist], u32>::new(), Vec::new());
-    let mut put_s = |out: &mut BinOut, items: &[&'a str]| {
-        items
-            .iter()
-            .for_each(|&s| out.u32(intern(&mut sm, &mut st, s)));
-    };
+    let (mut st, mut lt) = (Table::default(), Table::<&'a [Artist]>::default());
     let mut body = BinOut(Vec::with_capacity((songs.len() + albums.len()) * 64));
-    let write_artist =
-        |out: &mut BinOut, put_s: &mut dyn FnMut(&mut BinOut, &[&'a str]), a: &'a Artist| {
-            put_s(out, &[&a.id, &a.name, &a.cover]);
-            out.u32s(&[a.album_count, a.song_count, a.play_count]);
-            out.u8(u8::from(a.starred));
-            out.str(&a.music_brainz_id);
-        };
-    body.len(artists.len());
-    artists
-        .iter()
-        .for_each(|a| write_artist(&mut body, &mut put_s, a));
-    body.len(albums.len());
-    for a in albums {
-        body.u8(u8::from(a.starred) | (u8::from(a.compilation) << 1));
-        put_s(
-            &mut body,
-            &[
-                &a.id,
-                &a.name,
-                &a.artist,
-                &a.artist_id,
-                &a.cover,
-                &a.release_date,
-                &a.created,
-                &a.genre,
-            ],
-        );
-        body.u32s(&[a.year, a.song_count, a.play_count]);
-        body.f32(a.duration);
-        body.strs(&a.release_types);
-        body.len(a.genres.len());
-        a.genres.iter().for_each(|g| body.str(&g.name));
-        body.strs(&a.labels);
-        body.u32(intern(&mut lm, &mut lt, &a.artists));
-        body.u32(intern(&mut lm, &mut lt, &a.album_artists));
-    }
-    body.len(songs.len());
-    for s in songs {
-        let rgs = [
-            s.rg.track_gain,
-            s.rg.album_gain,
-            s.rg.track_peak,
-            s.rg.album_peak,
-        ];
-        let rg_mask = rgs
-            .iter()
-            .enumerate()
-            .fold(0u8, |m, (i, v)| m | (u8::from(v.is_some()) << i));
-        body.u8(u8::from(s.starred)
-            | (u8::from(s.is_dir) << 1)
-            | (u8::from(s.explicit) << 2)
-            | (rg_mask << 3));
-        body.str(&s.id);
-        body.str(&s.title);
-        put_s(
-            &mut body,
-            &[
-                &s.album,
-                &s.album_id,
-                &s.artist,
-                &s.artist_id,
-                &s.genre,
-                &s.suffix,
-                &s.cover,
-            ],
-        );
-        body.u32s(&[
-            s.track,
-            s.disc,
-            s.year,
-            s.sampling_rate,
-            s.bit_rate,
-            s.play_count,
-        ]);
-        body.f32(s.duration);
-        body.u8(s.user_rating);
-        [&*s.starred_at, &*s.created, &*s.url]
-            .into_iter()
-            .for_each(|t| body.str(t));
-        body.u32(intern(&mut lm, &mut lt, &s.artists));
-        rgs.into_iter().flatten().for_each(|v| body.f32(v));
-    }
+    body.list(artists, |b, a| b.artist(&mut st, a));
+    body.list(albums, |b, a| {
+        b.0.push(bits(&[a.starred, a.compilation]));
+        b.ids(&mut st, &[&a.id, &a.name, &a.artist, &a.artist_id]);
+        b.ids(&mut st, &[&a.cover, &a.release_date, &a.created, &a.genre]);
+        b.u32s(&[a.year, a.song_count, a.play_count]);
+        b.f32(a.duration);
+        b.list(&a.release_types, BinOut::str);
+        b.list(&a.genres, |b, g| b.str(&g.name));
+        b.list(&a.labels, BinOut::str);
+        b.u32s(&[lt.id(&a.artists), lt.id(&a.album_artists)]);
+    });
+    body.list(songs, |b, s| {
+        let r = &s.rg;
+        let rgs = [r.track_gain, r.album_gain, r.track_peak, r.album_peak];
+        let rg_bits = bits(&rgs.map(|v| v.is_some())) << 3;
+        b.0.push(bits(&[s.starred, s.is_dir, s.explicit]) | rg_bits);
+        b.strs(&[&s.id, &s.title]);
+        b.ids(&mut st, &[&s.album, &s.album_id, &s.artist, &s.artist_id]);
+        b.ids(&mut st, &[&s.genre, &s.suffix, &s.cover]);
+        b.u32s(&[s.track, s.disc, s.year]);
+        b.u32s(&[s.sampling_rate, s.bit_rate, s.play_count]);
+        b.f32(s.duration);
+        b.0.push(s.user_rating);
+        b.strs(&[&s.starred_at, &s.created, &s.url]);
+        b.u32(lt.id(&s.artists));
+        rgs.into_iter().flatten().for_each(|v| b.f32(v));
+    });
     let mut lists = BinOut(Vec::new());
-    lists.len(lt.len());
-    for list in lt {
-        lists.len(list.len());
-        list.iter()
-            .for_each(|a| write_artist(&mut lists, &mut put_s, a));
-    }
-    let mut out = BinOut(Vec::with_capacity(
-        lists.0.len() + body.0.len() + st.len() * 16,
-    ));
+    lists.list(&lt.1, |b, list| b.list(list, |b, a| b.artist(&mut st, a)));
+    let cap = lists.0.len() + body.0.len() + st.1.len() * 16;
+    let mut out = BinOut(Vec::with_capacity(cap));
     out.u32(v);
-    out.str(server);
-    out.str(scan);
-    out.len(st.len());
-    st.into_iter().for_each(|s| out.str(s));
+    out.strs(&[server, scan]);
+    out.list(&st.1, BinOut::str);
     out.0.extend_from_slice(&lists.0);
     out.0.extend_from_slice(&body.0);
     out.0
@@ -256,17 +201,15 @@ pub(super) fn encode_index<'a>(
 
 pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<Snapshot<Trio>> {
     let mut r = BinIn(raw);
-    if r.u32()? != v || r.str()? != server {
-        return None;
-    }
+    (r.u32()? == v && r.str()? == server).then_some(())?;
     let scan = r.str()?.to_string();
     let strs: Vec<Arc<str>> = r.list(|r| Some(r.str()?.into()))?;
-    let get_str = |r: &mut BinIn| Some(strs.get(r.u32()? as usize)?.clone());
-    let read_artist = |r: &mut BinIn| {
+    let vec_str = |r: &mut BinIn| r.list(|r| Some(r.str()?.into()));
+    let artist = |r: &mut BinIn| {
         Some(Artist {
-            id: get_str(r)?,
-            name: get_str(r)?,
-            cover: get_str(r)?,
+            id: r.id(&strs)?,
+            name: r.id(&strs)?,
+            cover: r.id(&strs)?,
             album_count: r.u32()?,
             song_count: r.u32()?,
             play_count: r.u32()?,
@@ -274,53 +217,48 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<Snapshot<
             music_brainz_id: r.str()?.into(),
         })
     };
-    let lists: Vec<Arc<[Artist]>> = r.list(|r| Some(r.list(read_artist)?.into()))?;
-    let get_list = |r: &mut BinIn| Some(lists.get(r.u32()? as usize)?.clone());
-    let artists = r.list(read_artist)?;
+    let lists: Vec<Arc<[Artist]>> = r.list(|r| Some(r.list(artist)?.into()))?;
+    let artists = r.list(artist)?;
     let albums = r.list(|r| {
-        let flags = r.u8()?;
+        let f = r.u8()?;
         Some(Album {
-            id: get_str(r)?,
-            name: get_str(r)?,
-            artist: get_str(r)?,
-            artist_id: get_str(r)?,
-            cover: get_str(r)?,
-            release_date: get_str(r)?,
-            created: get_str(r)?,
-            genre: get_str(r)?,
+            id: r.id(&strs)?,
+            name: r.id(&strs)?,
+            artist: r.id(&strs)?,
+            artist_id: r.id(&strs)?,
+            cover: r.id(&strs)?,
+            release_date: r.id(&strs)?,
+            created: r.id(&strs)?,
+            genre: r.id(&strs)?,
             year: r.u32()?,
             song_count: r.u32()?,
             play_count: r.u32()?,
             duration: r.f32()?,
-            starred: flags & 1 != 0,
-            compilation: flags & 2 != 0,
-            release_types: r.strs()?,
+            starred: f & 1 != 0,
+            compilation: f & 2 != 0,
+            release_types: vec_str(r)?,
             genres: r.list(|r| {
                 Some(Genre {
                     name: r.str()?.into(),
                 })
             })?,
-            labels: r.strs()?,
-            artists: get_list(r)?,
-            album_artists: get_list(r)?,
+            labels: vec_str(r)?,
+            artists: r.id(&lists)?,
+            album_artists: r.id(&lists)?,
         })
     })?;
     let songs = r.list(|r| {
-        let flags = r.u8()?;
-        let opt = |r: &mut BinIn, bit: u8| match flags & (1 << bit) != 0 {
-            true => Some(Some(r.f32()?)),
-            false => Some(None),
-        };
+        let f = r.u8()?;
         Some(Song {
             id: r.str()?.into(),
             title: r.str()?.into(),
-            album: get_str(r)?,
-            album_id: get_str(r)?,
-            artist: get_str(r)?,
-            artist_id: get_str(r)?,
-            genre: get_str(r)?,
-            suffix: get_str(r)?,
-            cover: get_str(r)?,
+            album: r.id(&strs)?,
+            album_id: r.id(&strs)?,
+            artist: r.id(&strs)?,
+            artist_id: r.id(&strs)?,
+            genre: r.id(&strs)?,
+            suffix: r.id(&strs)?,
+            cover: r.id(&strs)?,
             track: r.u32()?,
             disc: r.u32()?,
             year: r.u32()?,
@@ -329,47 +267,37 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<Snapshot<
             play_count: r.u32()?,
             duration: r.f32()?,
             user_rating: r.u8()?,
-            starred: flags & 1 != 0,
-            is_dir: flags & 2 != 0,
-            explicit: flags & 4 != 0,
+            starred: f & 1 != 0,
+            is_dir: f & 2 != 0,
+            explicit: f & 4 != 0,
             starred_at: r.str()?.into(),
             created: r.str()?.into(),
             url: r.str()?.into(),
-            artists: get_list(r)?,
+            artists: r.id(&lists)?,
             rg: Rg {
-                track_gain: opt(r, 3)?,
-                album_gain: opt(r, 4)?,
-                track_peak: opt(r, 5)?,
-                album_peak: opt(r, 6)?,
+                track_gain: r.opt_f32(f & 8 != 0)?,
+                album_gain: r.opt_f32(f & 16 != 0)?,
+                track_peak: r.opt_f32(f & 32 != 0)?,
+                album_peak: r.opt_f32(f & 64 != 0)?,
             },
         })
     })?;
+    let data = (artists, albums, songs);
     r.0.is_empty().then_some(Snapshot {
         server: server.into(),
         v,
         scan,
-        data: (artists, albums, songs),
+        data,
     })
 }
 
 pub(super) fn read_index(server: &str, v: u32) -> Option<(Snapshot<Trio>, bool)> {
-    let raw = std::fs::read(crate::api::cache_dir("index")).ok()?;
-    let (body, binary) = match raw.strip_prefix(INDEX_MAGIC) {
-        Some(rest) => (rest, true),
-        None => (raw.as_slice(), false),
-    };
-    let mut inflated = Vec::new();
-    flate2::read::DeflateDecoder::new(body)
-        .read_to_end(&mut inflated)
-        .ok()?;
-    drop(raw);
+    let (raw, binary) = inflate("index", Some(INDEX_MAGIC))?;
     if binary {
-        return Some((decode_index(&inflated, server, v)?, false));
+        return Some((decode_index(&raw, server, v)?, false));
     }
-    let saved: Snapshot<Trio> = crate::api::POOL.sync_scope(Default::default(), || {
-        serde_json::from_slice(&inflated).ok()
-    })?;
-    (saved.server == server && saved.v == v).then_some((saved, true))
+    let read = || read_json(&raw, server, v);
+    Some((crate::api::POOL.sync_scope(Default::default(), read)?, true))
 }
 
 pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
@@ -391,14 +319,12 @@ pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
 }
 
 pub(super) fn load_pages(server: &str) -> Option<Cache> {
-    let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server, 1)?;
+    let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server)?;
     let pages = saved.data.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
-            ($t:ty $(, $p:ident => $rows:expr)?) => {{
+            ($t:ty $(, $p:ident => $r:expr)?) => {{
                 let page = serde_json::from_str::<$t>(raw.get()).ok()?;
-                $(let mut $p = page;
-                ($rows).shrink_to_fit();
-                let page = $p;)?
+                $(let mut $p = page; ($r).shrink_to_fit(); let page = $p;)?
                 Some(Arc::new(page) as AnyData)
             }};
         }
@@ -409,54 +335,60 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
     Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
 }
 
+type Enc = flate2::write::DeflateEncoder<Vec<u8>>;
+
 impl App {
-    pub(super) fn save_index(&self, v: u32, scan: String, data: Arc<Trio>) -> Effect {
-        use flate2::{Compression, write::DeflateEncoder};
-        use std::io::Write;
+    fn save_cache(
+        &self,
+        name: &'static str,
+        prefix: &'static [u8],
+        body: impl FnOnce(String, &mut Enc) -> anyhow::Result<()> + Send + 'static,
+    ) -> Effect {
+        use flate2::Compression;
         let server = self.session.as_ref()?.server.id.clone();
         let n = SAVES.fetch_add(1, Relaxed);
+        let level = either(
+            prefix.is_empty(),
+            Compression::default(),
+            Compression::fast(),
+        );
         let save = move || {
-            let raw = encode_index(&server, v, &scan, &data);
-            drop(data);
-            let mut out = Vec::with_capacity(raw.len() / 3 + 16);
-            out.extend_from_slice(INDEX_MAGIC);
-            let mut enc = DeflateEncoder::new(out, Compression::fast());
-            enc.write_all(&raw)?;
-            drop(raw);
+            let mut enc = Enc::new(prefix.to_vec(), level);
+            body(server, &mut enc)?;
             let bytes = enc.finish()?;
-            crate::api::trim();
-            let write = || config::write(&crate::api::cache_dir("index"), &bytes, false);
-            anyhow::Ok(save_newest("index", n, write)?)
+            let write = || config::write(&crate::api::cache_dir(name), &bytes, false);
+            anyhow::Ok(save_newest(name, n, write)?)
         };
         Some(blocking("Could not save the cache. ", save))
+    }
+
+    pub(super) fn save_index(&self, v: u32, scan: String, data: Arc<Trio>) -> Effect {
+        use std::io::Write;
+        self.save_cache("index", INDEX_MAGIC, move |server, enc| {
+            let raw = encode_index(&server, v, &scan, &data);
+            drop(data);
+            enc.write_all(&raw)?;
+            drop(raw);
+            crate::api::trim();
+            Ok(())
+        })
     }
 
     pub(super) fn save_snapshot<T: serde::Serialize>(
         &self,
         name: &'static str,
-        v: u32,
-        scan: String,
         data: impl FnOnce() -> T + Send + 'static,
     ) -> Effect {
-        use flate2::{Compression, write::DeflateEncoder};
-        let server = self.session.as_ref()?.server.id.clone();
-        let n = SAVES.fetch_add(1, Relaxed);
-        let save = move || {
-            let deflate = DeflateEncoder::new(Vec::new(), Compression::default());
-            let mut writer = std::io::BufWriter::with_capacity(64 << 10, deflate);
-            let snapshot = Snapshot {
+        self.save_cache(name, &[], move |server, enc| {
+            let mut w = std::io::BufWriter::with_capacity(64 << 10, enc);
+            let snap = Snapshot {
                 server,
-                v,
-                scan,
+                v: 1,
+                scan: String::new(),
                 data: data(),
             };
-            serde_json::to_writer(&mut writer, &snapshot)?;
-            drop(snapshot);
-            let bytes = writer.into_inner()?.finish()?;
-            let write = || config::write(&crate::api::cache_dir(name), &bytes, false);
-            anyhow::Ok(save_newest(name, n, write)?)
-        };
-        Some(blocking("Could not save the cache. ", save))
+            Ok(serde_json::to_writer(&mut w, &snap)?)
+        })
     }
 
     pub(super) fn cache_size(&self, cover_limit: Option<u64>) -> Task<Message> {
