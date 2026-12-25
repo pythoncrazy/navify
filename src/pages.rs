@@ -3,8 +3,8 @@ use std::{borrow::Cow, f32::consts::PI, sync::Arc};
 use iced::font::Weight::{Black, Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
 use iced::widget::tooltip::Position::Top;
-use iced::widget::{Column, Container, Row, Space, Text, container, text, text_input};
-use iced::widget::{mouse_area, pick_list, rich_text, right_center, row, slider, span, stack};
+use iced::widget::{Column, Container, MouseArea, Row, Space, Text, container, text, text_input};
+use iced::widget::{mouse_area, pick_list, rich_text, row, slider, span, stack};
 use iced::{Center, Color, ContentFit, Fill, Padding, Right, Shrink, Size};
 use iced::{border, color, padding};
 
@@ -68,7 +68,7 @@ fn head_color(app: &App, id: &str) -> Color {
 }
 
 pub fn list_y(app: &App) -> f32 {
-    let has_tools = own_playlist(app).is_some_and(has_songs);
+    let has_tools = own_playlist(app).is_some_and(|(p, s)| !s.is_empty() || p.song_count > 0);
     let below_hero = BAR + HEAD + either(has_tools, 42.0, 0.0);
     match route_kind(app) {
         "search" => {
@@ -149,18 +149,15 @@ fn play_icon(app: &App, current: bool) -> char {
 }
 
 pub(crate) fn play_message(current: bool, route: &str) -> Message {
-    match current {
-        true => Message::Toggle,
-        false => Message::PlayPage(route.into(), 0),
-    }
+    either(current, Message::Toggle, Message::PlayPage(route.into(), 0))
 }
 
 fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     let current = is_current(app, route);
     let glyph = icon(play_icon(app, current), size * 0.4);
     let glyph = glyph.color(BG.scale_alpha(alpha)).center();
-    let message = play_message(current, route);
-    let play = square(glyph, size, theme::accent(alpha), message);
+    let msg = play_message(current, route);
+    let play = square(glyph, size, theme::accent(alpha), msg);
     let play = grow(play, either(size < 56.0, alpha, 0.0));
     if current {
         return play;
@@ -188,16 +185,16 @@ fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> 
 
 fn dots<'a>(route: String) -> El<'a> {
     let open = Message::MenuBelow(Box::new(Message::LibraryMenu(route)), 4.0, 16.0);
-    let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0);
+    let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0, false);
     tip(dots, "More options", Top)
 }
 
 fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -> El<'a> {
-    let label = all.as_ref().map(|route| {
-        let discography = route.starts_with("discography:") && route.matches(':').count() == 1;
-        either(discography, "See discography", "Show all")
+    let label = all.as_ref().map(|r| {
+        let disc = r.starts_with("discography:") && r.matches(':').count() == 1;
+        either(disc, "See discography", "Show all")
     });
-    let link = label.map_or(0.0, |label| theme::width(label, 14.0, Bold) + 16.0);
+    let link = label.map_or(0.0, |l| theme::width(l, 14.0, Bold) + 16.0);
     let title = ell(title, app.main_w() - 2.0 * PAD - link, 24.0, Bold).width(Fill);
     let all = all.map(Message::Nav).zip(label);
     let head = across![0; title, all.map(|(open, label)| more_link(label, open))];
@@ -270,19 +267,16 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a Playlist) -> El<'a> {
     card(app, &playlist.cover, &playlist.name, line, route)
 }
 
-fn card_grid<'a>(app: &App, count: usize, card: impl Fn(usize) -> El<'a>) -> El<'a> {
-    let (columns, width) = app.grid();
-    grid(app, count, columns, width + CARD_TEXT, grid_y(app), card)
-}
-
 fn grid<'a>(
     app: &App,
     count: usize,
-    columns: usize,
-    height: f32,
-    top: f32,
+    layout: Option<(usize, f32, f32)>,
     cell: impl Fn(usize) -> El<'a>,
 ) -> El<'a> {
+    let (columns, height, top) = layout.unwrap_or_else(|| {
+        let (columns, width) = app.grid();
+        (columns, width + CARD_TEXT, grid_y(app))
+    });
     let lines = count.div_ceil(columns);
     let list = long_list(app.list_window(top), height, lines, 1, |line| {
         let first = line * columns;
@@ -292,13 +286,19 @@ fn grid<'a>(
     container(list).padding(around).into()
 }
 
+fn centered_state<'a>(body: Column<'a, Message>, pad: impl Into<Padding>, full: bool) -> El<'a> {
+    let b = container(body.align_x(Center)).padding(pad);
+    if full {
+        return b.center(Fill).into();
+    }
+    b.center_x(Fill).into()
+}
+
 fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
     let page = app.page(key);
     if let Some(error) = page.and_then(|page| page.downcast_ref::<String>()) {
-        let title = bold("Could not load this page.", 24.0);
-        let body = down![16; title, sub(error, 14.0), pill("Try again", task(App::retry))];
-        let body = container(body.align_x(Center)).center_x(Fill);
-        return Some(body.padding(80).into());
+        let body = down![16; bold("Could not load this page.", 24.0), sub(error, 14.0), pill("Try again", task(App::retry))];
+        return Some(centered_state(body, 80, false));
     }
     let waits =
         key == "home" && app.pages.is_loading("lib") && !app.pages.cache.contains_key("lib");
@@ -344,29 +344,24 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     if loads && let Some(state) = load_state(app, &app.page_key(route)) {
         return (state, None);
     }
-    let mut header = None;
     let page = match kind {
-        "home" => home(app),
-        "album" | "playlist" | "liked" | "songs" => detail(app, kind).map(|(body, head)| {
-            header = Some(head);
-            body
-        }),
+        "home" => home(app).map(|p| (p, None)),
+        "album" | "playlist" | "liked" | "songs" => detail(app, kind),
         "artist" => artist(app),
-        "discography" => discography(app).map(centered),
-        "search" | "genres" => search(app, arg).map(centered),
-        "albums" | "artists" => Some(centered(library(app, kind, arg))),
-        "genre" => Some(genre(app, arg)),
-        "folders" | "folder" | "radio" => Some(centered(folders(app))),
+        "discography" => discography(app),
+        "search" | "genres" => search(app, arg).map(|p| (centered(p), None)),
+        "albums" | "artists" => Some((centered(library(app, kind, arg)), None)),
+        "genre" => Some((genre(app, arg), None)),
+        "folders" | "folder" | "radio" => Some((centered(folders(app)), None)),
         "lyrics" => Some(lyrics(app)),
-        "settings" => Some(settings(app)),
+        "settings" => Some((settings(app), None)),
         "profile" => profile(app),
-        _ => Some(note("This page does not exist.", 14.0, 40)),
+        _ => Some((note("This page does not exist.", 14.0, 40), None)),
     };
     if page.is_some() && app.covers.wait && !is_plain && app.covers.loading() {
         return (skeleton(app, route), None);
     }
-    let page = page.unwrap_or_else(|| Space::new().into());
-    (page, sticky(app, header))
+    page.unwrap_or_else(|| (Space::new().into(), None))
 }
 
 fn home_tiles(app: &App) -> (usize, Size, f32) {
@@ -382,29 +377,6 @@ fn home_tiles(app: &App) -> (usize, Size, f32) {
     (columns, Size::new(width(gap), height), gap)
 }
 
-type Tile<'a> = (&'a str, Option<&'a str>, String);
-
-fn home_tile<'a>(app: &'a App, (name, id, route): Tile<'a>, size: Size) -> El<'a> {
-    let height = size.height;
-    let (text_size, play_size, gap) = either(height > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
-    let art = id.map_or_else(|| liked_art(height), |id| cover(app, id, height, false));
-    let name = ell(name, size.width - height - 56.0, text_size, Bold);
-    let idle = either(app.menu_on(&route), 0.2, 0.1);
-    let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
-    let open = Message::Nav(route.clone());
-    let body = press(across![gap; art, name], 0, style, open);
-    let body = body.width(size.width).height(height).clip(true);
-    let shown = app.playing && app.source.page == route;
-    let (tag, menu) = (format!("tile:{route}"), Message::LibraryMenu(route.clone()));
-    let play = move |alpha| {
-        let play = container(play_btn(app, play_size, &route, alpha));
-        let play = play.align_right(Fill).center_y(height);
-        play.padding([0, 8]).into()
-    };
-    let body = mouse_area(stack![body, rise(shown, play)]).on_right_press(menu);
-    track_hover(body, tag).into()
-}
-
 fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let home = app.data::<Home>("home")?;
     let (recent, playlists) = (&home[0], playlists(app));
@@ -414,7 +386,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let recents = recent.iter();
     let recents = recents.map(|a| (&*a.name, Some(&*a.cover), format!("album:{}", a.id)));
     let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
-    let tiles: Vec<Tile> = tiles.collect();
+    let tiles: Vec<_> = tiles.collect();
     let hot = app.hover.as_deref().and_then(|h| h.strip_prefix("tile:"));
     let first = recent.first().map_or(GREY, |a| head_color(app, &a.cover));
     let color = match tiles.iter().find(|(.., route)| Some(route.as_str()) == hot) {
@@ -423,7 +395,25 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     };
     let (per_line, size, gap) = home_tiles(app);
     let line_count = tiles.len().div_ceil(per_line);
-    let mut tiles = tiles.into_iter().map(|tile| home_tile(app, tile, size));
+    let tile = |(name, id, route): (&'a str, Option<&'a str>, String)| {
+        let h = size.height;
+        let (text_size, play_size, g) = either(h > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
+        let art = id.map_or_else(|| liked_art(h), |id| cover(app, id, h, false));
+        let name = ell(name, size.width - h - 56.0, text_size, Bold);
+        let idle = either(app.menu_on(&route), 0.2, 0.1);
+        let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
+        let body = press(across![g; art, name], 0, style, Message::Nav(route.clone()));
+        let body = body.width(size.width).height(h).clip(true);
+        let shown = app.playing && app.source.page == route;
+        let (tag, menu) = (format!("tile:{route}"), Message::LibraryMenu(route.clone()));
+        let play = move |alpha| {
+            let play = container(play_btn(app, play_size, &route, alpha));
+            play.align_right(Fill).center_y(h).padding([0, 8]).into()
+        };
+        let body = mouse_area(stack![body, rise(shown, play)]).on_right_press(menu);
+        track_hover(body, tag).into()
+    };
+    let mut tiles = tiles.into_iter().map(tile);
     let lines = (0..line_count).map(|_| {
         let line = Row::with_children(tiles.by_ref().take(per_line));
         line.spacing(gap).into()
@@ -464,13 +454,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     Some(fade(top, 256.0, body.padding([PAD, 16.0])))
 }
 
-fn initial(name: &str) -> (char, Color) {
-    let first = name.chars().next().map_or('?', |c| c.to_ascii_uppercase());
-    (first, theme::hue(first as usize))
-}
-
 pub fn avatar<'a>(name: &str, size: f32) -> Container<'a, Message> {
-    let (first, color) = initial(name);
+    let first = name.chars().next().map_or('?', |c| c.to_ascii_uppercase());
     let avatar = container(bold(first, size * 0.42).color(BG).center()).center(size);
-    avatar.style(fill(color, size / 2.0))
+    avatar.style(fill(theme::hue(first as usize), size / 2.0))
 }

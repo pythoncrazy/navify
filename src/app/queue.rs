@@ -12,8 +12,8 @@ impl<'a, T> Rows<'a, T> {
         self.len() == 0
     }
     pub fn get(&self, i: usize) -> Option<&'a T> {
-        let row = self.1.map_or(Some(i), |o| Some(*o.get(i)? as usize));
-        self.0.get(row?)
+        self.0
+            .get(self.1.map_or(Some(i), |o| Some(*o.get(i)? as usize))?)
     }
     pub fn at(&self, i: usize) -> &'a T {
         self.get(i).expect("row in view")
@@ -40,10 +40,8 @@ pub struct Source {
 
 impl Source {
     pub(super) fn new(name: impl Into<String>, page: &str) -> Self {
-        Self {
-            name: name.into(),
-            page: page.into(),
-        }
+        let (name, page) = (name.into(), page.into());
+        Self { name, page }
     }
 }
 
@@ -125,8 +123,7 @@ impl Queue {
     pub(super) fn insert(&mut self, at: usize, songs: Vec<Song>) -> std::ops::Range<usize> {
         let added = songs.len();
         if self.is_empty() {
-            let page: AnyData = Arc::new(songs);
-            (self.page, self.order) = (Some(page), None);
+            (self.page, self.order) = (Some(Arc::new(songs) as AnyData), None);
             return 0..added;
         }
         let start = self.base().len() + self.added.len();
@@ -177,8 +174,7 @@ impl Queue {
             after.for_each(|other| *other -= 1);
         }
         self.index -= usize::from(place < self.index);
-        let base = self.base().len();
-        let row = self.order().remove(at) as usize;
+        let (base, row) = (self.base().len(), self.order().remove(at) as usize);
         if row >= base {
             Arc::make_mut(&mut self.added).swap_remove(row - base);
             let (row, last) = (row32(row), row32(base + self.added.len()));
@@ -207,12 +203,10 @@ impl Queue {
         }
     }
     pub(crate) fn is_row(&self, rows: &Rows<'_, Song>, n: usize) -> bool {
-        let at = self.real_at(self.index);
-        let Some(song) = rows.get(n) else {
+        let (at, Some(song)) = (self.real_at(self.index), rows.get(n)) else {
             return false;
         };
-        let base = std::ptr::eq(rows.0, self.base());
-        if base && self.row(at).is_some_and(|row| row < rows.0.len()) {
+        if std::ptr::eq(rows.0, self.base()) && self.row(at).is_some_and(|r| r < rows.0.len()) {
             return std::ptr::eq(song, &self[at]);
         }
         let same = |s: &&Song| s.id == song.id;
@@ -255,8 +249,9 @@ impl App {
     }
 
     pub(crate) fn next_index(&self, manual: bool) -> Option<usize> {
-        let next = self.queue.index + usize::from(manual || self.repeat < 2);
-        let wrap = (self.repeat > 0).then_some(0);
+        let repeat = self.cfg.settings.repeat;
+        let next = self.queue.index + usize::from(manual || repeat < 2);
+        let wrap = (repeat > 0).then_some(0);
         let in_queue = |i: &usize| *i < self.queue.len();
         Some(next).filter(in_queue).or(wrap.filter(in_queue))
     }
@@ -271,7 +266,7 @@ impl App {
     }
 
     pub fn repeat(&mut self) {
-        self.repeat = (self.repeat + 1) % 3;
+        self.cfg.settings.repeat = (self.cfg.settings.repeat + 1) % 3;
         self.queue_next_refresh();
     }
 
@@ -279,8 +274,7 @@ impl App {
         self.queue_drag = None;
         self.queue.toggle_shuffle();
         self.queue_next_refresh();
-        let filled = !self.queue.is_empty();
-        filled.then(|| self.save_later()).flatten()
+        (!self.queue.is_empty()).then(|| self.save_later())?
     }
 
     pub(super) fn kept(&self) -> impl Fn(&Song) -> bool + use<> {
@@ -296,9 +290,7 @@ impl App {
 
     pub(crate) fn add_to_queue(&mut self, mut songs: Vec<Song>, next: bool) -> Effect {
         (self.queue_drag, self.menu) = (None, None);
-        if songs.is_empty() {
-            return None;
-        }
+        (!songs.is_empty()).then_some(())?;
         songs.retain(self.kept());
         if songs.is_empty() {
             return Some(self.toast("The queue filter removed all the songs."));
@@ -308,20 +300,10 @@ impl App {
         batch![edited, self.about(), self.toast("Added to queue")]
     }
 
-    pub(super) fn remove_from_queue(&mut self, i: usize) -> Effect {
-        (self.queue_drag, self.menu) = (None, None);
-        if i >= self.queue.len() || i == self.queue.index {
-            return None;
-        }
-        self.queue.remove(i);
-        self.queue_edited()
-    }
-
     pub(super) fn drop_queue_row(&mut self) -> Effect {
         let (from, to) = self.queue_drag.take()?;
-        if from == to || from.min(to) <= self.queue.index || from.max(to) >= self.queue.len() {
-            return None;
-        }
+        let ok = from != to && from.min(to) > self.queue.index && from.max(to) < self.queue.len();
+        ok.then_some(())?;
         self.queue.move_song(from, to);
         self.queue_edited()
     }
@@ -334,15 +316,13 @@ impl App {
     }
 
     pub(super) fn reset_queue(&mut self) {
-        self.queue = Queue {
-            shuffle: self.queue.shuffle.as_ref().map(|_| Vec::new()),
-            ..Default::default()
-        };
+        let shuffle = self.queue.shuffle.as_ref().map(|_| Vec::new());
+        (self.queue, self.queue_rest) = (Queue::default(), None);
+        self.queue.shuffle = shuffle;
         (self.position, self.queue_y, self.source, self.queue_drag) = Default::default();
-        self.queue_rest = None;
     }
 
-    fn queue_edited(&mut self) -> Effect {
+    pub(super) fn queue_edited(&mut self) -> Effect {
         if self.play_stop.is_some() {
             self.replace_play();
         }
@@ -357,8 +337,7 @@ impl App {
         if !self.cfg.settings.queue_sync {
             return covers;
         }
-        self.saving.dirty = true;
-        self.saving.seq += 1;
+        (self.saving.dirty, self.saving.seq) = (true, self.saving.seq + 1);
         let seq = self.saving.seq;
         let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue()).flatten());
         let save = stoppable(later(SAVE_WAIT, save), &mut self.saving.timer);
@@ -366,16 +345,14 @@ impl App {
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
-        let server = self.session.as_ref().map(|s| s.server.id.clone());
-        let lock = self.saving.locks.entry(server.unwrap_or_default());
-        lock.or_default().clone()
+        let id = self.session.as_ref().map(|s| s.server.id.clone());
+        let lock = self.saving.locks.entry(id.unwrap_or_default()).or_default();
+        lock.clone()
     }
 
     pub(super) fn save_queue(&mut self) -> Effect {
         self.saving.timer = None;
-        if !self.cfg.settings.queue_sync || !self.loaded && !self.saving.dirty {
-            return None;
-        }
+        (self.cfg.settings.queue_sync && (self.loaded || self.saving.dirty)).then_some(())?;
         self.saving.seq += 1;
         let (seq, lock) = (self.saving.seq, self.save_lock());
         let (queue, index) = (self.queue.clone(), self.queue.real_at(self.queue.index));
@@ -397,9 +374,7 @@ impl App {
     }
 
     pub(super) fn restore(&mut self) -> Effect {
-        if !self.cfg.settings.queue_sync {
-            return None;
-        }
+        self.cfg.settings.queue_sync.then_some(())?;
         let (seq, lock) = (self.play_seq, self.save_lock());
         let load = |s: Session| async move {
             let _saved = lock.lock().await;
@@ -418,9 +393,7 @@ impl App {
                 Ok(saved) => saved,
                 Err(e) => return Some(a.toast(&format!("{fail} {e:#}"))),
             };
-            if seq != a.play_seq || !a.cfg.settings.queue_sync {
-                return None;
-            }
+            (seq == a.play_seq && a.cfg.settings.queue_sync).then_some(())?;
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {
                 let shuffled = a.queue.shuffled();
                 (a.queue, a.position) = (songs.into(), position as f32 / 1000.0);
@@ -429,21 +402,11 @@ impl App {
                 let saved = order.filter(|saved| saved.hash == hash).unwrap_or_default();
                 (a.source.page, a.source.name) = (saved.page, saved.name);
                 if shuffled {
-                    let found = Some(saved.order).filter(|order| order.len() == n);
-                    let found = found.and_then(|order| {
-                        let mut seen = vec![false; n];
-                        let mut at = None;
-                        for (i, &row) in order.iter().enumerate() {
-                            let row = row as usize;
-                            if std::mem::replace(seen.get_mut(row)?, true) {
-                                return None;
-                            }
-                            if row == index {
-                                at = Some(i);
-                            }
-                        }
-                        Some((at?, order))
-                    });
+                    let mut sorted = saved.order.clone();
+                    sorted.sort_unstable();
+                    let ok = sorted.into_iter().eq(0..row32(n));
+                    let at = ok.then(|| saved.order.iter().position(|&r| r as usize == index));
+                    let found = at.flatten().map(|at| (at, saved.order));
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
                     (a.queue.index, a.queue.shuffle) = (at, Some(order));
                 }

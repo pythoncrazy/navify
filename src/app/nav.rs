@@ -28,12 +28,6 @@ impl History {
         at.filter(|&at| at < self.routes.len())
     }
 
-    fn push(&mut self, route: String) {
-        self.routes.truncate(self.at + 1);
-        self.routes.push(route);
-        self.at = self.routes.len() - 1;
-    }
-
     pub(super) fn remove(&mut self, route: &str) {
         let forward = self.routes.split_off(self.at + 1);
         self.routes.retain(|shown| shown != route);
@@ -63,14 +57,15 @@ impl App {
         if route == self.route {
             return self.set_full(false);
         }
-        self.history.push(route);
+        self.history.routes.truncate(self.history.at + 1);
+        self.history.routes.push(route);
+        self.history.at = self.history.routes.len() - 1;
         self.show()
     }
 
     pub(super) fn show(&mut self) -> Effect {
-        self.search.stop = Default::default();
+        (self.search.stop, self.recording, self.menu, self.headers) = Default::default();
         self.pages.stop_words();
-        self.recording = None;
         let route = self.history.routes[self.history.at].clone();
         self.warm.aim.take_if(|aim| *aim != route);
         if self.warm.timer.is_some() && self.warm.opened.as_ref().is_none_or(|o| o.0 != route) {
@@ -85,36 +80,31 @@ impl App {
             self.scrolls.remove(&self.route);
         }
         (self.route, self.search.page, self.search.songs) = (route.clone(), None, None);
-        self.covers.wait = false;
+        (self.covers.wait, self.pages.seed) = (false, None);
         if !self.covers.failed.is_empty() {
             self.covers.failed.clear();
             self.covers.shown.clear();
         }
         self.panel = either(self.panel == panel::ADD, 0, self.panel);
-        self.menu = None;
         self.selection.clear();
         self.hover
             .take_if(|h| !h.starts_with("lib") && h != "queue" && h != "search");
         (self.artist.popular_all, self.artist.chip) = (false, 0);
-        if !route.starts_with("discography:") {
-            self.artist.order.take();
-        }
-        self.headers.take();
+        let disc = route.starts_with("discography:");
+        self.artist.order.get_mut().take_if(|_| !disc);
         let query = route.strip_prefix("search:").unwrap_or("");
         if self.search.text.trim() != query {
             self.search.text = query.into();
         }
-        self.pages.seed = None;
         let pages = self.request_all(self.page_keys());
         let key = self.key_of(&route);
         self.pages.seed = self.seed(&key).map(|page| (key, page));
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
-        let window = self.set_full(false);
-        let near = self.load_near();
-        let system = || Task::batch([scan_devices(), self.cache_size(None)]);
-        let system = (route == "settings").then(system);
-        batch![pages, window, near, scroll, system, self.trim_later()]
+        let (window, near) = (self.set_full(false), self.load_near());
+        let sys = || Task::batch([scan_devices(), self.cache_size(None)]);
+        let sys = (route == "settings").then(sys);
+        batch![pages, window, near, scroll, sys, self.trim_later()]
     }
 
     pub(crate) fn scrolled(&mut self, offset: f32, height: f32) -> Effect {
@@ -176,9 +166,7 @@ impl App {
         let wait = !submit && !query.is_empty() && !known;
         let run = move |a: &mut App| {
             let (finder, quick) = (a.search.songs.as_ref(), a.search.quick.as_ref());
-            if [Some(&a.search.text), finder, quick][i] != Some(&text) {
-                return None;
-            }
+            ([Some(&a.search.text), finder, quick][i] == Some(&text)).then_some(())?;
             a.search.stop[i] = None;
             match i {
                 0 => a.search(text),
@@ -208,9 +196,7 @@ impl App {
         let now = self.request_all(page.into_iter().chain(parts.into_iter().flatten()));
         let banner = self.banner_of(&route);
         let rest = move |a: &mut App| {
-            if a.warm.aim.as_ref() != Some(&route) {
-                return None;
-            }
+            (a.warm.aim.as_ref() == Some(&route)).then_some(())?;
             let page = in_index.then(|| key.clone());
             let pages = a.request_all(banner.clone().into_iter().chain(page));
             let cover = cover.as_deref();

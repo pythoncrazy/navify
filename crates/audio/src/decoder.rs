@@ -6,8 +6,6 @@ use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::{AudioDecoder, well_known::*};
 use symphonia::core::errors::{Error, Result};
 use symphonia::core::formats::{TrackType, well_known::FORMAT_ID_ISOMP4};
-use symphonia::core::packet::Packet;
-use symphonia::core::units::Timestamp;
 
 const OPUS_RATE: i32 = 48_000;
 const OPUS_MAX_FRAMES: usize = 5760;
@@ -85,11 +83,9 @@ impl Codec {
 
     pub fn reset(&mut self) {
         match &mut self.decoder {
-            Decoder::Opus(decoder, _) => {
-                **decoder = OpusDecoder::new(OPUS_RATE, 2).expect("a valid Opus format");
-            }
+            Decoder::Opus(d, _) => **d = OpusDecoder::new(OPUS_RATE, 2).expect("valid Opus"),
+            Decoder::Other(d) => d.reset(),
             Decoder::WideFlac => {}
-            Decoder::Other(decoder) => decoder.reset(),
         }
     }
 
@@ -131,12 +127,12 @@ impl Codec {
                 if self.weights == [[1.0, 0.0], [0.0, 1.0]] {
                     pcm.extend_from_slice(&self.samples);
                 } else {
-                    pcm.extend(self.samples.chunks_exact(count).flat_map(|frame| {
-                        [0, 1].map(|side| {
-                            let parts = frame.iter().zip(&self.weights);
-                            parts.map(|(s, weight)| s * weight[side]).sum::<f32>()
-                        })
-                    }));
+                    for frame in self.samples.chunks_exact(count) {
+                        let pair = frame.iter().zip(&self.weights);
+                        pcm.extend(
+                            pair.fold([0.0; 2], |[l, r], (s, w)| [l + s * w[0], r + s * w[1]]),
+                        );
+                    }
                 }
             }
         }

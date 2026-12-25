@@ -1,6 +1,10 @@
+use std::collections::VecDeque;
 use std::error::Error;
+use std::io::{ErrorKind, Seek, SeekFrom};
+use std::mem::{replace, take};
+use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
@@ -8,7 +12,8 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use reqwest::{Client, Url};
 use symphonia::core::formats::FormatReader;
-use symphonia::core::units::TimeBase;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{TimeBase, Timestamp};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
@@ -22,18 +27,62 @@ mod net;
 mod ogg;
 mod output;
 mod preload;
-mod shared;
 mod source;
 
-use {
-    decoder::*, engine::*, flac::*, mixer::*, net::*, ogg::*, output::*, preload::*, shared::*,
-    source::*,
-};
+use {decoder::*, engine::*, flac::*, mixer::*, net::*, ogg::*, output::*, preload::*, source::*};
 pub use {mixer::render, net::net_error};
 
 type Io = (Handle, Client);
 type Res<T> = Result<T, Box<dyn Error>>;
 type Events = UnboundedSender<(u64, Event)>;
+const NEVER: u64 = u64::MAX;
+
+#[derive(Default)]
+struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+    fn set(&self, value: f32) {
+        self.0.store(value.to_bits(), Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    volume: AtomicF32,
+    crossfade: AtomicF32,
+    pos: AtomicF32,
+    pos_base: AtomicU64,
+    paused: AtomicBool,
+    suspending: AtomicBool,
+    broken: AtomicBool,
+    rate: AtomicU32,
+    heard: AtomicU64,
+    read: AtomicU64,
+    lag: AtomicU64,
+    flush_to: AtomicU64,
+    next_event: AtomicU64,
+    handled_play: AtomicU64,
+}
+
+impl Shared {
+    fn now(&self) -> f32 {
+        self.pos_at(self.heard.load(Relaxed), self.rate.load(Relaxed).max(1))
+    }
+    fn pos_at(&self, samples: u64, rate: u32) -> f32 {
+        let ahead = samples.saturating_sub(self.pos_base.load(Relaxed));
+        self.pos.get() + ahead as f32 / 2.0 / rate as f32
+    }
+    fn set_pos(&self, secs: f32, base: u64) {
+        self.pos_base.store(base, Relaxed);
+        self.pos.set(secs);
+    }
+    fn hold_pos(&self, secs: f32) {
+        self.set_pos(secs, NEVER);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
@@ -56,20 +105,20 @@ pub enum Event {
 
 pub fn devices() -> Result<Vec<(String, String)>, String> {
     let mut counts = std::collections::HashMap::new();
-    cpal::default_host()
+    let mut out = Vec::new();
+    for d in cpal::default_host()
         .output_devices()
         .map_err(|e| e.to_string())?
-        .map(|device| {
-            let id = device.id().map_err(|e| e.to_string())?;
-            let name = device.to_string();
-            let count = counts.entry(name.clone());
-            let name = match count.and_modify(|n| *n += 1).or_insert(1) {
-                1 => name,
-                n => format!("{name} ({n})"),
-            };
-            Ok((id.to_string(), name))
-        })
-        .collect()
+    {
+        let (id, name) = (d.id().map_err(|e| e.to_string())?, d.to_string());
+        let n = counts.entry(name.clone()).and_modify(|n| *n += 1);
+        let name = match *n.or_insert(1) {
+            1 => name,
+            n => format!("{name} ({n})"),
+        };
+        out.push((id.to_string(), name));
+    }
+    Ok(out)
 }
 
 pub fn trim() {
@@ -96,23 +145,36 @@ impl Drop for Player {
 
 impl Player {
     pub fn new(rt: Handle, http: Client) -> (Player, UnboundedReceiver<(u64, Event)>) {
-        let (commands, command_receiver) = channel();
-        let (events, event_receiver) = unbounded_channel();
-        let (turns, turn_receiver) = watch::channel(Turn::default());
+        let ((commands, rx), (events, event_rx)) = (channel(), unbounded_channel());
+        let (turns, turn_rx) = watch::channel(Turn::default());
         let shared = Arc::new(Shared::default());
         shared.volume.set(1.0);
         shared.next_event.store(NEVER, Relaxed);
-        let (io, engine_shared) = ((rt, http), shared.clone());
+        let s = shared.clone();
         let engine = thread::spawn(move || {
-            Engine::new(command_receiver, events, engine_shared, io, turn_receiver).run();
+            let (turn, device, mixer, paused, marks) = Default::default();
+            Engine {
+                commands: rx,
+                events,
+                shared: s,
+                io: (rt, http),
+                turns: turn_rx,
+                turn,
+                device,
+                mixer,
+                paused,
+                marks,
+            }
+            .run()
         });
+        let engine = engine.thread().clone();
         let player = Player {
             commands,
             shared,
-            engine: engine.thread().clone(),
+            engine,
             turns,
         };
-        (player, event_receiver)
+        (player, event_rx)
     }
 
     fn next_play(&self) -> Turn {
@@ -120,76 +182,60 @@ impl Player {
         self.turns.send_replace(Turn { play, seek: 0 });
         Turn { play, seek: 0 }
     }
-
     fn send(&self, command: Command) {
         self.commands.send(command).expect("the audio engine runs");
         self.engine.unpark();
     }
-
     pub fn play(&self, track: Track, at: f32) {
-        let at = at.max(0.0);
-        let turn = self.next_play();
+        let (at, turn) = (at.max(0.0), self.next_play());
         self.shared.hold_pos(at);
         self.shared.paused.store(false, Relaxed);
         self.send(Command::Play { track, at, turn });
     }
-
     pub async fn shutdown(self) {
         let turns = self.turns.clone();
         drop(self);
         turns.closed().await;
     }
-
-    pub fn plays(&self) -> u64 {
-        self.turns.borrow().play
-    }
-
-    pub fn warm(&self, track: Track, at: f32) {
-        self.send(Command::Warm(track, at.max(0.0)));
-    }
-
-    pub fn queue_next(&self, track: Option<Track>) {
-        self.send(Command::Next(track));
-    }
-
-    pub fn set_paused(&self, paused: bool) {
-        self.shared.paused.store(paused, Relaxed);
-        self.engine.unpark();
-    }
-
     pub fn seek(&self, secs: f32) {
         let secs = secs.max(0.0);
         self.turns.send_modify(|turn| turn.seek += 1);
         self.shared.hold_pos(secs);
-        let turn = *self.turns.borrow();
-        self.send(Command::Seek(secs, turn));
+        self.send(Command::Seek(secs, *self.turns.borrow()));
     }
 
+    pub fn plays(&self) -> u64 {
+        self.turns.borrow().play
+    }
+    pub fn warm(&self, track: Track, at: f32) {
+        self.send(Command::Warm(track, at.max(0.0)));
+    }
+    pub fn queue_next(&self, track: Option<Track>) {
+        self.send(Command::Next(track));
+    }
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Relaxed);
+        self.engine.unpark();
+    }
     pub fn stop(&self) {
         self.next_play();
         self.send(Command::Stop);
     }
-
     pub fn set_gain(&self, gain: f32) {
         self.send(Command::Gain(gain));
     }
-
     pub fn set_device(&self, id: &str) {
         self.send(Command::Device(id.to_string()));
     }
-
     pub fn set_volume(&self, volume: f32) {
         self.shared.volume.set(volume.clamp(0.0, 1.0));
     }
-
     pub fn set_crossfade(&self, secs: f32) {
         self.shared.crossfade.set(secs.max(0.0));
     }
-
     pub fn position(&self) -> f32 {
         self.shared.now()
     }
-
     pub fn clock(&self) -> impl Fn() -> f32 + use<> {
         let shared = self.shared.clone();
         move || shared.now()

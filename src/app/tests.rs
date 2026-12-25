@@ -172,7 +172,10 @@ fn loaded(a: &mut App, key: &str, page: impl Any + Send + Sync) {
 }
 
 fn loaded_at(a: &mut App, key: &str, offset: usize, page: impl Any + Send + Sync) {
-    drop(a.update(Message::Loaded(key.into(), offset, Ok(Arc::new(page)))));
+    let (key, page) = (key.to_owned(), Mutex::new(Some(Arc::new(page) as AnyData)));
+    drop(a.update(task(move |a| {
+        a.page_loaded(key.clone(), offset, Ok(page.lock().expect("page").take()?))
+    })));
 }
 
 fn send<const N: usize>(a: &mut App, messages: [Message; N]) -> &App {

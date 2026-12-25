@@ -90,19 +90,20 @@ fn assert_passes_through(data: &[u8]) {
 }
 
 #[test]
-fn a_short_first_read_keeps_the_mp4_head() {
-    let net = Net::new(AHEAD);
-    let mut buffer = net.buffer();
-    (buffer.len, buffer.probed) = (Some(12), Some(Vec::new()));
-    buffer.data = b"\0\0\0\x0c".to_vec();
-    drop(buffer);
-    let mut http = reader(net.clone(), 0);
-    let mut out = [0; 12];
-    assert_eq!(http.read(&mut out).expect("read"), 4);
-    net.buffer().data.extend(b"ftypM4A ");
-    assert_eq!(http.read(&mut out).expect("read"), 8);
-    let head = net.buffer().probed.clone();
-    assert_eq!(head.as_deref(), Some(&b"\0\0\0\x0cftypM4A "[..]));
+fn mp4_edit_scans_buffer_data_and_tail() {
+    let mut elst = b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01".to_vec();
+    elst.extend(2000u32.to_be_bytes());
+    elst.extend(1024u32.to_be_bytes());
+    elst.extend([0; 4]);
+    let mut mvhd = b"\0\0\0\x6cmvhd\0\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+    mvhd.extend(1000u32.to_be_bytes());
+    let mut buffer = Buffer::default();
+    (buffer.data, buffer.tail) = (mvhd, Some(elst));
+    assert_eq!(mp4_edit(&buffer, 48_000.0, 120_000), Some((1024, 97_024)));
+    let mut itunes = b"iTunSMPB\0\0\0\x58data\0\0\0\x01\0\0\0\0".to_vec();
+    itunes.extend(b" 00000000 00000400 00000340 000000000001D4C0 00000000 00000000");
+    buffer.tail = Some(itunes);
+    assert_eq!(mp4_edit(&buffer, 48_000.0, 122_000), Some((1024, 121_024)));
 }
 
 #[test]
@@ -367,25 +368,44 @@ fn a_second_matroska_seek_before_a_read_finds_its_time() {
     assert!(read(&mut twice) == read(&mut open(10.0)));
 }
 
+type EngineRig = (
+    Sender<engine::Command>,
+    UnboundedReceiver<(u64, Event)>,
+    watch::Sender<Turn>,
+    Arc<Shared>,
+    engine::Engine,
+);
+
+fn make_engine(io: Io) -> EngineRig {
+    let ((commands, rx), (events, event_rx)) = (channel(), unbounded_channel());
+    let (turns, turn_rx) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let (turn, device, mixer, paused, marks) = Default::default();
+    let (s, e) = (
+        shared.clone(),
+        engine::Engine {
+            commands: rx,
+            events,
+            shared,
+            io,
+            turns: turn_rx,
+            turn,
+            device,
+            mixer,
+            paused,
+            marks,
+        },
+    );
+    (commands, event_rx, turns, s, e)
+}
+
 #[tokio::test]
 async fn old_audio_does_not_undo_a_new_seek() {
-    let (_commands, receiver) = std::sync::mpsc::channel();
-    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
-    let (turns, turn_receiver) = watch::channel(Turn::default());
-    let shared = Arc::new(Shared::default());
-    let mut engine = engine::Engine::new(
-        receiver,
-        events,
-        shared.clone(),
-        (Handle::current(), common::client()),
-        turn_receiver,
-    );
-    let mark = engine::Mark {
-        at: 4_000,
-        pos: Some(2.997),
-        event: None,
-    };
-    engine.marks.push_back(mark);
+    let (_commands, _events, turns, shared, mut engine) =
+        make_engine((Handle::current(), common::client()));
+    engine
+        .marks
+        .push_back(engine::Mark(4_000, Some(2.997), None));
     shared.rate.store(48_000, Relaxed);
     shared.heard.store(4_000, Relaxed);
     shared.hold_pos(7.997);
@@ -400,20 +420,13 @@ fn a_new_next_song_keeps_the_audio_that_the_device_did_not_read() {
     let url = common::proxy(move |req| common::part(&wav, req));
     let (rt, io) = network();
     let _runtime = rt.enter();
-    let (commands, receiver) = std::sync::mpsc::channel();
-    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
-    let (_turns, turn_receiver) = watch::channel(Turn::default());
-    let shared = Arc::new(Shared::default());
-    let mut engine =
-        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let (commands, _events, _turns, shared, mut engine) = make_engine(io.clone());
     let track = song(url);
     let source = Source::open(track.clone(), &io, 0.0, Net::new(AHEAD)).expect("open");
     (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
-    engine.marks.push_back(engine::Mark {
-        at: 120_000,
-        pos: None,
-        event: Some(Event::Ended),
-    });
+    engine
+        .marks
+        .push_back(engine::Mark(120_000, None, Some(Event::Ended)));
     shared.rate.store(48_000, Relaxed);
     shared.set_pos(59.4, 0);
     shared.lag.store(24_000, Relaxed);
@@ -646,20 +659,52 @@ fn an_ogg_file_with_a_bad_last_granule_has_no_length() {
     assert_eq!(ogg.tracks()[0].num_frames, None);
 }
 
+fn flac_packet(head: &[u8], bits: &str) -> Vec<u8> {
+    let padded = format!("{bits}{}", "0".repeat((8 - bits.len() % 8) % 8));
+    let bytes = padded.as_bytes().chunks(8).map(|byte| {
+        let byte = std::str::from_utf8(byte).expect("binary digits");
+        u8::from_str_radix(byte, 2).expect("a byte")
+    });
+    head.iter().copied().chain(bytes).collect()
+}
+
 #[test]
 fn a_wide_flac_frame_with_samples_out_of_range_is_damaged() {
     let (high, weight) = (i32::MAX, i16::MAX);
     let lpc = format!("01000000{high:032b}111100000{weight:016b}000000111100000");
     let bits = format!("{lpc}00000000{:032b}", 0);
-    let bytes = bits.as_bytes().chunks(8).map(|byte| {
-        let byte = std::str::from_utf8(byte).expect("binary digits");
-        u8::from_str_radix(byte, 2).expect("a byte")
-    });
-    let packet: Vec<u8> = [0xff, 0xf8, 0x10, 0x10, 0, 0]
-        .into_iter()
-        .chain(bytes)
-        .collect();
-    assert_eq!(decode_wide(&packet), None);
+    assert_eq!(
+        decode_wide(&flac_packet(&[0xff, 0xf8, 0x10, 0x10, 0, 0], &bits)),
+        None
+    );
+}
+
+#[test]
+fn invalid_wide_flac_subframes_return_none_without_panicking() {
+    let base = [0xff, 0xf8, 0x10, 0x10, 0, 0];
+    let reserved_method = format!("00010010{:032b}110000100000001{:064b}", 0, 0);
+    assert_eq!(decode_wide(&flac_packet(&base, &reserved_method)), None);
+
+    let negative_shift = format!("01000000{:032b}111011111{:015b}000000111100000", 0, 1);
+    assert_eq!(decode_wide(&flac_packet(&base, &negative_shift)), None);
+
+    let high = i32::MAX;
+    let overflow = format!(
+        "01000000{high:032b}111000000{:015b}000000111100000",
+        (1u16 << 14) - 1
+    );
+    assert_eq!(decode_wide(&flac_packet(&base, &overflow)), None);
+
+    let one_frame = [0xff, 0xf8, 0x60, 0x10, 0, 0, 0];
+    let order_too_large = format!("00010100{:064b}", 0);
+    assert_eq!(
+        decode_wide(&flac_packet(&one_frame, &order_too_large)),
+        None
+    );
+
+    let three_frames = [0xff, 0xf8, 0x60, 0x10, 0, 2, 0];
+    let bad_parts = format!("00010010{:032b}0000010000000000", 0);
+    assert_eq!(decode_wide(&flac_packet(&three_frames, &bad_parts)), None);
 }
 
 fn flat_wav(frames: usize, level: i16) -> Vec<u8> {
@@ -818,20 +863,14 @@ fn a_seek_before_the_failed_next_song_keeps_the_old_song() {
     let url = common::proxy(move |req| common::part(&wav, req));
     let (rt, io) = network();
     let _runtime = rt.enter();
-    let (commands, receiver) = std::sync::mpsc::channel();
-    let (events, mut sent) = tokio::sync::mpsc::unbounded_channel();
-    let (_turns, turn_receiver) = watch::channel(Turn::default());
-    let shared = Arc::new(Shared::default());
-    let mut engine =
-        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let (commands, mut sent, _turns, shared, mut engine) = make_engine(io.clone());
     let track = song(url);
     let source = Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("open");
     (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
-    engine.marks.push_back(engine::Mark {
-        at: 120_000,
-        pos: None,
-        event: Some(Event::Failed("bad".into(), "down".into())),
-    });
+    let fail = Event::Failed("bad".into(), "down".into());
+    engine
+        .marks
+        .push_back(engine::Mark(120_000, None, Some(fail)));
     shared.rate.store(48_000, Relaxed);
     let seek = engine::Command::Seek(0.5, Turn { play: 0, seek: 1 });
     commands.send(seek).expect("send");
@@ -1087,19 +1126,13 @@ fn report_drops_previous_after_the_transition_mark() {
     let url = common::proxy(move |req| common::part(&wav, req));
     let (rt, io) = network();
     let _runtime = rt.enter();
-    let (_commands, receiver) = std::sync::mpsc::channel();
-    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
-    let (_turns, turn_receiver) = watch::channel(Turn::default());
-    let shared = Arc::new(Shared::default());
-    let mut engine =
-        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let (_commands, _events, _turns, shared, mut engine) = make_engine(io.clone());
     let source = Source::open(song(url), &io, 0.0, Net::new(AHEAD)).expect("open");
     engine.mixer.previous = Some(source);
-    engine.marks.push_back(engine::Mark {
-        at: 10_000,
-        pos: None,
-        event: Some(Event::Started("next".into())),
-    });
+    let next = Event::Started("next".into());
+    engine
+        .marks
+        .push_back(engine::Mark(10_000, None, Some(next)));
     shared.heard.store(5_000, Relaxed);
     engine.report();
     assert!(engine.mixer.previous.is_some());

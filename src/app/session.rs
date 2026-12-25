@@ -87,16 +87,6 @@ impl App {
         })
     }
 
-    pub(super) fn load_extensions(&self) -> Effect {
-        let load = |s: Session| async move { s.extensions().await };
-        self.ask(load, |a, extensions| {
-            let server = &mut a.session.as_mut().expect("a session").server;
-            server.ext = extensions.ok().filter(|ext| server.ext != *ext)?;
-            a.pages.cache.retain(|key, _| !key.starts_with("lyrics:"));
-            batch![a.persist(), a.about()]
-        })
-    }
-
     pub(crate) fn submit_login(&mut self) -> Effect {
         let l = &mut self.login;
         if l.busy {
@@ -154,16 +144,6 @@ impl App {
         batch![reset, self.persist(), self.nav("login".into()), active]
     }
 
-    pub(super) fn use_server(&mut self, id: String) -> Effect {
-        let at = self.cfg.servers.iter().position(|s| s.id == id)?;
-        self.cfg.active = Some(id);
-        let saved = self.persist();
-        let server = self.cfg.servers[at].clone();
-        let reset = self.reset();
-        (self.session, self.login) = (Some(Session::new(server)), Login::default());
-        batch![reset, saved, self.open_session()]
-    }
-
     pub(crate) fn drop_server(&mut self, id: String) -> Task<Message> {
         self.cfg.servers.retain(|s| s.id != id);
         blocking("", move || config::forget(&id))
@@ -172,7 +152,7 @@ impl App {
     pub(super) fn renew_session(&mut self, key: String, sent: Instant) -> Effect {
         self.pages
             .pending
-            .retain(|p| !p.rsplit_once('#').is_some_and(|(k, _)| k == key));
+            .retain(|p| p.rsplit_once('#').map(|x| x.0) != Some(key.as_str()));
         let s = self.session.as_ref()?;
         if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
             return self.refetch(&key);
@@ -212,7 +192,7 @@ impl App {
         self.perform(login, done)
     }
 
-    fn reset(&mut self) -> Effect {
+    pub(super) fn reset(&mut self) -> Effect {
         let save = self.save_queue();
         let halt = self.halt();
         self.window.size.take_if(|_| self.full);
@@ -229,7 +209,7 @@ impl App {
         clear!(
             route, history, scrolls, panel, full, search, selection, hover
         );
-        clear!(menu, modal, held_message, recording, form, last_warning);
+        clear!(menu, modal, held_message, recording, form);
         self.saving.cancel();
         self.replace_play();
         batch![save, halt, unfull, self.lib_top()]

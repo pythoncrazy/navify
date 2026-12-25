@@ -371,15 +371,12 @@ async fn the_speaker_at_volume_zero_brings_back_the_last_volume() {
     }
     ui.simulate([iced::Event::Mouse(ButtonReleased(Left))]);
     ui.into_messages().for_each(|m| drop(a.update(m)));
-    assert_eq!((a.volume, a.cfg.settings.volume), (0.0, 0.0));
+    assert_eq!(a.cfg.settings.volume, 0.0);
     let mut ui = window_ui(&a);
     let muted = ui.find(MUTE.to_string()).expect("muted").bounds();
     click_at(&mut ui, muted.center());
     ui.into_messages().for_each(|m| drop(a.update(m)));
-    assert_eq!(
-        (a.volume, a.cfg.settings.volume, a.muted),
-        (0.6, 0.6, false)
-    );
+    assert_eq!((a.cfg.settings.volume, a.muted), (0.6, false));
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -397,14 +394,9 @@ async fn a_failed_notification_shows_its_error_one_time() {
 
 #[cfg(target_os = "linux")]
 fn media_app(address: &str) -> App {
-    let config = media::PlatformConfig {
-        display_name: "navify",
-        dbus_name: "navify",
-        hwnd: None,
-    };
-    let mut controls = media::MediaControls::new(config).expect("the media controls");
-    let serve = controls.serve(crate::power::tests::channel(address), |_| {});
-    serve.expect("the media controls start");
+    let channel = crate::power::tests::channel(address);
+    let tx = tokio::sync::mpsc::unbounded_channel().0;
+    let controls = media::MediaControls::serve(channel, tx).expect("the media controls start");
     let mut a = test_app();
     a.media = Some(controls);
     a

@@ -7,42 +7,6 @@ const SWATCHES: usize = 16;
 const SATURATIONS: [[f32; 3]; 2] = [[0.35, 1.0, 1.0], [0.0, 0.3, 0.4]];
 const LIGHTS: [[f32; 3]; 3] = [[0.55, 0.74, 1.0], [0.3, 0.5, 0.7], [0.0, 0.26, 0.45]];
 
-struct Group<'a> {
-    count: u32,
-    size: u64,
-    axis: usize,
-    colors: &'a mut [([u8; 3], u32)],
-}
-
-impl<'a> Group<'a> {
-    fn new(colors: &'a mut [([u8; 3], u32)]) -> Self {
-        let span = [0, 1, 2].map(|i| {
-            let values = colors.iter().map(|c| c.0[i]);
-            values.clone().max().unwrap_or(0) - values.min().unwrap_or(0)
-        });
-        Self {
-            count: colors.iter().map(|c| c.1).sum(),
-            size: span.iter().map(|&s| u64::from(s) + 1).product(),
-            axis: (0..3).rev().max_by_key(|&i| span[i]).expect("an axis"),
-            colors,
-        }
-    }
-
-    fn split(self) -> [Self; 2] {
-        let order = [[0, 1, 2], [1, 0, 2], [2, 1, 0]][self.axis];
-        self.colors
-            .sort_unstable_by_key(|c| order.iter().fold(0, |key, &i| key << 5 | u16::from(c.0[i])));
-        let mut seen = 0;
-        let median = self.colors.iter().position(|c| {
-            seen += c.1;
-            seen >= self.count / 2
-        });
-        let end = (median.expect("a median") + 1).min(self.colors.len() - 1);
-        let (low, high) = self.colors.split_at_mut(end);
-        [Self::new(low), Self::new(high)]
-    }
-}
-
 fn hsl(color: [u8; 3]) -> (f32, f32, f32) {
     let [r, g, b] = color.map(|c| f32::from(c << 3) / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
@@ -57,8 +21,8 @@ fn hsl(color: [u8; 3]) -> (f32, f32, f32) {
     (hue * 60.0, saturation, light)
 }
 
-fn chroma(color: [u8; 3]) -> u8 {
-    color.iter().max().expect("a color") - color.iter().min().expect("a color")
+fn chroma(c: [u8; 3]) -> u8 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
 }
 
 fn usable(color: [u8; 3]) -> bool {
@@ -67,47 +31,17 @@ fn usable(color: [u8; 3]) -> bool {
     color.iter().any(|&c| c > 6) && light < 0.95 && !skin
 }
 
-fn swatches(colors: &mut [([u8; 3], u32)]) -> Vec<([u8; 3], f32)> {
-    let mut groups = vec![Group::new(colors)];
-    while groups.len() < SWATCHES {
-        let largest = (0..groups.len()).rev().max_by_key(|&i| groups[i].size);
-        let largest = largest.expect("a group");
-        if groups[largest].colors.len() < 2 {
-            break;
-        }
-        let group = groups.swap_remove(largest);
-        groups.extend(group.split());
-    }
-    let swatches = groups.iter().map(|group| {
-        let mean = [0, 1, 2].map(|i| {
-            let total: u32 = group.colors.iter().map(|c| u32::from(c.0[i]) * c.1).sum();
-            ((total + group.count / 2) / group.count) as u8
-        });
-        (mean, group.count as f32)
-    });
-    swatches.filter(|swatch| usable(swatch.0)).collect()
-}
+type Bins<'a> = &'a mut [([u8; 3], u32)];
 
-fn picks(mut swatches: Vec<([u8; 3], f32)>, area: f32) -> Vec<([u8; 3], f32, f32)> {
-    let most = swatches.iter().map(|swatch| swatch.1).fold(1.0, f32::max);
-    let mut picks = Vec::new();
-    for saturations in &SATURATIONS {
-        for lights in &LIGHTS {
-            let fit = |color| {
-                let (_, s, l) = hsl(color);
-                let inside = |v, range: &[f32; 3]| (range[0]..=range[2]).contains(v);
-                (inside(&s, saturations) && inside(&l, lights))
-                    .then(|| -0.24 * (s - saturations[1]).abs() - 0.52 * (l - lights[1]).abs())
-            };
-            let fits = swatches.iter().enumerate();
-            let fits = fits.filter_map(|(i, s)| Some((i, fit(s.0)? + 0.24 * s.1 / most)));
-            let best = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1));
-            let Some((best, _)) = best else { continue };
-            let (color, count) = swatches.remove(best);
-            picks.push((color, hsl(color).0, count / area));
-        }
-    }
-    picks
+fn group(colors: Bins<'_>) -> (u32, u64, usize, Bins<'_>) {
+    let span = [0, 1, 2].map(|i| {
+        let v = colors.iter().map(|c| c.0[i]);
+        v.clone().max().unwrap_or(0) - v.min().unwrap_or(0)
+    });
+    let count = colors.iter().map(|c| c.1).sum();
+    let size = span.iter().map(|&s| u64::from(s) + 1).product();
+    let axis = (0..3).rev().max_by_key(|&i| span[i]).expect("an axis");
+    (count, size, axis, colors)
 }
 
 pub(super) fn accent(img: &DynamicImage) -> Color {
@@ -116,7 +50,7 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
         false => img.to_rgb8(),
     };
     let area = (pixels.width() * pixels.height()) as f32;
-    let mut counts = vec![0; 1 << 15];
+    let mut counts = vec![0u32; 1 << 15];
     for pixel in pixels.pixels() {
         let [r, g, b] = pixel.0.map(|c| usize::from(c >> 3));
         counts[r << 10 | g << 5 | b] += 1;
@@ -124,21 +58,65 @@ pub(super) fn accent(img: &DynamicImage) -> Color {
     let colors = counts.into_iter().enumerate().filter(|c| c.1 > 0);
     let colors = colors.map(|(i, count)| ([i >> 10, i >> 5, i].map(|c| c as u8 & 31), count));
     let mut colors: Vec<_> = colors.filter(|c| usable(c.0)).collect();
-    let vivid = colors.iter().filter(|(color, _)| {
-        let max = color.iter().max().expect("a color");
-        u32::from(chroma(*color)) * 20 > u32::from(*max) * 3
-    });
-    let vivid: u32 = vivid.map(|c| c.1).sum();
-    if vivid as f32 <= 0.022 * colors.iter().map(|c| c.1).sum::<u32>() as f32 {
+    let (mut vivid, mut total) = (0u32, 0u32);
+    for &(c, n) in &colors {
+        total += n;
+        if u32::from(chroma(c)) * 20 > u32::from(c[0].max(c[1]).max(c[2])) * 3 {
+            vivid += n;
+        }
+    }
+    if vivid as f32 <= 0.022 * total as f32 {
         return GRAY;
     }
-    let picks = picks(swatches(&mut colors), area);
-    let score = |&(color, hue, share): &([u8; 3], f32, f32)| {
-        let near = picks.iter().filter(|&&(_, other, _)| {
-            let distance = (other - hue).abs();
-            distance.min(360.0 - distance) <= 60.0
+    let mut groups = vec![group(&mut colors)];
+    while groups.len() < SWATCHES {
+        let largest = (0..groups.len()).rev().max_by_key(|&i| groups[i].1);
+        let largest = largest.expect("a group");
+        if groups[largest].3.len() < 2 {
+            break;
+        }
+        let (count, _, axis, c) = groups.swap_remove(largest);
+        let order = [[0, 1, 2], [1, 0, 2], [2, 1, 0]][axis];
+        c.sort_unstable_by_key(|c| order.iter().fold(0, |k, &i| k << 5 | u16::from(c.0[i])));
+        let mut seen = 0;
+        let median = c.iter().position(|c| {
+            seen += c.1;
+            seen >= count / 2
         });
-        let family: f32 = near.map(|&(_, _, share)| share).sum();
+        let (low, high) = c.split_at_mut((median.expect("a median") + 1).min(c.len() - 1));
+        groups.extend([group(low), group(high)]);
+    }
+    let swatches = groups.into_iter().map(|(count, _, _, c)| {
+        let color = [0, 1, 2].map(|i| {
+            let total: u32 = c.iter().map(|x| u32::from(x.0[i]) * x.1).sum();
+            ((total + count / 2) / count) as u8
+        });
+        (color, count as f32)
+    });
+    let mut swatches: Vec<_> = swatches.filter(|s| usable(s.0)).collect();
+    let most = swatches.iter().map(|s| s.1).fold(1.0, f32::max);
+    let mut picks = Vec::new();
+    for sat in &SATURATIONS {
+        for light in &LIGHTS {
+            let fit = |color| {
+                let (_, s, l) = hsl(color);
+                let ok = (sat[0]..=sat[2]).contains(&s) && (light[0]..=light[2]).contains(&l);
+                ok.then(|| -0.24 * (s - sat[1]).abs() - 0.52 * (l - light[1]).abs())
+            };
+            let fits = swatches.iter().enumerate();
+            let fits = fits.filter_map(|(i, s)| Some((i, fit(s.0)? + 0.24 * s.1 / most)));
+            if let Some((best, _)) = fits.rev().max_by(|a, b| a.1.total_cmp(&b.1)) {
+                let (color, count) = swatches.remove(best);
+                picks.push((color, hsl(color).0, count / area));
+            }
+        }
+    }
+    let score = |&(color, hue, share): &([u8; 3], f32, f32)| {
+        let near = |&&(_, other, _): &&(_, f32, _)| {
+            let d = (other - hue).abs();
+            d.min(360.0 - d) <= 60.0
+        };
+        let family: f32 = picks.iter().filter(near).map(|p| p.2).sum();
         let yellow = chroma(color) > 0 && (36.0..=80.0).contains(&hue);
         f32::from(chroma(color) << 3) / 255.0 + share
             - f32::from(yellow) * 0.8

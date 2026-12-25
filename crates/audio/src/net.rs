@@ -1,7 +1,6 @@
 use super::*;
 use std::cell::RefCell;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::ops::Range;
+use std::io::Read;
 use std::sync::{Mutex, MutexGuard};
 
 use reqwest::header::{CONNECTION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
@@ -54,10 +53,9 @@ pub struct Buffer {
     pub start: u64,
     pub data: Vec<u8>,
     pub len: Option<u64>,
-    pub probed: Option<Vec<u8>>,
     pub error: Option<String>,
     pub eof: bool,
-    tail: Option<Vec<u8>>,
+    pub tail: Option<Vec<u8>>,
     wanted: u64,
     ahead: u64,
     refill_below: u64,
@@ -94,7 +92,7 @@ impl Net {
     }
 
     pub fn load_full(&self) {
-        if std::mem::replace(&mut self.buffer().ahead, AHEAD) != AHEAD {
+        if replace(&mut self.buffer().ahead, AHEAD) != AHEAD {
             self.moved.notify_one();
         }
     }
@@ -106,10 +104,6 @@ impl Net {
             }
             self.moved.notified().await;
         }
-    }
-
-    async fn jumped(&self) {
-        self.wait_until(|buffer| buffer.jump.then_some(())).await;
     }
 }
 
@@ -150,10 +144,7 @@ pub fn net_error(e: &reqwest::Error) -> String {
         None if e.is_redirect() => "The server redirected the request.",
         None => "The request failed.",
     };
-    let mut cause = e.source();
-    while let Some(next) = cause.and_then(Error::source) {
-        cause = Some(next);
-    }
+    let cause = std::iter::successors(e.source(), |e| (*e).source()).last();
     cause.map_or_else(|| text.into(), |cause| format!("{text} {cause}."))
 }
 
@@ -167,30 +158,19 @@ impl Remote {
         response.map_err(|e| net_error(&e))
     }
 
-    async fn keep_spare_connection(self) {
-        if let Ok(mut response) = self.get(Some("0-0".into())).await
-            && content_range(&response).is_some_and(|(bytes, _)| bytes == (0..1))
-        {
-            drop(response.chunk().await);
-        }
-    }
-
     pub async fn connect(&self, ranged: bool) -> Res<Response> {
         let (started, ahead) = (Instant::now(), self.net.buffer().ahead);
-        let range = ranged.then(|| format!("0-{}", ahead - 1));
-        let response = self.get(range).await?;
+        let response = self.get(ranged.then(|| format!("0-{}", ahead - 1))).await?;
         let kind = response.headers().get(CONTENT_TYPE);
-        if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/json")) {
-            let text = response.text().await.map_err(|e| net_error(&e))?;
-            return Err(text.into());
+        if kind.is_some_and(|k| k.as_bytes().starts_with(b"application/json")) {
+            return Err(response.text().await.map_err(|e| net_error(&e))?.into());
         }
-        if !ranged || response.status() != StatusCode::PARTIAL_CONTENT {
-            return Ok(response);
+        if ranged && response.status() == StatusCode::PARTIAL_CONTENT {
+            let range = content_range(&response).filter(|(b, _)| b.start == 0 && b.end <= ahead);
+            let (_, len) = range.ok_or("The server sent an invalid audio range.")?;
+            let mut buffer = self.net.buffer();
+            (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
         }
-        let range = content_range(&response).filter(|(b, _)| b.start == 0 && b.end <= ahead);
-        let (_, len) = range.ok_or("The server sent an invalid audio range.")?;
-        let mut buffer = self.net.buffer();
-        (buffer.latency, buffer.len) = (started.elapsed().as_secs_f64(), Some(len));
         Ok(response)
     }
 
@@ -204,41 +184,37 @@ impl Remote {
             || head.starts_with(b"OggS")
             || head.starts_with(MATROSKA);
         let mut buffer = self.net.buffer();
-        if let Some(len) = buffer.len.filter(|&len| reads_end && len > 2 * TAIL) {
-            buffer.tail = Some(Vec::new());
-            tasks.spawn(self.clone().tail(len));
-        }
-    }
-
-    async fn tail(self, len: u64) {
-        let (start, mut tail) = (len.saturating_sub(TAIL), None);
-        if let Ok(response) = self.get(Some(format!("-{TAIL}"))).await
-            && content_range(&response) == Some((start..len, len))
-            && let Ok(body) = response.bytes().await
-            && body.len() as u64 == len - start
-        {
-            tail = Some(body.to_vec());
-        }
-        self.net.buffer().tail = tail;
-        self.net.arrived.notify_one();
+        let Some(len) = buffer.len.filter(|&len| reads_end && len > 2 * TAIL) else {
+            return;
+        };
+        buffer.tail = Some(Vec::new());
+        let remote = self.clone();
+        tasks.spawn(async move {
+            let (start, mut tail) = (len.saturating_sub(TAIL), None);
+            if let Ok(r) = remote.get(Some(format!("-{TAIL}"))).await
+                && content_range(&r) == Some((start..len, len))
+                && let Ok(body) = r.bytes().await
+                && body.len() as u64 == len - start
+            {
+                tail = Some(body.to_vec());
+            }
+            remote.net.buffer().tail = tail;
+            remote.net.arrived.notify_one();
+        });
     }
 
     pub async fn fetch(self, first: Response) {
         let mut first = Some(first);
         while let Err(e) = self.download(first.take()).await {
-            let mut buffer = self.net.buffer();
-            let left = buffer.end().saturating_sub(buffer.wanted);
-            let thin = left < RETRY && buffer.byte_rate == 0.0;
-            if buffer.jump {
-                buffer.retries = 0;
-            } else {
-                buffer.retries += 1;
-                if buffer.len.is_none() || thin || buffer.retries > MAX_RETRIES {
-                    buffer.error = Some(e);
-                    break;
-                }
+            let mut b = self.net.buffer();
+            let left = b.end().saturating_sub(b.wanted);
+            let thin = left < RETRY && b.byte_rate == 0.0;
+            b.retries = if b.jump { 0 } else { b.retries + 1 };
+            if !b.jump && (b.len.is_none() || thin || b.retries > MAX_RETRIES) {
+                b.error = Some(e);
+                break;
             }
-            (buffer.refill_below, buffer.byte_rate) = ((left / 2).max(RETRY), 0.0);
+            (b.refill_below, b.byte_rate) = ((left / 2).max(RETRY), 0.0);
         }
         self.net.arrived.notify_one();
     }
@@ -250,17 +226,17 @@ impl Remote {
         let Some(len) = self.net.buffer().len else {
             return Ok(());
         };
-        let next_range = |buffer: &mut Buffer| {
-            let jumped = std::mem::take(&mut buffer.jump);
+        let next_range = |b: &mut Buffer| {
+            let jumped = take(&mut b.jump);
             if jumped {
-                (buffer.start, buffer.data, buffer.refill_below) =
-                    (buffer.wanted, Vec::new(), AHEAD);
+                (b.start, b.data, b.refill_below) = (b.wanted, Vec::new(), AHEAD);
             }
-            let (from, wanted) = (buffer.end(), buffer.wanted);
-            let refill_below = buffer.refill_below.min(buffer.ahead / 2);
-            let stalled = wanted >= from && !jumped;
-            let ahead = if stalled { AHEAD } else { buffer.ahead };
-            (from < len && from < wanted.saturating_add(refill_below))
+            let (from, wanted) = (b.end(), b.wanted);
+            let ahead = match wanted >= from && !jumped {
+                true => AHEAD,
+                false => b.ahead,
+            };
+            (from < len && from < wanted.saturating_add(b.refill_below.min(b.ahead / 2)))
                 .then(|| (from, len.min(wanted.saturating_add(ahead)) - 1))
         };
         loop {
@@ -268,13 +244,13 @@ impl Remote {
             let started = Instant::now();
             let response = tokio::select! {
                 response = self.get(Some(format!("{from}-{to}"))) => response,
-                () = self.net.jumped() => continue,
+                () = self.net.wait_until(|b| b.jump.then_some(())) => continue,
             };
             self.net.buffer().latency = started.elapsed().as_secs_f64();
             let response = response?;
-            if !content_range(&response).is_some_and(|(bytes, total)| {
-                bytes.start == from && bytes.end <= to + 1 && total == len
-            }) {
+            let valid = content_range(&response)
+                .is_some_and(|(b, total)| b.start == from && b.end <= to + 1 && total == len);
+            if !valid {
                 return Err("The server does not support range requests.".into());
             }
             self.receive(response).await?;
@@ -287,7 +263,7 @@ impl Remote {
         loop {
             let chunk = tokio::select! {
                 chunk = response.chunk() => chunk.map_err(|e| net_error(&e))?,
-                () = self.net.jumped() => break,
+                () = self.net.wait_until(|b| b.jump.then_some(())) => break,
             };
             let Some(chunk) = chunk else {
                 if size.is_some_and(|size| received < size) {
@@ -295,42 +271,48 @@ impl Remote {
                 }
                 break;
             };
-            {
-                let mut buffer = self.net.buffer();
-                if buffer.jump {
+            let live = {
+                let mut b = self.net.buffer();
+                if b.jump {
                     break;
                 }
                 received += chunk.len() as u64;
                 if size.is_some_and(|size| received > size) {
                     return Err("The server sent too many audio bytes.".into());
                 }
-                buffer.data.extend_from_slice(&chunk);
-                let seconds = started.elapsed().as_secs_f64() + buffer.latency;
-                buffer.byte_rate = received as f64 / seconds;
-                let old = buffer.wanted.saturating_sub(BEHIND + buffer.start);
-                let old = old.min(buffer.data.len() as u64);
+                b.data.extend_from_slice(&chunk);
+                b.byte_rate = received as f64 / (started.elapsed().as_secs_f64() + b.latency);
+                let old = (b.data.len() as u64).min(b.wanted.saturating_sub(BEHIND + b.start));
                 if old > BEHIND {
-                    buffer.data.drain(..old as usize);
-                    buffer.start += old;
+                    b.data.drain(..old as usize);
+                    b.start += old;
                 }
-                buffer.refill_below = AHEAD;
+                b.refill_below = AHEAD;
                 self.net.arrived.notify_one();
-                let limit = buffer.wanted.saturating_add(buffer.ahead);
-                if buffer.len.is_some() && buffer.end() > limit {
+                if b.len.is_some() && b.end() > b.wanted.saturating_add(b.ahead) {
                     break;
                 }
-            }
-            let live_audio_needed = |buffer: &mut Buffer| {
-                let near = buffer.end() <= buffer.wanted.saturating_add(AHEAD);
-                (buffer.len.is_some() || buffer.jump || near).then_some(())
+                b.len.is_none()
             };
-            self.net.wait_until(live_audio_needed).await;
+            if live {
+                let near = |b: &mut Buffer| {
+                    (b.jump || b.end() <= b.wanted.saturating_add(AHEAD)).then_some(())
+                };
+                self.net.wait_until(near).await;
+            }
         }
         let tail_due = self.net.buffer().tail.as_ref().is_some_and(Vec::is_empty);
-        let keep = reusable(&response) && size.is_some_and(|size| received < size);
+        let keep = !tail_due && reusable(&response) && size.is_some_and(|size| received < size);
         drop(response);
-        if keep && !tail_due {
-            tokio::spawn(self.clone().keep_spare_connection());
+        if keep {
+            let remote = self.clone();
+            tokio::spawn(async move {
+                if let Ok(mut r) = remote.get(Some("0-0".into())).await
+                    && content_range(&r).is_some_and(|(bytes, _)| bytes == (0..1))
+                {
+                    drop(r.chunk().await);
+                }
+            });
         }
         let mut buffer = self.net.buffer();
         (buffer.byte_rate, buffer.eof, buffer.retries) = (0.0, buffer.len.is_none(), 0);
@@ -354,51 +336,38 @@ impl Read for Http {
         }
         let tail_start = buffer.len.unwrap_or(0).saturating_sub(TAIL);
         loop {
-            let in_tail = buffer.tail.is_some()
-                && pos >= tail_start
-                && !(buffer.start..buffer.end()).contains(&pos);
+            let b = &mut *buffer;
+            let in_tail =
+                b.tail.is_some() && pos >= tail_start && !(b.start..b.end()).contains(&pos);
             if !in_tail {
-                buffer.wanted = pos;
+                b.wanted = pos;
             }
-            let (start, data) = match &buffer.tail {
+            let (start, data) = match &b.tail {
                 Some(tail) if in_tail => (tail_start, tail),
-                _ => (buffer.start, &buffer.data),
+                _ => (b.start, &b.data),
             };
             let ready = data.get(pos.wrapping_sub(start) as usize..);
             if let Some(mut ready) = ready.filter(|data| !data.is_empty()) {
                 let n = ready.read(out)?;
-                let end = buffer.end();
-                if !in_tail
-                    && end - pos < buffer.ahead / 2
-                    && buffer.len.is_none_or(|len| end < len)
-                {
+                let end = b.end();
+                if !in_tail && end - pos < b.ahead / 2 && b.len.is_none_or(|l| end < l) {
                     self.net.moved.notify_one();
-                }
-                if pos == 0 && out[..n].get(4..8).is_some_and(|tag| tag != b"ftyp") {
-                    buffer.probed = None;
-                }
-                if let Some(probed) = &mut buffer.probed {
-                    probed.extend_from_slice(&out[..n]);
                 }
                 self.pos += n as u64;
                 return Ok(n);
             }
-            if let Some(e) = &buffer.error {
-                return Err(std::io::Error::other(e.clone()));
-            }
-            if buffer.len.is_none() && pos < buffer.start {
-                return Err(ErrorKind::Unsupported.into());
-            }
-            if buffer.eof {
-                return Ok(0);
+            match (&b.error, b.len, b.eof) {
+                (Some(e), _, _) => return Err(std::io::Error::other(e.clone())),
+                (None, None, _) if pos < b.start => return Err(ErrorKind::Unsupported.into()),
+                (None, _, true) => return Ok(0),
+                _ => {}
             }
             if !in_tail {
-                let near = match buffer.byte_rate > 0.0 {
-                    true => buffer.byte_rate * buffer.latency + NEAR as f64,
+                let near = match b.byte_rate > 0.0 {
+                    true => b.byte_rate * b.latency + NEAR as f64,
                     false => NEAR_UNMEASURED as f64,
                 };
-                let far = pos.wrapping_sub(buffer.end()) as f64 > near;
-                buffer.jump |= buffer.len.is_some() && far;
+                b.jump |= b.len.is_some() && pos.wrapping_sub(b.end()) as f64 > near;
                 self.net.moved.notify_one();
             }
             drop(buffer);
@@ -424,7 +393,6 @@ impl MediaSource for Http {
     fn is_seekable(&self) -> bool {
         self.byte_len().is_some()
     }
-
     fn byte_len(&self) -> Option<u64> {
         self.net.buffer().len
     }

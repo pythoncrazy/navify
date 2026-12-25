@@ -24,20 +24,11 @@ impl Mixer {
     pub fn latest(&self) -> Option<&Source> {
         self.incoming.as_ref().or(self.current.as_ref())
     }
-
     pub fn latest_mut(&mut self) -> Option<&mut Source> {
         self.incoming.as_mut().or(self.current.as_mut())
     }
-
     pub fn clear(&mut self) {
         (self.current, self.incoming) = (None, None);
-    }
-
-    pub fn undo_transition(&mut self, io: &Io) {
-        let current = || std::mem::replace(&mut self.current, self.previous.take());
-        if let Some(next) = self.incoming.take().or_else(current) {
-            self.next = Some(Preload::rewind(next, io));
-        }
     }
 
     pub fn step(&mut self, io: &Io, out: &mut [f32], secs: f32) -> Res<(usize, Option<Event>)> {
@@ -57,20 +48,17 @@ impl Mixer {
         };
         out[filled * 2..].fill(0.0);
         if self.incoming.is_some() {
-            match (self.mix_incoming(io, out, filled), event) {
+            return Ok(match (self.mix_incoming(io, out, filled), event) {
                 (Err(e), Some(Event::Started(id))) if !stopped() => {
                     (self.incoming, self.next_error) = (None, Some((id, e.to_string())));
-                    return Ok((filled, None));
+                    (filled, None)
                 }
-                (Err(_), event @ Some(_)) => return Ok((filled, event)),
-                (mixed, event) => {
-                    let frames = filled.max(mixed?);
-                    if frames > 0 || event.is_some() || self.incoming.is_some() {
-                        return Ok((frames, event));
-                    }
-                    return Ok(self.change_track(io, out));
-                }
-            }
+                (Err(_), event @ Some(_)) => (filled, event),
+                (mixed, event) => match filled.max(mixed?) {
+                    0 if event.is_none() && self.incoming.is_none() => self.change_track(io, out),
+                    frames => (frames, event),
+                },
+            });
         }
         if filled == out.len() / 2 {
             return Ok((filled, event));
@@ -96,15 +84,15 @@ impl Mixer {
             }
         }
         let in_fade = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
-        let next_is_open = self.next.as_ref().is_some_and(Preload::is_open);
-        if !in_fade || self.incoming.is_some() || !next_is_open {
+        let next_open = self.next.as_ref().is_some_and(Preload::is_open);
+        if !in_fade || self.incoming.is_some() || !next_open {
             return None;
         }
         match self.take_next(io) {
             Some((id, Ok(source))) => {
-                self.fade_pos = 0;
                 let secs = if left > 0.0 { left } else { LATE_FADE_SECS };
-                self.fade_len = ((secs * f64::from(self.rate)) as usize).max(1);
+                (self.fade_pos, self.fade_len) =
+                    (0, ((secs * f64::from(self.rate)) as usize).max(1));
                 self.incoming = Some(source);
                 return Some(Event::Started(id));
             }
@@ -116,11 +104,8 @@ impl Mixer {
 
     fn change_track(&mut self, io: &Io, out: &mut [f32]) -> (usize, Option<Event>) {
         self.previous = self.current.take();
-        let next = match self.next_error.take() {
-            Some((id, e)) => Some((id, Err(e))),
-            None => self.take_next(io),
-        };
-        match next {
+        let err = self.next_error.take().map(|(id, e)| (id, Err(e)));
+        match err.or_else(|| self.take_next(io)) {
             Some((id, Ok(mut source))) => {
                 let filled = match source.fill(out, self.rate) {
                     Err(_) if stopped() => 0,
@@ -156,20 +141,16 @@ impl Mixer {
         };
         self.incoming_samples[filled * 2..].fill(0.0);
         let count = current_filled.max(filled);
+        let frames = out[..count * 2].as_chunks_mut::<2>().0;
         let samples = self.incoming_samples[..count * 2].as_chunks::<2>().0;
-        let frames = out[..count * 2]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(samples);
-        for (i, (out, new)) in frames.enumerate() {
+        for (i, (out, new)) in frames.iter_mut().zip(samples).enumerate() {
             let part = ((self.fade_pos + i) as f32 / self.fade_len as f32).min(1.0);
             let (rise, fall) = (part * FRAC_PI_2).sin_cos();
             *out = [out[0] * fall + new[0] * rise, out[1] * fall + new[1] * rise];
         }
         self.fade_pos += count;
         if count == 0 || self.fade_pos >= self.fade_len {
-            self.previous = std::mem::replace(&mut self.current, self.incoming.take());
+            self.previous = replace(&mut self.current, self.incoming.take());
         }
         Ok(filled)
     }
@@ -187,9 +168,8 @@ fn reopen(
     }
     let (id, pos) = (source.track.id.clone(), source.pos());
     let count = match reopened {
-        Some((prev, at, _)) if *prev == id && *at == pos => return Err(e),
-        Some((prev, _, count)) if *prev == id && *count >= MAX_REOPENS => return Err(e),
-        Some((prev, _, count)) if *prev == id => *count + 1,
+        Some((prev, at, n)) if *prev == id && (*at == pos || *n >= MAX_REOPENS) => return Err(e),
+        Some((prev, _, n)) if *prev == id => *n + 1,
         _ => 1,
     };
     *slot = Some(slot.take().expect("an open track").moved_to(io, pos)?);
@@ -203,16 +183,13 @@ pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) ->
     let mut tracks = tracks.into_iter();
     let first = tracks.next().ok_or("no tracks")?;
     let mut upcoming = tracks.map(|track| Preload::new(track, 0.0));
-    let mut mixer = Mixer {
-        rate,
-        current: Some(Source::open(first, &io, at, Net::new(AHEAD))?),
-        next: upcoming.next(),
-        ..Mixer::default()
-    };
-    let (mut pcm, mut chunk) = (Vec::new(), vec![0.0; CHUNK * 2]);
+    let mut mixer = Mixer::default();
+    (mixer.rate, mixer.next) = (rate, upcoming.next());
+    mixer.current = Some(Source::open(first, &io, at, Net::new(AHEAD))?);
+    let (mut pcm, mut chunk) = (Vec::new(), [0.0; CHUNK * 2]);
     while mixer.current.is_some() {
-        let is_opening = |next: &Preload| next.opening.is_some() && !next.is_open();
-        while mixer.next.as_ref().is_some_and(is_opening) {
+        let opening = |n: &Preload| n.opening.is_some() && !n.is_open();
+        while mixer.next.as_ref().is_some_and(opening) {
             thread::sleep(Duration::from_millis(1));
         }
         let (frames, event) = mixer.step(&io, &mut chunk, crossfade)?;

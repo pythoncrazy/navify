@@ -280,7 +280,7 @@ async fn an_album_from_the_index_stays_after_a_failed_load() {
     let (album, song) = (json!([{"id": "x"}]), json!([{"id": "s", "albumId": "x"}]));
     a.catalog = catalog(item(album), item(song));
     let _ = a.nav("album:x".into());
-    let _ = a.update(Message::Loaded("album:x".into(), 0, Err("down".into())));
+    let _ = a.page_loaded("album:x".into(), 0, Err("down".into()));
     let page = a.data::<AlbumPage>("album:x");
     assert!(page.is_some_and(|p| p.1.len() == 1) && a.toast.is_some());
 }
