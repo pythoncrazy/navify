@@ -11,7 +11,7 @@ fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message
     tip(square(content, 32.0, style, message), label, Top)
 }
 
-pub(super) fn player_bar(app: &App) -> El<'_> {
+pub(crate) fn player_bar(app: &App) -> El<'_> {
     let room = (app.view_size().0 - 16.0) * 0.3 - 8.0;
     let song = app.current_song();
     let info = song.filter(|_| !app.full).map(|song| {

@@ -33,12 +33,12 @@ fn starts_a_word(f: &Finder<'_>, name: &[u8]) -> bool {
     false
 }
 
-pub struct Index(String, Vec<u32>);
+pub struct Index(pub(crate) String, pub(crate) Vec<u32>);
 
 pub type Hay = [Index; 3];
 
 impl Index {
-    fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
+    pub(crate) fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
         let (mut ends, mut text) = (Vec::with_capacity(rows.size_hint().0), String::new());
         for [name, artist, album] in rows {
             append_folded(&mut text, name);
@@ -52,7 +52,7 @@ impl Index {
         Self(text, ends)
     }
 
-    fn best<T: Clone>(
+    pub(crate) fn best<T: Clone>(
         &self,
         rows: &[T],
         query: &str,
@@ -213,95 +213,4 @@ pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, limit: usiz
         by_album.best(albums, query, limit, |a| a.play_count),
         by_song.best(songs, query, limit, |s| s.play_count),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn best_matches_full_rank_scan_for_varied_queries() {
-        let vocab = [
-            "dark", "side", "moon", "the", "a", "aa", "of", "sun", "night", "light", "rock",
-            "cafe", "love", "time", "song", "band", "live", "mix",
-        ];
-        let mut seed = 42u64;
-        let next = |seed: &mut u64, n: usize| -> usize {
-            *seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((*seed >> 32) as usize) % n
-        };
-        let phrase = |seed: &mut u64, words: usize| {
-            (0..words)
-                .map(|_| vocab[next(seed, vocab.len())])
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let rows: Vec<(usize, String, String, String, u32)> = (0..400)
-            .map(|i| {
-                let n1 = 1 + next(&mut seed, 4);
-                let n2 = 1 + next(&mut seed, 3);
-                let n3 = 1 + next(&mut seed, 3);
-                let p = next(&mut seed, 20) as u32;
-                (
-                    i,
-                    phrase(&mut seed, n1),
-                    phrase(&mut seed, n2),
-                    phrase(&mut seed, n3),
-                    p,
-                )
-            })
-            .collect();
-        let index = Index::new(
-            rows.iter()
-                .map(|(_, n, a, b, _)| [n.as_str(), a.as_str(), b.as_str()]),
-        );
-        let mut queries: Vec<String> = vec![
-            "a".into(),
-            "aa".into(),
-            "a a".into(),
-            "the the".into(),
-            "side dark".into(),
-            "dark side".into(),
-            "moon side dark".into(),
-            "zzzz".into(),
-            "bandlive".into(),
-            "rockcafe".into(),
-        ];
-        for _ in 0..250 {
-            let n = 1 + next(&mut seed, 3);
-            queries.push(phrase(&mut seed, n));
-        }
-        for q in &queries {
-            let query = fold(q);
-            for limit in [1, 5, 20] {
-                let got: Vec<usize> = index
-                    .best(&rows, &query, limit, |r| r.4)
-                    .into_iter()
-                    .map(|r| r.0)
-                    .collect();
-                let ranks = (0..rows.len()).filter_map(|i| {
-                    let start = i.checked_sub(1).map_or(0, |p| index.1[p] as usize);
-                    let end = index.1[i] as usize;
-                    Some((i, rank(&index.0[start..end], &query)?))
-                });
-                let expected: Vec<usize> = top(&rows, limit, ranks, |r| r.4).collect();
-                assert_eq!(got, expected, "query={query:?} limit={limit}");
-            }
-        }
-    }
-
-    #[test]
-    fn starts_a_word_finds_overlapping_word_start_matches() {
-        assert_eq!(rank("cola la la\n ", "la la"), Some(2));
-        let rows = [(0usize, "la x la"), (1usize, "cola la la")];
-        let index = Index::new(rows.iter().map(|(_, n)| [*n, "", ""]));
-        let got: Vec<usize> = index
-            .best(&rows, "la la", 2, |_| 0)
-            .into_iter()
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(got, [1, 0]);
-    }
 }

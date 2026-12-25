@@ -355,14 +355,14 @@ fn opt_str<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 }
 
 #[derive(Default, Deserialize)]
-pub(super) struct LyricsRow {
+pub(crate) struct LyricsRow {
     #[serde(default, deserialize_with = "opt_str")]
-    pub(super) id: Option<String>,
+    pub(crate) id: Option<String>,
     #[serde(default, deserialize_with = "opt_str")]
-    pub(super) lyrics: Option<String>,
+    pub(crate) lyrics: Option<String>,
 }
 
-pub(super) trait StreamRow: Sized {
+pub(crate) trait StreamRow: Sized {
     fn next_row<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<Option<Self>, A::Error>;
 }
 
@@ -439,7 +439,7 @@ fn unexpected(e: serde_json::Error) -> anyhow::Error {
     anyhow!("The server returned an unexpected response: {e}")
 }
 
-pub(super) fn rows<T: StreamRow>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
+pub(crate) fn rows<T: StreamRow>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>)> {
     let mut de = serde_json::Deserializer::from_slice(body);
     let (mut found, mut status) = ((Value::Null, Vec::new()), Value::Null);
     let read = Rows(path, &mut found, &mut status).deserialize(&mut de);
@@ -455,88 +455,4 @@ pub fn parse<T: Data>(mut value: Value) -> Result<T> {
     normalize(&mut value);
     let value = serde_json::from_value::<Option<T>>(value).map_err(unexpected)?;
     Ok(value.unwrap_or_default())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn streaming_rows_keep_earlier_values_when_alias_fields_are_null() {
-        let raw = r#"[{
-            "id": "s1", "title": "Caf\u00e9 \"Live\"\u2029One",
-            "trackNumber": 7, "track": null, "discNumber": 2, "duration": 210.5,
-            "sampleRate": 48000, "samplingRate": null, "bitRate": 320, "playCount": 9,
-            "rating": 5, "userRating": null,
-            "rgTrackGain": -6.5, "trackGain": null, "rgAlbumGain": -4.0, "albumGain": null,
-            "rgTrackPeak": 0.95, "trackPeak": null, "rgAlbumPeak": 0.98, "albumPeak": null,
-            "artist": "The Band", "artistId": "ar-42_h1",
-            "createdAt": "2026-01-01", "created": null,
-            "starred": "2026-02-02", "starredAt": null,
-            "unknown": {"nested": [1, null, {"ok": true}]}
-        }]"#;
-        let (_, streamed) = rows::<Song>(raw.as_bytes(), &[]).expect("stream songs");
-        let parsed: Vec<Song> = parse(serde_json::from_str(raw).expect("value")).expect("parse");
-        assert_eq!(
-            serde_json::to_value(&streamed).expect("json"),
-            serde_json::to_value(&parsed).expect("json")
-        );
-
-        let artist_raw = r#"[{
-            "id": "ar-1_h2", "name": "Caf\u00e9\u0085Band",
-            "albumCount": 3, "songCount": 12, "playCount": 4,
-            "mbzArtistId": "mb-1", "musicBrainzId": null,
-            "coverArt": "ar-1_h2", "cover": null, "starred": "2026-01-01",
-            "extra": {"a": [1, 2, {"b": "c"}]}
-        }]"#;
-        let (_, streamed_a) = rows::<Artist>(artist_raw.as_bytes(), &[]).expect("stream artists");
-        let parsed_a: Vec<Artist> =
-            parse(serde_json::from_str(artist_raw).expect("value")).expect("parse");
-        assert_eq!(streamed_a, parsed_a);
-    }
-
-    #[test]
-    fn streaming_rows_reject_malformed_and_mismatched_json() {
-        for bad in [
-            r#"{"subsonic-response": null}"#,
-            r#"{}"#,
-            r#"{"subsonic-response": []}"#,
-            r#"{"subsonic-response": {"status": "ok", "album": {"song": {"id": "1"}}}}"#,
-            r#"{"subsonic-response": {"status": "ok", "album": {"song": [{"id": 123}]}}}"#,
-            r#"{"subsonic-response": {"status": "ok", "album": {"song": [{"duration": "bad"}]}}}"#,
-            r#"{"subsonic-response": {"status": "ok", "album": {"song": [null]}}}"#,
-            r#"{"subsonic-response": {"status": "ok", "album": {}}, "subsonic-response": {}}"#,
-        ] {
-            let res = rows::<Song>(bad.as_bytes(), &["subsonic-response", "album", "song"]);
-            assert!(res.is_err(), "accepted malformed json: {bad}");
-        }
-    }
-
-    #[test]
-    fn streaming_lyrics_rows_match_value_rows_and_ignore_extra_fields() {
-        let raw = r#"[
-            {
-                "id": "s1\u2029x", "title": "Song", "artist": "Band",
-                "participants": {"artist": [{"id": "a1", "name": "Band"}]},
-                "replayGain": {"trackGain": -5.0}, "tags": {"genre": ["Rock"]},
-                "lyrics": "[{\"offset\":500,\"line\":[{\"start\":1500,\"value\":\"Hi\"}]}]"
-            },
-            {"id": "s2", "lyrics": null, "duration": 180},
-            {"id": "s3", "duration": 90},
-            {"id": "s4", "lyrics": "plain text"},
-            {"id": "s5", "lyrics": [{"line": [{"value": "raw array"}]}]},
-            {"id": 99, "lyrics": "[{\"line\":[{\"value\":\"no id\"}]}]"}
-        ]"#;
-        let (_, streamed) = rows::<LyricsRow>(raw.as_bytes(), &[]).expect("stream lyrics");
-        let (_, values) = rows::<Value>(raw.as_bytes(), &[]).expect("value lyrics");
-        let got: Vec<_> = streamed
-            .iter()
-            .map(|r| (r.id.as_deref(), r.lyrics.as_deref()))
-            .collect();
-        let want: Vec<_> = values
-            .iter()
-            .map(|v| (v["id"].as_str(), v["lyrics"].as_str()))
-            .collect();
-        assert_eq!(got, want);
-    }
 }

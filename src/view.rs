@@ -25,7 +25,7 @@ use crate::theme::{across, bold, down, either, ell, fill, icon, link_btn, square
 pub mod dialog;
 mod glide;
 mod library;
-mod player;
+pub(crate) mod player;
 mod wrap;
 
 pub use crate::theme::{El, Input};
@@ -37,8 +37,8 @@ pub const SCROLL: &str = "main-scroll";
 pub const SIDE: &str = "side-scroll";
 pub const LAYER_SCROLL: &str = "layer-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
-const PLAYER_BAR: f32 = 88.0;
-const TOP_BAR: f32 = 64.0;
+pub(crate) const PLAYER_BAR: f32 = 88.0;
+pub(crate) const TOP_BAR: f32 = 64.0;
 const OFF: Color = Color { a: 0.3, ..SUB };
 const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
@@ -417,7 +417,7 @@ fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
     input.line_height(theme::line_height(22.0))
 }
 
-fn top_bar(app: &App) -> El<'_> {
+pub(crate) fn top_bar(app: &App) -> El<'_> {
     const WIDTH: f32 = 474.0;
     let (empty, is_open) = (app.search.text.is_empty(), app.route.starts_with("search"));
     let hot = color!(0x242424);
@@ -617,131 +617,4 @@ pub fn view(app: &App) -> El<'_> {
     let window = window.delay(Duration::from_millis(150));
     let warm = move |_| with(App::warm_page, route.into());
     window.on_show(warm).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::{Server, Session};
-    use iced::advanced::renderer::{Headless, Style};
-    use iced::{Point, Theme, mouse::Cursor};
-    use iced_test::runtime::user_interface::{Cache, UserInterface};
-
-    fn sim<'a>(size: (f32, f32), content: impl Into<El<'a>>) -> iced_test::Simulator<'a, Message> {
-        let settings = iced::Settings {
-            fonts: theme::FONTS.map(Into::into).into(),
-            default_font: theme::figtree(Normal),
-            ..Default::default()
-        };
-        iced_test::Simulator::with_size(settings, size, content)
-    }
-
-    fn render<'a>(size: (u32, u32), cursor: Cursor, content: impl Into<El<'a>>) -> Vec<u8> {
-        let _ = sim((size.0 as f32, size.1 as f32), Space::new());
-        let mut r = iced::futures::executor::block_on(iced::Renderer::new(
-            theme::figtree(Normal),
-            16.into(),
-            Some("tiny-skia"),
-        ))
-        .expect("tiny-skia");
-        let logical = Size::new(size.0 as f32, size.1 as f32);
-        let mut ui = UserInterface::build(content, logical, Cache::default(), &mut r);
-        ui.draw(&mut r, &Theme::Dark, &Style::default(), cursor);
-        r.screenshot(Size::new(size.0, size.1), 1.0, BG)
-    }
-
-    fn logged_in(w: f32, h: f32) -> App {
-        let mut app = App::default();
-        let server = Server {
-            id: "x".into(),
-            url: "http://127.0.0.1:9".into(),
-            ..Default::default()
-        };
-        app.session = Some(Session::new(server));
-        app.cfg.settings.window = (w, h);
-        app
-    }
-
-    #[test]
-    fn top_bar_snaps_divider_on_odd_and_even_widths() {
-        for (w, h) in [(2209.0, 1093.0), (2208.0, 1092.0), (800.0, 600.0)] {
-            let app = logged_in(w, h);
-            let mut ui = sim((w, TOP_BAR), container(top_bar(&app)).style(fill(BG, 0.0)));
-            let back = ui.find(icon::LEFT.to_string()).expect("back").bounds();
-            let fwd = ui.find(icon::RIGHT.to_string()).expect("fwd").bounds();
-            assert_eq!((fwd.center_x() - back.center_x()).round(), 34.0);
-            let home = ui.find(icon::HOME.to_string()).expect("home").bounds();
-            assert_eq!(home.x.fract(), 0.0, "{w} {home:?}");
-            let rgba = render(
-                (w as u32, TOP_BAR as u32),
-                Cursor::Unavailable,
-                container(top_bar(&app)).style(fill(BG, 0.0)),
-            );
-            let row = (21 * w as usize) * 4;
-            let px = |x: usize| &rgba[row + x * 4..row + x * 4 + 3];
-            let hits: Vec<_> = (0..w as usize)
-                .filter(|&x| px(x) == [0x7c, 0x7c, 0x7c])
-                .collect();
-            assert_eq!(hits.len(), 1, "{w} divider hits: {hits:?}");
-            assert_eq!(px(hits[0] - 1), &[0x1f, 0x1f, 0x1f], "{w} left");
-            assert_eq!(px(hits[0] + 1), &[0x1f, 0x1f, 0x1f], "{w} right");
-        }
-    }
-
-    #[test]
-    fn chip_height_and_player_scrub_stay_in_bounds() {
-        let chip_rgba = render(
-            (80, 40),
-            Cursor::Unavailable,
-            theme::chip_btn("All", false, Message::Noop),
-        );
-        let chip_h = (0..40)
-            .filter(|&y| chip_rgba[(y * 80 + 20) * 4..][..3] != [0, 0, 0])
-            .count();
-        assert_eq!(chip_h, 32);
-        let mut app = logged_in(1400.0, 900.0);
-        let song = Song {
-            id: "s".into(),
-            title: "Track".into(),
-            duration: 180.0,
-            ..Default::default()
-        };
-        app.queue = vec![song].into();
-        let make = || {
-            let bar = container(player::player_bar(&app)).center_y(PLAYER_BAR);
-            container(bar).style(fill(BG, 0.0))
-        };
-        let mut ui = sim((1400.0, PLAYER_BAR), make());
-        let play = ui.find(icon::PLAY.to_string()).expect("play").bounds();
-        assert_eq!((play.y, play.height), (16.0, 32.0));
-        let rgba = render(
-            (1400, PLAYER_BAR as u32),
-            Cursor::Available(Point::new(700.0, 64.0)),
-            make(),
-        );
-        let rows: Vec<_> = (0..88)
-            .filter(|&y| rgba[(y * 1400 + 700) * 4..][..3] == [0x2a, 0x2a, 0x2a])
-            .collect();
-        assert!(!rows.is_empty(), "scrub tooltip missing");
-        assert!(rows[0] >= 68, "overlaps play/rail: {rows:?}");
-        assert!(*rows.last().unwrap() < 88, "clipped at bottom: {rows:?}");
-    }
-
-    #[test]
-    fn glow_round_shadow_and_turned_render_cleanly() {
-        let dot = image::Handle::from_rgba(4, 4, vec![255; 64]);
-        let circle = wrap(theme::block(80, 80, TEXT, 40.0), Mode::Glow(true));
-        let menu = wrap(theme::block(80, 80, MENU, 4.0), Mode::Shadow(4.0));
-        let tile = wrap(
-            theme::block(160, 90, theme::hue(0), 8.0),
-            Mode::Turned(dot, 72.0),
-        );
-        let scene = container(across![24; circle, menu, tile])
-            .padding(24)
-            .style(fill(theme::PANEL, 0.0));
-        let rgba = render((440, 160), Cursor::Unavailable, scene);
-        let px = |x: usize, y: usize| rgba[(y * 440 + x) * 4];
-        assert!(px(64, 112) < 0x12, "GlowRound shadow missing");
-        assert!(px(168, 112) < 0x12, "Shadow quad missing");
-    }
 }

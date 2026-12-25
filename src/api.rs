@@ -15,11 +15,11 @@ use json::{Group, StreamRow, check_status, rows};
 mod covers;
 mod edits;
 mod index;
-mod json;
+pub(crate) mod json;
 mod library;
 mod models;
 mod pool;
-mod search;
+pub(crate) mod search;
 
 pub(crate) use {
     covers::cover_name,
@@ -108,7 +108,7 @@ fn is_bulk(method: &str) -> bool {
     edits.contains(&method) || method.starts_with("savePlayQueue")
 }
 
-fn server_address(input: &str) -> Result<(String, String)> {
+pub(crate) fn server_address(input: &str) -> Result<(String, String)> {
     let input = input.trim();
     let prefix = ["https://", ""][usize::from(input.contains("://"))];
     let invalid = || anyhow!("The server address is not valid.");
@@ -370,16 +370,4 @@ impl Session {
         let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
         (self.api_url("stream", &query).into(), !same || lower)
     }
-}
-
-#[test]
-fn a_server_address_keeps_its_host_and_drops_the_credentials() {
-    let address = |input| server_address(input).expect("a valid address");
-    assert_eq!(address("app"), ("https://app".into(), "app".into()));
-    assert_eq!(address("http://app/").0, "http://app");
-    assert_eq!(
-        address("https://:secret@host/nd/app/#/album").0,
-        "https://host/nd"
-    );
-    assert_eq!(address("u:p@[::1]:4533/app?x=1").0, "https://[::1]:4533");
 }

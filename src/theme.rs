@@ -217,14 +217,14 @@ pub mod icon {
 }
 
 #[derive(Clone, Copy)]
-struct Glyph(f32, u32);
+pub(crate) struct Glyph(f32, u32);
 
-const MEMO: usize = 1024;
+pub(crate) const MEMO: usize = 1024;
 
 type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
-fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
+pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     if content.is_empty() {
         thread_local!(static EMPTY: Rc<[Glyph]> = Rc::from([]));
         return EMPTY.with(Rc::clone);
@@ -540,19 +540,4 @@ pub fn switch<'a>(on: bool, message: Message) -> Btn<'a> {
     let knob = container(block(20, 20, TEXT, 10.0)).padding(2);
     let style = btn([idle, hover, hover], [TEXT; 3], 12.0);
     press(knob.width(42).align_x(side), 0, style, message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn glyphs_cache_hits_previous_generation_across_rollover() {
-        let first = glyphs("rollover-sentinel", 14.0, Weight::Normal);
-        for i in 0..MEMO {
-            let _ = glyphs(&format!("fill-{i}"), 14.0, Weight::Normal);
-        }
-        let after = glyphs("rollover-sentinel", 14.0, Weight::Normal);
-        assert!(Rc::ptr_eq(&first, &after));
-    }
 }

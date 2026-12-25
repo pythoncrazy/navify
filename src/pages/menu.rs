@@ -362,31 +362,3 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
     let list = scroll(list).id(LAYER_SCROLL);
     panel(down![0; find, list], 4.0, width, height)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn song_menu_uses_caret_right_for_submenus() {
-        let app = App::default();
-        let song = Song {
-            id: "s1".into(),
-            title: "Song".into(),
-            ..Default::default()
-        };
-        let m = Menu {
-            kind: MenuKind::Song(vec![song], None),
-            ..Default::default()
-        };
-        let (el, size) = menu(&app, &m, MAIN, 600.0);
-        let settings = iced::Settings {
-            fonts: theme::FONTS.into_iter().map(Into::into).collect(),
-            default_font: theme::figtree(Normal),
-            ..Default::default()
-        };
-        let mut ui = iced_test::Simulator::with_size(settings, (size.width, size.height), el);
-        assert!(ui.find(icon::CARET_RIGHT.to_string()).is_ok());
-        assert!(ui.find(icon::PLAY.to_string()).is_err());
-    }
-}
