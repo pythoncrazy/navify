@@ -217,7 +217,7 @@ pub mod icon {
         MINUS '\u{e07e}'  COMPACT '\u{e115}'  ARROW_DOWN '\u{e042}'  ARROW_UP '\u{e04a}'
         BROWSE '\u{f011}'  PAUSE '\u{f01e}'  PREV '\u{f001}'  NEXT '\u{f002}'
         HOME_ON '\u{f00f}'  BROWSE_ON '\u{f012}'  SAVE_BIG '\u{f018}'  SAVED_BIG '\u{f020}'
-        SHUFFLE_BIG '\u{f019}'  LINES '\u{f006}'
+        SHUFFLE_BIG '\u{f019}'  LINES '\u{f006}'  CARET_RIGHT '\u{f021}'
     }
 }
 
@@ -463,13 +463,14 @@ pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: impl Into<Option<Message>
 
 const CHIP_TEXT: f32 = 14.0;
 const CHIP_X: f32 = 12.0;
-const CHIP_Y: f32 = 6.0;
+const CHIP_H: f32 = 32.0;
 const CHIP_GAP: f32 = 8.0;
 
 pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
     let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);
     let style = solid(shades, either(on, BG, TEXT));
-    press(txt(label, CHIP_TEXT), [CHIP_Y, CHIP_X], style, message).into()
+    let label = container(txt(label, CHIP_TEXT)).center_y(CHIP_H);
+    press(label, [0.0, CHIP_X], style, message).into()
 }
 
 pub fn chips<'a>(chips: impl IntoIterator<Item = El<'a>>) -> Container<'a, Message> {
@@ -484,12 +485,16 @@ pub fn chips_wrap_h(labels: &[&str], room: f32) -> f32 {
         either(x >= 0.0 && next > room, (lines + 1.0, chip), (lines, next))
     };
     let lines = labels.iter().fold((1.0, -CHIP_GAP), flow).0;
-    (lines - 1.0) * (CHIP_TEXT * LINE + 2.0 * CHIP_Y + CHIP_GAP)
+    (lines - 1.0) * (CHIP_H + CHIP_GAP)
 }
 
-pub fn fill(background: impl Into<Background>, radius: f32) -> impl Fn(&Theme) -> container::Style {
+pub fn fill(
+    background: impl Into<Background>,
+    radius: impl Into<iced::border::Radius>,
+) -> impl Fn(&Theme) -> container::Style {
     let style = container::Style::default().background(background);
-    move |_| style.border(Border::default().rounded(radius))
+    let border = Border::default().rounded(radius);
+    move |_| style.border(border)
 }
 
 pub fn gradient(angle: f32, start: Color, end: Color) -> Linear {

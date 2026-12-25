@@ -155,7 +155,7 @@ pub(crate) fn play_message(current: bool, route: &str) -> Message {
 
 fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     let current = is_current(app, route);
-    let glyph = icon(play_icon(app, current), size * 0.4).color(BG.scale_alpha(alpha));
+    let glyph = icon(play_icon(app, current), size * 0.36).color(BG.scale_alpha(alpha));
     let msg = play_message(current, route);
     let play = square(glyph.center(), size, theme::accent(alpha), msg);
     let play = grow(play, either(size < 56.0, alpha, 0.0));
@@ -235,7 +235,11 @@ fn card<'a>(
     let hot = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, kind == "artist");
-    let style = theme::btn([either(hot, ELEVATED, CLEAR), ELEVATED, BG], [TEXT; 3], 6.0);
+    let style = theme::btn(
+        [either(hot, ELEVATED, CLEAR), ELEVATED, theme::MENU],
+        [TEXT; 3],
+        6.0,
+    );
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
     let card = stack![card, rise(app.playing && app.source.page == route, play)];
@@ -402,8 +406,16 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tile = |(name, id, route): (&'a str, Option<&'a str>, String)| {
         let h = size.height;
         let (text_size, play_size, g) = either(h > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
-        let art = id.map_or_else(|| liked_art(h), |id| cover(app, id, h, false));
-        let name = ell(name, size.width - h - 56.0, text_size, Bold);
+        let art = id.map_or_else(
+            || liked_art_r(h, border::left(4.0)),
+            |id| cover_r(app, id, app.bucket(h), h, border::left(4.0)),
+        );
+        let name = ell(
+            name,
+            size.width - h - either(h > 48.0, 76.0, 48.0),
+            text_size,
+            Bold,
+        );
         let idle = either(app.menu_on(&route), 0.2, 0.1);
         let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
         let body = press(across![g; art, name], 0, style, Message::Nav(route.clone()));

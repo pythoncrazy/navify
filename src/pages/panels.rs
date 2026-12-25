@@ -40,13 +40,18 @@ pub fn now_playing(app: &App) -> El<'_> {
             line.color(color).into()
         });
         let stops = [(0.0, low.scale_alpha(0.0)), (1.0, low)];
-        let shade = back(&stops, None, Space::new().width(Fill).height(32));
+        let shade = back(&stops, None, Space::new().width(Fill).height(40));
         let shade = container(shade).align_bottom(Fill);
         let lines = stack![Column::with_children(lines).spacing(8), shade];
-        let lines = container(lines).max_height(120.0).clip(true);
-        let body = down![8; bold("Lyrics preview", 16.0), lines].width(Fill);
+        let lines = container(lines).max_height(124.0).clip(true);
+        let body = down![16; bold("Lyrics preview", 16.0), lines].width(Fill);
         let style = theme::btn([low; 3], [TEXT; 3], 8.0);
-        press(body, 16, style, Message::Nav("lyrics".into()))
+        press(
+            body,
+            Padding::new(16.0).top(20.0),
+            style,
+            Message::Nav("lyrics".into()),
+        )
     });
     let lead = song.artists.first();
     let name = lead.map_or(&*song.artist, |a| &*a.name);
@@ -73,7 +78,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         let bio = info.map(|i| plain(&i.biography)).filter(|b| !b.is_empty());
         let bio = bio.map(|b| {
             let lines = container(sub(b, 14.0).line_height(1.4));
-            lines.max_height(59.0).clip(true)
+            lines.max_height(62.0).clip(true)
         });
         let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
         let body = down![8; face, btn(name, go("artist", id)), counts, bio].width(Fill);
@@ -104,7 +109,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     });
     let own = !app.source.page.is_empty() && !app.source.page.starts_with("words:");
     let open_source = either(own, Message::Nav(app.source.page.clone()), album_of(song));
-    let art = cover_at(app, &song.cover, LARGE, width, false);
+    let art = cover_r(app, &song.cover, LARGE, width, 8.0);
     let cover = btn(art, album_of(song));
     let body =
         down![16; cover, info.padding(padding::top(2).bottom(8)), lyrics, about, credits, next];
@@ -238,7 +243,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         link_btn(tab.padding(padding::top(8)).width(Shrink), color, show).into()
     });
     let tabs = Row::with_children(tabs).spacing(24);
-    let head = container(panel_head(tabs, panel::QUEUE)).padding(padding::left(3));
+    let head = panel_head(tabs, panel::QUEUE);
     if !app.recent_tab && app.queue.is_empty() {
         let hint = "Click \"Add to queue\" in the menu of a song to show it here.";
         let (title, hint) = (bold("Add to your queue", 24.0), sub(hint, 16.0));
@@ -269,9 +274,19 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
             down![0; container(title).padding(above), queue_row(app, song, Ok(app.queue.index), width)]
         });
         let next = (count > 0).then(|| {
-            let from = format!("Next from: {}", app.source.name);
-            let title = either(app.source.name.is_empty(), "Next in queue".into(), from);
-            let title = ell(title, width - 116.0, 16.0, Bold).width(Fill);
+            let room = width - 116.0;
+            let own = !app.source.page.is_empty() && !app.source.page.starts_with("words:");
+            let title: El = if !app.source.name.is_empty() && own {
+                let prefix = "Next from: ";
+                let max = (room - theme::width(prefix, 16.0, Bold)).max(0.0);
+                let open = Message::Nav(app.source.page.clone());
+                let name = theme::ulink(&*app.source.name, max, 16.0, Bold, TEXT, open);
+                across![0; bold(prefix, 16.0), name].width(Fill).into()
+            } else {
+                let from = format!("Next from: {}", app.source.name);
+                let title = either(app.source.name.is_empty(), "Next in queue".into(), from);
+                ell(title, room, 16.0, Bold).width(Fill).into()
+            };
             across![0; title, more_link("Clear queue", task(App::clear_queue))].padding(above)
         });
         let more = || note(plural((left - count) as u32, "more song"), 14.0, 8);
@@ -283,4 +298,47 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
 
 fn side_scroll<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
     stepped(content, SIDE, app.side_at(), f32::INFINITY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Server, Session};
+
+    fn sim<'a>(size: (f32, f32), content: impl Into<El<'a>>) -> iced_test::Simulator<'a, Message> {
+        let settings = iced::Settings {
+            fonts: theme::FONTS.into_iter().map(Into::into).collect(),
+            default_font: theme::figtree(Normal),
+            ..Default::default()
+        };
+        iced_test::Simulator::with_size(settings, size, content)
+    }
+
+    #[test]
+    fn queue_panel_tabs_align_and_source_link_navigates() {
+        let mut app = App::default();
+        let server = Server {
+            id: "x".into(),
+            url: "http://127.0.0.1:9".into(),
+            ..Default::default()
+        };
+        app.session = Some(Session::new(server));
+        app.cfg.settings.window = (1400.0, 900.0);
+        let s = |id: &str| Song {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        app.queue = vec![s("a"), s("b")].into();
+        (app.source.name, app.source.page) = ("My Album".into(), "album:a1".into());
+        let mut ui = sim((app.right_w(), 700.0), queue_panel(&app));
+        let tab = ui.find("Queue").expect("tab").bounds();
+        let head = ui.find("Now playing").expect("heading").bounds();
+        assert!((tab.x - head.x).abs() <= 1.0, "{tab:?} {head:?}");
+        let _ = ui.click("My Album").expect("source link");
+        let opened = ui
+            .into_messages()
+            .any(|m| matches!(m, Message::Nav(p) if p == "album:a1"));
+        assert!(opened, "expected Nav(album:a1)");
+    }
 }

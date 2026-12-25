@@ -12,7 +12,13 @@ type Entry = Option<(Option<char>, Cow<'static, str>, Message, u8)>;
 
 fn panel<'a>(content: impl Into<El<'a>>, radius: f32, w: f32, h: f32) -> MenuPanel<'a> {
     let c = container(content).padding(4).width(w).height(h);
-    (c.style(fill(theme::MENU, radius)).into(), Size::new(w, h))
+    let c = c.style(fill(theme::MENU, radius));
+    let body = either(
+        w > 0.0 && h > 0.0,
+        wrap(c, Mode::Shadow(radius)),
+        Space::new().into(),
+    );
+    (body, Size::new(w, h))
 }
 
 fn entry<'a>(content: Row<'a, Message>, msg: Message, h: f32) -> El<'a> {
@@ -24,7 +30,7 @@ fn entry<'a>(content: Row<'a, Message>, msg: Message, h: f32) -> El<'a> {
 
 fn choice<'a>(l: &'a str, g: Option<char>, on: bool, mark: char, m: Message) -> El<'a> {
     let c = either(on, ACCENT, tint(0.9));
-    let glyph = g.map(|g| icon(g, 16.0).color(c));
+    let glyph = g.map(|g| icon(g, 16.0).color(either(on, ACCENT, SUB)));
     let text = txt(l, 14.0).color(c).width(Fill);
     let end: Option<El<'a>> = if mark != '\0' {
         on.then(|| icon(mark, 16.0).color(c).into())
@@ -343,7 +349,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         let label = ell(label, width - 36.0 - signs(glyph, sub), 14.0, Medium).width(Fill);
         let label = label.color(either(on, ACCENT, tint(0.9)));
         let mut first = glyph.map(|g| match g {
-            theme::fill::HEART => liked_art(16.0),
+            theme::fill::HEART => liked_art_r(16.0, 2.0),
             icon::SAVED | icon::X | icon::CHECK => icon(g, 16.0).color(ACCENT).into(),
             _ => icon(g, 16.0).color(SUB).into(),
         });
@@ -354,7 +360,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         });
         top += ROW;
         let msg = either(sub > MAIN, enter.clone(), message);
-        let arrow = (sub > MAIN).then(|| icon(icon::PLAY, 12.0));
+        let arrow = (sub > MAIN).then(|| icon(icon::CARET_RIGHT, 12.0));
         let row = entry(across![12; first, label, last, arrow], msg, ROW);
         list = list.push(match level {
             MAIN => mouse_area(row).on_enter(enter).into(),
@@ -365,4 +371,32 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
     let height = (top + either(find.is_some(), ROW, 0.0) + 8.0).min(max_h);
     let list = scroll(list).id(LAYER_SCROLL);
     panel(down![0; find, list], 4.0, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn song_menu_uses_caret_right_for_submenus() {
+        let app = App::default();
+        let song = Song {
+            id: "s1".into(),
+            title: "Song".into(),
+            ..Default::default()
+        };
+        let m = Menu {
+            kind: MenuKind::Song(vec![song], None),
+            ..Default::default()
+        };
+        let (el, size) = menu(&app, &m, MAIN, 600.0);
+        let settings = iced::Settings {
+            fonts: theme::FONTS.into_iter().map(Into::into).collect(),
+            default_font: theme::figtree(Normal),
+            ..Default::default()
+        };
+        let mut ui = iced_test::Simulator::with_size(settings, (size.width, size.height), el);
+        assert!(ui.find(icon::CARET_RIGHT.to_string()).is_ok());
+        assert!(ui.find(icon::PLAY.to_string()).is_err());
+    }
 }

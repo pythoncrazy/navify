@@ -100,8 +100,8 @@ fn lib_item<'a>(
     let pinned = route == "liked" || app.cfg.settings.pins.contains(&route);
     let name = |width: f32, size: f32| ell(title, width, size, Medium).color(color);
     let lines = |width: f32, line: String| {
-        let pin = pinned.then(|| theme::filled(theme::fill::PIN, 12.0).color(ACCENT));
-        let room = width - either(pinned, 16.0, 0.0);
+        let pin = pinned.then(|| theme::filled(theme::fill::PIN, 14.0).color(ACCENT));
+        let room = width - either(pinned, 18.0, 0.0);
         down![2; name(width, 16.0), across![4; pin, ell(line, room, 14.0, Normal).color(SUB)]]
     };
     let (body, padding) = match view {
@@ -123,7 +123,7 @@ fn lib_item<'a>(
         false if app.menu_on(&route) => [0.1, 0.1, 0.3],
         false => [0.0, 0.05, 0.3],
     };
-    let style = theme::btn(shades.map(tint), [TEXT; 3], 4.0);
+    let style = theme::btn(shades.map(tint), [TEXT; 3], 6.0);
     let open = Message::Nav(route.clone());
     let item = press(body.align_y(Center), padding, style, open);
     let menu = with(App::library_menu, route);
@@ -137,7 +137,7 @@ fn lib_item<'a>(
 
 fn lib_head(app: &App) -> El<'_> {
     let glyph = either(app.menu_is(&MenuKind::Create), icon::X, icon::PLUS);
-    let plus = icon(glyph, 16.0);
+    let plus = icon(glyph, 16.0).color(SUB);
     let style = theme::btn([ELEVATED, CHIP, CHIP], [TEXT; 3], 500.0);
     let (create, collapse) = (
         with(App::open_menu, MenuKind::Create),
@@ -154,6 +154,7 @@ fn lib_head(app: &App) -> El<'_> {
     let hot = app.hover.as_ref().is_some_and(|h| h.starts_with("lib"));
     let side = hot.then(|| icon(icon::SIDE, 16.0));
     let title = btn(across![12; side, bold("Your Library", 16.0)], collapse);
+    let title = title.padding(padding::left(4));
     let plus = container(across![8; plus, bold("Create", 14.0)]).center_y(36);
     let head = across![0;
         tip(title, "Collapse Your Library", Bottom), horizontal(),
@@ -232,7 +233,7 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
     });
     let chips = full(Row::with_children(chips).spacing(8).into());
     let open = |m| {
-        let b = tool_btn(icon(icon::SEARCH, 20.0), m);
+        let b = tool_btn(icon(icon::SEARCH, 17.5), m);
         tip(b, "Search in Your Library", Bottom)
     };
     let find = find_box(app, "Search in Your Library", "libfind", 188.0, open);

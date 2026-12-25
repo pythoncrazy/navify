@@ -39,7 +39,7 @@ struct Cache {
 struct Entry {
     size: Size<u32>,
     pixels: Option<Pixmap>,
-    scaled: Vec<((u32, u32, u32), Pixmap, bool)>,
+    scaled: Vec<((u32, u32, u32, [u32; 4]), Pixmap, bool)>,
     keep: bool,
 }
 
@@ -114,9 +114,9 @@ impl Pipeline {
             && height <= entry.size.height.saturating_mul(2);
         if upright && in_range {
             let (tag, key, dest, radii) = if circle {
-                (CIRCLE, (vw, vh, CIRCLE), visible, [0.0; 4])
+                (CIRCLE, (vw, vh, CIRCLE, [0; 4]), visible, [0.0; 4])
             } else {
-                (0, (width, height, 0), target, radii)
+                (0, (width, height, 0, [0; 4]), target, radii)
             };
             if let Some(scaled) = entry.cached(key) {
                 rounded(pixels, visible, radii, clip, |pixels| {
@@ -146,34 +146,41 @@ impl Pipeline {
 
         let phys = *bounds * scale;
         let (rw, rh) = (phys.width.round() as u32, phys.height.round() as u32);
-        if image.rotation.0 != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
-            let rot_tag = image.rotation.0.to_bits();
+        let angle = image.rotation.0;
+        if angle.is_finite() && angle != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
+            let rot_tag = angle.to_bits();
+            let rot_half = rw.min(rh) as f32 / 2.0;
+            let rot_radii = <[f32; 4]>::from(image.border_radius * scale.scale_factor())
+                .map(|r| if r > 0.0 { r.min(rot_half) } else { 0.0 });
+            let radii_key = rot_radii.map(f32::to_bits);
             let center = physical.center();
-            if entry.cached((rw, rh, rot_tag)).is_none()
+            if entry.cached((rw, rh, rot_tag, radii_key)).is_none()
                 && fast
-                && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == rot_tag)
+                && let Some((_, copy, opaque)) = entry
+                    .scaled
+                    .iter()
+                    .find(|(k, ..)| k.2 == rot_tag && k.3 == radii_key)
             {
-                let (sin, cos) = image.rotation.0.sin_cos();
+                let (sin, cos) = angle.sin_cos();
                 let (wf, hf) = (rw as f32, rh as f32);
                 let tw = (wf * cos.abs() + hf * sin.abs()).ceil() + 2.0;
                 let th = (wf * sin.abs() + hf * cos.abs()).ceil() + 2.0;
                 let rect = Rectangle::new(
-                    crate::core::Point::new((center.x - tw / 2.0).round(), (center.y - th / 2.0).round()),
+                    crate::core::Point::new(
+                        (center.x - tw / 2.0).round(),
+                        (center.y - th / 2.0).round(),
+                    ),
                     Size::new(tw, th),
                 );
-                rounded(pixels, visible, radii, clip, |pixels| {
-                    blit_scaled(pixels, rect, (copy, *opaque), image.opacity, clip);
-                });
+                blit_scaled(pixels, rect, (copy, *opaque), image.opacity, clip);
                 return true;
             }
-            let Some(turned) = entry.turned(&image.handle, (rw, rh), image.rotation.0) else {
+            let Some(turned) = entry.turned(&image.handle, (rw, rh), angle, rot_radii) else {
                 return false;
             };
             let x = (center.x - turned.0.width() as f32 / 2.0).round() as i32;
             let y = (center.y - turned.0.height() as f32 / 2.0).round() as i32;
-            rounded(pixels, visible, radii, clip, |pixels| {
-                crate::text::blit(pixels, x, y, turned, image.opacity, clip);
-            });
+            crate::text::blit(pixels, x, y, turned, image.opacity, clip);
             return false;
         }
 
@@ -219,7 +226,7 @@ impl Pipeline {
                 if !visible && !fast {
                     entry
                         .scaled
-                        .retain(|&((w, h, _), ..)| keep && w.saturating_mul(h) <= SMALL_PX);
+                        .retain(|&((w, h, ..), ..)| keep && w.saturating_mul(h) <= SMALL_PX);
                     let bytes: usize = entry
                         .scaled
                         .iter()
@@ -282,7 +289,7 @@ impl Entry {
         self.pixels.as_ref()
     }
 
-    fn cached(&self, key: (u32, u32, u32)) -> Option<(&Pixmap, bool)> {
+    fn cached(&self, key: (u32, u32, u32, [u32; 4])) -> Option<(&Pixmap, bool)> {
         self.scaled
             .iter()
             .find(|(k, ..)| *k == key)
@@ -296,8 +303,8 @@ impl Entry {
         circle: Option<u32>,
     ) -> Option<(&Pixmap, bool)> {
         let key = match circle {
-            Some(side) => (side, side, CIRCLE),
-            None => (wanted.0, wanted.1, 0),
+            Some(side) => (side, side, CIRCLE, [0; 4]),
+            None => (wanted.0, wanted.1, 0, [0; 4]),
         };
         let size = |image: &Pixmap| (image.width(), image.height());
         let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
@@ -351,8 +358,14 @@ impl Entry {
         Some((copy, *opaque))
     }
 
-    fn turned(&mut self, handle: &Handle, (w, h): (u32, u32), angle: f32) -> Option<(&Pixmap, bool)> {
-        let key = (w, h, angle.to_bits());
+    fn turned(
+        &mut self,
+        handle: &Handle,
+        (w, h): (u32, u32),
+        angle: f32,
+        radii: [f32; 4],
+    ) -> Option<(&Pixmap, bool)> {
+        let key = (w, h, angle.to_bits(), radii.map(f32::to_bits));
         let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
             Some(at) => at,
             None => {
@@ -365,13 +378,53 @@ impl Entry {
                 rh += u32::from(rh % 2 != h % 2);
                 let mut pixmap = Pixmap::new(rw, rh)?;
                 let (cx, cy) = (rw as f32 / 2.0, rh as f32 / 2.0);
-                let transform = tiny_skia::Transform::from_scale(
+                let scale = tiny_skia::Transform::from_scale(
                     wf / source.width() as f32,
                     hf / source.height() as f32,
-                )
-                .post_translate(cx - wf / 2.0, cy - hf / 2.0)
-                .post_rotate_at(angle.to_degrees(), cx, cy);
-                let _ = pixmap.draw_pixmap(0, 0, source.as_ref(), &smooth(1.0), transform, None);
+                );
+                let rotate = tiny_skia::Transform::from_translate(cx - wf / 2.0, cy - hf / 2.0)
+                    .post_rotate_at(angle.to_degrees(), cx, cy);
+                if radii == [0.0; 4] {
+                    let transform = scale.post_concat(rotate);
+                    let _ = pixmap.draw_pixmap(0, 0, source.as_ref(), &smooth(1.0), transform, None);
+                } else {
+                    let [tl, tr, br, bl] = radii;
+                    let mut path = tiny_skia::PathBuilder::new();
+                    path.move_to(tl, 0.0);
+                    for (px, py, dx, dy, r) in [
+                        (wf, 0.0, 1.0, 0.0, tr),
+                        (wf, hf, 0.0, 1.0, br),
+                        (0.0, hf, -1.0, 0.0, bl),
+                        (0.0, 0.0, 0.0, -1.0, tl),
+                    ] {
+                        path.line_to(px - dx * r, py - dy * r);
+                        if r > 0.0 {
+                            let near = r * 0.447_715_2;
+                            path.cubic_to(
+                                px - dx * near,
+                                py - dy * near,
+                                px - dy * near,
+                                py + dx * near,
+                                px - dy * r,
+                                py + dx * r,
+                            );
+                        }
+                    }
+                    path.close();
+                    let path = path.finish()?;
+                    let paint = tiny_skia::Paint {
+                        shader: tiny_skia::Pattern::new(
+                            source.as_ref(),
+                            tiny_skia::SpreadMode::Pad,
+                            FilterQuality::Bilinear,
+                            1.0,
+                            scale,
+                        ),
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    pixmap.fill_path(&path, &paint, tiny_skia::FillRule::EvenOdd, rotate, None);
+                }
                 self.scaled.truncate(2);
                 self.scaled.insert(0, (key, pixmap, false));
                 0
