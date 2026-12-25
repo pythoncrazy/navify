@@ -12,7 +12,7 @@ use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
     ALBUM, ARTIST, AlbumPage, App, ArtistPage, Effect, Home, LARGE, LYRICS_TAB, Lib, Login,
     LyricHits, Menu, MenuKind, Message, PLAYLIST, PlaylistPage, Rows, SONG, SONGS_TAB, act,
-    contains, menu_below, modal, panel, pressed_mods, same_genre, set, task, with,
+    contains, menu_below, modal, panel, pressed_mods, set, task, with,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};

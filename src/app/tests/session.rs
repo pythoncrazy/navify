@@ -353,3 +353,57 @@ fn a_long_server_address_stays_clear_of_the_log_out_button() {
         );
     }
 }
+
+#[test]
+fn account_url_accepts_only_http_and_https_addresses() {
+    assert_eq!(
+        account_url("http://127.0.0.1:4533/a&b|c^d%20(e)"),
+        Some("http://127.0.0.1:4533/a&b|c%5Ed%20(e)".into())
+    );
+    assert_eq!(
+        account_url("HTTPS://music.example.com/a b\"c#\"d"),
+        Some("https://music.example.com/a%20b%22c#%22d".into())
+    );
+    for bad in [
+        "",
+        "http://",
+        "http://:80",
+        "mailto:a@b",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ftp://example.com",
+        "-a Calculator",
+        "https://example.com\ncalc",
+        "https://example.com\tfoo",
+    ] {
+        assert_eq!(account_url(bad), None, "{bad}");
+    }
+    let mut a = server_app("file:///etc/passwd".into(), false);
+    let _ = a.open_account();
+    assert_eq!(
+        a.toast.as_ref().map(|t| t.1.as_str()),
+        Some("Could not open the browser. The server address is not valid.")
+    );
+}
+
+#[tokio::test]
+async fn log_out_clears_server_view_state() {
+    let mut a = test_app();
+    a.artist.popular_all = true;
+    a.artist.chip = 2;
+    a.artist.reversed = true;
+    a.artist.by_name = true;
+    a.lib_filter = 3;
+    a.playlist_sort = 2;
+    a.recent_tab = true;
+    let _ = a.update(Message::LogOut);
+    assert!(
+        !a.artist.popular_all
+            && a.artist.chip == 0
+            && !a.artist.reversed
+            && !a.artist.by_name
+            && a.lib_filter == 0
+            && a.playlist_sort == 0
+            && !a.recent_tab
+    );
+}

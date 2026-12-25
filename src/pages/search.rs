@@ -28,8 +28,11 @@ fn all_albums(app: &App) -> impl Iterator<Item = &Album> {
     home.chain(saved).chain(all).flatten()
 }
 
+#[cfg(test)]
 pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
-    let ok = |a: &&Album| !a.cover.is_empty() && a.genre_names().any(|g| same_genre(g, name));
+    let ok = |a: &&Album| {
+        !a.cover.is_empty() && a.genre_names().any(|g| crate::app::same_genre(g, name))
+    };
     all_albums(app).find(ok).map(|a| &*a.cover)
 }
 
@@ -389,6 +392,7 @@ fn ranked<'a>(app: &'a App, key: &str, lists: &'a Trio, q: (&str, &[Match])) -> 
     hits.map(|hit| Found::new(app, key, lists, hit)).collect()
 }
 
+#[cfg(test)]
 pub fn search_hits(lists: Lists, find: &str) -> (Option<Hit>, Vec<Hit>) {
     let mut hits = scored(lists, find, None).into_iter();
     (hits.next(), hits.collect())

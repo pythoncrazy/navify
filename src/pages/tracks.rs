@@ -105,7 +105,7 @@ pub fn date(day: &str, full: bool) -> String {
 }
 
 pub(super) fn stars<'a>(app: &App, song: &Song, off: Color, menu: bool) -> Row<'a, Message> {
-    let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
+    let rating = app.rating_of(song);
     let (size, width) = either(menu, (20.0, 36.0), (14.0, 18.0));
     Row::with_children((1..=5).map(|n| {
         let args = (song.id.clone(), either(n == rating, 0, n));

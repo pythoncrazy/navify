@@ -4,7 +4,7 @@ use tokio::sync::watch;
 
 use super::*;
 
-const RATINGS: usize = 3;
+pub(super) const RATINGS: usize = 3;
 
 type ItemKey = (usize, Id);
 pub(super) type ItemEdit = (usize, Option<u8>, watch::Receiver<()>);
@@ -14,6 +14,7 @@ pub(crate) struct Edits {
     pub(super) stars: [HashMap<Id, bool>; 3],
     star_order: [Vec<Id>; 3],
     pub(crate) ratings: HashMap<Id, u8>,
+    pub(super) rating_seq: u64,
     pub(crate) plays: HashMap<Id, u32>,
     pub(super) writes: usize,
     pub(super) items: HashMap<ItemKey, ItemEdit>,
@@ -135,7 +136,17 @@ impl App {
         self.edits.star_order[kind] = old;
     }
 
+    pub(crate) fn rating_of(&self, song: &Song) -> u8 {
+        self.edits
+            .ratings
+            .get(&song.id)
+            .copied()
+            .or_else(|| self.catalog.as_ref()?.song(&song.id).map(|s| s.user_rating))
+            .unwrap_or(song.user_rating)
+    }
+
     pub(crate) fn set_rating(&mut self, (id, rating): (Id, u8)) -> Effect {
+        self.edits.rating_seq += 1;
         let old = self.edits.ratings.insert(id.clone(), rating);
         self.edit::<Lib>("lib", |l| l.seen.clear());
         self.menu = None;

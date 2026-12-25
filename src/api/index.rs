@@ -44,11 +44,11 @@ impl Session {
 
     pub async fn lyrics_page(&self, start: usize, n: usize) -> Result<(Vec<String>, usize, usize)> {
         let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
-        let (rows, total) = self.nd::<Value>("song", query).await?;
+        let (rows, total) = self.nd::<super::json::LyricsRow>("song", query).await?;
         let mark = |c| matches!(c, '\t' | '\x1f') || super::PARAGRAPHS(c);
         let lines = rows.iter().filter_map(|row| {
-            let id = row["id"].as_str()?;
-            let all: Vec<Value> = serde_json::from_str(row["lyrics"].as_str()?).ok()?;
+            let id = row.id.as_deref()?;
+            let all: Vec<Value> = serde_json::from_str(row.lyrics.as_deref()?).ok()?;
             let (mut words, mut lines) = (Vec::new(), Vec::new());
             for part in &all {
                 let offset = part["offset"].as_i64().unwrap_or(0);
