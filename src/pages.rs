@@ -12,7 +12,7 @@ use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
     ALBUM, ARTIST, AlbumPage, App, ArtistPage, Effect, Home, LARGE, LYRICS_TAB, Lib, Login,
     LyricHits, Menu, MenuKind, Message, PLAYLIST, PlaylistPage, Rows, SONG, SONGS_TAB, act,
-    contains, menu_below, modal, panel, pressed_mods, set, task, with,
+    contains, menu_below, modal, panel, pressed_mods, same_genre, set, task, with,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
@@ -170,18 +170,15 @@ fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> 
     let on = app.star_state(kind, id).unwrap_or(starred);
     let args = (kind, id.into(), !on);
     let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
-    match kind {
-        ARTIST => pill(either(on, "Following", "Follow"), flip),
-        _ => {
-            let label = match (kind, on) {
-                (ALBUM, true) => "Remove from Your Library",
-                (ALBUM, false) => "Add to Your Library",
-                (_, true) => "Remove from Liked Songs",
-                (_, false) => "Add to Liked Songs",
-            };
-            tip(tool_btn(theme::saved(on, size), flip), label, Top)
-        }
+    if kind == ARTIST {
+        return pill(either(on, "Following", "Follow"), flip);
     }
+    let labels = match kind {
+        ALBUM => ["Add to Your Library", "Remove from Your Library"],
+        _ => ["Add to Liked Songs", "Remove from Liked Songs"],
+    };
+    let label = labels[usize::from(on)];
+    tip(tool_btn(theme::saved(on, size), flip), label, Top)
 }
 
 fn dots<'a>(route: String) -> El<'a> {
@@ -223,9 +220,11 @@ fn card<'a>(
     cover_id: &str,
     title: &'a str,
     line: impl Into<Cow<'a, str>>,
-    route: String,
+    kind: &str,
+    id: &str,
 ) -> El<'a> {
     let (width, size) = (app.grid().1, app.grid().1 - 24.0);
+    let route = format!("{kind}:{id}");
     let play_route = route.clone();
     let play = move |alpha| {
         let play = container(play_btn(app, 48.0, &play_route, alpha));
@@ -235,7 +234,7 @@ fn card<'a>(
     let key = title.as_ptr() as usize;
     let hot = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
-    let art = cover(app, cover_id, size, route.starts_with("artist:"));
+    let art = cover(app, cover_id, size, kind == "artist");
     let style = theme::btn([either(hot, ELEVATED, CLEAR), ELEVATED, BG], [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
@@ -245,24 +244,21 @@ fn card<'a>(
         a.hover = Some(format!("card:{key:#x}"));
         a.library_menu(menu_route.clone())
     });
-    let warm = with(App::warm_page, route);
-    mouse_area(card).on_right_press(menu).on_enter(warm).into()
+    let card = mouse_area(card).on_right_press(menu);
+    wrap(card, Mode::Warm(route))
 }
 
-fn album_card<'a>(app: &'a App, album: &'a Album, line: impl Into<Cow<'a, str>>) -> El<'a> {
-    let route = format!("album:{}", album.id);
-    card(app, &album.cover, &album.name, line, route)
+fn album_card<'a>(app: &'a App, a: &'a Album, line: impl Into<Cow<'a, str>>) -> El<'a> {
+    card(app, &a.cover, &a.name, line, "album", &a.id)
 }
 
-fn artist_card<'a>(app: &'a App, artist: &'a Artist) -> El<'a> {
-    let route = format!("artist:{}", artist.id);
-    card(app, &artist.cover, &artist.name, "Artist", route)
+fn artist_card<'a>(app: &'a App, a: &'a Artist) -> El<'a> {
+    card(app, &a.cover, &a.name, "Artist", "artist", &a.id)
 }
 
-fn playlist_card<'a>(app: &'a App, playlist: &'a Playlist) -> El<'a> {
-    let line = format!("By {}", playlist.owner);
-    let route = format!("playlist:{}", playlist.id);
-    card(app, &playlist.cover, &playlist.name, line, route)
+fn playlist_card<'a>(app: &'a App, p: &'a Playlist) -> El<'a> {
+    let line = format!("By {}", p.owner);
+    card(app, &p.cover, &p.name, line, "playlist", &p.id)
 }
 
 fn grid<'a>(
@@ -340,20 +336,18 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
     let size = art_px(app);
     let title = down![12; bar(80.0, 14.0), bar(360.0, 56.0), bar(220.0, 14.0)];
     let hero = row![bone(size, size, 6.0), title].spacing(PAD);
-    let rows = (0..6)
-        .map(|_| across![12; bar(40.0, 40.0), down![8; bar(240.0, 14.0), bar(140.0, 12.0)]].into());
-    let body = down![0; hero.align_y(iced::Bottom), bone(56.0, 56.0, 28.0)].extend(rows);
+    let r = |_| across![12; bar(40.0, 40.0), down![8; bar(240.0, 14.0), bar(140.0, 12.0)]].into();
+    let body = down![0; hero.align_y(iced::Bottom), bone(56.0, 56.0, 28.0)].extend((0..6).map(r));
     body.spacing(PAD).padding(PAD).width(Fill).into()
 }
 
 pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
-    let route = app.route.as_str();
-    let (kind, arg) = route.split_once(':').unwrap_or((route, ""));
+    let (kind, arg) = app.route.split_once(':').unwrap_or((&app.route, ""));
     let is_search = matches!(kind, "search" | "genres");
     let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
     let loads =
         !is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some());
-    if loads && let Some(state) = load_state(app, &app.page_key(route)) {
+    if loads && let Some(state) = load_state(app, &app.page_key(&app.route)) {
         return (state, None);
     }
     let page = match kind {
@@ -371,34 +365,32 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
         _ => Some((note("This page does not exist.", 14.0, 40), None)),
     };
     if page.is_some() && app.covers.wait && !is_plain && app.covers.loading() {
-        return (skeleton(app, route), None);
+        return (skeleton(app, &app.route), None);
     }
     page.unwrap_or_else(|| (Space::new().into(), None))
 }
 
 fn home_tiles(app: &App) -> (usize, Size, f32) {
     let room = app.main_w() - 80.0;
-    let columns = either(room >= 720.0, 4, 2);
-    let width = |gap: f32| (room - gap * (columns - 1) as f32) / columns as f32;
-    let height = match width(12.0) {
-        400.0.. => 80.0,
-        280.0.. => 64.0,
-        _ => 48.0,
+    let cols = either(room >= 720.0, 4, 2);
+    let w = |g: f32| (room - g * (cols - 1) as f32) / cols as f32;
+    let (h, g) = match w(12.0) {
+        400.0.. => (80.0, 12.0),
+        280.0.. => (64.0, 12.0),
+        _ => (48.0, 8.0),
     };
-    let gap = either(height > 48.0, 12.0, 8.0);
-    (columns, Size::new(width(gap), height), gap)
+    (cols, Size::new(w(g), h), g)
 }
 
 fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let home = app.data::<Home>("home")?;
     let (recent, playlists) = (&home[0], playlists(app));
-    let liked = ("Liked Songs", None, "liked".to_string());
+    let liked = std::iter::once(("Liked Songs", None, "liked".to_string()));
     let pinned = playlists.iter().take(3);
     let pinned = pinned.map(|p| (&*p.name, Some(&*p.cover), format!("playlist:{}", p.id)));
     let recents = recent.iter();
     let recents = recents.map(|a| (&*a.name, Some(&*a.cover), format!("album:{}", a.id)));
-    let tiles = std::iter::once(liked).chain(pinned).chain(recents).take(8);
-    let tiles: Vec<_> = tiles.collect();
+    let tiles: Vec<_> = liked.chain(pinned).chain(recents).take(8).collect();
     let hot = app.hover.as_deref().and_then(|h| h.strip_prefix("tile:"));
     let first = recent.first().map_or(GREY, |a| head_color(app, &a.cover));
     let color = match tiles.iter().find(|(.., route)| Some(route.as_str()) == hot) {
@@ -440,9 +432,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         "Random picks" => "random"
     };
     let mut shelf_y = PAD + line_count as f32 * (size.height + gap) - gap + 16.0 + SHELF_GAP;
-    let (columns, width) = app.grid();
+    let ((columns, width), (top, height)) = (app.grid(), app.list_window(0.0));
     let full = width + CARD_TEXT + 8.0 + 24.0 * theme::LINE;
-    let (top, height) = app.list_window(0.0);
     let near = top - full..top + height;
     let shelves = (0..=home.len()).map(|i| {
         let albums = home.get(i);

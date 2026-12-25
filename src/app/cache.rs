@@ -499,9 +499,8 @@ impl App {
         let page = match page {
             Ok(page) => page,
             Err(error) => {
-                let seed = self.pages.take_seed(&key);
                 let ok = self.catalog.is_some() && !key.starts_with("playlist:");
-                if let Some(seed) = seed.filter(|_| ok) {
+                if let Some(seed) = self.pages.take_seed(&key).filter(|_| ok) {
                     self.pages
                         .cache
                         .insert(key.clone(), CachedPage::new(seed, true));
@@ -515,9 +514,8 @@ impl App {
                     Some((id, modal::ARTIST)) => key.strip_prefix("artist:") == Some(&**id),
                     _ => false,
                 };
-                let keep = self.pages.cache.contains_key(&key)
-                    || key != self.page_key(&self.route) && !dialog;
-                if keep {
+                let shown = key == self.page_key(&self.route) || dialog;
+                if self.pages.cache.contains_key(&key) || !shown {
                     return self.warn(error, "");
                 }
                 self.pages.put(key, Arc::new(error));
@@ -560,11 +558,9 @@ impl App {
             batch![index, self.refresh_pages(false), restore.flatten()]
         });
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
-        let top = key
-            .strip_prefix("artist:")
-            .map(|id| format!("top:{id}"))
-            .filter(|k| self.pages.outdated.remove(k))
-            .and_then(|k| self.request(&k, 0));
+        let top = key.strip_prefix("artist:").map(|id| format!("top:{id}"));
+        let top = top.filter(|k| self.pages.outdated.remove(k));
+        let top = top.and_then(|k| self.request(&k, 0));
         let shown = key == self.page_key(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
         batch![lib.flatten(), banner, top, self.load_near()]
@@ -578,11 +574,8 @@ impl App {
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
         keep.extend(["lists", "devices", "disk", "songs:recent", "folders"].map(String::from));
-        keep.extend(
-            crate::pages::disc_keys(self)
-                .into_iter()
-                .chain(self.finder_keys()),
-        );
+        keep.extend(crate::pages::disc_keys(self));
+        keep.extend(self.finder_keys());
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
         match &self.modal {
@@ -608,9 +601,7 @@ impl App {
                 evict.select_nth_unstable(excess);
                 evict.truncate(excess);
             }
-            evict
-                .into_iter()
-                .for_each(|(_, _, k)| drop(cache.remove(&k)));
+            evict.iter().for_each(|(_, _, k)| _ = cache.remove(k));
         }
     }
 

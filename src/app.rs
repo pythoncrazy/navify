@@ -116,10 +116,7 @@ pub fn task<T: Into<Effect>>(f: impl Fn(&mut App) -> T + Send + Sync + 'static) 
 }
 
 pub fn act(f: impl Fn(&mut App) + Send + Sync + 'static) -> Message {
-    task(move |a| {
-        f(a);
-        Effect::None
-    })
+    task(move |a| (f(a), Effect::None).1)
 }
 
 pub fn with<A: Clone + Send + Sync + 'static, T: Into<Effect> + 'static>(
@@ -310,10 +307,8 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config) -> Self {
-        let active = cfg
-            .servers
-            .iter()
-            .find(|s| cfg.active.as_ref() == Some(&s.id));
+        let id = cfg.active.as_ref();
+        let active = cfg.servers.iter().find(|s| Some(&s.id) == id);
         let session = active.cloned().map(Session::new);
         let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
         let route = session.as_ref().map_or("login", |_| "home").to_string();
@@ -402,14 +397,8 @@ impl App {
         macro_rules! changed {
             ($($field:ident),+) => { $(old.$field != new.$field)||+ };
         }
-        let gain = changed!(
-            replaygain,
-            preamp_db,
-            fallback_db,
-            rg_clip,
-            transcode_format,
-            transcode_max_bitrate
-        );
+        let rg = changed!(replaygain, preamp_db, fallback_db, rg_clip);
+        let gain = rg || changed!(transcode_format, transcode_max_bitrate);
         let scrobble = changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
         let (layout, lyrics) = (changed!(disc_grid, zoom), changed!(lyrics_search));
         if old.queue_sync && !new.queue_sync {
@@ -493,7 +482,6 @@ impl App {
 
     fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
         use Message::*;
-
         let settings = &self.cfg.settings;
         let replace = match m {
             AddToPlaylist(id, ids) => {
@@ -542,7 +530,6 @@ impl App {
 
     pub(crate) fn handle(&mut self, m: Message) -> Effect {
         use Message::*;
-
         if !self.confirmed
             && let Some(modal) = self.confirm_first(&m)
         {
@@ -618,8 +605,7 @@ impl App {
             MenuClose => self.close_layer(),
             Key(combo, repeat) => self.key_pressed(combo, repeat),
 
-            Window(id, event) if self.window.id == Some(id) => self.window_event(id, event),
-            Window(..) => None,
+            Window(id, e) => (self.window.id == Some(id)).then(|| self.window_event(id, e))?,
             ShowWindow => Some(self.show_window()),
             LogOut => self.log_out(),
             Close => self.quit(),

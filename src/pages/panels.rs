@@ -56,10 +56,10 @@ pub fn now_playing(app: &App) -> El<'_> {
         let photo = app.image(&format!("w:{face}"), app.bucket(width));
         let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
         let (top, face): (El, _) = if let Some(handle) = photo {
-            let photo = wide_photo(handle, width * 0.6, border::top(8));
-            let photo = Some(photo.content_fit(ContentFit::Cover).into());
-            let shade = (BG.scale_alpha(0.5), CLEAR, 0.0);
-            (about_photo(photo, None, head.width(Fill), shade), None)
+            let photo =
+                wide_photo(handle, width * 0.6, border::top(8)).content_fit(ContentFit::Cover);
+            let shade = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
+            (stack![photo, head.width(Fill).style(shade)].into(), None)
         } else {
             let face = container(cover(app, face, 80.0, true)).padding(padding::bottom(8));
             (head.into(), Some(face))
@@ -67,8 +67,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         let artist = app.find_artist(id);
         let counts =
             artist.map(|a| Column::with_children(artist_counts(a).map(|c| sub(c, 16.0).into())));
-        let starred = artist.is_some_and(|a| a.starred);
-        let follow = heart_btn(app, ARTIST, id, starred, 0.0);
+        let follow = heart_btn(app, ARTIST, id, artist.is_some_and(|a| a.starred), 0.0);
         let counts = across![0; down![0; counts].width(Fill), follow];
         let info = app.data::<Info>(&format!("info:{id}"));
         let bio = info.map(|i| plain(&i.biography)).filter(|b| !b.is_empty());
@@ -95,8 +94,7 @@ pub fn now_playing(app: &App) -> El<'_> {
             across![8; down![0; btn(name, go("artist", &a.id)), sub(role, 14.0)].width(Fill), follow].into()
         });
         let head = across![0; bold("Credits", 16.0).width(Fill), all];
-        let body = down![0; head].extend(rows).spacing(16);
-        elevated_card(body.padding(16))
+        elevated_card(down![0; head].extend(rows).spacing(16).padding(16))
     });
     let next = app.next_index(true).and_then(|at| {
         let open = more_link("Open queue", Message::Panel(panel::QUEUE));
@@ -149,9 +147,8 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     } else if let Some(place) = place {
         let (id, id2) = (song.id.clone(), song.id.clone());
         let remove = task(move |a| {
-            let is_same = |&n: &usize| a.queue.song(n).is_some_and(|s| s.id == id2);
             let mut places = std::iter::once(place).chain(a.queue.index + 1..a.queue.len());
-            a.remove_from_queue(places.find(is_same)?)
+            a.remove_from_queue(places.find(|&n| a.queue.song(n).is_some_and(|s| s.id == id2))?)
         });
         task(move |a| {
             let song = a.queue.song(place).filter(|s| s.id == id).cloned()?;
@@ -186,10 +183,11 @@ pub fn device_panel(app: &App) -> El<'_> {
     let empty = others.is_empty();
     let title = either(empty, "No other devices found", "Select another device");
     let title = container(bold(title, 16.0)).padding(Padding::new(20.0).top(24).bottom(12));
+    let pick: fn(&mut Settings, _) = |s, (id, n)| (s.device, s.device_name) = (id, n);
     let rows = others.into_iter().map(|d| {
         let line =
             across![12; icon(icon::DEVICE, 24.0), ell(d.1.clone(), room - 24.0, 16.0, Medium)];
-        press(line.width(Fill), 12, theme::track(), set(use_device, d)).into()
+        press(line.width(Fill), 12, theme::track(), set(pick, d)).into()
     });
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];

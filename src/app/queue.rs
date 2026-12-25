@@ -287,14 +287,15 @@ impl App {
         self.queue_edited()
     }
 
-    pub(super) fn kept(&self) -> impl Fn(&Song) -> bool + use<> {
-        let words = self.cfg.settings.queue_skip.to_lowercase();
-        let words = words.split(',').map(str::trim).filter(|w| !w.is_empty());
-        let words: Vec<String> = words.map(String::from).collect();
+    pub(super) fn kept(&self) -> impl Fn(&Song) -> bool + '_ {
+        let skip = self.cfg.settings.queue_skip.as_str();
+        let up = |b: u8| b.is_ascii_uppercase() || !b.is_ascii();
+        let lower = skip.bytes().any(up).then(|| skip.to_lowercase());
         move |s| {
             let texts = [&*s.title, &s.artist, &s.album, &s.genre];
-            let skipped = |word: &String| texts.iter().any(|text| contains(text, word));
-            !s.is_dir && (!s.url.is_empty() || !words.iter().any(skipped))
+            let words = lower.as_deref().unwrap_or(skip);
+            let skipped = |w: &str| !w.is_empty() && texts.iter().any(|t| contains(t, w));
+            !s.is_dir && (!s.url.is_empty() || !words.split(',').map(str::trim).any(skipped))
         }
     }
 
@@ -369,7 +370,7 @@ impl App {
         let position = (self.pos() * 1000.0).round() as u64;
         let save = move |s: Session| async move {
             let mut last = lock.lock().await;
-            let old = seq <= *last;
+            let old = *last >= seq;
             *last = seq.max(*last);
             if old || queue.iter().any(|s| !s.url.is_empty()) {
                 return Ok(());

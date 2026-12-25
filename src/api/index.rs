@@ -1,10 +1,7 @@
-use std::collections::HashSet;
-
-use anyhow::{Result, ensure};
-use iced::futures::future::try_join_all;
+use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::json::StreamRow;
+use super::library::collect;
 use super::{Album, Session, Song, Trio, pooled};
 
 impl Session {
@@ -74,52 +71,17 @@ impl Session {
     }
 
     pub async fn everything(&self) -> Result<Trio> {
-        let albums = self.pages(
-            "getAlbumList2",
-            ["albumList2", "album"],
-            (500, 500),
-            |start, size| json!({"type": "alphabeticalByName", "size": size, "offset": start}),
-            |a: &Album| &a.id,
-        );
-        let songs = self.pages(
-            "search3",
-            ["searchResult3", "song"],
-            (1250, 5000),
-            |start, count| json!({"query": "", "songCount": count, "songOffset": start, "artistCount": 0, "albumCount": 0}),
-            |s: &Song| &s.id,
-        );
+        let album_page = |at, n| async move {
+            let q = json!({"type": "alphabeticalByName", "size": n, "offset": at});
+            let p = ["albumList2", "album"];
+            Ok((self.list("getAlbumList2", q, p).await?.1, 0))
+        };
+        let song_page = |at, n| self.search_songs(at, n);
+        let albums = collect(0, None, (500, 500), true, album_page, |a: &Album| &a.id);
+        let songs = collect(0, None, (1250, 5000), true, song_page, |s: &Song| &s.id);
         let artists = self.grouped_list("getArtists", "artists");
-        pooled(async { tokio::try_join!(artists, albums, songs) }).await
-    }
-
-    async fn pages<T: StreamRow>(
-        &self,
-        method: &str,
-        path: [&str; 2],
-        (mut size, mut max_size): (usize, usize),
-        query: impl Fn(usize, usize) -> Value,
-        id: fn(&T) -> &str,
-    ) -> Result<Vec<T>> {
-        let (mut all, mut first_ids, mut batch) = (Vec::new(), HashSet::new(), 1);
-        loop {
-            let page = |i| self.list(method, query(all.len() + i * size, size), path);
-            let pages = try_join_all((0..batch).map(page)).await?;
-            batch = 4;
-            for (_, rows) in pages {
-                let Some(first) = rows.first() else {
-                    all.shrink_to_fit();
-                    return Ok(all);
-                };
-                let new = first_ids.insert(id(first).to_owned());
-                ensure!(new, "The server repeated a page.");
-                let count = rows.len();
-                all.extend(rows);
-                if count != size {
-                    (max_size, batch) = (count.min(max_size), 1);
-                    break;
-                }
-            }
-            size = max_size.min(size * 2);
-        }
+        let (ar, (al, _), (so, _)) =
+            pooled(async { tokio::try_join!(artists, albums, songs) }).await?;
+        Ok((ar, al, so))
     }
 }

@@ -19,11 +19,11 @@ const LINUX_USAGE: &str = "";
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::env;
     use std::ffi::OsStr;
     use std::io::{self, ErrorKind};
     use std::path::Path;
     use std::process::{Command, Stdio};
+    use std::{env, fs};
 
     use x11rb::connection::RequestConnection;
 
@@ -44,16 +44,15 @@ mod linux {
                 unsafe { env::set_var(name, value) };
             }
         }
-        if wayland || !set("DISPLAY") {
-            return;
-        }
-        unsafe { env::remove_var("WAYLAND_DISPLAY") };
-        if !set("ICED_BACKEND")
-            && !set("WGPU_BACKEND")
-            && let Ok((conn, _)) = x11rb::connect(None)
-            && let Ok(None) = conn.extension_information("DRI3")
-        {
-            unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
+        if !wayland && set("DISPLAY") {
+            unsafe { env::remove_var("WAYLAND_DISPLAY") };
+            if !set("ICED_BACKEND")
+                && !set("WGPU_BACKEND")
+                && let Ok((conn, _)) = x11rb::connect(None)
+                && let Ok(None) = conn.extension_information("DRI3")
+            {
+                unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
+            }
         }
     }
 
@@ -87,8 +86,8 @@ mod linux {
             (DESKTOP, desktop.as_bytes()),
         ] {
             let path = data.join(rel);
-            std::fs::create_dir_all(path.parent().expect("the path has a parent"))?;
-            std::fs::write(&path, bytes)?;
+            fs::create_dir_all(path.parent().expect("the path has a parent"))?;
+            fs::write(&path, bytes)?;
             println!("{}", path.display());
         }
         refresh(data);
@@ -98,7 +97,7 @@ mod linux {
     pub(super) fn uninstall_in(data: &Path) -> io::Result<()> {
         for rel in [PNG, SVG, DESKTOP] {
             let path = data.join(rel);
-            match std::fs::remove_file(&path) {
+            match fs::remove_file(&path) {
                 Ok(()) => println!("{}", path.display()),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(e),

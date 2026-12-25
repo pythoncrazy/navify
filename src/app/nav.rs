@@ -117,15 +117,14 @@ impl App {
     }
 
     fn trim_later(&mut self) -> Effect {
-        if self.trim.is_some() {
-            return None;
-        }
-        let trim = async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            crate::api::off(crate::api::trim).await
-        };
-        let done = Task::perform(trim, |()| act(|a| a.trim = None));
-        Some(stoppable(done, &mut self.trim))
+        self.trim.is_none().then(|| {
+            let trim = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                crate::api::off(crate::api::trim).await
+            };
+            let done = Task::perform(trim, |()| act(|a| a.trim = None));
+            stoppable(done, &mut self.trim)
+        })
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {

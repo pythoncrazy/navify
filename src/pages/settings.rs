@@ -15,10 +15,6 @@ pub(super) fn devices(app: &App) -> Vec<(String, String)> {
     std::iter::once(default).chain(found).collect()
 }
 
-pub(super) fn use_device(s: &mut Settings, (id, name): (String, String)) {
-    (s.device, s.device_name) = (id, name);
-}
-
 pub(super) fn choice_box<'a, T: Clone + 'a, L: ToString + PartialEq + Clone + 'a>(
     options: impl IntoIterator<Item = (T, L)>,
     saved: impl PartialEq<T>,
@@ -72,8 +68,7 @@ fn number_box<'a>(n: f32, r: RangeInclusive<f32>, unit: &str, f: fn(&mut Setting
         0.0..1.0 => format!("{n:.1}{unit}"),
         _ => format!("{n:.0}{unit}"),
     };
-    let step = either(least >= 1.0, 1.0f32, 0.1);
-    let slider = slider(r, n, move |n| set(f, n)).step(step);
+    let slider = slider(r, n, move |n| set(f, n)).step(either(least >= 1.0, 1.0f32, 0.1));
     let slider = slider.width(200).style(theme::seek);
     across![12; slider, sub(label, 14.0).width(56).align_x(Right)].into()
 }
@@ -112,7 +107,7 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
         return Err("The text has no known setting.".into());
     }
     known.extend(new);
-    let json = serde_json::to_string(&Value::Object(known)).expect("settings are JSON");
+    let json = serde_json::to_string(&known).expect("settings are JSON");
     let mut de = serde_json::Deserializer::from_str(&json);
     let mut new = crate::config::renamed_keys(&mut de).map_err(|e| e.to_string())?;
     new.check()?;
@@ -166,7 +161,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let saved = devs.iter().find(|(id, _)| *id == s.device);
     let saved = saved.cloned().unwrap_or_default();
     let opts = devs.into_iter().map(|d| (d.clone(), d.1));
-    let change = |v| set(use_device, v);
+    let change = |v| set(|s, (id, n)| (s.device, s.device_name) = (id, n), v);
     form.line("Output device", choice_box(opts, saved, change, false));
     opt! { "ReplayGain", replaygain, Settings::REPLAYGAIN }
     opt! { "Preamp", preamp_db, Settings::GAIN, " dB" }

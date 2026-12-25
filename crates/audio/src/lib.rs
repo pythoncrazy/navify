@@ -105,10 +105,9 @@ pub fn devices() -> Result<Vec<(String, String)>, String> {
         let (id, name) = (d.id().map_err(|e| e.to_string())?, d.to_string());
         let n = counts.entry(name.clone()).or_insert(0);
         *n += 1;
-        let label = if *n > 1 {
-            format!("{name} ({n})")
-        } else {
-            name
+        let label = match *n > 1 {
+            true => format!("{name} ({n})"),
+            false => name,
         };
         out.push((id.to_string(), label));
     }

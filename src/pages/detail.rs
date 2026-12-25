@@ -145,8 +145,7 @@ pub(super) fn page<'a>(
     let bar = across![PAD; play, shuffle].extend(tools).push(view);
     let bar = bar.padding([0.0, PAD]).height(BAR);
     let [r, g, b] = [low.r, low.g, low.b].map(|part| part * 0.7 + 0.3 * theme::PANEL.r);
-    let [_, hero_end, banner_end, list] = sticky_steps(app);
-    let offset = app.scroll().0;
+    let ([_, hero_end, banner_end, list], offset) = (sticky_steps(app), app.scroll().0);
     let sticky = (offset > either(has_banner, banner_end, hero_end)).then(|| {
         let plays = playable && (columns.is_some() || route_kind(app) == "artist");
         let bar = title_bar(app, plays.then_some(app.route.as_str()), title, color);
@@ -283,8 +282,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         let hint = txt("To save a song, click the plus icon.", 16.0);
         empty_state(None, title, hint, "Find songs")
     });
-    let find = own.filter(|_| edits && (loaded || is_new));
-    let find = find.map(|(playlist, _)| -> El<'a> {
+    let find = own.filter(|_| edits && (loaded || is_new)).map(|(playlist, _)| -> El<'a> {
         let in_panel = app.side() == panel::ADD;
         if !is_new && (in_panel || app.search.songs.is_none()) {
             let open = (!in_panel).then_some(Message::Panel(panel::ADD));

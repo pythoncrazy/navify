@@ -56,12 +56,10 @@ pub(super) fn decode(
     }
     let shape = (size, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
-    let cached = SCALED
-        .lock()
-        .expect("cover lock")
-        .iter()
-        .find(|e| e.0 == hash)
-        .cloned();
+    let cached = {
+        let map = SCALED.lock().expect("cover lock");
+        map.iter().find(|e| e.0 == hash).cloned()
+    };
     if let Some((_, image, bytes)) = cached {
         if let image::Handle::Bytes(_, scaled) = &image
             && !file.exists()
@@ -105,10 +103,8 @@ pub(super) fn decode(
     let color = color.or_else(|| paint.then(|| palette::accent(&img.convert())));
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
-    let image = small.map_or_else(
-        || image::Handle::from_rgba(w, h, img.into_raw()),
-        image::Handle::from_bytes,
-    );
+    let rgba = || image::Handle::from_rgba(w, h, img.into_raw());
+    let image = small.map_or_else(rgba, image::Handle::from_bytes);
     if large && plain && size <= 300 {
         let mut scaled = SCALED.lock().expect("cover lock");
         scaled.truncate(3);

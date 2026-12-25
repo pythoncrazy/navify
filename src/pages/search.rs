@@ -29,9 +29,7 @@ fn all_albums(app: &App) -> impl Iterator<Item = &Album> {
 }
 
 pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
-    let ok = |a: &&Album| {
-        !a.cover.is_empty() && a.genre_names().any(|g| crate::app::same_genre(g, name))
-    };
+    let ok = |a: &&Album| !a.cover.is_empty() && a.genre_names().any(|g| same_genre(g, name));
     all_albums(app).find(ok).map(|a| &*a.cover)
 }
 
@@ -117,31 +115,25 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let at = |y: f32| (y / step).max(0.0) as usize * columns;
         let last = (at(top + view_h) + columns).min(genres.len());
         let first = at(top).min(last);
-        let mut covers = vec![None; last - first];
-        let mut todo: hashbrown::HashMap<String, Vec<usize>> =
-            hashbrown::HashMap::with_capacity(last - first);
-        for i in 0..last - first {
-            todo.entry(genres[first + i].name.to_lowercase())
-                .or_default()
-                .push(i);
+        let mut need = hashbrown::HashMap::<String, Vec<usize>>::with_capacity(last - first);
+        for (i, g) in genres[first..last].iter().enumerate() {
+            need.entry(g.name.to_lowercase()).or_default().push(i);
         }
-        let mut buf = String::new();
+        let (mut covers, mut buf) = (vec![None; last - first], String::new());
         for album in all_albums(app).filter(|a| !a.cover.is_empty()) {
-            if todo.is_empty() {
+            if need.is_empty() {
                 break;
             }
             for g in album.genre_names() {
-                let slots = if g.is_ascii() {
-                    buf.clear();
-                    buf.extend(g.bytes().map(|b| b.to_ascii_lowercase() as char));
-                    todo.remove(&buf)
+                let hit = if g.is_ascii() {
+                    buf.replace_range(.., g);
+                    buf.make_ascii_lowercase();
+                    need.remove(&buf)
                 } else {
-                    todo.remove(&g.to_lowercase())
+                    need.remove(&g.to_lowercase())
                 };
-                if let Some(slots) = slots {
-                    for i in slots {
-                        covers[i] = Some(&*album.cover);
-                    }
+                for i in hit.into_iter().flatten() {
+                    covers[i] = Some(&*album.cover);
                 }
             }
         }
@@ -215,9 +207,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                                 s.push_str(w);
                                 s.push(' ');
                             }
-                            let lines =
-                                theme::wrapped_lines(plain.trim_end(), text_w, 14.0, Normal);
-                            y += row_h + lines as f32 * 19.6 + 10.0;
+                            let n = theme::wrapped_lines(plain.trim_end(), text_w, 14.0, Normal);
+                            y += row_h + n as f32 * 19.6 + 10.0;
                             runs.push(merged);
                         }
                         tops.push(y);

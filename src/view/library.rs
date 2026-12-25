@@ -65,16 +65,15 @@ const PINS: [(&[u8], char, &str, &str); 6] = [
     (&[0], icon::RADIO, "Radio stations", "radio"),
 ];
 
-fn art_size(app: &App) -> f32 {
-    match app.lib_layout() {
-        (SMALL_GRID, _, width, _) => width - 8.0,
-        (GRID, _, width, _) => width - 24.0,
-        _ => 48.0,
-    }
-}
-
-fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: String) -> El<'a> {
-    let (width, view) = (app.library_width(), app.lib_layout().0);
+fn lib_item<'a>(
+    app: &'a App,
+    (view, size): (u8, f32),
+    art: El<'a>,
+    title: &'a str,
+    line: String,
+    route: String,
+) -> El<'a> {
+    let (width, narrow) = (app.library_width(), app.library_is_narrow());
     let tag = format!("lib:{route}");
     let within = |r: &str| {
         let rest = r.strip_prefix(&route);
@@ -87,7 +86,6 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let message = pages::play_message(is_current, &route);
     let art = if matches!(view, SMALL_GRID | GRID) {
         let play = hot.then(|| {
-            let size = art_size(app);
             let glyph = icon(either(plays, icon::PAUSE, icon::PLAY), 16.0);
             let play = square(glyph.color(BG).center(), 40.0, theme::accent(1.0), message);
             let play = container(grow(play, 1.0)).align_right(size);
@@ -107,14 +105,14 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
         down![2; name(width, 16.0), across![4; pin, ell(line, room, 14.0, Normal).color(SUB)]]
     };
     let (body, padding) = match view {
-        _ if app.library_is_narrow() => (row![art], Padding::from([8, 4])),
+        _ if narrow => (row![art], Padding::from([8, 4])),
         SMALL_GRID => (row![art], 4.into()),
         COMPACT => {
             let kind = line.split(DOT).next().unwrap_or_default();
             let kind = sub(format!("{DOT}{kind}"), 14.0).width(Fill);
             (row![name(width - 160.0, 14.0), kind, speaker], 8.into())
         }
-        GRID => (row![down![8; art, lines(art_size(app), line)]], 12.into()),
+        GRID => (row![down![8; art, lines(size, line)]], 12.into()),
         _ => {
             let line = row![art, lines(width - 112.0, line).width(Fill), speaker];
             (line.spacing(12), 8.into())
@@ -131,7 +129,7 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let menu = with(App::library_menu, route);
     let item = mouse_area(item.width(Fill)).on_right_press(menu);
     let item = track_hover(item, tag);
-    match app.library_is_narrow() {
+    match narrow {
         true => tip(item, title, Right),
         false => item.into(),
     }
@@ -165,11 +163,16 @@ fn lib_head(app: &App) -> El<'_> {
 }
 
 fn lib_list(app: &App) -> El<'_> {
+    let narrow = app.library_is_narrow();
     let typed = app.search.library.as_deref();
-    let typed = typed.filter(|t| !t.is_empty() && !app.library_is_narrow());
+    let typed = typed.filter(|t| !t.is_empty() && !narrow);
     let find = crate::api::fold(typed.unwrap_or(""));
-    let (view, columns, _, height) = app.lib_layout();
-    let size = art_size(app);
+    let (view, columns, col_w, height) = app.lib_layout();
+    let size = match view {
+        SMALL_GRID => col_w - 8.0,
+        GRID => col_w - 24.0,
+        _ => 48.0,
+    };
     let fits = |filters: &[u8], name| {
         filters.contains(&app.lib_filter)
             && (find.is_empty() || crate::api::fold(name).contains(&find))
@@ -190,26 +193,23 @@ fn lib_list(app: &App) -> El<'_> {
                 COMPACT => Space::new().into(),
                 _ => cover(app, art, size, kind == "artist"),
             };
-            return lib_item(app, art, name, line, format!("{kind}:{id}"));
+            return lib_item(app, (view, size), art, name, line, format!("{kind}:{id}"));
         };
         if route == "liked" {
             let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
             let line = format!("Playlist{DOT}{}", pages::plural(count, "song"));
-            return lib_item(app, liked_art(size), name, line, route.into());
+            return lib_item(app, (view, size), liked_art(size), name, line, route.into());
         }
         let (color, back) = either(route == "songs", (ACCENT, SONGS_BG), (SUB, ELEVATED));
         let art = art(size, icon(glyph, 0.0).color(color), back);
-        lib_item(app, art, name, "Library".into(), route.into())
+        lib_item(app, (view, size), art, name, "Library".into(), route.into())
     };
     let total = pins.len() + order.len();
     if let Some(typed) = typed.filter(|_| total == 0 && lib.is_some()) {
         let none = format!("No item in Your Library matches \u{201c}{typed}\u{201d}.");
         return container(sub(none, 14.0)).padding(8).into();
     }
-    let (shown, narrow) = (
-        (app.lib_scroll.get(), app.view_size().1),
-        app.library_is_narrow(),
-    );
+    let shown = (app.lib_scroll.get(), app.view_size().1);
     let row = |line| {
         let range = line * columns..(line + 1) * columns;
         let cells = range.map(|n| container((n < total).then(|| item(n))).width(Fill).into());

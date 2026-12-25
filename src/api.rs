@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::io::{Error, ErrorKind};
 use std::slice;
@@ -11,7 +12,7 @@ use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use json::{StreamRow, check_status, grouped_artist_rows, rows};
+use json::{Group, StreamRow, check_status, rows};
 
 mod covers;
 mod edits;
@@ -86,14 +87,22 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
     Error::new(ErrorKind::NotConnected, navify_audio::net_error(&e)).into()
 }
 
-fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
+fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, Cow<'_, str>)> {
     let set = query.as_object().into_iter().flatten();
-    set.flat_map(|(key, value)| {
-        let values = value.as_array().map_or(slice::from_ref(value), |all| all);
-        let known = values.iter().filter(|value| !value.is_null());
-        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), Into::into);
-        known.map(move |value| (key.as_str(), text(value)))
+    set.flat_map(|(k, v)| {
+        let all = v.as_array().map_or(slice::from_ref(v), Vec::as_slice);
+        let known = all.iter().filter(|v| !v.is_null());
+        known.map(move |v| {
+            let text = v
+                .as_str()
+                .map_or_else(|| v.to_string().into(), Cow::Borrowed);
+            (k.as_str(), text)
+        })
     })
+}
+
+fn http_err(status: reqwest::StatusCode) -> anyhow::Error {
+    anyhow!("The server returned HTTP {}.", status.as_u16())
 }
 
 fn is_bulk(method: &str) -> bool {
@@ -124,10 +133,10 @@ async fn send(request: RequestBuilder) -> Result<Response> {
 }
 
 async fn read_response(response: Response) -> Result<Value> {
-    let status = response.status().as_u16();
-    let invalid = || match status < 300 {
+    let status = response.status();
+    let invalid = || match status.is_success() {
         true => anyhow!("The server returned an invalid response."),
-        false => anyhow!("The server returned HTTP {status}."),
+        false => http_err(status),
     };
     let mut raw: Value = response.json().await.map_err(|_| invalid())?;
     let body = raw
@@ -136,7 +145,7 @@ async fn read_response(response: Response) -> Result<Value> {
         .unwrap_or_default();
     ensure!(body.is_object(), invalid());
     check_status(&body)?;
-    ensure!(status < 300, invalid());
+    ensure!(status.is_success(), invalid());
     Ok(body)
 }
 
@@ -250,11 +259,8 @@ impl Session {
         let body = json!({"username": &self.server.user, "password": password});
         let url = format!("{}/auth/login", self.server.url);
         let response = send(self.http.post(url).json(&body)).await?;
-        let (status, code) = (response.status(), response.status().as_u16());
-        ensure!(
-            code != 429 && code < 500,
-            "The server returned HTTP {code}."
-        );
+        let status = response.status();
+        ensure!(status != 429 && status.as_u16() < 500, http_err(status));
         if !status.is_success() && status != 401 {
             return Ok(None);
         }
@@ -308,23 +314,20 @@ impl Session {
         self.get::<Value>(method, query, "").await.map(drop)
     }
 
-    async fn list_res(&self, m: &str, q: Value) -> Result<Response> {
+    async fn list<T: StreamRow>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> List<T> {
         let res = send(self.http.get(self.api_url(m, &q))).await?;
         if !res.status().is_success() {
             let error = read_response(res).await;
             return Err(error.expect_err("a failed status is an error"));
         }
-        Ok(res)
-    }
-
-    async fn list<T: StreamRow>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> List<T> {
-        let res = self.list_res(m, q).await?;
         read_body(res, |body| rows(body, &["subsonic-response", k, f])).await
     }
 
     async fn grouped_list(&self, m: &str, root: &str) -> Result<Vec<Artist>> {
-        let res = self.list_res(m, Value::Null).await?;
-        read_body(res, |body| grouped_artist_rows(body, root)).await
+        let p = [root, "index"];
+        let (_, groups) = self.list::<Option<Group>>(m, Value::Null, p).await?;
+        let flat = groups.into_iter().flatten().flat_map(|g| g.artist);
+        Ok(flat.flatten().map(|a| a.0).collect())
     }
 
     async fn pair<T: Data, U: StreamRow>(
@@ -347,7 +350,7 @@ impl Session {
         let token = format!("Bearer {sent}");
         let res = send(self.http.get(url).header("x-nd-authorization", token)).await?;
         let header = |name| res.headers().get(name)?.to_str().ok();
-        let (status, code) = (res.status(), res.status().as_u16());
+        let status = res.status();
         if status.is_success()
             && let Some(new) = header("x-nd-authorization").filter(|t| !t.is_empty())
         {
@@ -361,7 +364,7 @@ impl Session {
             let msg = "The server session expired.";
             return Err(Error::new(ErrorKind::PermissionDenied, msg).into());
         }
-        ensure!(status.is_success(), "The server returned HTTP {code}.");
+        ensure!(status.is_success(), http_err(status));
         let (_, rows) = read_body(res, |body| rows(body, &[])).await?;
         Ok((rows, total.unwrap_or_default()))
     }
