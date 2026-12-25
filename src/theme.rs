@@ -344,7 +344,15 @@ pub fn ell_fit<'a>(
 }
 
 pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
-    ell_fit(text, max, size, weight).0
+    let content = text.into();
+    if content.bytes().all(|b| (0x20..0x7f).contains(&b))
+        && content.len() as f32 * size * 1.05 <= max
+    {
+        return txt(content, size)
+            .font(figtree(weight))
+            .wrapping(text::Wrapping::None);
+    }
+    ell_fit(content, max, size, weight).0
 }
 
 pub fn line_height(px: f32) -> text::LineHeight {

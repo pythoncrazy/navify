@@ -967,3 +967,177 @@ fn trim_cache_keeps_the_data_of_an_open_details_modal() {
     assert!(a.pages.cache.contains_key("artist:ar2"));
     assert!(a.pages.cache.contains_key("info:ar2"));
 }
+
+#[test]
+fn folders_and_nested_directories_persist_in_saved_pages_and_stay_in_cache() {
+    let mut a = test_app();
+    let root = vec![item::<Artist>(json!({"id": "d0", "name": "Rock"}))];
+    let dir = (
+        String::from("Rock"),
+        vec![with(song("sub0"), |s| s.is_dir = true), song("t0")],
+    );
+    let radios = vec![with(song("r0"), |s| s.url = "http://radio".into())];
+    loaded(&mut a, "folders", root.clone());
+    loaded(&mut a, "folder:d0", dir.clone());
+    loaded(&mut a, "radio", radios);
+    for n in 0..80 {
+        loaded(&mut a, &format!("album:{n:02}"), AlbumPage::default());
+    }
+    assert!(a.pages.cache.contains_key("folders"));
+    let saved = saved_pages(a.pages.cache.clone());
+    assert!(saved.contains_key("folders"));
+    let dir_cache = HashMap::from([
+        (
+            "folders".into(),
+            CachedPage::new(Arc::new(root) as AnyData, false),
+        ),
+        (
+            "folder:d0".into(),
+            CachedPage::new(Arc::new(dir) as AnyData, false),
+        ),
+    ]);
+    let saved_dir = saved_pages(dir_cache);
+    assert!(saved_dir.contains_key("folders") && saved_dir.contains_key("folder:d0"));
+    a.catalog = catalog(vec![], vec![]);
+    loaded(
+        &mut a,
+        "folder:d0",
+        (String::from("Rock"), vec![song("t0")]),
+    );
+    drop(a.refresh_pages(true));
+    assert!(a.pages.cache["folders"].stale && a.pages.cache["folder:d0"].stale);
+}
+
+#[test]
+fn radio_page_renders_a_station_without_a_url() {
+    let mut a = test_app();
+    a.route = "radio".into();
+    put(&mut a, "radio", vec![song("Silent FM")]);
+    let mut sim = window_ui(&a);
+    assert!(sim.find("Silent FM").is_ok());
+}
+
+#[tokio::test]
+async fn streaming_folder_indexes_and_directories_match_normalized_models() {
+    let artist_json = json!({
+        "id": "d1",
+        "name": "A\u{2029}Band",
+        "coverArt": "ar-d1_h9",
+        "albumCount": 3,
+        "starred": "2026-01-01T00:00:00Z",
+        "mbzArtistId": "mb-9",
+        "ignoredField": {"nested": [1, 2, 3]}
+    });
+    let dir_json = json!({
+        "id": "sub1",
+        "title": "Disc 1",
+        "isDir": true,
+        "albumId": "al1",
+        "coverArt": "al-sub1_h2"
+    });
+    let track_json = json!({
+        "id": "s1",
+        "title": "Song\u{85}One",
+        "album": "Rec",
+        "albumId": "al1",
+        "artist": "J / K",
+        "artistId": "j",
+        "trackNumber": 2,
+        "discNumber": 1,
+        "duration": 185.5,
+        "year": 2024,
+        "genre": "Jazz",
+        "sampleRate": 48000,
+        "bitRate": 320,
+        "suffix": "flac",
+        "playCount": 7,
+        "rating": 4,
+        "starred": "2026-02-02",
+        "createdAt": "2026-01-05",
+        "coverArt": "mf-s1_h3",
+        "explicitStatus": "explicit",
+        "participants": {"artist": [{"id": "j", "name": "J"}, {"id": "k", "name": "K"}]},
+        "replayGain": {"trackGain": -4.5, "trackPeak": 0.95}
+    });
+    let (a_j, d_j, t_j) = (artist_json.clone(), dir_json.clone(), track_json.clone());
+    let url = serve(move |head| {
+        if head.contains("getIndexes") {
+            subsonic(
+                json!({"status": "ok", "indexes": {"index": [{"name": "A", "artist": [a_j]}]}}),
+            )
+        } else {
+            subsonic(
+                json!({"status": "ok", "directory": {"id": "d1", "name": "A Band", "child": [d_j, t_j]}}),
+            )
+        }
+    });
+    let s = Session::new(crate::api::Server {
+        id: "x".into(),
+        url,
+        ..Default::default()
+    });
+    let artists = s.indexes().await.expect("indexes");
+    let expected_artist: Artist = item(artist_json);
+    assert_eq!(artists, vec![expected_artist]);
+    let (name, rows) = s.directory("d1").await.expect("directory");
+    assert_eq!(name, "A Band");
+    let want_dir: Song = item(dir_json);
+    let want_track: Song = item(track_json);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (
+            &*rows[0].id,
+            &*rows[0].title,
+            rows[0].is_dir,
+            &*rows[0].cover
+        ),
+        (
+            &*want_dir.id,
+            &*want_dir.title,
+            want_dir.is_dir,
+            &*want_dir.cover
+        )
+    );
+    assert_eq!(
+        (
+            &*rows[1].id,
+            &*rows[1].title,
+            &*rows[1].artist,
+            &*rows[1].cover,
+            rows[1].explicit,
+            rows[1].starred,
+            &*rows[1].starred_at,
+            rows[1].rg,
+            &*rows[1].artists,
+        ),
+        (
+            &*want_track.id,
+            &*want_track.title,
+            &*want_track.artist,
+            &*want_track.cover,
+            want_track.explicit,
+            want_track.starred,
+            &*want_track.starred_at,
+            want_track.rg,
+            &*want_track.artists,
+        )
+    );
+}
+
+#[test]
+fn ell_ascii_fast_path_preserves_short_text_and_truncates_long_text() {
+    let before = crate::theme::shaped();
+    let short = crate::theme::ell("Short ASCII folder title", 900.0, 16.0, Medium);
+    assert_eq!(crate::theme::shaped(), before);
+    let mut sim = ui([900.0, 40.0], short);
+    assert!(sim.find("Short ASCII folder title").is_ok());
+    let long = crate::theme::ell(
+        "A very long folder name that must be truncated",
+        80.0,
+        16.0,
+        Medium,
+    );
+    let mut sim = ui([80.0, 40.0], long);
+    let (shown, _) = text_with(&mut sim, "A ");
+    assert!(shown.ends_with('\u{2026}'), "{shown}");
+}

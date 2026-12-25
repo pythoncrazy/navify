@@ -406,6 +406,9 @@ impl App {
                     "top" | "appears" | "playlist" => true,
                     _ => false,
                 };
+                if new_catalog && matches!(kind, "folders" | "folder") {
+                    cached.stale = true;
+                }
                 return !new_catalog || !indexed;
             };
             let Some((old, _)) = cached.page.downcast_ref::<PlaylistPage>() else {

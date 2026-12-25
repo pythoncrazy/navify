@@ -25,6 +25,12 @@ pub fn hero_h(app: &App) -> f32 {
 }
 
 pub fn sticky_steps(app: &App) -> [f32; 4] {
+    if !matches!(
+        route_kind(app),
+        "album" | "playlist" | "liked" | "songs" | "artist" | "discography" | "profile"
+    ) {
+        return [f32::INFINITY; 4];
+    }
     let (g, h, b, l) = (grid_y(app), hero_h(app), banner_h(app), list_y(app));
     [g - 120.0, h - 24.0, b - 24.0, l - HEAD - TITLE_BAR]
 }

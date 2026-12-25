@@ -114,11 +114,17 @@ impl App {
     }
 
     fn trim_later(&mut self) -> Effect {
+        if self.trim.is_some() {
+            return None;
+        }
         let trim = async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             crate::api::off(crate::api::trim).await
         };
-        Some(stoppable(Task::future(trim).discard(), &mut self.trim))
+        Some(stoppable(
+            Task::perform(trim, |()| act(|a| a.trim = None)),
+            &mut self.trim,
+        ))
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {
@@ -201,13 +207,16 @@ impl App {
         let page = (!in_index).then(|| key.clone());
         let now = self.request_all(page.into_iter().chain(parts.into_iter().flatten()));
         let banner = self.banner_of(&route);
-        let rest = move |a: &mut App| {
-            (a.warm.aim.as_ref() == Some(&route)).then_some(())?;
-            let page = in_index.then(|| key.clone());
-            let pages = a.request_all(banner.clone().into_iter().chain(page));
-            let cover = cover.as_deref().map(|s| (a.cover_key(s).to_owned(), LARGE));
-            batch![pages, a.want_covers(cover.as_slice())]
-        };
-        batch![now, later(HOVER_DELAY, task(rest))]
+        let delayed = (in_index || banner.is_some() || cover.is_some()).then(|| {
+            let rest = move |a: &mut App| {
+                (a.warm.aim.as_ref() == Some(&route)).then_some(())?;
+                let page = in_index.then(|| key.clone());
+                let pages = a.request_all(banner.clone().into_iter().chain(page));
+                let cover = cover.as_deref().map(|s| (a.cover_key(s).to_owned(), LARGE));
+                batch![pages, a.want_covers(cover.as_slice())]
+            };
+            later(HOVER_DELAY, task(rest))
+        });
+        batch![now, delayed]
     }
 }
