@@ -18,10 +18,22 @@ fn push_hit(hits: &mut BinaryHeap<Hit>, limit: usize, hit: Hit) {
     }
 }
 
-pub struct Index {
-    text: String,
-    ends: Vec<u32>,
+fn starts_a_word(f: &Finder<'_>, name: &[u8]) -> bool {
+    let mut off = 0;
+    while let Some(pos) = f.find(&name[off..]) {
+        let at = off + pos;
+        if at == 0 || name[at - 1] == b' ' {
+            return true;
+        }
+        let Some(sp) = memchr::memchr(b' ', &name[at..]) else {
+            return false;
+        };
+        off = at + sp + 1;
+    }
+    false
 }
+
+pub struct Index(String, Vec<u32>);
 
 pub type Hay = [Index; 3];
 
@@ -38,7 +50,7 @@ impl Index {
             ends.push(text.len() as u32);
         }
         text.shrink_to_fit();
-        Self { text, ends }
+        Self(text, ends)
     }
 
     fn best<T: Clone>(
@@ -64,32 +76,18 @@ impl Index {
         let qf = Finder::new(query);
         let finder = finders.get(anchor).unwrap_or(&qf);
         let anchor_len = finder.needle().len();
-        let starts_a_word = |f: &Finder<'_>, name: &[u8]| {
-            let mut off = 0;
-            while let Some(pos) = f.find(&name[off..]) {
-                let at = off + pos;
-                if at == 0 || name[at - 1] == b' ' {
-                    return true;
-                }
-                let Some(sp) = memchr::memchr(b' ', &name[at..]) else {
-                    return false;
-                };
-                off = at + sp + 1;
-            }
-            false
-        };
-        let bytes = self.text.as_bytes();
+        let bytes = self.0.as_bytes();
         let (mut at, mut next) = (0usize, 0usize);
         let mut hits: BinaryHeap<Hit> = BinaryHeap::with_capacity(limit);
         while let Some(pos) = finder.find(&bytes[at..]) {
             let found = at + pos;
-            let row = match (self.ends[next] as usize) > found {
+            let row = match (self.1[next] as usize) > found {
                 true => next,
-                false => next + self.ends[next..].partition_point(|&e| e as usize <= found),
+                false => next + self.1[next..].partition_point(|&e| e as usize <= found),
             };
-            let start = row.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+            let start = row.checked_sub(1).map_or(0, |i| self.1[i] as usize);
             next = row + 1;
-            at = self.ends[row] as usize;
+            at = self.1[row] as usize;
             if found + anchor_len > at {
                 continue;
             }
@@ -202,23 +200,10 @@ pub fn rank(row: &str, query: &str) -> Option<u8> {
         return None;
     }
     let name = row.split('\n').next().unwrap_or_default();
-    let starts_a_word = |text: &str| {
-        let mut off = 0;
-        while let Some(pos) = name[off..].find(text) {
-            let at = off + pos;
-            if at == 0 || name.as_bytes()[at - 1] == b' ' {
-                return true;
-            }
-            let Some(sp) = name[at..].find(' ') else {
-                return false;
-            };
-            off = at + sp + 1;
-        }
-        false
-    };
+    let word = |text: &str| starts_a_word(&Finder::new(text), name.as_bytes());
     Some(match () {
-        _ if starts_a_word(query) => 2,
-        _ if query.contains(' ') && query.split(' ').all(starts_a_word) => 3,
+        _ if word(query) => 2,
+        _ if query.contains(' ') && query.split(' ').all(word) => 3,
         _ => 4 + u8::from(!name.contains(query)),
     })
 }
@@ -247,22 +232,17 @@ mod tests {
             "cafe", "love", "time", "song", "band", "live", "mix",
         ];
         let mut seed = 42u64;
-        let phrase = |seed: &mut u64, words: usize| {
-            (0..words)
-                .map(|_| {
-                    *seed = seed
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    vocab[((*seed >> 32) as usize) % vocab.len()]
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
         let next = |seed: &mut u64, n: usize| -> usize {
             *seed = seed
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
             ((*seed >> 32) as usize) % n
+        };
+        let phrase = |seed: &mut u64, words: usize| {
+            (0..words)
+                .map(|_| vocab[next(seed, vocab.len())])
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         let rows: Vec<(usize, String, String, String, u32)> = (0..400)
             .map(|i| {
@@ -308,9 +288,9 @@ mod tests {
                     .map(|r| r.0)
                     .collect();
                 let ranks = (0..rows.len()).filter_map(|i| {
-                    let start = i.checked_sub(1).map_or(0, |p| index.ends[p] as usize);
-                    let end = index.ends[i] as usize;
-                    Some((i, rank(&index.text[start..end], &query)?))
+                    let start = i.checked_sub(1).map_or(0, |p| index.1[p] as usize);
+                    let end = index.1[i] as usize;
+                    Some((i, rank(&index.0[start..end], &query)?))
                 });
                 let expected: Vec<usize> = top(&rows, limit, ranks, |r| r.4).collect();
                 assert_eq!(got, expected, "query={query:?} limit={limit}");

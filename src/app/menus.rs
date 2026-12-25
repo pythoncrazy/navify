@@ -131,10 +131,7 @@ impl Focus {
         Self(op, |op| match op {
             Op::Reveal(SCROLL, _, Some((y, h))) => {
                 let (y, h) = (*y, *h);
-                Outcome::Some(task(move |a| {
-                    a.at.set(y);
-                    a.scrolled(y, h)
-                }))
+                Outcome::Some(task(move |a| (a.at.set(y), a.scrolled(y, h)).1))
             }
             Op::Pick(layer, mode, n, at) if *n > 0 => {
                 let next = match mode {

@@ -217,14 +217,10 @@ fn register(state: Shared) -> Crossroads {
         add(b, [("Raise", ShowWindow), ("Quit", Close)]);
     });
     let player = cr.register(PLAYER, |b| {
-        let cmds = [
-            ("Next", Next(true)),
-            ("Previous", Prev),
-            ("Pause", set_playing(false)),
-            ("PlayPause", Toggle),
-            ("Stop", set_playing(false)),
-            ("Play", set_playing(true)),
-        ];
+        let cmds = crate::theme::pairs! {
+            "Next" => Next(true), "Previous" => Prev, "Pause" => set_playing(false),
+            "PlayPause" => Toggle, "Stop" => set_playing(false), "Play" => set_playing(true)
+        };
         add(b, cmds);
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, s, (off,): (i64,)| {

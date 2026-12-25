@@ -11,7 +11,7 @@ use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use json::{StreamRow, check_status, grouped_artist_rows, rows, take};
+use json::{StreamRow, check_status, grouped_artist_rows, rows};
 
 mod covers;
 mod edits;
@@ -67,6 +67,8 @@ pub struct Session {
 
 pub trait Data: DeserializeOwned + Default {}
 impl<T: DeserializeOwned + Default> Data for T {}
+
+type List<T> = Result<(Value, Vec<T>)>;
 
 pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await {
@@ -127,8 +129,11 @@ async fn read_response(response: Response) -> Result<Value> {
         true => anyhow!("The server returned an invalid response."),
         false => anyhow!("The server returned HTTP {status}."),
     };
-    let mut raw = response.json().await.map_err(|_| invalid())?;
-    let body = take(&mut raw, "subsonic-response");
+    let mut raw: Value = response.json().await.map_err(|_| invalid())?;
+    let body = raw
+        .get_mut("subsonic-response")
+        .map(Value::take)
+        .unwrap_or_default();
     ensure!(body.is_object(), invalid());
     check_status(&body)?;
     ensure!(status < 300, invalid());
@@ -229,41 +234,41 @@ impl Session {
                 false => Ok(Vec::new()),
             }
         };
-        let native = session.native_login(ping["type"] == "navidrome", user, password);
+        let native = async {
+            if ping["type"] != "navidrome" {
+                return Ok(None);
+            }
+            let body = json!({"username": user, "password": password});
+            let url = format!("{}/auth/login", session.server.url);
+            let response = send(session.http.post(url).json(&body)).await?;
+            let (status, code) = (response.status(), response.status().as_u16());
+            ensure!(
+                code != 429 && code < 500,
+                "The server returned HTTP {code}."
+            );
+            if !status.is_success() && status != 401 {
+                return Ok(None);
+            }
+            let body: Value = response.json().await.unwrap_or_default();
+            let refused = "The server refused the login. Check the username and password.";
+            let message = body["message"].as_str().unwrap_or(refused);
+            ensure!(status != 401, "{message}");
+            let field = |key: &str| match body[key].as_str() {
+                Some(text) if !text.is_empty() => Ok(text.to_string()),
+                _ => Err(anyhow!("The server login response has no {key}.")),
+            };
+            Ok(Some(Server {
+                salt: field("subsonicSalt")?,
+                token: field("subsonicToken")?,
+                jwt: field("token")?,
+                native: true,
+                ..session.server.clone()
+            }))
+        };
         let (ext, native) = tokio::try_join!(ext, native)?;
         let mut server = native.unwrap_or(session.server);
         server.ext = ext;
         Ok(Session::new(server))
-    }
-
-    async fn native_login(&self, ok: bool, user: &str, password: &str) -> Result<Option<Server>> {
-        if !ok {
-            return Ok(None);
-        }
-        let body = json!({"username": user, "password": password});
-        let url = format!("{}/auth/login", self.server.url);
-        let response = send(self.http.post(url).json(&body)).await?;
-        let (status, code) = (response.status(), response.status().as_u16());
-        let transient = code == 429 || code >= 500;
-        ensure!(!transient, "The server returned HTTP {code}.");
-        if !status.is_success() && status != 401 {
-            return Ok(None);
-        }
-        let body: Value = response.json().await.unwrap_or_default();
-        let refused = "The server refused the login. Check the username and password.";
-        let message = body["message"].as_str().unwrap_or(refused);
-        ensure!(status != 401, "{message}");
-        let field = |key: &str| match body[key].as_str() {
-            Some(text) if !text.is_empty() => Ok(text.to_string()),
-            _ => Err(anyhow!("The server login response has no {key}.")),
-        };
-        Ok(Some(Server {
-            salt: field("subsonicSalt")?,
-            token: field("subsonicToken")?,
-            jwt: field("token")?,
-            native: true,
-            ..self.server.clone()
-        }))
     }
 
     fn api_url(&self, method: &str, query: &Value) -> Url {
@@ -308,12 +313,7 @@ impl Session {
         Ok(res)
     }
 
-    async fn list<T: StreamRow>(
-        &self,
-        m: &str,
-        q: Value,
-        [k, f]: [&str; 2],
-    ) -> Result<(Value, Vec<T>)> {
+    async fn list<T: StreamRow>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> List<T> {
         let res = self.list_res(m, q).await?;
         read_body(res, |body| rows(body, &["subsonic-response", k, f])).await
     }
@@ -333,7 +333,7 @@ impl Session {
         Ok((parse(meta)?, list))
     }
 
-    async fn nd_res(&self, path: &str, mut query: Value) -> Result<(Response, usize)> {
+    async fn nd<T: StreamRow>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {
         if matches!(path, "album" | "song" | "artist") {
             query["missing"] = false.into();
         }
@@ -352,12 +352,8 @@ impl Session {
             return Err(Error::new(ErrorKind::PermissionDenied, msg).into());
         }
         ensure!(status.is_success(), "The server returned HTTP {code}.");
-        Ok((res, total.unwrap_or_default()))
-    }
-
-    async fn nd<T: StreamRow>(&self, path: &str, query: Value) -> Result<(Vec<T>, usize)> {
-        let (res, total) = self.nd_res(path, query).await?;
-        Ok((read_body(res, |body| rows(body, &[])).await?.1, total))
+        let (_, rows) = read_body(res, |body| rows(body, &[])).await?;
+        Ok((rows, total.unwrap_or_default()))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {

@@ -102,8 +102,7 @@ pub fn picker<'a>(app: &App, kind: MenuKind, label: &'a str, glyph: char) -> Btn
 }
 
 pub fn wrap<'a>(content: impl Into<El<'a>>, mode: Mode<'a>) -> El<'a> {
-    let content = content.into();
-    Element::new(Wrap { content, mode })
+    Element::new(Wrap(content.into(), mode))
 }
 
 pub fn focus_btn(b: Btn<'_>, msg: impl Into<Option<Message>>, r: f32, layer: bool) -> El<'_> {

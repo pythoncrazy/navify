@@ -18,14 +18,7 @@ const FIRST: u8 = 2;
 const LAST: u8 = 4;
 
 #[derive(Default)]
-struct Page {
-    flags: u8,
-    granule: i64,
-    serial: u32,
-    sequence: u32,
-    ends: Vec<usize>,
-    data: Vec<u8>,
-}
+struct Page(u8, i64, u32, u32, Vec<usize>, Vec<u8>);
 
 impl Page {
     fn read(&mut self, reader: &mut MediaSourceStream<'_>) -> Result<()> {
@@ -33,11 +26,11 @@ impl Page {
             let (start, mut head) = next_head(reader)?;
             let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
             let len = laces.iter().map(|&n| usize::from(n)).sum();
-            self.data.resize(len, 0);
-            reader.read_buf_exact(&mut self.data)?;
+            self.5.resize(len, 0);
+            reader.read_buf_exact(&mut self.5)?;
             let (sum, mut crc) = (le32(&head, 22), Crc32::new(0));
             head[22..26].fill(0);
-            for part in [&head[..], &*laces, &self.data] {
+            for part in [&head[..], &*laces, &self.5] {
                 crc.process_buf_bytes(part);
             }
             if crc.crc() != sum || head[4] != 0 || head[5] > CONTINUED | FIRST | LAST {
@@ -45,24 +38,24 @@ impl Page {
                 continue;
             }
             let mut end = 0;
-            self.ends.clear();
-            self.ends.extend(laces.iter().filter_map(|&l| {
+            self.4.clear();
+            self.4.extend(laces.iter().filter_map(|&l| {
                 end += usize::from(l);
                 (l < 255).then_some(end)
             }));
-            self.granule = i64::from_le_bytes(head[6..14].try_into().expect("8 bytes"));
-            (self.flags, self.serial, self.sequence) = (head[5], le32(&head, 14), le32(&head, 18));
+            self.1 = i64::from_le_bytes(head[6..14].try_into().expect("8 bytes"));
+            (self.0, self.2, self.3) = (head[5], le32(&head, 14), le32(&head, 18));
             return Ok(());
         }
     }
 
     fn has(&self, flag: u8) -> bool {
-        self.flags & flag != 0
+        self.0 & flag != 0
     }
 
     fn packets(&self, skip: bool) -> impl Iterator<Item = &[u8]> {
-        let (mut s, d) = (0, &self.data);
-        let all = self.ends.iter().map(move |&e| &d[replace(&mut s, e)..e]);
+        let (mut s, d) = (0, &self.5);
+        let all = self.4.iter().map(move |&e| &d[replace(&mut s, e)..e]);
         all.skip(usize::from(skip))
     }
 }
@@ -107,32 +100,27 @@ struct State {
     bytes: Range<u64>,
 }
 
-pub struct Ogg<'s> {
-    reader: MediaSourceStream<'s>,
-    track: formats::Track,
-    s: State,
-}
+pub struct Ogg<'s>(MediaSourceStream<'s>, formats::Track, State);
 
 impl<'s> Ogg<'s> {
     pub fn new(mut reader: MediaSourceStream<'s>) -> Result<Ogg<'s>> {
         reader.ensure_seekback_buffer(MAX_PAGE as usize);
-        let (track, s) = (formats::Track::new(0), State::default());
-        let mut ogg = Ogg { reader, track, s };
-        ogg.s.page.read(&mut ogg.reader)?;
+        let mut ogg = Ogg(reader, formats::Track::new(0), State::default());
+        ogg.2.page.read(&mut ogg.0)?;
         ogg.open_stream()?;
         Ok(ogg)
     }
 
     fn reset(&mut self) {
-        self.s.packets.clear();
-        self.s.part.clear();
-        (self.s.last_sequence, self.s.last_end, self.s.last_size) = (None, None, None);
+        self.2.packets.clear();
+        self.2.part.clear();
+        (self.2.last_sequence, self.2.last_end, self.2.last_size) = (None, None, None);
     }
 
     fn seek_page(&mut self, pos: u64, accept: impl Fn(&Page) -> bool, scan: bool) -> Result<bool> {
-        go_to(&mut self.reader, pos)?;
-        while self.s.page.read(&mut self.reader).is_ok() {
-            let ok = accept(&self.s.page);
+        go_to(&mut self.0, pos)?;
+        while self.2.page.read(&mut self.0).is_ok() {
+            let ok = accept(&self.2.page);
             if ok || !scan {
                 return Ok(ok);
             }
@@ -143,44 +131,44 @@ impl<'s> Ogg<'s> {
     fn open_stream(&mut self) -> Result<()> {
         self.reset();
         let (mut serials, mut found) = (Vec::new(), false);
-        while self.s.page.has(FIRST) {
-            let serial = self.s.page.serial;
+        while self.2.page.has(FIRST) {
+            let serial = self.2.page.2;
             serials.push(serial);
-            let head = self.s.page.packets(false).next().filter(|_| !found);
+            let head = self.2.page.packets(false).next().filter(|_| !found);
             if let Some((timing, track)) = head.and_then(|h| identify(serial, h)) {
-                (self.s.timing, self.track, found) = (timing, track, true);
+                (self.2.timing, self.1, found) = (timing, track, true);
                 if matches!(timing, Timing::Opus) {
-                    skip_tags(&mut self.reader, serial)?;
+                    skip_tags(&mut self.0, serial)?;
                 }
             }
-            self.s.bytes.start = self.reader.pos();
-            self.s.page.read(&mut self.reader)?;
+            self.2.bytes.start = self.0.pos();
+            self.2.page.read(&mut self.0)?;
         }
         if !found {
             return errors::unsupported_error("ogg");
         }
-        self.s.zero = None;
-        let mut start = self.s.bytes.start;
+        self.2.zero = None;
+        let mut start = self.2.bytes.start;
         loop {
-            if self.s.page.serial == self.track.id {
+            if self.2.page.2 == self.1.id {
                 self.read_packets()?;
             }
-            if let Some(first) = self.s.packets.front() {
-                self.track.start_ts = first.pts;
+            if let Some(first) = self.2.packets.front() {
+                self.1.start_ts = first.pts;
                 break;
             }
-            start = self.reader.pos();
-            if self.s.page.granule != -1 {
-                self.s.bytes.start = start;
+            start = self.0.pos();
+            if self.2.page.1 != -1 {
+                self.2.bytes.start = start;
             }
-            self.s.page.read(&mut self.reader)?;
+            self.2.page.read(&mut self.0)?;
         }
-        let Some(len) = self.reader.byte_len() else {
+        let Some(len) = self.0.byte_len() else {
             return Ok(());
         };
-        let (back, span) = (self.reader.pos(), serials.len() as u64 * MAX_PAGE);
+        let (back, span) = (self.0.pos(), serials.len() as u64 * MAX_PAGE);
         let (mut low, mut high) = (len.saturating_sub(span).max(start), len);
-        let in_link = |p: &Page| serials.contains(&p.serial);
+        let in_link = |p: &Page| serials.contains(&p.2);
         if !self.seek_page(low, in_link, false)? {
             low = start;
             while high - low >= span {
@@ -189,31 +177,31 @@ impl<'s> Ogg<'s> {
                 (low, high) = if ok { (mid, high) } else { (low, mid) };
             }
         }
-        go_to(&mut self.reader, low)?;
-        while self.s.page.read(&mut self.reader).is_ok() && in_link(&self.s.page) {
-            let p = &self.s.page;
-            let last = p.serial == self.track.id && p.has(LAST) && p.granule != -1;
-            if let Some(n) = last.then(|| p.granule.checked_sub(self.s.zero?)).flatten() {
-                self.track.num_frames = u64::try_from(n).ok().or(self.track.num_frames);
+        go_to(&mut self.0, low)?;
+        while self.2.page.read(&mut self.0).is_ok() && in_link(&self.2.page) {
+            let p = &self.2.page;
+            let last = p.2 == self.1.id && p.has(LAST) && p.1 != -1;
+            if let Some(n) = last.then(|| p.1.checked_sub(self.2.zero?)).flatten() {
+                self.1.num_frames = u64::try_from(n).ok().or(self.1.num_frames);
             }
-            self.s.bytes.end = self.reader.pos();
+            self.2.bytes.end = self.0.pos();
         }
-        Ok(go_to(&mut self.reader, back)?)
+        Ok(go_to(&mut self.0, back)?)
     }
 
     fn read_packets(&mut self) -> Result<()> {
-        let seq = self.s.page.sequence;
-        if self.s.last_sequence != Some(seq.wrapping_sub(1)) {
+        let seq = self.2.page.3;
+        if self.2.last_sequence != Some(seq.wrapping_sub(1)) {
             self.reset();
         }
-        let s = &mut self.s;
+        let s = &mut self.2;
         s.last_sequence = Some(seq);
         let p = &s.page;
         if !p.has(CONTINUED) {
             s.part.clear();
         }
         let no_start = p.has(CONTINUED) && s.part.is_empty();
-        if no_start && p.ends.is_empty() {
+        if no_start && p.4.is_empty() {
             return Ok(());
         }
         let (mut total, mut trimmed) = (0, 0);
@@ -225,7 +213,7 @@ impl<'s> Ogg<'s> {
                 Timing::Opus => data.starts_with(b"OpusTags"),
                 Timing::Vorbis(_, modes, long) => {
                     if data.starts_with(b"\x05vorbis")
-                        && let Some(CodecParameters::Audio(a)) = &mut self.track.codec_params
+                        && let Some(CodecParameters::Audio(a)) = &mut self.1.codec_params
                     {
                         let old = a.extra_data.as_deref().unwrap_or_default();
                         a.extra_data = Some([old, &data].concat().into());
@@ -239,20 +227,20 @@ impl<'s> Ogg<'s> {
             let (samples, trim) = s.timing.samples(&data, &mut s.last_size);
             (total, trimmed) = (total + samples, trimmed + trim);
             let dur = Duration::new(samples as u64);
-            let mut packet = Packet::new(p.serial, Timestamp::ZERO, dur, data);
+            let mut packet = Packet::new(p.2, Timestamp::ZERO, dur, data);
             packet.trim_start = Duration::new(trim as u64);
             s.packets.push_back(packet);
         }
-        let end = p.ends.last().copied().unwrap_or(0);
-        s.part.extend_from_slice(&p.data[end..]);
+        let end = p.4.last().copied().unwrap_or(0);
+        s.part.extend_from_slice(&p.5[end..]);
         if s.part.len() > 16 << 20 {
             return errors::decode_error("ogg: a packet is too large");
         }
         if !s.packets.is_empty() {
-            let start = p.granule.saturating_sub(total - trimmed);
+            let start = p.1.saturating_sub(total - trimmed);
             let first = if p.has(LAST) { start.max(0) } else { start };
             let zero = *s.zero.get_or_insert(first);
-            let end = Timestamp::new(p.granule.saturating_sub(zero));
+            let end = Timestamp::new(p.1.saturating_sub(zero));
             let fallback = end.get().saturating_sub(total).max(-trimmed);
             let mut pts = Timestamp::new(s.last_end.replace(end.get()).unwrap_or(fallback));
             for packet in &mut s.packets {
@@ -283,54 +271,54 @@ impl FormatReader for Ogg<'_> {
         unreachable!()
     }
     fn tracks(&self) -> &[formats::Track] {
-        std::slice::from_ref(&self.track)
+        std::slice::from_ref(&self.1)
     }
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
     where
         Self: 's,
     {
-        self.reader
+        self.0
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet>> {
-        while self.s.packets.is_empty() {
-            match self.s.page.read(&mut self.reader) {
+        while self.2.packets.is_empty() {
+            match self.2.page.read(&mut self.0) {
                 Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
                 read => read?,
             }
-            if self.s.page.has(FIRST) {
+            if self.2.page.has(FIRST) {
                 self.open_stream()?;
                 return errors::reset_error();
             }
-            if self.s.page.serial == self.track.id {
+            if self.2.page.2 == self.1.id {
                 self.read_packets()?;
             }
         }
-        Ok(self.s.packets.pop_front())
+        Ok(self.2.packets.pop_front())
     }
 
     fn seek(&mut self, _: SeekMode, to: SeekTo) -> Result<SeekedTo> {
-        let (SeekTo::Timestamp { ts, track_id }, false) = (to, self.s.bytes.is_empty()) else {
+        let (SeekTo::Timestamp { ts, track_id }, false) = (to, self.2.bytes.is_empty()) else {
             return errors::seek_error(SeekErrorKind::Unseekable);
         };
-        let (first, want) = (self.track.start_ts.get(), ts.get());
-        if want < first || self.track.num_frames.is_some_and(|n| want > n as i64) {
+        let (first, want) = (self.1.start_ts.get(), ts.get());
+        if want < first || self.1.num_frames.is_some_and(|n| want > n as i64) {
             return errors::seek_error(SeekErrorKind::OutOfRange);
         }
-        let target = match self.s.timing {
+        let target = match self.2.timing {
             Timing::Vorbis(sizes, ..) => want - sizes[1] / 2,
             _ => want,
         };
-        let n = self.track.num_frames;
+        let n = self.1.num_frames;
         let (from, to) = n.map_or((0.0, 0.0), |n| (first as f64, n as f64));
-        let (low, high) = ((self.s.bytes.start, from), (self.s.bytes.end, to));
+        let (low, high) = ((self.2.bytes.start, from), (self.2.bytes.end, to));
         let found = seek_range(low, high, target as f64, 2 * MAX_PAGE, |at, scan| {
-            let accept = |p: &Page| p.serial == track_id && (scan || p.granule != -1);
+            let accept = |p: &Page| p.2 == track_id && (scan || p.1 != -1);
             Ok(self.seek_page(at, accept, true)?.then(|| {
-                let (mut last, p, t) = (None, &self.s.page, self.s.timing);
+                let (mut last, p, t) = (None, &self.2.page, self.2.timing);
                 let packets = p.packets(p.has(CONTINUED));
                 let samples: i64 = packets.map(|pkt| t.samples(pkt, &mut last).0).sum();
-                let end = p.granule.saturating_sub(self.s.zero.unwrap_or(0));
+                let end = p.1.saturating_sub(self.2.zero.unwrap_or(0));
                 (end.saturating_sub(samples).max(first) as f64, end as f64)
             }))
         })?;
@@ -340,7 +328,7 @@ impl FormatReader for Ogg<'_> {
             while let Some(packet) = self.next_packet()? {
                 if packet.pts.saturating_add(packet.dur).get() >= target {
                     let actual_ts = packet.pts;
-                    self.s.packets.push_front(packet);
+                    self.2.packets.push_front(packet);
                     return Ok(SeekedTo {
                         track_id,
                         actual_ts,

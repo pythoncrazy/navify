@@ -112,7 +112,7 @@ fn shortcuts(app: &App) -> El<'_> {
     };
     let line = |key: &crate::app::KeyAction| {
         let bind = keys(key.binding(&app.cfg.settings));
-        let line = across![0; txt(key.label, 16.0).width(Fill), bind];
+        let line = across![0; txt(key.1, 16.0).width(Fill), bind];
         line.height(32).into()
     };
     let mut actions = crate::app::KEYS.iter();

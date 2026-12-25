@@ -252,10 +252,10 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
     };
     let head = (wrap(art, Mode::Glow), kind, title, meta);
     let mut columns = columns(app, true, route != "album", songs.0, count);
-    if route == "album" && columns.second > 0.0 {
-        let both = columns.title + columns.second;
-        let part = (app.main_w() - 2.0 * PAD - 80.0 - columns.number) / 7.0;
-        (columns.title, columns.second) = (4.0 * part, both - 4.0 * part);
+    if route == "album" && columns.0[1] > 0.0 {
+        let both = columns.0[0] + columns.0[1];
+        let part = (app.main_w() - 2.0 * PAD - 80.0 - columns.0[3]) / 7.0;
+        (columns.0[0], columns.0[1]) = (4.0 * part, both - 4.0 * part);
     }
     let (liked, own) = (route == "liked", own_playlist(app));
     let edits = app.owns_playlist(key);

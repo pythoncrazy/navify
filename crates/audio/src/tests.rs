@@ -1174,7 +1174,7 @@ fn a_flac_seektable_ignores_placeholder_points() {
     );
     let flac = Flac::new(http, demux).expect("a FLAC seeker");
     assert_eq!(
-        flac.points,
+        flac.2,
         vec![
             (start, 0.0),
             (start + 50_000, 192_000.0),

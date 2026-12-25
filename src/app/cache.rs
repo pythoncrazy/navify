@@ -21,31 +21,21 @@ pub(super) type Cache = HashMap<String, CachedPage>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
 
-pub(crate) struct TrackMeta {
-    pub(crate) max_duration: f32,
-    pub(crate) max_track: usize,
-    pub(crate) all_numbered: bool,
-    pub(crate) dirs: Vec<u32>,
-}
+pub(crate) type TrackMeta = (f32, usize, bool, Vec<u32>);
 
-impl TrackMeta {
-    pub(crate) fn compute(songs: &[Song], has_dirs: bool) -> Self {
-        let (mut d, mut t, mut n, mut dirs) = (0.0f32, 0usize, true, Vec::new());
-        for (i, s) in songs.iter().enumerate() {
-            d = d.max(s.duration);
-            t = t.max(s.track as usize);
-            n &= s.track > 0;
-            if has_dirs && s.is_dir {
-                dirs.push(i as u32);
-            }
-        }
-        Self {
-            max_duration: d,
-            max_track: t,
-            all_numbered: n,
-            dirs,
+pub(crate) fn track_meta_of(songs: &[Song], has_dirs: bool) -> TrackMeta {
+    let (mut d, mut t, mut n, mut dirs) = (0.0f32, 0usize, true, Vec::new());
+    for (i, s) in songs.iter().enumerate() {
+        (d, t, n) = (
+            d.max(s.duration),
+            t.max(s.track as usize),
+            n & (s.track > 0),
+        );
+        if has_dirs && s.is_dir {
+            dirs.push(i as u32);
         }
     }
+    (d, t, n, dirs)
 }
 
 pub(crate) type LyricLayout = (Vec<f32>, Vec<Vec<(String, bool)>>);
@@ -278,11 +268,11 @@ impl App {
         let k = either(key == "liked", "lib", key);
         let page = (!key.starts_with("artist:")).then(|| self.page(k))??;
         let slice = (songs.as_ptr() as usize, songs.len());
-        let build = || (slice, TrackMeta::compute(songs, key.starts_with("folder:")));
+        let build = || (slice, track_meta_of(songs, key.starts_with("folder:")));
         Some(Self::page_index(
             page,
             &self.pages.track_meta,
-            |&s| s == slice,
+            |s| *s == slice,
             build,
         ))
     }
@@ -359,10 +349,8 @@ impl App {
             return None;
         }
         let s = self.session.as_ref()?;
-        self.pages
-            .pending
-            .insert(format!("{key}#{offset}"))
-            .then_some(())?;
+        let pending = format!("{key}#{offset}");
+        self.pages.pending.insert(pending).then_some(())?;
         let partial = key == "home" && self.catalog.is_none() && self.pages.home_wait.is_some();
         if partial {
             self.pages.home_wait = Some(true);
@@ -371,17 +359,14 @@ impl App {
             self.pages.stop_words();
             let active = Arc::downgrade(self.pages.words.insert(format!("{key}#{offset}").into()));
             let current = active.clone();
-            let data = self
-                .catalog
-                .as_ref()
-                .map(|c| (c.data.clone(), c.songs_by_id.clone()));
-            let data = data.zip(self.lyrics_head());
+            let cat = self.catalog.as_ref();
+            let cat = cat.map(|c| (c.data.clone(), c.songs_by_id.clone()));
+            let data = cat.zip(self.lyrics_head());
             let (query, key) = (crate::api::fold(query), key.to_owned());
             let load = move || {
                 let ((data, by_id), head) = data.context("The library index did not load.")?;
-                any(search_lyrics(&data, &by_id, &head, &query, || {
-                    active.strong_count() != 0
-                }))
+                let live = || active.strong_count() != 0;
+                any(search_lyrics(&data, &by_id, &head, &query, live))
             };
             return self.perform(off(load), move |a, page| {
                 current.upgrade()?;
@@ -544,7 +529,7 @@ impl App {
         let old = self.pages.cache.get_mut(&key).map(|old| &mut old.page);
         let missing = old.is_none();
         let merged =
-            old.and_then(|old| pager!(page, new => merge(old, new, offset, estimated, |r| &r.id)));
+            old.and_then(|old| pager!(page, n => merge(old, n, offset, estimated, |r| &r.id)));
         (merged.is_some() || offset == 0).then_some(())?;
         let mut page = merged.unwrap_or(page);
         if let Some(id) = key.strip_prefix("artist:")
@@ -616,16 +601,13 @@ impl App {
     }
 
     pub fn load_near(&mut self) -> Task<Message> {
-        let key = self.page_key(&self.route);
+        let key = self.page_key(&self.route).into_owned();
         let (offset, view) = self.scroll();
         let near = |rows: &usize| offset + view * 3.0 >= crate::pages::rows_end(self, *rows);
         let more = self.next_offset(&key).filter(near);
-        let key = more.is_some().then(|| key.into_owned());
-        let more = more.zip(key).and_then(|(n, key)| self.request(&key, n));
-        let discs = self
-            .route
-            .starts_with("discography:")
-            .then(|| self.request_all(crate::pages::disc_keys(self)));
+        let more = more.and_then(|n| self.request(&key, n));
+        let disc = self.route.starts_with("discography:");
+        let discs = disc.then(|| self.request_all(crate::pages::disc_keys(self)));
         Task::batch(more.into_iter().chain(discs))
     }
 

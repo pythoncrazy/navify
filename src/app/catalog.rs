@@ -167,11 +167,10 @@ pub(crate) fn by_text<'a, T>(
         let start = text.len();
         if field.is_ascii() {
             let b = field.as_bytes();
-            let sp = articles.then(|| b.iter().position(|&c| c == b' '));
-            let cut = sp
-                .flatten()
-                .filter(|&p| is_art(&b[..p]))
-                .map_or(0, |p| p + 1);
+            let sp = articles
+                .then(|| b.iter().position(|&c| c == b' '))
+                .flatten();
+            let cut = sp.filter(|&p| is_art(&b[..p])).map_or(0, |p| p + 1);
             text.extend(field[cut..].bytes().map(|byte| byte.to_ascii_lowercase()));
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
@@ -219,6 +218,14 @@ fn find_id<'a, T>(
 pub(super) fn sort_releases(albums: &mut [Album]) {
     let date = |a: &Album| a.release_date.to_string().max(format!("{:04}", a.year));
     albums.sort_by_cached_key(|a| Reverse(date(a)));
+}
+
+pub(crate) fn same_genre(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
 }
 
 pub(crate) fn contains(text: &str, lower: &str) -> bool {
@@ -428,8 +435,8 @@ impl App {
                 return false;
             };
             let new = lib.and_then(|l| l.playlists.iter().find(|p| *p.id == *id));
-            cached.stale |=
-                new_catalog || new != Some(old) || old.changed.is_empty() || !old.rules.is_null();
+            let dirty = new_catalog || new != Some(old) || old.changed.is_empty();
+            cached.stale |= dirty || !old.rules.is_null();
             new_catalog || new.is_some_and(|p| p.changed == old.changed || *key == shown)
         });
         let artist = shown.strip_prefix("artist:");
@@ -476,14 +483,8 @@ impl App {
                 Arc::new(genres.collect::<Vec<_>>())
             }
             "genre" => {
-                let lower = (!arg.is_ascii()).then(|| arg.to_lowercase());
-                let eq = |n: &str| match &lower {
-                    None if n.is_ascii() => n.eq_ignore_ascii_case(arg),
-                    None => n.to_lowercase().eq_ignore_ascii_case(arg),
-                    Some(low) => n.to_lowercase() == *low,
-                };
                 let order = catalog.order("albums:newest")?;
-                let ok = |&i: &u32| albums[i as usize].genre_names().any(eq);
+                let ok = |&i: &u32| albums[i as usize].genre_names().any(|n| same_genre(n, arg));
                 Arc::new(order.iter().copied().filter(ok).collect::<Vec<_>>())
             }
             "artist" => {

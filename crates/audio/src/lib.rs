@@ -122,19 +122,19 @@ pub fn trim() {
     }
 }
 
-pub struct Player {
-    commands: Sender<Command>,
-    shared: Arc<Shared>,
-    engine: Thread,
-    turns: watch::Sender<Turn>,
-    started: watch::Receiver<(u64, bool)>,
-}
+pub struct Player(
+    Sender<Command>,
+    Arc<Shared>,
+    Thread,
+    watch::Sender<Turn>,
+    watch::Receiver<(u64, bool)>,
+);
 
 impl Drop for Player {
     fn drop(&mut self) {
         self.next_play();
-        let _ = self.commands.send(Command::Quit);
-        self.engine.unpark();
+        let _ = self.0.send(Command::Quit);
+        self.2.unpark();
     }
 }
 
@@ -164,59 +164,51 @@ impl Player {
             }
             .run()
         });
-        let engine = engine.thread().clone();
-        let player = Player {
-            commands,
-            shared,
-            engine,
-            turns,
-            started: started_rx,
-        };
-        (player, event_rx)
+        (
+            Player(commands, shared, engine.thread().clone(), turns, started_rx),
+            event_rx,
+        )
     }
 
     fn next_play(&self) -> Turn {
         let play = self.plays() + 1;
-        self.turns.send_replace(Turn { play, seek: 0 });
+        self.3.send_replace(Turn { play, seek: 0 });
         Turn { play, seek: 0 }
     }
     fn send(&self, command: Command) {
-        self.commands.send(command).expect("the audio engine runs");
-        self.engine.unpark();
+        self.0.send(command).expect("the audio engine runs");
+        self.2.unpark();
     }
     pub fn play(&self, track: Track, at: f32) {
         let (at, turn) = (at.max(0.0), self.next_play());
-        self.shared.hold_pos(at);
-        self.shared.paused.store(false, Relaxed);
+        self.1.hold_pos(at);
+        self.1.paused.store(false, Relaxed);
         self.send(Command::Play { track, at, turn });
     }
     pub async fn shutdown(self) {
-        let turns = self.turns.clone();
+        let turns = self.3.clone();
         drop(self);
         turns.closed().await;
     }
     pub fn seek(&self, secs: f32) {
         let secs = secs.max(0.0);
-        self.turns.send_modify(|turn| turn.seek += 1);
-        self.shared.hold_pos(secs);
-        self.send(Command::Seek(secs, *self.turns.borrow()));
+        self.3.send_modify(|turn| turn.seek += 1);
+        self.1.hold_pos(secs);
+        self.send(Command::Seek(secs, *self.3.borrow()));
     }
 
     pub fn plays(&self) -> u64 {
-        self.turns.borrow().play
+        self.3.borrow().play
     }
     pub fn started(&self) -> bool {
-        *self.started.borrow() == (self.plays(), true)
+        *self.4.borrow() == (self.plays(), true)
     }
     pub fn wait_started(&self) -> impl Future<Output = bool> + Send + 'static {
-        let (play, mut started, mut turns) =
-            (self.plays(), self.started.clone(), self.turns.subscribe());
+        let (play, mut started, mut turns) = (self.plays(), self.4.clone(), self.3.subscribe());
         async move {
             tokio::select! {
                 biased;
-                res = started.wait_for(|&(p, _)| p >= play) => {
-                    res.is_ok_and(|g| *g == (play, true))
-                }
+                res = started.wait_for(|&(p, _)| p >= play) => res.is_ok_and(|g| *g == (play, true)),
                 _ = turns.wait_for(|t| t.play > play) => false,
             }
         }
@@ -228,8 +220,8 @@ impl Player {
         self.send(Command::Next(track));
     }
     pub fn set_paused(&self, paused: bool) {
-        self.shared.paused.store(paused, Relaxed);
-        self.engine.unpark();
+        self.1.paused.store(paused, Relaxed);
+        self.2.unpark();
     }
     pub fn stop(&self) {
         self.next_play();
@@ -242,16 +234,16 @@ impl Player {
         self.send(Command::Device(id.to_string()));
     }
     pub fn set_volume(&self, volume: f32) {
-        self.shared.volume.set(volume.clamp(0.0, 1.0));
+        self.1.volume.set(volume.clamp(0.0, 1.0));
     }
     pub fn set_crossfade(&self, secs: f32) {
-        self.shared.crossfade.set(secs.max(0.0));
+        self.1.crossfade.set(secs.max(0.0));
     }
     pub fn position(&self) -> f32 {
-        self.shared.now()
+        self.1.now()
     }
     pub fn clock(&self) -> impl Fn() -> f32 + use<> {
-        let shared = self.shared.clone();
+        let shared = self.1.clone();
         move || shared.now()
     }
 }

@@ -274,11 +274,8 @@ fn word_spans<'a>(content: &'a str, glyphs: &'a [Glyph]) -> impl Iterator<Item =
 }
 
 fn wrap_count(words: impl Iterator<Item = (f32, f32)>, width: f32) -> usize {
-    words
-        .fold((1, 0.0), |(n, s), (l, r)| {
-            either(r - s > width, (n + 1, l), (n, s))
-        })
-        .0
+    let step = |(n, s), (l, r)| either(r - s > width, (n + 1, l), (n, s));
+    words.fold((1, 0.0), step).0
 }
 
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
@@ -290,23 +287,19 @@ pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 
     let words: Vec<_> = word_spans(content, &glyphs).collect();
     let lines = |width| wrap_count(words.iter().copied(), width);
     let most = lines(max_width);
-    let least = words
-        .iter()
-        .map(|(l, r)| r - l)
-        .fold(0.0, f32::max)
-        .min(max_width);
-    bisect(12, (least, max_width), |w| lines(w) > most).1.ceil() + 1.0
+    let max_w = words.iter().map(|(l, r)| r - l).fold(0.0, f32::max);
+    bisect(12, (max_w.min(max_width), max_width), |w| lines(w) > most)
+        .1
+        .ceil()
+        + 1.0
 }
 
 pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -> usize {
-    if content.is_empty() || max_width <= 0.0 {
-        return 1;
-    }
     let glyphs = glyphs(content, size, weight);
-    if glyphs.last().is_none_or(|g| g.0 <= max_width) {
-        return 1;
+    match max_width > 0.0 && glyphs.last().is_some_and(|g| g.0 > max_width) {
+        true => wrap_count(word_spans(content, &glyphs), max_width),
+        false => 1,
     }
-    wrap_count(word_spans(content, &glyphs), max_width)
 }
 
 pub fn ell_fit<'a>(
@@ -342,12 +335,10 @@ pub fn ell_fit<'a>(
 
 pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
     let content = text.into();
-    if content.bytes().all(|b| (0x20..0x7f).contains(&b))
-        && content.len() as f32 * size * 1.05 <= max
-    {
-        return txt(content, size)
-            .font(figtree(weight))
-            .wrapping(text::Wrapping::None);
+    let ascii = content.bytes().all(|b| (0x20..0x7f).contains(&b));
+    if ascii && content.len() as f32 * size * 1.05 <= max {
+        let t = txt(content, size).font(figtree(weight));
+        return t.wrapping(text::Wrapping::None);
     }
     ell_fit(content, max, size, weight).0
 }

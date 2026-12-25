@@ -104,11 +104,8 @@ pub fn now_playing(app: &App) -> El<'_> {
         let card = down![12; row![bold("Next in queue", 16.0).width(Fill), open], row];
         Some(elevated_card(card.padding(16)))
     });
-    let open_source = if !app.source.page.is_empty() && !app.source.page.starts_with("words:") {
-        Message::Nav(app.source.page.clone())
-    } else {
-        album_of(song)
-    };
+    let own = !app.source.page.is_empty() && !app.source.page.starts_with("words:");
+    let open_source = either(own, Message::Nav(app.source.page.clone()), album_of(song));
     let art = cover_at(app, &song.cover, LARGE, width, false);
     let cover = btn(art, album_of(song));
     let body =
@@ -123,26 +120,6 @@ pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
     let server = server.into_iter().flat_map(|(s, _)| s);
     let server = server.filter(|s| !app.recent.iter().any(|r| r.id == s.id));
     app.recent.iter().chain(server).take(50)
-}
-
-fn queue_menu(song: &Song, place: Option<usize>) -> Message {
-    if !song.url.is_empty() {
-        return Message::Noop;
-    }
-    let Some(place) = place else {
-        return with(App::open_menu, MenuKind::Song(vec![song.clone()], None));
-    };
-    let (id, id2) = (song.id.clone(), song.id.clone());
-    let remove = task(move |a| {
-        let is_same = |&n: &usize| a.queue.song(n).is_some_and(|s| s.id == id2);
-        let mut places = std::iter::once(place).chain(a.queue.index + 1..a.queue.len());
-        a.remove_from_queue(places.find(is_same)?)
-    });
-    task(move |a| {
-        let song = a.queue.song(place).filter(|s| s.id == id).cloned()?;
-        let drop = (place != a.queue.index).then(|| ("Remove from queue", remove.clone()));
-        a.open_menu(MenuKind::Song(vec![song], drop))
-    })
 }
 
 fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, width: f32) -> El<'a> {
@@ -167,9 +144,25 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     let [top, bot] = [above, below].map(|on| either(on, 6.0, 8.0));
     let row =
         down![0; mark(above), line.padding(Padding::new(8.0).top(top).bottom(bot)), mark(below)];
+    let menu = if !song.url.is_empty() {
+        Message::Noop
+    } else if let Some(place) = place {
+        let (id, id2) = (song.id.clone(), song.id.clone());
+        let remove = task(move |a| {
+            let is_same = |&n: &usize| a.queue.song(n).is_some_and(|s| s.id == id2);
+            let mut places = std::iter::once(place).chain(a.queue.index + 1..a.queue.len());
+            a.remove_from_queue(places.find(is_same)?)
+        });
+        task(move |a| {
+            let song = a.queue.song(place).filter(|s| s.id == id).cloned()?;
+            let drop = (place != a.queue.index).then(|| ("Remove from queue", remove.clone()));
+            a.open_menu(MenuKind::Song(vec![song], drop))
+        })
+    } else {
+        with(App::open_menu, MenuKind::Song(vec![song.clone()], None))
+    };
     let line = hot_row(tag.clone(), either(hot, 0.1, 0.0), row);
-    let line = line.on_double_click(play);
-    let line = line.on_right_press(queue_menu(song, place));
+    let line = line.on_double_click(play).on_right_press(menu);
     let Some(n) = movable else { return line.into() };
     let enter = act(move |a| {
         (a.hover, a.queue_drag) = (Some(tag.clone()), a.queue_drag.map(|(from, _)| (from, n)));
@@ -185,8 +178,7 @@ pub fn device_panel(app: &App) -> El<'_> {
     let missing = current.is_none() && app.data::<Vec<(String, String)>>("devices").is_some();
     let saved = either(s.device_name.is_empty(), &s.device, &s.device_name);
     let name = current.map_or_else(|| saved.clone(), |n| others.remove(n).1);
-    let room = app.right_w() - 52.0;
-    let color = either(missing, SUB, ACCENT);
+    let (room, color) = (app.right_w() - 52.0, either(missing, SUB, ACCENT));
     let name = ell(name, room - 40.0, 16.0, Medium).color(either(missing, TEXT, ACCENT));
     let note = missing.then(|| sub("This device is not available.", 14.0));
     let current = across![12; icon(icon::LAPTOP, 24.0).color(color), down![2; name, note]];
@@ -222,9 +214,7 @@ pub fn add_panel(app: &App) -> El<'_> {
     };
     let label = label.map(|l| note(l, 14.0, Padding::new(16.0).bottom(8)));
     let mut unseen: HashSet<&str> = picks.iter().map(|&s| &*s.id).collect();
-    let _ = songs
-        .iter()
-        .try_for_each(|s| (!unseen.is_empty()).then(|| _ = unseen.remove(&*s.id)));
+    songs.iter().for_each(|s| _ = unseen.remove(&*s.id));
     let width = app.right_w() - 152.0;
     let rows = picks.into_iter().map(|song| {
         let is_added = !unseen.contains(&*song.id);

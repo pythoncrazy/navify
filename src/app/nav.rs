@@ -121,10 +121,8 @@ impl App {
             tokio::time::sleep(Duration::from_secs(1)).await;
             crate::api::off(crate::api::trim).await
         };
-        Some(stoppable(
-            Task::perform(trim, |()| act(|a| a.trim = None)),
-            &mut self.trim,
-        ))
+        let done = Task::perform(trim, |()| act(|a| a.trim = None));
+        Some(stoppable(done, &mut self.trim))
     }
 
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {

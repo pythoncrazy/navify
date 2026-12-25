@@ -47,12 +47,7 @@ fn group_label(group: &str) -> &'static str {
     found.map_or("All", |(_, l)| l)
 }
 
-pub(super) struct Discography<'a>(
-    pub(super) &'a str,
-    pub(super) &'a str,
-    pub(super) &'a Artist,
-    pub(super) &'a [Album],
-);
+pub(super) struct Discography<'a>(pub &'a str, pub &'a str, pub &'a Artist, pub &'a [Album]);
 
 impl<'a> Discography<'a> {
     pub(super) fn of(app: &'a App) -> Option<Self> {
@@ -210,18 +205,19 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let songs = app.data::<Vec<Song>>(&format!("top:{id}"));
     let songs = songs.map_or(&[][..], |s| s);
     let info = app.data::<Info>(&format!("info:{id}"));
-    let columns = app.grid().0;
-    let cols = ((app.main_w() - PAD) / 204.0).floor();
+    let (columns, cols) = (app.grid().0, ((app.main_w() - PAD) / 204.0).floor());
     let popular = (!songs.is_empty()).then(|| {
-        let latest = albums.first().filter(|_| cols >= 6.0);
-        let all = app.artist.popular_all;
+        let (latest, all) = (
+            albums.first().filter(|_| cols >= 6.0),
+            app.artist.popular_all,
+        );
         let width = app.main_w() - 2.0 * PAD;
         let latest_w = latest.map_or(0.0, |_| 3.0 * (width + PAD) / cols);
         let room = width - latest_w;
         let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
         let shown = &songs[..songs.len().min(either(all, crate::api::POPULAR, 5))];
         let mut columns = super::columns(app, false, false, shown, 0);
-        (columns.title, columns.second) = (plays_end - 186.0, 120.0);
+        (columns.0[0], columns.0[1]) = (plays_end - 186.0, 120.0);
         let right = either(latest.is_some(), 0.0, PAD);
         let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
         let more = (songs.len() > 5).then(|| {
@@ -249,8 +245,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let (group, _) = GROUPS[selected];
         let options = (columns, selected);
         let build = || {
-            let groups = GROUPS.map(|(g, _)| has_group(albums, g));
-            let rows = 0..albums.len();
+            let (groups, rows) = (GROUPS.map(|(g, _)| has_group(albums, g)), 0..albums.len());
             let rows = if selected > 0 {
                 let in_g = |&i: &usize| release_kind(&albums[i]).1 == group;
                 rows.filter(in_g).take(columns).collect()
