@@ -758,3 +758,44 @@ async fn lyrics_load_fetches_pages_after_the_first_in_parallel() {
     got.sort_unstable();
     assert_eq!(got, vec![0, 500, 1000]);
 }
+
+#[tokio::test]
+async fn revealing_the_first_lyric_search_row_clamps_scroll_offset_to_zero() {
+    use iced::advanced::widget::operation::Outcome;
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    lyric_hits(&mut a, 30);
+    a.selection.pick("words:x".into(), 1, Modifiers::empty());
+    let task = a.handle(key("ArrowUp")).expect("a lyric reveal");
+    let mut renderer = renderer().await;
+    let (view, size) = (a.view(window::Id::unique()), a.view_size());
+    let mut ui = UserInterface::build(view, size.into(), Cache::default(), &mut renderer);
+    let mut op = None;
+    let mut actions = into_stream(task).expect("a lyric reveal");
+    while let Some(action) = actions.next().await {
+        if let Action::Widget(w) = action {
+            op = Some(w);
+            break;
+        }
+    }
+    let mut first = op.expect("lyric op");
+    ui.operate(&renderer, first.as_mut());
+    let Outcome::Chain(mut reveal) = first.finish() else {
+        panic!("expected reveal chain");
+    };
+    let mut scrolled = Offset(200.0);
+    let viewport = iced::Rectangle::new(iced::Point::new(0.0, 64.0), iced::Size::new(900.0, 600.0));
+    let content = iced::Rectangle::new(iced::Point::new(0.0, 64.0), iced::Size::new(900.0, 3000.0));
+    reveal.scrollable(
+        Some(&crate::view::SCROLL.into()),
+        viewport,
+        content,
+        iced::Vector::new(0.0, scrolled.0),
+        &mut scrolled,
+    );
+    assert!(
+        scrolled.0 >= 0.0,
+        "scroll offset went negative: {}",
+        scrolled.0
+    );
+}

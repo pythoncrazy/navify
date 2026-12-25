@@ -99,6 +99,7 @@ impl Engine {
             {
                 (self.device.output, self.device.ran_until) = (None, Some(Instant::now()));
             }
+            self.paused = self.shared.paused.load(Relaxed);
             self.open_output(&mut batch, new_play);
         }
         if self.paused {

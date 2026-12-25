@@ -381,6 +381,9 @@ pub(crate) fn draw_quad(
     pixels: &mut PixmapMut<'_>,
     clip: Rectangle,
 ) {
+    if !(quad.bounds.width > 0.0 && quad.bounds.height > 0.0) {
+        return;
+    }
     let physical = quad.bounds * scale;
     if !physical.expand(1.0).intersects(&clip) {
         return;
