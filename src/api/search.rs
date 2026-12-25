@@ -35,10 +35,48 @@ impl Index {
         limit: usize,
         plays: impl Fn(&T) -> u32,
     ) -> Vec<T> {
-        let word = query.split(' ').max_by_key(|w| w.len()).unwrap_or(query);
-        let (finder, mut at, mut next) = (memchr::memmem::Finder::new(word), 0, 0usize);
-        let found = std::iter::from_fn(|| {
-            let found = at + finder.find(&self.text.as_bytes()[at..])?;
+        if limit == 0 {
+            return Vec::new();
+        }
+        let multi = query.contains(' ');
+        let mut words = Vec::new();
+        if multi {
+            for word in query.split(' ') {
+                if !words.contains(&word) {
+                    words.push(word);
+                }
+            }
+        }
+        let anchor_at = words
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, w)| w.len())
+            .map_or(0, |(i, _)| i);
+        let word_finders: Vec<_> = words.iter().map(memchr::memmem::Finder::new).collect();
+        let single_finder = (!multi).then(|| memchr::memmem::Finder::new(query));
+        let finder = single_finder
+            .as_ref()
+            .unwrap_or_else(|| &word_finders[anchor_at]);
+        let anchor_len = finder.needle().len();
+        let query_finder = multi.then(|| memchr::memmem::Finder::new(query));
+        let query_bytes = query.as_bytes();
+        let starts_a_word = |finder: &memchr::memmem::Finder<'_>, name: &[u8]| {
+            let step = finder.needle().len().max(1);
+            let mut off = 0;
+            while let Some(pos) = finder.find(&name[off..]) {
+                let at = off + pos;
+                if at == 0 || name[at - 1] == b' ' {
+                    return true;
+                }
+                off = at + step;
+            }
+            false
+        };
+        let bytes = self.text.as_bytes();
+        let (mut at, mut next) = (0usize, 0usize);
+        let mut hits: BinaryHeap<(u8, Reverse<u32>, usize)> = BinaryHeap::with_capacity(limit);
+        while let Some(pos) = finder.find(&bytes[at..]) {
+            let found = at + pos;
             let tail = &self.ends[next..];
             let row = if (tail[0] as usize) > found {
                 next
@@ -48,10 +86,76 @@ impl Index {
             let start = row.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
             next = row + 1;
             at = self.ends[row] as usize;
-            Some((row, rank(&self.text[start..at], query)))
-        });
-        let hits = top(rows, limit, found.filter_map(|(i, r)| Some((i, r?))), plays);
-        hits.map(|i| rows[i].clone()).collect()
+            if found + anchor_len > at {
+                continue;
+            }
+            let p = plays(&rows[row]);
+            let cap = if hits.len() < limit {
+                5
+            } else {
+                let &(worst_rank, Reverse(worst_plays), _) = hits.peek().expect("non-empty heap");
+                if p > worst_plays {
+                    worst_rank
+                } else {
+                    let Some(better) = worst_rank.checked_sub(1) else {
+                        continue;
+                    };
+                    better
+                }
+            };
+            let row_bytes = &bytes[start..at];
+            let r = if let Some(rest) = row_bytes.strip_prefix(query_bytes) {
+                let r = u8::from(!(rest.is_empty() || rest[0] == b'\n'));
+                if r <= cap { r } else { continue }
+            } else {
+                if cap < 2 {
+                    continue;
+                }
+                if multi
+                    && !word_finders
+                        .iter()
+                        .enumerate()
+                        .all(|(i, f)| i == anchor_at || f.find(row_bytes).is_some())
+                {
+                    continue;
+                }
+                let nl = memchr::memchr(b'\n', row_bytes).unwrap_or(row_bytes.len());
+                let name = &row_bytes[..nl];
+                let qf = query_finder.as_ref().unwrap_or(finder);
+                if !multi && found >= start + nl {
+                    if cap < 5 {
+                        continue;
+                    }
+                    5
+                } else if starts_a_word(qf, name) {
+                    2
+                } else if cap < 3 {
+                    continue;
+                } else if multi && word_finders.iter().all(|f| starts_a_word(f, name)) {
+                    3
+                } else if cap < 4 {
+                    continue;
+                } else if (!multi && found + anchor_len <= start + nl) || qf.find(name).is_some() {
+                    4
+                } else if cap == 5 {
+                    5
+                } else {
+                    continue;
+                }
+            };
+            let hit = (r, Reverse(p), row);
+            if hits.len() < limit {
+                hits.push(hit);
+            } else if let Some(mut worst) = hits.peek_mut()
+                && hit < *worst
+            {
+                *worst = hit;
+            }
+        }
+        hits.into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, i)| rows[i].clone())
+            .collect()
     }
 }
 
@@ -156,4 +260,87 @@ pub fn find((artists, albums, songs): &Trio, hay: &Hay, query: &str, limit: usiz
         by_album.best(albums, query, limit, |a| a.play_count),
         by_song.best(songs, query, limit, |s| s.play_count),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn best_matches_full_rank_scan_for_varied_queries() {
+        let vocab = [
+            "dark", "side", "moon", "the", "a", "aa", "of", "sun", "night", "light", "rock",
+            "cafe", "love", "time", "song", "band", "live", "mix",
+        ];
+        let mut seed = 42u64;
+        let phrase = |seed: &mut u64, words: usize| {
+            (0..words)
+                .map(|_| {
+                    *seed = seed
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    vocab[((*seed >> 32) as usize) % vocab.len()]
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let next = |seed: &mut u64, n: usize| -> usize {
+            *seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((*seed >> 32) as usize) % n
+        };
+        let rows: Vec<(usize, String, String, String, u32)> = (0..400)
+            .map(|i| {
+                let n1 = 1 + next(&mut seed, 4);
+                let n2 = 1 + next(&mut seed, 3);
+                let n3 = 1 + next(&mut seed, 3);
+                let p = next(&mut seed, 20) as u32;
+                (
+                    i,
+                    phrase(&mut seed, n1),
+                    phrase(&mut seed, n2),
+                    phrase(&mut seed, n3),
+                    p,
+                )
+            })
+            .collect();
+        let index = Index::new(
+            rows.iter()
+                .map(|(_, n, a, b, _)| [n.as_str(), a.as_str(), b.as_str()]),
+        );
+        let mut queries: Vec<String> = vec![
+            "a".into(),
+            "aa".into(),
+            "a a".into(),
+            "the the".into(),
+            "side dark".into(),
+            "dark side".into(),
+            "moon side dark".into(),
+            "zzzz".into(),
+            "bandlive".into(),
+            "rockcafe".into(),
+        ];
+        for _ in 0..250 {
+            let n = 1 + next(&mut seed, 3);
+            queries.push(phrase(&mut seed, n));
+        }
+        for q in &queries {
+            let query = fold(q);
+            for limit in [1, 5, 20] {
+                let got: Vec<usize> = index
+                    .best(&rows, &query, limit, |r| r.4)
+                    .into_iter()
+                    .map(|r| r.0)
+                    .collect();
+                let ranks = (0..rows.len()).filter_map(|i| {
+                    let start = i.checked_sub(1).map_or(0, |p| index.ends[p] as usize);
+                    let end = index.ends[i] as usize;
+                    Some((i, rank(&index.text[start..end], &query)?))
+                });
+                let expected: Vec<usize> = top(&rows, limit, ranks, |r| r.4).collect();
+                assert_eq!(got, expected, "query={query:?} limit={limit}");
+            }
+        }
+    }
 }

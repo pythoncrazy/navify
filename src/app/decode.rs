@@ -30,15 +30,6 @@ fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Ve
     Some(out)
 }
 
-fn cut_circle(img: &mut RgbaImage) {
-    let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
-    for (x, y, pixel) in img.enumerate_pixels_mut() {
-        let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
-        let alpha = (cx.min(cy) - distance + 0.5).clamp(0.0, 1.0);
-        pixel[3] = (pixel[3] as f32 * alpha) as u8;
-    }
-}
-
 pub(super) fn decode(
     raw: Bytes,
     id: &str,
@@ -49,12 +40,11 @@ pub(super) fn decode(
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     static SCALED: Mutex<Vec<(u64, image::Handle, usize)>> = Mutex::new(Vec::new());
     let paint = color.is_none() && size >= LARGE;
-    let round = id.starts_with("o:");
     let (size, aspect) = match crate::api::crop(id) {
         Some((tenths, _)) => (BANNER, Some(tenths / 10.0)),
         None => (size, id.starts_with("w:").then_some(5.0 / 3.0)),
     };
-    let plain = aspect.is_none() && !round;
+    let plain = aspect.is_none();
     let reader = || ImageReader::new(Cursor::new(&raw)).with_guessed_format();
     let png = raw.starts_with(b"\x89PNG");
     if plain
@@ -66,7 +56,7 @@ pub(super) fn decode(
     {
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
-    let shape = (size, round, aspect.map(f32::to_bits));
+    let shape = (size, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
     let scaled = SCALED.lock().expect("cover lock");
     let cached = scaled.iter().find(|e| e.0 == hash).cloned();
@@ -102,10 +92,7 @@ pub(super) fn decode(
         let raw = small.flatten().map_or(raw, Bytes::from);
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
-    let mut img = img.into_rgba8();
-    if round {
-        cut_circle(&mut img);
-    }
+    let img = img.into_rgba8();
     let (w, h) = img.dimensions();
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);

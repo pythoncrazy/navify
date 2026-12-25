@@ -562,3 +562,18 @@ fn a_pointer_on_a_home_tile_does_not_ask_for_its_large_cover_at_once() {
         a.covers.frame.borrow()
     );
 }
+
+#[test]
+fn an_artist_cover_keeps_only_its_compressed_bytes() {
+    let img = RgbImage::from_fn(192, 192, |x, y| Rgb([x as u8, y as u8, 120]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, ImageFormat::Jpeg).expect("a JPEG");
+    let raw = bytes::Bytes::from(jpeg.into_inner());
+    let file = config::dir("cache").join("artist-compressed");
+    let (color, image, bytes) = decode(raw.clone(), "o:ar#h", 192, None, &file).expect("a cover");
+    assert!(color.is_none());
+    assert!(matches!(image, image::Handle::Bytes(..)) && bytes == raw.len());
+    let (color, large, bytes) = decode(raw.clone(), "o:ar#h", LARGE, None, &file).expect("large");
+    assert!(color.is_some());
+    assert!(matches!(large, image::Handle::Bytes(..)) && bytes == raw.len());
+}
