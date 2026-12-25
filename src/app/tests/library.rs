@@ -461,7 +461,26 @@ fn binary_index_round_trips_all_fields_and_shares_tables() {
     ));
     assert!(decode_index(&raw, "other", 6).is_none());
     assert!(decode_index(&raw, "srv1", 5).is_none());
-    assert!(decode_index(&raw[..raw.len() - 5], "srv1", 6).is_none());
+    assert!(decode_index(&[], "srv1", 6).is_none());
+    for cut in 0..raw.len() {
+        assert!(decode_index(&raw[..cut], "srv1", 6).is_none(), "cut={cut}");
+    }
+    let mut trailing = raw.clone();
+    trailing.push(0);
+    assert!(decode_index(&trailing, "srv1", 6).is_none());
+    let bad_utf8 = [6, 4, b's', b'r', b'v', b'1', 0, 1, 1, 0xff, 0, 0, 0, 0];
+    assert!(decode_index(&bad_utf8, "srv1", 6).is_none());
+    let bad_str_idx = [
+        6, 4, b's', b'r', b'v', b'1', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert!(decode_index(&bad_str_idx, "srv1", 6).is_none());
+    let bad_list_idx = [
+        6, 4, b's', b'r', b'v', b'1', 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert!(decode_index(&bad_list_idx, "srv1", 6).is_none());
+    let overlong = [0x86, 0x80, 0x80, 0x80, 0x80, 0x00];
+    assert!(decode_index(&overlong, "srv1", 6).is_none());
     let mut huge = vec![6, 4, b's', b'r', b'v', b'1', 0];
     huge.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
     assert!(decode_index(&huge, "srv1", 6).is_none());
@@ -907,4 +926,44 @@ async fn home_loads_recent_and_frequent_while_the_disk_index_loads() {
         ["rec", "new", "freq", "rnd"]
     );
     assert_eq!(asked.lock().expect("log").len(), 4);
+}
+
+#[test]
+fn trim_cache_keeps_the_data_of_an_open_details_modal() {
+    let mut a = test_app();
+    put(&mut a, "song:s1", json!({"id": "s1", "title": "S1"}));
+    put(
+        &mut a,
+        "artist:ar1",
+        (Artist::default(), Vec::<Album>::new()),
+    );
+    put(&mut a, "info:ar1", Info::default());
+    for i in 0..70 {
+        put(
+            &mut a,
+            &format!("album:a{i}"),
+            (Album::default(), Vec::<Song>::new()),
+        );
+    }
+    a.modal = Some(("s1".into(), modal::SONG));
+    let _ = a.update(Message::Noop);
+    assert!(a.pages.cache.contains_key("song:s1"));
+
+    put(
+        &mut a,
+        "artist:ar2",
+        (Artist::default(), Vec::<Album>::new()),
+    );
+    put(&mut a, "info:ar2", Info::default());
+    for i in 70..140 {
+        put(
+            &mut a,
+            &format!("album:a{i}"),
+            (Album::default(), Vec::<Song>::new()),
+        );
+    }
+    a.modal = Some(("ar2".into(), modal::ARTIST));
+    let _ = a.update(Message::Noop);
+    assert!(a.pages.cache.contains_key("artist:ar2"));
+    assert!(a.pages.cache.contains_key("info:ar2"));
 }

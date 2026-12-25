@@ -234,11 +234,16 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         let flat = runs.flat_map(|(at, gs)| gs.iter().map(move |g| (at + g.end, g.w)));
         let mut glyphs: Vec<_> = flat.collect();
         glyphs.sort_by_key(|g| g.0);
-        let add = |right: &mut f32, (end, w): (usize, f32)| {
-            *right += w;
-            Some(Glyph(*right, end as u32))
-        };
-        glyphs.into_iter().scan(0.0, add).collect()
+        let (mut out, mut right) = (Vec::<Glyph>::with_capacity(glyphs.len()), 0.0);
+        for (end, w) in glyphs {
+            right += w;
+            let end = end as u32;
+            match out.last_mut().filter(|g| g.1 == end) {
+                Some(last) => last.0 = right,
+                None => out.push(Glyph(right, end)),
+            }
+        }
+        out.into()
     };
     SHAPED.with_borrow_mut(|[new, old]| {
         if new.len() >= MEMO {
@@ -322,9 +327,17 @@ pub fn ell_fit<'a>(
     let full = glyphs.last().map_or(0.0, |g| g.0);
     if full > max {
         let room = max - width("\u{2026}", size, weight);
-        let end = glyphs.partition_point(|g| g.0 <= room);
-        let cut = end.checked_sub(1).map_or(0, |i| glyphs[i].1 as usize);
-        content = format!("{}\u{2026}", content[..cut].trim_end()).into();
+        let mut end = glyphs.partition_point(|g| g.0 <= room);
+        let cut_at = |n: usize| {
+            let cut = n.checked_sub(1).map_or(0, |i| glyphs[i].1 as usize);
+            format!("{}\u{2026}", content[..cut].trim_end())
+        };
+        let mut shown = cut_at(end);
+        while !content.is_ascii() && end > 0 && width(&shown, size, weight) > max {
+            end -= 1;
+            shown = cut_at(end);
+        }
+        content = shown.into();
     }
     let label = txt(content, size).font(figtree(weight));
     (label.wrapping(text::Wrapping::None), full.min(max))

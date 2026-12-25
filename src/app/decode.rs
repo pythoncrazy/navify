@@ -77,8 +77,8 @@ pub(super) fn decode(
     });
     let mut img = decoded.map_err(|e| e.to_string())?;
     if let Some(aspect) = aspect {
-        let h = ((img.width() as f32 / aspect) as u32).min(img.height());
-        let w = ((h as f32 * aspect) as u32).min(img.width());
+        let h = ((img.width() as f32 / aspect) as u32).clamp(1, img.height().max(1));
+        let w = ((h as f32 * aspect) as u32).clamp(1, img.width().max(1));
         img = img.crop_imm((img.width() - w) / 2, (img.height() - h) * 3 / 10, w, h);
     }
     let large = img.width() > size || img.height() > size;

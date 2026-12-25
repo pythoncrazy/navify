@@ -620,6 +620,13 @@ impl App {
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
         keep.extend(self.finder_keys());
+        match &self.modal {
+            Some((id, modal::SONG)) => _ = keep.insert(format!("song:{id}")),
+            Some((id, modal::ARTIST)) => {
+                keep.extend([format!("artist:{id}"), format!("info:{id}")]);
+            }
+            _ => {}
+        }
         fn drop_n(cache: &mut Cache, excess: usize, free: impl Fn(&String) -> bool) {
             if excess == 0 {
                 return;

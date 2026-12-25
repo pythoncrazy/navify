@@ -65,13 +65,16 @@ impl Index {
         let finder = finders.get(anchor).unwrap_or(&qf);
         let anchor_len = finder.needle().len();
         let starts_a_word = |f: &Finder<'_>, name: &[u8]| {
-            let (step, mut off) = (f.needle().len().max(1), 0);
+            let mut off = 0;
             while let Some(pos) = f.find(&name[off..]) {
                 let at = off + pos;
                 if at == 0 || name[at - 1] == b' ' {
                     return true;
                 }
-                off = at + step;
+                let Some(sp) = memchr::memchr(b' ', &name[at..]) else {
+                    return false;
+                };
+                off = at + sp + 1;
             }
             false
         };
@@ -200,8 +203,18 @@ pub fn rank(row: &str, query: &str) -> Option<u8> {
     }
     let name = row.split('\n').next().unwrap_or_default();
     let starts_a_word = |text: &str| {
-        let mut found = name.match_indices(text);
-        found.any(|(at, _)| at == 0 || name.as_bytes()[at - 1] == b' ')
+        let mut off = 0;
+        while let Some(pos) = name[off..].find(text) {
+            let at = off + pos;
+            if at == 0 || name.as_bytes()[at - 1] == b' ' {
+                return true;
+            }
+            let Some(sp) = name[at..].find(' ') else {
+                return false;
+            };
+            off = at + sp + 1;
+        }
+        false
     };
     Some(match () {
         _ if starts_a_word(query) => 2,
@@ -303,5 +316,18 @@ mod tests {
                 assert_eq!(got, expected, "query={query:?} limit={limit}");
             }
         }
+    }
+
+    #[test]
+    fn starts_a_word_finds_overlapping_word_start_matches() {
+        assert_eq!(rank("cola la la\n ", "la la"), Some(2));
+        let rows = [(0usize, "la x la"), (1usize, "cola la la")];
+        let index = Index::new(rows.iter().map(|(_, n)| [*n, "", ""]));
+        let got: Vec<usize> = index
+            .best(&rows, "la la", 2, |_| 0)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(got, [1, 0]);
     }
 }

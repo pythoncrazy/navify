@@ -321,3 +321,55 @@ fn the_quick_search_keeps_the_chosen_album_when_the_list_changes() {
     let (rows, at) = crate::pages::quick(&a);
     assert_eq!(rows[at].name, "One");
 }
+
+#[test]
+fn genre_covers_match_non_ascii_case_and_skip_empty_covers() {
+    let mut a = app_at("search");
+    let albums = vec![
+        Album {
+            id: "a1".into(),
+            genre: "Rock".into(),
+            cover: "".into(),
+            ..Default::default()
+        },
+        Album {
+            id: "a2".into(),
+            genre: "Rock".into(),
+            cover: "c-rock".into(),
+            ..Default::default()
+        },
+        Album {
+            id: "a3".into(),
+            genre: "\u{e9}lectro".into(),
+            cover: "c-electro".into(),
+            ..Default::default()
+        },
+    ];
+    a.catalog = catalog(albums, vec![]);
+    let genres = vec![
+        crate::api::Genre {
+            name: "Rock".into(),
+        },
+        crate::api::Genre {
+            name: "\u{c9}lectro".into(),
+        },
+    ];
+    put(&mut a, "genres", genres);
+    assert_eq!(crate::pages::genre_cover(&a, "Rock"), Some("c-rock"));
+    assert_eq!(
+        crate::pages::genre_cover(&a, "\u{c9}lectro"),
+        Some("c-electro")
+    );
+    draw_view(&a);
+    let wanted: Vec<_> = a
+        .covers
+        .frame
+        .borrow()
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert!(
+        wanted.iter().any(|id| id == "c-rock") && wanted.iter().any(|id| id == "c-electro"),
+        "{wanted:?}"
+    );
+}

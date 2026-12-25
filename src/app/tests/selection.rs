@@ -287,3 +287,19 @@ fn the_name_sort_of_the_discography_ignores_accents_and_articles() {
     let places = ["The Cat", "\u{c9}clair", "Fig", "Zed"].map(&mut place);
     assert!(places.is_sorted(), "{places:?}");
 }
+
+#[test]
+fn shift_selection_in_a_mixed_folder_skips_subdirectories() {
+    let mut a = test_app();
+    let dir = with(song("d1"), |s| s.is_dir = true);
+    let rows = vec![song("a"), dir, song("b")];
+    put(&mut a, "folder:mix", (String::from("Mix"), rows));
+    let _ = a.update(Message::Nav("folder:mix".into()));
+    a.selection.pick("folder:mix".into(), 0, Modifiers::empty());
+    send(&mut a, [key("Shift+ArrowDown")]);
+    assert_eq!(a.selection.rows, [0, 2].into());
+    a.selection.pick("folder:mix".into(), 2, Modifiers::COMMAND);
+    assert_eq!(a.selection.at, Some(("folder:mix".into(), 0)));
+    send(&mut a, [key("Enter")]);
+    assert_eq!(playing(&a), "a");
+}

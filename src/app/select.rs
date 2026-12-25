@@ -151,9 +151,26 @@ impl App {
         self.handle(remove.filter(|_| self.selection.is_in(&self.route))?)
     }
 
+    pub(crate) fn pick_row(&mut self, key: String, n: usize, mods: Modifiers) {
+        self.selection.pick(key.clone(), n, mods);
+        if key.starts_with("folder:")
+            && let Some((_, songs)) = self
+                .pages
+                .get(&key)
+                .and_then(|p| p.downcast_ref::<(String, Vec<Song>)>())
+        {
+            self.selection
+                .rows
+                .retain(|&i| songs.get(i).is_some_and(|s| !s.is_dir));
+            if self.selection.rows.is_empty() {
+                self.selection.clear();
+            }
+        }
+    }
+
     pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
         if !self.selection.is_in(&key) || !self.selection.rows.contains(&n) {
-            self.selection.pick(key.clone(), n, Modifiers::empty());
+            self.pick_row(key.clone(), n, Modifiers::empty());
         }
         let songs = self.picked_songs(&key).map(|(_, s)| s);
         let songs: Vec<Song> = songs.filter(|s| !s.is_dir).cloned().collect();
@@ -179,7 +196,7 @@ impl App {
             false => (row + 1..len).find(playable),
         };
         let row = next.unwrap_or(row);
-        self.selection.pick(key.clone(), row, mods);
+        self.pick_row(key.clone(), row, mods);
         let list = match key.split(':').next() {
             Some("words") => return Some(Focus::lyric(row)),
             _ if key != self.route => crate::pages::release_top(self, &key)?,
