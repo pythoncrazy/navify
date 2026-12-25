@@ -195,7 +195,9 @@ impl<T> Operation<T> for TreeOp<T> {
                     && (*list == QUICK_LIST || content.contains(row.center())) =>
             {
                 let top = row.y - either(*list == QUICK_LIST, 0.0, content.y);
+                let max = (content.height - view.height).max(0.0);
                 let y = at.y.min(top).max(top + row.height - view.height);
+                let y = y.clamp(0.0, max);
                 *moved = (y != at.y).then_some((y, view.height));
                 (None, Some(y))
             }

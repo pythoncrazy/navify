@@ -667,3 +667,73 @@ fn translucent_and_rounded_quads_match_partial_redraws_and_tiny_skia() {
     let clip = Rectangle::new(Point::new(-1.0, 10.0), Size::new(10.0, 12.0));
     crate::engine::draw_quad(&off, &Color::WHITE.into(), Transformation::IDENTITY, &mut full.as_mut(), clip);
 }
+
+#[test]
+fn zero_and_negative_sized_quads_do_not_panic() {
+    use crate::core::gradient::{ColorStop, Linear};
+    use crate::core::{Background, Gradient, Radians, border, renderer::Quad};
+    let mut frame = Pixmap::new(64, 64).expect("frame");
+    let clip = Rectangle::new(Point::ORIGIN, Size::new(64.0, 64.0));
+    let grad = Background::Gradient(Gradient::Linear(
+        Linear::new(Radians(0.0)).add_stops([
+            ColorStop { offset: 0.0, color: Color::WHITE },
+            ColorStop { offset: 1.0, color: Color::BLACK },
+        ]),
+    ));
+    let cases = [
+        (Rectangle::new(Point::new(10.5, 10.5), Size::new(0.0, 20.0)), 0.0, grad),
+        (Rectangle::new(Point::new(10.5, 10.5), Size::new(20.0, 0.0)), 4.0, grad),
+        (Rectangle::new(Point::new(10.0, 10.0), Size::new(-2.0, -2.0)), 4.0, Color::WHITE.into()),
+        (Rectangle::new(Point::new(10.0, 10.0), Size::new(0.0, 0.0)), 4.0, Color::WHITE.into()),
+    ];
+    for (bounds, radius, bg) in cases {
+        let quad = Quad {
+            bounds,
+            border: border::rounded(radius),
+            ..Quad::default()
+        };
+        for scale in [0.5, 1.0, 1.25, 1.5, 2.0, 3.0] {
+            crate::engine::draw_quad(
+                &quad,
+                &bg,
+                Transformation::scale(scale),
+                &mut frame.as_mut(),
+                clip,
+            );
+        }
+    }
+}
+
+#[test]
+fn extreme_scales_rounded_quads_and_fast_blits_preserve_partial_redraw_parity() {
+    use crate::core::{border, renderer::Quad};
+    for scale_f in [0.5_f32, 1.25, 1.5, 2.0, 3.0] {
+        let scale = Transformation::scale(scale_f);
+        let screen = Rectangle::new(Point::ORIGIN, Size::new(96.0, 96.0));
+        let mut bg = Pixmap::new(96, 96).expect("bg");
+        bg.fill(tiny_skia::Color::from_rgba8(20, 30, 40, 255));
+        for (x, y, w, h, r, a) in [
+            (4.0, 4.0, 24.0, 16.0, 4.0, 1.0),
+            (4.0, 4.0, 24.0, 16.0, 8.0, 0.45),
+            (-4.0, 8.0, 20.0, 20.0, 6.0, 0.8),
+            (8.0, 12.0, 16.0, 16.0, 8.0, 1.0),
+        ] {
+            let quad = Quad {
+                bounds: Rectangle::new(Point::new(x, y), Size::new(w, h)),
+                border: border::rounded(r),
+                ..Quad::default()
+            };
+            let color = Color::from_rgba(0.2, 0.6, 0.9, a).into();
+            let mut full = bg.clone();
+            crate::engine::draw_quad(&quad, &color, scale, &mut full.as_mut(), screen);
+            let clip = Rectangle::new(Point::new(10.0, 10.0), Size::new(26.0, 24.0));
+            let mut part = bg.clone();
+            crate::engine::draw_quad(&quad, &color, scale, &mut part.as_mut(), clip);
+            for (i, pixel) in part.pixels().iter().enumerate() {
+                let inside = clip.contains(Point::new((i % 96) as f32, (i / 96) as f32));
+                let want = if inside { full.pixels()[i] } else { bg.pixels()[i] };
+                assert_eq!(*pixel, want, "scale {scale_f} quad {quad:?} pixel {i}");
+            }
+        }
+    }
+}

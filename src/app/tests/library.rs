@@ -1132,3 +1132,64 @@ fn ell_ascii_fast_path_preserves_short_text_and_truncates_long_text() {
     let (shown, _) = text_with(&mut sim, "A ");
     assert!(shown.ends_with('\u{2026}'), "{shown}");
 }
+
+#[tokio::test]
+async fn failed_folder_warm_does_not_retry_while_hovered() {
+    use iced::mouse::Cursor;
+    use iced::window::Event::RedrawRequested;
+    let _input = INPUT.lock().await;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    let url = serve(move |head| {
+        if head.contains("getMusicDirectory") {
+            count.fetch_add(1, Relaxed);
+        }
+        ("500 Error", String::new())
+    });
+    let mut a = server_app(url, false);
+    let _ = a.update(Message::Nav("folders".into()));
+    put(
+        &mut a,
+        "folders",
+        vec![item::<Artist>(json!({"id": "d1", "name": "Rock"}))],
+    );
+    let at = window_ui(&a)
+        .find("Rock")
+        .expect("folder row")
+        .bounds()
+        .center();
+    let mut renderer = renderer().await;
+    let (mut cache, size) = (Cache::default(), a.view_size());
+    let mut tick = |a: &mut App, now: Instant| -> Vec<Message> {
+        let view = a.view(window::Id::unique());
+        let mut ui =
+            UserInterface::build(view, size.into(), std::mem::take(&mut cache), &mut renderer);
+        let (mut clipboard, mut messages) = (iced::advanced::clipboard::Null, Vec::new());
+        let _ = ui.update(
+            &[iced::Event::Window(RedrawRequested(now))],
+            Cursor::Available(at),
+            &mut renderer,
+            &mut clipboard,
+            &mut messages,
+        );
+        cache = ui.into_cache();
+        messages
+    };
+    let t0 = Instant::now();
+    assert!(tick(&mut a, t0).is_empty());
+    let first = tick(&mut a, t0 + Duration::from_millis(120));
+    assert_eq!(first.len(), 1);
+    let mut tasks = Vec::new();
+    for m in first {
+        tasks.push(a.update(m));
+    }
+    assert!(a.pages.is_loading("folder:d1"));
+    assert!(tick(&mut a, t0 + Duration::from_millis(130)).is_empty());
+    drain(&mut a, Some(Task::batch(tasks)), |_| false).await;
+    assert_eq!(hits.load(Relaxed), 1);
+    assert!(!a.pages.is_loading("folder:d1"));
+    let t1 = t0 + Duration::from_millis(200);
+    assert!(tick(&mut a, t1).is_empty());
+    let retry = tick(&mut a, t1 + Duration::from_millis(120));
+    assert!(retry.is_empty(), "failed warm retried while still hovered");
+}

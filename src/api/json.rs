@@ -125,13 +125,21 @@ fn next_str<'de, A: MapAccess<'de>>(map: &mut A) -> Result<Option<Cow<'de, str>>
     Ok(v.map(|s| clean(&s).map_or(s, Cow::Owned)))
 }
 
-fn read<'de, A: MapAccess<'de>, T: Deserialize<'de> + Default>(map: &mut A) -> Result<T, A::Error> {
-    Ok(map.next_value::<Option<T>>()?.unwrap_or_default())
+fn read<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
+    map: &mut A,
+    dst: &mut T,
+) -> Result<(), A::Error> {
+    if let Some(v) = map.next_value::<Option<T>>()? {
+        *dst = v;
+    }
+    Ok(())
 }
 
-fn next_star<'de, A: MapAccess<'de>>(
+fn read_star<'de, A: MapAccess<'de>>(
     map: &mut A,
-) -> Result<(bool, Option<Cow<'de, str>>), A::Error> {
+    on: &mut bool,
+    at: Option<&mut Option<Cow<'de, str>>>,
+) -> Result<(), A::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Star<'a> {
@@ -139,14 +147,18 @@ fn next_star<'de, A: MapAccess<'de>>(
         #[serde(borrow)]
         Str(Cow<'a, str>),
     }
-    Ok(match map.next_value::<Option<Star<'de>>>()? {
-        Some(Star::Bool(v)) => (v, None),
+    match map.next_value::<Option<Star<'de>>>()? {
+        Some(Star::Bool(v)) => *on = v,
         Some(Star::Str(s)) => {
             let s = clean(&s).map_or(s, Cow::Owned);
-            (!s.is_empty(), Some(s))
+            *on = !s.is_empty();
+            if let Some(at) = at {
+                *at = Some(s);
+            }
         }
-        None => (false, None),
-    })
+        None => {}
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -155,10 +167,10 @@ struct Cover<'a>([Option<Cow<'a, str>>; 3], bool);
 impl<'de> Cover<'de> {
     fn take<A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<bool, A::Error> {
         match key {
-            "cover" => self.0[0] = next_str(map)?,
-            "coverArt" => self.0[1] = next_str(map)?,
-            "imageHash" => self.0[2] = next_str(map)?,
-            "hasCoverArt" => self.1 = map.next_value::<Option<bool>>()? == Some(false),
+            "cover" => self.0[0] = next_str(map)?.or(self.0[0].take()),
+            "coverArt" => self.0[1] = next_str(map)?.or(self.0[1].take()),
+            "imageHash" => self.0[2] = next_str(map)?.or(self.0[2].take()),
+            "hasCoverArt" => self.1 = map.next_value::<Option<bool>>()?.map_or(self.1, |v| !v),
             _ => return Ok(false),
         }
         Ok(true)
@@ -209,10 +221,10 @@ impl<'de> Visitor<'de> for StreamArtist {
             match &*key {
                 "id" => a.id = next_str(&mut map)?.map_or(a.id, |v| intern(&v)),
                 "name" => a.name = next_str(&mut map)?.map_or(a.name, |v| intern(&v)),
-                "albumCount" => a.album_count = read(&mut map)?,
-                "songCount" => a.song_count = read(&mut map)?,
-                "playCount" => a.play_count = read(&mut map)?,
-                "starred" => a.starred = next_star(&mut map)?.0,
+                "albumCount" => read(&mut map, &mut a.album_count)?,
+                "songCount" => read(&mut map, &mut a.song_count)?,
+                "playCount" => read(&mut map, &mut a.play_count)?,
+                "starred" => read_star(&mut map, &mut a.starred, None)?,
                 "musicBrainzId" | "mbzArtistId" => {
                     a.music_brainz_id = next_str(&mut map)?.map_or(a.music_brainz_id, Into::into)
                 }
@@ -257,38 +269,42 @@ impl<'de> Visitor<'de> for RawSong {
             match &*key {
                 "id" => s.id = next_str(&mut map)?.map_or(s.id, Into::into),
                 "title" => s.title = next_str(&mut map)?.map_or(s.title, Into::into),
-                "name" => radio_name = next_str(&mut map)?,
-                "track" | "trackNumber" => s.track = read(&mut map)?,
-                "discNumber" => s.disc = read(&mut map)?,
-                "duration" => s.duration = read(&mut map)?,
+                "name" => radio_name = next_str(&mut map)?.or(radio_name),
+                "track" | "trackNumber" => read(&mut map, &mut s.track)?,
+                "discNumber" => read(&mut map, &mut s.disc)?,
+                "duration" => read(&mut map, &mut s.duration)?,
                 "album" => s.album = next_str(&mut map)?.map_or(s.album, |v| intern(&v)),
                 "albumId" => s.album_id = next_str(&mut map)?.map_or(s.album_id, |v| intern(&v)),
                 "artist" => s.artist = next_str(&mut map)?.map_or(s.artist, |v| intern(&v)),
                 "artistId" => s.artist_id = next_str(&mut map)?.map_or(s.artist_id, |v| intern(&v)),
                 "genre" => s.genre = next_str(&mut map)?.map_or(s.genre, |v| intern(&v)),
-                "year" => s.year = read(&mut map)?,
-                "samplingRate" | "sampleRate" => s.sampling_rate = read(&mut map)?,
-                "bitRate" => s.bit_rate = read(&mut map)?,
+                "year" => read(&mut map, &mut s.year)?,
+                "samplingRate" | "sampleRate" => read(&mut map, &mut s.sampling_rate)?,
+                "bitRate" => read(&mut map, &mut s.bit_rate)?,
                 "suffix" => s.suffix = next_str(&mut map)?.map_or(s.suffix, |v| intern(&v)),
-                "playCount" => s.play_count = read(&mut map)?,
-                "userRating" | "rating" => s.user_rating = read(&mut map)?,
-                "starred" => (s.starred, star_str) = next_star(&mut map)?,
-                "starredAt" => starred_at = next_str(&mut map)?,
+                "playCount" => read(&mut map, &mut s.play_count)?,
+                "userRating" | "rating" => read(&mut map, &mut s.user_rating)?,
+                "starred" => read_star(&mut map, &mut s.starred, Some(&mut star_str))?,
+                "starredAt" => starred_at = next_str(&mut map)?.or(starred_at),
                 "created" | "createdAt" => {
                     s.created = next_str(&mut map)?.map_or(s.created, Into::into)
                 }
-                "isDir" => s.is_dir = read(&mut map)?,
-                "explicit" => s.explicit = read(&mut map)?,
-                "explicitStatus" => explicit_status = next_str(&mut map)?,
-                "artists" => artists = read(&mut map)?,
-                "participants" => parts = read::<_, Group>(&mut map)?.artist.unwrap_or_default(),
-                "streamUrl" => stream_url = next_str(&mut map)?,
+                "isDir" => read(&mut map, &mut s.is_dir)?,
+                "explicit" => read(&mut map, &mut s.explicit)?,
+                "explicitStatus" => explicit_status = next_str(&mut map)?.or(explicit_status),
+                "artists" => read(&mut map, &mut artists)?,
+                "participants" => {
+                    if let Some(a) = map.next_value::<Option<Group>>()?.and_then(|g| g.artist) {
+                        parts = a;
+                    }
+                }
+                "streamUrl" => stream_url = next_str(&mut map)?.or(stream_url),
                 "url" => s.url = next_str(&mut map)?.map_or(s.url, Into::into),
-                "replayGain" => rg_nested = map.next_value()?,
-                "trackGain" | "rgTrackGain" => s.rg.track_gain = map.next_value()?,
-                "albumGain" | "rgAlbumGain" => s.rg.album_gain = map.next_value()?,
-                "trackPeak" | "rgTrackPeak" => s.rg.track_peak = map.next_value()?,
-                "albumPeak" | "rgAlbumPeak" => s.rg.album_peak = map.next_value()?,
+                "replayGain" => read(&mut map, &mut rg_nested)?,
+                "trackGain" | "rgTrackGain" => read(&mut map, &mut s.rg.track_gain)?,
+                "albumGain" | "rgAlbumGain" => read(&mut map, &mut s.rg.album_gain)?,
+                "trackPeak" | "rgTrackPeak" => read(&mut map, &mut s.rg.track_peak)?,
+                "albumPeak" | "rgAlbumPeak" => read(&mut map, &mut s.rg.album_peak)?,
                 _ => _ = map.next_value::<IgnoredAny>()?,
             }
         }
@@ -304,10 +320,11 @@ impl<'de> Visitor<'de> for RawSong {
         }
         if !s.is_dir {
             if artists.is_empty() && !s.artist.is_empty() {
+                let cover = Cover::default().resolve(&s.artist_id, "", false);
                 artists.push(Artist {
                     id: s.artist_id.clone(),
                     name: s.artist.clone(),
-                    cover: intern_round(&s.artist_id),
+                    cover: intern_round(cover.as_deref().unwrap_or("")),
                     ..Default::default()
                 });
             } else if artists.len() > 1
@@ -454,4 +471,60 @@ pub fn parse<T: Data>(mut value: Value) -> Result<T> {
     normalize(&mut value);
     let value = serde_json::from_value::<Option<T>>(value).map_err(unexpected)?;
     Ok(value.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_rows_keep_earlier_values_when_alias_fields_are_null() {
+        let raw = r#"[{
+            "id": "s1", "title": "Caf\u00e9 \"Live\"\u2029One",
+            "trackNumber": 7, "track": null, "discNumber": 2, "duration": 210.5,
+            "sampleRate": 48000, "samplingRate": null, "bitRate": 320, "playCount": 9,
+            "rating": 5, "userRating": null,
+            "rgTrackGain": -6.5, "trackGain": null, "rgAlbumGain": -4.0, "albumGain": null,
+            "rgTrackPeak": 0.95, "trackPeak": null, "rgAlbumPeak": 0.98, "albumPeak": null,
+            "artist": "The Band", "artistId": "ar-42_h1",
+            "createdAt": "2026-01-01", "created": null,
+            "starred": "2026-02-02", "starredAt": null,
+            "unknown": {"nested": [1, null, {"ok": true}]}
+        }]"#;
+        let (_, streamed) = rows::<Song>(raw.as_bytes(), &[]).expect("stream songs");
+        let parsed: Vec<Song> = parse(serde_json::from_str(raw).expect("value")).expect("parse");
+        assert_eq!(
+            serde_json::to_value(&streamed).expect("json"),
+            serde_json::to_value(&parsed).expect("json")
+        );
+
+        let artist_raw = r#"[{
+            "id": "ar-1_h2", "name": "Caf\u00e9\u0085Band",
+            "albumCount": 3, "songCount": 12, "playCount": 4,
+            "mbzArtistId": "mb-1", "musicBrainzId": null,
+            "coverArt": "ar-1_h2", "cover": null, "starred": "2026-01-01",
+            "extra": {"a": [1, 2, {"b": "c"}]}
+        }]"#;
+        let (_, streamed_a) = rows::<Artist>(artist_raw.as_bytes(), &[]).expect("stream artists");
+        let parsed_a: Vec<Artist> =
+            parse(serde_json::from_str(artist_raw).expect("value")).expect("parse");
+        assert_eq!(streamed_a, parsed_a);
+    }
+
+    #[test]
+    fn streaming_rows_reject_malformed_and_mismatched_json() {
+        for bad in [
+            r#"{"subsonic-response": null}"#,
+            r#"{}"#,
+            r#"{"subsonic-response": []}"#,
+            r#"{"subsonic-response": {"status": "ok", "album": {"song": {"id": "1"}}}}"#,
+            r#"{"subsonic-response": {"status": "ok", "album": {"song": [{"id": 123}]}}}"#,
+            r#"{"subsonic-response": {"status": "ok", "album": {"song": [{"duration": "bad"}]}}}"#,
+            r#"{"subsonic-response": {"status": "ok", "album": {"song": [null]}}}"#,
+            r#"{"subsonic-response": {"status": "ok", "album": {}}, "subsonic-response": {}}"#,
+        ] {
+            let res = rows::<Song>(bad.as_bytes(), &["subsonic-response", "album", "song"]);
+            assert!(res.is_err(), "accepted malformed json: {bad}");
+        }
+    }
 }

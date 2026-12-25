@@ -100,7 +100,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
             format!("folder:{id}")
         };
         let fresh = app.pages.cache.get(&route).is_some_and(|c| c.is_fresh());
-        let skip = route.is_empty() || fresh || app.pages.is_loading(&route);
+        let skip = route.is_empty() || fresh;
         let open = either(route.is_empty(), Message::Noop, Message::Nav(route.clone()));
         let warm = either(skip, String::new(), route);
         line(icon::FOLDER, name, "", open, warm)
