@@ -27,14 +27,6 @@ macro_rules! stored {
     };
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Snapshot<T> {
-    server: String,
-    #[serde(default)]
-    pub(super) scan: String,
-    pub(super) data: T,
-}
-
 fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
     let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
     let mut out = Vec::new();
@@ -43,9 +35,9 @@ fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<Snapshot<T>> {
-    let saved: Snapshot<T> = serde_json::from_slice(&inflate(name, &[])?).ok()?;
-    (saved.server == server).then_some(saved)
+pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<T> {
+    let (saved, data): (String, T) = serde_json::from_slice(&inflate(name, &[])?).ok()?;
+    (saved == server).then_some(data)
 }
 
 #[derive(Default)]
@@ -137,7 +129,11 @@ impl<'a> BinIn<'a> {
     fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.u32()? as usize;
         (n <= self.0.len()).then_some(())?;
-        (0..n).map(|_| read(self)).collect()
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(read(self)?);
+        }
+        Some(out)
     }
     fn strs<S: From<&'a str>>(&mut self) -> Option<Vec<S>> {
         self.list(|r| Some(r.str()?.into()))
@@ -208,7 +204,7 @@ pub(super) fn encode_index(server: &str, v: u32, scan: &str, data: &Trio) -> Vec
     out
 }
 
-pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<Snapshot<Trio>> {
+pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, Trio)> {
     let mut r = BinIn(raw);
     (r.u32()? == v && r.str()? == server).then_some(())?;
     let scan = r.str()?.to_string();
@@ -290,13 +286,11 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<Snapshot<
             },
         })
     })?;
-    let (server, data) = (server.into(), (artists, albums, songs));
-    r.0.is_empty().then_some(Snapshot { server, scan, data })
+    r.0.is_empty().then_some((scan, (artists, albums, songs)))
 }
 
-pub(super) fn read_index(server: &str, v: u32) -> Option<(Snapshot<Trio>, bool)> {
-    let raw = inflate("index", INDEX_MAGIC)?;
-    Some((decode_index(&raw, server, v)?, false))
+pub(super) fn read_index(server: &str, v: u32) -> Option<(String, Trio)> {
+    decode_index(&inflate("index", INDEX_MAGIC)?, server, v)
 }
 
 pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
@@ -319,7 +313,7 @@ pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
 
 pub(super) fn load_pages(server: &str) -> Option<Cache> {
     let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server)?;
-    let pages = saved.data.into_iter().filter_map(|(key, raw)| {
+    let pages = saved.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
             ($t:ty $(, $p:ident => $r:expr)?) => {{
                 let page = serde_json::from_str::<$t>(raw.get()).ok()?;
@@ -371,12 +365,7 @@ impl App {
     ) -> Effect {
         self.save_cache(name, &[], move |server, enc| {
             let mut w = std::io::BufWriter::with_capacity(64 << 10, enc);
-            let snap = Snapshot {
-                server,
-                scan: String::new(),
-                data: data(),
-            };
-            Ok(serde_json::to_writer(&mut w, &snap)?)
+            Ok(serde_json::to_writer(&mut w, &(server, data()))?)
         })
     }
 

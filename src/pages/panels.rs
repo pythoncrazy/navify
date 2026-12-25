@@ -26,7 +26,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let is_station = !song.url.is_empty();
     let title = theme::ulink(&*song.title, width - 40.0, 24.0, Bold, TEXT, album_of(song));
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
-    let heart = (!is_station).then(|| heart_btn(app, SONG, &song.id, song.starred, 24.0));
+    let heart = (!is_station).then(|| star_btn(app, SONG, &song.id, song.starred, 24.0));
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-4.0))];
     let lyrics = lyric_place(app, song).map(|(lyrics, line, synced, _)| {
         let now = line.filter(|_| synced).map(|n| lyrics.lines[n].0);
@@ -67,7 +67,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         let artist = app.find_artist(id);
         let counts =
             artist.map(|a| Column::with_children(artist_counts(a).map(|c| sub(c, 16.0).into())));
-        let follow = heart_btn(app, ARTIST, id, artist.is_some_and(|a| a.starred), 0.0);
+        let follow = star_btn(app, ARTIST, id, artist.is_some_and(|a| a.starred), 0.0);
         let counts = across![0; down![0; counts].width(Fill), follow];
         let info = app.data::<Info>(&format!("info:{id}"));
         let bio = info.map(|i| plain(&i.biography)).filter(|b| !b.is_empty());
@@ -89,7 +89,7 @@ pub fn now_playing(app: &App) -> El<'_> {
             let name = txt(&*a.name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
             let follow = (!a.id.is_empty()).then(|| {
                 let on = app.find_artist(&a.id).is_some_and(|x| x.starred);
-                heart_btn(app, ARTIST, &a.id, on, 0.0)
+                star_btn(app, ARTIST, &a.id, on, 0.0)
             });
             across![8; down![0; btn(name, go("artist", &a.id)), sub(role, 14.0)].width(Fill), follow].into()
         });

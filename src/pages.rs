@@ -166,21 +166,6 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     mouse_area(play).on_enter(warm).into()
 }
 
-fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
-    let on = app.star_state(kind, id).unwrap_or(starred);
-    let args = (kind, id.into(), !on);
-    let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
-    if kind == ARTIST {
-        return pill(either(on, "Following", "Follow"), flip);
-    }
-    let labels = match kind {
-        ALBUM => ["Add to Your Library", "Remove from Your Library"],
-        _ => ["Add to Liked Songs", "Remove from Liked Songs"],
-    };
-    let label = labels[usize::from(on)];
-    tip(tool_btn(theme::saved(on, size), flip), label, Top)
-}
-
 fn dots<'a>(route: String) -> El<'a> {
     let open = menu_below(with(App::library_menu, route), 4.0, 16.0);
     let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0, false);

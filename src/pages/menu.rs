@@ -30,10 +30,9 @@ fn choice<'a>(l: &'a str, g: Option<char>, on: bool, mark: char, m: Message) -> 
     let end: Option<El<'a>> = if mark != '\0' {
         on.then(|| icon(mark, 16.0).color(c).into())
     } else {
-        let edge = border::rounded(2).width(f32::from(!on)).color(SUB);
-        let style = container::Style::default().background(either(on, ACCENT, CLEAR));
+        let style = theme::bordered(either(on, ACCENT, CLEAR), 2, SUB, f32::from(!on));
         let box_ = container(on.then(|| icon(icon::CHECK, 12.0).color(BG))).center(16);
-        Some(box_.style(move |_| style.border(edge)).into())
+        Some(box_.style(style).into())
     };
     let row = across![12; glyph, txt(l, 14.0).color(c).width(Fill), end];
     entry(row, m, either(mark == '\0', 48.0, ROW))

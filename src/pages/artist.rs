@@ -145,7 +145,7 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let play = icon(play_icon(app, current), 14.0).color(BG).center();
         let style = theme::btn([TEXT; 3], [BG; 3], 16.0);
         let play = square(play, 32.0, style, play_message(current, key));
-        let heart = container(heart_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
+        let heart = container(star_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
         let tools = across![16; play, heart, container(dots(key.clone())).width(24)];
         let open = Message::Nav(key.clone());
         let width = app.main_w() - 3.0 * PAD - (COVER + INDENT);
@@ -287,11 +287,12 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let counts: Vec<_> = artist_counts(artist).collect();
     let banner = banner(app);
     let face = || {
-        let art = cover_at(app, &artist.cover, LARGE, art_px(app), true);
-        wrap(art, Mode::GlowRound)
+        let size = art_px(app);
+        let art = cover_r(app, &artist.cover, LARGE, size, size / 2.0);
+        wrap(art, Mode::Glow(true))
     };
     let face = container(banner.is_none().then(face)).into();
-    let follow = heart_btn(app, ARTIST, &artist.id, artist.starred, 0.0);
+    let follow = star_btn(app, ARTIST, &artist.id, artist.starred, 0.0);
     let tools = vec![follow, dots(app.route.clone())];
     let meta = sub(counts.join(DOT), 14.0).color(TEXT).into();
     let color = head_color(app, banner.as_deref().unwrap_or(&artist.cover));

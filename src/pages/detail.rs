@@ -177,7 +177,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         "album" => {
             let (a, _) = data.downcast_ref::<AlbumPage>()?;
             let art = cover_r(app, &a.cover, LARGE, size, 4.0);
-            let heart = heart_btn(app, ALBUM, &a.id, a.starred, 32.0);
+            let heart = star_btn(app, ALBUM, &a.id, a.starred, 32.0);
             tools.extend([heart, dots(key.into()), horizontal().into()]);
             let mut names: Vec<_> = a.artists.iter().map(|a| (&*a.id, &*a.name)).collect();
             if names.is_empty() {
@@ -236,7 +236,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let page = data.downcast_ref::<SongsPage>();
             let total = page.map_or(songs.len(), |p| p.1);
             let count = total.max(songs.len());
-            let native = app.session.as_ref().is_some_and(|s| s.server.native);
+            let native = app.native();
             let rest = native.then(|| format!("{DOT}{}", plural(count as u32, "song")));
             let sort = native.then(|| {
                 let saved = key.strip_prefix("songs:").unwrap_or("name");
@@ -249,7 +249,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         }
         _ => return None,
     };
-    let head = (wrap(art, Mode::Glow), kind, title, meta);
+    let head = (wrap(art, Mode::Glow(false)), kind, title, meta);
     let mut columns = columns(app, true, route != "album", songs.0, count);
     if route == "album" && columns.0[1] > 0.0 {
         let both = columns.0[0] + columns.0[1];

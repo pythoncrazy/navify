@@ -215,7 +215,8 @@ pub fn art_r<'a>(
 }
 
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
-    cover_at(app, id, app.bucket(size), size, round)
+    let radius = either(round, size / 2.0, either(size < 100.0, 4.0, 6.0));
+    cover_r(app, id, app.bucket(size), size, radius)
 }
 
 pub fn cover_r(app: &App, id: &str, bucket: u32, size: f32, r: impl Into<Radius>) -> El<'static> {
@@ -228,11 +229,6 @@ pub fn cover_r(app: &App, id: &str, bucket: u32, size: f32, r: impl Into<Radius>
     let glyph = icon(either(round, icon::USER, icon::MUSIC), size * 0.38);
     let blank = container(glyph.color(SUB)).center(size);
     blank.style(fill(ELEVATED, r)).into()
-}
-
-pub fn cover_at(app: &App, id: &str, bucket: u32, size: f32, round: bool) -> El<'static> {
-    let radius = either(round, size / 2.0, either(size < 100.0, 4.0, 6.0));
-    cover_r(app, id, bucket, size, radius)
 }
 
 pub fn wide_photo(handle: image::Handle, height: f32, radius: impl Into<Radius>) -> Image {
@@ -585,7 +581,7 @@ pub fn view(app: &App) -> El<'_> {
             let width = vw - 128.0 - side;
             let artists = artists_line(&s.artists, 24.0, width, TEXT);
             let lines = down![8; ell(&*s.title, width, 64.0, Black), artists];
-            let cover = wrap(cover_r(app, &s.cover, LARGE, side, 8.0), Mode::Glow);
+            let cover = wrap(cover_r(app, &s.cover, LARGE, side, 8.0), Mode::Glow(false));
             row![cover, lines].spacing(32).align_y(iced::Bottom)
         });
         let body = down![0; source, vertical(), info].padding(48).height(Fill);
@@ -734,7 +730,7 @@ mod tests {
     #[test]
     fn glow_round_shadow_and_turned_render_cleanly() {
         let dot = image::Handle::from_rgba(4, 4, vec![255; 64]);
-        let circle = wrap(theme::block(80, 80, TEXT, 40.0), Mode::GlowRound);
+        let circle = wrap(theme::block(80, 80, TEXT, 40.0), Mode::Glow(true));
         let menu = wrap(theme::block(80, 80, MENU, 4.0), Mode::Shadow(4.0));
         let tile = wrap(
             theme::block(160, 90, theme::hue(0), 8.0),

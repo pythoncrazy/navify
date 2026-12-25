@@ -77,7 +77,7 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
 }
 
 impl App {
-    pub(super) fn native(&self) -> bool {
+    pub(crate) fn native(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.server.native)
     }
 

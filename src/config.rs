@@ -16,19 +16,11 @@ pub struct Config {
 }
 
 fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
-    let mut s = renamed_keys(data)?;
+    let mut s = Settings::deserialize(data)?;
     let keys = s.keys.values_mut();
     keys.filter(|c| crate::app::fixed(c))
         .for_each(String::clear);
     s.check().map(|()| s).map_err(serde::de::Error::custom)
-}
-
-pub(crate) fn renamed_keys<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
-    let mut s = Settings::deserialize(data)?;
-    if let Some(combo) = s.keys.remove("lib_find") {
-        s.keys.entry("library_search".into()).or_insert(combo);
-    }
-    Ok(s)
 }
 
 type Range = std::ops::RangeInclusive<f32>;

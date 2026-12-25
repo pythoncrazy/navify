@@ -389,7 +389,7 @@ impl App {
             let id = s.server.id.clone();
             let order = off(move || read_snapshot::<SavedQueue>("order", &id));
             let (queue, order) = tokio::join!(s.play_queue(), order);
-            anyhow::Ok((queue?, order.map(|saved| saved.data)))
+            anyhow::Ok((queue?, order))
         };
         self.ask(load, move |a, saved| {
             let away = saved.as_ref().err().and_then(error_kind);

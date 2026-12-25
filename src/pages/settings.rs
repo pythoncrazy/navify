@@ -98,7 +98,7 @@ impl<'a> Form<'a> {
 }
 
 pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
-    use serde_json::{Map, Value, from_str, to_value};
+    use serde_json::{Map, Value, from_str, from_value, to_value};
     let Value::Object(mut known) = to_value(old).expect("settings are JSON") else {
         unreachable!("settings are a JSON object")
     };
@@ -107,7 +107,7 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
         return Err("The text has no known setting.".into());
     }
     known.extend(new);
-    let mut new = crate::config::renamed_keys(Value::Object(known)).map_err(|e| e.to_string())?;
+    let mut new: Settings = from_value(Value::Object(known)).map_err(|e| e.to_string())?;
     new.check()?;
     let keys = &crate::app::KEYS;
     let combo = |k: &crate::app::KeyAction| k.binding(&new);

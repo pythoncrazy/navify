@@ -31,8 +31,7 @@ pub enum Mode<'a> {
     Rows(usize, bool),
     Bands([(f32, Color); 3], u8, Option<f32>),
     Turned(Handle, f32),
-    Glow,
-    GlowRound,
+    Glow(bool),
     Shadow(f32),
     Grow(f32),
     Rise(Build<'a>, bool),
@@ -183,8 +182,8 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
                 content(renderer, cursor, view);
             }
-            (Mode::Glow | Mode::GlowRound, _) => {
-                let glow = either(matches!(self.1, Mode::GlowRound), &*GLOW_ROUND, &*GLOW);
+            (Mode::Glow(round), _) => {
+                let glow = either(*round, &*GLOW_ROUND, &*GLOW);
                 let area = bounds.expand(bounds.width * 60.0 / 232.0);
                 renderer.draw_image(Image::new(glow.clone()), area, area);
                 content(renderer, cursor, view);

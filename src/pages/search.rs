@@ -86,7 +86,7 @@ impl<'a> Found<'a> {
         (self.kind != PLAYLIST).then_some(())?;
         let on = app.star_state(self.kind, self.id).unwrap_or(self.meta.0);
         let show = always || on || self.kind == ARTIST;
-        show.then(|| heart_btn(app, self.kind, self.id, self.meta.0, 16.0))
+        show.then(|| star_btn(app, self.kind, self.id, self.meta.0, 16.0))
     }
     fn lines(&self, room: f32, size: f32, weight: iced::font::Weight) -> Column<'a, Message> {
         let dot = either(self.by.is_empty(), "", DOT);
@@ -151,9 +151,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round()))) else {
                 return stack![container(tile).padding(12)].into();
             };
-            let b = border::rounded(12).color(theme::PANEL).width(4);
             let edge = Space::new().width(width + 8.0).height(height + 8.0);
-            let edge = container(edge).style(move |_| container::Style::default().border(b));
+            let edge = container(edge).style(theme::bordered(CLEAR, 12, theme::PANEL, 4.0));
             let turned = container(wrap(tile, Mode::Turned(art, size))).padding(12);
             stack![turned, container(edge).padding(8)].into()
         });

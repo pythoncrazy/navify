@@ -346,12 +346,9 @@ impl App {
         self.pages.home_wait = Some(false);
         let server = s.server.id.clone();
         let read = move || {
-            let (mut index, _) = read_index(&server, INDEX_VERSION)?;
-            index.data.0.shrink_to_fit();
-            index.data.1.shrink_to_fit();
-            index.data.2.shrink_to_fit();
+            let (scan, data) = read_index(&server, INDEX_VERSION)?;
             crate::api::trim();
-            Some(Catalog::new(index.scan, index.data))
+            Some(Catalog::new(scan, data))
         };
         self.perform(off(read), |a, loaded| {
             let need_rest = a.pages.home_wait.take() == Some(true);

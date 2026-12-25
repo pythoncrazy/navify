@@ -176,7 +176,7 @@ pub fn track<'a>(
     });
     let ratings = has_ratings.then(|| stars(app, song, either(hot, SUB, CLEAR), false));
     let count = has_plays.then(|| plays(PLAYS_W));
-    let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
+    let heart = (hot || starred).then(|| star_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!app.cfg.settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
     let length = length.map(|l| l.width(lw).align_x(Right));
     let row_open = with(App::open_row_menu, (key.into(), row));
