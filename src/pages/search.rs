@@ -13,7 +13,11 @@ type Match<'a> = (usize, &'a Playlist);
 
 pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<Match<'a>> {
     let find = crate::api::fold(find);
-    let ok = |(_, p): &(usize, &Playlist)| crate::api::fold(&p.name).contains(&find);
+    let mut buf = String::new();
+    let ok = |(_, p): &(usize, &Playlist)| {
+        crate::api::fold_into(&mut buf, &p.name);
+        buf.contains(&find)
+    };
     playlists(app).iter().enumerate().filter(ok).collect()
 }
 
@@ -114,19 +118,31 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let last = (at(top + view_h) + columns).min(genres.len());
         let first = at(top).min(last);
         let mut covers = vec![None; last - first];
-        let mut todo: Vec<_> = (0..last - first).collect();
+        let mut todo: hashbrown::HashMap<String, Vec<usize>> =
+            hashbrown::HashMap::with_capacity(last - first);
+        for i in 0..last - first {
+            todo.entry(genres[first + i].name.to_lowercase())
+                .or_default()
+                .push(i);
+        }
+        let mut buf = String::new();
         for album in all_albums(app).filter(|a| !a.cover.is_empty()) {
             if todo.is_empty() {
                 break;
             }
             for g in album.genre_names() {
-                todo.retain(|&i| {
-                    let hit = crate::app::same_genre(&genres[first + i].name, g);
-                    if hit {
+                let slots = if g.is_ascii() {
+                    buf.clear();
+                    buf.extend(g.bytes().map(|b| b.to_ascii_lowercase() as char));
+                    todo.remove(&buf)
+                } else {
+                    todo.remove(&g.to_lowercase())
+                };
+                if let Some(slots) = slots {
+                    for i in slots {
                         covers[i] = Some(&*album.cover);
                     }
-                    !hit
-                });
+                }
             }
         }
         let tiles = grid(app, genres.len(), Some((columns, step, 104.0)), |n| {
@@ -339,24 +355,38 @@ pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
 
 fn scored((ar, al, so): Lists, find: &str, pls: Option<&[Match]>) -> Vec<Hit> {
     let find = &*crate::api::fold(find);
-    let score = |k, r, n: &str| {
-        let name = crate::api::fold(n);
+    let mut name = String::new();
+    let mut score = |k, r, n: &str| {
+        crate::api::fold_into(&mut name, n);
         let skip = |t: &str| either(k == ARTIST && t.starts_with("the "), 4, 0);
         let c = crate::api::rank(&name[skip(&name)..], &find[skip(find)..]);
         (c.map_or(4, |c| c.min(4)), (k, r))
     };
-    let mut so = (0..so.len().min(10)).map(|r| score(SONG, r, &so[r].title));
-    let mut mix: Vec<_> = so.by_ref().take(6).collect();
-    mix.extend((0..ar.len().min(2)).map(|r| score(ARTIST, r, &ar[r].name)));
-    mix.extend((0..al.len().min(4)).map(|r| score(ALBUM, r, &al[r].name)));
-    mix.extend(so);
+    let so_n = so.len().min(10);
+    let mut mix = Vec::with_capacity(so_n + ar.len().min(2) + al.len().min(4) + 3);
+    for (r, s) in so.iter().enumerate().take(so_n.min(6)) {
+        mix.push(score(SONG, r, &s.title));
+    }
+    for (r, a) in ar.iter().enumerate().take(2) {
+        mix.push(score(ARTIST, r, &a.name));
+    }
+    for (r, a) in al.iter().enumerate().take(4) {
+        mix.push(score(ALBUM, r, &a.name));
+    }
+    for (r, s) in so.iter().enumerate().take(so_n).skip(6) {
+        mix.push(score(SONG, r, &s.title));
+    }
     let key = |&(_, &(c, (k, _))): &(usize, &(u8, Hit))| (c, either(c > 3, SONG - k, k));
     if let Some((i, _)) = mix.iter().enumerate().min_by_key(key) {
         mix[..=i].rotate_right(1);
     }
     if let Some(pls) = pls {
         let (at, p) = (mix.len().min(1), &pls[..pls.len().min(3)]);
-        mix.splice(at..at, p.iter().map(|&(r, p)| score(PLAYLIST, r, &p.name)));
+        let scored_pls: Vec<_> = p
+            .iter()
+            .map(|&(r, p)| score(PLAYLIST, r, &p.name))
+            .collect();
+        mix.splice(at..at, scored_pls);
         mix.sort_by_key(|&(c, _)| c);
     }
     mix.into_iter().map(|(_, hit)| hit).collect()

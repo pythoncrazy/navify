@@ -92,7 +92,7 @@ impl Renderer {
         }
         self.text_pipeline.trim_cache();
         let images = self.layers.iter().flat_map(|layer| &layer.images);
-        self.raster_pipeline.trim_cache(images);
+        self.raster_pipeline.trim_cache(images, fast);
         draft
     }
 }

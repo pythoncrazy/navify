@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::io::Cursor;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
-use wide::{f32x4, i32x4};
+use wide::{f32x4, f32x8, i16x8, i32x4, i32x8, u8x16, u16x8};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
@@ -94,24 +94,33 @@ impl Pipeline {
         let half = side / 2.0;
         let radii =
             <[f32; 4]>::from(image.border_radius * scale.scale_factor()).map(|r| r.min(half));
+        let (width, height) = (target.width as u32, target.height as u32);
+        let (vw, vh) = (visible.width as u32, visible.height as u32);
+        let centered = visible.x >= target.x
+            && visible.y >= target.y
+            && ((visible.x - target.x) as u32).abs_diff(width.saturating_sub(vw) / 2) <= 1
+            && ((visible.y - target.y) as u32).abs_diff(height.saturating_sub(vh) / 2) <= 1;
         let circle = radii == [half; 4]
             && half > 0.0
-            && target == frame
-            && target.width == target.height;
+            && vw >= 1
+            && visible.width == visible.height
+            && centered;
 
         // An upright image is scaled one time to its display size and
         // then copied to whole pixels. During a live resize, reuse an existing
         // scaled copy directly instead of decoding and shrinking on every step.
-        let (width, height) = (target.width as u32, target.height as u32);
         let upright = image.rotation.0 == 0.0 && side >= 1.0;
         let in_range = width <= entry.size.width.saturating_mul(2)
             && height <= entry.size.height.saturating_mul(2);
         if upright && in_range {
-            let tag = if circle { CIRCLE } else { 0 };
-            let radii = if circle { [0.0; 4] } else { radii };
-            if let Some(scaled) = entry.cached((width, height, tag)) {
+            let (tag, key, dest, radii) = if circle {
+                (CIRCLE, (vw, vh, CIRCLE), visible, [0.0; 4])
+            } else {
+                (0, (width, height, 0), target, radii)
+            };
+            if let Some(scaled) = entry.cached(key) {
                 rounded(pixels, visible, radii, clip, |pixels| {
-                    let (x, y) = (target.x as i32, target.y as i32);
+                    let (x, y) = (dest.x as i32, dest.y as i32);
                     crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
                 });
                 return false;
@@ -120,15 +129,16 @@ impl Pipeline {
                 && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == tag)
             {
                 rounded(pixels, visible, radii, clip, |pixels| {
-                    blit_scaled(pixels, target, (copy, *opaque), image.opacity, clip);
+                    blit_scaled(pixels, dest, (copy, *opaque), image.opacity, clip);
                 });
                 return true;
             }
-            let Some(scaled) = entry.fit(&image.handle, (width, height), circle) else {
+            let crop = circle.then_some(vw);
+            let Some(scaled) = entry.fit(&image.handle, (width, height), crop) else {
                 return false;
             };
             rounded(pixels, visible, radii, clip, |pixels| {
-                let (x, y) = (target.x as i32, target.y as i32);
+                let (x, y) = (dest.x as i32, dest.y as i32);
                 crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
             });
             return false;
@@ -189,7 +199,7 @@ impl Pipeline {
         false
     }
 
-    pub fn trim_cache<'a>(&mut self, shown: impl Iterator<Item = &'a Image>) {
+    pub fn trim_cache<'a>(&mut self, shown: impl Iterator<Item = &'a Image>, fast: bool) {
         let shown: FxHashSet<Id> = shown
             .filter_map(|item| match item {
                 Image::Raster { image, .. } => Some(image.handle.id()),
@@ -206,7 +216,7 @@ impl Pipeline {
             }
             let keep = *seen + AGE > *frame;
             if let Some(entry) = entry {
-                if !visible {
+                if !visible && !fast {
                     entry
                         .scaled
                         .retain(|&((w, h, _), ..)| keep && w.saturating_mul(h) <= SMALL_PX);
@@ -279,8 +289,16 @@ impl Entry {
             .map(|(_, copy, opaque)| (copy, *opaque))
     }
 
-    fn fit(&mut self, handle: &Handle, wanted: (u32, u32), circle: bool) -> Option<(&Pixmap, bool)> {
-        let key = (wanted.0, wanted.1, if circle { CIRCLE } else { 0 });
+    fn fit(
+        &mut self,
+        handle: &Handle,
+        wanted: (u32, u32),
+        circle: Option<u32>,
+    ) -> Option<(&Pixmap, bool)> {
+        let key = match circle {
+            Some(side) => (side, side, CIRCLE),
+            None => (wanted.0, wanted.1, 0),
+        };
         let size = |image: &Pixmap| (image.width(), image.height());
         let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
             Some(at) => at,
@@ -307,7 +325,18 @@ impl Entry {
                     half = Some(shrink(from, w, h)?);
                 }
                 let mut half = half?;
-                let opaque = if circle {
+                let opaque = if let Some(side) = circle {
+                    if half.width() != side || half.height() != side {
+                        let (ox, oy) = ((half.width() - side) / 2, (half.height() - side) / 2);
+                        let mut cropped = Pixmap::new(side, side)?;
+                        let (sw, cw) = (half.width() as usize * 4, side as usize * 4);
+                        let (src, dst) = (half.data(), cropped.data_mut());
+                        for y in 0..side as usize {
+                            let s = (oy as usize + y) * sw + ox as usize * 4;
+                            dst[y * cw..(y + 1) * cw].copy_from_slice(&src[s..s + cw]);
+                        }
+                        half = cropped;
+                    }
                     mask_circle(&mut half);
                     false
                 } else {
@@ -468,59 +497,87 @@ fn smooth(opacity: f32) -> PixmapPaint {
 }
 
 // The two source pixels and the weight of the second one for each target pixel.
-fn taps(from: u32, to: u32) -> Vec<(usize, usize, f32)> {
+fn taps(from: u32, to: u32) -> impl Iterator<Item = (usize, usize, f32)> {
     let step = 1.0 / (to as f32 / from as f32);
-    let near = |at: f32| (at as usize).min(from as usize - 1);
-    let tap = |i| {
+    let last = from as usize - 1;
+    let near = move |at: f32| (at as usize).min(last);
+    (0..to).map(move |i| {
         let at = (i as f32 + 0.5) * step;
-        (near(at - 0.5), near(at - 0.5 + 1.0), (at + 0.5).fract())
-    };
-    (0..to).map(tap).collect()
+        let p = at + 0.5;
+        (near(at - 0.5), near(at - 0.5 + 1.0), p - (p as u32) as f32)
+    })
 }
 
 // The same bytes as `draw_pixmap` with a bilinear filter, in less time: the
 // weights of a column are the same in each row, and each source row is
 // converted to numbers one time. The vector type is explicit, because the
 // size level of the release build makes no vector code from plain loops.
+#[inline(never)]
 pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
     let mut to = Pixmap::new(width, height)?;
-    let columns: Vec<_> = taps(from.width(), width)
-        .into_iter()
-        .map(|(x0, x1, fx)| (x0, x1, 1.0 - fx, fx))
-        .collect();
-    let from_w = from.width() as usize;
+    let (from_w, to_w) = (from.width() as usize, width as usize);
     let source = from.data().as_chunks::<4>().0;
-    let mut rows = [
-        (usize::MAX, Vec::with_capacity(from_w)),
-        (usize::MAX, Vec::with_capacity(from_w)),
-    ];
+    let dst = to.data_mut().as_chunks_mut::<4>().0;
+    thread_local! {
+        static BUF: RefCell<(Vec<(usize, usize, f32, f32)>, Vec<f32x4>, Vec<f32x4>)> =
+            const { RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    }
+    let (mut columns, mut row0, mut row1) = BUF.with_borrow_mut(std::mem::take);
+    columns.clear();
+    columns.extend(taps(from.width(), width).map(|(x0, x1, fx)| (x0, x1, 1.0 - fx, fx)));
+    row0.resize(from_w, f32x4::ZERO);
+    row1.resize(from_w, f32x4::ZERO);
+    let mut rows = [(usize::MAX, row0), (usize::MAX, row1)];
     let inv = f32x4::splat(1.0 / 255.0);
+    let inv8 = f32x8::splat(1.0 / 255.0);
     let scale = f32x4::splat(255.0);
-    let lines = to.data_mut().as_chunks_mut::<4>().0;
-    let lines = lines.chunks_exact_mut(width as usize);
-    for (line, (y0, y1, fy)) in lines.zip(taps(from.height(), height)) {
+    for (line, (y0, y1, fy)) in dst.chunks_exact_mut(to_w).zip(taps(from.height(), height)) {
         if rows[1].0 == y0 {
             rows.swap(0, 1);
         }
         for ((at, row), y) in rows.iter_mut().zip([y0, y1]) {
             if std::mem::replace(at, y) != y {
-                row.clear();
-                for &[b, g, r, a] in &source[y * from_w..(y + 1) * from_w] {
+                let (src_q, src_t) = source[y * from_w..(y + 1) * from_w].as_chunks::<4>();
+                let (dst_q, dst_t) = row[..from_w].as_chunks_mut::<4>();
+                for (d, s) in dst_q.iter_mut().zip(src_q) {
+                    let v = u8x16::from(bytemuck::cast::<[[u8; 4]; 4], [u8; 16]>(*s));
+                    let lo = i32x8::from_u16x8(u16x8::from_u8x16_low(v)).round_float() * inv8;
+                    let hi = i32x8::from_u16x8(u16x8::from_u8x16_high(v)).round_float() * inv8;
+                    let [a, b]: [f32x4; 2] = bytemuck::cast(lo);
+                    let [c, e]: [f32x4; 2] = bytemuck::cast(hi);
+                    *d = [a, b, c, e];
+                }
+                for (dst, &[b, g, r, a]) in dst_t.iter_mut().zip(src_t) {
                     let v = i32x4::from([i32::from(b), i32::from(g), i32::from(r), i32::from(a)]);
-                    row.push(v.round_float() * inv);
+                    *dst = v.round_float() * inv;
                 }
             }
         }
-        let [(_, top), (_, bottom)] = &rows;
+        let top = &rows[0].1[..from_w];
+        let bottom = &rows[1].1[..from_w];
         let (wy0, wy1) = (1.0 - fy, fy);
-        for (pixel, &(x0, x1, wx0, wx1)) in line.iter_mut().zip(&columns) {
+        let sample = |(x0, x1, wx0, wx1): (usize, usize, f32, f32)| {
             let sum = top[x0] * (wx0 * wy0)
                 + top[x1] * (wx1 * wy0)
                 + bottom[x0] * (wx0 * wy1)
                 + bottom[x1] * (wx1 * wy1);
-            let [b, g, r, a] = (sum.fast_min(f32x4::ONE) * scale).round_int().to_array();
+            (sum.fast_min(f32x4::ONE) * scale).fast_round_int()
+        };
+        let (out_q, out_t) = line.as_chunks_mut::<4>();
+        let (col_q, col_t) = columns.as_chunks::<4>();
+        for (out, &[c0, c1, c2, c3]) in out_q.iter_mut().zip(col_q) {
+            let lo = i16x8::from_i32x8_saturate(bytemuck::cast([sample(c0), sample(c1)]));
+            let hi = i16x8::from_i32x8_saturate(bytemuck::cast([sample(c2), sample(c3)]));
+            *out = bytemuck::cast(u8x16::narrow_i16x8(lo, hi).to_array());
+        }
+        for (pixel, &col) in out_t.iter_mut().zip(col_t) {
+            let [b, g, r, a] = sample(col).to_array();
             *pixel = [b as u8, g as u8, r as u8, a as u8];
         }
+    }
+    let [(_, row0), (_, row1)] = rows;
+    if columns.capacity() <= 2048 && row0.capacity() <= 2048 {
+        BUF.with_borrow_mut(|slot| *slot = (columns, row0, row1));
     }
     Some(to)
 }
@@ -555,6 +612,29 @@ pub(crate) fn decode_jpeg(handle: &Handle) -> Option<Pixmap> {
 }
 
 pub(crate) fn decode(handle: &Handle) -> Option<Pixmap> {
+    if let Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    } = handle
+    {
+        let size = IntSize::from_wh(*width, *height)?;
+        let mut pixmap = Pixmap::new(size.width(), size.height())?;
+        if pixels.len() < pixmap.data().len() {
+            return None;
+        }
+        for (dst, &src) in pixmap
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(pixels.as_chunks::<4>().0)
+        {
+            *dst = into_pixel(src);
+        }
+        return Some(pixmap);
+    }
     let image = graphics::image::load(handle).ok()?;
     let size = IntSize::from_wh(image.width(), image.height())?;
     let mut data: Vec<u8> = image.into_raw().into();

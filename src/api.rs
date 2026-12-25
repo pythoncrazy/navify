@@ -26,7 +26,7 @@ pub(crate) use {
     covers::cover_name,
     json::{PARAGRAPHS, server_error},
     pool::POOL,
-    search::{latin, top},
+    search::{fold_into, latin, top},
 };
 pub use {
     covers::{THUMB, cache_dir, cache_files, crop, prune},
