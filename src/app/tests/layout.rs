@@ -74,7 +74,7 @@ async fn a_click_with_no_drag_starts_no_drag() {
 fn a_menu_item_for_the_shown_page_closes_the_menu() {
     let mut a = app_at("profile");
     let pages = a.history.routes.len();
-    let _ = a.update(crate::view::open_menu(MenuKind::User));
+    let _ = a.update(crate::app::with(App::open_menu, MenuKind::User));
     let _ = a.update(Message::Nav("profile".into()));
     assert!(a.menu.is_none() && a.history.routes.len() == pages);
 }
@@ -302,7 +302,7 @@ fn folder_track_numbers_count_only_the_songs() {
     assert!(ui.find("1").is_ok() && ui.find("2").is_ok());
     assert!(ui.find("4").is_err() && ui.find("5").is_err());
     drop(ui);
-    let _ = a.update(Message::PlayAt("folder:f".into(), 4));
+    let _ = a.update(play_at("folder:f", 4));
     assert_eq!(playing(&a), "two");
 }
 
@@ -519,7 +519,7 @@ async fn the_cover_of_all_albums_in_your_library_opens_the_page() {
     let (_, name) = text_with(&mut ui, "All albums");
     click_at(&mut ui, iced::Point::new(name.x - 36.0, name.center_y()));
     let opens = |m: &Message| matches!(m, Message::Nav(route) if route == "albums");
-    let plays = |m: &Message| matches!(m, Message::PlayPage(..));
+    let plays = |m: &Message| matches!(m, Message::PlayFrom(..));
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(!messages.iter().any(plays), "plays");
     assert!(messages.iter().any(opens), "opens");
@@ -538,7 +538,7 @@ async fn the_play_button_of_the_paused_list_in_your_library_resumes_it() {
     click_at(&mut ui, iced::Point::new(name.x - 36.0, name.center_y()));
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(
-        !messages.iter().any(|m| matches!(m, Message::PlayPage(..))),
+        !messages.iter().any(|m| matches!(m, Message::PlayFrom(..))),
         "restarts"
     );
     assert!(
@@ -710,7 +710,7 @@ fn a_wide_user_menu_stays_under_the_avatar() {
     };
     a.cfg.servers = vec![server(&a), other];
     a.cfg.active = Some("x".into());
-    let _ = a.update(crate::view::open_menu(MenuKind::User));
+    let _ = a.update(crate::app::with(App::open_menu, MenuKind::User));
     let mut ui = window_ui(&a);
     let at = ui.find("Log out").expect("a menu item").bounds().center();
     let mut right = 0.0f32;
@@ -732,7 +732,7 @@ fn a_wide_user_menu_stays_under_the_avatar() {
 #[tokio::test]
 async fn the_artist_dialog_shows_that_it_loads() {
     let mut a = test_app();
-    let _ = a.update(Message::Modal("ar".into(), modal::ARTIST));
+    let _ = a.update(open_modal("ar", modal::ARTIST));
     assert!(matches!(a.modal, Some((_, modal::ARTIST))));
     window_ui(&a)
         .find("Loading the artist details.")
@@ -824,7 +824,7 @@ fn the_details_dialogs_show_a_load_error_in_place_of_the_load_note() {
         (modal::ARTIST, "artist:s", "artist"),
     ] {
         let mut a = test_app();
-        drop(a.update(Message::Modal("s".into(), kind)));
+        drop(a.update(open_modal("s", kind)));
         drop(a.page_loaded(key.into(), 0, Err("The server is down.".into())));
         let mut ui = window_ui(&a);
         let loading = format!("Loading the {what} details.");
@@ -875,7 +875,7 @@ async fn a_click_next_to_a_dialog_closes_it_in_a_small_window() {
     for (kind, side) in kinds.iter().flat_map(|&kind| [(kind, 0), (kind, 1)]) {
         let mut a = small_app(1.5);
         put_mix(&mut a, "c");
-        drop(a.update(Message::Modal("p".into(), kind)));
+        drop(a.update(open_modal("p", kind)));
         let (width, height) = a.view_size();
         let (x, y) = either(side == 0, (8.0, height / 2.0), (width / 2.0, 8.0));
         let position = iced::Point::new(x, y);
@@ -1006,10 +1006,11 @@ async fn a_hovered_card_play_button_does_not_repeat_warm_on_rebuild() {
     let second = step(&[Event::Window(RedrawRequested(
         now + std::time::Duration::from_millis(500),
     ))]);
-    assert!(
-        !second.iter().any(|m| matches!(m, Message::Warm(_))),
-        "rebuilding the view repeated Message::Warm"
-    );
+    a.warm.aim = None;
+    for m in second {
+        let _ = a.update(m);
+    }
+    assert!(a.warm.aim.is_none(), "rebuilding the view repeated warm");
 }
 
 #[test]

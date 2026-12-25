@@ -113,10 +113,7 @@ fn a_lyrics_offset_keeps_the_last_line_synced() {
 fn the_lyrics_of_a_new_song_start_at_the_top() {
     let mut a = test_app();
     a.queue = songs("ab").into();
-    let _ = send(
-        &mut a,
-        [Message::PlayQueue(0), Message::Nav("lyrics".into())],
-    );
+    let _ = send(&mut a, [play_queue(0), Message::Nav("lyrics".into())]);
     let plain = crate::api::Lyrics {
         lines: (0..80).map(|n| (None, format!("Line {n}"))).collect(),
         ..Default::default()
@@ -636,7 +633,7 @@ fn new_lyrics_keep_the_selected_song_of_the_lyrics_chip() {
     lyric_hits(&mut a, 2);
     let (mut found, hits) = a.data::<LyricHits>("words:x").expect("the hits").clone();
     found.reverse();
-    let _ = a.update(Message::RowMenu("words:x".into(), 1));
+    let _ = a.update(row_menu("words:x", 1));
     let _ = a.update(task(|a| a.lyrics_ready(2)));
     assert!(a.pages.is_loading("words:x") && a.selection.is_in("words:x"));
     loaded(&mut a, "words:x", (found, hits));

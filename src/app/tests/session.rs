@@ -85,7 +85,7 @@ async fn the_active_server_keeps_its_new_token() {
         jwt: "new".into(),
         ..session.server.clone()
     });
-    let _ = a.update(Message::UseServer("x".into()));
+    let _ = a.update(use_server("x"));
     assert_eq!(a.session.expect("a session").jwt(), "new");
 }
 
@@ -101,7 +101,7 @@ async fn a_server_change_keeps_shuffle_and_repeat() {
     let mut a = test_app();
     a.cfg.servers = vec![server(&a)];
     (a.queue, a.queue.shuffle, a.cfg.settings.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
-    let _ = a.update(Message::UseServer("x".into()));
+    let _ = a.update(use_server("x"));
     assert!(a.queue.is_empty() && a.queue.shuffle == Some(Vec::new()));
     assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
 }
@@ -114,7 +114,7 @@ async fn a_new_server_shows_an_error_that_the_old_server_showed() {
     let fail = |a: &mut App| drop(a.page_loaded("lib".into(), 0, Err(error.clone())));
     fail(&mut a);
     assert!(a.toast.take().is_some());
-    let _ = a.update(Message::UseServer("x".into()));
+    let _ = a.update(use_server("x"));
     a.toast = None;
     fail(&mut a);
     assert!(a.toast.is_some());
@@ -154,7 +154,7 @@ async fn log_out_clears_the_play_state() {
     (a.source.page, a.queue_drag) = ("album:a1".into(), Some((1, 2)));
     let _ = a.clear_queue();
     assert!(a.source.page.is_empty() && a.source.name.is_empty() && a.queue_drag.is_none());
-    let _ = a.update(Message::Shuffle);
+    let _ = a.update(task(App::toggle_shuffle));
     a.edits.stars[SONG].insert("a".into(), true);
     let _ = a.update(Message::LogOut);
     assert!(
@@ -208,7 +208,7 @@ async fn a_saved_server_clears_the_login_form() {
         error: "The server reported error 40: Wrong username or password.".into(),
         ..Default::default()
     };
-    send(&mut a, [Message::UseServer("x".into()), Message::LogOut]);
+    send(&mut a, [use_server("x"), Message::LogOut]);
     assert!(a.login.pass.is_empty() && a.login.error.is_empty());
 }
 
@@ -217,7 +217,7 @@ async fn a_new_server_shows_the_top_of_the_library() {
     let mut a = test_app();
     a.cfg.servers = vec![server(&a)];
     a.lib_scroll.set(5000.0);
-    let _ = a.update(Message::UseServer("x".into()));
+    let _ = a.update(use_server("x"));
     assert_eq!(a.lib_scroll.get(), 0.0);
 }
 
@@ -237,7 +237,7 @@ async fn a_song_on_a_new_server_gets_its_own_scrobble_state() {
         ..server.clone()
     };
     a.cfg.servers = vec![server, other];
-    let _ = a.update(Message::UseServer("y".into()));
+    let _ = a.update(use_server("y"));
     (a.queue, a.position) = (vec![long].into(), 100.0);
     let _ = a.update(Message::Toggle);
     assert!(a.playing && !a.listening.sent && a.listening.heard < 1.0);
@@ -272,7 +272,7 @@ async fn a_maximized_window_keeps_its_size_after_a_server_change() {
     a.cfg.servers = vec![server(&a)];
     (a.cfg.settings.window, a.cfg.settings.maximized) = ((1280.0, 800.0), true);
     a.window.size = Some((2560.0, 1400.0));
-    let _ = a.update(Message::UseServer("x".into()));
+    let _ = a.update(use_server("x"));
     assert_eq!(a.window.size, Some((2560.0, 1400.0)));
 }
 
@@ -321,7 +321,7 @@ async fn an_unknown_server_keeps_the_active_server() {
     let mut a = test_app();
     a.cfg.servers = vec![server(&a)];
     a.cfg.active = Some("x".into());
-    let _ = a.update(Message::UseServer("gone".into()));
+    let _ = a.update(use_server("gone"));
     assert_eq!(a.cfg.active.as_deref(), Some("x"));
 }
 

@@ -154,10 +154,8 @@ impl App {
     pub(crate) fn pick_row(&mut self, key: String, n: usize, mods: Modifiers) {
         self.selection.pick(key.clone(), n, mods);
         if key.starts_with("folder:")
-            && let Some((_, songs)) = self
-                .pages
-                .get(&key)
-                .and_then(|p| p.downcast_ref::<(String, Vec<Song>)>())
+            && let Some(p) = self.pages.get(&key)
+            && let Some((_, songs)) = p.downcast_ref::<(String, Vec<Song>)>()
         {
             self.selection
                 .rows
@@ -168,7 +166,7 @@ impl App {
         }
     }
 
-    pub(super) fn open_row_menu(&mut self, key: String, n: usize) -> Effect {
+    pub(crate) fn open_row_menu(&mut self, (key, n): (String, usize)) -> Effect {
         if !self.selection.is_in(&key) || !self.selection.rows.contains(&n) {
             self.pick_row(key.clone(), n, Modifiers::empty());
         }

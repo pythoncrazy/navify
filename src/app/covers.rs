@@ -55,8 +55,7 @@ fn superseded(id: &str, current: Option<&String>) -> bool {
 }
 
 fn slot(size: u32) -> usize {
-    let slot = SIZES.iter().position(|bucket| *bucket == size);
-    slot.expect("the cover size is a bucket")
+    SIZES.iter().position(|&b| b == size).expect("cover bucket")
 }
 
 pub(super) fn larger_first(size: u32) -> impl Iterator<Item = u32> {
@@ -72,12 +71,11 @@ impl Covers {
 
     fn entry(&self, id: &str) -> Option<&Entry> {
         let id = bare(id);
-        let other = || {
+        self.map.get(id).or_else(|| {
             let url = crop_of(id)?;
             let mut crops = self.map.iter().filter(|(k, _)| crop_of(k) == Some(url));
             crops.next().map(|(_, entry)| entry)
-        };
-        self.map.get(id).or_else(other)
+        })
     }
 
     pub(super) fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
@@ -116,19 +114,17 @@ impl Covers {
         if total <= COVER_CAP {
             return;
         }
-        fn shared(id: &str) -> &str {
-            crop_of(id).unwrap_or(id)
-        }
+        let shared = |id| crop_of(id).unwrap_or(id);
         let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| shared(bare(id))).collect();
         let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
         let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         full.sort_unstable_by_key(|(used, _)| *used);
-        let mut iter = full.into_iter();
-        while total > COVER_CAP
-            && let Some((_, slot)) = iter.next()
-        {
+        for (_, slot) in full {
             total -= slot.take().map_or(0, |s| s.2);
+            if total <= COVER_CAP {
+                break;
+            }
         }
         self.map.retain(|_, e| e.slots.iter().any(Option::is_some));
     }
@@ -208,13 +204,9 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
                 (!raw.is_empty()).then_some((found, raw))
             });
             let found = file.as_ref().map_or(0, |f| f.0);
-            let store = either(
-                size == SIZES[0] && found == crate::api::THUMB,
-                found,
-                found.min(size),
-            );
-            let key = (id.clone(), store);
-            files.extend(file.map(|(_, raw)| (key, Ok(raw.into()))));
+            let small = size == SIZES[0] && found == crate::api::THUMB;
+            let store = either(small, found, found.min(size));
+            files.extend(file.map(|(_, raw)| ((id.clone(), store), Ok(raw.into()))));
             if found < size {
                 missing.push(((id, size), visible));
             }
@@ -223,14 +215,15 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
     })
     .await;
     let mut covers = decode_all(&s, files).await;
-    let damaged = covers.extract_if(.., |c| c.1.is_err());
-    let damaged = damaged.filter_map(|(k, _)| {
-        if asked.remove(&k) {
-            return Some(k);
-        }
-        let small = (k.0, SIZES[0]);
-        (k.1 == crate::api::THUMB && asked.remove(&small)).then_some(small)
-    });
+    let damaged = covers
+        .extract_if(.., |c| c.1.is_err())
+        .filter_map(|(k, _)| {
+            if asked.remove(&k) {
+                return Some(k);
+            }
+            let small = (k.0, SIZES[0]);
+            (k.1 == crate::api::THUMB && asked.remove(&small)).then_some(small)
+        });
     missing.extend(damaged.map(|k| (k, false)));
     (covers, missing)
 }
@@ -263,11 +256,8 @@ impl App {
     }
 
     pub(super) fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
-        if id.contains('#')
-            || id.starts_with("o:")
-            || id.starts_with("w:")
-            || crate::api::crop(id).is_some()
-        {
+        let raw = id.contains('#') || id.starts_with("o:") || id.starts_with("w:");
+        if raw || crate::api::crop(id).is_some() {
             return id;
         }
         let album = self.catalog.as_ref().and_then(|c| c.album(id));
@@ -276,18 +266,14 @@ impl App {
 
     pub(crate) fn image(&self, id: &str, size: u32) -> Option<image::Handle> {
         let id = self.cover_key(id);
-        if is_blank(id) {
-            return None;
-        }
+        (!is_blank(id)).then_some(())?;
         self.covers.frame.borrow_mut().push((id.into(), size));
         self.covers.get(id, size)
     }
 
     pub(super) fn prefetch(&mut self) -> Effect {
         use iced::futures::{StreamExt, stream};
-        if self.prefetch.is_some() {
-            return None;
-        }
+        self.prefetch.is_none().then_some(())?;
         let (s, data) = (self.session.clone()?, self.catalog.as_ref()?.data.clone());
         let id = s.server.id.clone();
         let missing = off(move || {
@@ -354,12 +340,8 @@ impl App {
             if let Some(e) = covers.map.get_mut(name) {
                 if hash.is_empty() || e.hash == hash {
                     let want = slot(*size);
-                    let hit = match e.slots[want].is_some() {
-                        true => e.slots[want].as_mut(),
-                        false if *size == SIZES[0] => e.slots[slot(crate::api::THUMB)].as_mut(),
-                        false => None,
-                    };
-                    if let Some(s) = hit {
+                    let fb = e.slots[want].is_none() && *size == SIZES[0];
+                    if let Some(s) = &mut e.slots[either(fb, slot(crate::api::THUMB), want)] {
                         s.0 = covers.tick;
                         continue;
                     }
@@ -380,9 +362,7 @@ impl App {
             }
         }
         drop(visible);
-        if wanted.is_empty() {
-            return None;
-        }
+        (!wanted.is_empty()).then_some(())?;
         self.covers.disk_reads += 1;
         let visible = self.covers.visible.clone();
         let read = |s| read_covers(s, wanted);

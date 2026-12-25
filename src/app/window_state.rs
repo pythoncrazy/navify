@@ -232,7 +232,7 @@ impl App {
 
     pub(super) fn save(&mut self) -> Effect {
         let (queue, cache) = (self.save_queue(), self.pages.cache.clone());
-        let pages = self.save_snapshot("data", 1, String::new(), || saved_pages(cache));
+        let pages = self.save_snapshot("data", || saved_pages(cache));
         let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
         let order = sync.then(|| {
             let saved = SavedQueue {
@@ -241,7 +241,7 @@ impl App {
                 page: self.source.page.clone(),
                 name: self.source.name.clone(),
             };
-            self.save_snapshot("order", 1, String::new(), || saved)
+            self.save_snapshot("order", || saved)
         });
         batch![queue, self.persist(), pages, order.flatten()]
     }

@@ -6,7 +6,10 @@ async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     let nav = |route: &str| Message::Nav(route.into());
     send(
         &mut a,
-        [nav("settings"), Message::LibraryMenu("liked".into())],
+        [
+            nav("settings"),
+            crate::app::with(App::library_menu, "liked".into()),
+        ],
     );
     assert!(a.menu.is_none());
     a.search.songs = Some("x".into());

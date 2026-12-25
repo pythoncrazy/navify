@@ -64,14 +64,14 @@ impl<'a> Found<'a> {
         let (live, play, open, menu) = if kind == SONG {
             let live = app.current_song().is_some_and(|s| &*s.id == id);
             let open = go("album", &so[r].album_id);
-            let menu = Message::RowMenu(key.into(), r);
-            (live, Message::PlayAt(key.into(), r), open, menu)
+            let menu = with(App::open_row_menu, (key.into(), r));
+            (live, Message::PlayFrom(key.into(), 0, Some(r)), open, menu)
         } else {
             let route = format!("{}:{id}", ROUTES[kind]);
             let live = is_current(app, &route);
             let open = either(id.is_empty(), Message::Noop, Message::Nav(route.clone()));
-            let menu = Message::LibraryMenu(route.clone());
-            (live, Message::PlayPage(route, 0), open, menu)
+            let menu = with(App::library_menu, route.clone());
+            (live, Message::PlayFrom(route, 0, None), open, menu)
         };
         let play = either(live, Message::Toggle, play);
         Self {
@@ -89,9 +89,7 @@ impl<'a> Found<'a> {
         }
     }
     fn heart(&self, app: &App, always: bool) -> Option<El<'a>> {
-        if self.kind == PLAYLIST {
-            return None;
-        }
+        (self.kind != PLAYLIST).then_some(())?;
         let on = app.star_state(self.kind, self.id).unwrap_or(self.starred);
         let show = always || on || self.kind == ARTIST;
         show.then(|| heart_btn(app, self.kind, self.id, self.starred, 16.0))
@@ -176,9 +174,10 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         return Some(no_results(find));
     }
     let (tabs, left) = search_tabs(app);
-    let chips = tabs.iter().enumerate().map(|(n, label)| {
-        theme::chip_btn(label, app.search.tab == n, task(move |a| a.show_tab(n)))
-    });
+    let chips = tabs
+        .iter()
+        .enumerate()
+        .map(|(n, label)| theme::chip_btn(label, app.search.tab == n, with(App::show_tab, n)));
     let chips = theme::chips(chips).padding(Padding::new(16.0).left(left).right(PAD));
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
         let cards = container(grid(app, count, None, card));
@@ -188,59 +187,51 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let body: El = match app.search.tab {
         LYRICS_TAB => {
             let words = &format!("words:{find}");
-            let page = app.page(words);
-            match page.and_then(|p| p.downcast_ref::<LyricHits>()) {
-                Some((found, shown)) if !found.is_empty() => {
-                    let page = page.expect("lyric page");
+            let hits = app
+                .page(words)
+                .and_then(|p| Some((p, p.downcast_ref::<LyricHits>()?)));
+            match hits {
+                Some((page, (found, shown))) if !found.is_empty() => {
                     let cols = columns(app, true, false, found, 0);
                     let compact = app.row_h() < COMPACT_ROW;
                     let left = 32.0 + cols.number + either(compact, 0.0, 52.0);
                     let text_w = (app.main_w() - 2.0 * PAD - left - 18.0).max(1.0);
                     let opts = (text_w.to_bits(), compact);
-                    let layout = App::page_index(
-                        page,
-                        &app.pages.lyric_layout,
-                        |&s| s == opts,
-                        || {
-                            let (mut tops, mut runs) = (
-                                Vec::with_capacity(shown.len() + 1),
-                                Vec::with_capacity(shown.len()),
-                            );
-                            let (mut y, row_h) = (0.0f32, app.row_h());
-                            for hit in shown {
-                                tops.push(y);
-                                let (mut merged, mut plain) =
-                                    (Vec::<(String, bool)>::new(), String::new());
-                                for (w, on) in &hit.words {
-                                    if !plain.is_empty() {
-                                        plain.push(' ');
-                                    }
-                                    plain.push_str(w);
-                                    if let Some(last) = merged.last_mut().filter(|(_, p)| *p == *on)
-                                    {
-                                        last.0.push_str(w);
-                                        last.0.push(' ');
-                                    } else {
-                                        merged.push((format!("{w} "), *on));
-                                    }
-                                }
-                                y += row_h
-                                    + theme::wrapped_lines(&plain, text_w, 14.0, Normal) as f32
-                                        * 19.6
-                                    + 10.0;
-                                runs.push(merged);
-                            }
+                    let build = || {
+                        let (mut tops, mut runs) = (
+                            Vec::with_capacity(shown.len() + 1),
+                            Vec::with_capacity(shown.len()),
+                        );
+                        let (mut y, row_h, mut plain) = (0.0f32, app.row_h(), String::new());
+                        for hit in shown {
                             tops.push(y);
-                            (opts, crate::app::LyricLayout { tops, runs })
-                        },
-                    );
+                            plain.clear();
+                            let mut merged = Vec::<(String, bool)>::new();
+                            for (w, on) in &hit.words {
+                                plain.push_str(w);
+                                plain.push(' ');
+                                if merged.last().is_none_or(|(_, p)| p != on) {
+                                    merged.push((String::new(), *on));
+                                }
+                                let s = &mut merged.last_mut().expect("merged").0;
+                                s.push_str(w);
+                                s.push(' ');
+                            }
+                            let lines =
+                                theme::wrapped_lines(plain.trim_end(), text_w, 14.0, Normal) as f32;
+                            y += row_h + lines * 19.6 + 10.0;
+                            runs.push(merged);
+                        }
+                        tops.push(y);
+                        (opts, (tops, runs))
+                    };
+                    let layout =
+                        App::page_index(page, &app.pages.lyric_layout, |&s| s == opts, build);
+                    let (tops, runs) = &*layout;
                     let ((offset, view), count) = (app.list_window(list_y(app)), found.len());
-                    let mut first = layout
-                        .tops
-                        .partition_point(|&y| y < offset)
-                        .saturating_sub(4);
-                    let mut end =
-                        (layout.tops.partition_point(|&y| y < offset + view) + 3).min(count);
+                    let at = |y: f32| tops.partition_point(|&top| top < y);
+                    let mut first = at(offset).saturating_sub(4);
+                    let mut end = (at(offset + view) + 3).min(count);
                     if app.selection.is_in(words)
                         && let Some((_, row)) = &app.selection.at
                     {
@@ -250,31 +241,24 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                     first = first.min(end);
                     let rows = (first..end).map(|n| {
                         let song = &found[n];
-                        let spans = layout.runs[n].iter().map(|(text, hit)| {
+                        let spans = runs[n].iter().map(|(text, hit)| {
                             let font = theme::figtree(either(*hit, Medium, Normal));
-                            span::<(), _>(text.clone())
-                                .font(font)
-                                .color(either(*hit, TEXT, SUB))
+                            span::<(), _>(text.clone()).font(font).color(either(*hit, TEXT, SUB))
                         });
-                        let lyric = rich_text(spans.collect::<Vec<_>>())
-                            .size(14)
-                            .line_height(1.4);
-                        let (key, lyrics) = (words.to_string(), format!("lyrics:{}", song.id));
-                        let jump = task(move |a| a.play_line(&key, n, true));
-                        let load = task(move |a| a.request(&lyrics, 0));
+                        let lyric = rich_text(spans.collect::<Vec<_>>()).size(14).line_height(1.4);
+                        let jump =
+                            with(|a, (k, n)| a.play_line(&k, n, true), (words.to_string(), n));
+                        let load = with(|a, k| a.request(&k, 0), format!("lyrics:{}", song.id));
                         let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
                         let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
                         let pad = padding::left(left).right(18).bottom(10);
                         let row = down![0; track(app, song, (n, n + 1), words, cols), container(lyric).padding(pad)];
                         container(row).id(format!("{LYRIC_ROW}#{n}")).into()
                     });
-                    let top_gap = Space::new().height(layout.tops[first]);
-                    let bot_gap =
-                        Space::new().height((layout.tops[count] - layout.tops[end]).max(0.0));
-                    let list = wrap(
-                        down![0; top_gap].extend(rows).push(bot_gap),
-                        Mode::Rows(first, true),
-                    );
+                    let top = Space::new().height(tops[first]);
+                    let bot = Space::new().height((tops[count] - tops[end]).max(0.0));
+                    let list = down![0; top].extend(rows).push(bot);
+                    let list = wrap(list, Mode::Rows(first, true));
                     down![0; table_head(app, cols, 16.0), container(list).padding([0.0, PAD])]
                         .into()
                 }
@@ -328,7 +312,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 let over = hot.then(|| (f.live && app.playing, f.play.clone()));
                 let art = cover_play(cover(app, f.cover, 64.0, is_artist), 64.0, is_artist, over);
                 let dots = hot.then(|| {
-                    let open = Message::MenuBelow(Box::new(f.menu.clone()), 9.0, 8.0);
+                    let open = menu_below(f.menu.clone(), 9.0, 8.0);
                     focus_btn(icon_btn(icon::DOTS, 16.0, None), open, 16.0, false)
                 });
                 let tools = container(across![8; dots, f.heart(app, hot)]).align_right(tools_w);
@@ -338,7 +322,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 let pad = Padding::new(8.0).left(12).right(4);
                 let has_menu = match f.kind {
                     SONG => sel && app.selection.rows.contains(&f.row),
-                    _ => app.menu.is_some() && app.menu_on(&format!("{}:{}", ROUTES[f.kind], f.id)),
+                    _ => app.menu_on(&format!("{}:{}", ROUTES[f.kind], f.id)),
                 };
                 let line = hot_row(tag_id, either(hot || has_menu, 0.1, 0.0), line.padding(pad));
                 let mut line = line.on_right_press(f.menu).on_double_click(f.play);

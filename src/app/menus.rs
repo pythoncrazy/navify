@@ -52,7 +52,16 @@ impl App {
         (self.held_message, self.search.quick) = (None, None);
         None
     }
-    pub(super) fn open_modal(&mut self, id: Id, kind: u8) -> Effect {
+    pub(crate) fn library_menu(&mut self, route: String) -> Effect {
+        let kind = match route.split_once(':')? {
+            ("playlist", id) => MenuKind::Playlist(self.playlist(id)?.clone()),
+            ("album", id) => MenuKind::Album(self.find_album(id)?.clone().into()),
+            ("artist", id) => MenuKind::Artist(self.find_artist(id)?.clone()),
+            _ => return None,
+        };
+        self.open_menu(kind)
+    }
+    pub(crate) fn open_modal(&mut self, (id, kind): (Id, u8)) -> Effect {
         self.menu = None;
         let task = match kind {
             modal::SONG => self.request(&format!("song:{id}"), 0),
@@ -147,10 +156,8 @@ impl Focus {
         Self::new(Op::Reveal(list, row, None))
     }
     pub(super) fn lyric(n: usize) -> Task<Message> {
-        operate(Self::new(Op::Lyric(
-            format!("{}#{n}", crate::pages::LYRIC_ROW).into(),
-            None,
-        )))
+        let id = format!("{}#{n}", crate::pages::LYRIC_ROW).into();
+        operate(Self::new(Op::Lyric(id, None)))
     }
     pub(super) fn modal() -> Task<Message> {
         operate(Self::new(Op::Pick(true, 2, 0, None)))

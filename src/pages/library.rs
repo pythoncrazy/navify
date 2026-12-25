@@ -92,27 +92,32 @@ pub(super) fn folders(app: &App) -> El<'_> {
         wrap(line, Mode::Warm(warm))
     };
     let folder_line = |name, id: &str| {
-        let route = if id.is_empty() {
-            String::new()
-        } else {
-            format!("folder:{id}")
+        let route = match id {
+            "" => String::new(),
+            id => format!("folder:{id}"),
         };
-        let fresh = app.pages.cache.get(&route).is_some_and(|c| c.is_fresh());
-        let warm = either(
-            route.is_empty() || fresh || app.pages.is_loading(&route),
-            String::new(),
-            route.clone(),
-        );
-        let open = either(route.is_empty(), Message::Noop, Message::Nav(route));
-        line(icon::FOLDER, name, "", open, warm)
+        let skip = route.is_empty()
+            || app.pages.cache.get(&route).is_some_and(|c| c.is_fresh())
+            || app.pages.is_loading(&route);
+        let open = either(route.is_empty(), Message::Noop, Message::Nav(route.clone()));
+        line(
+            icon::FOLDER,
+            name,
+            "",
+            open,
+            either(skip, String::new(), route),
+        )
     };
     let key = app.route.as_str();
     let artists = app.data::<Vec<Artist>>(key).map_or(&[][..], |a| a);
-    let stations = app.data::<Vec<Song>>(key);
-    let stations = stations.map(|songs| ("Radio stations", &songs[..]));
-    let folder = app.data::<(String, Vec<Song>)>(key);
-    let folder = folder.map(|(name, songs)| (&**name, &songs[..]));
-    let (name, songs) = folder.or(stations).unwrap_or(("Folders", &[]));
+    let (name, songs) = app
+        .data::<(String, Vec<Song>)>(key)
+        .map(|(n, s)| (&**n, &s[..]))
+        .or_else(|| {
+            app.data::<Vec<Song>>(key)
+                .map(|s| ("Radio stations", &s[..]))
+        })
+        .unwrap_or(("Folders", &[]));
     let meta = (!songs.is_empty())
         .then(|| app.track_meta(key, songs))
         .flatten();
@@ -128,8 +133,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
         has_tracks,
         |n| {
             let Some(n) = n.checked_sub(artists.len()) else {
-                let artist = &artists[n];
-                return folder_line(&artist.name, &artist.id);
+                return folder_line(&artists[n].name, &artists[n].id);
             };
             let song = &songs[n];
             if song.is_dir {

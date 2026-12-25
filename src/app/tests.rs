@@ -184,7 +184,59 @@ fn send<const N: usize>(a: &mut App, messages: [Message; N]) -> &App {
 }
 
 fn star(kind: usize, ids: &[&str], on: bool) -> Message {
-    Message::Star(kind, ids.iter().map(|&id| id.into()).collect(), on)
+    let ids: Vec<crate::api::Id> = ids.iter().map(|&id| id.into()).collect();
+    task(move |a| a.set_starred(kind, ids.clone(), on))
+}
+
+fn play_page(key: &str, mode: u8) -> Message {
+    Message::PlayFrom(key.into(), mode, None)
+}
+
+fn play_at(key: &str, row: usize) -> Message {
+    Message::PlayFrom(key.into(), 0, Some(row))
+}
+
+fn radio(id: &str) -> Message {
+    Message::PlayFrom(format!("similar:{id}"), 4, None)
+}
+
+fn play_queue(i: usize) -> Message {
+    task(move |a| a.play_queue(i))
+}
+
+fn remove_from_queue(i: usize) -> Message {
+    task(move |a| a.remove_from_queue(i))
+}
+
+fn use_server(id: &str) -> Message {
+    let id = id.to_owned();
+    task(move |a| a.use_server(id.clone()))
+}
+
+fn edit_playlist(id: &str, name: &str, desc: &str, public: bool) -> Message {
+    let args = (
+        crate::api::Id::from(id),
+        name.to_owned(),
+        desc.to_owned(),
+        public,
+    );
+    super::with(App::edit_info, args)
+}
+
+fn create_playlist(name: String, ids: Vec<crate::api::Id>) -> Message {
+    task(move |a| a.create_playlist(name.clone(), ids.clone()))
+}
+
+fn open_modal(id: &str, kind: u8) -> Message {
+    super::with(App::open_modal, (id.into(), kind))
+}
+
+fn row_menu(key: &str, row: usize) -> Message {
+    super::with(App::open_row_menu, (key.into(), row))
+}
+
+fn arrow(up: bool, mods: Modifiers) -> Message {
+    task(move |a| a.move_selection(up, mods))
 }
 
 fn key(combo: &str) -> Message {

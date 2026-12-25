@@ -64,19 +64,19 @@ fn submenu(glyph: char, label: &'static str, submenu: u8) -> Entry {
     Some((Some(glyph), label.into(), Message::Noop, submenu))
 }
 
-fn selected(action: impl Fn(Vec<Song>, Message) -> Message + Send + Sync + 'static) -> Message {
+fn selected(f: impl Fn(&mut App, Vec<Song>, Message) -> Effect + Send + Sync + 'static) -> Message {
     task(move |a| {
         let is_song = |m: &mut Menu| matches!(m.kind, MenuKind::Song(..));
-        let Some(MenuKind::Song(songs, remove)) = a.menu.take_if(is_song).map(|m| m.kind) else {
-            return iced::Task::none();
+        let MenuKind::Song(songs, remove) = a.menu.take_if(is_song)?.kind else {
+            return None;
         };
-        a.update(action(songs, remove.map_or(Message::Noop, |(_, r)| r)))
+        f(a, songs, remove.map_or(Message::Noop, |(_, r)| r))
     })
 }
 
 pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel<'a> {
     let s = &app.cfg.settings;
-    let new_pl = || Message::CreatePlaylist(String::new(), Vec::new());
+    let new_pl = || task(|a| a.create_playlist(String::new(), Vec::new()));
     match &menu.kind {
         MenuKind::Create => {
             let glyph = container(icon(icon::MUSIC, 24.0)).center(48);
@@ -157,16 +157,18 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         MenuKind::Columns => {
             let is_al = in_album(app);
             let dates = matches!(route_kind(app), "playlist" | "liked" | "songs");
-            let (al, ad) = (!s.hide_album, !s.hide_added);
-            let (pl, du) = (!s.hide_plays, !s.hide_duration);
             type Toggle = fn(&mut Settings, ());
             let defs: [(bool, &str, bool, Toggle); 6] = [
-                (!is_al, "Album", al, |s, _| s.hide_album ^= true),
-                (dates, "Date added", ad, |s, _| s.hide_added ^= true),
-                (is_al, "Plays", pl, |s, _| s.hide_plays ^= true),
+                (!is_al, "Album", !s.hide_album, |s, _| s.hide_album ^= true),
+                (dates, "Date added", !s.hide_added, |s, _| {
+                    s.hide_added ^= true
+                }),
+                (is_al, "Plays", !s.hide_plays, |s, _| s.hide_plays ^= true),
                 (true, "Rating", s.ratings, |s, _| s.ratings ^= true),
                 (!is_al, "Plays", s.plays, |s, _| s.plays ^= true),
-                (true, "Duration", du, |s, _| s.hide_duration ^= true),
+                (true, "Duration", !s.hide_duration, |s, _| {
+                    s.hide_duration ^= true
+                }),
             ];
             let opt = |(_, l, on, f)| choice(l, None, on, '\0', set(f, ()));
             let rows = defs.into_iter().filter(|r| r.0).map(opt).collect();
@@ -186,11 +188,11 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             _ => (None, ""),
         };
         let add = |pl: Id| match route.clone() {
-            Some(r) => task(move |a| a.add_page(r.clone(), pl.clone())),
-            None => selected(move |songs, _| match &songs[..] {
-                _ if !pl.is_empty() => Message::AddToPlaylist(pl.clone(), ids(songs)),
-                [song] => Message::CreatePlaylist(song.title.to_string(), ids(songs)),
-                _ => Message::CreatePlaylist(String::new(), ids(songs)),
+            Some(r) => with(App::add_page, (r, pl)),
+            None => selected(move |a, songs, _| match &songs[..] {
+                _ if !pl.is_empty() => a.handle(Message::AddToPlaylist(pl.clone(), ids(songs))),
+                [song] => a.create_playlist(song.title.to_string(), ids(songs)),
+                _ => a.create_playlist(String::new(), ids(songs)),
             }),
         };
         let mut pls = matching_playlists(app, &menu.find);
@@ -200,7 +202,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         let row = |(_, p): (usize, &Playlist)| item(None, p.name.to_string(), add(p.id.clone()));
         items.extend(pls.into_iter().map(row));
     } else if level == SLEEP && matches!(menu.kind, MenuKind::Song(..)) {
-        let after = |secs| task(move |a| a.sleep(secs));
+        let after = |secs| with(App::sleep, secs);
         let mins = [5, 10, 15, 30, 45].map(|n| (Cow::Owned(format!("{n} minutes")), n * 60));
         let more = [(Cow::from("1 hour"), 3600), (Cow::from("End of track"), 0)];
         for (l, secs) in mins.into_iter().chain(more) {
@@ -218,10 +220,20 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         let star = |k, id: &Id, on, states: [(char, &'static str); 2]| {
             let on = app.star_state(k, id).unwrap_or(on);
             let (g, l) = states[usize::from(on)];
-            item(g, l, Message::Star(k, vec![id.clone()], !on))
+            let a = (k, id.clone(), !on);
+            item(g, l, with(|a, (k, i, v)| a.set_starred(k, vec![i], v), a))
         };
-        let qpage = |r: String| item(icon::LISTPLUS, "Add to queue", Message::PlayPage(r, 2));
-        let radio = |k, id: Id| item(icon::RADIO, format!("Go to {k} radio"), Message::Radio(id));
+        let qpage = |r| {
+            item(
+                icon::LISTPLUS,
+                "Add to queue",
+                Message::PlayFrom(r, 2, None),
+            )
+        };
+        let radio = |k, id| {
+            let msg = Message::PlayFrom(format!("similar:{id}"), 4, None);
+            item(icon::RADIO, format!("Go to {k} radio"), msg)
+        };
         let goto = |k, g, id: &str| {
             let away = !id.is_empty() && app.route != format!("{k}:{id}");
             away.then(|| item(g, format!("Go to {k}"), go(k, id)))
@@ -242,14 +254,10 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                     "Profile" => "profile", "Recents" => "albums:recent", "Settings" => "settings"
                 };
                 items.extend(nav.map(|(l, r)| item(None, l, Message::Nav(r.into()))));
-                for s in app
-                    .cfg
-                    .servers
-                    .iter()
-                    .filter(|s| app.cfg.active.as_ref() != Some(&s.id))
-                {
+                let servers = app.cfg.servers.iter();
+                for s in servers.filter(|s| app.cfg.active.as_ref() != Some(&s.id)) {
                     let l = format!("Switch to {} on {}", s.user, s.name);
-                    items.push(item(None, l, Message::UseServer(s.id.clone())));
+                    items.push(item(None, l, with(App::use_server, s.id.clone())));
                 }
                 items.push(item(None, "Log out", Message::LogOut));
             }
@@ -261,11 +269,11 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                     (_, true) => ("Remove from Liked Songs", theme::fill::HEART),
                     _ => ("Remove from your Liked Songs", icon::SAVED),
                 };
-                let like = selected(move |songs, _| Message::Star(SONG, ids(songs), !on));
-                let q = |next| selected(move |s, _| task(move |a| a.add_to_queue(s.clone(), next)));
+                let like = selected(move |a, songs, _| a.set_starred(SONG, ids(songs), !on));
+                let q = |next| selected(move |a, s, _| a.add_to_queue(s, next));
                 items.push(submenu(icon::PLUS, "Add to playlist", PLAYLISTS));
                 let drop = remove.as_ref();
-                items.extend(drop.map(|r| item(icon::MINUS, r.0, selected(|_, r| r))));
+                items.extend(drop.map(|r| item(icon::MINUS, r.0, selected(|a, _, r| a.handle(r)))));
                 items.extend([
                     item(glyph, label, like),
                     item(icon::LISTPLUS, "Add to queue", q(false)),
@@ -273,7 +281,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                     submenu(icon::CLOCK, "Sleep timer", SLEEP),
                 ]);
                 if let [song] = songs.as_slice() {
-                    let info = Message::Modal(song.id.clone(), modal::SONG);
+                    let info = with(App::open_modal, (song.id.clone(), modal::SONG));
                     items.extend([None, radio("song", song.id.clone())]);
                     items.extend(goto("artist", icon::USER, &song.artist_id));
                     items.extend(goto("album", icon::ALBUM, &song.album_id));
@@ -302,11 +310,11 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             MenuKind::Playlist(p) => {
                 items.extend([qpage(format!("playlist:{}", p.id)), None]);
                 if app.owns(p) {
-                    let dlg = |k| Message::Modal(p.id.clone(), k);
+                    let dlg = |k| with(App::open_modal, (p.id.clone(), k));
                     let glyph = either(p.public, icon::LOCK, icon::GLOBE);
                     let label = either(p.public, "Make private", "Make public");
-                    let (name, note) = (p.name.clone(), p.comment.clone());
-                    let flip = Message::EditPlaylist(p.id.clone(), name, note, !p.public);
+                    let args = (p.id.clone(), p.name.clone(), p.comment.clone(), !p.public);
+                    let flip = with(App::edit_info, args);
                     items.extend([
                         item(icon::PENCIL, "Edit details", dlg(modal::EDIT)),
                         item(icon::MINUS, "Delete", dlg(modal::DELETE)),

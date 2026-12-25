@@ -21,9 +21,7 @@ fn lib_row(lib: &Lib, i: usize) -> LibRow<'_> {
 fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Vec<u32>>)> {
     let data = app.pages.get("lib")?;
     let lib = data.downcast_ref::<Lib>()?;
-    if app.pages.is_loading("home") && !app.pages.cache.contains_key("home") {
-        return None;
-    }
+    (!app.pages.is_loading("home") || app.pages.cache.contains_key("home")).then_some(())?;
     let settings = &app.cfg.settings;
     let (filter, sort, pins) = (app.lib_filter, settings.lib_sort, &settings.pins);
     let (albums, artists) = (lib.playlists.len(), lib.playlists.len() + lib.albums.len());
@@ -130,7 +128,8 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let style = theme::btn(shades.map(tint), [TEXT; 3], 4.0);
     let open = Message::Nav(route.clone());
     let item = press(body.align_y(Center), padding, style, open);
-    let item = mouse_area(item.width(Fill)).on_right_press(Message::LibraryMenu(route));
+    let menu = with(App::library_menu, route);
+    let item = mouse_area(item.width(Fill)).on_right_press(menu);
     let item = track_hover(item, tag);
     match app.library_is_narrow() {
         true => tip(item, title, Right),
@@ -142,7 +141,8 @@ fn lib_head(app: &App) -> El<'_> {
     let glyph = either(app.menu_is(&MenuKind::Create), icon::X, icon::PLUS);
     let plus = icon(glyph, 16.0);
     let style = theme::btn([ELEVATED, CHIP, CHIP], [TEXT; 3], 500.0);
-    let (create, collapse) = (open_menu(MenuKind::Create), act(App::lib_collapse));
+    let create = with(App::open_menu, MenuKind::Create);
+    let collapse = act(App::lib_collapse);
     if app.library_is_narrow() {
         let expand = icon(icon::LIBRARY, 24.0).center();
         let expand = square(expand, 40.0, theme::link(SUB), collapse);

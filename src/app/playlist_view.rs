@@ -36,9 +36,7 @@ impl App {
         }
         let rows = (|| {
             let query = crate::api::fold(self.search.page.as_deref().unwrap_or(""));
-            if query.is_empty() && self.playlist_sort == 0 {
-                return None;
-            }
+            (!query.is_empty() || self.playlist_sort != 0).then_some(())?;
             let songs = &page.downcast_ref::<PlaylistPage>()?.1;
             let song = |i: u32| &songs[i as usize];
             fn texts(s: &Song) -> [&str; 3] {

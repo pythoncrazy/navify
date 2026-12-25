@@ -228,8 +228,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         (modal::DELETE, _) => {
             let (start, middle) = (Span::new("This will delete "), Span::new(" from "));
             let message = vec![start, name, middle, strong("Your Library.")];
-            let id: crate::api::Id = id.into();
-            let delete = ("Delete", task(move |a| a.delete_playlist(id.clone())));
+            let delete = ("Delete", with(App::delete_playlist, id.into()));
             ("Delete from Your Library?", message, cancel, delete)
         }
         _ => {
@@ -254,8 +253,8 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let (name, public) = (app.form.name.trim(), app.form.public);
     let editor = app.form.description.as_ref().expect("an open editor");
     let save = (!name.is_empty()).then(|| {
-        let description = editor.text().trim().to_string();
-        Message::EditPlaylist(id.into(), name.into(), description, public)
+        let args = (id.into(), name.into(), editor.text().trim().into(), public);
+        with(App::edit_info, args)
     });
     let error = save.is_none();
     let error = error.then(|| txt("Enter a name.", 12.0).color(theme::ERR));

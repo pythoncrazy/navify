@@ -127,10 +127,14 @@ impl App {
             return batch![done, self.halt(), note];
         }
         let first = either(shuffled, 0, first);
-        match held {
-            true => batch![done, self.stop_at(first)],
-            false => batch![done, self.play_index(first, at)],
-        }
+        batch![
+            done,
+            if held {
+                self.stop_at(first)
+            } else {
+                self.play_index(first, at)
+            }
+        ]
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
@@ -395,8 +399,10 @@ impl App {
     }
 
     pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
+        let radio = mode == 4;
         let mode = either(mode > 0, mode, self.cfg.settings.play_mode);
-        let (shuffled, add, next) = (mode == 1 || self.queue.shuffled(), mode >= 2, mode == 3);
+        let shuffled = mode == 1 || self.queue.shuffled();
+        let (add, next) = (matches!(mode, 2 | 3), mode == 3);
         self.menu.take_if(|_| row.is_none());
         if let Some((list, source, page)) = self.songs_of(&key) {
             if let Some(row) = row {
@@ -447,7 +453,9 @@ impl App {
         } else if row.is_some() {
             return self.play_from(key, 0, None);
         }
-        let page = key.clone();
+        let page = either(radio, String::new(), key.clone());
+        let row = either(radio, Some(0), row);
+        let fail = either(radio, "Could not start the radio.", "Could not play.");
         let play = move |a: &mut App, songs: Vec<Song>, source| {
             if add {
                 return a.add_to_queue(songs, next);
@@ -455,7 +463,7 @@ impl App {
             let shuffled = mode == 1 || a.queue.shuffled();
             a.start(songs.into(), Source::new(source, &page), row, shuffled, 0.0)
         };
-        self.load_songs(key, !add, add, "Could not play.", play)
+        self.load_songs(key, !add, add, fail, play)
     }
 
     pub(super) fn warm_track(&mut self) -> Effect {
@@ -472,8 +480,11 @@ impl App {
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
         let (songs, ..) = self.songs_of(artist.as_deref().unwrap_or(key))?;
         let kept = self.kept();
-        let song = songs.iter().skip(row).find(|s| kept(s));
-        let song = song.filter(|s| s.url.is_empty())?;
+        let song = songs
+            .iter()
+            .skip(row)
+            .find(|s| kept(s))
+            .filter(|s| s.url.is_empty())?;
         let target = Some((target.clone(), song.id.clone()));
         (self.warm.opened != target).then_some(())?;
         let track = self.track(song);

@@ -221,9 +221,9 @@ impl App {
         self.pages.stop_words();
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = std::mem::take(&mut self.lyrics.head);
-        let pages = self.pages.cache.iter_mut();
-        let words = pages.filter(|(key, _)| key.starts_with("words:"));
-        words.for_each(|(_, cached)| cached.stale = true);
+        for (k, c) in &mut self.pages.cache {
+            c.stale |= k.starts_with("words:");
+        }
         Some(self.request_all(self.page_keys()))
     }
 

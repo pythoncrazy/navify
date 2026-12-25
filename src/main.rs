@@ -37,8 +37,7 @@ mod linux {
 
     pub fn display() {
         let ok = || wayland_client::Connection::connect_to_env().is_ok();
-        let wayland =
-            set("WAYLAND_SOCKET") || (set("WAYLAND_DISPLAY") && (!set("DISPLAY") || ok()));
+        let wayland = set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || ok());
         if wayland && !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
             let vars = dbus::blocking::Connection::new_session().map(|b| navify::power::cursor(&b));
             for (name, value) in vars.into_iter().flatten().filter(|(n, _)| !set(n)) {

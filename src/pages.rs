@@ -10,9 +10,9 @@ use iced::{border, color, padding};
 
 use crate::api::{Album, Artist, Genre, Id, Info, Lyrics, Playlist, Song, Trio};
 use crate::app::{
-    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Home, LARGE, LYRICS_TAB, Lib, Login, LyricHits,
-    Menu, MenuKind, Message, PLAYLIST, PlaylistPage, Rows, SONG, SONGS_TAB, act, contains, modal,
-    panel, pressed_mods, set, task,
+    ALBUM, ARTIST, AlbumPage, App, ArtistPage, Effect, Home, LARGE, LYRICS_TAB, Lib, Login,
+    LyricHits, Menu, MenuKind, Message, PLAYLIST, PlaylistPage, Rows, SONG, SONGS_TAB, act,
+    contains, menu_below, modal, panel, pressed_mods, set, task, with,
 };
 use crate::config::Settings;
 use crate::theme::{self, ACCENT, BG, CLEAR, ELEVATED, GREY, SUB, TEXT, bold, either, ell};
@@ -149,7 +149,8 @@ fn play_icon(app: &App, current: bool) -> char {
 }
 
 pub(crate) fn play_message(current: bool, route: &str) -> Message {
-    either(current, Message::Toggle, Message::PlayPage(route.into(), 0))
+    let play = Message::PlayFrom(route.into(), 0, None);
+    either(current, Message::Toggle, play)
 }
 
 fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
@@ -161,13 +162,14 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     if current {
         return play;
     }
-    let warm = Message::Warm(route.into());
+    let warm = with(App::warm_page, route.into());
     mouse_area(play).on_enter(warm).into()
 }
 
 fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
     let on = app.star_state(kind, id).unwrap_or(starred);
-    let flip = Message::Star(kind, vec![id.into()], !on);
+    let args = (kind, id.into(), !on);
+    let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
     match kind {
         ARTIST => pill(either(on, "Following", "Follow"), flip),
         _ => {
@@ -183,7 +185,7 @@ fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> 
 }
 
 fn dots<'a>(route: String) -> El<'a> {
-    let open = Message::MenuBelow(Box::new(Message::LibraryMenu(route)), 4.0, 16.0);
+    let open = menu_below(with(App::library_menu, route), 4.0, 16.0);
     let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0, false);
     tip(dots, "More options", Top)
 }
@@ -241,9 +243,9 @@ fn card<'a>(
     let menu_route = route.clone();
     let menu = task(move |a| {
         a.hover = Some(format!("card:{key:#x}"));
-        a.update(Message::LibraryMenu(menu_route.clone()))
+        a.library_menu(menu_route.clone())
     });
-    let warm = Message::Warm(route);
+    let warm = with(App::warm_page, route);
     mouse_area(card).on_right_press(menu).on_enter(warm).into()
 }
 
@@ -293,7 +295,12 @@ fn centered_state<'a>(body: Column<'a, Message>, pad: impl Into<Padding>, full: 
 fn load_state<'a>(app: &'a App, key: &str) -> Option<El<'a>> {
     let page = app.page(key);
     if let Some(error) = page.and_then(|page| page.downcast_ref::<String>()) {
-        let body = down![16; bold("Could not load this page.", 24.0), sub(error, 14.0), pill("Try again", task(App::retry))];
+        let retry = task(|a| {
+            let key = a.key_of(&a.route);
+            a.pages.cache.remove(&key);
+            a.request(&key, 0)
+        });
+        let body = down![16; bold("Could not load this page.", 24.0), sub(error, 14.0), pill("Try again", retry)];
         return Some(centered_state(body, 80, false));
     }
     let waits =
@@ -410,7 +417,10 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let body = press(across![g; art, name], 0, style, Message::Nav(route.clone()));
         let body = body.width(size.width).height(h).clip(true);
         let shown = app.playing && app.source.page == route;
-        let (tag, menu) = (format!("tile:{route}"), Message::LibraryMenu(route.clone()));
+        let (tag, menu) = (
+            format!("tile:{route}"),
+            with(App::library_menu, route.clone()),
+        );
         let play = move |alpha| {
             let play = container(play_btn(app, play_size, &route, alpha));
             play.align_right(Fill).center_y(h).padding([0, 8]).into()

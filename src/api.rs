@@ -11,7 +11,7 @@ use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use json::{check_status, grouped_artist_rows, rows, song_rows, take};
+use json::{StreamRow, check_status, grouped_artist_rows, rows, take};
 
 mod covers;
 mod edits;
@@ -143,10 +143,6 @@ async fn read_body<T>(res: Response, parse: impl FnOnce(&[u8]) -> Result<T>) -> 
         trim();
     }
     result
-}
-
-async fn read_rows<T: Data>(res: Response, path: &[&str]) -> Result<(Value, Vec<T>)> {
-    read_body(res, |body| rows(body, path)).await
 }
 
 impl Session {
@@ -312,13 +308,14 @@ impl Session {
         Ok(res)
     }
 
-    async fn list<T: Data>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> Result<(Value, Vec<T>)> {
-        read_rows(self.list_res(m, q).await?, &["subsonic-response", k, f]).await
-    }
-
-    async fn list_songs(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> Result<(Value, Vec<Song>)> {
+    async fn list<T: StreamRow>(
+        &self,
+        m: &str,
+        q: Value,
+        [k, f]: [&str; 2],
+    ) -> Result<(Value, Vec<T>)> {
         let res = self.list_res(m, q).await?;
-        read_body(res, |body| song_rows(body, &["subsonic-response", k, f])).await
+        read_body(res, |body| rows(body, &["subsonic-response", k, f])).await
     }
 
     async fn grouped_list(&self, m: &str, root: &str) -> Result<Vec<Artist>> {
@@ -326,13 +323,13 @@ impl Session {
         read_body(res, |body| grouped_artist_rows(body, root)).await
     }
 
-    async fn pair<T: Data, U: Data>(&self, m: &str, id: &str, p: [&str; 2]) -> Result<(T, Vec<U>)> {
+    async fn pair<T: Data, U: StreamRow>(
+        &self,
+        m: &str,
+        id: &str,
+        p: [&str; 2],
+    ) -> Result<(T, Vec<U>)> {
         let (meta, list) = self.list(m, json!({"id": id}), p).await?;
-        Ok((parse(meta)?, list))
-    }
-
-    async fn pair_songs<T: Data>(&self, m: &str, id: &str, p: [&str; 2]) -> Result<(T, Vec<Song>)> {
-        let (meta, list) = self.list_songs(m, json!({"id": id}), p).await?;
         Ok((parse(meta)?, list))
     }
 
@@ -358,14 +355,9 @@ impl Session {
         Ok((res, total.unwrap_or_default()))
     }
 
-    async fn nd<T: Data>(&self, path: &str, query: Value) -> Result<(Vec<T>, usize)> {
+    async fn nd<T: StreamRow>(&self, path: &str, query: Value) -> Result<(Vec<T>, usize)> {
         let (res, total) = self.nd_res(path, query).await?;
-        Ok((read_rows(res, &[]).await?.1, total))
-    }
-
-    async fn nd_songs(&self, query: Value) -> Result<(Vec<Song>, usize)> {
-        let (res, total) = self.nd_res("song", query).await?;
-        Ok((read_body(res, |body| song_rows(body, &[])).await?.1, total))
+        Ok((read_body(res, |body| rows(body, &[])).await?.1, total))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {

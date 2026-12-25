@@ -96,7 +96,8 @@ impl<'a> Discography<'a> {
         let is_open = app.menu_is(&MenuKind::Disc);
         let caret = either(is_open, theme::fill::CARET_UP, theme::fill::CARET);
         let group = across![4; txt(group_label(self.1), 14.0), theme::filled(caret, 14.0)];
-        let group = link_btn(group, either(is_open, TEXT, SUB), open_menu(MenuKind::Disc));
+        let open = with(App::open_menu, MenuKind::Disc);
+        let group = link_btn(group, either(is_open, TEXT, SUB), open);
         let view = either(app.cfg.settings.disc_grid, icon::GRID, icon::LIST);
         let width = app.main_w() - 2.0 * PAD - 280.0;
         let artist = theme::ulink(&*self.2.name, width, 24.0, Bold, TEXT, go("artist", self.0));
@@ -296,7 +297,8 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let back = Some(theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0).into());
         let shade = (CLEAR, BG.scale_alpha(0.7), 8.0);
         let card = about_photo(photo, back, over, shade);
-        let card = btn(card, Message::Modal(artist.id.clone(), modal::ARTIST));
+        let open = with(App::open_modal, (artist.id.clone(), modal::ARTIST));
+        let card = btn(card, open);
         down![8; heading(app, "About", None), container(card).padding([0.0, PAD])]
     });
     let body = down![40;

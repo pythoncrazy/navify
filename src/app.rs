@@ -59,9 +59,6 @@ pub const PLAYLIST: usize = 3;
 
 pub const SONGS_TAB: usize = 1;
 pub const LYRICS_TAB: usize = 5;
-const COVER_DISK: u64 = 300 << 20;
-const RESTART_SECS: f32 = 3.0;
-const TOAST_SECS: f32 = 3.0;
 
 pub mod panel {
     pub const PLAYING: u8 = 1;
@@ -83,7 +80,7 @@ pub mod modal {
 
 type Sidebar = (u8, u8, String, Vec<String>);
 type Timer = Option<iced::task::Handle>;
-type Effect = Option<Task<Message>>;
+pub(crate) type Effect = Option<Task<Message>>;
 type Action = dyn Fn(&mut App) -> Effect + Send + Sync;
 
 #[derive(Clone, Default)]
@@ -125,11 +122,30 @@ pub fn act(f: impl Fn(&mut App) + Send + Sync + 'static) -> Message {
     })
 }
 
+pub fn with<A: Clone + Send + Sync + 'static, T: Into<Effect> + 'static>(
+    f: fn(&mut App, A) -> T,
+    a: A,
+) -> Message {
+    task(move |app| f(app, a.clone()))
+}
+
 pub fn set<T: Clone + Send + Sync + 'static>(f: fn(&mut config::Settings, T), v: T) -> Message {
     task(move |a| {
         let old = a.cfg.settings.clone();
         f(&mut a.cfg.settings, v.clone());
         a.settings(old)
+    })
+}
+
+pub fn menu_below(open: Message, dx: f32, dy: f32) -> Message {
+    task(move |a| {
+        let task = a.handle(open.clone());
+        let b = *ANCHOR.lock().expect("the anchor lock");
+        if let Some(m) = &mut a.menu {
+            (m.x, m.y) = (b.x + dx, b.y + b.height + dy);
+            (m.dx, m.dy) = (b.width - 2.0 * dx, b.height / 2.0 + dy);
+        }
+        task
     })
 }
 
@@ -190,37 +206,21 @@ pub enum Message {
     Back,
     Forward,
     Play(Vec<Song>, usize, String, f32),
-    PlayQueue(usize),
+    PlayFrom(String, u8, Option<usize>),
     Toggle,
     Prev,
     Next(bool),
     Seek(f32),
-    Shuffle,
     Volume(f32),
     Step(bool, f32),
-    Star(usize, Vec<Id>, bool),
-    RemoveFromQueue(usize),
-    MenuBelow(Box<Message>, f32, f32),
     MenuClose,
     AddToPlaylist(Id, Vec<Id>),
-    LibraryMenu(String),
-    CreatePlaylist(String, Vec<Id>),
-    Radio(Id),
     Panel(u8),
-    Drag(Option<u8>),
-    LogOut,
-    UseServer(String),
     Hover(Arc<str>, bool),
     Do(Arc<Action>),
     Close,
+    LogOut,
     Noop,
-    EditPlaylist(Id, String, String, bool),
-    Modal(Id, u8),
-    PlayPage(String, u8),
-    Warm(String),
-    RowMenu(String, usize),
-    PlayAt(String, usize),
-    Arrow(bool, Modifiers),
     ShowWindow,
     Window(window::Id, window::Event),
     Key(String, bool),
@@ -281,7 +281,7 @@ pub struct App {
     pub lyrics: LyricsLoad,
 
     pub panel: u8,
-    drag: Option<u8>,
+    pub(crate) drag: Option<u8>,
     pub queue_drag: Option<(usize, usize)>,
     queue_y: [Cell<f32>; 2],
     pub recent_tab: bool,
@@ -310,8 +310,10 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config) -> Self {
-        let mut servers = cfg.servers.iter();
-        let active = servers.find(|s| cfg.active.as_ref() == Some(&s.id));
+        let active = cfg
+            .servers
+            .iter()
+            .find(|s| cfg.active.as_ref() == Some(&s.id));
         let session = active.cloned().map(Session::new);
         let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
         let route = session.as_ref().map_or("login", |_| "home").to_string();
@@ -362,23 +364,19 @@ impl App {
             app.show()
         };
         app.covers.wait = !app.pages.cache.is_empty();
-        let prune = later(2.0, task(|a| a.cache_size(Some(COVER_DISK))));
-        let tasks = [prune, open];
-        (app, Task::batch(tasks.into_iter().chain(start)))
+        let prune = later(2.0, task(|a| a.cache_size(Some(300 << 20))));
+        (app, batch![prune, open, start].expect("boot"))
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {
         self.toast_seq += 1;
         let seq = self.toast_seq;
         self.toast = Some((seq, text.to_string()));
-        let clear = act(move |a| drop(a.toast.take_if(|t| t.0 == seq)));
-        later(TOAST_SECS, clear)
+        later(3.0, act(move |a| drop(a.toast.take_if(|t| t.0 == seq))))
     }
 
     fn warn(&mut self, error: String, prefix: &str) -> Effect {
-        if self.pages.last_warning.as_ref() == Some(&error) {
-            return None;
-        }
+        (self.pages.last_warning.as_ref() != Some(&error)).then_some(())?;
         let text = format!("{prefix}{error}");
         self.pages.last_warning = Some(error);
         Some(self.toast(&text))
@@ -404,10 +402,13 @@ impl App {
         macro_rules! changed {
             ($($field:ident),+) => { $(old.$field != new.$field)||+ };
         }
-        let scrobble = changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
-        let layout = changed!(disc_grid, zoom);
-        let gain = changed!(replaygain, preamp_db, fallback_db, rg_clip);
-        let lyrics = changed!(lyrics_search);
+        let gain = changed!(replaygain, preamp_db, fallback_db, rg_clip)
+            || changed!(transcode_format, transcode_max_bitrate);
+        let (scrobble, layout, lyrics) = (
+            changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs),
+            changed!(disc_grid, zoom),
+            changed!(lyrics_search),
+        );
         if old.queue_sync && !new.queue_sync {
             self.saving.cancel();
         }
@@ -415,9 +416,7 @@ impl App {
             if changed!(device) {
                 player.set_device(&new.device);
             }
-            if (gain || changed!(transcode_format, transcode_max_bitrate))
-                && let Some(song) = self.current_song()
-            {
+            if gain && let Some(song) = self.current_song() {
                 player.set_gain(self.gain(song));
                 self.queue_next_refresh();
             }
@@ -435,9 +434,8 @@ impl App {
     pub(crate) fn panel_changed(&mut self) -> Effect {
         self.queue_drag = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
-        let (queue, add) = (self.panel == panel::QUEUE, self.panel == panel::ADD);
-        let load =
-            (native && (queue && self.recent_tab || add)).then(|| self.request("songs:recent", 0));
+        let need = self.panel == panel::ADD || self.panel == panel::QUEUE && self.recent_tab;
+        let load = (native && need).then(|| self.request("songs:recent", 0));
         batch![load.flatten(), self.scroll_side()]
     }
 
@@ -490,9 +488,6 @@ impl App {
         let media = self.update_media(had_art);
         let side = self.side();
         let about = (std::mem::replace(&mut self.side_shown, side) != side).then(|| self.about());
-        if warm.is_none() && media.is_none() && about.is_none() {
-            return task.unwrap_or_else(Task::none);
-        }
         Task::batch([task, warm, media, about].into_iter().flatten())
     }
 
@@ -507,14 +502,12 @@ impl App {
                 return duplicate.then(|| (id.clone(), modal::DUPLICATE));
             }
             _ if !settings.confirm_queue || self.queue.is_empty() => false,
-            Play(..) | Radio(_) => true,
-            PlayAt(key, row) => {
-                let songs = self.songs_of(key).map(|(songs, ..)| songs);
-                let playable = |songs: Rows<Song>| songs.get(*row).is_some_and(|s| !s.is_dir);
-                settings.play_mode < 2 && *key != self.source.page && songs.is_none_or(playable)
+            Play(..) | PlayFrom(_, 4, _) => true,
+            PlayFrom(key, mode @ 0..=1, row) => {
+                let songs = row.and_then(|r| Some((self.songs_of(key)?.0, r)));
+                let ok = songs.is_none_or(|(s, r)| s.get(r).is_some_and(|s| !s.is_dir));
+                (*mode == 1 || settings.play_mode < 2) && *key != self.source.page && ok
             }
-            PlayPage(key, 0) => settings.play_mode < 2 && *key != self.source.page,
-            PlayPage(key, 1) => *key != self.source.page,
             _ => false,
         };
         replace.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
@@ -522,7 +515,7 @@ impl App {
 
     fn hold_for_confirm(&mut self, m: Message, modal: (Id, u8)) -> Effect {
         let held = match m {
-            Message::PlayAt(key, row)
+            Message::PlayFrom(key, 0, Some(row))
                 if let Some((songs, ..)) = self.songs_of(&key)
                     && let Some(song) = songs.get(row) =>
             {
@@ -547,7 +540,7 @@ impl App {
         Some(Focus::modal())
     }
 
-    fn handle(&mut self, m: Message) -> Effect {
+    pub(crate) fn handle(&mut self, m: Message) -> Effect {
         use Message::*;
 
         if !self.confirmed
@@ -568,7 +561,7 @@ impl App {
             Noop => None,
             Confirm => {
                 self.confirmed = true;
-                let held = self.held_message.take().map(|held| self.update(held));
+                let held = self.held_message.take().and_then(|held| self.handle(held));
                 (self.confirmed, self.modal) = (false, None);
                 held
             }
@@ -579,7 +572,6 @@ impl App {
                 self.history.at = self.history.step(step).filter(|_| self.modal.is_none())?;
                 self.show()
             }
-            Warm(route) => self.warm_page(route),
             Panel(_) if !self.side_room() => {
                 Some(self.toast("The window is too narrow for this panel."))
             }
@@ -592,35 +584,17 @@ impl App {
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
                 batch![window, self.panel_changed(), devices, find]
             }
-            Drag(divider) => {
-                self.drag = divider.filter(|_| DOWN.load(Relaxed));
-                divider.is_none().then(|| self.persist())
-            }
 
             Play(songs, i, source, at) => {
                 let source = Source::new(source, "");
                 self.start(songs.into(), source, Some(i), self.queue.shuffled(), at)
             }
-            PlayPage(key, mode) => self.play_from(key, mode, None),
-            PlayAt(key, row) => self.play_from(key, 0, Some(row)),
-            PlayQueue(i) => {
-                self.replace_play();
-                self.play_index(i, 0.0)
-            }
-            Radio(id) => {
-                self.menu = None;
-                let play = |a: &mut App, s: Vec<Song>, n| {
-                    let src = Source::new(n, "");
-                    a.start(s.into(), src, Some(0), a.queue.shuffled(), 0.0)
-                };
-                let fail = "Could not start the radio.";
-                self.load_songs(format!("similar:{id}"), true, false, fail, play)
-            }
+            PlayFrom(key, mode, row) => self.play_from(key, mode, row),
             Toggle => self.toggle(),
             Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
                 match self.queue.index.checked_sub(1) {
-                    Some(i) if !track || self.pos() <= RESTART_SECS => self.play_index(i, 0.0),
+                    Some(i) if !track || self.pos() <= 3.0 => self.play_index(i, 0.0),
                     _ => self.seek(0.0),
                 }
             }
@@ -629,7 +603,6 @@ impl App {
                 None => self.stop_at(0),
             },
             Seek(position) => self.seek(position),
-            Shuffle => self.toggle_shuffle(),
             Volume(volume) => {
                 (self.cfg.settings.volume, self.muted) = (volume, false);
                 self.loud = either(volume > 0.0, volume, self.loud);
@@ -640,58 +613,15 @@ impl App {
                 self.handle(Volume(volume.clamp(0.0, 1.0)))
             }
             Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
-            RemoveFromQueue(i) => {
-                (self.queue_drag, self.menu) = (None, None);
-                if i >= self.queue.len() || i == self.queue.index {
-                    return None;
-                }
-                self.queue.remove(i);
-                self.queue_edited()
-            }
 
-            Star(kind, ids, on) => self.set_starred(kind, ids, on),
-            CreatePlaylist(name, ids) => self.create_playlist(name, ids),
             AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
-            EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
-
-            MenuBelow(open, dx, dy) => {
-                let task = self.handle(*open);
-                let anchor = *ANCHOR.lock().expect("the anchor lock");
-                if let Some(menu) = &mut self.menu {
-                    (menu.x, menu.y) = (anchor.x + dx, anchor.y + anchor.height + dy);
-                    (menu.dx, menu.dy) = (anchor.width - 2.0 * dx, anchor.height / 2.0 + dy);
-                }
-                task
-            }
             MenuClose => self.close_layer(),
-            LibraryMenu(route) => {
-                let kind = match route.split_once(':')? {
-                    ("playlist", id) => MenuKind::Playlist(self.playlist(id)?.clone()),
-                    ("album", id) => MenuKind::Album(self.find_album(id)?.clone().into()),
-                    ("artist", id) => MenuKind::Artist(self.find_artist(id)?.clone()),
-                    _ => return None,
-                };
-                self.open_menu(kind)
-            }
-            RowMenu(key, row) => self.open_row_menu(key, row),
-            Modal(id, kind) => self.open_modal(id, kind),
-            Arrow(up, mods) => self.move_selection(up, mods),
             Key(combo, repeat) => self.key_pressed(combo, repeat),
-
-            LogOut => self.log_out(),
-            UseServer(id) => {
-                let at = self.cfg.servers.iter().position(|s| s.id == id)?;
-                self.cfg.active = Some(id);
-                let saved = self.persist();
-                let server = self.cfg.servers[at].clone();
-                let reset = self.reset();
-                (self.session, self.login) = (Some(Session::new(server)), Login::default());
-                batch![reset, saved, self.open_session()]
-            }
 
             Window(id, event) if self.window.id == Some(id) => self.window_event(id, event),
             Window(..) => None,
             ShowWindow => Some(self.show_window()),
+            LogOut => self.log_out(),
             Close => self.quit(),
         }
     }
@@ -740,16 +670,18 @@ impl App {
             _ => None,
         });
         let messages = Subscription::run(|| {
-            let rx = CH.1.lock().expect("event channel").take();
-            let mut rx = rx.expect("one listener");
+            let mut rx = CH.1.lock().expect("ch").take().expect("one");
             iced::futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
         });
         let divider = self.drag.map(|_| {
-            listen_with(|event, _, _| match event {
+            listen_with(|e, _, _| match e {
                 Event::Mouse(CursorMoved { position: p }) => {
                     Some(act(move |a| a.drag_divider(p.x)))
                 }
-                Event::Mouse(ButtonReleased(_)) => Some(Message::Drag(None)),
+                Event::Mouse(ButtonReleased(_)) => Some(task(|a| {
+                    a.drag = None;
+                    a.persist()
+                })),
                 _ => None,
             })
         });
@@ -760,13 +692,16 @@ impl App {
         });
         let lyrics = self.route == "lyrics" || self.side() == panel::PLAYING;
         let visible = self.playing && !self.hidden && !self.full && lyrics;
-        let wait = || crate::pages::lyric_wait(self);
-        let tick = visible.then(wait).flatten().map(|ms| {
-            let step = (ms.saturating_add(125) / 250 * 250).max(250) | (ms & 1);
-            iced::time::every(Duration::from_millis(step)).map(|_| act(|a| a.position = a.pos()))
-        });
-        let dynamic = [divider, queue_row, tick].into_iter().flatten();
-        Subscription::batch([input, messages].into_iter().chain(dynamic))
+        let tick = visible
+            .then(|| crate::pages::lyric_wait(self))
+            .flatten()
+            .map(|ms| {
+                let step = (ms.saturating_add(125) / 250 * 250).max(250) | (ms & 1);
+                iced::time::every(Duration::from_millis(step))
+                    .map(|_| act(|a| a.position = a.pos()))
+            });
+        let subs = [Some(input), Some(messages), divider, queue_row, tick];
+        Subscription::batch(subs.into_iter().flatten())
     }
 }
 
