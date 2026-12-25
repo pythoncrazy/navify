@@ -59,7 +59,8 @@ impl Pipeline {
         scale: Transformation,
         pixels: &mut PixmapMut<'_>,
         clip: Rectangle,
-    ) {
+        fast: bool,
+    ) -> bool {
         let Image::Raster {
             image,
             bounds,
@@ -75,14 +76,14 @@ impl Pipeline {
             clip
         };
         let Some(clip) = clip.intersection(&frame) else {
-            return;
+            return false;
         };
         if !physical.intersects(&clip) {
-            return;
+            return false;
         }
         let cache = self.cache.get_mut();
         let Ok(entry) = cache.entry(&image.handle) else {
-            return;
+            return false;
         };
 
         let target = round(*bounds * scale);
@@ -97,37 +98,58 @@ impl Pipeline {
             && target.width == target.height;
 
         // An upright image is scaled one time to its display size and
-        // then copied to whole pixels.
+        // then copied to whole pixels. During a live resize, reuse an existing
+        // scaled copy directly instead of decoding and shrinking on every step.
         let (width, height) = (target.width as u32, target.height as u32);
         let upright = image.rotation.0 == 0.0 && side >= 1.0;
-        if upright && width <= entry.size.width && height <= entry.size.height {
-            let Some(scaled) = entry.fit(&image.handle, (width, height), circle) else {
-                return;
-            };
+        let in_range = width <= entry.size.width.saturating_mul(2)
+            && height <= entry.size.height.saturating_mul(2);
+        if upright && in_range {
+            let tag = if circle { CIRCLE } else { 0 };
             let radii = if circle { [0.0; 4] } else { radii };
-            return rounded(pixels, visible, radii, clip, |pixels| {
+            if let Some(scaled) = entry.cached((width, height, tag)) {
+                rounded(pixels, visible, radii, clip, |pixels| {
+                    let (x, y) = (target.x as i32, target.y as i32);
+                    crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
+                });
+                return false;
+            }
+            if fast
+                && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == tag)
+            {
+                rounded(pixels, visible, radii, clip, |pixels| {
+                    blit_scaled(pixels, target, (copy, *opaque), image.opacity, clip);
+                });
+                return true;
+            }
+            let Some(scaled) = entry.fit(&image.handle, (width, height), circle) else {
+                return false;
+            };
+            rounded(pixels, visible, radii, clip, |pixels| {
                 let (x, y) = (target.x as i32, target.y as i32);
                 crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
             });
+            return false;
         }
 
         let phys = *bounds * scale;
         let (rw, rh) = (phys.width.round() as u32, phys.height.round() as u32);
         if image.rotation.0 != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
             let Some(turned) = entry.turned(&image.handle, (rw, rh), image.rotation.0) else {
-                return;
+                return false;
             };
             let center = physical.center();
             let x = (center.x - turned.0.width() as f32 / 2.0).round() as i32;
             let y = (center.y - turned.0.height() as f32 / 2.0).round() as i32;
-            return rounded(pixels, visible, radii, clip, |pixels| {
+            rounded(pixels, visible, radii, clip, |pixels| {
                 crate::text::blit(pixels, x, y, turned, image.opacity, clip);
             });
+            return false;
         }
 
         entry.keep = true;
         let Some(source) = entry.source(&image.handle) else {
-            return;
+            return false;
         };
         let center = physical.center();
         let angle = image.rotation.0.to_degrees();
@@ -144,6 +166,7 @@ impl Pipeline {
                 pixels.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
             });
         });
+        false
     }
 
     pub fn trim_cache<'a>(&mut self, shown: impl Iterator<Item = &'a Image>) {
@@ -201,6 +224,13 @@ impl Entry {
             self.pixels = decode_jpeg(handle).or_else(|| decode(handle));
         }
         self.pixels.as_ref()
+    }
+
+    fn cached(&self, key: (u32, u32, u32)) -> Option<(&Pixmap, bool)> {
+        self.scaled
+            .iter()
+            .find(|(k, ..)| *k == key)
+            .map(|(_, copy, opaque)| (copy, *opaque))
     }
 
     fn fit(&mut self, handle: &Handle, wanted: (u32, u32), circle: bool) -> Option<(&Pixmap, bool)> {
@@ -274,6 +304,77 @@ impl Entry {
         };
         let (_, copy, opaque) = &self.scaled[at];
         Some((copy, *opaque))
+    }
+}
+
+fn blit_scaled(
+    pixels: &mut PixmapMut<'_>,
+    target: Rectangle,
+    (image, opaque): (&Pixmap, bool),
+    opacity: f32,
+    clip: Rectangle,
+) {
+    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+    let (tx, ty) = (target.x as i32, target.y as i32);
+    let (tw, th) = (target.width as i32, target.height as i32);
+    let (sw, sh) = (image.width() as usize, image.height() as usize);
+    if tw <= 0 || th <= 0 || sw == 0 || sh == 0 {
+        return;
+    }
+    let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
+    let (x0, x1) = (
+        tx.max(0).max(clip.x as i32),
+        (tx + tw).min(w).min(right as i32),
+    );
+    let (y0, y1) = (
+        ty.max(0).max(clip.y as i32),
+        (ty + th).min(h).min(bottom as i32),
+    );
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    let src = image.data().as_chunks::<4>().0;
+    let dst = pixels.data_mut().as_chunks_mut::<4>().0;
+    let step_x = ((sw as u64) << 16) / tw as u64;
+    let step_y = ((sh as u64) << 16) / th as u64;
+    let start_x = ((x0 - tx) as u64) * step_x + (step_x >> 1);
+    let mut sy_acc = ((y0 - ty) as u64) * step_y + (step_y >> 1);
+    let max_x = sw - 1;
+    let max_y = sh - 1;
+    let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
+    for row in y0..y1 {
+        let sy = ((sy_acc >> 16) as usize).min(max_y);
+        sy_acc += step_y;
+        let src_row = &src[sy * sw..(sy + 1) * sw];
+        let d = (row * w + x0) as usize;
+        let to = &mut dst[d..d + (x1 - x0) as usize];
+        let mut sx_acc = start_x;
+        if scale == 256 && opaque {
+            for pixel in to {
+                *pixel = src_row[((sx_acc >> 16) as usize).min(max_x)];
+                sx_acc += step_x;
+            }
+            continue;
+        }
+        for pixel in to {
+            let s = src_row[((sx_acc >> 16) as usize).min(max_x)];
+            sx_acc += step_x;
+            let (new, alpha) = (u32::from_le_bytes(s), u32::from(s[3]));
+            let keep = 255 - ((alpha * scale) >> 8);
+            let old = u32::from_le_bytes(*pixel);
+            let mix = |by| {
+                let over = lanes(lanes(old, by) * keep + 0x00ff_00ff, 8);
+                let sum = lanes(lanes(new, by) * scale, 8) + over;
+                let carry = sum & 0x0100_0100;
+                (sum | (carry - (carry >> 8))) & 0x00ff_00ff
+            };
+            *pixel = match (alpha, scale) {
+                (0, _) => continue,
+                (255, 256) => s,
+                _ => (mix(0) | mix(8) << 8).to_le_bytes(),
+            };
+        }
     }
 }
 

@@ -4,6 +4,7 @@ use window::{Mode, set_mode};
 use super::*;
 
 const MIN_SIZE: Size = Size::new(800.0, 600.0);
+const RESIZE_SETTLE_SECS: f32 = 0.18;
 
 #[derive(Default)]
 pub(super) struct Window {
@@ -13,6 +14,8 @@ pub(super) struct Window {
     pub(super) size: Option<(f32, f32)>,
     newest_size: Size,
     pub(super) scale: Option<f32>,
+    pub(super) resizing: bool,
+    resize_timer: Timer,
 }
 
 impl App {
@@ -92,36 +95,62 @@ impl App {
             E::Opened { size, .. } => {
                 let set = move |scale| act(move |a| a.window.scale = Some(scale));
                 let scale = window::scale_factor(id).map(set);
-                return batch![scale, self.window_event(id, E::Resized(size))];
+                let resize = self.apply_resize(id, size, false);
+                return batch![scale, resize];
             }
             E::Rescaled(scale) => self.window.scale = Some(scale),
             E::Resized(size) => {
-                self.window.newest_size = size;
-                if size.width > 100.0 && size.height > 100.0 && !self.hidden {
-                    let zoom = self.cfg.settings.zoom;
-                    self.window.size = Some((size.width * zoom, size.height * zoom));
-                    for (_, view_height) in self.scrolls.values_mut() {
-                        *view_height = size.height - BARS;
-                    }
+                if self.window.newest_size == size && !self.window.resizing && !self.full {
+                    return None;
                 }
-                let resize = move |maximized| {
-                    task(move |a| {
-                        let newest = a.window.newest_size == size;
-                        newest.then(|| a.resized(size.width, size.height, maximized))?
-                    })
-                };
-                let left = |mode| {
-                    task(move |a| {
-                        let windowed = mode != Mode::Fullscreen;
-                        windowed.then(|| a.set_full(false)).flatten()
-                    })
-                };
-                let left = window::mode(id).map(left);
-                return Some(left.chain(window::is_maximized(id).map(resize)));
+                return self.apply_resize(id, size, true);
             }
             _ => {}
         }
         None
+    }
+
+    fn apply_resize(&mut self, id: window::Id, size: Size, debounce: bool) -> Effect {
+        self.window.newest_size = size;
+        if size.width > 100.0 && size.height > 100.0 && !self.hidden {
+            let zoom = self.cfg.settings.zoom;
+            self.window.size = Some((size.width * zoom, size.height * zoom));
+            for (_, view_height) in self.scrolls.values_mut() {
+                *view_height = size.height - BARS;
+            }
+        }
+        let check_full = self.full;
+        let query = move || {
+            let resize = move |maximized| {
+                task(move |a| {
+                    let newest = a.window.newest_size == size;
+                    if !newest {
+                        return None;
+                    }
+                    a.window.resizing = false;
+                    a.resized(size.width, size.height, maximized)
+                })
+            };
+            let max = window::is_maximized(id).map(resize);
+            if !check_full {
+                return max;
+            }
+            let left = |mode| {
+                task(move |a| {
+                    let windowed = mode != Mode::Fullscreen;
+                    windowed.then(|| a.set_full(false)).flatten()
+                })
+            };
+            window::mode(id).map(left).chain(max)
+        };
+        if !debounce {
+            self.window.resizing = false;
+            self.window.resize_timer = None;
+            return Some(query());
+        }
+        self.window.resizing = true;
+        let settle = later(RESIZE_SETTLE_SECS, Message::Noop).then(move |_| query());
+        Some(stoppable(settle, &mut self.window.resize_timer))
     }
 
     pub(super) fn resized(&mut self, width: f32, height: f32, maximized: bool) -> Effect {
@@ -145,6 +174,7 @@ impl App {
     pub(super) fn hide(&mut self) -> Effect {
         let (id, full) = (self.window.id?, self.full);
         (self.hidden, self.full) = (true, false);
+        (self.window.resizing, self.window.resize_timer) = (false, None);
         self.window.size.take_if(|_| full);
         (self.recording, self.hover, self.window.in_tray) = (None, None, true);
         let hide = match self.window.stays {

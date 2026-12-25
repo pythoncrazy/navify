@@ -49,7 +49,8 @@ impl Renderer {
         viewport: &Viewport,
         damage: &[Rectangle],
         background_color: Color,
-    ) {
+        fast: bool,
+    ) -> bool {
         let scale_factor = viewport.scale_factor();
         let scale = Transformation::scale(scale_factor);
         self.layers.flush();
@@ -60,6 +61,7 @@ impl Renderer {
             true => around.as_slice(),
             false => damage,
         };
+        let mut draft = false;
         for &damage in damage {
             // The top opaque quad that covers the area hides all that is below it.
             let hidden = self.layers.as_slice().iter().enumerate().rev().find_map(|(n, layer)| {
@@ -81,7 +83,7 @@ impl Renderer {
                     engine::draw_quad(quad, background, scale, pixels, clip);
                 }
                 for image in &layer.images {
-                    self.raster_pipeline.draw(image, scale, pixels, clip);
+                    draft |= self.raster_pipeline.draw(image, scale, pixels, clip, fast);
                 }
                 for text in &layer.text {
                     self.text_pipeline.draw(text, scale, pixels, clip);
@@ -91,6 +93,7 @@ impl Renderer {
         self.text_pipeline.trim_cache();
         let images = self.layers.iter().flat_map(|layer| &layer.images);
         self.raster_pipeline.trim_cache(images);
+        draft
     }
 }
 

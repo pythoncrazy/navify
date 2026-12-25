@@ -966,3 +966,52 @@ fn the_library_search_ignores_accents() {
     let mut ui = window_ui(&a);
     assert!(ui.find("Beyonc\u{e9}").is_ok());
 }
+
+#[tokio::test]
+async fn a_hovered_card_play_button_does_not_repeat_warm_on_rebuild() {
+    use iced::mouse::{Cursor, Event::CursorMoved};
+    use iced::window::Event::RedrawRequested;
+    use iced::{Event, Point};
+    let _input = INPUT.lock().await;
+    let mut a = test_app();
+    let album = item::<Album>(json!({"id": "a0", "name": "Album 0", "artist": "Art"}));
+    put(&mut a, "home", [vec![album], vec![], vec![], vec![]]);
+    put(&mut a, "lib", lib(vec![], vec![]));
+    let _ = a.update(Message::Nav("home".into()));
+    let size = a.view_size();
+    let mut renderer = renderer().await;
+    let mut cache = Cache::default();
+    let card_at = window_ui(&a).find("Art").expect("a card").bounds();
+    let button = Point::new(card_at.x + 120.0, card_at.y - 60.0);
+    let mut step = |events: &[Event]| {
+        let mut ui = UserInterface::build(
+            a.view(window::Id::unique()),
+            size.into(),
+            std::mem::take(&mut cache),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let (_, _) = ui.update(
+            events,
+            Cursor::Available(button),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        cache = ui.into_cache();
+        messages
+    };
+    let now = std::time::Instant::now();
+    let _ = step(&[
+        Event::Mouse(CursorMoved { position: button }),
+        Event::Window(RedrawRequested(now)),
+        Event::Window(RedrawRequested(now + std::time::Duration::from_millis(400))),
+    ]);
+    let second = step(&[Event::Window(RedrawRequested(
+        now + std::time::Duration::from_millis(500),
+    ))]);
+    assert!(
+        !second.iter().any(|m| matches!(m, Message::Warm(_))),
+        "rebuilding the view repeated Message::Warm"
+    );
+}

@@ -93,6 +93,10 @@ pub(crate) fn fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia
     }
     let pixel = color.premultiply().to_color_u8();
     let all = pixels.pixels_mut();
+    if left == 0 && right == width {
+        all[top * width..bottom * width].fill(pixel);
+        return;
+    }
     let first = top * width + left..top * width + right;
     all[first.clone()].fill(pixel);
     for y in top + 1..bottom {

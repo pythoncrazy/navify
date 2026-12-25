@@ -264,3 +264,33 @@ fn a_resize_event_updates_the_view_size_at_once() {
     let _ = a.update(Message::Window(id, tiny));
     assert_eq!(a.view_size(), (1000.0, 700.0));
 }
+
+#[tokio::test]
+async fn rapid_resize_events_debounce_window_queries_and_settle_cleanly() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let mut last = None;
+    for width in [920.0, 960.0, 1040.0, 1200.0] {
+        let resize = window::Event::Resized(iced::Size::new(width, 720.0));
+        last = into_stream(a.update(Message::Window(id, resize)));
+        assert!(a.window.resizing);
+        assert_eq!(a.view_size(), (width, 720.0));
+    }
+    let mut queries = 0;
+    let mut actions = last.expect("a settle task");
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMaximized(_, reply)) => {
+                queries += 1;
+                let _ = reply.send(false);
+            }
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert_eq!(queries, 1);
+    assert!(!a.window.resizing);
+    assert_eq!(a.cfg.settings.window, (1200.0, 720.0));
+}
