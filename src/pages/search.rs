@@ -156,8 +156,13 @@ impl<'a> Found<'a> {
             menu,
         }
     }
-    fn heart(&self, app: &App) -> Option<El<'a>> {
-        (self.kind != PLAYLIST).then(|| heart_btn(app, self.kind, self.id, self.starred, 16.0))
+    fn heart(&self, app: &App, always: bool) -> Option<El<'a>> {
+        if self.kind == PLAYLIST {
+            return None;
+        }
+        let on = app.star_state(self.kind, self.id).unwrap_or(self.starred);
+        (always || on || self.kind == ARTIST)
+            .then(|| heart_btn(app, self.kind, self.id, self.starred, 16.0))
     }
     fn line(&self) -> String {
         let dot = either(self.by.is_empty(), "", DOT);
@@ -176,7 +181,7 @@ fn top_result<'a>(app: &'a App, found: Found<'a>, width: f32) -> El<'a> {
     let line = ell(found.line(), room, 14.0, Normal).color(SUB);
     let lines = down![2; ell(found.name, room, 24.0, Bold), line];
     let glyph = icon(play_icon(app, found.live), 19.0).color(BG).center();
-    let heart = found.heart(app);
+    let heart = found.heart(app, true);
     let play = square(glyph, play, theme::accent(1.0), found.play);
     let tools = across![edge; heart, grow(play, 1.0)];
     let art = cover(app, found.cover, art, found.kind == ARTIST);
@@ -204,7 +209,7 @@ fn found_row<'a>(app: &'a App, n: usize, found: Found<'a>, width: f32) -> El<'a>
         let open = Message::MenuBelow(Box::new(found.menu.clone()), 9.0, 8.0);
         focus_btn(icon_btn(icon::DOTS, 16.0, None), open, 16.0)
     });
-    let tools = container(across![8; dots, found.heart(app)]).align_right(tools_w);
+    let tools = container(across![8; dots, found.heart(app, hot)]).align_right(tools_w);
     let kind = container(tag(bold(KINDS[found.kind], 12.0), [5, 8])).width(kind_w);
     let line = across![16; lead.width(Fill), kind, tools].height(80);
     let line = line.padding(Padding::new(8.0).left(12).right(4));
@@ -263,7 +268,12 @@ fn lyric_results<'a>(app: &'a App, words: &str) -> El<'a> {
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
     let count = either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB);
-    (&TABS[..count], ((app.main_w() - WIDTH) / 2.0).max(PAD))
+    let left = either(
+        app.search.tab == 0,
+        ((app.main_w() - WIDTH) / 2.0).max(PAD),
+        PAD,
+    );
+    (&TABS[..count], left)
 }
 
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {

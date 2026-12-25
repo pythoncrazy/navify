@@ -397,7 +397,7 @@ fn item_list<'a>(menu: &'a Menu, level: u8, items: Items, room: f32) -> MenuPane
         let mut first = glyph.map(|glyph| match glyph {
             theme::fill::HEART => liked_art(16.0),
             icon::SAVED | icon::X | icon::CHECK => icon(glyph, 16.0).color(ACCENT).into(),
-            _ => icon(glyph, 16.0).into(),
+            _ => icon(glyph, 16.0).color(SUB).into(),
         });
         let last = first.take_if(|_| is_user || on);
         let arrow = (submenu > MAIN).then(|| icon(icon::PLAY, 12.0));

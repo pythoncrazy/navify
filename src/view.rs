@@ -39,6 +39,7 @@ pub const LAYER_SCROLL: &str = "layer-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
 const PLAYER_BAR: f32 = 88.0;
 const TOP_BAR: f32 = 64.0;
+const OFF: Color = Color { a: 0.3, ..SUB };
 const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
 const HINT: &str = "What do you want to play?";
@@ -265,9 +266,13 @@ pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Col
     artist_links(artists, ", ", &mut { width }, (size, Normal, color)).into()
 }
 
+pub fn explicit_badge<'a>() -> El<'a> {
+    let badge = container(bold("E", 10.0).color(BG)).center(16);
+    badge.style(fill(SUB, 2.0)).into()
+}
+
 pub fn byline<'a>(song: &'a Song, width: f32, color: Color) -> El<'a> {
-    let letter = || container(bold("E", 10.0).color(BG)).center(16);
-    let explicit = song.explicit.then(|| letter().style(fill(SUB, 2.0)));
+    let explicit = song.explicit.then(explicit_badge);
     let width = width - either(song.explicit, 20.0, 0.0);
     across![4; explicit, artists_line(&song.artists, 14.0, width, color)].into()
 }
@@ -340,7 +345,13 @@ fn search_bar(app: &App) -> El<'_> {
     let open = Message::Nav("search".into());
     let click = either(empty && !is_open, open.clone(), Message::Noop);
     let clear = task(|a| a.search(String::new()));
-    let clear_btn = (!empty).then(|| tip(icon_btn(icon::X, 20.0, clear.clone()), "Clear", Bottom));
+    let clear_btn = (!empty).then(|| {
+        tip(
+            link_btn(icon(icon::X, 28.0), SUB, clear.clone()),
+            "Clear",
+            Bottom,
+        )
+    });
     let on = app.route == "search" && empty;
     let (glyph, color) = either(on, (icon::BROWSE_ON, TEXT), (icon::BROWSE, SUB));
     let browse = link_btn(icon(glyph, 24.0), color, if is_open { clear } else { open });
@@ -359,7 +370,7 @@ fn search_bar(app: &App) -> El<'_> {
 fn top_bar(app: &App) -> El<'_> {
     let arrow = |glyph: char, step, label: &'static str, message: Message| {
         let on = app.history.step(step).is_some();
-        let style = theme::link(either(on, SUB, theme::DIM));
+        let style = theme::link(either(on, SUB, OFF));
         let glyph = icon(glyph, 24.0).center();
         let arrow = square(glyph, 32.0, style, on.then_some(message));
         tip(arrow, label, Bottom)

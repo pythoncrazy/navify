@@ -144,7 +144,12 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let open = Message::Nav(route.clone());
     let item = press(body.align_y(Center), padding, style, open);
     let item = mouse_area(item.width(Fill)).on_right_press(Message::LibraryMenu(route));
-    track_hover(item, tag).into()
+    let item = track_hover(item, tag);
+    if app.library_is_narrow() {
+        tip(item, title, Right)
+    } else {
+        item.into()
+    }
 }
 
 fn lib_head(app: &App) -> El<'_> {

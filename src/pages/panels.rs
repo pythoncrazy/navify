@@ -64,19 +64,26 @@ fn credits<'a>(app: &'a App, song: &'a Song) -> Container<'a, Message> {
 }
 
 fn lyrics_preview<'a>(app: &'a App, song: &'a Song) -> Option<El<'a>> {
-    let LyricPlace { lyrics, line, .. } = lyric_place(app, song)?;
+    let LyricPlace {
+        lyrics,
+        line,
+        synced,
+        ..
+    } = lyric_place(app, song)?;
+    let now = line.filter(|_| synced).map(|n| lyrics.lines[n].0);
     let lines = lyrics.lines[line.unwrap_or(0)..].iter();
     let lines = lines.filter(|(_, text)| !text.is_empty()).take(3);
     let color = head_color(app, &song.cover);
     let (pale, low) = (theme::pale(color), theme::deep(color));
-    let lines = lines.map(|(_, line)| {
+    let lines = lines.map(|(time, line)| {
+        let color = either(now == Some(*time), TEXT, pale);
         let line = bold(line, 24.0).wrapping(text::Wrapping::WordOrGlyph);
-        line.color(pale).into()
+        line.color(color).into()
     });
     let shade = bands(&[(0.0, low.scale_alpha(0.0)), (1.0, low)]);
     let shade = container(container(shade).height(32)).align_bottom(Fill);
     let lines = stack![Column::with_children(lines).spacing(8), shade];
-    let lines = container(lines).max_height(100.0).clip(true);
+    let lines = container(lines).max_height(120.0).clip(true);
     let body = down![8; bold("Lyrics preview", 16.0), lines];
     let style = theme::btn([low; 3], [TEXT; 3], 8.0);
     Some(press(body.width(Fill), 16, style, Message::Nav("lyrics".into())).into())
@@ -93,8 +100,8 @@ pub fn now_playing(app: &App) -> El<'_> {
     let is_station = !song.url.is_empty();
     let title = theme::ulink(&*song.title, width - 40.0, 24.0, Bold, TEXT, album_of(song));
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
-    let heart = (!is_station).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
-    let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-8.0))];
+    let heart = (!is_station).then(|| heart_btn(app, SONG, &song.id, song.starred, 24.0));
+    let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-4.0))];
     let name = song.artists.first().map_or(&*song.artist, |a| &*a.name);
     let about = app.lead_artist();
     let about = about.map(|id| about_artist(app, id, name, width));
@@ -105,14 +112,20 @@ pub fn now_playing(app: &App) -> El<'_> {
             down![12; row![bold("Next in queue", 16.0).width(Fill), open], row],
         ))
     });
+    let open_source = if !app.source.page.is_empty() && !app.source.page.starts_with("words:") {
+        Message::Nav(app.source.page.clone())
+    } else {
+        album_of(song)
+    };
+    let cover = btn(large_cover(app, &song.cover, width, false), album_of(song));
     let body = down![16;
-        large_cover(app, &song.cover, width, false), info.padding(padding::top(2).bottom(8)),
+        cover, info.padding(padding::top(2).bottom(8)),
         lyrics_preview(app, song), about,
         (!is_station && !song.artists.is_empty()).then(|| credits(app, song)), next
     ];
     let body = body.padding(Padding::new(16.0).top(0));
     let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
-    let source = ell(source, app.right_w() - 64.0, 16.0, Bold);
+    let source = theme::ulink(source, app.right_w() - 64.0, 16.0, Bold, TEXT, open_source);
     down![0; panel_head(source, panel::PLAYING), side_scroll(app, body)].into()
 }
 

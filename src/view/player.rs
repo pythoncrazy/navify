@@ -2,7 +2,6 @@ use super::*;
 use crate::config::Settings;
 
 pub(super) const BAR: f32 = 72.0;
-const OFF: Color = Color { a: 0.3, ..SUB };
 
 fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message) -> El<'a> {
     let dot = theme::block(4, 4, ACCENT, 2.0);
@@ -19,9 +18,15 @@ fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
     let like = || bar_btn(theme::saved(on, 16.0), false, label, like);
     let like = song.url.is_empty().then(like);
     let art = cover(app, &song.cover, 56.0, false);
+    let cover_tip = either(
+        app.side() == panel::PLAYING,
+        "Hide Now Playing view",
+        "Show Now Playing view",
+    );
+    let art = tip(btn(art, Message::Panel(panel::PLAYING)), cover_tip, Top);
     let title = theme::ulink(&*song.title, width, 14.0, Medium, TEXT, album_of(song));
     let lines = across![12; down![2; title, artists_line(&song.artists, 12.0, width, SUB)], like];
-    across![16; btn(art, Message::Panel(panel::PLAYING)), lines].into()
+    across![16; art, lines].into()
 }
 
 fn progress(app: &App, duration: f32) -> El<'_> {
@@ -150,7 +155,7 @@ fn volume_tools(app: &App, width: f32) -> [El<'_>; 2] {
 pub(super) fn player_bar(app: &App) -> El<'_> {
     let room = (app.view_size().0 - 16.0) * 0.3 - 8.0;
     let song = app.current_song().filter(|_| !app.full);
-    let info = song.map(|s| song_info(app, s, (room - 112.0).min(200.0)));
+    let info = song.map(|s| song_info(app, s, (room - 112.0).max(80.0)));
     let info = container(info).padding(padding::left(8));
     let bar = across![0;
         info.width(FillPortion(3)), container(controls(app)).center_x(FillPortion(4)),
