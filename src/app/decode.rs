@@ -1,7 +1,8 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use ::image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbaImage};
+use ::image::buffer::ConvertBuffer;
+use ::image::{DynamicImage, ImageDecoder, ImageError, ImageReader, RgbImage, RgbaImage, imageops};
 use bytes::Bytes;
 
 use super::*;
@@ -10,19 +11,24 @@ const BANNER: u32 = 1280;
 
 pub(super) type Decoded = (Option<Color>, image::Handle, usize);
 
+pub(super) fn fit_size(w: u32, h: u32, max: u32) -> (u32, u32) {
+    let ratio = f64::from(max) / f64::from(w.max(h));
+    let scale = |n| ((f64::from(n) * ratio).round() as u32).max(1);
+    (scale(w), scale(h))
+}
+
 fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Vec<u8>> {
-    use ::image::{RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
-    let mut out = Cursor::new(Vec::new());
+    use ::image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
+    let mut out = Vec::new();
     if img.pixels().all(|p| p[3] == 255) {
         let rgb: RgbImage = img.convert();
         rgb.write_with_encoder(JpegEncoder::new_with_quality(&mut out, 90))
             .ok()?;
     } else if limit.is_none() {
-        img.write_to(&mut out, ImageFormat::Png).ok()?;
+        img.write_with_encoder(PngEncoder::new(&mut out)).ok()?;
     } else {
         return None;
     }
-    let out = out.into_inner();
     let ok = limit.is_none_or(|n| out.len() < n) && config::write(file, &out, false).is_ok();
     ok.then_some(out)
 }
@@ -42,7 +48,7 @@ pub(super) fn decode(
         None => (size, id.starts_with("w:").then_some(5.0 / 3.0)),
     };
     let plain = aspect.is_none();
-    let reader = || ImageReader::new(Cursor::new(&raw)).with_guessed_format();
+    let reader = || ImageReader::new(Cursor::new(&raw[..])).with_guessed_format();
     let png = raw.starts_with(b"\x89PNG");
     let fit = size.max(crate::api::THUMB);
     if plain
@@ -75,23 +81,32 @@ pub(super) fn decode(
         img.apply_orientation(orientation);
         Ok(img)
     });
-    let mut img = decoded.map_err(|e| e.to_string())?;
-    if let Some(aspect) = aspect {
-        let h = ((img.width() as f32 / aspect) as u32).clamp(1, img.height().max(1));
-        let w = ((h as f32 * aspect) as u32).clamp(1, img.width().max(1));
-        img = img.crop_imm((img.width() - w) / 2, (img.height() - h) * 3 / 10, w, h);
-    }
-    let large = img.width() > size || img.height() > size;
-    if large {
-        img = img.thumbnail(size, size);
-    }
-    let color = color.or_else(|| paint.then(|| palette::accent(&img)));
-    if plain && !large {
+    let img = decoded.map_err(|e| e.to_string())?;
+    if plain && img.width() <= size && img.height() <= size {
+        let color = color.or_else(|| {
+            paint.then(|| match img.as_rgb8() {
+                Some(rgb) => palette::accent(rgb),
+                None => palette::accent(&img.to_rgb8()),
+            })
+        });
         let small = png.then(|| write_scaled(&img.into_rgba8(), file, Some(raw.len())));
         let raw = small.flatten().map_or(raw, Bytes::from);
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
-    let img = img.into_rgba8();
+    let mut img = img.into_rgba8();
+    if let Some(aspect) = aspect {
+        let h = ((img.width() as f32 / aspect) as u32).clamp(1, img.height().max(1));
+        let w = ((h as f32 * aspect) as u32).clamp(1, img.width().max(1));
+        let (x, y) = ((img.width() - w) / 2, (img.height() - h) * 3 / 10);
+        img = imageops::crop_imm(&img, x, y, w, h).to_image();
+    }
+    let (w, h) = img.dimensions();
+    let large = w > size || h > size;
+    if large {
+        let (nw, nh) = fit_size(w, h, size);
+        img = imageops::thumbnail(&img, nw, nh);
+    }
+    let color = color.or_else(|| paint.then(|| palette::accent(&img.convert())));
     let (w, h) = img.dimensions();
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);

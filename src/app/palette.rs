@@ -1,5 +1,5 @@
 use iced::Color;
-use image::{DynamicImage, imageops::FilterType};
+use image::{RgbImage, imageops, imageops::FilterType};
 
 const GRAY: Color = iced::color!(0x535353);
 const SIDE: u32 = 300;
@@ -44,10 +44,15 @@ fn group(colors: Bins<'_>) -> (u32, u64, usize, Bins<'_>) {
     (count, size, axis, colors)
 }
 
-pub(super) fn accent(img: &DynamicImage) -> Color {
+pub(super) fn accent(img: &RgbImage) -> Color {
+    let resized;
     let pixels = match img.width().max(img.height()) > SIDE {
-        true => img.resize(SIDE, SIDE, FilterType::Lanczos3).into_rgb8(),
-        false => img.to_rgb8(),
+        true => {
+            let (w, h) = super::decode::fit_size(img.width(), img.height(), SIDE);
+            resized = imageops::resize(img, w, h, FilterType::Lanczos3);
+            &resized
+        }
+        false => img,
     };
     let area = (pixels.width() * pixels.height()) as f32;
     let mut counts = vec![0u32; 1 << 15];
