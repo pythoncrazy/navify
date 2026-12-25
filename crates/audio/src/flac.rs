@@ -32,10 +32,10 @@ impl Flac {
             if kind & !LAST_BLOCK == 3 {
                 for point in block.as_chunks::<18>().0 {
                     let numbers = point.as_chunks::<8>().0;
-                    let [frame, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
-                    let (byte, frame) = (start.saturating_add(offset), frame as f64);
+                    let [samples, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
+                    let (byte, frame) = (start.saturating_add(offset), samples as f64);
                     let last = points[points.len() - 1];
-                    if byte > last.0 && byte < end && frame > last.1 {
+                    if samples != u64::MAX && byte > last.0 && byte < end && frame > last.1 {
                         points.push((byte, frame));
                     }
                 }
@@ -60,7 +60,9 @@ impl Flac {
         let next = 1 + inner.partition_point(|p| p.1 <= target);
         let (low, (end, frames)) = (self.points[next - 1], self.points[next]);
         let probe = |pos, _| match self.open(pos).and_then(|mut demux| demux.next_packet()) {
-            Ok(packet) => Ok(packet.map(|p| (p.pts.get() as f64, p.pts.get() as f64))),
+            Ok(packet) => {
+                Ok(packet.map(|p| (p.pts.get() as f64, p.pts.saturating_add(p.dur).get() as f64)))
+            }
             Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
             Err(e) => Err(e),
         };

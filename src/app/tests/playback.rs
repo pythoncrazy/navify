@@ -683,3 +683,78 @@ async fn a_failed_next_song_does_not_scrobble_or_join_recent() {
     let _ = tokio::time::timeout(Duration::from_millis(200), actions.next()).await;
     assert!(asked.lock().expect("a log").is_empty());
 }
+
+#[tokio::test]
+async fn a_failed_play_does_not_scrobble() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let first = head.lines().next().unwrap_or_default().to_string();
+        if first.contains("/rest/stream") {
+            std::thread::sleep(Duration::from_millis(300));
+            return ("500 Internal Server Error", String::new());
+        }
+        log.lock().expect("a log").push(first);
+        subsonic(json!({"status": "ok"}))
+    });
+    let mut a = player_app();
+    a.session = server_app(url, false).session;
+    a.cfg.settings.scrobble = true;
+    let short = with(song("a"), |v| v.duration = 0.4);
+    let started = a.update(play(vec![short]));
+    let mut actions = into_stream(started).expect("a stream");
+    let deadline = Instant::now() + Duration::from_millis(450);
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, actions.next()).await {
+            Ok(Some(Action::Output(m))) => drop(a.update(m)),
+            _ => break,
+        }
+    }
+    let _ = a.audio_event(
+        plays(&a),
+        Event::Error("The server returned HTTP 500.".into()),
+    );
+    assert!(
+        asked.lock().expect("a log").is_empty(),
+        "scrobbled: {:?}",
+        asked.lock().expect("a log")
+    );
+    assert!(a.edits.plays.is_empty() && a.recent.is_empty());
+}
+
+#[tokio::test]
+async fn rapid_next_skips_do_not_scrobble_skipped_tracks() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let first = head.lines().next().unwrap_or_default().to_string();
+        if first.contains("/rest/stream") {
+            std::thread::sleep(Duration::from_millis(80));
+            return ("500 Internal Server Error", String::new());
+        }
+        if first.contains("/rest/scrobble") {
+            log.lock().expect("a log").push(first);
+        }
+        subsonic(json!({"status": "ok"}))
+    });
+    let mut a = player_app();
+    a.session = server_app(url, false).session;
+    a.cfg.settings.scrobble = true;
+    let mut tasks = vec![a.update(play(songs("abcdefghij")))];
+    for _ in 0..9 {
+        tasks.push(a.update(Message::Next(true)));
+    }
+    let all = Task::batch(tasks);
+    let mut actions = into_stream(all).expect("a stream");
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, actions.next()).await {
+            Ok(Some(Action::Output(m))) => drop(a.update(m)),
+            _ => break,
+        }
+    }
+    assert!(asked.lock().expect("a log").is_empty());
+    assert!(a.recent.is_empty());
+}

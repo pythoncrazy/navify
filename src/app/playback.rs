@@ -139,20 +139,44 @@ impl App {
         (self.queue.index, self.playing) = (i.min(last), true);
         let song = self.current_song().expect("a song at the index");
         let position = either(song.url.is_empty(), position, 0.0);
-        if let Some(player) = &self.player {
-            player.play(self.track(song), position);
-        }
+        let ready = self.player.as_ref().map(|p| {
+            p.play(self.track(song), position);
+            (p.plays(), song.id.clone(), p.wait_started())
+        });
         let l = &self.listening;
         let resumed = (position > 0.0 && l.song == song.id).then_some((l.sent, l.heard));
-        let started = self.track_started();
+        let started = self.track_started(ready.is_none());
         if let Some(listened) = resumed {
             (self.listening.sent, self.listening.heard) = listened;
         }
         self.position = position;
-        batch![done, started, self.listen(true)]
+        let listen = match ready {
+            Some((plays, id, wait)) => self.perform(wait, move |a, ok| {
+                let same = a.player.as_ref().is_some_and(|p| p.plays() == plays);
+                let song = a
+                    .current_song()
+                    .filter(|s| ok && same && s.id == id)?
+                    .clone();
+                batch![a.on_started(song), a.listen(a.playing)]
+            }),
+            None => self.listen(true),
+        };
+        batch![done, started, listen]
     }
 
-    fn track_started(&mut self) -> Effect {
+    fn on_started(&mut self, song: Song) -> Effect {
+        self.recent.retain(|s| s.id != song.id);
+        self.recent.insert(0, song.clone());
+        self.recent.truncate(RECENT);
+        (self.cfg.settings.scrobble && song.url.is_empty()).then(|| {
+            let id = song.id.clone();
+            let send = |s: Session| async move { s.scrobble(&id, false).await };
+            let fail = "Could not send the playing track to the server.";
+            self.call(send, fail, |_, ()| None)
+        })?
+    }
+
+    fn track_started(&mut self, now: bool) -> Effect {
         (self.queue_drag, self.seek_preview) = (None, None);
         let song = self.current_song().expect("a playing song").clone();
         let new_lyrics = self.route == "lyrics" && self.listening.song != song.id;
@@ -161,17 +185,9 @@ impl App {
         (l.song, l.sent, l.heard) = (song.id.clone(), false, 0.0);
         (self.position, self.loaded, self.lyric, self.os.moved) = (0.0, true, true, true);
         self.queue_next_refresh();
-        self.recent.retain(|s| s.id != song.id);
-        self.recent.insert(0, song.clone());
-        self.recent.truncate(RECENT);
-        let sent = (self.cfg.settings.scrobble && song.url.is_empty()).then(|| {
-            let id = song.id.clone();
-            let send = |s: Session| async move { s.scrobble(&id, false).await };
-            let fail = "Could not send the playing track to the server.";
-            self.call(send, fail, |_, ()| None)
-        });
+        let sent = now.then(|| self.on_started(song.clone())).flatten();
         let note = self.cfg.settings.notify.then(|| self.notify(song));
-        batch![top, self.about(), sent.flatten(), note, self.save_later()]
+        batch![top, self.about(), sent, note, self.save_later()]
     }
 
     pub(super) fn about(&mut self) -> Task<Message> {
@@ -188,6 +204,10 @@ impl App {
         self.loaded.then_some(())?;
         let l = &mut self.listening;
         l.timer = None;
+        if self.player.as_ref().is_some_and(|p| !p.started()) {
+            l.since = None;
+            return None;
+        }
         let since = std::mem::replace(&mut l.since, on.then(Instant::now));
         l.heard += since.map_or(0.0, |t| t.elapsed().as_secs_f32());
         let (heard, sent, s) = (l.heard, l.sent, &self.cfg.settings);
@@ -313,7 +333,7 @@ impl App {
             };
             self.queue.index = index;
             if error.is_none() {
-                return batch![done, self.track_started(), self.listen(self.playing)];
+                return batch![done, self.track_started(true), self.listen(self.playing)];
             }
             (self.position, self.os.moved) = (0.0, true);
             (self.seek_preview, self.queue_drag, self.listening) = Default::default();

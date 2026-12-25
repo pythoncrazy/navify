@@ -127,6 +127,7 @@ pub struct Player {
     shared: Arc<Shared>,
     engine: Thread,
     turns: watch::Sender<Turn>,
+    started: watch::Receiver<(u64, bool)>,
 }
 
 impl Drop for Player {
@@ -141,6 +142,7 @@ impl Player {
     pub fn new(rt: Handle, http: Client) -> (Player, UnboundedReceiver<(u64, Event)>) {
         let ((commands, rx), (events, event_rx)) = (channel(), unbounded_channel());
         let (turns, turn_rx) = watch::channel(Turn::default());
+        let (started, started_rx) = watch::channel((0, false));
         let shared = Arc::new(Shared::default());
         shared.volume.set(1.0);
         shared.next_event.store(NEVER, Relaxed);
@@ -153,6 +155,7 @@ impl Player {
                 shared: s,
                 io: (rt, http),
                 turns: turn_rx,
+                started,
                 turn,
                 device,
                 mixer,
@@ -167,6 +170,7 @@ impl Player {
             shared,
             engine,
             turns,
+            started: started_rx,
         };
         (player, event_rx)
     }
@@ -200,6 +204,22 @@ impl Player {
 
     pub fn plays(&self) -> u64 {
         self.turns.borrow().play
+    }
+    pub fn started(&self) -> bool {
+        *self.started.borrow() == (self.plays(), true)
+    }
+    pub fn wait_started(&self) -> impl Future<Output = bool> + Send + 'static {
+        let (play, mut started, mut turns) =
+            (self.plays(), self.started.clone(), self.turns.subscribe());
+        async move {
+            tokio::select! {
+                biased;
+                res = started.wait_for(|&(p, _)| p >= play) => {
+                    res.is_ok_and(|g| *g == (play, true))
+                }
+                _ = turns.wait_for(|t| t.play > play) => false,
+            }
+        }
     }
     pub fn warm(&self, track: Track, at: f32) {
         self.send(Command::Warm(track, at.max(0.0)));
