@@ -280,6 +280,10 @@ pub fn least(content: &str, size: f32, weight: Weight) -> f32 {
 
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
     let glyphs = glyphs(content, size, weight);
+    let total = glyphs.last().map_or(0.0, |g| g.right);
+    if total <= max_width && !content.ends_with(char::is_whitespace) {
+        return total.ceil() + 1.0;
+    }
     let blank = |g: &Glyph| content[..g.end as usize].ends_with(char::is_whitespace);
     let words = glyphs.split_inclusive(blank).scan(0.0, |left, word| {
         let right = word.iter().rfind(|g| !blank(g)).map_or(*left, |g| g.right);

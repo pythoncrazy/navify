@@ -225,14 +225,28 @@ impl Wrap<'_> {
                     _ if state.risen == goal => state.last_frame = None,
                     None => shell.request_redraw(),
                     Some(now) => {
+                        let was_hidden = state.risen == 0.0;
                         let step = state.last_frame.map_or(FRAME, |last| now - last);
                         let step = step.as_secs_f32() / RISE_SECS;
                         state.risen += (goal - state.risen).clamp(-step, step);
-                        state.last_frame = Some(now);
                         if state.risen != goal {
+                            state.last_frame = Some(now);
                             shell.request_redraw_at(now + FRAME);
+                        } else {
+                            state.last_frame = None;
                         }
-                        self.layout(tree, renderer, &limits);
+                        if was_hidden {
+                            shell.invalidate_layout();
+                            shell.request_redraw();
+                        } else if state.risen == 0.0 {
+                            self.content = iced::widget::Space::new()
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .into();
+                            tree.diff_children(std::slice::from_ref(&self.content));
+                        } else {
+                            self.layout(tree, renderer, &limits);
+                        }
                     }
                 }
             }
@@ -268,7 +282,15 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     }
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
         if let Mode::Rise(build, _) = &self.mode {
-            self.content = build(eased(tree.state.downcast_ref::<State>().risen));
+            let risen = tree.state.downcast_ref::<State>().risen;
+            self.content = if risen > 0.0 {
+                build(eased(risen))
+            } else {
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            };
             tree.diff_children(std::slice::from_ref(&self.content));
         }
         let content = self.content.as_widget_mut();
@@ -377,6 +399,9 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
+        if matches!(self.mode, Mode::Rise(..)) {
+            return;
+        }
         if let Mode::Rows(first) = self.mode {
             let old = std::mem::replace(&mut tree.state.downcast_mut::<State>().first_row, first);
             let rows = &mut tree.children[0].children;
@@ -410,6 +435,8 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             Event::Window(RedrawRequested(now)) => Some(*now),
             _ => None,
         };
+        let hidden_rise =
+            matches!(self.mode, Mode::Rise(..)) && tree.state.downcast_ref::<State>().risen == 0.0;
         self.animate(tree, frame, bounds, cursor, renderer, shell);
         let state = tree.state.downcast_mut::<State>();
         if let Mode::Root(smooth, lyric_line, load_covers) = &mut self.mode {
@@ -440,6 +467,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         };
         match &mut self.mode {
             Mode::Root(..) => unreachable!(),
+            Mode::Rise(..) if hidden_rise || state.risen == 0.0 => {}
             Mode::Pane => {
                 if state.hold(event, view.y, shell) {
                     return;

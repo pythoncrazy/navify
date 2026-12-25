@@ -259,6 +259,8 @@ fn a_smaller_copy_has_the_same_bytes_as_the_bilinear_filter() {
     let mut seed = 1_u32;
     for (from, to) in [
         ((192, 192), (180, 180)),
+        ((192, 192), (215, 215)),
+        ((192, 192), (240, 240)),
         ((192, 192), (96, 96)),
         ((96, 96), (56, 56)),
         ((300, 201), (191, 200)),
@@ -307,7 +309,7 @@ fn a_redraw_below_an_opaque_quad_gives_the_pixels_of_a_full_redraw() {
         quad(screen, 0., Color::BLACK.scale_alpha(0.6));
         quad(panel, 12., Color::from_rgb(0.1, 0.4, 0.2));
         quad(panel.shrink(15.), 4., Color::WHITE.scale_alpha(0.3));
-        renderer.draw(&mut frame.as_mut(), &view, damage, Color::WHITE);
+        let _ = renderer.draw(&mut frame.as_mut(), &view, damage, Color::WHITE, false);
     };
     let mut full = Pixmap::new(80, 60).expect("frame");
     draw(&mut full, &[screen]);
@@ -385,7 +387,7 @@ fn a_turned_cover_matches_draw_pixmap_and_uses_the_cache() {
     };
     let mut pipeline = crate::raster::Pipeline::default();
     let mut got = Pixmap::new(140, 140).expect("got");
-    pipeline.draw(&item, Transformation::IDENTITY, &mut got.as_mut(), screen);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut got.as_mut(), screen, false);
     let mut expected = Pixmap::new(140, 140).expect("expected");
     let center = item.bounds().center();
     let transform = tiny_skia::Transform::identity()
@@ -408,7 +410,7 @@ fn a_turned_cover_matches_draw_pixmap_and_uses_the_cache() {
     assert!(max_diff <= 1, "turned cover max channel diff {max_diff}");
     let clip = Rectangle::new(Point::new(50.0, 55.0), Size::new(40.0, 35.0));
     let mut part = Pixmap::new(140, 140).expect("part");
-    pipeline.draw(&item, Transformation::IDENTITY, &mut part.as_mut(), clip);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut part.as_mut(), clip, false);
     for (i, pixel) in part.pixels().iter().enumerate() {
         let inside = clip.contains(Point::new((i % 140) as f32, (i / 140) as f32));
         let want = if inside {
@@ -420,11 +422,11 @@ fn a_turned_cover_matches_draw_pixmap_and_uses_the_cache() {
     }
     pipeline.trim_cache(std::iter::once(&item));
     let mut again = Pixmap::new(140, 140).expect("again");
-    pipeline.draw(&item, Transformation::IDENTITY, &mut again.as_mut(), screen);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut again.as_mut(), screen, false);
     assert!(again == got, "cached turned cover stays identical");
     pipeline.trim_cache(std::iter::empty());
     let mut reloaded = Pixmap::new(140, 140).expect("reloaded");
-    pipeline.draw(&item, Transformation::IDENTITY, &mut reloaded.as_mut(), screen);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut reloaded.as_mut(), screen, false);
     assert!(reloaded == got, "trimmed turned cover reloads cleanly");
 }
 
@@ -446,16 +448,51 @@ fn a_round_cover_clips_to_a_circle_and_partial_redraws_match() {
     let mut full = Pixmap::new(80, 80).expect("full");
     full.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
     let bg = full.pixels()[0];
-    pipeline.draw(&item, Transformation::IDENTITY, &mut full.as_mut(), screen);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut full.as_mut(), screen, false);
     assert_eq!(full.pixels()[16 * 80 + 16], bg, "corner is background");
     assert_ne!(full.pixels()[40 * 80 + 40], bg, "center is cover");
     let clip = Rectangle::new(Point::new(16.0, 16.0), Size::new(24.0, 24.0));
     let mut part = Pixmap::new(80, 80).expect("part");
     part.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
-    pipeline.draw(&item, Transformation::IDENTITY, &mut part.as_mut(), clip);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut part.as_mut(), clip, false);
     for (i, pixel) in part.pixels().iter().enumerate() {
         let inside = clip.contains(Point::new((i % 80) as f32, (i / 80) as f32));
         let want = if inside { full.pixels()[i] } else { bg };
         assert!(*pixel == want, "circle partial redraw pixel {i}");
     }
+}
+
+#[test]
+fn fast_resize_reuses_scaled_copy_and_settled_frame_matches_full_redraw() {
+    let mut rgba = vec![0u8; 96 * 96 * 4];
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 96, i / 96);
+        pixel.copy_from_slice(&[((x * 3) % 256) as u8, ((y * 5) % 256) as u8, 140, 255]);
+    }
+    let handle = crate::core::image::Handle::from_rgba(96, 96, rgba);
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(128.0, 128.0));
+    let make = |side: f32| crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            border_radius: 6.0.into(),
+            ..crate::core::Image::new(handle.clone())
+        },
+        bounds: Rectangle::new(Point::new(8.0, 8.0), Size::new(side, side)),
+        clip_bounds: screen,
+    };
+    let mut pipeline = crate::raster::Pipeline::default();
+    let mut initial = Pixmap::new(128, 128).expect("initial");
+    assert!(!pipeline.draw(&make(64.0), Transformation::IDENTITY, &mut initial.as_mut(), screen, false));
+    pipeline.trim_cache(std::iter::once(&make(64.0)));
+
+    let mut during = Pixmap::new(128, 128).expect("during");
+    assert!(pipeline.draw(&make(80.0), Transformation::IDENTITY, &mut during.as_mut(), screen, true));
+    assert!(during.pixels().iter().any(|p| p.alpha() == 255));
+    pipeline.trim_cache(std::iter::once(&make(80.0)));
+
+    let mut settled = Pixmap::new(128, 128).expect("settled");
+    assert!(!pipeline.draw(&make(80.0), Transformation::IDENTITY, &mut settled.as_mut(), screen, false));
+    let mut fresh = crate::raster::Pipeline::default();
+    let mut expected = Pixmap::new(128, 128).expect("expected");
+    assert!(!fresh.draw(&make(80.0), Transformation::IDENTITY, &mut expected.as_mut(), screen, false));
+    assert!(settled == expected, "settled frame matches full bilinear redraw");
 }

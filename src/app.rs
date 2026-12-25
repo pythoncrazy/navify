@@ -685,7 +685,7 @@ impl App {
         let body = crate::view::view(self);
         let new_covers = *self.covers.frame.borrow() != self.covers.shown;
         let changed = new_covers || (self.covers.wait && self.covers.disk_reads == 0);
-        let load = !self.hidden && self.session.is_some() && changed;
+        let load = !self.hidden && !self.window.resizing && self.session.is_some() && changed;
         let line = crate::pages::lyric_line(self);
         let mode = crate::view::Mode::Root(self.cfg.settings.smooth, line, load);
         crate::view::wrap(body, mode)

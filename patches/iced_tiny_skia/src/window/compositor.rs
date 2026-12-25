@@ -10,6 +10,9 @@ use raw_window_handle::RawWindowHandle;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const RESIZE_WINDOW: Duration = Duration::from_millis(250);
 
 pub struct Compositor {
     context: softbuffer::Context<Box<dyn compositor::Display>>,
@@ -21,6 +24,10 @@ pub struct Surface {
     frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
     x11: bool,
+    size: (u32, u32),
+    last_resize: Option<Instant>,
+    resizing: bool,
+    draft: bool,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -70,6 +77,10 @@ impl crate::graphics::Compositor for Compositor {
             frames: VecDeque::new(),
             max_age: 0,
             x11,
+            size: (0, 0),
+            last_resize: None,
+            resizing: false,
+            draft: false,
         };
 
         if width > 0 && height > 0 {
@@ -80,6 +91,15 @@ impl crate::graphics::Compositor for Compositor {
     }
 
     fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
+        if surface.size == (width, height) {
+            return;
+        }
+        let now = Instant::now();
+        surface.resizing = surface
+            .last_resize
+            .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WINDOW);
+        surface.last_resize = Some(now);
+        surface.size = (width, height);
         surface
             .window
             .resize(
@@ -107,6 +127,11 @@ impl crate::graphics::Compositor for Compositor {
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
         let physical_size = viewport.physical_size();
+
+        let fast = std::mem::take(&mut surface.resizing);
+        if !fast && std::mem::take(&mut surface.draft) {
+            surface.frames.clear();
+        }
 
         let mut buffer = surface
             .window
@@ -173,7 +198,9 @@ impl crate::graphics::Compositor for Compositor {
             )
             .expect("valid frame dimensions");
 
-            renderer.draw(&mut frame, viewport, &draw_damage, background_color);
+            if renderer.draw(&mut frame, viewport, &draw_damage, background_color, fast) {
+                surface.draft = true;
+            }
         }
 
         on_pre_present();
@@ -206,11 +233,12 @@ pub fn screenshot(
     let size = viewport.physical_size();
     let mut pixels =
         tiny_skia::Pixmap::new(size.width, size.height).expect("Create offscreen pixel map");
-    renderer.draw(
+    let _ = renderer.draw(
         &mut pixels.as_mut(),
         viewport,
         &[whole(size)],
         background_color,
+        false,
     );
     let mut rgba = pixels.take();
     for pixel in rgba.chunks_exact_mut(4) {
