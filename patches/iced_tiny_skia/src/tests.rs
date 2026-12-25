@@ -774,3 +774,99 @@ fn short_rgba_handle_decodes_to_none() {
     let handle = crate::core::image::Handle::from_rgba(4, 4, vec![255; 12]);
     assert!(crate::raster::decode(&handle).is_none());
 }
+
+#[test]
+fn a_turned_cover_rounds_its_rotated_corners_and_preserves_partial_redraws() {
+    let rgba = [220u8, 90, 50, 255].repeat(64 * 64);
+    let handle = crate::core::image::Handle::from_rgba(64, 64, rgba);
+    let angle = 25f32.to_radians();
+    let bounds = Rectangle::new(Point::new(40.0, 40.0), Size::new(60.0, 60.0));
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(140.0, 140.0));
+    let bg_color = tiny_skia::Color::from_rgba8(18, 18, 18, 255);
+    let make = |radius: f32, clip_bounds: Rectangle| crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            rotation: crate::core::Radians(angle),
+            border_radius: radius.into(),
+            ..crate::core::Image::new(handle.clone())
+        },
+        bounds,
+        clip_bounds,
+    };
+
+    let mut pipeline = crate::raster::Pipeline::default();
+    let mut square = Pixmap::new(140, 140).expect("square");
+    square.fill(bg_color);
+    let bg = square.pixels()[0];
+    let _ = pipeline.draw(&make(0.0, screen), Transformation::IDENTITY, &mut square.as_mut(), screen, false);
+
+    let mut rounded = Pixmap::new(140, 140).expect("rounded");
+    rounded.fill(bg_color);
+    let item = make(6.0, screen);
+    let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut rounded.as_mut(), screen, false);
+
+    let center = bounds.center();
+    let (sin, cos) = angle.sin_cos();
+    let at = |lx: f32, ly: f32| {
+        let px = (center.x + lx * cos - ly * sin).floor() as usize;
+        let py = (center.y + lx * sin + ly * cos).floor() as usize;
+        py * 140 + px
+    };
+    assert_ne!(rounded.pixels()[at(0.0, 0.0)], bg, "center is cover");
+    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let tip = at(sx * 29.0, sy * 29.0);
+        assert_ne!(square.pixels()[tip], bg, "square rotated tip ({sx},{sy}) is cover");
+        assert_eq!(rounded.pixels()[tip], bg, "rounded rotated tip ({sx},{sy}) is clipped");
+        let inset = at(sx * 22.0, sy * 22.0);
+        assert_ne!(rounded.pixels()[inset], bg, "rounded interior ({sx},{sy}) stays cover");
+    }
+
+    let tile = Rectangle::new(Point::new(0.0, 0.0), Size::new(92.0, 92.0));
+    let tiled = make(4.0, tile);
+    let mut full = Pixmap::new(140, 140).expect("full");
+    full.fill(bg_color);
+    let _ = pipeline.draw(&tiled, Transformation::IDENTITY, &mut full.as_mut(), screen, false);
+    for clip in [
+        Rectangle::new(Point::new(30.0, 30.0), Size::new(35.0, 35.0)),
+        Rectangle::new(Point::new(50.0, 50.0), Size::new(55.0, 55.0)),
+    ] {
+        let mut part = Pixmap::new(140, 140).expect("part");
+        part.fill(bg_color);
+        let _ = pipeline.draw(&tiled, Transformation::IDENTITY, &mut part.as_mut(), clip, false);
+        for (i, pixel) in part.pixels().iter().enumerate() {
+            let inside = clip.contains(Point::new((i % 140) as f32, (i / 140) as f32));
+            let want = if inside { full.pixels()[i] } else { bg };
+            assert_eq!(*pixel, want, "turned rounded partial redraw {clip:?} pixel {i}");
+        }
+    }
+
+    let resized = crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            rotation: crate::core::Radians(angle),
+            border_radius: 4.0.into(),
+            ..crate::core::Image::new(handle.clone())
+        },
+        bounds: Rectangle::new(Point::new(36.0, 36.0), Size::new(72.0, 72.0)),
+        clip_bounds: screen,
+    };
+    let mut during = Pixmap::new(140, 140).expect("during");
+    during.fill(bg_color);
+    assert!(pipeline.draw(&resized, Transformation::IDENTITY, &mut during.as_mut(), screen, true));
+    let mut settled = Pixmap::new(140, 140).expect("settled");
+    settled.fill(bg_color);
+    assert!(!pipeline.draw(&resized, Transformation::IDENTITY, &mut settled.as_mut(), screen, false));
+    let mut fresh = crate::raster::Pipeline::default();
+    let mut expected = Pixmap::new(140, 140).expect("expected");
+    expected.fill(bg_color);
+    let _ = fresh.draw(&resized, Transformation::IDENTITY, &mut expected.as_mut(), screen, false);
+    assert!(settled == expected, "settled rotated rounded cover matches full redraw");
+
+    let mut scaled = Pixmap::new(280, 280).expect("scaled");
+    scaled.fill(bg_color);
+    let hi_screen = Rectangle::new(Point::ORIGIN, Size::new(280.0, 280.0));
+    let _ = pipeline.draw(&item, Transformation::scale(2.0), &mut scaled.as_mut(), hi_screen, false);
+    let hi_tip = ((center.y * 2.0 + (-58.0 * sin - 58.0 * cos)).floor() as usize) * 280
+        + ((center.x * 2.0 + (-58.0 * cos + 58.0 * sin)).floor() as usize);
+    assert_eq!(scaled.pixels()[hi_tip], bg, "2x rotated tip is clipped");
+    let hi_center = (center.y as usize * 2) * 280 + (center.x as usize * 2);
+    assert_ne!(scaled.pixels()[hi_center], bg, "2x rotated center is cover");
+}

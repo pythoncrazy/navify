@@ -103,7 +103,7 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
     let count = either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB);
-    let mid = ((app.main_w() - WIDTH) / 2.0).max(PAD);
+    let mid = ((app.main_w() - WIDTH) / 2.0).floor().max(PAD);
     (&TABS[..count], either(app.search.tab == 0, mid, PAD))
 }
 
@@ -288,7 +288,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                 let tools = across![edge; heart, grow(play, 1.0)];
                 let art = cover(app, f.cover, art, f.kind == ARTIST);
                 let line = across![gap; art, lines.width(Fill), tools];
-                let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);
+                let style =
+                    theme::btn([color!(0x181818), theme::MENU, theme::MENU], [TEXT; 3], 8.0);
                 mouse_area(press(line, edge, style, f.open)).on_right_press(f.meta.2)
             });
             let tools_w = 40.0 + follow_w;
