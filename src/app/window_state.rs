@@ -9,7 +9,9 @@ const MIN_SIZE: Size = Size::new(800.0, 600.0);
 pub(super) struct Window {
     pub(super) id: Option<window::Id>,
     pub(super) stays: bool,
-    in_tray: bool,
+    pub(super) in_tray: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) start_min: bool,
     pub(super) size: Option<(f32, f32)>,
     newest_size: Size,
     pub(super) scale: Option<f32>,
@@ -54,7 +56,8 @@ impl App {
         if self.window.id != Some(id) {
             return None;
         }
-        if self.tray.is_none() {
+        let spawned = self.tray.is_none();
+        if spawned {
             match crate::tray::spawn(CH.0.clone()) {
                 Ok((tray, host)) => (self.tray, self.tray_host) = (Some(tray), host),
                 Err(e) => eprintln!("The tray icon is not available. {e}"),
@@ -63,16 +66,28 @@ impl App {
         let no_media = self.media.is_none();
         let media = no_media.then(|| self.media_init(hwnd)).flatten();
         let settings = &self.cfg.settings;
-        let to_tray = self.tray_host && (settings.tray || settings.min_tray);
+        let want_tray = settings.tray || settings.min_tray;
         let max = (!minimize).then(|| self.maximize(id)).flatten();
         let minimize = minimize.then(|| {
-            if to_tray {
-                return self.hide();
+            #[cfg(target_os = "linux")]
+            if spawned && self.tray.is_some() && want_tray {
+                (self.window.start_min, self.hidden) = (true, true);
+                return None;
             }
-            self.hidden = true;
-            Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
+            #[cfg(not(target_os = "linux"))]
+            let _ = (spawned, want_tray);
+            self.minimize_start(id)
         });
         batch![minimize.flatten(), media, max]
+    }
+
+    fn minimize_start(&mut self, id: window::Id) -> Effect {
+        let settings = &self.cfg.settings;
+        if self.tray_host && (settings.tray || settings.min_tray) {
+            return self.hide();
+        }
+        self.hidden = true;
+        Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
     }
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
@@ -166,11 +181,20 @@ impl App {
     #[cfg(target_os = "linux")]
     pub(crate) fn tray_host_changed(&mut self, on: bool) -> Effect {
         self.tray_host = on;
+        if std::mem::take(&mut self.window.start_min)
+            && let Some(id) = self.window.id
+        {
+            return self.minimize_start(id);
+        }
         (!on && self.window.in_tray).then(|| self.show_window())
     }
 
     pub(super) fn show_window(&mut self) -> Task<Message> {
         (self.hidden, self.window.in_tray) = (false, false);
+        #[cfg(target_os = "linux")]
+        {
+            self.window.start_min = false;
+        }
         let Some(id) = self.window.id else {
             return self.open(false);
         };

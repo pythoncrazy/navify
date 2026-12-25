@@ -249,7 +249,6 @@ pub struct App {
     index_due: Option<Instant>,
     prefetch: Timer,
     trim: Timer,
-    home_wait: Option<bool>,
 
     player: Option<navify_audio::Player>,
     pub queue: Queue,
@@ -371,7 +370,8 @@ impl App {
             app.show()
         };
         app.covers.wait = !app.pages.cache.is_empty();
-        let tasks = [app.cache_size(Some(COVER_DISK)), open];
+        let prune = later(2.0, task(|a| a.cache_size(Some(COVER_DISK))));
+        let tasks = [prune, open];
         (app, Task::batch(tasks.into_iter().chain(start)))
     }
 

@@ -33,8 +33,12 @@ pub(super) struct Snapshot<T> {
 }
 
 pub(super) fn read_snapshot<T: Data>(name: &str, server: &str, v: u32) -> Option<Snapshot<T>> {
-    let file = std::fs::File::open(crate::api::cache_dir(name)).ok()?;
-    let reader = std::io::BufReader::new(flate2::read::DeflateDecoder::new(file));
+    let file = std::io::BufReader::with_capacity(
+        64 * 1024,
+        std::fs::File::open(crate::api::cache_dir(name)).ok()?,
+    );
+    let reader =
+        std::io::BufReader::with_capacity(64 * 1024, flate2::read::DeflateDecoder::new(file));
     let saved: Snapshot<T> = serde_json::from_reader(reader).ok()?;
     (saved.server == server && saved.v == v).then_some(saved)
 }

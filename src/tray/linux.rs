@@ -24,10 +24,26 @@ type Ids = Vec<i32>;
 type Sender = UnboundedSender<Message>;
 
 pub fn spawn(tx: Sender) -> Tray {
-    serve(Connection::new_session()?, tx)
+    let run = move || {
+        let result = Connection::new_session()
+            .map_err(anyhow::Error::from)
+            .and_then(|conn| {
+                let has_host = setup(&conn, &tx)?;
+                drop(tx.send(task(move |app| app.tray_host_changed(has_host))));
+                let forever = Duration::from_millis(i32::MAX as u64);
+                while conn.process(forever).is_ok() {}
+                Ok(())
+            });
+        if let Err(e) = result {
+            eprintln!("The tray icon is not available. {e}");
+            drop(tx.send(task(|app| app.tray_host_changed(false))));
+        }
+    };
+    std::thread::Builder::new().name("tray".into()).spawn(run)?;
+    Ok((Box::new(()), false))
 }
 
-fn serve(conn: Connection, tx: Sender) -> Tray {
+fn setup(conn: &Connection, tx: &Sender) -> anyhow::Result<bool> {
     let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
     conn.request_name(&name, false, true, false)?;
     let mut crossroads = Crossroads::new();
@@ -45,9 +61,9 @@ fn serve(conn: Connection, tx: Sender) -> Tray {
         conn.add_match_no_cb(&rule)?;
     }
     let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", WAIT);
-    let (has_host,): (bool,) = bus.method_call(BUS, "NameHasOwner", (WATCHER,))?;
-    if has_host {
-        announce(&conn, &name).map_err(|()| anyhow!("Cannot register the tray icon."))?;
+    let (has_watcher,): (bool,) = bus.method_call(BUS, "NameHasOwner", (WATCHER,))?;
+    if has_watcher {
+        announce(conn, &name).map_err(|()| anyhow!("Cannot register the tray icon."))?;
     }
     let host = tx.clone();
     let host_changed = move |signal: Packet, conn: &Connection| {
@@ -68,11 +84,15 @@ fn serve(conn: Connection, tx: Sender) -> Tray {
         MatchRule::new_method_call(),
         Box::new(move |call, conn| crossroads.handle_message(call, conn).is_ok()),
     );
+    Ok(has_watcher && hosted(conn))
+}
+
+#[cfg(test)]
+fn serve(conn: Connection, tx: Sender) -> Tray {
+    let has_host = setup(&conn, &tx)?;
     let forever = Duration::from_millis(i32::MAX as u64);
     let run = move || {
-        if has_host && !hosted(&conn) {
-            drop(tx.send(task(|app| app.tray_host_changed(false))));
-        }
+        drop(tx.send(task(move |app| app.tray_host_changed(has_host))));
         while conn.process(forever).is_ok() {}
     };
     std::thread::Builder::new().name("tray".into()).spawn(run)?;

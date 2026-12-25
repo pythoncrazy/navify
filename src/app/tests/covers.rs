@@ -577,3 +577,72 @@ fn an_artist_cover_keeps_only_its_compressed_bytes() {
     assert!(color.is_some());
     assert!(matches!(large, image::Handle::Bytes(..)) && bytes == raw.len());
 }
+
+#[tokio::test]
+async fn prefetch_skips_cached_covers_and_downloads_each_id_once() {
+    let _disk = DISK.lock().await;
+    let (asked, url) = cover_server("image/jpeg", vec![1]);
+    let mut a = server_app(url, true);
+    server_mut(&mut a).id = "prefetch-dedup".into();
+    let dir = crate::api::cache_dir("covers").join("prefetch-dedup");
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = a.session.clone().expect("session");
+    config::write(&s.cover_file("cached", crate::api::THUMB), &[1], false).expect("cached");
+    let artists: Vec<Artist> = item(json!([
+        {"id": "ar1", "coverArt": "dup"},
+        {"id": "ar2", "coverArt": "cached"}
+    ]));
+    let albums: Vec<Album> = item(json!([
+        {"id": "al1", "coverArt": "dup"},
+        {"id": "al2", "coverArt": "dup"},
+        {"id": "al3", "coverArt": "fresh"}
+    ]));
+    a.catalog = Some(Catalog::new("s".into(), (artists, albums, vec![])));
+    let t = a.prefetch().expect("prefetch");
+    drain_all(&mut a, t, |a| a.prefetch.is_none()).await;
+    assert_eq!(asked.load(Relaxed), 2);
+}
+
+#[tokio::test]
+async fn parallel_cover_decodes_write_each_new_color_once() {
+    let _disk = DISK.lock().await;
+    let s = Session::new(Server {
+        id: "parallel-colors".into(),
+        url: "http://127.0.0.1:9".into(),
+        ..Default::default()
+    });
+    let dir = crate::api::cache_dir("covers").join("parallel-colors");
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_colors();
+    let palette = [
+        [240, 184, 24],
+        [8, 120, 176],
+        [216, 48, 56],
+        [40, 160, 72],
+        [136, 200, 232],
+        [180, 64, 200],
+    ];
+    let mut keys = Vec::new();
+    for (i, rgb) in palette.into_iter().enumerate() {
+        let id = format!("c{i}#h");
+        let raw = png(&RgbImage::from_pixel(64, 64, Rgb(rgb)));
+        config::write(&s.cover_file(&id, LARGE), &raw, false).expect("cover");
+        keys.push((id, LARGE));
+    }
+    let mut a = App {
+        session: Some(s.clone()),
+        ..Default::default()
+    };
+    let load = a.want_covers(&keys);
+    drain_all(&mut a, load, |a| a.covers.want.is_empty()).await;
+    for (id, _) in &keys {
+        assert!(a.covers.color(id).is_some(), "{id}");
+    }
+    let colors_path = s.cover_file("", 0).with_file_name("colors");
+    let lines: Vec<String> = std::fs::read_to_string(&colors_path)
+        .expect("colors file")
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(lines.len(), keys.len(), "{lines:?}");
+}

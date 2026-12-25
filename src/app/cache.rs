@@ -47,6 +47,8 @@ pub struct Pages {
     pub(super) words: Option<Arc<str>>,
     pub(super) asked: HashMap<String, String>,
     pub(super) outdated: HashSet<String>,
+    pub(super) home_wait: Option<bool>,
+    pub(super) home_rest: Option<[Vec<Album>; 2]>,
 }
 
 impl Pages {
@@ -342,15 +344,13 @@ impl App {
             self.pages.put(key.into(), page);
             return None;
         }
-        if key == "home"
-            && let Some(wanted) = &mut self.home_wait
-        {
-            *wanted = true;
-            return None;
-        }
         let s = self.session.as_ref()?;
         if !self.pages.pending.insert(format!("{key}#{offset}")) {
             return None;
+        }
+        let partial = key == "home" && self.catalog.is_none() && self.pages.home_wait.is_some();
+        if partial {
+            self.pages.home_wait = Some(true);
         }
         if let Some(query) = key.strip_prefix("words:") {
             self.pages.stop_words();
@@ -397,7 +397,11 @@ impl App {
         }
         let load: BoxFuture<'static, anyhow::Result<AnyData>> = match kind {
             "home" => {
-                let old = self.catalog.as_ref().map(Catalog::home);
+                let old = self
+                    .catalog
+                    .as_ref()
+                    .map(Catalog::home)
+                    .or_else(|| partial.then(Default::default));
                 load!(load_home(&s, old))
             }
             "lib" => {
@@ -443,7 +447,50 @@ impl App {
         let (key, sent) = (key.to_owned(), Instant::now());
         self.perform(load, move |a, page| match page {
             Err(e) if is_expired(&e) => a.renew_session(key, sent),
+            Ok(mut page) if partial => {
+                let rest = a
+                    .catalog
+                    .as_ref()
+                    .map(Catalog::home)
+                    .or_else(|| a.pages.home_rest.take())
+                    .or_else(|| {
+                        a.data::<Home>("home")
+                            .map(|old| [old[1].clone(), old[3].clone()])
+                    });
+                if let Some(rest) = rest
+                    && let Some(home) =
+                        Arc::get_mut(&mut page).and_then(|p| p.downcast_mut::<Home>())
+                {
+                    [home[1], home[3]] = rest;
+                }
+                a.page_loaded(key, offset, Ok(page))
+            }
             page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
+        })
+    }
+
+    pub(super) fn load_home_rest(&mut self) -> Effect {
+        let sent = Instant::now();
+        let load = |s: Session| async move {
+            let newest = s.albums("newest", &[], 0, HOME_ROW, false);
+            let random = s.albums("random", &[], 0, HOME_ROW, false);
+            let ((newest, _), (random, _)) = tokio::try_join!(newest, random)?;
+            anyhow::Ok([newest, random])
+        };
+        self.ask(load, move |a, result| match result {
+            Ok(rest) => {
+                if a.catalog.is_some() {
+                    return None;
+                }
+                if a.data::<Home>("home").is_some() {
+                    a.edit::<Home>("home", |home| [home[1], home[3]] = rest);
+                } else if a.pages.is_loading("home") {
+                    a.pages.home_rest = Some(rest);
+                }
+                None
+            }
+            Err(e) if is_expired(&e) => a.renew_session("home".into(), sent),
+            Err(e) => a.warn(e.to_string(), ""),
         })
     }
 

@@ -22,16 +22,17 @@ mod models;
 mod pool;
 mod search;
 
+pub(crate) use {
+    covers::cover_name,
+    json::{PARAGRAPHS, server_error},
+    pool::POOL,
+    search::{latin, top},
+};
 pub use {
     covers::{THUMB, cache_dir, cache_files, crop, prune},
     json::parse,
     models::*,
     search::{Hay, find, fold, hay, rank},
-};
-pub(crate) use {
-    json::{PARAGRAPHS, server_error},
-    pool::POOL,
-    search::{latin, top},
 };
 
 const TRIM_AFTER_BYTES: usize = 1 << 20;

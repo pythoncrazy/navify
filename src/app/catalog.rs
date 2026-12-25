@@ -32,7 +32,7 @@ impl Lib {
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
     pub(super) marks: String,
-    search_text: crate::api::Hay,
+    search_text: OnceLock<crate::api::Hay>,
     artists_by_id: Vec<u32>,
     albums_by_id: Vec<u32>,
     pub(super) songs_by_id: Arc<Vec<u32>>,
@@ -45,16 +45,45 @@ pub(crate) struct Catalog {
 impl Catalog {
     pub(super) fn new(marks: String, data: Trio) -> Self {
         let (artists, albums, songs) = &data;
+        let (artists_by_id, albums_by_id, songs_by_id, songs_by_album, max_duration) =
+            if songs.len() >= 1000 {
+                std::thread::scope(|s| {
+                    let by_album = s.spawn(|| {
+                        by_key(songs, range(songs.len()), |s| {
+                            (&s.album_id, s.disc, s.track)
+                        })
+                    });
+                    let by_id = s.spawn(|| by_key(songs, range(songs.len()), |s| &s.id));
+                    let artists_by_id = by_key(artists, range(artists.len()), |a| &a.id);
+                    let albums_by_id = by_key(albums, range(albums.len()), |a| &a.id);
+                    let max_duration = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
+                    (
+                        artists_by_id,
+                        albums_by_id,
+                        by_id.join().expect("song id index"),
+                        by_album.join().expect("song album index"),
+                        max_duration,
+                    )
+                })
+            } else {
+                (
+                    by_key(artists, range(artists.len()), |a| &a.id),
+                    by_key(albums, range(albums.len()), |a| &a.id),
+                    by_key(songs, range(songs.len()), |s| &s.id),
+                    by_key(songs, range(songs.len()), |s| {
+                        (&s.album_id, s.disc, s.track)
+                    }),
+                    songs.iter().map(|s| s.duration).fold(0.0, f32::max),
+                )
+            };
         Self {
             marks,
-            search_text: crate::api::hay(&data),
-            artists_by_id: by_key(artists, range(artists.len()), |a| &a.id),
-            albums_by_id: by_key(albums, range(albums.len()), |a| &a.id),
-            songs_by_id: Arc::new(by_key(songs, range(songs.len()), |s| &s.id)),
-            songs_by_album: by_key(songs, range(songs.len()), |s| {
-                (&s.album_id, s.disc, s.track)
-            }),
-            max_duration: songs.iter().map(|s| s.duration).fold(0.0, f32::max),
+            search_text: OnceLock::new(),
+            artists_by_id,
+            albums_by_id,
+            songs_by_id: Arc::new(songs_by_id),
+            songs_by_album,
+            max_duration,
             orders: Default::default(),
             likes: None,
             data: Arc::new(data),
@@ -275,7 +304,7 @@ impl App {
 
     pub(super) fn load_index(&mut self) -> Effect {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
-        self.home_wait = Some(false);
+        self.pages.home_wait = Some(false);
         let server = s.server.id.clone();
         let read = move || {
             let read = || read_snapshot::<Trio>("index", &server, INDEX_VERSION);
@@ -288,10 +317,13 @@ impl App {
             Some(Catalog::new(index.scan, index.data))
         };
         let set = |a: &mut App, catalog: Option<Catalog>| {
+            let need_rest = a.pages.home_wait.take() == Some(true);
             let pages = catalog.map(|catalog| a.set_catalog(catalog));
-            let home = a.home_wait.take() == Some(true);
-            let home = home.then(|| a.request("home", 0)).flatten();
-            batch![pages, home, a.check_index()]
+            let native = a.session.as_ref().is_some_and(|s| s.server.native);
+            let rest = (pages.is_none() && need_rest && a.catalog.is_none() && native)
+                .then(|| a.load_home_rest())
+                .flatten();
+            batch![pages, rest, a.check_index()]
         };
         self.perform(off(read), set)
     }
@@ -350,6 +382,7 @@ impl App {
 
     pub(super) fn set_catalog(&mut self, catalog: Catalog) -> Task<Message> {
         let change = |a: &mut App| {
+            a.pages.home_rest = None;
             a.catalog = Some(catalog);
             a.refresh_pages(true)
         };
@@ -406,7 +439,9 @@ impl App {
             |s: &&Song| *s.artist_id == *arg || s.artists.iter().any(|a| *a.id == *arg);
         Some(match kind {
             "search" => {
-                let text = &catalog.search_text;
+                let text = catalog
+                    .search_text
+                    .get_or_init(|| crate::api::hay(&catalog.data));
                 Arc::new(crate::api::find(&catalog.data, text, arg, SEARCH_HITS))
             }
             "playlist" => {
