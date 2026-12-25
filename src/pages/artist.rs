@@ -154,7 +154,10 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
         let meta = format!("{kind}{DOT}{}{count}", year(album));
         let info = down![8; name, sub(meta, 14.0), vertical(), tools].padding(padding::bottom(8));
-        let art = btn(cover(app, &album.cover, COVER, false), open);
+        let art = btn(
+            cover_r(app, &album.cover, app.bucket(COVER), COVER, 4.0),
+            open,
+        );
         let head = row![art, info].spacing(PAD).height(COVER);
         let songs = app.data::<AlbumPage>(key).map(|(_, s)| s.as_slice());
         let songs = songs.filter(|s| !s.is_empty());
@@ -290,7 +293,12 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     ];
     let counts: Vec<_> = artist_counts(artist).collect();
     let banner = banner(app);
-    let face = || cover_at(app, &artist.cover, LARGE, art_px(app), true);
+    let face = || {
+        wrap(
+            cover_at(app, &artist.cover, LARGE, art_px(app), true),
+            Mode::GlowRound,
+        )
+    };
     let face = container(banner.is_none().then(face)).into();
     let follow = heart_btn(app, ARTIST, &artist.id, artist.starred, 0.0);
     let tools = vec![follow, dots(format!("artist:{}", artist.id))];

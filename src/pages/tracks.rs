@@ -141,7 +141,7 @@ pub fn track<'a>(
     let play = Message::PlayFrom(key.into(), 0, Some(row));
     let number: El = if hot {
         let toggle = either(current, Message::Toggle, play.clone());
-        let glyph = icon(play_icon(app, current), 16.0).center();
+        let glyph = icon(play_icon(app, current), 14.0).center();
         btn(glyph, toggle).width(nw).into()
     } else {
         let glyph = match current && app.playing {
@@ -159,9 +159,10 @@ pub fn track<'a>(
         false => Some(byline(song, room, dim)),
         true => song.explicit.then(explicit_badge),
     };
+    let top = either(artists.is_some(), 1, 0);
     let title: El = match is_compact {
         true => across![16; name.width(room), artists].into(),
-        false => down![0; name, artists].padding(padding::top(2)).into(),
+        false => down![2; name, artists].padding(padding::top(top)).into(),
     };
     let plays = |width: f32| {
         let saved = app.edits.plays.get(&song.id).copied().unwrap_or(0);
@@ -190,9 +191,8 @@ pub fn track<'a>(
     let length = length.map(|l| l.width(lw).align_x(Right));
     let row_open = with(App::open_row_menu, (key.into(), row));
     let more = hot.then(|| {
-        let dot = || theme::block(3, 3, TEXT, 1.5);
         let open = menu_below(row_open.clone(), 0.0, 8.0);
-        let dots = across![3.5; dot(), dot(), dot()].height(32);
+        let dots = icon(icon::DOTS, 16.0).color(TEXT).center().height(32);
         focus_btn(btn(dots, None), open, 4.0, false)
     });
     let tail = across![12; container(heart).width(16), length, container(more).width(16)];
@@ -258,7 +258,7 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Colu
         } else {
             icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()
         };
-        let label = bold(format!("Disc {disc}"), 16.0).color(SUB);
+        let label = bold(format!("Disc {disc}"), 14.0).color(SUB);
         let head = across![16; glyph, label].padding([0, 16]).width(Fill);
         hot_row(tag, either(hot, 0.1, 0.0), head.height(h)).into()
     });
