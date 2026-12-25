@@ -141,8 +141,10 @@ fn lib_head(app: &App) -> El<'_> {
     let glyph = either(app.menu_is(&MenuKind::Create), icon::X, icon::PLUS);
     let plus = icon(glyph, 16.0);
     let style = theme::btn([ELEVATED, CHIP, CHIP], [TEXT; 3], 500.0);
-    let create = with(App::open_menu, MenuKind::Create);
-    let collapse = act(App::lib_collapse);
+    let (create, collapse) = (
+        with(App::open_menu, MenuKind::Create),
+        act(App::lib_collapse),
+    );
     if app.library_is_narrow() {
         let expand = icon(icon::LIBRARY, 24.0).center();
         let expand = square(expand, 40.0, theme::link(SUB), collapse);
@@ -204,19 +206,16 @@ fn lib_list(app: &App) -> El<'_> {
         let none = format!("No item in Your Library matches \u{201c}{typed}\u{201d}.");
         return container(sub(none, 14.0)).padding(8).into();
     }
-    let shown = (app.lib_scroll.get(), app.view_size().1);
-    let list = pages::long_list(
-        shown,
-        height,
-        total.div_ceil(columns),
-        4,
+    let (shown, narrow) = (
+        (app.lib_scroll.get(), app.view_size().1),
         app.library_is_narrow(),
-        |line| {
-            let cells =
-                (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
-            Row::with_children(cells.map(|cell| container(cell).width(Fill).into())).into()
-        },
     );
+    let row = |line| {
+        let range = line * columns..(line + 1) * columns;
+        let cells = range.map(|n| container((n < total).then(|| item(n))).width(Fill).into());
+        Row::with_children(cells).into()
+    };
+    let list = pages::long_list(shown, height, total.div_ceil(columns), 4, narrow, row);
     let list = stepped(list, "library", &app.lib_scroll, height);
     list.height(Fill).into()
 }

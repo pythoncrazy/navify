@@ -31,8 +31,10 @@ pub struct Source {
 
 impl Source {
     pub fn open(track: Track, io: &Io, at: f32, net: Arc<Net>) -> Result<Source, String> {
-        let url = track.url.clone();
-        let opened = Self::try_open(track, io, at, net.clone());
+        let (url, opened) = (
+            track.url.clone(),
+            Self::try_open(track, io, at, net.clone()),
+        );
         opened.map_err(|e| match (net.buffer().error.clone(), e.downcast_ref()) {
             (Some(failed), _) => failed,
             (None, Some(Error::Unsupported(_))) => "Navify cannot play this audio format.".into(),
@@ -51,11 +53,8 @@ impl Source {
             url.query_pairs_mut()
                 .append_pair("timeOffset", &(offset as u32).to_string());
         }
-        let remote = Remote {
-            net: net.clone(),
-            http: io.1.clone(),
-            url,
-        };
+        let (http, n) = (io.1.clone(), net.clone());
+        let remote = Remote { net: n, http, url };
         let response = wait(remote.connect(!track.transcoded))??;
         let no_ranges = net.buffer().len.is_none();
         if no_ranges && !track.transcoded && at >= 1.0 {
@@ -102,7 +101,7 @@ impl Source {
         let mut flac = None;
         if format == "flac" && !no_ranges {
             let seeker = Flac::new(http, demux).ok_or("The FLAC file has a bad header.")?;
-            demux = seeker.open(seeker.points[0].0)?;
+            demux = seeker.open(seeker.2[0].0)?;
             flac = Some(seeker);
         }
         let mut source = Source {

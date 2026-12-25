@@ -127,9 +127,8 @@ impl Codec {
                 } else {
                     for frame in self.samples.chunks_exact(count) {
                         let pair = frame.iter().zip(&self.weights);
-                        pcm.extend(
-                            pair.fold([0.0; 2], |[l, r], (s, w)| [l + s * w[0], r + s * w[1]]),
-                        );
+                        let lr = pair.fold([0.0; 2], |[l, r], (s, w)| [l + s * w[0], r + s * w[1]]);
+                        pcm.extend(lr);
                     }
                 }
             }

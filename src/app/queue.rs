@@ -389,10 +389,8 @@ impl App {
         let load = |s: Session| async move {
             let _saved = lock.lock().await;
             let id = s.server.id.clone();
-            let (queue, order) = tokio::join!(
-                s.play_queue(),
-                off(move || read_snapshot::<SavedQueue>("order", &id)),
-            );
+            let order = off(move || read_snapshot::<SavedQueue>("order", &id));
+            let (queue, order) = tokio::join!(s.play_queue(), order);
             anyhow::Ok((queue?, order.map(|saved| saved.data)))
         };
         self.ask(load, move |a, saved| {

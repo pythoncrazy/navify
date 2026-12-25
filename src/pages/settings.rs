@@ -120,7 +120,7 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     let combo = |k: &crate::app::KeyAction| k.binding(&new);
     let mut used = std::collections::HashSet::with_capacity(keys.len());
     let mut combos = keys.iter().map(combo).filter(|c| !c.is_empty());
-    let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.id != id));
+    let unknown = new.keys.keys().any(|id| keys.iter().all(|k| k.0 != id));
     if unknown || combos.any(|c| crate::app::fixed(c) || !used.insert(c)) {
         return Err("Two shortcuts use the same keys, or a shortcut is not known or fixed.".into());
     }
@@ -218,7 +218,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
     opt! { "Hide in the tray when you minimize the window", min_tray }
     form.1 = Some("Keyboard shortcuts");
     for key in &crate::app::KEYS {
-        let (id, rec) = (key.id, app.recording == Some(key.id));
+        let (id, rec) = (key.0, app.recording == Some(key.0));
         let keys = match crate::app::key_label(key.binding(s)) {
             _ if rec => "Press a key".into(),
             k if k.is_empty() => "Not set".into(),
@@ -228,7 +228,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
         let shades = either(rec, [ACCENT; 3], shades);
         let style = theme::solid(shades, either(rec, BG, TEXT));
         let record = act(move |a| a.recording = (!rec).then_some(id));
-        form.line(key.label, press(bold(keys, 12.0), [6, 12], style, record));
+        form.line(key.1, press(bold(keys, 12.0), [6, 12], style, record));
     }
     let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
     form.line("Use the default shortcuts", reset);

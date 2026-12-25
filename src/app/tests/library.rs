@@ -499,15 +499,15 @@ fn folders_track_meta_counts_subdirectories_without_rescanning() {
     let m1 = a.track_meta("folder:mix", songs).expect("meta");
     let m2 = a.track_meta("folder:mix", songs).expect("cached meta");
     assert!(Arc::ptr_eq(&m1, &m2));
-    assert_eq!(m1.max_duration, 400.0);
-    assert_eq!(m1.dirs, vec![0, 1, 2, 3, 4, 8]);
-    assert_eq!(5 + 1 - m1.dirs.partition_point(|&i| (i as usize) < 5), 1);
-    assert_eq!(9 + 1 - m1.dirs.partition_point(|&i| (i as usize) < 9), 4);
+    assert_eq!(m1.0, 400.0);
+    assert_eq!(m1.3, vec![0, 1, 2, 3, 4, 8]);
+    assert_eq!(5 + 1 - m1.3.partition_point(|&i| (i as usize) < 5), 1);
+    assert_eq!(9 + 1 - m1.3.partition_point(|&i| (i as usize) < 9), 4);
     let sub = a
         .track_meta("folder:mix", &songs[..7])
         .expect("subslice meta");
     assert!(!Arc::ptr_eq(&m1, &sub));
-    assert_eq!(sub.max_duration, 120.0);
+    assert_eq!(sub.0, 120.0);
     a.route = "artist:ar1".into();
     put(
         &mut a,

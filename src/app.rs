@@ -402,13 +402,16 @@ impl App {
         macro_rules! changed {
             ($($field:ident),+) => { $(old.$field != new.$field)||+ };
         }
-        let gain = changed!(replaygain, preamp_db, fallback_db, rg_clip)
-            || changed!(transcode_format, transcode_max_bitrate);
-        let (scrobble, layout, lyrics) = (
-            changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs),
-            changed!(disc_grid, zoom),
-            changed!(lyrics_search),
+        let gain = changed!(
+            replaygain,
+            preamp_db,
+            fallback_db,
+            rg_clip,
+            transcode_format,
+            transcode_max_bitrate
         );
+        let scrobble = changed!(scrobble, scrobble_by_time, scrobble_pct, scrobble_secs);
+        let (layout, lyrics) = (changed!(disc_grid, zoom), changed!(lyrics_search));
         if old.queue_sync && !new.queue_sync {
             self.saving.cancel();
         }
@@ -461,8 +464,7 @@ impl App {
     }
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
-        let had_art = self.os.art.is_some();
-        let task = self.handle(m);
+        let (had_art, task) = (self.os.art.is_some(), self.handle(m));
         let selection = self.selection.at.as_ref();
         let search = selection.is_some_and(|s| s.0.starts_with("search"));
         let last = self.selection.rows.last().copied().unwrap_or_default();
@@ -473,8 +475,7 @@ impl App {
         }
         self.trim_cache();
         self.update_playlist_view();
-        let warm = self.warm_track();
-        let awake = self.playing && self.cfg.settings.awake;
+        let (warm, awake) = (self.warm_track(), self.playing && self.cfg.settings.awake);
         if awake != self.awake {
             let spawn = || crate::power::spawn(CH.0.clone());
             let power = self.power.get_or_insert_with(spawn);
@@ -485,8 +486,7 @@ impl App {
             player.set_volume(either(self.muted, 0.0, self.cfg.settings.volume));
             player.set_crossfade(self.cfg.settings.crossfade_secs);
         }
-        let media = self.update_media(had_art);
-        let side = self.side();
+        let (media, side) = (self.update_media(had_art), self.side());
         let about = (std::mem::replace(&mut self.side_shown, side) != side).then(|| self.about());
         Task::batch([task, warm, media, about].into_iter().flatten())
     }
@@ -535,8 +535,8 @@ impl App {
             }
             m => m,
         };
-        (self.menu, self.modal, self.held_message, self.search.quick) =
-            (None, Some(modal), Some(held), None);
+        (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(held));
+        self.search.quick = None;
         Some(Focus::modal())
     }
 
@@ -678,10 +678,7 @@ impl App {
                 Event::Mouse(CursorMoved { position: p }) => {
                     Some(act(move |a| a.drag_divider(p.x)))
                 }
-                Event::Mouse(ButtonReleased(_)) => Some(task(|a| {
-                    a.drag = None;
-                    a.persist()
-                })),
+                Event::Mouse(ButtonReleased(_)) => Some(task(|a| (a.drag = None, a.persist()).1)),
                 _ => None,
             })
         });
@@ -692,14 +689,12 @@ impl App {
         });
         let lyrics = self.route == "lyrics" || self.side() == panel::PLAYING;
         let visible = self.playing && !self.hidden && !self.full && lyrics;
-        let tick = visible
-            .then(|| crate::pages::lyric_wait(self))
-            .flatten()
-            .map(|ms| {
-                let step = (ms.saturating_add(125) / 250 * 250).max(250) | (ms & 1);
-                iced::time::every(Duration::from_millis(step))
-                    .map(|_| act(|a| a.position = a.pos()))
-            });
+        let tick = visible.then(|| crate::pages::lyric_wait(self)).flatten();
+        let tick = tick.map(|ms| {
+            let step = (ms.saturating_add(125) / 250 * 250).max(250) | (ms & 1);
+            let every = iced::time::every(Duration::from_millis(step));
+            every.map(|_| act(|a| a.position = a.pos()))
+        });
         let subs = [Some(input), Some(messages), divider, queue_row, tick];
         Subscription::batch(subs.into_iter().flatten())
     }

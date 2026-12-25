@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use iced::futures::future::try_join_all;
 use serde_json::{Value, json};
 
-use super::json::{StreamRow, parse, take};
+use super::json::{StreamRow, parse};
 use super::{Album, Artist, Genre, Info, Lyrics, POPULAR, Playlist, Session, Song, Trio, pooled};
 
 type Paged<T> = Result<(Vec<T>, usize)>;
@@ -95,8 +95,8 @@ impl Session {
 
     async fn trio(&self, method: &str, query: Value, kind: &str) -> Result<Trio> {
         let (mut meta, songs) = self.list(method, query, [kind, "song"]).await?;
-        let artists = parse(take(&mut meta, "artist"))?;
-        Ok((artists, parse(take(&mut meta, "album"))?, songs))
+        let artists = parse(meta["artist"].take())?;
+        Ok((artists, parse(meta["album"].take())?, songs))
     }
 
     pub async fn albums(

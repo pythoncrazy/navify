@@ -49,22 +49,19 @@ pub(super) fn decode(
     };
     let plain = aspect.is_none();
     let reader = || ImageReader::new(Cursor::new(&raw[..])).with_guessed_format();
-    let png = raw.starts_with(b"\x89PNG");
-    let fit = size.max(crate::api::THUMB);
-    if plain
-        && !paint
-        && !png
-        && let Some((w, h)) = reader().ok().and_then(|r| r.into_dimensions().ok())
-        && w <= fit
-        && h <= fit
-    {
+    let (png, fit) = (raw.starts_with(b"\x89PNG"), size.max(crate::api::THUMB));
+    let dims = || reader().ok()?.into_dimensions().ok();
+    if plain && !paint && !png && dims().is_some_and(|(w, h)| w <= fit && h <= fit) {
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
     let shape = (size, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
-    let scaled = SCALED.lock().expect("cover lock");
-    let cached = scaled.iter().find(|e| e.0 == hash).cloned();
-    drop(scaled);
+    let cached = SCALED
+        .lock()
+        .expect("cover lock")
+        .iter()
+        .find(|e| e.0 == hash)
+        .cloned();
     if let Some((_, image, bytes)) = cached {
         if let image::Handle::Bytes(_, scaled) = &image
             && !file.exists()
@@ -83,9 +80,9 @@ pub(super) fn decode(
     let img = decoded.map_err(|e| e.to_string())?;
     if plain && img.width() <= size && img.height() <= size {
         let color = color.or_else(|| {
-            paint.then(|| match img.as_rgb8() {
-                Some(rgb) => palette::accent(rgb),
-                None => palette::accent(&img.to_rgb8()),
+            paint.then(|| {
+                img.as_rgb8()
+                    .map_or_else(|| palette::accent(&img.to_rgb8()), palette::accent)
             })
         });
         let small = png.then(|| write_scaled(&img.into_rgba8(), file, Some(raw.len())));
@@ -99,14 +96,13 @@ pub(super) fn decode(
         let (x, y) = ((img.width() - w) / 2, (img.height() - h) * 3 / 10);
         img = imageops::crop_imm(&img, x, y, w, h).to_image();
     }
-    let (w, h) = img.dimensions();
+    let (mut w, mut h) = img.dimensions();
     let large = w > size || h > size;
     if large {
-        let (nw, nh) = fit_size(w, h, size);
-        img = imageops::thumbnail(&img, nw, nh);
+        (w, h) = fit_size(w, h, size);
+        img = imageops::thumbnail(&img, w, h);
     }
     let color = color.or_else(|| paint.then(|| palette::accent(&img.convert())));
-    let (w, h) = img.dimensions();
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
     let image = small.map_or_else(

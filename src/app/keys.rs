@@ -59,7 +59,7 @@ pub fn key_label(combo: &str) -> String {
 
 impl App {
     pub fn binding(&self, id: &str) -> &str {
-        let key = KEYS.iter().find(|k| k.id == id).expect("a known action");
+        let key = KEYS.iter().find(|k| k.0 == id).expect("a known action");
         key.binding(&self.cfg.settings)
     }
 
@@ -71,19 +71,19 @@ impl App {
             && !fixed(&combo)
         {
             let taken = KEYS.iter().filter(|key| binding(key) == combo);
-            let taken: Vec<_> = taken.map(|key| (key.id.into(), String::new())).collect();
+            let taken: Vec<_> = taken.map(|key| (key.0.into(), String::new())).collect();
             self.recorded.clone_from(&combo);
             let keys = &mut self.cfg.settings.keys;
             keys.extend(taken);
             keys.insert(action.into(), combo);
-            keys.retain(|id, combo| KEYS.iter().all(|key| key.id != id || key.combo != combo));
+            keys.retain(|id, combo| KEYS.iter().all(|key| key.0 != id || key.2 != combo));
             return Some(self.persist());
         }
         let open = self.session.is_some() && self.modal.is_none();
         let no_layer = open && self.menu.is_none();
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
         let action = KEYS.iter().find(|k| {
-            (open || matches!(k.id, "close" | "quit") || help && k.id == "shortcuts")
+            (open || matches!(k.0, "close" | "quit") || help && k.0 == "shortcuts")
                 && binding(k) == combo
         });
         let last = combo.rsplit('+').next().unwrap_or_default();
@@ -92,7 +92,7 @@ impl App {
             (Some(action), _) => {
                 self.menu = None;
                 let r = "close prev next seek_back seek_fwd vol_up vol_down back forward";
-                (r.split(' ').any(|id| id == action.id) || !repeat).then(|| (action.run)(self))?
+                (r.split(' ').any(|id| id == action.0) || !repeat).then(|| (action.3)(self))?
             }
             (_, "ArrowUp" | "ArrowDown") if self.search.quick.is_some() => {
                 let (rows, at) = crate::pages::quick(self);
@@ -119,17 +119,16 @@ impl App {
     }
 }
 
-pub struct KeyAction {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub combo: &'static str,
-    run: fn(&mut App) -> Effect,
-}
+pub struct KeyAction(
+    pub &'static str,
+    pub &'static str,
+    pub &'static str,
+    fn(&mut App) -> Effect,
+);
 
 impl KeyAction {
     pub(crate) fn binding<'a>(&self, settings: &'a config::Settings) -> &'a str {
-        let changed = settings.keys.get(self.id);
-        changed.map_or(self.combo, String::as_str)
+        settings.keys.get(self.0).map_or(self.2, String::as_str)
     }
 }
 
@@ -138,8 +137,7 @@ pub const KEY_GROUPS: [(&str, usize); 4] =
 
 macro_rules! keys {
     ($($id:literal, $label:literal, $combo:literal => |$a:ident| $run:expr;)+) => {
-        pub const KEYS: [KeyAction; 28] =
-            [$(KeyAction { id: $id, label: $label, combo: $combo, run: |$a| $run }),+];
+        pub const KEYS: [KeyAction; 28] = [$(KeyAction($id, $label, $combo, |$a| $run)),+];
     };
 }
 

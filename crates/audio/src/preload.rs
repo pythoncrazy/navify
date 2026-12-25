@@ -1,11 +1,11 @@
 use super::*;
 
-pub struct Opening {
-    worker: JoinHandle<()>,
-    result: oneshot::Receiver<Result<Source, String>>,
-    stop: watch::Sender<Turn>,
-    pub net: Arc<Net>,
-}
+pub struct Opening(
+    JoinHandle<()>,
+    oneshot::Receiver<Result<Source, String>>,
+    watch::Sender<Turn>,
+    pub Arc<Net>,
+);
 
 impl Opening {
     fn new(
@@ -29,19 +29,14 @@ impl Opening {
                 let _ = sender.send(opened);
             }
         });
-        Opening {
-            worker,
-            result,
-            stop,
-            net,
-        }
+        Opening(worker, result, stop, net)
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        self.stop.send_replace(Turn { play: 1, seek: 0 });
-        self.worker.abort();
+        self.2.send_replace(Turn { play: 1, seek: 0 });
+        self.0.abort();
     }
 }
 
@@ -80,16 +75,16 @@ impl Preload {
     }
 
     pub fn is_open(&self) -> bool {
-        self.opening.iter().any(|o| o.worker.is_finished())
+        self.opening.iter().any(|o| o.0.is_finished())
     }
 
     pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
         let mut preload = slot.take()?;
         let mut opened = None;
         if let Some(opening) = &mut preload.opening {
-            opening.net.load_full();
-            opening.stop.send_modify(|_| {});
-            match wait(&mut opening.result) {
+            opening.3.load_full();
+            opening.2.send_modify(|_| {});
+            match wait(&mut opening.1) {
                 Ok(result) => opened = result.ok().and_then(Result::ok),
                 Err(e) => {
                     *slot = Some(preload);

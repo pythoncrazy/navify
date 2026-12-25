@@ -11,35 +11,14 @@ pub(super) const ORDER: [&str; 7] = [
 ];
 pub(crate) const SORT_KEY: u8 = 15;
 pub(crate) const SORT_DOWN: u8 = 16;
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+const MONTHS: &str =
+    "January February March April May June July August September October November December";
 pub(super) const COMPACT_ROW: f32 = 56.0;
 const STARS_W: f32 = 90.0;
 const PLAYS_W: f32 = 64.0;
 
 #[derive(Clone, Copy)]
-pub struct Columns {
-    pub(super) title: f32,
-    pub(super) second: f32,
-    pub(super) added: f32,
-    pub(super) number: f32,
-    length: f32,
-    has_numbers: bool,
-    ratings: bool,
-    plays: bool,
-}
+pub struct Columns(pub(super) [f32; 5], [bool; 3]);
 
 pub(super) fn in_album(app: &App) -> bool {
     matches!(route_kind(app), "album" | "discography")
@@ -54,9 +33,9 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
         None => {
             let m = app
                 .track_meta(&app.route, songs)
-                .unwrap_or_else(|| Arc::new(crate::app::TrackMeta::compute(songs, false)));
-            let n = is_album && m.all_numbered;
-            (n, either(n, rows.max(m.max_track), rows), m.max_duration)
+                .unwrap_or_else(|| Arc::new(crate::app::track_meta_of(songs, false)));
+            let n = is_album && m.2;
+            (n, either(n, rows.max(m.1), rows), m.0)
         }
     };
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
@@ -75,42 +54,35 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let part = room / (6.0 + 4.0 * shows_second + 3.0 * shows_added);
     let (second, added) = (part * 4.0 * shows_second, part * 3.0 * shows_added);
     let title = (room - second - added).max(0.0);
-    Columns {
-        title,
-        second,
-        added,
-        number,
-        length,
-        has_numbers,
-        ratings,
-        plays,
-    }
+    Columns(
+        [title, second, added, number, length],
+        [has_numbers, ratings, plays],
+    )
 }
 
 pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
+    let ([cw, sw, aw, nw, lw], [_, has_ratings, has_plays]) = (c.0, c.1);
     let (s, is_album) = (&app.cfg.settings, in_album(app));
     let label = |l, w: f32| (w > 0.0).then(|| sub(l, 14.0).width(w));
-    let half = c.title / 2.0 - 8.0;
+    let half = cw / 2.0 - 8.0;
     let title = match app.row_h() < COMPACT_ROW {
         true => row![label("Title", half), label("Artist", half)].spacing(16),
-        false => row![label("Title", c.title)],
+        false => row![label("Title", cw)],
     };
     let hidden = s.hide_duration;
     let clock = (!hidden).then(|| icon(icon::CLOCK, 16.0).color(SUB));
-    let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + c.length));
-    let number = container(sub("#", 16.0)).center_x(c.number + 6.0);
-    let second = label(either(is_album, "Plays", "Album"), c.second);
+    let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + lw));
+    let number = container(sub("#", 16.0)).center_x(nw + 6.0);
+    let second = label(either(is_album, "Plays", "Album"), sw);
     let second = second.map(|l| match is_album {
-        true => container(l.width(100).align_x(Right)).width(c.second),
+        true => container(l.width(100).align_x(Right)).width(sw),
         false => container(l),
     });
     let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(STARS_W);
-    let plays = c
-        .plays
-        .then(|| sub("Plays", 14.0).width(PLAYS_W).align_x(Right));
+    let plays = has_plays.then(|| sub("Plays", 14.0).width(PLAYS_W).align_x(Right));
     let head = across![16;
-        row![number, title].spacing(10), second, label("Date added", c.added),
-        c.ratings.then(star), plays, clock.padding(padding::right(32))
+        row![number, title].spacing(10), second, label("Date added", aw),
+        has_ratings.then(star), plays, clock.padding(padding::right(32))
     ];
     let head = head.padding(padding::left(16).right(18).top(2)).height(37);
     let cols = with(App::open_menu, MenuKind::Columns);
@@ -120,15 +92,12 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
 }
 
 pub fn date(day: &str, full: bool) -> String {
-    let mut parts = day
-        .get(..10)
-        .unwrap_or(day)
-        .split('-')
-        .filter_map(|part| part.parse::<usize>().ok());
+    let raw = day.get(..10).unwrap_or(day);
+    let mut parts = raw.split('-').filter_map(|p| p.parse::<usize>().ok());
     let (Some(year), Some(month @ 1..=12)) = (parts.next(), parts.next()) else {
         return String::new();
     };
-    let name = MONTHS[month - 1];
+    let name = MONTHS.split(' ').nth(month - 1).expect("a month");
     let name = either(full, name, &name[..3]);
     match (parts.next(), parts.next()) {
         (Some(day @ 1..=31), None) => format!("{name} {day}, {year}"),
@@ -141,10 +110,8 @@ pub(super) fn stars<'a>(app: &App, song: &Song, off: Color, menu: bool) -> Row<'
     let rating = *app.edits.ratings.get(&song.id).unwrap_or(&song.user_rating);
     let (size, width) = either(menu, (20.0, 36.0), (14.0, 18.0));
     Row::with_children((1..=5).map(|n| {
-        let rate = with(
-            App::set_rating,
-            (song.id.clone(), either(n == rating, 0, n)),
-        );
+        let args = (song.id.clone(), either(n == rating, 0, n));
+        let rate = with(App::set_rating, args);
         let style = theme::link(either(n <= rating, ACCENT, off));
         let star = square(icon(icon::STAR, size).center(), width, style, None);
         match menu {
@@ -161,6 +128,7 @@ pub fn track<'a>(
     key: &str,
     c: Columns,
 ) -> El<'a> {
+    let ([cw, sw, aw, nw, lw], [has_num, has_ratings, has_plays]) = (c.0, c.1);
     let s = &app.cfg.settings;
     let tag = format!("{key}#{row}");
     let (is_popular, is_album) = (key.starts_with("artist:"), key.starts_with("album:"));
@@ -176,17 +144,17 @@ pub fn track<'a>(
     let number: El = if hot {
         let toggle = either(current, Message::Toggle, play.clone());
         let glyph = icon(play_icon(app, current), 16.0).center();
-        btn(glyph, toggle).width(c.number).into()
+        btn(glyph, toggle).width(nw).into()
     } else {
         let glyph = match current && app.playing {
             true => icon(icon::EQ, 16.0),
-            false => sub(either(c.has_numbers, song.track as usize, shown), 16.0),
+            false => sub(either(has_num, song.track as usize, shown), 16.0),
         };
         let glyph = glyph.color(either(current, ACCENT, SUB));
-        glyph.width(c.number).center().into()
+        glyph.width(nw).center().into()
     };
     let art = (!is_album && !is_compact).then(|| cover(app, &song.cover, 40.0, false));
-    let room = c.title - either(art.is_some(), 52.0, 0.0);
+    let room = cw - either(art.is_some(), 52.0, 0.0);
     let room = either(is_compact, room / 2.0 - 8.0, room);
     let name = ell(&*song.title, room, 16.0, Medium).color(either(current, ACCENT, TEXT));
     let artists = match is_popular {
@@ -202,27 +170,27 @@ pub fn track<'a>(
         let plays = sub(fmt_n(saved.max(song.play_count) as usize), 14.0);
         plays.width(width).align_x(Right)
     };
-    let second = (c.second > 0.0).then(|| {
+    let second = (sw > 0.0).then(|| {
         let second = match (is_popular, is_album) {
-            (true, _) => plays(c.second).color(dim).into(),
+            (true, _) => plays(sw).color(dim).into(),
             (_, true) => plays(100.0).color(dim).into(),
             _ => {
                 let open = go("album", &song.album_id);
-                theme::ulink(&*song.album, c.second, 14.0, Normal, dim, open)
+                theme::ulink(&*song.album, sw, 14.0, Normal, dim, open)
             }
         };
-        container(second).width(c.second)
+        container(second).width(sw)
     });
-    let added = (c.added > 0.0).then(|| {
+    let added = (aw > 0.0).then(|| {
         let day = either(key == "liked", &song.starred_at, &song.created);
-        sub(date(day, false), 14.0).width(c.added)
+        sub(date(day, false), 14.0).width(aw)
     });
     let off = either(hot, SUB, CLEAR);
-    let ratings = c.ratings.then(|| stars(app, song, off, false));
-    let count = c.plays.then(|| plays(PLAYS_W));
+    let ratings = has_ratings.then(|| stars(app, song, off, false));
+    let count = has_plays.then(|| plays(PLAYS_W));
     let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!s.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
-    let length = length.map(|l| l.width(c.length).align_x(Right));
+    let length = length.map(|l| l.width(lw).align_x(Right));
     let row_open = with(App::open_row_menu, (key.into(), row));
     let more = hot.then(|| {
         let dot = || theme::block(3, 3, TEXT, 1.5);
@@ -232,7 +200,8 @@ pub fn track<'a>(
     });
     let tail = across![12; container(heart).width(16), length, container(more).width(16)];
     let tail = container(tail).align_right(either(is_popular, Fill, Shrink));
-    let line = across![16; number, across![12; art, title].width(c.title), second, added, ratings, count, tail];
+    let line =
+        across![16; number, across![12; art, title].width(cw), second, added, ratings, count, tail];
     let line = line.padding(padding::left(16).right(18));
     let alpha = either(selected, 0.3, either(hot, 0.1, 0.0));
     let line = hot_row(tag, alpha, line.height(app.row_h()));
@@ -275,32 +244,26 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Colu
     let headers = app.disc_headers(key);
     let discs = headers.as_deref().map_or(&[][..], Vec::as_slice);
     let count = songs.len() + discs.len();
-    let extra = either(app.row_h() < COMPACT_ROW, 5, 3);
-    let list = long_list(
-        app.list_window(top),
-        app.row_h(),
-        count,
-        extra,
-        true,
-        |line| {
-            let before = discs.partition_point(|(at, _)| *at < line);
-            let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
-                let n = line - before;
-                return track(app, songs.at(n), (n, n + 1), key, columns);
-            };
-            let disc = songs.at(first).disc;
-            let tag = format!("{key}#d{disc}");
-            let hot = hovered(app, &tag);
-            let glyph: El = if hot {
-                let play = Message::PlayFrom(key.into(), 0, Some(first));
-                btn(icon(icon::PLAY, 16.0).center(), play).width(18).into()
-            } else {
-                icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()
-            };
-            let label = bold(format!("Disc {disc}"), 16.0).color(SUB);
-            let head = across![16; glyph, label].padding([0, 16]).width(Fill);
-            hot_row(tag, either(hot, 0.1, 0.0), head.height(app.row_h())).into()
-        },
-    );
+    let (win, h) = (app.list_window(top), app.row_h());
+    let extra = either(h < COMPACT_ROW, 5, 3);
+    let list = long_list(win, h, count, extra, true, |line| {
+        let before = discs.partition_point(|(at, _)| *at < line);
+        let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
+            let n = line - before;
+            return track(app, songs.at(n), (n, n + 1), key, columns);
+        };
+        let disc = songs.at(first).disc;
+        let tag = format!("{key}#d{disc}");
+        let hot = hovered(app, &tag);
+        let glyph: El = if hot {
+            let play = Message::PlayFrom(key.into(), 0, Some(first));
+            btn(icon(icon::PLAY, 16.0).center(), play).width(18).into()
+        } else {
+            icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()
+        };
+        let label = bold(format!("Disc {disc}"), 16.0).color(SUB);
+        let head = across![16; glyph, label].padding([0, 16]).width(Fill);
+        hot_row(tag, either(hot, 0.1, 0.0), head.height(h)).into()
+    });
     container(list).padding(Padding::new(PAD).top(0)).into()
 }

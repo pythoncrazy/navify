@@ -18,11 +18,7 @@ type Wanted = Vec<(CoverId, bool)>;
 type Slot = (u64, image::Handle, usize);
 
 #[derive(Default)]
-struct Entry {
-    hash: String,
-    slots: [Option<Box<Slot>>; 4],
-    color: Option<Color>,
-}
+struct Entry(String, [Option<Box<Slot>>; 4], Option<Color>);
 
 #[derive(Default)]
 pub struct Covers {
@@ -79,17 +75,17 @@ impl Covers {
     }
 
     pub(super) fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
-        let slots = self.entry(id)?.slots.iter().zip(SIZES);
+        let slots = self.entry(id)?.1.iter().zip(SIZES);
         let images = slots.filter_map(|(slot, px)| Some((px.abs_diff(size), slot.as_ref()?)));
         images.min_by_key(|x| x.0).map(|x| x.1.1.clone())
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
-        self.entry(id)?.color
+        self.entry(id)?.2
     }
 
     pub fn bytes(&self) -> usize {
-        let slots = self.map.values().flat_map(|entry| &entry.slots).flatten();
+        let slots = self.map.values().flat_map(|entry| &entry.1).flatten();
         slots.map(|slot| slot.2).sum()
     }
 
@@ -102,14 +98,14 @@ impl Covers {
         }
         self.tick += 1;
         let entry = self.map.entry(id.to_string()).or_default();
-        if hash.is_empty() && !entry.hash.is_empty() {
+        if hash.is_empty() && !entry.0.is_empty() {
             return;
         }
-        if !hash.is_empty() && entry.hash != hash {
-            (entry.slots, entry.hash, entry.color) = (Default::default(), hash.into(), None);
+        if !hash.is_empty() && entry.0 != hash {
+            (entry.1, entry.0, entry.2) = (Default::default(), hash.into(), None);
         }
-        entry.color = color.or(entry.color);
-        entry.slots[slot(size)] = Some(Box::new((self.tick, image, bytes)));
+        entry.2 = color.or(entry.2);
+        entry.1[slot(size)] = Some(Box::new((self.tick, image, bytes)));
         let mut total = self.bytes();
         if total <= COVER_CAP {
             return;
@@ -117,7 +113,7 @@ impl Covers {
         let shared = |id| crop_of(id).unwrap_or(id);
         let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| shared(bare(id))).collect();
         let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
-        let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
+        let slots = entries.flat_map(|(_, entry)| &mut entry.1);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         full.sort_unstable_by_key(|(used, _)| *used);
         for (_, slot) in full {
@@ -126,7 +122,7 @@ impl Covers {
                 break;
             }
         }
-        self.map.retain(|_, e| e.slots.iter().any(Option::is_some));
+        self.map.retain(|_, e| e.1.iter().any(Option::is_some));
     }
 }
 
@@ -338,15 +334,15 @@ impl App {
             let (name, hash) = id.split_once('#').unwrap_or((id, ""));
             let mut known = "";
             if let Some(e) = covers.map.get_mut(name) {
-                if hash.is_empty() || e.hash == hash {
+                if hash.is_empty() || e.0 == hash {
                     let want = slot(*size);
-                    let fb = e.slots[want].is_none() && *size == SIZES[0];
-                    if let Some(s) = &mut e.slots[either(fb, slot(crate::api::THUMB), want)] {
+                    let fb = e.1[want].is_none() && *size == SIZES[0];
+                    if let Some(s) = &mut e.1[either(fb, slot(crate::api::THUMB), want)] {
                         s.0 = covers.tick;
                         continue;
                     }
                 }
-                known = &e.hash;
+                known = &e.0;
             }
             let key = match hash.is_empty() && !known.is_empty() {
                 true => (format!("{name}#{known}"), *size),

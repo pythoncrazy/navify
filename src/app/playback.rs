@@ -127,19 +127,15 @@ impl App {
             return batch![done, self.halt(), note];
         }
         let first = either(shuffled, 0, first);
-        batch![
-            done,
-            if held {
-                self.stop_at(first)
-            } else {
-                self.play_index(first, at)
-            }
-        ]
+        let play = match held {
+            true => self.stop_at(first),
+            false => self.play_index(first, at),
+        };
+        batch![done, play]
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
-        let last = self.queue.len().checked_sub(1)?;
-        let done = self.listen(false);
+        let (last, done) = (self.queue.len().checked_sub(1)?, self.listen(false));
         (self.queue.index, self.playing) = (i.min(last), true);
         let song = self.current_song().expect("a song at the index");
         let position = either(song.url.is_empty(), position, 0.0);
@@ -399,8 +395,10 @@ impl App {
     }
 
     pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
-        let radio = mode == 4;
-        let mode = either(mode > 0, mode, self.cfg.settings.play_mode);
+        let (radio, mode) = (
+            mode == 4,
+            either(mode > 0, mode, self.cfg.settings.play_mode),
+        );
         let shuffled = mode == 1 || self.queue.shuffled();
         let (add, next) = (matches!(mode, 2 | 3), mode == 3);
         self.menu.take_if(|_| row.is_none());
@@ -473,18 +471,14 @@ impl App {
             let (key, row) = hover.rsplit_once('#')?;
             Some((hover, key, row.parse().ok()?))
         });
-        let on_row = row.is_some();
-        let first = mode == 0 && !self.queue.shuffled();
+        let (on_row, first) = (row.is_some(), mode == 0 && !self.queue.shuffled());
         let aim = self.warm.aim.as_ref().filter(|_| first);
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
         let (songs, ..) = self.songs_of(artist.as_deref().unwrap_or(key))?;
         let kept = self.kept();
-        let song = songs
-            .iter()
-            .skip(row)
-            .find(|s| kept(s))
-            .filter(|s| s.url.is_empty())?;
+        let song = songs.iter().skip(row).find(|s| kept(s));
+        let song = song.filter(|s| s.url.is_empty())?;
         let target = Some((target.clone(), song.id.clone()));
         (self.warm.opened != target).then_some(())?;
         let track = self.track(song);

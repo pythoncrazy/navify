@@ -5,19 +5,18 @@ use rtrb::{Producer, RingBuffer};
 const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
 
-pub struct Output {
-    pub stream: cpal::Stream,
-    pub ring: Producer<f32>,
-    pub running: bool,
-    rates: Vec<(u32, u32)>,
-}
+pub struct Output(
+    pub cpal::Stream,
+    pub Producer<f32>,
+    pub bool,
+    Vec<(u32, u32)>,
+);
 
 impl Output {
     pub fn nearest_rate(&self, wanted: u32) -> u32 {
-        self.rates
-            .iter()
-            .map(|&(min, max)| wanted.clamp(min, max))
-            .min_by_key(|&rate| rate.abs_diff(wanted))
+        let rates = self.3.iter().map(|&(min, max)| wanted.clamp(min, max));
+        rates
+            .min_by_key(|r| r.abs_diff(wanted))
             .expect("supported sample rates")
     }
 
@@ -35,10 +34,7 @@ impl Output {
         let f32s = all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32);
         let best = f32s
             .inspect(|c| rates.push((c.min_sample_rate(), c.max_sample_rate())))
-            .reduce(|a, b| {
-                let better = nearest(&b).abs_diff(wanted) < nearest(&a).abs_diff(wanted);
-                if better { b } else { a }
-            })
+            .min_by_key(|c| nearest(c).abs_diff(wanted))
             .ok_or("The audio output device does not support 32-bit float stereo output.")?;
         let supported = best.with_sample_rate(nearest(&best));
         let rate = supported.sample_rate();
@@ -75,8 +71,7 @@ impl Output {
                     old.commit_all();
                 }
                 gap += period;
-                let out = &mut out[cut..];
-                let ramp = RAMP_PER_SECOND / rate as f32;
+                let (out, ramp) = (&mut out[cut..], RAMP_PER_SECOND / rate as f32);
                 let suspending = s.suspending.load(Relaxed);
                 let paused = s.paused.load(Relaxed) || suspending;
                 let mut len = out.len();
@@ -135,11 +130,6 @@ impl Output {
             },
             None,
         )?;
-        Ok(Output {
-            stream,
-            ring,
-            running: false,
-            rates,
-        })
+        Ok(Output(stream, ring, false, rates))
     }
 }

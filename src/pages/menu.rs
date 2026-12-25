@@ -157,21 +157,19 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         MenuKind::Columns => {
             let is_al = in_album(app);
             let dates = matches!(route_kind(app), "playlist" | "liked" | "songs");
-            type Toggle = fn(&mut Settings, ());
-            let defs: [(bool, &str, bool, Toggle); 6] = [
-                (!is_al, "Album", !s.hide_album, |s, _| s.hide_album ^= true),
-                (dates, "Date added", !s.hide_added, |s, _| {
-                    s.hide_added ^= true
-                }),
-                (is_al, "Plays", !s.hide_plays, |s, _| s.hide_plays ^= true),
-                (true, "Rating", s.ratings, |s, _| s.ratings ^= true),
-                (!is_al, "Plays", s.plays, |s, _| s.plays ^= true),
-                (true, "Duration", !s.hide_duration, |s, _| {
-                    s.hide_duration ^= true
-                }),
+            let col = |show: bool, label, on, f: fn(&mut Settings) -> &mut bool| {
+                let toggle = set(|s, f: fn(&mut Settings) -> &mut bool| *f(s) ^= true, f);
+                show.then(|| choice(label, None, on, '\0', toggle))
+            };
+            let rows = [
+                col(!is_al, "Album", !s.hide_album, |s| &mut s.hide_album),
+                col(dates, "Date added", !s.hide_added, |s| &mut s.hide_added),
+                col(is_al, "Plays", !s.hide_plays, |s| &mut s.hide_plays),
+                col(true, "Rating", s.ratings, |s| &mut s.ratings),
+                col(!is_al, "Plays", s.plays, |s| &mut s.plays),
+                col(true, "Duration", !s.hide_duration, |s| &mut s.hide_duration),
             ];
-            let opt = |(_, l, on, f)| choice(l, None, on, '\0', set(f, ()));
-            let rows = defs.into_iter().filter(|r| r.0).map(opt).collect();
+            let rows = rows.into_iter().flatten().collect();
             return choices([("Columns", rows)], 160.0, 48.0);
         }
         MenuKind::Song(s, _) if level == RATE && s.len() == 1 => {
@@ -250,9 +248,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         match &menu.kind {
             MenuKind::User => {
                 items.push(item(icon::EXTERNAL, "Account", task(App::open_account)));
-                let nav = pairs! {
-                    "Profile" => "profile", "Recents" => "albums:recent", "Settings" => "settings"
-                };
+                let nav = pairs! { "Profile" => "profile", "Recents" => "albums:recent", "Settings" => "settings" };
                 items.extend(nav.map(|(l, r)| item(None, l, Message::Nav(r.into()))));
                 let servers = app.cfg.servers.iter();
                 for s in servers.filter(|s| app.cfg.active.as_ref() != Some(&s.id)) {
@@ -290,9 +286,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 }
             }
             MenuKind::Album(a) => {
-                let st = pairs! {
-                    icon::SAVE => "Add to Your Library", icon::SAVED => "Remove from Your Library"
-                };
+                let st = pairs! { icon::SAVE => "Add to Your Library", icon::SAVED => "Remove from Your Library" };
                 let route = format!("album:{}", a.id);
                 items.extend([star(ALBUM, &a.id, a.starred, st), qpage(route)]);
                 if !a.artist_id.is_empty() {

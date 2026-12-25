@@ -16,13 +16,12 @@ macro_rules! stored {
             "album" => $m!(AlbumPage, p => p.1),
             "playlist" => $m!(PlaylistPage, p => p.1),
             "artist" => $m!(ArtistPage, p => p.1),
-            "top" => $m!(Vec<Song>),
+            "top" | "radio" => $m!(Vec<Song>, v => v),
             "info" => $m!(Info),
             "lists" => $m!(Lists),
             "lyrics" => $m!(Vec<crate::api::Lyrics>),
             "folders" => $m!(Vec<Artist>, v => v),
             "folder" => $m!((String, Vec<Song>), p => p.1),
-            "radio" => $m!(Vec<Song>, v => v),
             _ => None,
         }
     };
@@ -42,10 +41,8 @@ fn inflate(name: &str, magic: Option<&[u8]>) -> Option<(Vec<u8>, bool)> {
     let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
     let rest = magic.and_then(|m| raw.strip_prefix(m));
     let mut out = Vec::new();
-    let body = rest.unwrap_or(&raw);
-    flate2::read::DeflateDecoder::new(body)
-        .read_to_end(&mut out)
-        .ok()?;
+    let mut dec = flate2::read::DeflateDecoder::new(rest.unwrap_or(&raw));
+    dec.read_to_end(&mut out).ok()?;
     Some((out, rest.is_some()))
 }
 
@@ -329,7 +326,6 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
             }};
         }
         let page = stored!(key, read)?;
-        drop(raw);
         Some((key, CachedPage::new(page, true)))
     });
     Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
@@ -344,14 +340,10 @@ impl App {
         prefix: &'static [u8],
         body: impl FnOnce(String, &mut Enc) -> anyhow::Result<()> + Send + 'static,
     ) -> Effect {
-        use flate2::Compression;
+        use flate2::Compression as C;
         let server = self.session.as_ref()?.server.id.clone();
         let n = SAVES.fetch_add(1, Relaxed);
-        let level = either(
-            prefix.is_empty(),
-            Compression::default(),
-            Compression::fast(),
-        );
+        let level = either(prefix.is_empty(), C::default(), C::fast());
         let save = move || {
             let mut enc = Enc::new(prefix.to_vec(), level);
             body(server, &mut enc)?;
@@ -363,11 +355,10 @@ impl App {
     }
 
     pub(super) fn save_index(&self, v: u32, scan: String, data: Arc<Trio>) -> Effect {
-        use std::io::Write;
         self.save_cache("index", INDEX_MAGIC, move |server, enc| {
             let raw = encode_index(&server, v, &scan, &data);
             drop(data);
-            enc.write_all(&raw)?;
+            std::io::Write::write_all(enc, &raw)?;
             drop(raw);
             crate::api::trim();
             Ok(())

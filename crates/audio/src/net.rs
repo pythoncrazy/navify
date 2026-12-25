@@ -64,11 +64,7 @@ impl Buffer {
 }
 
 #[derive(Default)]
-pub struct Net {
-    buffer: Mutex<Buffer>,
-    arrived: Notify,
-    moved: Notify,
-}
+pub struct Net(Mutex<Buffer>, Notify, Notify);
 
 impl Net {
     pub fn new(ahead: u64) -> Arc<Net> {
@@ -79,12 +75,12 @@ impl Net {
     }
 
     pub fn buffer(&self) -> MutexGuard<'_, Buffer> {
-        self.buffer.lock().expect("net lock")
+        self.0.lock().expect("net lock")
     }
 
     pub fn load_full(&self) {
         if replace(&mut self.buffer().ahead, AHEAD) != AHEAD {
-            self.moved.notify_one();
+            self.2.notify_one();
         }
     }
 
@@ -93,7 +89,7 @@ impl Net {
             if let Some(value) = ready(&mut self.buffer()) {
                 return value;
             }
-            self.moved.notified().await;
+            self.2.notified().await;
         }
     }
 }
@@ -175,12 +171,10 @@ impl Remote {
             || head.starts_with(b"OggS")
             || head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
         let mut buffer = self.net.buffer();
-        let Some(len) = buffer
+        let len = buffer
             .len
-            .filter(|&len| reads_end && len > 2 * TAIL && buffer.end() < len)
-        else {
-            return;
-        };
+            .filter(|&l| reads_end && l > 2 * TAIL && buffer.end() < l);
+        let Some(len) = len else { return };
         buffer.tail = Some(Vec::new());
         let remote = self.clone();
         tasks.spawn(async move {
@@ -193,7 +187,7 @@ impl Remote {
                 tail = Some(body.to_vec());
             }
             remote.net.buffer().tail = tail;
-            remote.net.arrived.notify_one();
+            remote.net.1.notify_one();
         });
     }
 
@@ -210,7 +204,7 @@ impl Remote {
             }
             (b.refill_below, b.byte_rate) = ((left / 2).max(RETRY), 0.0);
         }
-        self.net.arrived.notify_one();
+        self.net.1.notify_one();
     }
 
     async fn download(&self, first: Option<Response>) -> Result<(), String> {
@@ -280,7 +274,7 @@ impl Remote {
                     b.start += old;
                 }
                 b.refill_below = AHEAD;
-                self.net.arrived.notify_one();
+                self.net.1.notify_one();
                 if b.len.is_some() && b.end() > b.wanted.saturating_add(b.ahead) {
                     break;
                 }
@@ -339,7 +333,7 @@ impl Read for Http {
                 let n = ready.read(out)?;
                 let end = b.end();
                 if !in_tail && end - pos < b.ahead / 2 && b.len.is_none_or(|l| end < l) {
-                    self.net.moved.notify_one();
+                    self.net.2.notify_one();
                 }
                 self.pos += n as u64;
                 return Ok(n);
@@ -354,10 +348,10 @@ impl Read for Http {
                 let est = b.byte_rate * b.latency + (64 << 10) as f64;
                 let near = if b.byte_rate > 0.0 { est } else { 16384.0 };
                 b.jump |= b.len.is_some() && pos.wrapping_sub(b.end()) as f64 > near;
-                self.net.moved.notify_one();
+                self.net.2.notify_one();
             }
             drop(buffer);
-            wait(self.net.arrived.notified())?;
+            wait(self.net.1.notified())?;
             buffer = self.net.buffer();
         }
     }

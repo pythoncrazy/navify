@@ -8,11 +8,7 @@ const LEFT_SIDE: u8 = 8;
 const SIDE_RIGHT: u8 = 9;
 const MID_SIDE: u8 = 10;
 
-pub struct Flac {
-    http: Http,
-    head: Vec<u8>,
-    pub points: Vec<(u64, f64)>,
-}
+pub struct Flac(Http, Vec<u8>, pub Vec<(u64, f64)>);
 
 impl Flac {
     pub fn new(http: Http, demux: Box<dyn FormatReader>) -> Option<Flac> {
@@ -20,8 +16,10 @@ impl Flac {
         let params = track.codec_params.as_ref()?.audio()?;
         let info = params.extra_data.as_deref()?;
         let head = [b"fLaC\x80\0\0\x22".as_slice(), info].concat();
-        let frames = track.num_frames.unwrap_or(0) as f64;
-        let start = demux.into_inner().pos();
+        let (frames, start) = (
+            track.num_frames.unwrap_or(0) as f64,
+            demux.into_inner().pos(),
+        );
         let mut points = vec![(start, 0.0)];
         let buffer = http.net.buffer();
         let end = buffer.len?;
@@ -44,21 +42,21 @@ impl Flac {
         }
         points.push((end, frames));
         drop(buffer);
-        Some(Flac { http, head, points })
+        Some(Flac(http, head, points))
     }
 
     pub fn open(&self, pos: u64) -> Result<Box<dyn FormatReader>, Error> {
-        let mut http = self.http.clone();
+        let mut http = self.0.clone();
         http.pos = pos;
-        let source = ReadOnlySource::new(Cursor::new(self.head.clone()).chain(http));
+        let source = ReadOnlySource::new(Cursor::new(self.1.clone()).chain(http));
         let stream = MediaSourceStream::new(Box::new(source), Default::default());
         Ok(Box::new(FlacReader::try_new(stream, Default::default())?))
     }
 
     pub fn seek(&self, target: f64) -> Result<(Box<dyn FormatReader>, f64), Error> {
-        let inner = &self.points[1..self.points.len() - 1];
+        let inner = &self.2[1..self.2.len() - 1];
         let next = 1 + inner.partition_point(|p| p.1 <= target);
-        let (low, (end, frames)) = (self.points[next - 1], self.points[next]);
+        let (low, (end, frames)) = (self.2[next - 1], self.2[next]);
         let probe = |pos, _| match self.open(pos).and_then(|mut demux| demux.next_packet()) {
             Ok(packet) => {
                 Ok(packet.map(|p| (p.pts.get() as f64, p.pts.saturating_add(p.dur).get() as f64)))
@@ -134,8 +132,7 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
         32..=63 => {
             let order = (kind - 31) as usize;
             check(order <= frames)?;
-            let out = read(bits, order, width)?;
-            let prec = bits.read_bits_leq32(4)? + 1;
+            let (out, prec) = (read(bits, order, width)?, bits.read_bits_leq32(4)? + 1);
             let shift = bits.read_bits_leq32_signed(5)?;
             check(prec <= 15 && shift >= 0)?;
             (out, Some((read(bits, order, prec)?, shift as u32)))
@@ -161,11 +158,9 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
                         (word >> 1) as i64 ^ -((word & 1) as i64)
                     }
                 };
-                let guess = out
-                    .iter()
-                    .rev()
-                    .zip(&weights)
-                    .try_fold(0i64, |acc, (&s, &w)| s.checked_mul(w)?.checked_add(acc));
+                let mut pairs = out.iter().rev().zip(&weights);
+                let guess =
+                    pairs.try_fold(0i64, |acc, (&s, &w)| s.checked_mul(w)?.checked_add(acc));
                 let sample = guess.and_then(|g| (g >> shift).checked_add(rest));
                 let sample = sample.ok_or(ErrorKind::InvalidData)?;
                 check(sample.unsigned_abs() >> width == 0)?;

@@ -47,7 +47,32 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
     let login = async move { (Session::login(&url, &user, &pass).await, pass) };
     Task::perform(login, move |(result, pass)| {
         let result = result.map_err(|e| e.to_string());
-        task(move |a| a.logged_in(turn, pass.clone(), result.clone()))
+        task(move |a| {
+            (a.login.busy && turn == LOGINS.load(Relaxed)).then_some(())?;
+            let mut s = match result.clone() {
+                Ok(s) => s,
+                Err(e) => {
+                    (a.login.busy, a.login.error) = (false, e);
+                    return None;
+                }
+            };
+            let srv = &mut s.server;
+            let same = |o: &&Server| o.url == srv.url && o.user.eq_ignore_ascii_case(&srv.user);
+            if let Some(old) = a.cfg.servers.iter().find(same) {
+                srv.id.clone_from(&old.id);
+            }
+            let (id, pass) = (s.server.id.clone(), pass.clone());
+            let password = match std::mem::take(&mut a.login).remember {
+                true => blocking("", move || config::remember(&id, &pass)),
+                false => blocking("", move || config::forget(&id)),
+            };
+            let reset = a.session.is_some().then(|| a.reset()).flatten();
+            a.cfg.servers.retain(|old| old.id != s.server.id);
+            a.cfg.servers.push(s.server.clone());
+            a.cfg.active = Some(s.server.id.clone());
+            a.session = Some(s);
+            batch![reset, a.persist(), a.open_session(), password]
+        })
     })
 }
 
@@ -95,33 +120,6 @@ impl App {
         }
         (l.busy, l.error) = (true, String::new());
         Some(login(l.url.clone(), l.user.clone(), l.pass.clone()))
-    }
-
-    fn logged_in(&mut self, turn: u32, pass: String, result: Result<Session, String>) -> Effect {
-        (self.login.busy && turn == LOGINS.load(Relaxed)).then_some(())?;
-        let mut s = match result {
-            Ok(s) => s,
-            Err(e) => {
-                (self.login.busy, self.login.error) = (false, e);
-                return None;
-            }
-        };
-        let srv = &mut s.server;
-        let same = |o: &&Server| o.url == srv.url && o.user.eq_ignore_ascii_case(&srv.user);
-        if let Some(old) = self.cfg.servers.iter().find(same) {
-            srv.id.clone_from(&old.id);
-        }
-        let id = s.server.id.clone();
-        let password = match std::mem::take(&mut self.login).remember {
-            true => blocking("", move || config::remember(&id, &pass)),
-            false => blocking("", move || config::forget(&id)),
-        };
-        let reset = self.session.is_some().then(|| self.reset()).flatten();
-        self.cfg.servers.retain(|old| old.id != s.server.id);
-        self.cfg.servers.push(s.server.clone());
-        self.cfg.active = Some(s.server.id.clone());
-        self.session = Some(s);
-        batch![reset, self.persist(), self.open_session(), password]
     }
 
     pub(super) fn open_session(&mut self) -> Effect {
