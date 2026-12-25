@@ -1,11 +1,5 @@
-[build]
-rustc-wrapper = "sccache"
-
 [env]
 ICED_TEST_BACKEND = "tiny-skia"
-
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
-rustflags = ["-C", "link-arg=-fuse-ld=mold", "-C", "link-arg=-Wl,-z,pack-relative-relocs"]
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"

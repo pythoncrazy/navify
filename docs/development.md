@@ -1,7 +1,10 @@
 # Develop Navify
 
 Install the [build dependencies](../README.md#build-from-source). Use `cargo run` for development or `cargo run --release` to test the optimized build.
-The [Cargo configuration](../.cargo/config.toml) uses sccache, mold on Linux, and rust-lld on Windows.
+The [Cargo configuration](../.cargo/config.toml) uses `tiny-skia` for UI tests and `rust-lld` on Windows.
+
+For faster local builds, you can install `sccache` (`cargo install --locked sccache`) and set `RUSTC_WRAPPER=sccache`.
+On Linux, you can also install `mold` and set `RUSTFLAGS="-C link-arg=-fuse-ld=mold"`.
 
 ## Checks
 

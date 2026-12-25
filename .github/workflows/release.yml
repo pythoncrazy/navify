@@ -32,7 +32,10 @@ jobs:
             formats: dmg
     env:
       APPIMAGE_EXTRACT_AND_RUN: 1
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
+      RUSTFLAGS: ${{ startsWith(matrix.os, 'ubuntu') && '-C link-arg=-fuse-ld=mold' || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -42,6 +45,7 @@ jobs:
         with:
           version: v0.18.0
       - uses: rui314/setup-mold@10ca16bf91dc22e05ebdc935cad9c75ea248f621
+        if: runner.os == 'Linux'
         with:
           mold-version: 3.0.0
           make-default: false
@@ -57,9 +61,25 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(cargo pkgid | sed 's/.*[#@]//')"
       - run: cargo install --locked cargo-packager@0.11.8
       - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          ./target/${{ matrix.target }}/release/navify --version
+          syms=$(readelf -V "target/${{ matrix.target }}/release/navify")
+          ! grep -q GLIBC_ABI_DT_RELR <<< "$syms"
       - run: cargo packager --release --target ${{ matrix.target }} -f ${{ matrix.formats }} -o dist
-      - if: runner.os == 'Linux'
-        run: mv dist/PKGBUILD dist/PKGBUILD-${{ matrix.target }}
+      - name: Patch and verify PKGBUILD
+        if: runner.os == 'Linux'
+        run: |
+          grep -qF 'cp -r "${srcdir}"/* "${pkgdir}"/' dist/PKGBUILD
+          sed -i \
+            -e 's|cp -r "${srcdir}"/\* "${pkgdir}"/|cp -r "${srcdir}/usr" "${pkgdir}/"|' \
+            -e "/^arch=/a license=('GPL-3.0-or-later')" \
+            dist/PKGBUILD
+          grep -qF 'cp -r "${srcdir}/usr" "${pkgdir}/"' dist/PKGBUILD
+          grep -qF "license=('GPL-3.0-or-later')" dist/PKGBUILD
+          bash -n dist/PKGBUILD
+          mv dist/PKGBUILD dist/PKGBUILD-${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
