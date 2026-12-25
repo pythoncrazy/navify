@@ -25,6 +25,7 @@ Navify 0.1.0 is a draft. [Build from source](#build-from-source) if [Releases](h
 | macOS | `.dmg` for Apple silicon (aarch64) or Intel (x64) | Open the disk image. Drag Navify to Applications. |
 
 The Windows and macOS packages have no signature. Check your file against `SHA256SUMS` in the release.
+On macOS, Gatekeeper blocks applications with no signature. Run `xattr -dr com.apple.quarantine /Applications/Navify.app` in Terminal to allow Navify.
 
 Open Navify. Enter your server address, username, and password. Select **Log In**.
 If you select **Remember password**, Navify stores the password in your system keyring.
@@ -34,8 +35,11 @@ If you select **Remember password**, Navify stores the password in your system k
 Navify needs ALSA and D-Bus. It uses Wayland when available.
 On X11 without DRI3, Navify selects software rendering unless you specify a renderer.
 
+AppImage files need FUSE (`libfuse2` on Debian or Ubuntu, `fuse2` on Arch Linux, `fuse-libs` on Fedora).
+If FUSE is not installed, run the file with `--appimage-extract-and-run`.
+
 For background playback, enable the system tray in **Settings**. GNOME needs the AppIndicator extension.
-Run the AppImage with `--install` to add Navify to the applications menu.
+Run the AppImage with `--install` to add Navify to the applications menu. Run it with `--uninstall` to remove the entry and icons.
 
 ## Keyboard shortcuts
 
@@ -68,20 +72,21 @@ They exclude installer tools, file system overhead, and user data. One MB is 1,0
 
 ## Build from source
 
-Install [Rust 1.92 or later](https://rustup.rs/). On Linux, install the build dependencies first:
+Install [Rust 1.92 or later](https://rustup.rs/). Install the build dependencies for your system first:
 
-- Debian or Ubuntu: `sudo apt install libasound2-dev libdbus-1-dev pkg-config mold`
-- Arch Linux: `sudo pacman -S alsa-lib dbus pkgconf mold`
+- Debian or Ubuntu: `sudo apt install build-essential libasound2-dev libdbus-1-dev pkg-config`
+- Arch Linux: `sudo pacman -S base-devel alsa-lib dbus pkgconf`
+- Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel dbus-devel`
+- Windows: install the Visual Studio C++ Build Tools (Desktop development with C++).
 
 Run these commands from the repository root:
 
 ```sh
-cargo install --locked sccache
 cargo install --locked --path .
 navify
 ```
 
-On Linux, `navify --install` adds the menu entry and icons. See the [development guide](docs/development.md) for tests and packaging.
+On Linux, `navify --install` adds the menu entry and icons, and `navify --uninstall` removes them. See the [development guide](docs/development.md) for tests and packaging.
 
 ## License and credits
 

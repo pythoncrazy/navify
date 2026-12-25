@@ -20,16 +20,23 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+publish = false
 description = "A Spotify-style desktop client for Navidrome and OpenSubsonic servers"
 repository = "https://github.com/pythoncrazy/navify"
 
 [package.metadata.packager]
 product-name = "Navify"
 identifier = "io.github.pythoncrazy.navify"
+authors = ["Pinak Paliwal <37413746+pythoncrazy@users.noreply.github.com>"]
+publisher = "Pinak Paliwal"
+homepage = "https://github.com/pythoncrazy/navify"
+long-description = "Play music from your Navidrome or OpenSubsonic server with gapless playback, crossfade, ReplayGain, synced lyrics, and system media controls."
+copyright = "Copyright (c) 2026 Pinak Paliwal"
 category = "Music"
 license-file = "LICENSE"
 binaries = [{ path = "navify", main = true }]
 icons = [
+    "assets/icons/hicolor/16x16/apps/navify.png",
     "assets/icons/hicolor/32x32/apps/navify.png",
     "assets/icons/hicolor/128x128/apps/navify.png",
     "assets/icons/hicolor/256x256/apps/navify.png",
@@ -51,6 +58,9 @@ depends = [
 desktop-template = "assets/navify.desktop"
 section = "sound"
 
+[package.metadata.packager.deb.files]
+"assets/navify.svg" = "usr/share/icons/hicolor/scalable/apps/navify.svg"
+
 [package.metadata.packager.pacman]
 depends = [
     "alsa-lib",
@@ -63,8 +73,19 @@ depends = [
     "wayland",
 ]
 
+[package.metadata.packager.pacman.files]
+"assets/navify.svg" = "usr/share/icons/hicolor/scalable/apps/navify.svg"
+"LICENSE" = "usr/share/licenses/navify/LICENSE"
+
+[package.metadata.packager.appimage]
+excluded-libraries = ["libdbus-1.so.3"]
+
+[package.metadata.packager.appimage.files]
+"assets/navify.svg" = "usr/share/icons/hicolor/scalable/apps/navify.svg"
+
 [package.metadata.packager.nsis]
 installer-icon = "assets/navify.ico"
+appdata-paths = ["$APPDATA/navify", "$LOCALAPPDATA/navify"]
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
