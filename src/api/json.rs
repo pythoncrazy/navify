@@ -38,10 +38,16 @@ fn normalize(value: &mut Value) {
                 map.insert("artists".into(), json!([{"id": id, "name": name}]));
             }
             (Some(Value::Array(all)), Some(artist)) if all.len() > 1 => {
-                let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
-                let seps = ["/", " / ", "; ", ";", " \u{2022} "];
-                if seps.iter().any(|s| names.join(s) == artist) {
-                    map.insert("artist".into(), names.join(", ").into());
+                let names = || all.iter().filter_map(|a| a["name"].as_str());
+                let same = |sep| {
+                    names().enumerate().try_fold(artist, |r, (i, n)| match i {
+                        0 => r.strip_prefix(n),
+                        _ => r.strip_prefix(sep)?.strip_prefix(n),
+                    }) == Some("")
+                };
+                if ["/", " / ", "; ", ";", " \u{2022} "].into_iter().any(same) {
+                    let joined = names().collect::<Vec<_>>().join(", ");
+                    map.insert("artist".into(), joined.into());
                 }
             }
             _ => {}
@@ -119,8 +125,7 @@ pub(super) fn check_status(response: &Value) -> Result<()> {
     if response["status"] != "failed" {
         return Ok(());
     }
-    let error = &response["error"];
-    let code = &error["code"];
+    let (error, code) = (&response["error"], &response["error"]["code"]);
     let message = match code.as_u64() {
         Some(40) => "Wrong username or password.",
         Some(41) => "The server does not allow token authentication.",
@@ -151,8 +156,7 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
     type Value = ();
 
     fn expecting(&self, f: &mut Formatter) -> std::fmt::Result {
-        let kind = ["an object", "a list"][usize::from(self.0.is_empty())];
-        f.write_str(kind)
+        f.write_str(["an object", "a list"][usize::from(self.0.is_empty())])
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
@@ -180,10 +184,9 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
     }
 
     fn visit_unit<E: Error>(self) -> Result<(), E> {
-        if self.0.len() < 2 {
-            return Ok(());
-        }
-        Err(E::custom("Expected a server response."))
+        (self.0.len() < 2)
+            .then_some(())
+            .ok_or_else(|| E::custom("Expected a server response."))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {

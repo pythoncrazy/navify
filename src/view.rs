@@ -372,21 +372,21 @@ pub fn find_box<'a>(
     let Some(find) = either(lib, &app.search.library, &app.search.page) else {
         return closed(set(Some(String::new()), true));
     };
-    let color = either(lib, CHIP, ELEVATED);
-    let style = theme::input([color; 2], [color; 2], [0.0; 2], 4.0);
-    let pad = either(lib, Padding::new(7.0).left(32), Padding::new(8.0).left(12)).right(28);
-    let field = text_input(hint, find).id(id).on_submit(Message::Noop);
-    let field = field.on_input(move |t| set(Some(t), false)).size(14);
-    let field = field.style(style).padding(pad);
     let close = right_center(icon_btn(icon::X, 14.0, set(None, false)));
-    if lib {
-        let field = field.width(Fill).line_height(theme::line_height(18.0));
-        let search = tool_btn(icon(icon::SEARCH, 20.0), set(None, false));
-        let box_ = container(stack![field, search, close]);
-        return box_.max_width(width).into();
+    let input = move |t| set(Some(t), false);
+    if !lib {
+        let pad = Padding::new(8.0).left(12).right(28);
+        let f = find_field(hint, find, ELEVATED, 4.0).id(id).on_input(input);
+        let box_ = stack![f.padding(pad).width(width), close];
+        return box_.width(width).into();
     }
-    let box_ = stack![field.icon(glass(16.0)).width(width), close];
-    box_.width(width).into()
+    let style = theme::input([CHIP; 2], [CHIP; 2], [0.0; 2], 4.0);
+    let pad = Padding::new(7.0).left(32).right(28);
+    let f = text_input(hint, find).id(id).on_submit(Message::Noop);
+    let f = f.on_input(input).size(14).style(style).padding(pad);
+    let f = f.width(Fill).line_height(theme::line_height(18.0));
+    let search = tool_btn(icon(icon::SEARCH, 20.0), set(None, false));
+    container(stack![f, search, close]).max_width(width).into()
 }
 
 fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
@@ -411,11 +411,8 @@ fn search_bar(app: &App) -> El<'_> {
     let clear = task(|a| a.search(String::new()));
     let click = either(empty && !is_open, open.clone(), Message::Noop);
     let clear_btn = (!empty).then(|| {
-        tip(
-            link_btn(icon(icon::X, 28.0), SUB, clear.clone()),
-            "Clear",
-            Bottom,
-        )
+        let x = link_btn(icon(icon::X, 28.0), SUB, clear.clone());
+        tip(x, "Clear", Bottom)
     });
     let on = app.route == "search" && empty;
     let (glyph, color) = either(on, (icon::BROWSE_ON, TEXT), (icon::BROWSE, SUB));
@@ -480,16 +477,16 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let y = either(menu.y + height > max_y, above, menu.y);
     let x = x.min(max_x - width).max(GAP);
     let y = y.min(max_y - height).max(GAP);
+    let place = |el, x, y| container(shield(el, Message::Noop)).padding(padding::top(y).left(x));
     let submenu = (menu.sub > 0).then(|| {
         let (sub, size) = fit(pages::menu(app, menu, menu.sub, room));
         let fits = x + width + size.width + 4.0 <= vw;
-        let left = x + either(fits, width - 4.0, 4.0 - size.width);
+        let left = (x + either(fits, width - 4.0, 4.0 - size.width)).max(GAP);
         let top = (y + menu.sub_y).min(max_y - size.height).max(GAP);
-        container(shield(sub, Message::Noop)).padding(padding::top(top).left(left.max(GAP)))
+        place(sub, left, top)
     });
-    let panel = container(shield(panel, Message::Noop)).padding(padding::top(y).left(x));
     let back = shield(theme::block(Fill, Fill, CLEAR, 0.0), Message::MenuClose);
-    stack![back, panel, submenu].into()
+    stack![back, place(panel, x, y), submenu].into()
 }
 
 fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
@@ -575,10 +572,8 @@ pub fn view(app: &App) -> El<'_> {
     }
     let black = |bar| container(bar).style(fill(BG, 0.0));
     let player = container(player::player_bar(app)).padding(padding::top(2));
-    let window = down![0;
-        black(top_bar(app)), panels(app).height(Fill),
-        black(player.center_y(PLAYER_BAR).into())
-    ];
+    let player = player.center_y(PLAYER_BAR).into();
+    let window = down![0; black(top_bar(app)), panels(app).height(Fill), black(player)];
     let corners = |width: f32| {
         let c = |n: usize| image(CORNERS[n].clone()).width(8).height(8);
         let pair = |l, r| row![c(l), horizontal(), c(r)];

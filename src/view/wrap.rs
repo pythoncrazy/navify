@@ -3,17 +3,14 @@ use super::{El, GLOW, Message, fmt_dur};
 use crate::api::PARAGRAPHS;
 use crate::app::{ANCHOR, App, DOWN, PICKED, SHIFT, bits, cursor, point, task};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
-use iced::advanced::clipboard::Kind;
 use iced::advanced::image::{Handle, Image, Renderer as _};
-use iced::advanced::layout::{Limits, Node};
-use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::text::{self, Renderer as _};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, operation::Focusable, tree};
-use iced::advanced::{Clipboard, Layout, Renderer as _, overlay};
+use iced::advanced::{Clipboard, Layout, Renderer as _, clipboard, layout, overlay, renderer};
 use iced::font::Weight::Medium;
 use iced::keyboard::{Event::KeyPressed, Key, key::Named};
-use iced::mouse::Event::{ButtonPressed, ButtonReleased, CursorMoved};
-use iced::mouse::{Button, Cursor, Interaction};
+use iced::mouse::{Button, Cursor, Event::*, Interaction};
+use iced::widget::Space;
 use iced::window::Event::RedrawRequested;
 use iced::{Border, Color, Event, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 use iced::{Transformation, Vector, border, color};
@@ -77,9 +74,7 @@ impl State {
             Event::Window(RedrawRequested(now)) => {
                 let old = std::mem::replace(&mut self.scroll_y, scroll_y);
                 let moved = (scroll_y - old).abs() > 1e-3;
-                if moved {
-                    self.due = Some(*now + Duration::from_millis(80));
-                }
+                self.due = moved.then(|| *now + Duration::from_millis(80)).or(self.due);
                 if let Some(due) = self.due.filter(|due| due > now) {
                     shell.request_redraw_at(due);
                     return !moved || std::mem::replace(&mut self.scrolls, true);
@@ -101,9 +96,8 @@ impl State {
             };
             *ANCHOR.lock().expect("the anchor lock") = area + shift;
         }
-        let leave = click || key(Named::Escape);
         let submit = enter && !shell.is_event_captured();
-        if !self.focused || !leave && !submit {
+        if !self.focused || !(click || key(Named::Escape) || submit) {
             return false;
         }
         self.focused = submit;
@@ -115,15 +109,13 @@ impl State {
     }
 }
 
-struct Flat<'a>(&'a mut dyn Clipboard, bool);
+struct Flat<'a>(&'a mut dyn Clipboard);
 
 impl Clipboard for Flat<'_> {
-    fn read(&self, kind: Kind) -> Option<String> {
-        let text = self.0.read(kind)?;
-        let flat = self.1.then(|| text.replace(PARAGRAPHS, " "));
-        Some(flat.unwrap_or(text))
+    fn read(&self, kind: clipboard::Kind) -> Option<String> {
+        self.0.read(kind).map(|t| t.replace(PARAGRAPHS, " "))
     }
-    fn write(&mut self, kind: Kind, contents: String) {
+    fn write(&mut self, kind: clipboard::Kind, contents: String) {
         self.0.write(kind, contents);
     }
 }
@@ -132,8 +124,12 @@ fn eased(risen: f32) -> f32 {
     risen * risen * (3.0 - 2.0 * risen)
 }
 
+fn blank<'a>() -> El<'a> {
+    Space::new().width(Length::Fill).height(Length::Fill).into()
+}
+
 fn fill(renderer: &mut Renderer, bounds: Rectangle, border: Border, color: Color) {
-    let mut quad = Quad::default();
+    let mut quad = renderer::Quad::default();
     (quad.bounds, quad.border) = (bounds, border);
     renderer.fill_quad(quad, color);
 }
@@ -146,12 +142,12 @@ fn draw_bands(renderer: &mut Renderer, stops: &[(f32, Color)], area: Rectangle, 
         let end = stops.iter().position(|s| s.0 >= at);
         let end = end.unwrap_or(stops.len() - 1);
         let ((from, a), (to, b)) = (stops[end.saturating_sub(1)], stops[end]);
-        let part = (at - from) / (to - from);
-        let part = either(part.is_nan(), 1.0, part.clamp(0.0, 1.0));
+        let part = ((at - from) / (to - from)).clamp(0.0, 1.0);
+        let part = either(part.is_nan(), 1.0, part);
         let mix = |a: f32, b: f32| a + (b - a) * part;
         let color = Color::from_rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a));
-        let size = Size::new(area.width, edge(n + 1.0) - edge(n));
-        let bounds = Rectangle::new(Point::new(area.x, edge(n)), size);
+        let (y, h) = (edge(n), edge(n + 1.0) - edge(n));
+        let bounds = Rectangle::new(Point::new(area.x, y), Size::new(area.width, h));
         if bounds.intersects(view) && color.a > 0.0 {
             fill(renderer, bounds, Border::default(), color);
         }
@@ -191,28 +187,25 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
     }
-    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+    fn layout(&mut self, tree: &mut Tree, r: &Renderer, limits: &layout::Limits) -> layout::Node {
         if let Mode::Rise(build, _) = &self.mode {
             let risen = tree.state.downcast_ref::<State>().risen;
             self.content = if risen > 0.0 {
                 build(eased(risen))
             } else {
-                iced::widget::Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
+                blank()
             };
             tree.diff_children(std::slice::from_ref(&self.content));
         }
         let content = self.content.as_widget_mut();
-        content.layout(&mut tree.children[0], renderer, limits)
+        content.layout(&mut tree.children[0], r, limits)
     }
     fn draw(
         &self,
         tree: &Tree,
         renderer: &mut Renderer,
         theme: &Theme,
-        style: &Style,
+        style: &renderer::Style,
         layout: Layout,
         cursor: Cursor,
         view: &Rectangle,
@@ -335,7 +328,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         tree: &mut Tree,
         event: &Event,
         layout: Layout,
-        cursor: Cursor,
+        mut cursor: Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell,
@@ -346,17 +339,15 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             Event::Window(RedrawRequested(now)) => Some(*now),
             _ => None,
         };
-        let hidden_rise =
-            matches!(self.mode, Mode::Rise(..)) && tree.state.downcast_ref::<State>().risen == 0.0;
-        let limits = Limits::new(bounds.size(), bounds.size());
+        let limits = layout::Limits::new(bounds.size(), bounds.size());
         let state = tree.state.downcast_mut::<State>();
+        let mut outer = None;
         match (&mut self.mode, frame) {
             (Mode::Live(clock, build, true, shown), Some(now)) => {
                 let pos = clock();
                 shell.request_redraw_at(now + Duration::from_secs_f32(pos.floor() + 1.15 - pos));
                 if pos.floor() != shown.floor() {
-                    *shown = pos;
-                    self.content = build(*shown);
+                    (*shown, self.content) = (pos, build(pos));
                     tree.diff_children(std::slice::from_ref(&self.content));
                     self.layout(tree, renderer, &limits);
                 }
@@ -367,52 +358,37 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     shell.request_redraw();
                 }
             }
-            (Mode::Rise(_, shown), _) => {
+            (Mode::Rise(_, shown), frame) => {
+                let (was_hidden, mut risen) = (state.risen == 0.0, state.risen);
                 let goal = f32::from(*shown || cursor.is_over(bounds));
                 match frame {
-                    _ if state.risen == goal => state.last_frame = None,
+                    _ if risen == goal => state.last_frame = None,
                     None => shell.request_redraw(),
                     Some(now) => {
-                        let was_hidden = state.risen == 0.0;
-                        let step = state.last_frame.map_or(FRAME, |last| now - last);
-                        let step = step.as_secs_f32() / RISE_SECS;
-                        state.risen += (goal - state.risen).clamp(-step, step);
-                        if state.risen != goal {
-                            state.last_frame = Some(now);
+                        let step = state.last_frame.map_or(FRAME, |t| now - t);
+                        let dt = step.as_secs_f32() / RISE_SECS;
+                        risen += (goal - risen).clamp(-dt, dt);
+                        state.risen = risen;
+                        state.last_frame = (risen != goal).then(|| {
                             shell.request_redraw_at(now + FRAME);
-                        } else {
-                            state.last_frame = None;
-                        }
+                            now
+                        });
                         if was_hidden {
                             shell.invalidate_layout();
                             shell.request_redraw();
-                        } else if state.risen == 0.0 {
-                            self.content = iced::widget::Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .into();
+                        } else if risen == 0.0 {
+                            self.content = blank();
                             tree.diff_children(std::slice::from_ref(&self.content));
                         } else {
                             self.layout(tree, renderer, &limits);
                         }
                     }
                 }
+                if was_hidden || risen == 0.0 {
+                    return;
+                }
             }
-            _ => {}
-        }
-        let mut flat = Flat(clipboard, matches!(self.mode, Mode::Root(..)));
-        let mut child = Child {
-            widget: self.content.as_widget_mut(),
-            tree: &mut tree.children[0],
-            layout,
-            renderer,
-            clipboard: &mut flat,
-            view,
-        };
-        let state = tree.state.downcast_mut::<State>();
-        match &mut self.mode {
-            Mode::Rise(..) if hidden_rise || state.risen == 0.0 => {}
-            Mode::Root(smooth, lyric_line, load_covers) => {
+            (Mode::Root(smooth, lyric_line, load_covers), _) => {
                 if frame.is_some() && std::mem::take(load_covers) {
                     shell.publish(task(App::show_covers));
                 }
@@ -424,47 +400,52 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     ..
                 }) = &mut event
                 {
-                    let held = m.command() != m.alt();
-                    let shortcut = held && !(cfg!(target_os = "macos") && m.alt());
-                    if matches!(key, Key::Character(_)) && shortcut {
+                    let cut = m.command() != m.alt() && !(cfg!(target_os = "macos") && m.alt());
+                    if matches!(key, Key::Character(_)) && cut {
                         *text = None;
-                    }
-                    if let Some(typed) = text.as_mut().filter(|t| t.contains(PARAGRAPHS)) {
-                        *typed = typed.replace(PARAGRAPHS, " ").into();
+                    } else if let Some(t) = text.as_mut().filter(|t| t.contains(PARAGRAPHS)) {
+                        *t = t.replace(PARAGRAPHS, " ").into();
                     }
                 }
+                let (mut flat, w) = (Flat(clipboard), self.content.as_widget_mut());
+                let child = Child(w, &mut tree.children[0], layout, renderer, &mut flat, view);
                 let glide = state.glide.get_or_insert_with(Default::default);
                 (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
-                glide.update(child, &event, cursor, shell);
+                return glide.update(child, &event, cursor, shell);
             }
-            Mode::Pane => {
+            (Mode::Pane, _) => {
                 if state.hold(event, view.y, shell) {
                     return;
                 }
-                let cursor = either(state.scrolls, Cursor::Unavailable, cursor);
-                let outer = SHIFT.swap(bits(bounds.x - view.x, bounds.y - view.y), Relaxed);
-                child.update(event, cursor, shell);
-                SHIFT.store(outer, Relaxed);
+                cursor = either(state.scrolls, Cursor::Unavailable, cursor);
+                outer = Some(SHIFT.swap(bits(bounds.x - view.x, bounds.y - view.y), Relaxed));
             }
-            Mode::Focus(message, ..) => {
-                child.update(event, cursor, shell);
+            (Mode::Focus(message, ..), _) => {
+                let (c, sub) = (self.content.as_widget_mut(), &mut tree.children[0]);
+                c.update(sub, event, layout, cursor, renderer, clipboard, shell, view);
                 if state.press(event, bounds, cursor, shell) {
                     message.iter().for_each(|m| shell.publish(m.clone()));
                 }
+                return;
             }
-            Mode::Pick => {
-                let modifier = [Named::Shift, Named::Control, Named::Alt, Named::Super];
+            (Mode::Pick, _) => {
+                let mods = [Named::Shift, Named::Control, Named::Alt, Named::Super];
                 let click = Event::Mouse(ButtonPressed(Button::Left));
+                let w = self.content.as_widget_mut();
+                let mut c = Child(w, &mut tree.children[0], layout, renderer, clipboard, view);
                 if let Event::Keyboard(KeyPressed { key, .. }) = event
-                    && !modifier.iter().any(|m| *key == Key::Named(*m))
-                    && child.send(&click, Cursor::Unavailable, shell, false)
+                    && !mods.iter().any(|m| *key == Key::Named(*m))
+                    && c.send(&click, Cursor::Unavailable, shell, false)
                 {
                     return PICKED.store(true, Relaxed);
                 }
-                child.update(event, cursor, shell);
+                return c.update(event, cursor, shell);
             }
-            _ => child.update(event, cursor, shell),
+            _ => {}
         }
+        let (c, sub) = (self.content.as_widget_mut(), &mut tree.children[0]);
+        c.update(sub, event, layout, cursor, renderer, clipboard, shell, view);
+        outer.into_iter().for_each(|o| SHIFT.store(o, Relaxed));
     }
     fn overlay<'b>(
         &'b mut self,

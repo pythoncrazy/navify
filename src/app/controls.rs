@@ -28,7 +28,7 @@ impl App {
     pub(super) fn update_media(&mut self, had_art: bool) -> Effect {
         let moved = std::mem::take(&mut self.os.moved);
         self.media.as_ref()?;
-        let song = self.queue.song(self.queue.index);
+        let song = self.current_song();
         let id = song.map_or("", |s| &*s.id);
         let (new_song, new_art) = (id != self.os.song, had_art != self.os.art.is_some());
         let new_state = new_song || moved || self.playing != self.os.playing;
@@ -43,6 +43,7 @@ impl App {
             (self.os.song, self.os.art) = (id.to_string(), None);
         }
         (self.os.playing, self.os.controls) = (self.playing, Some(controls));
+        let song = self.queue.song(self.queue.index);
         let meta = (new_song || new_art).then_some((song, self.os.art.as_deref()));
         let playback =
             (new_state || new_art).then(|| (song.map(|_| self.playing), self.clock(None), moved));
@@ -66,14 +67,13 @@ impl App {
                 false => Some(format!("file://{}", file.display())),
             }
         };
-        let set = move |a: &mut App, url| {
+        self.perform(off(find), move |a, url| {
             let song = a.current_song();
             if song.is_some_and(|s| a.cover_key(&s.cover) == key) && a.os.art.is_none() {
                 a.os.art = url;
             }
             None
-        };
-        self.perform(off(find), set)
+        })
     }
 
     pub(super) fn notify(&self, song: Song) -> Task<Message> {

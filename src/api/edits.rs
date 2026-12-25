@@ -43,19 +43,20 @@ impl Session {
     }
 
     pub async fn play_queue(&self) -> Result<(Vec<Song>, usize, u64)> {
-        let (method, key) = match self.server.supports("indexBasedQueue") {
+        let (m, k) = match self.server.supports("indexBasedQueue") {
             true => ("getPlayQueueByIndex", "playQueueByIndex"),
             false => ("getPlayQueue", "playQueue"),
         };
-        let load = self.list(method, Value::Null, [key, "entry"]);
-        let (queue, songs): (_, Vec<Song>) = pooled(load).await?;
-        let id = &queue["current"];
-        let current = id.as_str().map_or_else(|| id.to_string(), Into::into);
-        let index = match queue["currentIndex"].as_u64() {
+        let (q, songs): (_, Vec<Song>) = pooled(self.list(m, Value::Null, [k, "entry"])).await?;
+        let index = match q["currentIndex"].as_u64() {
             Some(i) => (i < songs.len() as u64).then_some(i as usize),
-            None => songs.iter().position(|s| *s.id == *current),
+            None => {
+                let id = &q["current"];
+                let cur = id.as_str().map_or_else(|| id.to_string(), Into::into);
+                songs.iter().position(|s| *s.id == *cur)
+            }
         };
-        let pos = index.map_or(0, |_| queue["position"].as_u64().unwrap_or_default());
+        let pos = index.map_or(0, |_| q["position"].as_u64().unwrap_or_default());
         Ok((songs, index.unwrap_or(0), pos))
     }
 

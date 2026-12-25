@@ -1,5 +1,6 @@
 use super::*;
 use iced::widget::Scrollable;
+use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 
 const QUEUE_ROW: f32 = 64.0;
@@ -56,9 +57,9 @@ pub fn now_playing(app: &App) -> El<'_> {
         let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
         let (top, face): (El, _) = if let Some(handle) = photo {
             let photo = wide_photo(handle, width * 0.6, border::top(8));
-            let photo = photo.content_fit(ContentFit::Cover);
-            let shadow = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
-            (stack![photo, head.width(Fill).style(shadow)].into(), None)
+            let photo = Some(photo.content_fit(ContentFit::Cover).into());
+            let shade = (BG.scale_alpha(0.5), CLEAR, 0.0);
+            (about_photo(photo, None, head.width(Fill), shade), None)
         } else {
             let face = container(cover(app, face, 80.0, true)).padding(padding::bottom(8));
             (head.into(), Some(face))
@@ -86,12 +87,11 @@ pub fn now_playing(app: &App) -> El<'_> {
         let rows = song.artists.iter().take(5).map(|a| {
             let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
             let name = txt(&*a.name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-            let name = btn(name, go("artist", &a.id));
             let follow = (!a.id.is_empty()).then(|| {
                 let on = app.find_artist(&a.id).is_some_and(|x| x.starred);
                 heart_btn(app, ARTIST, &a.id, on, 0.0)
             });
-            across![8; down![0; name, sub(role, 14.0)].width(Fill), follow].into()
+            across![8; down![0; btn(name, go("artist", &a.id)), sub(role, 14.0)].width(Fill), follow].into()
         });
         let head = across![0; bold("Credits", 16.0).width(Fill), all];
         let body = down![0; head].extend(rows).spacing(16);
@@ -108,18 +108,13 @@ pub fn now_playing(app: &App) -> El<'_> {
     } else {
         album_of(song)
     };
-    let cover = btn(
-        cover_at(app, &song.cover, LARGE, width, false),
-        album_of(song),
-    );
-    let body = down![16;
-        cover, info.padding(padding::top(2).bottom(8)),
-        lyrics, about, credits, next
-    ];
+    let art = cover_at(app, &song.cover, LARGE, width, false);
+    let cover = btn(art, album_of(song));
+    let body =
+        down![16; cover, info.padding(padding::top(2).bottom(8)), lyrics, about, credits, next];
     let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
     let source = theme::ulink(source, app.right_w() - 64.0, 16.0, Bold, TEXT, open_source);
-    let body = body.padding(Padding::new(16.0).top(0));
-    down![0; panel_head(source, panel::PLAYING), side_scroll(app, body)].into()
+    down![0; panel_head(source, panel::PLAYING), side_scroll(app, body.padding(Padding::new(16.0).top(0)))].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -160,21 +155,20 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     let again = || Message::Play(vec![song.clone()], 0, "Recently played".into(), 0.0);
     let play = place.map_or_else(again, Message::PlayQueue);
     let (play, hot) = (either(current, Message::Toggle, play), hovered(app, &tag));
-    let art = cover(app, &song.cover, 48.0, false);
     let over = hot.then(|| (current && app.playing, play.clone()));
-    let art = cover_play(art, 48.0, false, over);
+    let art = cover_play(cover(app, &song.cover, 48.0, false), 48.0, false, over);
     let remove = place.filter(|_| hot && !current);
     let remove = remove.map(|n| icon_btn(icon::X, 14.0, Message::RemoveFromQueue(n)));
     let title = ell(&*song.title, width - 100.0, 16.0, Medium).color(either(current, ACCENT, TEXT));
-    let lines = down![2; title, byline(song, width - 100.0, SUB)];
-    let line = across![12; art, lines.width(Fill), remove];
+    let line =
+        across![12; art, down![2; title, byline(song, width - 100.0, SUB)].width(Fill), remove];
     let movable = place.filter(|&n| n > app.queue.index && app.panel == panel::QUEUE);
     let drag = app.queue_drag.filter(|&(_, to)| Some(to) == movable);
     let (above, below) = drag.map_or((false, false), |(f, t)| (t < f, t > f));
     let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
     let [top, bot] = [above, below].map(|on| either(on, 6.0, 8.0));
-    let pad = Padding::new(8.0).top(top).bottom(bot);
-    let row = down![0; mark(above), line.padding(pad), mark(below)];
+    let row =
+        down![0; mark(above), line.padding(Padding::new(8.0).top(top).bottom(bot)), mark(below)];
     let line = hot_row(tag.clone(), either(hot, 0.1, 0.0), row);
     let line = line.on_double_click(play);
     let line = line.on_right_press(queue_menu(song, place));
@@ -203,9 +197,9 @@ pub fn device_panel(app: &App) -> El<'_> {
     let title = either(empty, "No other devices found", "Select another device");
     let title = container(bold(title, 16.0)).padding(Padding::new(20.0).top(24).bottom(12));
     let rows = others.into_iter().map(|d| {
-        let name = ell(d.1.clone(), room - 24.0, 16.0, Medium);
-        let line = across![12; icon(icon::DEVICE, 24.0), name].width(Fill);
-        press(line, 12, theme::track(), set(use_device, d)).into()
+        let line =
+            across![12; icon(icon::DEVICE, 24.0), ell(d.1.clone(), room - 24.0, 16.0, Medium)];
+        press(line.width(Fill), 12, theme::track(), set(use_device, d)).into()
     });
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
@@ -221,16 +215,24 @@ pub fn add_panel(app: &App) -> El<'_> {
     let field = song_finder(app, "pladd", 500.0).size(16);
     let field = container(field.padding(Padding::new(12.0).left(16)));
     let find = app.search.songs.as_deref().unwrap_or("").trim();
+    let picks: Vec<_> = add_songs(app).collect();
     let searched = app.data::<Trio>(&format!("search:{find}")).is_some();
-    let label = match (find.is_empty(), add_songs(app).next().is_some()) {
+    let label = match (find.is_empty(), !picks.is_empty()) {
         (true, true) => Some("Recently played"),
         (false, false) => searched.then_some("No songs match your search."),
         _ => None,
     };
     let label = label.map(|l| note(l, 14.0, Padding::new(16.0).bottom(8)));
+    let mut unseen: HashSet<&str> = picks.iter().map(|&s| &*s.id).collect();
+    for s in songs {
+        if unseen.is_empty() {
+            break;
+        }
+        unseen.remove(&*s.id);
+    }
     let width = app.right_w() - 152.0;
-    let rows = add_songs(app).map(|song| {
-        let is_added = songs.iter().any(|s| s.id == song.id);
+    let rows = picks.into_iter().map(|song| {
+        let is_added = !unseen.contains(&*song.id);
         let add = || Message::AddToPlaylist(playlist.id.clone(), vec![song.id.clone()]);
         let glyph = theme::saved(is_added, 16.0).center();
         let add = square(glyph, 32.0, theme::link(SUB), (!is_added).then(add));
@@ -292,8 +294,8 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         let more = || note(plural((left - count) as u32, "more song"), 14.0, 8);
         down![0; current, next, list, (left > count).then(more)]
     };
-    let list = list.padding(Padding::new(8.0).top(0));
-    down![0; head, stepped(list, SIDE, app.side_at(), QUEUE_ROW)].into()
+    down![0; head, stepped(list.padding(Padding::new(8.0).top(0)), SIDE, app.side_at(), QUEUE_ROW)]
+        .into()
 }
 
 fn side_scroll<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {

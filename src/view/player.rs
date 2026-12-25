@@ -18,11 +18,8 @@ fn song_info<'a>(app: &'a App, song: &'a Song, width: f32) -> El<'a> {
     let like = || bar_btn(theme::saved(on, 16.0), false, label, like);
     let like = song.url.is_empty().then(like);
     let art = cover(app, &song.cover, 56.0, false);
-    let cover_tip = either(
-        app.side() == panel::PLAYING,
-        "Hide Now Playing view",
-        "Show Now Playing view",
-    );
+    let open = app.side() == panel::PLAYING;
+    let cover_tip = either(open, "Hide Now Playing view", "Show Now Playing view");
     let art = tip(btn(art, Message::Panel(panel::PLAYING)), cover_tip, Top);
     let title = theme::ulink(&*song.title, width, 14.0, Medium, TEXT, album_of(song));
     let lines = across![12; down![2; title, artists_line(&song.artists, 12.0, width, SUB)], like];
@@ -120,7 +117,7 @@ fn tools(app: &App, room: f32) -> El<'_> {
         v if v > 0.0 => icon::VOL1,
         _ => icon::MUTE,
     };
-    let loud = either(app.loud > 0.0, app.loud, Settings::default().volume);
+    let loud = either(app.loud > 0.0, app.loud, Settings::VOLUME);
     let unmute = Message::Volume(either(saved > 0.0, saved, loud));
     let mute = act(|a| a.muted = true);
     let (label, mute) = either(volume == 0.0, ("Unmute", unmute), ("Mute", mute));

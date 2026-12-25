@@ -21,8 +21,7 @@ fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Err
     let keys = s.keys.values_mut();
     keys.filter(|c| crate::app::fixed(c))
         .for_each(String::clear);
-    s.check().map_err(serde::de::Error::custom)?;
-    Ok(s)
+    s.check().map(|()| s).map_err(serde::de::Error::custom)
 }
 
 pub(crate) fn renamed_keys<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
@@ -33,24 +32,34 @@ pub(crate) fn renamed_keys<'de, D: Deserializer<'de>>(data: D) -> Result<Setting
     Ok(s)
 }
 
+type Range = std::ops::RangeInclusive<f32>;
+
 macro_rules! settings {
-    ($($field:ident: $ty:ty = $value:expr $(=> $allowed:expr)?),+ $(,)?) => {
+    ($($field:ident: $ty:ty = $value:expr $(=> $allowed:expr $(=> $name:ident: $cty:ty)?)?),+ $(,)?) => {
         #[derive(Clone, Debug, Serialize, Deserialize)]
         #[serde(default)]
         pub struct Settings { $(pub $field: $ty,)+ }
 
         impl Default for Settings {
-            fn default() -> Self {
-                Self { $($field: $value,)+ }
-            }
+            fn default() -> Self { Self { $($field: $value,)+ } }
         }
 
         impl Settings {
-            pub(crate) const ZOOMS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+            pub(crate) const REPLAYGAIN: [(&str, &str); 3] =
+                [("off", "Off"), ("track", "Track"), ("album", "Album")];
+            pub(crate) const FORMATS: [(&str, &str); 4] =
+                [("", "Original"), ("mp3", "MP3"), ("opus", "Opus"), ("aac", "AAC")];
+            pub(crate) const PLAY_MODES: [(u8, &str); 4] =
+                [(0, "Play now"), (3, "Add next"), (2, "Add to the end"), (1, "Shuffle")];
+            pub(crate) const ALIGNS: [(u8, &str); 3] = [(0, "Left"), (1, "Center"), (2, "Right")];
+            pub(crate) const VOLUME: f32 = 0.8;
+            $($($(pub(crate) const $name: $cty = $allowed;)?)?)+
 
             pub fn check(&self) -> Result<(), &'static str> {
-                let ok = ["off", "track", "album"].contains(&self.replaygain.as_str())
-                    && ["", "mp3", "opus", "aac"].contains(&self.transcode_format.as_str())
+                let ok = Self::REPLAYGAIN.iter().any(|&(k, _)| k == self.replaygain.as_str())
+                    && Self::FORMATS.iter().any(|&(k, _)| k == self.transcode_format.as_str())
+                    && Self::PLAY_MODES.iter().any(|&(k, _)| k == self.play_mode)
+                    && Self::ALIGNS.iter().any(|&(k, _)| k == self.lyrics_align)
                     && (280.0..=480.0).contains(&self.panels.0)
                     && (280.0..=420.0).contains(&self.panels.1)
                     $($(&& ($allowed).contains(&self.$field))?)+;
@@ -62,17 +71,17 @@ macro_rules! settings {
 
 settings! {
     replaygain: String = "track".into(),
-    preamp_db: f32 = 0.0 => -15.0..=15.0,
-    crossfade_secs: f32 = 0.0 => 0.0..=12.0,
-    volume: f32 = 0.8 => 0.0..=1.0,
+    preamp_db: f32 = 0.0 => -15.0..=15.0 => GAIN: Range,
+    crossfade_secs: f32 = 0.0 => 0.0..=12.0 => CROSSFADE: Range,
+    volume: f32 = Self::VOLUME => 0.0..=1.0,
     transcode_format: String = String::new(),
-    transcode_max_bitrate: u32 = 0 => [0, 320, 256, 192, 128, 96],
+    transcode_max_bitrate: u32 = 0 => [0, 320, 256, 192, 128, 96] => BITRATES: [u32; 6],
     queue_sync: bool = true,
     scrobble: bool = true,
-    fallback_db: f32 = 0.0 => -15.0..=15.0,
+    fallback_db: f32 = 0.0 => Self::GAIN,
     device: String = String::new(),
     device_name: String = String::new(),
-    zoom: f32 = 1.0 => Self::ZOOMS,
+    zoom: f32 = 1.0 => [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] => ZOOMS: [f32; 6],
     window: (f32, f32) = (1280.0, 800.0),
     maximized: bool = false,
     remaining: bool = false,
@@ -82,17 +91,17 @@ settings! {
     lib_collapsed: bool = false,
     banners: bool = true,
     lib_sort: u8 = 0 => 0..=2,
-    scrobble_pct: f32 = 50.0 => 10.0..=100.0,
-    seek_secs: f32 = 5.0 => 1.0..=30.0,
+    scrobble_pct: f32 = 50.0 => 10.0..=100.0 => SCROBBLE_PCT: Range,
+    seek_secs: f32 = 5.0 => 1.0..=30.0 => SEEK: Range,
     rg_clip: bool = true,
-    lyrics_offset: f32 = 0.0 => -5.0..=5.0,
-    lyrics_size: f32 = 32.0 => 20.0..=48.0,
+    lyrics_offset: f32 = 0.0 => -5.0..=5.0 => LYRICS_OFFSET: Range,
+    lyrics_size: f32 = 32.0 => 20.0..=48.0 => LYRICS_SIZE: Range,
     compact: bool = false,
     scrobble_by_time: bool = false,
-    scrobble_secs: f32 = 240.0 => 10.0..=600.0,
+    scrobble_secs: f32 = 240.0 => 10.0..=600.0 => SCROBBLE_SECS: Range,
     lyrics_follow: bool = true,
     lyrics_search: bool = false,
-    play_mode: u8 = 0 => 0..=3,
+    play_mode: u8 = 0,
     ratings: bool = false,
     plays: bool = false,
     start_min: bool = false,
@@ -102,8 +111,8 @@ settings! {
     keys: std::collections::BTreeMap<String, String> = Default::default(),
     notify: bool = false,
     awake: bool = false,
-    vol_step: f32 = 10.0 => 1.0..=25.0,
-    lyrics_align: u8 = 0 => 0..=2,
+    vol_step: f32 = 10.0 => 1.0..=25.0 => VOL_STEP: Range,
+    lyrics_align: u8 = 0,
     smooth: bool = true,
     hide_album: bool = false,
     hide_added: bool = false,

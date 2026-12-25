@@ -101,9 +101,7 @@ impl Queue {
     }
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Song> + Clone {
         let (base, added) = (self.base(), &self.added);
-        let size = base.len() + added.len();
-        let len = self.order.as_ref().map_or(size, |rows| rows.len());
-        (0..len).map(move |i| match self.row(i).expect("queue row") {
+        (0..self.len()).map(move |i| match self.row(i).expect("queue row") {
             n if n < base.len() => &base[n],
             n => &added[n - base.len()],
         })
@@ -339,7 +337,7 @@ impl App {
         }
         (self.saving.dirty, self.saving.seq) = (true, self.saving.seq + 1);
         let seq = self.saving.seq;
-        let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue()).flatten());
+        let save = task(move |a| (seq == a.saving.seq).then(|| a.save_queue())?);
         let save = stoppable(later(SAVE_WAIT, save), &mut self.saving.timer);
         batch![covers, save]
     }

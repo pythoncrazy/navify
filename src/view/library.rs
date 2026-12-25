@@ -132,10 +132,9 @@ fn lib_item<'a>(app: &App, art: El<'a>, title: &'a str, line: String, route: Str
     let item = press(body.align_y(Center), padding, style, open);
     let item = mouse_area(item.width(Fill)).on_right_press(Message::LibraryMenu(route));
     let item = track_hover(item, tag);
-    if app.library_is_narrow() {
-        tip(item, title, Right)
-    } else {
-        item.into()
+    match app.library_is_narrow() {
+        true => tip(item, title, Right),
+        false => item.into(),
     }
 }
 

@@ -294,8 +294,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let add = Message::AddToPlaylist(playlist.id.clone(), vec![s.id.clone()]);
             add_song_row(app, s, width, true, pill("Add", add))
         });
-        let head = across![0; title, close];
-        let body = down![16; head, field.padding([10, 12]), Column::with_children(rows)];
+        let body = down![16; across![0; title, close], field.padding([10, 12]), Column::with_children(rows)];
         body.padding([16.0, PAD]).into()
     });
     let album = data.downcast_ref::<AlbumPage>().filter(|_| loaded);
@@ -306,7 +305,8 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let year = year.as_ref().map(|y| format!("{y} ")).unwrap_or_default();
             sub(format!("\u{2117} {year}{}", a.labels.join(", ")), 12.0)
         });
-        let notes = down![2; day.or(year).map(|d| sub(d, 14.0)), label];
+        let notes = down![2; day.or(year).map(|d| sub(d, 14.0)), label]
+            .padding(Padding::from([0.0, PAD]).top(9));
         let page = app.data::<ArtistPage>(&format!("artist:{}", a.artist_id));
         let artist = page.map_or("", |(artist, _)| &*artist.name);
         let albums = page.into_iter().flat_map(|(_, albums)| albums);
@@ -317,7 +317,6 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         });
         let all = Some(format!("discography:{}", a.artist_id));
         let more = shelf(app, format!("More by {artist}"), all, more);
-        let notes = notes.padding(Padding::from([0.0, PAD]).top(9));
         down![66; notes, more].padding(padding::bottom(PAD))
     });
     let body = down![0; pl_tools, table, track_rows(app, &songs, columns), none, find, notes];

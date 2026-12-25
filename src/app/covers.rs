@@ -15,7 +15,6 @@ type CoverId = (String, u32);
 type Loaded<T> = (CoverId, Result<T, String>);
 type Images = Vec<Loaded<Decoded>>;
 type Wanted = Vec<(CoverId, bool)>;
-
 type Slot = (u64, image::Handle, usize);
 
 #[derive(Default)]
@@ -99,7 +98,7 @@ impl Covers {
     pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
-            let shown = |key: &str| self.shown.iter().any(|(id, _)| bare(id) == key);
+            let shown = |k: &str| self.shown.iter().any(|(id, _)| bare(id) == k);
             self.map
                 .retain(|k, _| k == id || crop_of(k) != Some(url) || shown(k));
         }
@@ -117,31 +116,22 @@ impl Covers {
         if total <= COVER_CAP {
             return;
         }
-        let shared = |id| crop_of(id).unwrap_or(id);
+        fn shared(id: &str) -> &str {
+            crop_of(id).unwrap_or(id)
+        }
         let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| shared(bare(id))).collect();
         let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
         let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
-        while total > COVER_CAP {
-            let oldest = full.iter().enumerate().min_by_key(|(_, (used, _))| *used);
-            let Some((at, _)) = oldest else { break };
-            total -= full.swap_remove(at).1.take().map_or(0, |slot| slot.2);
+        full.sort_unstable_by_key(|(used, _)| *used);
+        let mut iter = full.into_iter();
+        while total > COVER_CAP
+            && let Some((_, slot)) = iter.next()
+        {
+            total -= slot.take().map_or(0, |s| s.2);
         }
         self.map.retain(|_, e| e.slots.iter().any(Option::is_some));
     }
-}
-
-fn read_colors(file: &Path) -> HashMap<String, Color> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    if text.len() > 1 << 20 {
-        let _ = std::fs::remove_file(file);
-    }
-    let parse = |line: &str| {
-        let (id, color) = line.strip_suffix('\n')?.rsplit_once(' ')?;
-        let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
-        Some((id.to_string(), Color::from_rgb8(r, g, b)))
-    };
-    text.split_inclusive('\n').filter_map(parse).collect()
 }
 
 static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> = LazyLock::new(Default::default);
@@ -150,45 +140,30 @@ pub(super) fn clear_colors() {
     *COLORS.lock().expect("color lock") = Default::default();
 }
 
-fn cached_color(file: &Path, id: &str) -> Option<Color> {
+fn colors(file: &Path) -> std::sync::MutexGuard<'_, (PathBuf, HashMap<String, Color>)> {
     let mut colors = COLORS.lock().expect("color lock");
     if colors.0 != file {
-        *colors = (file.to_path_buf(), read_colors(file));
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if text.len() > 1 << 20 {
+            let _ = std::fs::remove_file(file);
+        }
+        let parse = |line: &str| {
+            let (id, color) = line.strip_suffix('\n')?.rsplit_once(' ')?;
+            let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
+            Some((id.to_string(), Color::from_rgb8(r, g, b)))
+        };
+        let map = text.split_inclusive('\n').filter_map(parse).collect();
+        *colors = (file.to_path_buf(), map);
     }
-    colors.1.get(id).copied()
+    colors
 }
 
-fn save_color(file: &Path, id: &str, color: Color) {
-    let mut colors = COLORS.lock().expect("color lock");
-    if colors.0 != file {
-        *colors = (file.to_path_buf(), read_colors(file));
-    }
-    if colors.1.insert(id.to_string(), color).is_some() {
-        return;
-    }
-    if let Some(parent) = file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let [r, g, b, _] = color.into_rgba8();
-    let line = format!("{id} {r:02x}{g:02x}{b:02x}\n");
-    let mut options = std::fs::File::options();
-    let file = options.create(true).append(true).open(file);
-    let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
-}
-
-async fn decode_one(
-    s: Session,
-    colors_file: PathBuf,
-    (key, raw): Loaded<Bytes>,
-) -> Loaded<Decoded> {
+async fn decode_one(s: Session, file: PathBuf, (key, raw): Loaded<Bytes>) -> Loaded<Decoded> {
     static DECODE: Semaphore = Semaphore::const_new(4);
-    let _permit = DECODE
-        .acquire()
-        .await
-        .expect("the decode semaphore is open");
+    let _permit = DECODE.acquire().await.expect("decode semaphore");
     off(move || {
         let (id, size) = &key;
-        let known = cached_color(&colors_file, id);
+        let known = colors(&file).1.get(id).copied();
         let cover = raw.and_then(|raw| {
             decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
                 for size in SIZES {
@@ -199,7 +174,15 @@ async fn decode_one(
         if known.is_none()
             && let Ok((Some(color), ..)) = &cover
         {
-            save_color(&colors_file, id, *color);
+            let mut map = colors(&file);
+            if map.1.insert(id.clone(), *color).is_none() {
+                let _ = file.parent().map(std::fs::create_dir_all);
+                let [r, g, b, _] = color.into_rgba8();
+                let line = format!("{id} {r:02x}{g:02x}{b:02x}\n");
+                let mut opt = std::fs::File::options();
+                let file = opt.create(true).append(true).open(&file);
+                let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+            }
         }
         (key, cover)
     })
@@ -208,17 +191,10 @@ async fn decode_one(
 
 async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
     use iced::futures::{StreamExt, stream};
-    if files.is_empty() {
-        return Vec::new();
-    }
-    let colors_file = s.cover_file("", 0).with_file_name("colors");
-    if files.len() == 1 {
-        let item = files.into_iter().next().expect("one cover");
-        return vec![decode_one(s.clone(), colors_file, item).await];
-    }
+    let file = s.cover_file("", 0).with_file_name("colors");
     let jobs = files
         .into_iter()
-        .map(|item| decode_one(s.clone(), colors_file.clone(), item));
+        .map(|i| decode_one(s.clone(), file.clone(), i));
     stream::iter(jobs).buffer_unordered(4).collect().await
 }
 
@@ -231,11 +207,12 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
                 let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
                 (!raw.is_empty()).then_some((found, raw))
             });
-            let found = file.as_ref().map_or(0, |file| file.0);
-            let store = match size == SIZES[0] && found == crate::api::THUMB {
-                true => found,
-                false => found.min(size),
-            };
+            let found = file.as_ref().map_or(0, |f| f.0);
+            let store = either(
+                size == SIZES[0] && found == crate::api::THUMB,
+                found,
+                found.min(size),
+            );
             let key = (id.clone(), store);
             files.extend(file.map(|(_, raw)| (key, Ok(raw.into()))));
             if found < size {
@@ -246,15 +223,15 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
     })
     .await;
     let mut covers = decode_all(&s, files).await;
-    let damaged = covers.extract_if(.., |cover| cover.1.is_err());
-    let damaged = damaged.filter_map(|(key, _)| {
-        if asked.remove(&key) {
-            return Some(key);
+    let damaged = covers.extract_if(.., |c| c.1.is_err());
+    let damaged = damaged.filter_map(|(k, _)| {
+        if asked.remove(&k) {
+            return Some(k);
         }
-        let small = (key.0, SIZES[0]);
-        (key.1 == crate::api::THUMB && asked.remove(&small)).then_some(small)
+        let small = (k.0, SIZES[0]);
+        (k.1 == crate::api::THUMB && asked.remove(&small)).then_some(small)
     });
-    missing.extend(damaged.map(|key| (key, false)));
+    missing.extend(damaged.map(|k| (k, false)));
     (covers, missing)
 }
 
@@ -311,25 +288,20 @@ impl App {
         if self.prefetch.is_some() {
             return None;
         }
-        let (s, catalog) = (self.session.clone()?, self.catalog.as_ref()?);
-        let (disk, data) = (s.clone(), catalog.data.clone());
+        let (s, data) = (self.session.clone()?, self.catalog.as_ref()?.data.clone());
+        let id = s.server.id.clone();
         let missing = off(move || {
-            let dir = crate::api::cache_dir("covers").join(&disk.server.id);
+            let dir = crate::api::cache_dir("covers").join(id);
             let suffix = format!("-{}", crate::api::THUMB);
-            let mut seen: HashSet<String> = std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| entry.file_name().into_string().ok())
-                .filter(|name| name.ends_with(&suffix))
-                .collect();
-            let (artists, albums, _) = &*data;
-            let artists = artists.iter().map(|a| &a.cover);
-            let covers = artists.chain(albums.iter().map(|a| &a.cover));
-            let missing = covers.filter(|id| {
-                !id.is_empty() && seen.insert(crate::api::cover_name(id, crate::api::THUMB))
-            });
-            missing.cloned().collect::<Vec<_>>()
+            let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            let names = entries.filter_map(|e| e.file_name().into_string().ok());
+            let mut seen: HashSet<_> = names.filter(|n| n.ends_with(&suffix)).collect();
+            let covers = data.0.iter().map(|a| &a.cover);
+            let covers = covers.chain(data.1.iter().map(|a| &a.cover));
+            let need = |c: &&Arc<str>| {
+                !c.is_empty() && seen.insert(crate::api::cover_name(c, crate::api::THUMB))
+            };
+            covers.filter(need).cloned().collect::<Vec<_>>()
         });
         let load = async move {
             let download = async |id: Arc<str>| drop(s.cover(&id, crate::api::THUMB).await);
@@ -354,9 +326,8 @@ impl App {
 
     pub(crate) fn show_covers(&mut self) -> Effect {
         self.session.as_ref().filter(|_| !self.hidden)?;
-        let covers = &mut self.covers;
-        let ids = covers.frame.take();
-        let mut visible = covers.visible.lock().expect("cover set");
+        let ids = self.covers.frame.take();
+        let mut visible = self.covers.visible.lock().expect("cover set");
         visible.clear();
         for (id, _) in &ids {
             let key = visible.entry(bare(id).into()).or_insert_with(|| id.clone());
@@ -379,22 +350,22 @@ impl App {
         for (id, size) in ids {
             covers.tick += 1;
             let (name, hash) = id.split_once('#').unwrap_or((id, ""));
-            let entry = covers.map.get_mut(name);
-            let entry = entry.filter(|entry| hash.is_empty() || entry.hash == hash);
-            let hit = entry.and_then(|e| {
-                let want = slot(*size);
-                if e.slots[want].is_some() {
-                    return e.slots[want].as_mut();
+            let mut known = "";
+            if let Some(e) = covers.map.get_mut(name) {
+                if hash.is_empty() || e.hash == hash {
+                    let want = slot(*size);
+                    let hit = match e.slots[want].is_some() {
+                        true => e.slots[want].as_mut(),
+                        false if *size == SIZES[0] => e.slots[slot(crate::api::THUMB)].as_mut(),
+                        false => None,
+                    };
+                    if let Some(s) = hit {
+                        s.0 = covers.tick;
+                        continue;
+                    }
                 }
-                (*size == SIZES[0])
-                    .then(|| e.slots[slot(crate::api::THUMB)].as_mut())
-                    .flatten()
-            });
-            if let Some(slot) = hit {
-                slot.0 = covers.tick;
-                continue;
+                known = &e.hash;
             }
-            let known = covers.map.get(name).map_or("", |entry| &entry.hash);
             let key = match hash.is_empty() && !known.is_empty() {
                 true => (format!("{name}#{known}"), *size),
                 false => (id.clone(), *size),
@@ -444,7 +415,7 @@ impl App {
             }
             match cover {
                 Ok(cover) => self.covers.insert(key.0, key.1, cover),
-                Err(e) if e.is_empty() => self.covers.shown.retain(|shown| *shown != key),
+                Err(e) if e.is_empty() => self.covers.shown.retain(|s| *s != key),
                 Err(e) => {
                     if !offline {
                         self.covers.failed.insert(key.0);

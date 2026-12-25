@@ -59,7 +59,7 @@ pub(super) fn search_lyrics(
             let tab = memchr::memchr(b'\t', &buf).context("A bad lyrics file")?;
             let text = &buf[tab + 1..];
             let text = &text[..memchr::memchr(b'\t', text).unwrap_or(text.len())];
-            if finders.iter().all(|word| word.find(text).is_some()) {
+            if finders.iter().all(|w| w.find(text).is_some()) {
                 let id = std::str::from_utf8(&buf[..tab])?;
                 if let Ok(found) = by_id.binary_search_by(|&i| (*songs[i as usize].id).cmp(id)) {
                     let i = by_id[found] as usize;
@@ -89,8 +89,10 @@ pub(super) fn search_lyrics(
 }
 
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
-    let lines = lines.split('\x1f').map(|l| l.split_once('\x1e'));
-    let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
+    let lines: Vec<_> = lines
+        .split('\x1f')
+        .map(|l| l.split_once('\x1e').unwrap_or_default())
+        .collect();
     let folded: Vec<_> = lines.iter().map(|(_, t)| crate::api::fold(t)).collect();
     let (mut best, mut most) = ((0, &lines[..1]), 0);
     for (i, span) in (1..=2).flat_map(|n| lines.windows(n).enumerate()) {
@@ -188,10 +190,9 @@ impl App {
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.turn);
         let drop_parts = || {
             let dir = std::fs::read_dir(crate::api::cache_dir(""));
-            for file in dir.into_iter().flatten().flatten() {
-                let name = file.file_name();
-                if name.to_string_lossy().starts_with("lyrics.part") {
-                    let _ = std::fs::remove_file(file.path());
+            for f in dir.into_iter().flatten().flatten() {
+                if f.file_name().to_string_lossy().starts_with("lyrics.part") {
+                    let _ = std::fs::remove_file(f.path());
                 }
             }
         };
@@ -240,16 +241,11 @@ impl App {
         };
         let part = crate::api::cache_dir("lyrics").with_extension(format!("part{turn}"));
         let file = part.clone();
-        let batch = if start > 0 && total > start {
-            (total - start).div_ceil(LYRICS_PAGE).min(4)
-        } else {
-            1
-        };
+        let rem = total.saturating_sub(start);
+        let batch = either(start > 0, rem.div_ceil(LYRICS_PAGE).clamp(1, 4), 1);
         let load = move |s: Session| async move {
-            let pages = iced::futures::future::try_join_all(
-                (0..batch).map(|i| s.lyrics_page(start + i * LYRICS_PAGE, LYRICS_PAGE)),
-            )
-            .await?;
+            let pages = (0..batch).map(|i| s.lyrics_page(start + i * LYRICS_PAGE, LYRICS_PAGE));
+            let pages = iced::futures::future::try_join_all(pages).await?;
             let write = move || {
                 let mut out = match out {
                     Some(out) => out,
@@ -261,11 +257,9 @@ impl App {
                     }
                 };
                 let (mut rows, mut total, mut found, mut more) = (0, total, 0, true);
-                for (lines, count, page_total) in pages {
+                for (lines, count, n) in pages {
                     lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
-                    rows += count;
-                    found += lines.len();
-                    total = total.max(page_total);
+                    (rows, found, total) = (rows + count, found + lines.len(), total.max(n));
                     if count < LYRICS_PAGE {
                         more = false;
                         break;
@@ -295,12 +289,11 @@ impl App {
                 a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
                 return a.lyrics_step(turn, Some(out), start, songs, total);
             }
-            let path = crate::api::cache_dir("lyrics");
             let finish = move || {
                 let save = || {
                     out.into_inner()?.sync_all()?;
                     crate::api::trim();
-                    std::fs::rename(&part, path)
+                    std::fs::rename(&part, crate::api::cache_dir("lyrics"))
                 };
                 save().inspect_err(|_| drop(std::fs::remove_file(&part)))
             };
@@ -318,7 +311,6 @@ impl App {
         let lyrics = format!("lyrics:{}", song.id);
         let all = self.data::<Vec<Lyrics>>(&lyrics);
         let synced = all.and_then(|all| all.iter().find(|l| l.synced && !l.lines.is_empty()));
-        let lag = self.cfg.settings.lyrics_offset;
         let at = if let Some(synced) = synced {
             hit_time(synced, hit)
         } else if all.is_none() && hit.time.is_none() && wait {
@@ -332,13 +324,13 @@ impl App {
                 let song = a.current_song().map(|s| s.id.clone());
                 let same = a.play_seq == seq && a.route == route && song == now;
                 let row = a.data::<LyricHits>(&key).filter(|_| same);
-                let row = row.and_then(|(songs, _)| songs.iter().position(|s| s.id == id));
+                let row = row.and_then(|(s, _)| s.iter().position(|s| s.id == id));
                 batch![put, row.and_then(|row| a.play_line(&key, row, false))]
             });
         } else {
             hit.time
         }
-        .map(|at| (at + lag).max(0.0));
+        .map(|at| (at + self.cfg.settings.lyrics_offset).max(0.0));
         let no_dialog = self.modal.is_none();
         let play = if self.loaded && self.current_song().is_some_and(|s| s.id == song.id) {
             self.play_here(at)

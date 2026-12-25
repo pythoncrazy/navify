@@ -36,6 +36,7 @@ pub struct Found<'a> {
     pub by: &'a str,
     pub id: &'a str,
     starred: bool,
+    row: usize,
     pub live: bool,
     pub open: Message,
     pub play: Message,
@@ -45,17 +46,12 @@ pub struct Found<'a> {
 impl<'a> Found<'a> {
     fn new(app: &'a App, key: &str, (ar, al, so): Lists<'a>, (kind, r): Hit) -> Self {
         let p = playlists(app);
-        let (cover, name, by, id): (&str, &str, &str, &str) = match kind {
-            ARTIST => (&ar[r].cover, &ar[r].name, "", &ar[r].id),
-            ALBUM => (&al[r].cover, &al[r].name, &al[r].artist, &al[r].id),
-            SONG => (&so[r].cover, &so[r].title, &so[r].artist, &so[r].id),
-            _ => (&p[r].cover, &p[r].name, &p[r].owner, &p[r].id),
-        };
-        let starred = match kind {
-            ARTIST => ar[r].starred,
-            ALBUM => al[r].starred,
-            SONG => so[r].starred,
-            _ => false,
+        let item = (kind, ar.get(r), al.get(r), so.get(r));
+        let (cover, name, by, id, starred): (&str, &str, &str, &str, bool) = match item {
+            (ARTIST, Some(x), ..) => (&x.cover, &x.name, "", &x.id, x.starred),
+            (ALBUM, _, Some(x), _) => (&x.cover, &x.name, &x.artist, &x.id, x.starred),
+            (SONG, .., Some(x)) => (&x.cover, &x.title, &x.artist, &x.id, x.starred),
+            _ => (&p[r].cover, &p[r].name, &p[r].owner, &p[r].id, false),
         };
         let (live, play, open, menu) = if kind == SONG {
             let live = app.current_song().is_some_and(|s| &*s.id == id);
@@ -77,6 +73,7 @@ impl<'a> Found<'a> {
             by,
             id,
             starred,
+            row: r,
             live,
             open,
             play,
@@ -88,12 +85,13 @@ impl<'a> Found<'a> {
             return None;
         }
         let on = app.star_state(self.kind, self.id).unwrap_or(self.starred);
-        (always || on || self.kind == ARTIST)
-            .then(|| heart_btn(app, self.kind, self.id, self.starred, 16.0))
+        let show = always || on || self.kind == ARTIST;
+        show.then(|| heart_btn(app, self.kind, self.id, self.starred, 16.0))
     }
-    fn line(&self) -> String {
+    fn lines(&self, room: f32, size: f32, weight: iced::font::Weight) -> Column<'a, Message> {
         let dot = either(self.by.is_empty(), "", DOT);
-        format!("{}{dot}{}", KINDS[self.kind], self.by)
+        let line = format!("{}{dot}{}", KINDS[self.kind], self.by);
+        down![2; ell(self.name, room, size, weight), ell(line, room, 14.0, Normal).color(SUB)]
     }
 }
 
@@ -105,12 +103,8 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
     let count = either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB);
-    let left = either(
-        app.search.tab == 0,
-        ((app.main_w() - WIDTH) / 2.0).max(PAD),
-        PAD,
-    );
-    (&TABS[..count], left)
+    let mid = ((app.main_w() - WIDTH) / 2.0).max(PAD);
+    (&TABS[..count], either(app.search.tab == 0, mid, PAD))
 }
 
 pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
@@ -122,20 +116,22 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let (height, (top, view_h)) = ((width * 0.5625).round(), app.list_window(104.0));
         let step = height + 24.0;
         let at = |y: f32| (y / step).max(0.0) as usize * columns;
-        let (first, last) = (at(top), (at(top + view_h) + columns).min(genres.len()));
-        let key = |g: &Genre| (g.name.to_ascii_lowercase(), None);
-        let mut covers: std::collections::HashMap<_, _> =
-            genres[first.min(last)..last].iter().map(key).collect();
-        let mut left = covers.len();
+        let last = (at(top + view_h) + columns).min(genres.len());
+        let first = at(top).min(last);
+        let mut covers = vec![None; last - first];
+        let mut todo: Vec<_> = (0..last - first).collect();
         for album in all_albums(app) {
-            if left == 0 {
+            if todo.is_empty() {
                 break;
             }
             for g in album.genre_names() {
-                if let Some(slot @ None) = covers.get_mut(&g.to_ascii_lowercase()) {
-                    *slot = Some(&*album.cover);
-                    left -= 1;
-                }
+                todo.retain(|&i| {
+                    let hit = genres[first + i].name.eq_ignore_ascii_case(g);
+                    if hit {
+                        covers[i] = Some(&*album.cover);
+                    }
+                    !hit
+                });
             }
         }
         let tiles = grid(app, genres.len(), Some((columns, step, 104.0)), |n| {
@@ -145,7 +141,10 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let pad = Padding::new(16.0).right(76);
             let tile = press(label, pad, style, go("genre", name));
             let (tile, size) = (tile.width(width).height(height), width * 0.45);
-            let art = covers.get(&name.to_ascii_lowercase()).copied().flatten();
+            let art = (first..last)
+                .contains(&n)
+                .then(|| covers[n - first])
+                .flatten();
             let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round()))) else {
                 return stack![container(tile).padding(12)].into();
             };
@@ -185,9 +184,9 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             match page.and_then(|p| p.downcast_ref::<LyricHits>()) {
                 Some((found, shown)) if !found.is_empty() => {
                     let page = page.expect("lyric page");
-                    let columns = columns(app, true, false, found, 0);
+                    let cols = columns(app, true, false, found, 0);
                     let compact = app.row_h() < COMPACT_ROW;
-                    let left = 32.0 + columns.number + either(compact, 0.0, 52.0);
+                    let left = 32.0 + cols.number + either(compact, 0.0, 52.0);
                     let text_w = (app.main_w() - 2.0 * PAD - left - 18.0).max(1.0);
                     let opts = (text_w.to_bits(), compact);
                     let layout = App::page_index(
@@ -257,9 +256,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                         let load = task(move |a| a.request(&lyrics, 0));
                         let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
                         let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
-                        let lyric =
-                            container(lyric).padding(padding::left(left).right(18).bottom(10));
-                        let row = down![0; track(app, song, (n, n + 1), words, columns), lyric];
+                        let pad = padding::left(left).right(18).bottom(10);
+                        let row = down![0; track(app, song, (n, n + 1), words, cols), container(lyric).padding(pad)];
                         container(row).id(format!("{LYRIC_ROW}#{n}")).into()
                     });
                     let top_gap = Space::new().height(layout.tops[first]);
@@ -269,7 +267,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                         down![0; top_gap].extend(rows).push(bot_gap),
                         Mode::Rows(first),
                     );
-                    down![0; table_head(app, columns, 16.0), container(list).padding([0.0, PAD])]
+                    down![0; table_head(app, cols, 16.0), container(list).padding([0.0, PAD])]
                         .into()
                 }
                 Some(_) => note("No lyrics contain these words.", 16.0, [0.0, PAD]),
@@ -279,9 +277,9 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         0 if nothing => no_results(find),
         tab if counts[tab] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
         SONGS_TAB => {
-            let columns = columns(app, true, false, songs, 0);
-            let rows = song_rows(app, songs, columns).padding([0.0, PAD]);
-            down![0; table_head(app, columns, 16.0), rows].into()
+            let cols = columns(app, true, false, songs, 0);
+            down![0; table_head(app, cols, 16.0), song_rows(app, songs, cols).padding([0.0, PAD])]
+                .into()
         }
         2 => cards(albums.len(), &|n| {
             album_card(app, &albums[n], year(&albums[n]) + &albums[n].artist)
@@ -302,17 +300,14 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                     _ => tool + edge,
                 };
                 let room = width - 2.0 * edge - art - 2.0 * gap - play - heart_w;
-                let line = ell(f.line(), room, 14.0, Normal).color(SUB);
-                let lines = down![2; ell(f.name, room, 24.0, Bold), line];
-                let heart = f.heart(app, true);
+                let (heart, lines) = (f.heart(app, true), f.lines(room, 24.0, Bold));
                 let glyph = icon(play_icon(app, f.live), 19.0).color(BG).center();
                 let play = square(glyph, play, theme::accent(1.0), f.play);
                 let tools = across![edge; heart, grow(play, 1.0)];
                 let art = cover(app, f.cover, art, f.kind == ARTIST);
                 let line = across![gap; art, lines.width(Fill), tools];
                 let style = theme::btn([0.1, 0.2, 0.1].map(tint), [TEXT; 3], 6.0);
-                let card = press(line, edge, style, f.open);
-                mouse_area(card).on_right_press(f.menu)
+                mouse_area(press(line, edge, style, f.open)).on_right_press(f.menu)
             });
             let tools_w = 40.0 + follow_w;
             let min_kind = theme::width("Playlist", 12.0, Bold) + 16.0;
@@ -321,29 +316,25 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let sel = app.menu.is_some() && app.selection.is_in(&app.route);
             let rows = found.enumerate().map(|(n, f)| {
                 let tag_id = format!("{}#m{n}", app.route);
-                let hot = hovered(app, &tag_id);
-                let (is_artist, is_song) = (f.kind == ARTIST, f.kind == SONG);
+                let (hot, is_artist) = (hovered(app, &tag_id), f.kind == ARTIST);
                 let over = hot.then(|| (f.live && app.playing, f.play.clone()));
                 let art = cover_play(cover(app, f.cover, 64.0, is_artist), 64.0, is_artist, over);
-                let sub_line = ell(f.line(), text_w, 14.0, Normal).color(SUB);
-                let lines = down![2; ell(f.name, text_w, 16.0, Medium), sub_line];
                 let dots = hot.then(|| {
                     let open = Message::MenuBelow(Box::new(f.menu.clone()), 9.0, 8.0);
                     focus_btn(icon_btn(icon::DOTS, 16.0, None), open, 16.0, false)
                 });
                 let tools = container(across![8; dots, f.heart(app, hot)]).align_right(tools_w);
                 let kind = container(tag(bold(KINDS[f.kind], 12.0), [5, 8])).width(kind_w);
-                let lead = across![12; art, lines].width(Fill);
+                let lead = across![12; art, f.lines(text_w, 16.0, Medium)].width(Fill);
                 let line = across![16; lead, kind, tools].height(80);
                 let pad = Padding::new(8.0).left(12).right(4);
-                let has_menu = match &f.menu {
-                    Message::RowMenu(_, r) => sel && app.selection.rows.contains(r),
-                    Message::LibraryMenu(route) => app.menu_on(route),
-                    _ => false,
+                let has_menu = match f.kind {
+                    SONG => sel && app.selection.rows.contains(&f.row),
+                    _ => app.menu.is_some() && app.menu_on(&format!("{}:{}", ROUTES[f.kind], f.id)),
                 };
                 let line = hot_row(tag_id, either(hot || has_menu, 0.1, 0.0), line.padding(pad));
                 let mut line = line.on_right_press(f.menu).on_double_click(f.play);
-                if !is_song {
+                if f.kind != SONG {
                     line = line.on_press(f.open);
                 }
                 line.into()

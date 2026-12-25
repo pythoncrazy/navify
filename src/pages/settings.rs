@@ -1,5 +1,5 @@
 use super::*;
-use iced::widget::tooltip;
+use iced::widget::tooltip::Position::Bottom;
 use std::ops::RangeInclusive;
 
 const CONTROL: f32 = 271.0;
@@ -60,10 +60,9 @@ pub(super) fn choice_box<'a, T: Clone + 'a, L: ToString + PartialEq + Clone + 'a
         line_height: Default::default(),
         shaping: Default::default(),
     };
-    let pick = pick.handle(pick_list::Handle::Static(arrow));
+    let pick = pick.handle(pick_list::Handle::Static(arrow)).width(CONTROL);
     let pick = pick.placeholder("The saved value is not available");
-    let pick = pick.padding(Padding::from([7, 12]).left(16));
-    wrap(pick.width(CONTROL), Mode::Pick)
+    wrap(pick.padding(Padding::from([7, 12]).left(16)), Mode::Pick)
 }
 
 fn number_box<'a>(n: f32, r: RangeInclusive<f32>, unit: &str, f: fn(&mut Settings, f32)) -> El<'a> {
@@ -79,29 +78,24 @@ fn number_box<'a>(n: f32, r: RangeInclusive<f32>, unit: &str, f: fn(&mut Setting
     across![12; slider, sub(label, 14.0).width(56).align_x(Right)].into()
 }
 
-struct Form<'a> {
-    find: String,
-    section: Option<&'static str>,
-    rows: Vec<El<'a>>,
-    narrow: bool,
-}
+struct Form<'a>(String, Option<&'static str>, Vec<El<'a>>, bool);
 
 impl<'a> Form<'a> {
     fn push(&mut self, row: impl Into<El<'a>>) {
-        self.rows.extend(self.section.take().map(|title| {
-            let title = bold(title, 16.0).line_height(theme::line_height(22.0));
-            let title = container(title).padding(padding::top(PAD - 4.0).bottom(4));
-            title.into()
-        }));
-        self.rows.push(row.into());
+        if let Some(title) = self.1.take() {
+            let t = bold(title, 16.0).line_height(theme::line_height(22.0));
+            let t = container(t).padding(padding::top(PAD - 4.0).bottom(4));
+            self.2.push(t.into());
+        }
+        self.2.push(row.into());
     }
     fn line(&mut self, label: impl Into<Cow<'a, str>>, control: impl Into<El<'a>>) {
         let label = label.into();
-        if contains(&label, &self.find) {
-            let (label, control) = (sub(label, 14.0).width(Fill), control.into());
-            let line: El = match self.narrow {
-                true => down![8; label, control].into(),
-                false => across![0; label, control, Space::new().height(24)].into(),
+        if contains(&label, &self.0) {
+            let (l, c) = (sub(label, 14.0).width(Fill), control.into());
+            let line: El = match self.3 {
+                true => down![8; l, c].into(),
+                false => across![0; l, c, Space::new().height(24)].into(),
             };
             self.push(container(line).padding([4, 0]));
         }
@@ -151,12 +145,7 @@ pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message
 pub(super) fn settings(app: &App) -> El<'_> {
     let find = app.search.page.as_deref().unwrap_or_default();
     let narrow = app.pane_w() - 2.0 * MARGIN < MIN_LABEL + CONTROL;
-    let mut form = Form {
-        find: find.to_lowercase(),
-        section: None,
-        rows: Vec::new(),
-        narrow,
-    };
+    let mut form = Form(find.to_lowercase(), None, Vec::new(), narrow);
     let s = &app.cfg.settings;
     macro_rules! opt {
         ($l:expr, $f:ident) => {
@@ -170,23 +159,22 @@ pub(super) fn settings(app: &App) -> El<'_> {
             form.line($l, b)
         };
     }
-    form.section = Some("Playback");
+    form.1 = Some("Playback");
     let devs = devices(app);
     let saved = devs.iter().find(|(id, _)| *id == s.device);
     let saved = saved.cloned().unwrap_or_default();
     let opts = devs.into_iter().map(|d| (d.clone(), d.1));
     let change = |v| set(use_device, v);
     form.line("Output device", choice_box(opts, saved, change, false));
-    opt! { "ReplayGain", replaygain, [("off", "Off"), ("track", "Track"), ("album", "Album")] }
-    opt! { "Preamp", preamp_db, -15.0..=15.0, " dB" }
-    opt! { "Gain for tracks without ReplayGain", fallback_db, -15.0..=15.0, " dB" }
+    opt! { "ReplayGain", replaygain, Settings::REPLAYGAIN }
+    opt! { "Preamp", preamp_db, Settings::GAIN, " dB" }
+    opt! { "Gain for tracks without ReplayGain", fallback_db, Settings::GAIN, " dB" }
     opt! { "Limit the gain to stop clipping", rg_clip }
-    opt! { "Crossfade", crossfade_secs, 0.0..=12.0, " s" }
-    opt! { "Seek step for keys and media controls", seek_secs, 1.0..=30.0, " s" }
-    opt! { "Volume step for keys and the mouse wheel", vol_step, 1.0..=25.0, "%" }
-    let acts = pairs! { 0u8 => "Play now", 3 => "Add next", 2 => "Add to the end", 1 => "Shuffle" };
-    opt! { "Action of the play buttons and double-click", play_mode, acts }
-    form.section = Some("Queue");
+    opt! { "Crossfade", crossfade_secs, Settings::CROSSFADE, " s" }
+    opt! { "Seek step for keys and media controls", seek_secs, Settings::SEEK, " s" }
+    opt! { "Volume step for keys and the mouse wheel", vol_step, Settings::VOL_STEP, "%" }
+    opt! { "Action of the play buttons and double-click", play_mode, Settings::PLAY_MODES }
+    form.1 = Some("Queue");
     opt! { "Ask before you replace the queue", confirm_queue }
     let skip = text_input("live, remix, intro", &s.queue_skip);
     let skip = skip.on_input(|w| set(|s, w| s.queue_skip = w, w));
@@ -194,21 +182,19 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let skip = skip.style(theme::input([ELEVATED; 2], [GREY; 2], [0.0, 1.0], 4.0));
     let skip = skip.padding([7, 12]).size(14);
     form.line("Do not add songs with these words (use commas)", skip);
-    form.section = Some("Streaming");
-    let formats = pairs! { "" => "Original", "mp3" => "MP3", "opus" => "Opus", "aac" => "AAC" };
-    opt! { "Transcode format", transcode_format, formats }
+    form.1 = Some("Streaming");
+    opt! { "Transcode format", transcode_format, Settings::FORMATS }
     let rate = |r| (r, either(r == 0, "No limit".into(), format!("{r} kbps")));
-    opt! { "Maximum bitrate", transcode_max_bitrate, [0u32, 320, 256, 192, 128, 96].map(rate) }
-    form.section = Some("Library");
+    opt! { "Maximum bitrate", transcode_max_bitrate, Settings::BITRATES.map(rate) }
+    form.1 = Some("Library");
     opt! { "Sync the play queue with the server", queue_sync }
     opt! { "Send played tracks to the server (scrobble)", scrobble }
     opt! { "Scrobble by", scrobble_by_time, [(false, "Part of the track"), (true, "Time played")] }
-    if s.scrobble_by_time {
-        opt! { "Scrobble after", scrobble_secs, 10.0..=600.0, " s" }
-    } else {
-        opt! { "Scrobble after", scrobble_pct, 10.0..=100.0, "%" }
+    match s.scrobble_by_time {
+        true => opt! { "Scrobble after", scrobble_secs, Settings::SCROBBLE_SECS, " s" },
+        false => opt! { "Scrobble after", scrobble_pct, Settings::SCROBBLE_PCT, "%" },
     }
-    form.section = Some("Display");
+    form.1 = Some("Display");
     opt! { "Zoom", zoom, Settings::ZOOMS.map(|z| (z, format!("{:.0}%", z * 100.0))) }
     opt! { "Show artist banners from TheAudioDB (this sends artist names to TheAudioDB)", banners }
     opt! { "Show the rating column", ratings }
@@ -219,35 +205,35 @@ pub(super) fn settings(app: &App) -> El<'_> {
     if s.lyrics_search {
         form.line(&app.lyrics.status, Space::new());
     }
-    opt! { "Lyrics offset (positive shows the lines later)", lyrics_offset, -5.0..=5.0, " s" }
-    opt! { "Lyrics text size in a narrow window", lyrics_size, 20.0..=48.0, " px" }
-    opt! { "Lyrics alignment", lyrics_align, [(0u8, "Left"), (1, "Center"), (2, "Right")] }
+    opt! { "Lyrics offset (positive shows the lines later)", lyrics_offset, Settings::LYRICS_OFFSET, " s" }
+    opt! { "Lyrics text size in a narrow window", lyrics_size, Settings::LYRICS_SIZE, " px" }
+    opt! { "Lyrics alignment", lyrics_align, Settings::ALIGNS }
     let no_host = either(app.tray_host, "", " (no system tray found)");
     opt! { format!("Keep Navify in the system tray when you close the window{no_host}"), tray }
     opt! { "Start minimized", start_min }
     opt! { "Show a notification when a new track starts", notify }
     opt! { "Keep the computer awake while music plays", awake }
     opt! { "Hide in the tray when you minimize the window", min_tray }
-    form.section = Some("Keyboard shortcuts");
+    form.1 = Some("Keyboard shortcuts");
     for key in &crate::app::KEYS {
-        let (id, recording) = (key.id, app.recording == Some(key.id));
+        let (id, rec) = (key.id, app.recording == Some(key.id));
         let keys = match crate::app::key_label(key.binding(s)) {
-            _ if recording => "Press a key".into(),
-            keys if keys.is_empty() => "Not set".into(),
-            keys => keys,
+            _ if rec => "Press a key".into(),
+            k if k.is_empty() => "Not set".into(),
+            k => k,
         };
         let shades = [ELEVATED, theme::MENU_HOVER, theme::MENU_HOVER];
-        let shades = either(recording, [ACCENT; 3], shades);
-        let style = theme::solid(shades, either(recording, BG, TEXT));
-        let record = act(move |a| a.recording = (!recording).then_some(id));
+        let shades = either(rec, [ACCENT; 3], shades);
+        let style = theme::solid(shades, either(rec, BG, TEXT));
+        let record = act(move |a| a.recording = (!rec).then_some(id));
         form.line(key.label, press(bold(keys, 12.0), [6, 12], style, record));
     }
     let reset = pill("Reset", set(|s, ()| s.keys.clear(), ()));
     form.line("Use the default shortcuts", reset);
-    form.section = Some("Servers");
+    form.1 = Some("Servers");
     let pill_w = theme::width("Log out", 14.0, Bold) + 2.0 * theme::PILL_X + 16.0;
     for s in &app.cfg.servers {
-        if !contains(&format!("{} {}", s.name, s.url), &form.find) {
+        if !contains(&format!("{} {}", s.name, s.url), &form.0) {
             continue;
         }
         let active = app.cfg.active.as_ref() == Some(&s.id);
@@ -257,7 +243,7 @@ pub(super) fn settings(app: &App) -> El<'_> {
         let out = active.then(|| pill("Log out", Message::LogOut));
         form.push(across![0; info.width(Fill), out].height(56));
     }
-    form.section = Some("Storage");
+    form.1 = Some("Storage");
     let mb = |b: u64| b as f32 / 1_048_576.0;
     let disk = mb(app.data::<u64>("disk").copied().unwrap_or(0));
     let mem = mb(app.covers.bytes() as u64);
@@ -273,35 +259,17 @@ pub(super) fn settings(app: &App) -> El<'_> {
     let paste = task(move |_| iced::clipboard::read().map(apply));
     let label = "Copy the settings to the clipboard, or paste them";
     form.line(label, across![8; pill("Copy", copy), pill("Paste", paste)]);
-    form.section = Some("About");
+    form.1 = Some("About");
     form.line("Version", sub(env!("CARGO_PKG_VERSION"), 14.0));
-    let search = |open| {
-        let btn = icon_btn(icon::SEARCH, 16.0, open);
-        tip(btn, "Search settings", tooltip::Position::Bottom)
-    };
+    let search = |o| tip(icon_btn(icon::SEARCH, 16.0, o), "Search settings", Bottom);
     let search = find_box(app, "Search settings", "setfind", 240.0, search);
     let title = row![bold("Settings", 32.0), horizontal(), search].spacing(8);
-    let none = form.rows.is_empty().then(|| {
-        let none = format!("No settings match \"{find}\"");
-        note(none, 16.0, padding::top(PAD))
-    });
-    let body = down![0; title.height(59)].extend(form.rows).push(none);
+    let none = format!("No settings match \"{find}\"");
+    let empty = form.2.is_empty();
+    let none = empty.then(|| note(none, 16.0, padding::top(PAD)));
+    let body = down![0; title.height(59)].extend(form.2).push(none);
     let body = container(body.max_width(COLUMN)).padding(MARGIN);
     body.center_x(Fill).into()
-}
-
-fn login_field<'a>(
-    l: &'static str,
-    v: &str,
-    id: &'static str,
-    f: fn(&mut Login, String),
-) -> El<'a> {
-    let field = text_input("", v).id(id).secure(l == "Password");
-    let field = field.on_input(move |t| act(move |a| f(&mut a.login, t.clone())));
-    let style = theme::input([theme::PANEL; 2], [theme::FIELD, TEXT], [1.0, 2.0], 4.0);
-    let field = field.on_submit(task(App::submit_login)).style(style);
-    let field = field.padding(13).size(16);
-    down![8; bold(l, 14.0), field.line_height(theme::line_height(20.0))].into()
 }
 
 pub fn login(app: &App) -> El<'_> {
@@ -311,18 +279,25 @@ pub fn login(app: &App) -> El<'_> {
         let error = container(error).padding(12).width(Fill);
         error.style(fill(theme::RED, 4.0))
     });
+    let field = |l: &'static str, v: &str, id: &'static str, f: fn(&mut Login, String)| {
+        let style = theme::input([theme::PANEL; 2], [theme::FIELD, TEXT], [1.0, 2.0], 4.0);
+        let i = text_input("", v).id(id).secure(l == "Password");
+        let i = i.on_input(move |t| act(move |a| f(&mut a.login, t.clone())));
+        let i = i.on_submit(task(App::submit_login)).style(style);
+        let i = i.padding(13).size(16);
+        down![8; bold(l, 14.0), i.line_height(theme::line_height(20.0))]
+    };
     let flip = || act(|a| a.login.remember = !a.login.remember);
     let switch = theme::switch(login.remember, flip());
     let remember = btn(across![12; switch, txt("Remember password", 14.0)], None);
     let submit = (!login.busy).then(|| task(App::submit_login));
-    let label = bold(either(login.busy, "Wait…", "Log In"), 16.0);
-    let label = label.color(BG).center().width(Fill);
-    let submit_btn = press(label, 14, theme::accent(1.0), None).width(Fill);
+    let label = bold(either(login.busy, "Wait…", "Log In"), 16.0).color(BG);
+    let submit_btn = press(label.center().width(Fill), 14, theme::accent(1.0), None);
     let form = down![16;
-        login_field("Server address", &login.url, "login0", |l, v| l.url = v),
-        login_field("Username", &login.user, "login1", |l, v| l.user = v),
-        login_field("Password", &login.pass, "login2", |l, v| l.pass = v),
-        focus_btn(remember, flip(), 4.0, false), focus_btn(submit_btn, submit, 500.0, false)
+        field("Server address", &login.url, "login0", |l, v| l.url = v),
+        field("Username", &login.user, "login1", |l, v| l.user = v),
+        field("Password", &login.pass, "login2", |l, v| l.pass = v),
+        focus_btn(remember, flip(), 4.0, false), focus_btn(submit_btn.width(Fill), submit, 500.0, false)
     ];
     let has_servers = !app.cfg.servers.is_empty();
     let servers = app.cfg.servers.iter().map(|s| {

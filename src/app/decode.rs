@@ -23,11 +23,8 @@ fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Ve
         return None;
     }
     let out = out.into_inner();
-    if limit.is_some_and(|limit| out.len() >= limit) {
-        return None;
-    }
-    config::write(file, &out, false).ok()?;
-    Some(out)
+    let ok = limit.is_none_or(|n| out.len() < n) && config::write(file, &out, false).is_ok();
+    ok.then_some(out)
 }
 
 pub(super) fn decode(
@@ -59,12 +56,10 @@ pub(super) fn decode(
     }
     let shape = (size, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
-    let cached = SCALED
-        .lock()
-        .expect("cover lock")
-        .iter()
-        .find(|e| e.0 == hash)
-        .cloned();
+    let cached = {
+        let scaled = SCALED.lock().expect("cover lock");
+        scaled.iter().find(|e| e.0 == hash).cloned()
+    };
     if let Some((_, image, bytes)) = cached {
         if let image::Handle::Bytes(_, scaled) = &image
             && !file.exists()
@@ -104,7 +99,7 @@ pub(super) fn decode(
         || image::Handle::from_rgba(w, h, img.into_raw()),
         image::Handle::from_bytes,
     );
-    if large && aspect.is_none() && size <= 300 {
+    if large && plain && size <= 300 {
         let mut scaled = SCALED.lock().expect("cover lock");
         scaled.truncate(3);
         scaled.insert(0, (hash, image.clone(), bytes));

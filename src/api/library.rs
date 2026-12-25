@@ -36,14 +36,12 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
 ) -> Paged<T> {
     let (mut rows, mut seen, mut server_total) = (Vec::new(), HashSet::new(), 0);
     loop {
-        let at = start + rows.len();
-        let wanted = limit.map_or(5000, |limit| limit - rows.len());
+        let (at, wanted) = (start + rows.len(), limit.map_or(5000, |l| l - rows.len()));
         let (mut page, total) = load(at, wanted).await?;
-        let counted = total > 0;
+        let (counted, bounded) = (total > 0, limit.is_some());
         if counted {
             server_total = total;
         }
-        let bounded = limit.is_some();
         let Some(first) = page.first() else {
             let ok = bounded || at >= server_total;
             ensure!(ok, "The server did not return all the rows.");
@@ -81,11 +79,11 @@ impl Session {
             "_order": if asc { "ASC" } else { "DESC" },
             "_start": start, "_end": start + count,
         });
-        if sort == "random" {
-            static SEED: LazyLock<u64> = LazyLock::new(|| fastrand::u64(..));
-            q["seed"] = SEED.to_string().into();
-        }
         match (sort, kind) {
+            ("random", _) => {
+                static SEED: LazyLock<u64> = LazyLock::new(|| fastrand::u64(..));
+                q["seed"] = SEED.to_string().into();
+            }
             ("starred", _) => q["starred"] = true.into(),
             ("rating", _) => q["has_rating"] = true.into(),
             ("recent" | "frequent", "album") => q["recently_played"] = true.into(),

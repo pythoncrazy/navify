@@ -1,5 +1,3 @@
-use std::fmt::Display;
-
 use tokio::sync::oneshot;
 
 use super::*;
@@ -8,14 +6,14 @@ const COVER_CHECKS: u8 = 3;
 const COVER_WAIT: f32 = 2.0;
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
-type Undo = Box<dyn FnOnce(&mut App) -> Effect + Send>;
+type Snap = (Option<AnyData>, Option<String>, Option<(usize, Playlist)>);
 type EditRx = oneshot::Receiver<Result<(), (usize, String)>>;
 
 pub(super) struct PlaylistEdit {
     result: EditRx,
     pub(super) reload: bool,
     pub(super) cover_checks: u8,
-    undo: Vec<Undo>,
+    undo: Vec<Snap>,
 }
 
 #[derive(Default)]
@@ -27,8 +25,8 @@ pub struct PlaylistForm {
 
 impl App {
     pub fn playlist(&self, id: &str) -> Option<&Playlist> {
-        let lib = self.data::<Lib>("lib");
-        lib.and_then(|l| l.playlists.iter().find(|p| *p.id == *id))
+        self.data::<Lib>("lib")
+            .and_then(|l| l.playlists.iter().find(|p| *p.id == *id))
             .or_else(|| Some(&self.data::<PlaylistPage>(&format!("playlist:{id}"))?.0))
     }
 
@@ -65,7 +63,7 @@ impl App {
         self.edit("lib", edit);
     }
 
-    fn take_edit(&mut self, key: &str, undo: Undo) -> (Option<EditRx>, bool, u8, Vec<Undo>) {
+    fn take_edit(&mut self, key: &str, undo: Snap) -> (Option<EditRx>, bool, u8, Vec<Snap>) {
         let loading = self.pages.is_loading(key);
         if loading {
             self.pages.outdated.insert(key.into());
@@ -77,37 +75,35 @@ impl App {
         (earlier, reload || loading, checks, undos)
     }
 
-    fn rollback(&mut self, undos: Vec<Undo>, from: usize, verb: &str, e: impl Display) -> Effect {
-        let note = self.toast(&format!("Could not {verb} the playlist. {e}"));
-        let undone = undos.into_iter().skip(from).rev();
-        batch![Task::batch(undone.filter_map(|u| u(self))), note]
-    }
-
-    fn undo_playlist(&self, id: &str) -> Undo {
+    fn snap(&self, id: &str) -> (String, Snap) {
         let key = format!("playlist:{id}");
         let page = self.pages.get(&key).cloned();
         let shown = (self.source.page == key).then(|| self.source.name.clone());
         let lists = self.data::<Lib>("lib").map(|l| l.playlists.iter());
         let row = lists.and_then(|l| l.enumerate().find(|(_, p)| *p.id == *id));
-        let row = row.map(|(i, p)| (i, p.clone()));
-        Box::new(move |a| {
-            if let Some(old) = shown.filter(|_| a.source.page == key) {
-                a.source.name = old;
+        (key, (page, shown, row.map(|(i, p)| (i, p.clone()))))
+    }
+
+    fn rollback(&mut self, key: &str, undos: Vec<Snap>, from: usize, e: String) -> Effect {
+        for (page, shown, row) in undos.into_iter().skip(from).rev() {
+            if let Some(old) = shown.filter(|_| self.source.page == key) {
+                self.source.name = old;
             }
-            a.edit::<Lib>("lib", |l| {
-                if let Some((i, p)) = row {
+            if let Some((i, p)) = row {
+                self.edit::<Lib>("lib", |l| {
                     l.playlists.retain(|x| x.id != p.id);
                     l.playlists.insert(i.min(l.playlists.len()), p);
-                }
-            });
-            if let Some(page) = page {
-                a.replace_rows(key.clone(), page);
+                });
             }
-            a.pages.mark_stale("lib");
-            a.pages.mark_stale(&key);
-            let shown = (a.route == key).then(|| a.request(&key, 0)).flatten();
-            batch![a.request("lib", 0), shown]
-        })
+            if let Some(page) = page {
+                self.replace_rows(key.into(), page);
+            }
+        }
+        self.pages.mark_stale("lib");
+        self.pages.mark_stale(key);
+        let shown = (self.route == key).then(|| self.request(key, 0)).flatten();
+        let note = self.toast(&format!("Could not {e}"));
+        batch![self.request("lib", 0), shown, note]
     }
 
     pub(super) fn create_playlist(&mut self, mut name: String, ids: Vec<Id>) -> Effect {
@@ -135,7 +131,7 @@ impl App {
 
     pub(crate) fn delete_playlist(&mut self, id: Id) -> Effect {
         (self.menu, self.modal) = (None, None);
-        let (route, undo) = (format!("playlist:{id}"), self.undo_playlist(&id));
+        let (route, undo) = self.snap(&id);
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.pages.cache.remove(&route);
         let (earlier, _, _, undos) = self.take_edit(&route, undo);
@@ -150,20 +146,22 @@ impl App {
             };
             anyhow::Ok((failed, s.playlist_delete(&pid).await))
         };
-        let sent = self.write(delete, move |a, result| {
-            let (failed, result) = result.ok()?;
-            match result {
-                Ok(()) => a.edit::<Lists>("lists", |l| drop(l.remove(&id))),
-                Err(e) => return a.rollback(undos, failed.unwrap_or(step), "delete", e),
+        let sent = self.write(delete, move |a, result| match result.ok()? {
+            (_, Ok(())) => {
+                a.edit::<Lists>("lists", |l| drop(l.remove(&id)));
+                None
             }
-            None
+            (failed, Err(e)) => {
+                let msg = format!("delete the playlist. {e}");
+                a.rollback(&route, undos, failed.unwrap_or(step), msg)
+            }
         });
         batch![leave.flatten(), sent]
     }
 
     pub(super) fn edit_info(&mut self, id: Id, name: String, text: String, public: bool) -> Effect {
         (self.menu, self.modal) = (None, None);
-        let (key, undo) = (format!("playlist:{id}"), self.undo_playlist(&id));
+        let (key, undo) = self.snap(&id);
         if self.source.page == key {
             self.source.name.clone_from(&name);
         }
@@ -177,7 +175,7 @@ impl App {
             let (name, text, public) = (Some(name.as_str()), Some(text.as_str()), Some(public));
             s.playlist_update(&pid, name, text, public, &[], &[]).await
         };
-        self.change_playlist(id, undo, false, 0, send)
+        self.change_playlist(id, key, undo, false, 0, send)
     }
 
     pub(crate) fn add_page(&mut self, route: String, id: Id) -> Effect {
@@ -193,10 +191,8 @@ impl App {
     }
 
     pub(super) fn remove_rows(&mut self, mut rows: Vec<usize>) -> Effect {
+        (!rows.is_empty()).then_some(())?;
         let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
-        if rows.is_empty() {
-            return None;
-        }
         rows.sort_unstable();
         self.selection.clear();
         self.change_rows(id, Vec::new(), rows)
@@ -205,16 +201,15 @@ impl App {
     fn change_playlist<F: Reply<()>>(
         &mut self,
         id: Id,
-        undo: Undo,
+        key: String,
+        undo: Snap,
         reload: bool,
         cover_checks: u8,
         send: impl FnOnce(Session) -> F,
     ) -> Effect {
-        let key = format!("playlist:{id}");
         let old_cover = self.playlist(&id).map(|p| p.cover.clone());
         let (earlier, again, checks, undo) = self.take_edit(&key, undo);
-        let step = undo.len() - 1;
-        let (done, result) = oneshot::channel();
+        let (step, (done, result)) = (undo.len() - 1, oneshot::channel());
         let edit = PlaylistEdit {
             result,
             reload: reload || again,
@@ -243,7 +238,7 @@ impl App {
             let edit = a.edits.playlists.remove(&key).expect("the edit is pending");
             if let Err((step, e)) = result {
                 assert!(step < edit.undo.len(), "an undo for each change");
-                return a.rollback(edit.undo, step, "change", e);
+                return a.rollback(&key, edit.undo, step, format!("change the playlist. {e}"));
             }
             let page = edit.reload.then(|| a.refetch(&key));
             let native = a.session.as_ref().is_some_and(|s| s.server.native);
@@ -280,7 +275,7 @@ impl App {
 
     pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Effect {
         self.menu = None;
-        let (undo, key) = (self.undo_playlist(&id), format!("playlist:{id}"));
+        let (key, undo) = self.snap(&id);
         let songs = self.find_songs(&add).into_iter().flatten();
         let songs: Vec<Song> = songs.cloned().collect();
         let (count, missing) = (add.len() as u32, songs.len() < add.len());
@@ -318,16 +313,14 @@ impl App {
             }
             s.playlist_update(&pid, None, None, None, &add, &rm).await
         };
-        let sent = self.change_playlist(id, undo, missing, COVER_CHECKS, send);
+        let sent = self.change_playlist(id, key, undo, missing, COVER_CHECKS, send);
         batch![sent, self.toast(&note)]
     }
 
     pub(super) fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
         let step = self.edits.playlist_steps;
         let run = reply(self.session.as_ref()?.guard(), move |a| {
-            if a.edits.playlist_steps != step {
-                return None;
-            }
+            (a.edits.playlist_steps == step).then_some(())?;
             let check = move |a: &mut App, playlists: Vec<Playlist>| {
                 let same_step = a.edits.playlist_steps == step;
                 let new = playlists.iter().find(|p| same_step && p.id == id)?;
@@ -335,9 +328,7 @@ impl App {
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
                 a.edit_playlist(&id, |p| p.clone_from(new));
                 let same = new.cover.split('#').nth(1) == old.split('#').nth(1);
-                (tries > 1 && same)
-                    .then(|| a.check_cover(id, old, tries - 1))
-                    .flatten()
+                (tries > 1 && same).then(|| a.check_cover(id, old, tries - 1))?
             };
             let load = |s: Session| async move { s.playlists().await };
             a.call(load, "Could not load the playlists.", check)

@@ -4,14 +4,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use dbus::arg::{PropMap, RefArg, Variant, prop_cast};
+use dbus::arg::{PropMap, Variant, prop_cast};
 use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply::PrimaryOwner;
-use dbus::channel::{BusType, Channel, MatchingReceiver, Sender};
-use dbus::message::MatchRule;
+use dbus::channel::{BusType, Channel, Sender};
+#[cfg(test)]
+use dbus::{channel::MatchingReceiver, message::MatchRule};
 use dbus_crossroads::{Crossroads, IfaceBuilder};
 
 use super::{Clock, Meta, Playback, Tx, duration, err, seek_by, set_playing};
+use crate::power::{serve_crossroads, str_props, val};
 use crate::{api::Song, app::Message, theme::either};
 
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.navify";
@@ -34,10 +36,6 @@ struct State {
     changed: PropMap,
     seeked: bool,
     stop: bool,
-}
-
-fn val(v: impl RefArg + 'static) -> Variant<Box<dyn RefArg>> {
-    Variant(Box::new(v) as _)
 }
 
 fn clone_map(m: &PropMap) -> PropMap {
@@ -159,12 +157,7 @@ impl Drop for MediaControls {
 fn run_service(conn: &Connection, state: &Shared, mut woken: UnixStream) -> Option<()> {
     let path = PATH.into();
     let sig = |i: &str, m: &str| dbus::Message::signal(&path, &i.into(), &m.into());
-    let mut cr = register(state.clone());
-    let dispatch = move |msg, conn: &Connection| {
-        let _ = cr.handle_message(msg, conn);
-        true
-    };
-    conn.start_receive(MatchRule::new_method_call(), Box::new(dispatch));
+    serve_crossroads(conn, register(state.clone()));
     loop {
         while conn.process(Duration::ZERO).ok()? {}
         {
@@ -206,17 +199,15 @@ fn register(state: Shared) -> Crossroads {
     use Message::*;
     fn add<const N: usize>(b: &mut IfaceBuilder<Shared>, methods: [(&'static str, Message); N]) {
         for (name, msg) in methods {
-            b.method(name, (), (), move |_, state, _: ()| {
-                drop(lock(state).tx.send(msg.clone()));
+            b.method(name, (), (), move |_, s, _: ()| {
+                drop(lock(s).tx.send(msg.clone()));
                 Ok(())
             });
         }
     }
     let mut cr = Crossroads::new();
     let root = cr.register("org.mpris.MediaPlayer2", |b| {
-        for (k, v) in [("Identity", "Navify"), ("DesktopEntry", "navify")] {
-            b.property(k).get(move |_, _| Ok(v.to_owned()));
-        }
+        str_props(b, &[("Identity", "Navify"), ("DesktopEntry", "navify")]);
         b.property("HasTracklist").get(|_, _| Ok(false));
         b.property("CanQuit").get(|_, _| Ok(true));
         b.property("CanRaise").get(|_, _| Ok(true));
@@ -226,17 +217,15 @@ fn register(state: Shared) -> Crossroads {
         add(b, [("Raise", ShowWindow), ("Quit", Close)]);
     });
     let player = cr.register(PLAYER, |b| {
-        add(
-            b,
-            [
-                ("Next", Next(true)),
-                ("Previous", Prev),
-                ("Pause", set_playing(false)),
-                ("PlayPause", Toggle),
-                ("Stop", set_playing(false)),
-                ("Play", set_playing(true)),
-            ],
-        );
+        let cmds = [
+            ("Next", Next(true)),
+            ("Previous", Prev),
+            ("Pause", set_playing(false)),
+            ("PlayPause", Toggle),
+            ("Stop", set_playing(false)),
+            ("Play", set_playing(true)),
+        ];
+        add(b, cmds);
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, s, (off,): (i64,)| {
             if off != 0 {

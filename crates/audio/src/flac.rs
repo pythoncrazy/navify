@@ -1,14 +1,8 @@
 use super::*;
 use std::io::{Cursor, Read, Result as IoResult};
-
-use symphonia::core::errors::Error;
-use symphonia::core::io::{
-    BitReaderLtr, MediaSourceStream, ReadBitsLtr, ReadBytes, ReadOnlySource,
-};
+use symphonia::core::{errors::Error, io::*};
 use symphonia::default::formats::FlacReader;
 
-const NEAR: u64 = 262_144;
-const SEEK_TABLE: u8 = 3;
 const LAST_BLOCK: u8 = 128;
 const LEFT_SIDE: u8 = 8;
 const SIDE_RIGHT: u8 = 9;
@@ -35,7 +29,7 @@ impl Flac {
         while let Some((&[kind, a, b, c], blocks)) = rest.split_first_chunk::<4>() {
             let size = u32::from_be_bytes([0, a, b, c]) as usize;
             let (block, blocks) = blocks.split_at_checked(size).unwrap_or_default();
-            if kind & !LAST_BLOCK == SEEK_TABLE {
+            if kind & !LAST_BLOCK == 3 {
                 for point in block.as_chunks::<18>().0 {
                     let numbers = point.as_chunks::<8>().0;
                     let [frame, offset] = [numbers[0], numbers[1]].map(u64::from_be_bytes);
@@ -70,7 +64,7 @@ impl Flac {
             Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
             Err(e) => Err(e),
         };
-        let (pos, at) = seek_range(low, (end, frames.max(target + 1.0)), target, NEAR, probe)?;
+        let (pos, at) = seek_range(low, (end, frames.max(target + 1.0)), target, 262_144, probe)?;
         Ok((self.open(pos)?, at.unwrap_or(target)))
     }
 }
@@ -147,8 +141,7 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
         _ => return Err(ErrorKind::InvalidData.into()),
     };
     if let Some((weights, shift)) = pred {
-        let method = bits.read_bits_leq32(2)?;
-        let parts = 1usize << bits.read_bits_leq32(4)?;
+        let (method, parts) = (bits.read_bits_leq32(2)?, 1usize << bits.read_bits_leq32(4)?);
         check(method <= 1 && frames.is_multiple_of(parts) && frames / parts >= out.len())?;
         let param = 4 + method;
         for part in 1..=parts {
@@ -160,10 +153,9 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
                     Some(0) => 0,
                     Some(raw) => bits.read_bits_leq64_signed(raw)?,
                     None => {
-                        let high = u64::from(bits.read_unary_zeros()?);
+                        let high = u64::from(bits.read_unary_zeros()?).checked_shl(rice);
                         let low = (rice > 0).then(|| bits.read_bits_leq64(rice)).transpose()?;
-                        let word = high.checked_shl(rice).ok_or(ErrorKind::InvalidData)?
-                            | low.unwrap_or(0);
+                        let word = high.ok_or(ErrorKind::InvalidData)? | low.unwrap_or(0);
                         (word >> 1) as i64 ^ -((word & 1) as i64)
                     }
                 };
