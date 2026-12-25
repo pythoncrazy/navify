@@ -371,8 +371,9 @@ impl App {
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
             return use_songs(self, songs, name.to_owned());
         }
-        let name = |id| Some(self.find_artist(id)?.name.clone()).filter(|n| !n.is_empty());
-        let artist = route.strip_prefix("artist:").and_then(name);
+        let artist = route
+            .strip_prefix("artist:")
+            .and_then(|id| self.artist_name(id));
         let seq = replace.then(|| self.replace_play());
         let done = move |a: &mut App, (songs, name): (Vec<Song>, String)| {
             if let Some(seq) = seq {

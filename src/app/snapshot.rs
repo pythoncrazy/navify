@@ -297,7 +297,7 @@ pub(super) fn read_index(server: &str, v: u32) -> Option<(Snapshot<Trio>, bool)>
     Some((crate::api::POOL.sync_scope(Default::default(), read)?, true))
 }
 
-pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
+pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
     let mut pages: Vec<_> = cache.into_iter().collect();
     pages.sort_unstable_by_key(|(key, cached)| {
         let first = matches!(key.as_str(), "home" | "lib" | "lists" | "folders");
@@ -348,7 +348,11 @@ impl App {
             let mut enc = Enc::new(prefix.to_vec(), level);
             body(server, &mut enc)?;
             let bytes = enc.finish()?;
-            let write = || config::write(&crate::api::cache_dir(name), &bytes, false);
+            let path = crate::api::cache_dir(name);
+            let write = || match std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
+                true => Ok(()),
+                false => config::write(&path, &bytes, false),
+            };
             anyhow::Ok(save_newest(name, n, write)?)
         };
         Some(blocking("Could not save the cache. ", save))

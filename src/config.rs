@@ -198,7 +198,11 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        Ok(write(&path(), &serde_json::to_vec_pretty(self)?, true)?)
+        let (path, bytes) = (path(), serde_json::to_vec_pretty(self)?);
+        if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
+        Ok(write(&path, &bytes, true)?)
     }
 }
 

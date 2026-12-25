@@ -302,6 +302,46 @@ impl App {
         complete.or_else(|| same.next())
     }
 
+    pub(crate) fn artist_name(&self, id: &str) -> Option<Arc<str>> {
+        if let Some(a) = self.find_artist(id)
+            && !a.name.is_empty()
+        {
+            return Some(a.name.clone());
+        }
+        let by_id = |a: &Artist| (*a.id == *id && !a.name.is_empty()).then(|| a.name.clone());
+        let in_album = |a: &Album| {
+            a.album_artists
+                .iter()
+                .chain(&*a.artists)
+                .find_map(by_id)
+                .or_else(|| (*a.artist_id == *id && !a.artist.is_empty()).then(|| a.artist.clone()))
+        };
+        let in_song = |s: &Song| {
+            s.artists
+                .iter()
+                .find_map(by_id)
+                .or_else(|| (*s.artist_id == *id && !s.artist.is_empty()).then(|| s.artist.clone()))
+        };
+        let direct = self.queue.iter().chain(&self.recent).find_map(in_song);
+        direct.or_else(|| {
+            self.pages.all().find_map(|page| {
+                let albums = (|| -> Option<&[Album]> {
+                    list_in! { page;
+                        AlbumPage, (a, _) => std::slice::from_ref(a);
+                        Page<Album>, (a, _) => a; Vec<Album>, a => a;
+                    }
+                })();
+                let home = page.downcast_ref::<Home>().into_iter().flatten();
+                albums
+                    .into_iter()
+                    .chain(home.map(Vec::as_slice))
+                    .flatten()
+                    .find_map(in_album)
+                    .or_else(|| song_list(page)?.0.iter().find_map(in_song))
+            })
+        })
+    }
+
     pub(super) fn load_index(&mut self) -> Effect {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
         self.pages.home_wait = Some(false);

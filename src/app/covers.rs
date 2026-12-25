@@ -50,6 +50,12 @@ fn superseded(id: &str, current: Option<&String>) -> bool {
     id.contains('#') && current.is_some_and(|k| k.contains('#') && *k != id)
 }
 
+fn is_gone(visible: &Visible, id: &str) -> bool {
+    let visible = visible.lock().expect("cover set");
+    let current = visible.get(bare(id));
+    current.is_none() || superseded(id, current)
+}
+
 fn slot(size: u32) -> usize {
     SIZES.iter().position(|&b| b == size).expect("cover bucket")
 }
@@ -190,11 +196,15 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
     stream::iter(jobs).buffer_unordered(4).collect().await
 }
 
-async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
-    let (files, mut missing, mut asked, s) = off(move || {
-        let asked: HashSet<CoverId> = wanted.iter().map(|w| w.0.clone()).collect();
-        let (mut files, mut missing) = (Vec::new(), Vec::new());
-        for ((id, size), visible) in wanted {
+async fn read_covers(s: Session, wanted: Wanted, visible: Arc<Visible>) -> (Images, Wanted) {
+    let (files, mut skipped, mut missing, mut asked, s) = off(move || {
+        let asked: HashMap<CoverId, bool> = wanted.iter().cloned().collect();
+        let (mut files, mut skipped, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+        for ((id, size), shown) in wanted {
+            if shown && is_gone(&visible, &id) {
+                skipped.push(((id, size), Err(String::new())));
+                continue;
+            }
             let file = larger_first(size).find_map(|found| {
                 let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
                 (!raw.is_empty()).then_some((found, raw))
@@ -204,44 +214,53 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
             let store = either(small, found, found.min(size));
             files.extend(file.map(|(_, raw)| ((id.clone(), store), Ok(raw.into()))));
             if found < size {
-                missing.push(((id, size), visible));
+                missing.push(((id, size), shown));
             }
         }
-        (files, missing, asked, s)
+        (files, skipped, missing, asked, s)
     })
     .await;
     let mut covers = decode_all(&s, files).await;
     let damaged = covers
         .extract_if(.., |c| c.1.is_err())
         .filter_map(|(k, _)| {
-            if asked.remove(&k) {
-                return Some(k);
+            if let Some(shown) = asked.remove(&k) {
+                return Some((k, shown));
             }
             let small = (k.0, SIZES[0]);
-            (k.1 == crate::api::THUMB && asked.remove(&small)).then_some(small)
+            (k.1 == crate::api::THUMB)
+                .then(|| asked.remove(&small).map(|shown| (small, shown)))
+                .flatten()
         });
-    missing.extend(damaged.map(|k| (k, false)));
+    missing.extend(damaged);
+    covers.append(&mut skipped);
     (covers, missing)
 }
 
 async fn download(s: Session, key: CoverId, shown: bool, visible: Arc<Visible>) -> (Images, bool) {
     static NET: Semaphore = Semaphore::const_new(16);
+    if shown && is_gone(&visible, &key.0) {
+        return (vec![(key, Err(String::new()))], false);
+    }
     let net = NET.acquire().await.expect("the cover semaphore is open");
-    let gone = shown
-        && !visible
-            .lock()
-            .expect("cover set")
-            .contains_key(bare(&key.0));
+    if shown && is_gone(&visible, &key.0) {
+        return (vec![(key, Err(String::new()))], false);
+    }
     let mut offline = false;
-    let raw = match gone {
-        true => Err(String::new()),
-        false => s.cover(&key.0, key.1).await.map_err(|e| {
-            offline = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
-            e.to_string()
-        }),
-    };
+    let raw = s.cover(&key.0, key.1).await.map_err(|e| {
+        offline = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
+        e.to_string()
+    });
     drop(net);
-    (decode_all(&s, vec![(key, raw)]).await, offline)
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(e) => return (vec![(key, Err(e))], offline),
+    };
+    if shown && is_gone(&visible, &key.0) {
+        return (vec![(key, Err(String::new()))], false);
+    }
+    let file = s.cover_file("", 0).with_file_name("colors");
+    (vec![decode_one(s, file, (key, Ok(raw))).await], false)
 }
 
 impl App {
@@ -361,15 +380,24 @@ impl App {
         (!wanted.is_empty()).then_some(())?;
         self.covers.disk_reads += 1;
         let visible = self.covers.visible.clone();
-        let read = |s| read_covers(s, wanted);
+        let read_visible = visible.clone();
+        let read = |s| read_covers(s, wanted, read_visible);
         self.ask(read, move |a, (covers, missing)| {
             a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
             a.covers.wait &= a.covers.disk_reads > 0;
             let shown = a.add_covers((covers, false));
-            let load = missing.into_iter().filter_map(|(key, was_visible)| {
-                let visible = visible.clone();
-                a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
-            });
+            let load: Vec<_> = missing
+                .into_iter()
+                .filter_map(|(key, was_visible)| {
+                    if was_visible && is_gone(&visible, &key.0) {
+                        a.covers.want.remove(&key);
+                        a.covers.shown.retain(|s| *s != key);
+                        return None;
+                    }
+                    let visible = visible.clone();
+                    a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
+                })
+                .collect();
             batch![shown, Task::batch(load)]
         })
     }

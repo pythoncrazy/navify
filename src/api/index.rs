@@ -29,13 +29,17 @@ impl Session {
         loop {
             let start = rows.len();
             let q = json!({"_sort": sort, "_order": "DESC", "_start": start, "_end": start + step});
-            let (page, _) = self.nd::<Value>("song", q).await?;
-            let full = page.len() == step && page.iter().all(newer);
+            let (page, total) = self.nd::<Value>("song", q).await?;
+            let more = match total {
+                0 => page.len() == step,
+                _ => !page.is_empty() && start + page.len() < total,
+            };
+            let full = more && page.iter().all(newer);
             rows.extend(page.into_iter().take_while(newer));
             if fresh || !full {
                 break;
             }
-            step = 20;
+            step = if step == 1 { 20 } else { (step * 2).min(500) };
         }
         let mark = rows.first().and_then(|r| r[field].as_str());
         Ok((mark.unwrap_or(since).to_owned(), rows))
