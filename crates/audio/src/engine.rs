@@ -141,9 +141,8 @@ impl Engine {
             let pos = self.mixer.latest().map(Source::pos);
             self.marks.push_back(Mark(self.device.written, pos, event));
         }
-        if (self.device.written > before || self.mixer.current.is_some())
-            && self.started.borrow().0 < self.turn.play
-        {
+        let active = self.device.written > before || self.mixer.current.is_some();
+        if active && self.started.borrow().0 < self.turn.play {
             self.started.send_replace((self.turn.play, true));
         }
     }
@@ -181,9 +180,8 @@ impl Engine {
                     self.shared.handled_play.store(turn.play, Relaxed);
                     self.device.warm_failed = false;
                     let (m, url) = (&mut self.mixer, &track.url);
-                    let same_pre = |p: &mut Preload| p.at == at && p.track.url == *url;
-                    let pre = m.next.take_if(same_pre);
-                    let pre = pre.or_else(|| m.warm.take_if(same_pre));
+                    let hit = |p: &mut Preload| p.at == at && p.track.url == *url;
+                    let pre = m.next.take_if(hit).or_else(|| m.warm.take_if(hit));
                     let same = |s: &mut Source| {
                         !track.transcoded && s.track.url == *url && s.net.buffer().error.is_none()
                     };

@@ -119,7 +119,27 @@ impl Codec {
                 let channels = audio.spec().channels();
                 let count = channels.count().max(1);
                 if self.weights.len() != count {
-                    self.weights = stereo_weights(channels);
+                    let weights: Vec<_> = match (channels, count) {
+                        (_, 0 | 1) => vec![[1.0; 2]],
+                        (Channels::Positioned(positions), 3..) => positions
+                            .iter_names()
+                            .map(|(name, position)| {
+                                let weight = match position {
+                                    Position::LFE1 | Position::LFE2 => 0.0,
+                                    Position::FRONT_LEFT | Position::FRONT_RIGHT => 1.0,
+                                    _ => FRAC_1_SQRT_2,
+                                };
+                                ["RIGHT", "LEFT"]
+                                    .map(|other| if name.contains(other) { 0.0 } else { weight })
+                            })
+                            .collect(),
+                        (_, count) => (0..count)
+                            .map(|i| [f32::from(i == 0), f32::from(i == 1)])
+                            .collect(),
+                    };
+                    let sum = |side: usize| weights.iter().map(|w| w[side]).sum::<f32>();
+                    let scale = 1.0 / sum(0).max(sum(1)).max(1.0);
+                    self.weights = weights.iter().map(|w| w.map(|v| v * scale)).collect();
                 }
                 audio.copy_to_vec_interleaved(&mut self.samples);
                 if self.weights == [[1.0, 0.0], [0.0, 1.0]] {
@@ -135,27 +155,4 @@ impl Codec {
         }
         Ok(0)
     }
-}
-
-fn stereo_weights(channels: &Channels) -> Vec<[f32; 2]> {
-    let weights: Vec<_> = match (channels, channels.count()) {
-        (_, 0 | 1) => return vec![[1.0; 2]],
-        (Channels::Positioned(positions), 3..) => positions
-            .iter_names()
-            .map(|(name, position)| {
-                let weight = match position {
-                    Position::LFE1 | Position::LFE2 => 0.0,
-                    Position::FRONT_LEFT | Position::FRONT_RIGHT => 1.0,
-                    _ => FRAC_1_SQRT_2,
-                };
-                ["RIGHT", "LEFT"].map(|other| if name.contains(other) { 0.0 } else { weight })
-            })
-            .collect(),
-        (_, count) => (0..count)
-            .map(|i| [f32::from(i == 0), f32::from(i == 1)])
-            .collect(),
-    };
-    let sum = |side: usize| weights.iter().map(|w| w[side]).sum::<f32>();
-    let scale = 1.0 / sum(0).max(sum(1)).max(1.0);
-    weights.iter().map(|w| w.map(|v| v * scale)).collect()
 }

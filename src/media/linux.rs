@@ -132,8 +132,7 @@ impl MediaControls {
         }
         if let Some((playing, clock, moved)) = playback {
             let status = playing.map_or("Stopped", |on| either(on, "Playing", "Paused"));
-            if s.status != status {
-                s.status = status;
+            if std::mem::replace(&mut s.status, status) != status {
                 put("PlaybackStatus", val(status.to_owned()));
             }
             (s.clock, s.seeked) = (clock, s.seeked | moved);

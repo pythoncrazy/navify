@@ -24,7 +24,9 @@ impl Page {
     fn read(&mut self, reader: &mut MediaSourceStream<'_>) -> Result<()> {
         loop {
             let (start, mut head) = next_head(reader)?;
-            let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
+            let mut laces = [0; 255];
+            let laces = &mut laces[..usize::from(head[26])];
+            reader.read_buf_exact(laces)?;
             let len = laces.iter().map(|&n| usize::from(n)).sum();
             self.5.resize(len, 0);
             reader.read_buf_exact(&mut self.5)?;
@@ -47,10 +49,6 @@ impl Page {
             (self.0, self.2, self.3) = (head[5], le32(&head, 14), le32(&head, 18));
             return Ok(());
         }
-    }
-
-    fn has(&self, flag: u8) -> bool {
-        self.0 & flag != 0
     }
 
     fn packets(&self, skip: bool) -> impl Iterator<Item = &[u8]> {
@@ -131,7 +129,7 @@ impl<'s> Ogg<'s> {
     fn open_stream(&mut self) -> Result<()> {
         self.reset();
         let (mut serials, mut found) = (Vec::new(), false);
-        while self.2.page.has(FIRST) {
+        while self.2.page.0 & FIRST != 0 {
             let serial = self.2.page.2;
             serials.push(serial);
             let head = self.2.page.packets(false).next().filter(|_| !found);
@@ -180,7 +178,7 @@ impl<'s> Ogg<'s> {
         go_to(&mut self.0, low)?;
         while self.2.page.read(&mut self.0).is_ok() && in_link(&self.2.page) {
             let p = &self.2.page;
-            let last = p.2 == self.1.id && p.has(LAST) && p.1 != -1;
+            let last = p.2 == self.1.id && p.0 & LAST != 0 && p.1 != -1;
             if let Some(n) = last.then(|| p.1.checked_sub(self.2.zero?)).flatten() {
                 self.1.num_frames = u64::try_from(n).ok().or(self.1.num_frames);
             }
@@ -197,10 +195,10 @@ impl<'s> Ogg<'s> {
         let s = &mut self.2;
         s.last_sequence = Some(seq);
         let p = &s.page;
-        if !p.has(CONTINUED) {
+        if p.0 & CONTINUED == 0 {
             s.part.clear();
         }
-        let no_start = p.has(CONTINUED) && s.part.is_empty();
+        let no_start = p.0 & CONTINUED != 0 && s.part.is_empty();
         if no_start && p.4.is_empty() {
             return Ok(());
         }
@@ -238,7 +236,7 @@ impl<'s> Ogg<'s> {
         }
         if !s.packets.is_empty() {
             let start = p.1.saturating_sub(total - trimmed);
-            let first = if p.has(LAST) { start.max(0) } else { start };
+            let first = if p.0 & LAST != 0 { start.max(0) } else { start };
             let zero = *s.zero.get_or_insert(first);
             let end = Timestamp::new(p.1.saturating_sub(zero));
             let fallback = end.get().saturating_sub(total).max(-trimmed);
@@ -286,7 +284,7 @@ impl FormatReader for Ogg<'_> {
                 Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
                 read => read?,
             }
-            if self.2.page.has(FIRST) {
+            if self.2.page.0 & FIRST != 0 {
                 self.open_stream()?;
                 return errors::reset_error();
             }
@@ -316,7 +314,7 @@ impl FormatReader for Ogg<'_> {
             let accept = |p: &Page| p.2 == track_id && (scan || p.1 != -1);
             Ok(self.seek_page(at, accept, true)?.then(|| {
                 let (mut last, p, t) = (None, &self.2.page, self.2.timing);
-                let packets = p.packets(p.has(CONTINUED));
+                let packets = p.packets(p.0 & CONTINUED != 0);
                 let samples: i64 = packets.map(|pkt| t.samples(pkt, &mut last).0).sum();
                 let end = p.1.saturating_sub(self.2.zero.unwrap_or(0));
                 (end.saturating_sub(samples).max(first) as f64, end as f64)
@@ -426,7 +424,9 @@ pub fn skip_tags(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<
         ok(left >= MIN_TAGS_TO_SKIP)?;
         let matches = |h: &[u8]| h[4] == 0 && le32(h, 14) == serial;
         let (at, head) = next_head(reader)?;
-        let laces = reader.read_boxed_slice_exact(usize::from(head[26]))?;
+        let mut laces = [0; 255];
+        let laces = &mut laces[..usize::from(head[26])];
+        reader.read_buf_exact(laces)?;
         let full = !laces.is_empty() && laces.iter().all(|&n| n == 255);
         ok(at == start && matches(&head) && head[5] == 0 && full)?;
         ok(reader.read_u64()? == u64::from_le_bytes(*b"OpusTags"))?;

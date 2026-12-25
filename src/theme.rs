@@ -93,51 +93,50 @@ const LMS_TO_RGB: Matrix = [
     [-0.0041960863, -0.7034186, 1.7076147],
 ];
 
+type LevelRow = ([u32; 6], Color);
+const NO_LEVELS: ([LevelRow; 16], usize) = ([([u32::MAX; 6], CLEAR); 16], 0);
+thread_local!(static LEVELS: RefCell<([LevelRow; 16], usize)> = const { RefCell::new(NO_LEVELS) });
+
 fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
-    let key = [
-        color.r.to_bits(),
-        color.g.to_bits(),
-        color.b.to_bits(),
-        max_luma.to_bits(),
-        chroma.to_bits(),
-    ];
-    thread_local!(static LEVELS: RefCell<Vec<([u32; 5], Color)>> = RefCell::default());
-    if let Some(hit) = LEVELS.with_borrow(|c| c.iter().find(|e| e.0 == key).map(|e| e.1)) {
+    let key = [color.r, color.g, color.b, color.a, max_luma, chroma].map(f32::to_bits);
+    let hit = LEVELS.with_borrow(|(r, _)| r.iter().find_map(|&(k, v)| (k == key).then_some(v)));
+    if let Some(hit) = hit {
         return hit;
     }
     let luma =
         |c: Color| c.r.powf(2.4) * 0.2126729 + c.g.powf(2.4) * 0.7151522 + c.b.powf(2.4) * 0.072175;
-    if chroma == 1.0 && luma(color) <= max_luma {
-        return color;
-    }
-    let mul = |m: Matrix, v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-    let lab = |rgb| mul(LMS_TO_LAB, mul(RGB_TO_LMS, rgb).map(f32::cbrt));
-    let [red, green, blue, _] = color.into_linear();
-    let [_, a, b] = lab([red, green, blue]).map(|v| v * chroma);
-    let with_lightness = |l: f32| {
-        let with_chroma = |k: f32| {
-            let (a, b) = (a * k, b * k);
-            let lms = [
-                l + 0.39633778 * a + 0.21580376 * b,
-                l - 0.105561346 * a - 0.06385417 * b,
-                l - 0.08948418 * a - 1.2914855 * b,
-            ];
-            let rgb = mul(LMS_TO_RGB, lms.map(|v| v.powi(3)));
-            let clipped = rgb.map(|v| v.clamp(0.0, 1.0));
-            let [x, y, z] = lab(clipped);
-            let ok = rgb == clipped || (x - l).hypot(y - a).hypot(z - b) < 0.02;
-            (clipped, ok)
+    let out = if chroma == 1.0 && luma(color) <= max_luma {
+        color
+    } else {
+        let mul = |m: Matrix, v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+        let lab = |rgb| mul(LMS_TO_LAB, mul(RGB_TO_LMS, rgb).map(f32::cbrt));
+        let [red, green, blue, _] = color.into_linear();
+        let [_, a, b] = lab([red, green, blue]).map(|v| v * chroma);
+        let with_lightness = |l: f32| {
+            let with_chroma = |k: f32| {
+                let (a, b) = (a * k, b * k);
+                let lms = [
+                    l + 0.39633778 * a + 0.21580376 * b,
+                    l - 0.105561346 * a - 0.06385417 * b,
+                    l - 0.08948418 * a - 1.2914855 * b,
+                ];
+                let rgb = mul(LMS_TO_RGB, lms.map(|v| v.powi(3)));
+                let clipped = rgb.map(|v| v.clamp(0.0, 1.0));
+                let [x, y, z] = lab(clipped);
+                let ok = rgb == clipped || (x - l).hypot(y - a).hypot(z - b) < 0.02;
+                (clipped, ok)
+            };
+            let [r, g, b] = match with_chroma(1.0) {
+                (whole, true) => whole,
+                _ => with_chroma(bisect(12, (0.0, 1.0), |k| with_chroma(k).1).0).0,
+            };
+            Color::from_linear_rgba(r, g, b, 1.0)
         };
-        let [r, g, b] = match with_chroma(1.0) {
-            (whole, true) => whole,
-            _ => with_chroma(bisect(12, (0.0, 1.0), |k| with_chroma(k).1).0).0,
-        };
-        Color::from_linear_rgba(r, g, b, 1.0)
+        with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0)
     };
-    let out = with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0);
-    LEVELS.with_borrow_mut(|c| {
-        c.truncate(15);
-        c.insert(0, (key, out));
+    LEVELS.with_borrow_mut(|(r, i)| {
+        r[*i] = (key, out);
+        *i = (*i + 1) % 16;
     });
     out
 }
@@ -235,6 +234,18 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         thread_local!(static EMPTY: Rc<[Glyph]> = Rc::from([]));
         return EMPTY.with(Rc::clone);
     }
+    fn merge(iter: impl ExactSizeIterator<Item = (usize, f32)>) -> Rc<[Glyph]> {
+        let (mut out, mut right) = (Vec::<Glyph>::with_capacity(iter.len()), 0.0);
+        for (end, w) in iter {
+            right += w;
+            let end = end as u32;
+            match out.last_mut().filter(|g| g.1 == end) {
+                Some(last) => last.0 = right,
+                None => out.push(Glyph(right, end)),
+            }
+        }
+        out.into()
+    }
     use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
     use std::hash::BuildHasher;
     let shape = || {
@@ -245,22 +256,20 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * LINE));
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
+        let mut runs = buffer.layout_runs();
+        if let (Some(run), None) = (runs.next(), runs.next())
+            && run.line_i == 0
+            && run.glyphs.is_sorted_by_key(|g| g.end)
+        {
+            return merge(run.glyphs.iter().map(|g| (g.end, g.w)));
+        }
         let lines = ct::LineIter::new(content).map(|l| l.0.start);
         let starts: Vec<_> = lines.chain([content.len()]).collect();
         let runs = buffer.layout_runs().map(|r| (starts[r.line_i], r.glyphs));
         let flat = runs.flat_map(|(at, gs)| gs.iter().map(move |g| (at + g.end, g.w)));
         let mut glyphs: Vec<_> = flat.collect();
         glyphs.sort_by_key(|g| g.0);
-        let (mut out, mut right) = (Vec::<Glyph>::with_capacity(glyphs.len()), 0.0);
-        for (end, w) in glyphs {
-            right += w;
-            let end = end as u32;
-            match out.last_mut().filter(|g| g.1 == end) {
-                Some(last) => last.0 = right,
-                None => out.push(Glyph(right, end)),
-            }
-        }
-        out.into()
+        merge(glyphs.into_iter())
     };
     SHAPED.with_borrow_mut(|(hash, [new, old])| {
         if new.len() >= MEMO {
@@ -269,8 +278,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         }
         let key = hash.hash_one((content, size.to_bits(), weight));
         let kept = old.remove(&key);
-        let glyphs = new.entry(key).or_insert_with(|| kept.unwrap_or_else(shape));
-        glyphs.clone()
+        let entry = new.entry(key);
+        entry.or_insert_with(|| kept.unwrap_or_else(shape)).clone()
     })
 }
 
@@ -306,10 +315,8 @@ pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 
     let lines = |width| wrap_count(words.iter().copied(), width);
     let most = lines(max_width);
     let max_w = words.iter().map(|(l, r)| r - l).fold(0.0, f32::max);
-    bisect(12, (max_w.min(max_width), max_width), |w| lines(w) > most)
-        .1
-        .ceil()
-        + 1.0
+    let w = bisect(12, (max_w.min(max_width), max_width), |w| lines(w) > most).1;
+    w.ceil() + 1.0
 }
 
 pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -> usize {

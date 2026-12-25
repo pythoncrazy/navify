@@ -28,22 +28,25 @@ fn sort_fields(sort: &str) -> [&'static str; 3] {
     }
 }
 
-async fn collect<T, F: Future<Output = Paged<T>>>(
+pub(super) async fn collect<T, F: Future<Output = Paged<T>>>(
     start: usize,
     limit: Option<usize>,
+    (mut step, mut max_step): (usize, usize),
+    speculate: bool,
     load: impl Fn(usize, usize) -> F,
     id: fn(&T) -> &str,
 ) -> Paged<T> {
-    let (mut rows, mut seen, mut server_total, mut seen_max) = (Vec::new(), HashSet::new(), 0, 0);
+    let (mut rows, mut seen, mut server_total, mut batch) = (Vec::new(), HashSet::new(), 0, 1);
     let bounded = limit.is_some();
-    loop {
-        let (at, wanted) = (start + rows.len(), limit.map_or(5000, |l| l - rows.len()));
-        let batch = match !bounded && server_total > at && seen_max > 0 {
-            true => (server_total - at).div_ceil(seen_max).min(4),
+    let total = 'done: loop {
+        let (at, wanted) = (start + rows.len(), limit.map_or(step, |l| l - rows.len()));
+        let run = match !bounded {
+            true if server_total > at => (server_total - at).div_ceil(wanted).min(4),
+            true => batch,
             false => 1,
         };
-        let step = if batch > 1 { seen_max } else { wanted };
-        let pages = try_join_all((0..batch).map(|i| load(at + i * step, step))).await?;
+        let pages = try_join_all((0..run).map(|i| load(at + i * wanted, wanted))).await?;
+        batch = if speculate { 4 } else { 1 };
         for (mut page, total) in pages {
             let (at, counted) = (start + rows.len(), total > 0);
             if counted {
@@ -52,7 +55,7 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
             let Some(first) = page.first() else {
                 let ok = bounded || at >= server_total;
                 ensure!(ok, "The server did not return all the rows.");
-                return Ok((rows, at));
+                break 'done at;
             };
             let count = page.len();
             let done = counted && (bounded || at + count >= total) || bounded && count >= wanted;
@@ -66,14 +69,19 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
             rows.extend(page);
             if done {
                 let more = start + rows.len() + 1;
-                return Ok((rows, if counted { total } else { more }));
+                break 'done if counted { total } else { more };
             }
-            seen_max = seen_max.max(count);
-            if batch > 1 && count != step {
+            if count != wanted {
+                (max_step, batch) = (count.min(max_step), 1);
                 break;
             }
         }
+        step = max_step.min(step * 2);
+    };
+    if !bounded && rows.capacity() - rows.len() >= 64 {
+        rows.shrink_to_fit();
     }
+    Ok((rows, total))
 }
 
 impl Session {
@@ -137,7 +145,7 @@ impl Session {
             let total = start + albums.len() + usize::from(albums.len() == count);
             return Ok((albums, total));
         }
-        collect(start, Some(count), load, |a| &a.id).await
+        collect(start, Some(count), (500, 500), false, load, |a| &a.id).await
     }
 
     pub async fn album(&self, id: &str) -> Result<(Album, Vec<Song>)> {
@@ -182,7 +190,8 @@ impl Session {
             Some(name) => json!({"artist": name, "count": POPULAR}),
             None => json!({"artist": self.artist(id).await?.0.name, "count": POPULAR}),
         };
-        self.get("getTopSongs", query, "/topSongs/song").await
+        let p = ["topSongs", "song"];
+        Ok(self.list("getTopSongs", query, p).await?.1)
     }
 
     pub async fn artist_info(&self, id: &str) -> Result<Info> {
@@ -197,17 +206,22 @@ impl Session {
             let q = json!({"_sort": "name", "_order": "ASC"});
             return Ok(self.nd("playlist", q).await?.0);
         }
-        self.get("getPlaylists", (), "/playlists/playlist").await
+        let path = ["playlists", "playlist"];
+        Ok(self.list("getPlaylists", Value::Null, path).await?.1)
     }
 
     pub async fn playlist(&self, id: &str) -> Result<(Playlist, Vec<Song>)> {
         pooled(self.pair("getPlaylist", id, ["playlist", "entry"])).await
     }
 
+    pub(super) async fn search_songs(&self, start: usize, count: usize) -> Paged<Song> {
+        let q = json!({"query": "", "songCount": count, "songOffset": start, "artistCount": 0, "albumCount": 0});
+        let path = ["searchResult3", "song"];
+        Ok((self.list("search3", q, path).await?.1, 0))
+    }
+
     pub async fn all_songs(&self, sort: &str) -> Result<Vec<Song>> {
-        let (mut songs, _) = pooled(self.songs(sort, 0, None)).await?;
-        songs.shrink_to_fit();
-        Ok(songs)
+        Ok(pooled(self.songs(sort, 0, None)).await?.0)
     }
 
     pub async fn songs(&self, sort: &str, start: usize, limit: Option<usize>) -> Paged<Song> {
@@ -218,9 +232,7 @@ impl Session {
         }
         let load = |at, n| async move {
             if !self.server.native {
-                let q = json!({"query": "", "songCount": n, "songOffset": at, "artistCount": 0, "albumCount": 0});
-                let path = ["searchResult3", "song"];
-                return Ok((self.list("search3", q, path).await?.1, 0));
+                return self.search_songs(at, n).await;
             }
             let (mut page, mut total) = self.nd_list::<Song>("song", sort, (at, n), &[]).await?;
             if matches!(sort, "recent" | "frequent")
@@ -231,7 +243,7 @@ impl Session {
             }
             Ok((page, total))
         };
-        collect(start, limit, load, |s| &s.id).await
+        collect(start, limit, (5000, 5000), false, load, |s| &s.id).await
     }
 
     pub async fn top(&self) -> Result<(Vec<Artist>, Vec<Song>)> {
@@ -291,8 +303,11 @@ impl Session {
     }
 
     pub async fn radios(&self) -> Result<Vec<Song>> {
-        let path = "/internetRadioStations/internetRadioStation";
-        self.get("getInternetRadioStations", (), path).await
+        let p = ["internetRadioStations", "internetRadioStation"];
+        let (_, rows) = self
+            .list("getInternetRadioStations", Value::Null, p)
+            .await?;
+        Ok(rows)
     }
 
     pub async fn song(&self, id: &str) -> Result<Value> {
@@ -310,7 +325,7 @@ impl Session {
     }
 
     pub async fn similar_songs(&self, id: &str, count: usize) -> Result<Vec<Song>> {
-        let (q, path) = (json!({"id": id, "count": count}), "/similarSongs2/song");
-        self.get("getSimilarSongs2", q, path).await
+        let (q, p) = (json!({"id": id, "count": count}), ["similarSongs2", "song"]);
+        Ok(self.list("getSimilarSongs2", q, p).await?.1)
     }
 }

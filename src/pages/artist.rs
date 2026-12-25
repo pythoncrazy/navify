@@ -23,16 +23,6 @@ pub(super) fn release_kind(album: &Album) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn about_photo<'a>(
-    photo: Option<El<'a>>,
-    back: Option<El<'a>>,
-    over: Container<'a, Message>,
-    (c0, c1, r): (Color, Color, f32),
-) -> El<'a> {
-    let shade = fill(theme::gradient(PI, c0, c1), r);
-    stack![back, photo, over.style(shade)].into()
-}
-
 pub(super) fn has_group(albums: &[Album], group: &str) -> bool {
     group == "all" || albums.iter().any(|a| release_kind(a).1 == group)
 }
@@ -113,8 +103,7 @@ pub(crate) fn disc_keys(app: &App) -> Vec<String> {
 pub fn release_top(app: &App, key: &str) -> Option<f32> {
     let id = key.strip_prefix("album:")?;
     let shown = Discography::of(app).filter(|_| !app.cfg.settings.disc_grid)?;
-    let (_, y, _) = shown.releases(app).find(|(a, ..)| *a.id == *id)?;
-    Some(y + RELEASE_HEAD)
+    Some(shown.releases(app).find(|(a, ..)| *a.id == *id)?.1 + RELEASE_HEAD)
 }
 
 pub fn disc_x(app: &App) -> f32 {
@@ -283,17 +272,16 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
         let aspect = (width / (ABOUT_HEIGHT / 10.0)).round();
         let photo = app.image(&format!("b{aspect}:{}", artist.cover), LARGE);
-        let photo = photo.map(|h| wide_photo(h, ABOUT_HEIGHT, 8.0).into());
+        let photo = photo.map(|h| wide_photo(h, ABOUT_HEIGHT, 8.0));
         let plays = fmt_n(artist.play_count as usize);
         let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
         let lines = down![8; plays, container(txt(plain(bio), 16.0)).max_height(63.0).clip(true)];
         let over = container(container(lines).padding(40).max_width(672));
         let over = over.align_bottom(Fill).width(Fill);
-        let back = Some(theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0).into());
-        let shade = (CLEAR, BG.scale_alpha(0.7), 8.0);
-        let card = about_photo(photo, back, over, shade);
+        let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);
+        let shade = fill(theme::gradient(PI, CLEAR, BG.scale_alpha(0.7)), 8.0);
         let open = with(App::open_modal, (artist.id.clone(), modal::ARTIST));
-        let card = btn(card, open);
+        let card = btn(stack![back, photo, over.style(shade)], open);
         down![8; heading(app, "About", None), container(card).padding([0.0, PAD])]
     });
     let body = down![40;

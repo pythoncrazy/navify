@@ -16,35 +16,6 @@ pub(super) struct Listening {
     timer: Timer,
 }
 
-async fn route_songs(
-    s: Session,
-    route: String,
-    artist: Option<Arc<str>>,
-) -> anyhow::Result<(Vec<Song>, String)> {
-    let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
-    let sort = either(id.is_empty(), "name", id);
-    let by_id = s.server.native || s.server.supports("topSongsByArtistId");
-    Ok(match kind {
-        "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
-        "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
-        "artist" if artist.is_none() && by_id => {
-            let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
-            (top, page.0.name.to_string())
-        }
-        "artist" => {
-            let name = match artist {
-                Some(name) => name,
-                None => s.artist(id).await?.0.name,
-            };
-            (s.top_songs(id, Some(&name)).await?, name.to_string())
-        }
-        "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
-        "songs" => (s.all_songs(sort).await?, "Songs".into()),
-        "similar" => (s.similar_songs(id, RADIO_SONGS).await?, "Radio".into()),
-        _ => Default::default(),
-    })
-}
-
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (s, r) = (&self.cfg.settings, &song.rg);
@@ -100,16 +71,20 @@ impl App {
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             assert!(queue.added.is_empty(), "a new queue has no added songs");
-            let (kept, songs, mut skipped) = (self.kept(), queue.base(), 0);
-            let keep = |i| {
-                let r = queue.row(i)?;
-                kept(&songs[r]).then_some(row32(r)).or_else(|| {
-                    skipped += usize::from(i < first);
-                    at = either(i == first, 0.0, at);
-                    None
-                })
+            let mut skipped = 0;
+            let order = {
+                let (kept, songs) = (self.kept(), queue.base());
+                let keep = |i| {
+                    let r = queue.row(i)?;
+                    kept(&songs[r]).then_some(row32(r)).or_else(|| {
+                        skipped += usize::from(i < first);
+                        at = either(i == first, 0.0, at);
+                        None
+                    })
+                };
+                (0..queue.len()).filter_map(keep).collect()
             };
-            queue.order = Some(Arc::new((0..queue.len()).filter_map(keep).collect()));
+            queue.order = Some(Arc::new(order));
             first -= skipped;
             if row.is_some() && first == queue.len() && !queue.is_empty() {
                 let note = "The queue filter removed this song and the songs after it.";
@@ -152,11 +127,8 @@ impl App {
         self.position = position;
         let listen = match ready {
             Some((plays, id, wait)) => self.perform(wait, move |a, ok| {
-                let same = a.player.as_ref().is_some_and(|p| p.plays() == plays);
-                let song = a
-                    .current_song()
-                    .filter(|s| ok && same && s.id == id)?
-                    .clone();
+                let same = ok && a.player.as_ref().is_some_and(|p| p.plays() == plays);
+                let song = a.current_song().filter(|s| same && s.id == id)?.clone();
                 batch![a.on_started(song), a.listen(a.playing)]
             }),
             None => self.listen(true),
@@ -169,8 +141,7 @@ impl App {
         self.recent.insert(0, song.clone());
         self.recent.truncate(RECENT);
         (self.cfg.settings.scrobble && song.url.is_empty()).then(|| {
-            let id = song.id.clone();
-            let send = |s: Session| async move { s.scrobble(&id, false).await };
+            let send = |s: Session| async move { s.scrobble(&song.id, false).await };
             let fail = "Could not send the playing track to the server.";
             self.call(send, fail, |_, ()| None)
         })?
@@ -371,9 +342,8 @@ impl App {
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
             return use_songs(self, songs, name.to_owned());
         }
-        let artist = route
-            .strip_prefix("artist:")
-            .and_then(|id| self.artist_name(id));
+        let id = route.strip_prefix("artist:");
+        let artist = id.and_then(|id| self.artist_name(id));
         let seq = replace.then(|| self.replace_play());
         let done = move |a: &mut App, (songs, name): (Vec<Song>, String)| {
             if let Some(seq) = seq {
@@ -382,7 +352,31 @@ impl App {
             }
             use_songs(a, songs, name)
         };
-        let load = self.call(|s| route_songs(s, route, artist), fail, done)?;
+        let fetch = |s: Session| async move {
+            let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
+            let sort = either(id.is_empty(), "name", id);
+            let by_id = s.server.native || s.server.supports("topSongsByArtistId");
+            anyhow::Ok(match kind {
+                "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
+                "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
+                "artist" if artist.is_none() && by_id => {
+                    let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
+                    (top, page.0.name.to_string())
+                }
+                "artist" => {
+                    let name = match artist {
+                        Some(name) => name,
+                        None => s.artist(id).await?.0.name,
+                    };
+                    (s.top_songs(id, Some(&name)).await?, name.to_string())
+                }
+                "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
+                "songs" => (s.all_songs(sort).await?, "Songs".into()),
+                "similar" => (s.similar_songs(id, RADIO_SONGS).await?, "Radio".into()),
+                _ => Default::default(),
+            })
+        };
+        let load = self.call(fetch, fail, done)?;
         Some(match replace {
             true => stoppable(load, &mut self.play_stop),
             false => load,
@@ -477,8 +471,10 @@ impl App {
         let (target, key, row) = row.or_else(|| aim.map(|aim| (aim, aim.as_str(), 0)))?;
         let artist = key.starts_with("discography:").then(|| self.key_of(key));
         let (songs, ..) = self.songs_of(artist.as_deref().unwrap_or(key))?;
-        let kept = self.kept();
-        let song = songs.iter().skip(row).find(|s| kept(s));
+        let song = {
+            let kept = self.kept();
+            songs.iter().skip(row).find(|s| kept(s))
+        };
         let song = song.filter(|s| s.url.is_empty())?;
         let target = Some((target.clone(), song.id.clone()));
         (self.warm.opened != target).then_some(())?;

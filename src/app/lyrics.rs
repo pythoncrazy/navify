@@ -94,10 +94,15 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
         .map(|l| l.split_once('\x1e').unwrap_or_default())
         .collect();
     let folded: Vec<_> = lines.iter().map(|(_, t)| crate::api::fold(t)).collect();
-    let (mut best, mut most) = ((0, &lines[..1]), 0);
+    let (mut best, mut most, mut pair) = ((0, &lines[..1]), 0, String::new());
     for (i, span) in (1..=2).flat_map(|n| lines.windows(n).enumerate()) {
-        let pair = (span.len() > 1).then(|| format!("{} {}", folded[i], folded[i + 1]));
-        let text = pair.as_deref().map_or(folded[i].as_str(), str::trim);
+        let text = if span.len() > 1 {
+            pair.clear();
+            pair.extend([folded[i].as_str(), " ", folded[i + 1].as_str()]);
+            pair.trim()
+        } else {
+            folded[i].as_str()
+        };
         if text.contains(query) {
             best = (i, span);
             break;
@@ -144,21 +149,31 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
 }
 
 fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
-    let words = hit.words.iter().map(|(word, _)| word.as_str());
+    let words = hit.words.iter().map(|(w, _)| w.as_str());
     let text = words.collect::<Vec<_>>().join(" ");
     let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
-    let score = |(time, line): &(Option<u64>, String)| {
-        let ms = i128::from((*time)?) - i128::from(lyrics.offset);
-        let f = crate::api::fold(line);
-        let has = |w: &&str| want.split(' ').any(|v| v == *w);
-        Some((ms, (f == want, f.split(' ').filter(has).count())))
-    };
-    let lines: Vec<_> = lyrics.lines.iter().filter_map(score).collect();
-    let top = lines.iter().map(|l| l.1).max().filter(|&(_, n)| n > 0)?;
-    let mut hits = lines.iter().filter(|l| l.1 == top).map(|l| l.0);
+    let want_words: HashSet<&str> = want.split(' ').collect();
+    let (mut top, mut hits, mut folded) = ((false, 0), Vec::new(), String::new());
+    for (time, line) in &lyrics.lines {
+        let Some(time) = time else { continue };
+        crate::api::fold_into(&mut folded, line);
+        let n = folded.split(' ').filter(|w| want_words.contains(w)).count();
+        let score = (folded == want, n);
+        if n == 0 || score < top {
+            continue;
+        }
+        if score > top {
+            top = score;
+            hits.clear();
+        }
+        hits.push(i128::from(*time) - i128::from(lyrics.offset));
+    }
     let time = match hit.time {
-        Some(at) => hits.min_by_key(|&time| time.abs_diff((at * 1000.0).round() as i128)),
-        None => hits.clone().nth(hit.copy).or_else(|| hits.next_back()),
+        Some(at) => {
+            let at = (at * 1000.0).round() as i128;
+            hits.into_iter().min_by_key(|&t| t.abs_diff(at))
+        }
+        None => hits.get(hit.copy).or_else(|| hits.last()).copied(),
     };
     time.map(|ms| ms as f32 / 1000.0)
 }

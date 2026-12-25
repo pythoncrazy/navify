@@ -13,13 +13,8 @@ pub(crate) struct Pool(HashSet<Arc<str>>, HashSet<Arc<[Artist]>>);
 tokio::task_local! { pub(crate) static POOL: RefCell<Pool>; }
 
 pub(super) fn intern(s: &str) -> Arc<str> {
-    let shared = |pool: &RefCell<Pool>| {
-        pool.borrow_mut()
-            .0
-            .get_or_insert_with(s, |s| s.into())
-            .clone()
-    };
-    POOL.try_with(shared).unwrap_or_else(|_| s.into())
+    POOL.try_with(|p| p.borrow_mut().0.get_or_insert_with(s, |s| s.into()).clone())
+        .unwrap_or_else(|_| s.into())
 }
 
 pub(super) fn intern_round(cover: &str) -> Arc<str> {
@@ -31,8 +26,8 @@ pub(super) fn intern_round(cover: &str) -> Arc<str> {
 
 pub(super) fn intern_list(list: Vec<Artist>) -> Arc<[Artist]> {
     let list: Arc<[Artist]> = list.into();
-    let share = |pool: &RefCell<Pool>| pool.borrow_mut().1.get_or_insert(list.clone()).clone();
-    POOL.try_with(share).unwrap_or(list)
+    POOL.try_with(|p| p.borrow_mut().1.get_or_insert(list.clone()).clone())
+        .unwrap_or(list)
 }
 
 #[derive(Deserialize)]

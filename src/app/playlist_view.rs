@@ -44,8 +44,14 @@ impl App {
             }
             let mut rows = range(songs.len());
             if !query.is_empty() {
-                let has = |t: &str| crate::api::fold(t).contains(&query);
-                rows.retain(|&i| texts(song(i)).into_iter().any(has));
+                let finder = memchr::memmem::Finder::new(query.as_str());
+                let mut buf = String::new();
+                rows.retain(|&i| {
+                    texts(song(i)).into_iter().any(|t| {
+                        crate::api::fold_into(&mut buf, t);
+                        finder.find(buf.as_bytes()).is_some()
+                    })
+                });
             }
             match usize::from(self.playlist_sort & crate::pages::SORT_KEY) {
                 n @ 1..=3 => rows = catalog::by_text(songs, rows, |s| (texts(s)[n - 1], n > 1)),

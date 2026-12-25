@@ -157,10 +157,9 @@ impl App {
             && let Some(p) = self.pages.get(&key)
             && let Some((_, songs)) = p.downcast_ref::<(String, Vec<Song>)>()
         {
-            self.selection
-                .rows
-                .retain(|&i| songs.get(i).is_some_and(|s| !s.is_dir));
-            if self.selection.rows.is_empty() {
+            let rows = &mut self.selection.rows;
+            rows.retain(|&i| songs.get(i).is_some_and(|s| !s.is_dir));
+            if rows.is_empty() {
                 self.selection.clear();
             }
         }
@@ -205,9 +204,8 @@ impl App {
         let more = next_page.and_then(|offset| self.request(&key, offset));
         let headers = self.disc_headers(&self.route);
         let headers = headers.map_or(0, |h| h.partition_point(|&(_, first)| first <= row));
-        let h = self.row_h();
+        let (h, offset, height) = (self.row_h(), self.at.get(), self.scroll().1);
         let top = list + (row + headers) as f32 * h;
-        let (offset, height) = (self.at.get(), self.scroll().1);
         let target = match () {
             _ if top < offset + EDGE => (top - EDGE).max(0.0),
             _ if top + h > offset + height => (top + h - height).max(0.0),

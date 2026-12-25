@@ -372,18 +372,17 @@ pub fn find_box<'a>(
     let Some(find) = either(lib, &app.search.library, &app.search.page) else {
         return closed(set(Some(String::new()), true));
     };
-    let close = right_center(icon_btn(icon::X, 14.0, set(None, false)));
-    let input = move |t| set(Some(t), false);
-    if !lib {
-        let pad = Padding::new(8.0).left(12).right(28);
-        let f = find_field(hint, find, ELEVATED, 4.0).id(id).on_input(input);
-        let box_ = stack![f.padding(pad).width(width), close];
-        return box_.width(width).into();
-    }
-    let style = theme::input([CHIP; 2], [CHIP; 2], [0.0; 2], 4.0);
-    let pad = Padding::new(7.0).left(32).right(28);
+    let bg = [either(lib, CHIP, ELEVATED); 2];
+    let pad = Padding::new(either(lib, 7.0, 8.0)).left(either(lib, 32.0, 12.0));
+    let (pad, input) = (pad.right(28), move |t| set(Some(t), false));
+    let style = theme::input(bg, bg, [0.0; 2], 4.0);
     let f = text_input(hint, find).id(id).on_submit(Message::Noop);
     let f = f.on_input(input).size(14).style(style).padding(pad);
+    let close = right_center(icon_btn(icon::X, 14.0, set(None, false)));
+    if !lib {
+        let f = f.icon(glass(16.0)).width(width);
+        return stack![f, close].width(width).into();
+    }
     let f = f.width(Fill).line_height(theme::line_height(18.0));
     let search = tool_btn(icon(icon::SEARCH, 20.0), set(None, false));
     container(stack![f, search, close]).max_width(width).into()
@@ -391,13 +390,12 @@ pub fn find_box<'a>(
 
 fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
     let typed = move |text: String| task(move |a| a.type_search(text.clone(), field, false));
-    let input = text_input(HINT, find).id(id).on_input(typed);
-    let input = input.icon(glass(24.0)).size(16);
-    let input = input.font(theme::figtree(Medium));
+    let input = text_input(HINT, find).id(id).on_input(typed).size(16);
+    let input = input.icon(glass(24.0)).font(theme::figtree(Medium));
     input.line_height(theme::line_height(22.0))
 }
 
-fn search_bar(app: &App) -> El<'_> {
+fn top_bar(app: &App) -> El<'_> {
     const WIDTH: f32 = 474.0;
     let (empty, is_open) = (app.search.text.is_empty(), app.route.starts_with("search"));
     let idle = either(hovered(app, "search"), CHIP, ELEVATED);
@@ -426,10 +424,7 @@ fn search_bar(app: &App) -> El<'_> {
     let keys = shown.then(|| keycaps(&key_label(keys), 14.0, SUB));
     let left = 62.0 + theme::width(HINT, 16.0, Medium);
     let keys = container(keys).padding(padding::left(left)).center_y(48);
-    track_hover(mouse_area(hover(field, keys)), "search".into()).into()
-}
-
-fn top_bar(app: &App) -> El<'_> {
+    let search = track_hover(mouse_area(hover(field, keys)), "search".into());
     let arrow = |g: char, step, label: &'static str, m: Message| {
         let on = app.history.step(step).is_some();
         let style = theme::link(either(on, SUB, OFF));
@@ -449,7 +444,7 @@ fn top_bar(app: &App) -> El<'_> {
     let settings = icon_btn(icon::SETTINGS, 18.0, Message::Nav("settings".into()));
     let account = across![8; tip(settings, "Settings", Bottom), tip(avatar, user, Bottom)];
     let bar = across![8;
-        row![back, fwd].spacing(8).width(Fill), tip(home, "Home", Bottom), search_bar(app),
+        row![back, fwd].spacing(8).width(Fill), tip(home, "Home", Bottom), search,
         container(account).align_right(Fill)
     ];
     bar.padding([0, 8]).height(TOP_BAR).into()

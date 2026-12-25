@@ -15,9 +15,7 @@ pub struct Output(
 impl Output {
     pub fn nearest_rate(&self, wanted: u32) -> u32 {
         let rates = self.3.iter().map(|&(min, max)| wanted.clamp(min, max));
-        rates
-            .min_by_key(|r| r.abs_diff(wanted))
-            .expect("supported sample rates")
+        rates.min_by_key(|r| r.abs_diff(wanted)).expect("rates")
     }
 
     pub fn open(device: &str, wanted: u32, shared: &Arc<Shared>, events: &Events) -> Res<Output> {

@@ -1,6 +1,8 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
+use iced::futures::{StreamExt, stream};
 use tokio::sync::Semaphore;
 
 use super::*;
@@ -23,6 +25,7 @@ struct Entry(String, [Option<Box<Slot>>; 4], Option<Color>);
 #[derive(Default)]
 pub struct Covers {
     map: HashMap<String, Entry>,
+    bytes: usize,
     tick: u64,
     pub(super) want: HashSet<CoverId>,
     pub(super) failed: HashSet<String>,
@@ -35,11 +38,6 @@ pub struct Covers {
 
 fn bare(id: &str) -> &str {
     id.split_once('#').map_or(id, |x| x.0)
-}
-
-fn is_blank(id: &str) -> bool {
-    let id = bare(id);
-    id.is_empty() || id.ends_with(':')
 }
 
 fn crop_of(id: &str) -> Option<&str> {
@@ -91,16 +89,19 @@ impl Covers {
     }
 
     pub fn bytes(&self) -> usize {
-        let slots = self.map.values().flat_map(|entry| &entry.1).flatten();
-        slots.map(|slot| slot.2).sum()
+        self.bytes
     }
 
     pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
+        let sum = |e: &Entry| e.1.iter().flatten().map(|s| s.2).sum::<usize>();
         if let Some(url) = crop_of(id) {
             let shown = |k: &str| self.shown.iter().any(|(id, _)| bare(id) == k);
-            self.map
-                .retain(|k, _| k == id || crop_of(k) != Some(url) || shown(k));
+            self.map.retain(|k, e| {
+                let keep = k == id || crop_of(k) != Some(url) || shown(k);
+                self.bytes -= if keep { 0 } else { sum(e) };
+                keep
+            });
         }
         self.tick += 1;
         let entry = self.map.entry(id.to_string()).or_default();
@@ -108,12 +109,15 @@ impl Covers {
             return;
         }
         if !hash.is_empty() && entry.0 != hash {
+            self.bytes -= sum(entry);
             (entry.1, entry.0, entry.2) = (Default::default(), hash.into(), None);
         }
         entry.2 = color.or(entry.2);
-        entry.1[slot(size)] = Some(Box::new((self.tick, image, bytes)));
-        let mut total = self.bytes();
-        if total <= COVER_CAP {
+        if let Some(old) = entry.1[slot(size)].replace(Box::new((self.tick, image, bytes))) {
+            self.bytes -= old.2;
+        }
+        self.bytes += bytes;
+        if self.bytes <= COVER_CAP {
             return;
         }
         let shared = |id| crop_of(id).unwrap_or(id);
@@ -123,8 +127,8 @@ impl Covers {
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         full.sort_unstable_by_key(|(used, _)| *used);
         for (_, slot) in full {
-            total -= slot.take().map_or(0, |s| s.2);
-            if total <= COVER_CAP {
+            self.bytes -= slot.take().map_or(0, |s| s.2);
+            if self.bytes <= COVER_CAP {
                 break;
             }
         }
@@ -156,11 +160,12 @@ fn colors(file: &Path) -> std::sync::MutexGuard<'_, (PathBuf, HashMap<String, Co
     colors
 }
 
-async fn decode_one(s: Session, file: PathBuf, (key, raw): Loaded<Bytes>) -> Loaded<Decoded> {
+async fn decode_one(s: Session, (key, raw): Loaded<Bytes>) -> Loaded<Decoded> {
     static DECODE: Semaphore = Semaphore::const_new(4);
     let _permit = DECODE.acquire().await.expect("decode semaphore");
     off(move || {
         let (id, size) = &key;
+        let file = s.cover_file("", 0).with_file_name("colors");
         let known = colors(&file).1.get(id).copied();
         let cover = raw.and_then(|raw| {
             decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
@@ -176,24 +181,16 @@ async fn decode_one(s: Session, file: PathBuf, (key, raw): Loaded<Bytes>) -> Loa
             if map.1.insert(id.clone(), *color).is_none() {
                 let _ = file.parent().map(std::fs::create_dir_all);
                 let [r, g, b, _] = color.into_rgba8();
-                let line = format!("{id} {r:02x}{g:02x}{b:02x}\n");
-                let mut opt = std::fs::File::options();
-                let file = opt.create(true).append(true).open(&file);
-                let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                let open = std::fs::File::options()
+                    .create(true)
+                    .append(true)
+                    .open(&file);
+                let _ = open.and_then(|mut f| writeln!(f, "{id} {r:02x}{g:02x}{b:02x}"));
             }
         }
         (key, cover)
     })
     .await
-}
-
-async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
-    use iced::futures::{StreamExt, stream};
-    let file = s.cover_file("", 0).with_file_name("colors");
-    let jobs = files
-        .into_iter()
-        .map(|i| decode_one(s.clone(), file.clone(), i));
-    stream::iter(jobs).buffer_unordered(4).collect().await
 }
 
 async fn read_covers(s: Session, wanted: Wanted, visible: Arc<Visible>) -> (Images, Wanted) {
@@ -220,17 +217,15 @@ async fn read_covers(s: Session, wanted: Wanted, visible: Arc<Visible>) -> (Imag
         (files, skipped, missing, asked, s)
     })
     .await;
-    let mut covers = decode_all(&s, files).await;
+    let jobs = files.into_iter().map(|i| decode_one(s.clone(), i));
+    let mut covers: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
     let damaged = covers
         .extract_if(.., |c| c.1.is_err())
         .filter_map(|(k, _)| {
-            if let Some(shown) = asked.remove(&k) {
-                return Some((k, shown));
-            }
-            let small = (k.0, SIZES[0]);
-            (k.1 == crate::api::THUMB)
-                .then(|| asked.remove(&small).map(|shown| (small, shown)))
-                .flatten()
+            let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
+            asked
+                .remove_entry(&k)
+                .or_else(|| asked.remove_entry(&small?))
         });
     missing.extend(damaged);
     covers.append(&mut skipped);
@@ -239,28 +234,23 @@ async fn read_covers(s: Session, wanted: Wanted, visible: Arc<Visible>) -> (Imag
 
 async fn download(s: Session, key: CoverId, shown: bool, visible: Arc<Visible>) -> (Images, bool) {
     static NET: Semaphore = Semaphore::const_new(16);
-    if shown && is_gone(&visible, &key.0) {
-        return (vec![(key, Err(String::new()))], false);
+    let gone = || shown && is_gone(&visible, &key.0);
+    let (mut offline, mut raw) = (false, Err(String::new()));
+    if !gone() {
+        let _net = NET.acquire().await.expect("the cover semaphore is open");
+        if !gone() {
+            raw = s.cover(&key.0, key.1).await.map_err(|e| {
+                offline = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
+                e.to_string()
+            });
+        }
     }
-    let net = NET.acquire().await.expect("the cover semaphore is open");
-    if shown && is_gone(&visible, &key.0) {
-        return (vec![(key, Err(String::new()))], false);
-    }
-    let mut offline = false;
-    let raw = s.cover(&key.0, key.1).await.map_err(|e| {
-        offline = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
-        e.to_string()
-    });
-    drop(net);
-    let raw = match raw {
-        Ok(raw) => raw,
-        Err(e) => return (vec![(key, Err(e))], offline),
+    let cover = match raw {
+        Ok(_) if gone() => (key, Err(String::new())),
+        Ok(raw) => decode_one(s, (key, Ok(raw))).await,
+        Err(e) => (key, Err(e)),
     };
-    if shown && is_gone(&visible, &key.0) {
-        return (vec![(key, Err(String::new()))], false);
-    }
-    let file = s.cover_file("", 0).with_file_name("colors");
-    (vec![decode_one(s, file, (key, Ok(raw))).await], false)
+    (vec![cover], offline)
 }
 
 impl App {
@@ -281,13 +271,13 @@ impl App {
 
     pub(crate) fn image(&self, id: &str, size: u32) -> Option<image::Handle> {
         let id = self.cover_key(id);
-        (!is_blank(id)).then_some(())?;
+        let b = bare(id);
+        (!b.is_empty() && !b.ends_with(':')).then_some(())?;
         self.covers.frame.borrow_mut().push((id.into(), size));
         self.covers.get(id, size)
     }
 
     pub(super) fn prefetch(&mut self) -> Effect {
-        use iced::futures::{StreamExt, stream};
         self.prefetch.is_none().then_some(())?;
         let (s, data) = (self.session.clone()?, self.catalog.as_ref()?.data.clone());
         let id = s.server.id.clone();
@@ -368,7 +358,8 @@ impl App {
                 false => (id.clone(), *size),
             };
             let current = visible.get(name);
-            if !is_blank(id)
+            if !name.is_empty()
+                && !name.ends_with(':')
                 && !covers.failed.contains(&key.0)
                 && !superseded(id, current)
                 && covers.want.insert(key.clone())
@@ -386,18 +377,15 @@ impl App {
             a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
             a.covers.wait &= a.covers.disk_reads > 0;
             let shown = a.add_covers((covers, false));
-            let load: Vec<_> = missing
-                .into_iter()
-                .filter_map(|(key, was_visible)| {
-                    if was_visible && is_gone(&visible, &key.0) {
-                        a.covers.want.remove(&key);
-                        a.covers.shown.retain(|s| *s != key);
-                        return None;
-                    }
-                    let visible = visible.clone();
-                    a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
-                })
-                .collect();
+            let load = missing.into_iter().filter_map(|(key, was_visible)| {
+                if was_visible && is_gone(&visible, &key.0) {
+                    a.covers.want.remove(&key);
+                    a.covers.shown.retain(|s| *s != key);
+                    return None;
+                }
+                let visible = visible.clone();
+                a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
+            });
             batch![shown, Task::batch(load)]
         })
     }

@@ -145,14 +145,13 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             let Some(Discography(id, group, _, albums)) = Discography::of(app) else {
                 return panel(Space::new(), 4.0, 0.0, 0.0);
             };
-            let has = |(g, _): &&(&str, &str)| has_group(albums, g);
             let opt = |&(g, l): &(&str, &'static str)| {
                 let label = either(g == "all", "All", l);
                 let open = go("discography", &format!("{id}:{g}"));
                 choice(label, None, g == group, icon::CHECK, open)
             };
-            let rows = GROUPS.iter().filter(has).map(opt).collect();
-            return choices([("", rows)], 160.0, ROW);
+            let rows = GROUPS.iter().filter(|(g, _)| has_group(albums, g));
+            return choices([("", rows.map(opt).collect())], 160.0, ROW);
         }
         MenuKind::Columns => {
             let is_al = in_album(app);
@@ -221,12 +220,9 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             let a = (k, id.clone(), !on);
             item(g, l, with(|a, (k, i, v)| a.set_starred(k, vec![i], v), a))
         };
-        let qpage = |r| {
-            item(
-                icon::LISTPLUS,
-                "Add to queue",
-                Message::PlayFrom(r, 2, None),
-            )
+        let qpage = |k, id| {
+            let msg = Message::PlayFrom(format!("{k}:{id}"), 2, None);
+            item(icon::LISTPLUS, "Add to queue", msg)
         };
         let radio = |k, id| {
             let msg = Message::PlayFrom(format!("similar:{id}"), 4, None);
@@ -287,8 +283,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             }
             MenuKind::Album(a) => {
                 let st = pairs! { icon::SAVE => "Add to Your Library", icon::SAVED => "Remove from Your Library" };
-                let route = format!("album:{}", a.id);
-                items.extend([star(ALBUM, &a.id, a.starred, st), qpage(route)]);
+                items.extend([star(ALBUM, &a.id, a.starred, st), qpage("album", &a.id)]);
                 if !a.artist_id.is_empty() {
                     items.push(radio("artist", a.artist_id.clone()));
                     items.extend(goto("artist", icon::USER, &a.artist_id));
@@ -302,7 +297,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 items.extend([follow, radio("artist", a.id.clone()), pin("artist", &a.id)]);
             }
             MenuKind::Playlist(p) => {
-                items.extend([qpage(format!("playlist:{}", p.id)), None]);
+                items.extend([qpage("playlist", &p.id), None]);
                 if app.owns(p) {
                     let dlg = |k| with(App::open_modal, (p.id.clone(), k));
                     let glyph = either(p.public, icon::LOCK, icon::GLOBE);

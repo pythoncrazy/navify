@@ -16,10 +16,8 @@ impl Flac {
         let params = track.codec_params.as_ref()?.audio()?;
         let info = params.extra_data.as_deref()?;
         let head = [b"fLaC\x80\0\0\x22".as_slice(), info].concat();
-        let (frames, start) = (
-            track.num_frames.unwrap_or(0) as f64,
-            demux.into_inner().pos(),
-        );
+        let frames = track.num_frames.unwrap_or(0) as f64;
+        let start = demux.into_inner().pos();
         let mut points = vec![(start, 0.0)];
         let buffer = http.net.buffer();
         let end = buffer.len?;
@@ -57,10 +55,8 @@ impl Flac {
         let inner = &self.2[1..self.2.len() - 1];
         let next = 1 + inner.partition_point(|p| p.1 <= target);
         let (low, (end, frames)) = (self.2[next - 1], self.2[next]);
-        let probe = |pos, _| match self.open(pos).and_then(|mut demux| demux.next_packet()) {
-            Ok(packet) => {
-                Ok(packet.map(|p| (p.pts.get() as f64, p.pts.saturating_add(p.dur).get() as f64)))
-            }
+        let probe = |pos, _| match self.open(pos).and_then(|mut d| d.next_packet()) {
+            Ok(p) => Ok(p.map(|p| (p.pts.get() as f64, p.pts.saturating_add(p.dur).get() as f64))),
             Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
             Err(e) => Err(e),
         };

@@ -87,9 +87,8 @@ impl Mixer {
         match self.take_next(io) {
             Some((id, Ok(source))) => {
                 let secs = if left > 0.0 { left } else { 0.05 };
-                (self.fade_pos, self.fade_len) =
-                    (0, ((secs * f64::from(self.rate)) as usize).max(1));
-                self.incoming = Some(source);
+                let len = ((secs * f64::from(self.rate)) as usize).max(1);
+                (self.fade_pos, self.fade_len, self.incoming) = (0, len, Some(source));
                 return Some(Event::Started(id));
             }
             Some((id, Err(e))) if !stopped() => self.next_error = Some((id, e)),

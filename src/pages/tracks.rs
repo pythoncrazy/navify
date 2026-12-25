@@ -25,8 +25,7 @@ pub(super) fn in_album(app: &App) -> bool {
 }
 
 pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usize) -> Columns {
-    let is_album = in_album(app);
-    let rows = count.max(songs.len());
+    let (is_album, rows) = (in_album(app), count.max(songs.len()));
     let is_cat = |c: &&crate::app::Catalog| std::ptr::eq(songs, c.data.2.as_slice());
     let (has_numbers, top, longest) = match app.catalog.as_ref().filter(is_cat) {
         Some(c) => (false, rows, c.max_duration),
@@ -62,14 +61,13 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
 
 pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
     let ([cw, sw, aw, nw, lw], [_, has_ratings, has_plays]) = (c.0, c.1);
-    let (s, is_album) = (&app.cfg.settings, in_album(app));
+    let (hidden, is_album) = (app.cfg.settings.hide_duration, in_album(app));
     let label = |l, w: f32| (w > 0.0).then(|| sub(l, 14.0).width(w));
     let half = cw / 2.0 - 8.0;
     let title = match app.row_h() < COMPACT_ROW {
         true => row![label("Title", half), label("Artist", half)].spacing(16),
         false => row![label("Title", cw)],
     };
-    let hidden = s.hide_duration;
     let clock = (!hidden).then(|| icon(icon::CLOCK, 16.0).color(SUB));
     let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + lw));
     let number = container(sub("#", 16.0)).center_x(nw + 6.0);
@@ -185,8 +183,7 @@ pub fn track<'a>(
         let day = either(key == "liked", &song.starred_at, &song.created);
         sub(date(day, false), 14.0).width(aw)
     });
-    let off = either(hot, SUB, CLEAR);
-    let ratings = has_ratings.then(|| stars(app, song, off, false));
+    let ratings = has_ratings.then(|| stars(app, song, either(hot, SUB, CLEAR), false));
     let count = has_plays.then(|| plays(PLAYS_W));
     let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!s.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));

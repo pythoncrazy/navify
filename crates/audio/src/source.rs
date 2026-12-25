@@ -25,8 +25,8 @@ pub struct Source {
     skip: usize,
     skip_until: Option<f64>,
     eof: bool,
-    pcm: Vec<f32>,
-    converted: Vec<f32>,
+    pcm: (Vec<f32>, usize),
+    converted: (Vec<f32>, usize),
 }
 
 impl Source {
@@ -121,8 +121,8 @@ impl Source {
             skip: delay as usize + (base.fract() * rate).round() as usize,
             skip_until: (matroska && delay == 0).then(|| base.fract()),
             eof: past_end,
-            pcm: Vec::new(),
-            converted: Vec::new(),
+            pcm: Default::default(),
+            converted: Default::default(),
         };
         if !source.track.transcoded && at > 0.0 {
             source.seek(at)?;
@@ -191,8 +191,9 @@ impl Source {
         }
         self.codec.reset();
         (self.base, self.played, self.eof, self.converter) = (base, 0, past_end, None);
-        self.pcm.clear();
-        self.converted.clear();
+        self.pcm.0.clear();
+        self.converted.0.clear();
+        (self.pcm.1, self.converted.1) = (0, 0);
         Ok(())
     }
 
@@ -229,47 +230,51 @@ impl Source {
         }
         let (mut filled, ramp) = (0, RAMP_PER_SECOND / out_rate as f32);
         while filled < out.len() {
-            if self.converted.is_empty() {
+            if self.converted.1 == self.converted.0.len() {
                 let converter = self.converter.as_ref();
                 let need = converter.map_or(CHUNK, |c| c.0.input_frames_next());
                 self.decode(need * 2)?;
-                let frames = self.pcm.len() / 2;
+                let frames = (self.pcm.0.len() - self.pcm.1) / 2;
                 if let Some((resampler, delay, owed)) = &mut self.converter
                     && (!self.eof || frames > 0 || *owed >= 1.0)
                 {
                     let last = frames < need;
                     let indexing = last.then(|| Indexing::new().partial_len(frames));
-                    self.converted.resize(CHUNK * 2, 0.0);
+                    self.converted.0.resize(CHUNK * 2, 0.0);
                     let (used, made) = resampler.process_into_buffer(
-                        &InterleavedSlice::new(&self.pcm, 2, frames)?,
-                        &mut InterleavedSlice::new_mut(&mut self.converted, 2, CHUNK)?,
+                        &InterleavedSlice::new(&self.pcm.0[self.pcm.1..], 2, frames)?,
+                        &mut InterleavedSlice::new_mut(&mut self.converted.0, 2, CHUNK)?,
                         indexing.as_ref(),
                     )?;
                     let used = used.min(frames);
-                    self.pcm.drain(..used * 2);
+                    self.pcm.1 += used * 2;
                     self.played += used as u64;
                     *owed += used as f64 * resampler.resample_ratio();
                     let (drop, cap) = ((*delay).min(made), owed.round().max(0.0) as usize);
                     let keep = (made - drop).min(if last { cap } else { made });
                     (*delay, *owed) = (*delay - drop, *owed - keep as f64);
-                    self.converted.truncate((drop + keep) * 2);
-                    self.converted.drain(..drop * 2);
+                    self.converted.0.truncate((drop + keep) * 2);
+                    self.converted.1 = drop * 2;
                     continue;
                 }
             }
             let (c, p) = (&mut self.converted, &mut self.pcm);
-            let raw = c.is_empty();
-            let samples = if raw { p } else { c };
-            let n = samples.len().min(out.len() - filled);
+            let raw = c.1 == c.0.len();
+            let (buf, at) = if raw { p } else { c };
+            let n = (buf.len() - *at).min(out.len() - filled);
             if n == 0 {
                 break;
             }
             let frames = out[filled..filled + n].as_chunks_mut::<2>().0;
-            for (out, frame) in frames.iter_mut().zip(samples[..n].as_chunks::<2>().0) {
+            for (out, frame) in frames.iter_mut().zip(buf[*at..*at + n].as_chunks::<2>().0) {
                 self.level += (self.track.gain - self.level) * ramp;
                 *out = frame.map(|s| s * self.level);
             }
-            samples.drain(..n);
+            *at += n;
+            if *at == buf.len() {
+                buf.clear();
+                *at = 0;
+            }
             filled += n;
             self.played += if raw { n as u64 / 2 } else { 0 };
         }
@@ -277,7 +282,11 @@ impl Source {
     }
 
     fn decode(&mut self, need: usize) -> Res<()> {
-        while !self.eof && self.pcm.len() < need {
+        while !self.eof && self.pcm.0.len() - self.pcm.1 < need {
+            if self.pcm.1 > 0 {
+                self.pcm.0.drain(..self.pcm.1);
+                self.pcm.1 = 0;
+            }
             let packet = match self.demux.next_packet() {
                 Ok(Some(packet)) if packet.track_id == self.codec.track_id => packet,
                 Ok(Some(_)) => continue,
@@ -298,26 +307,27 @@ impl Source {
                 let skip = (target - self.codec.secs(packet.pts)) * self.codec.rate;
                 self.skip = skip.round().max(0.0) as usize;
             }
-            let before = self.pcm.len();
-            match self.codec.decode(packet, &mut self.pcm) {
+            let before = self.pcm.0.len();
+            match self.codec.decode(packet, &mut self.pcm.0) {
                 Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
                 missing => self.skip = self.skip.saturating_sub(missing?),
             }
-            let cut = self.skip.min((self.pcm.len() - before) / 2);
-            self.pcm.drain(before..before + cut * 2);
+            let cut = self.skip.min((self.pcm.0.len() - before) / 2);
+            self.pcm.0.drain(before..before + cut * 2);
             self.skip -= cut;
-            self.skip_until = self.skip_until.filter(|_| self.pcm.len() == before);
+            self.skip_until = self.skip_until.filter(|_| self.pcm.0.len() == before);
             if self.has_end_trim {
                 let left = (self.duration - self.base) * self.codec.rate - self.played as f64;
                 let end = left.round().max(0.0) as usize * 2;
-                if self.pcm.len() >= end {
-                    self.pcm.truncate(end);
+                if self.pcm.0.len() >= end {
+                    self.pcm.0.truncate(end);
                     self.eof = true;
                 }
             }
         }
-        self.eof |= self.pcm.len() < need;
-        let end = self.base * self.codec.rate + self.played as f64 + self.pcm.len() as f64 / 2.0;
+        let avail = self.pcm.0.len() - self.pcm.1;
+        self.eof |= avail < need;
+        let end = self.base * self.codec.rate + self.played as f64 + avail as f64 / 2.0;
         let short = self.codec.frames.is_some_and(|n| end + 1.0 <= n as f64);
         if self.flac.is_some() && self.eof && short {
             Err("The audio file is not complete.")?
@@ -372,8 +382,7 @@ pub fn mp4_edit(buffer: &Buffer, rate: f64, frames: u64) -> Option<(u64, u64)> {
         let mut hex = || u64::from_str_radix(words.nth(1)?, 16).ok();
         hex().zip(hex())?
     } else {
-        let num =
-            |a: &[u8], i| u64::from(u32::from_be_bytes(a[i..i + 4].try_into().expect("4 bytes")));
+        let num = |a: &[u8], i| u64::from(u32::from_be_bytes(a[i..i + 4].try_into().expect("4")));
         let edits = find(b"\0\0\0\x1celst\0\0\0\0\0\0\0\x01", 28)?;
         let movie = find(b"\0\0\0\x6cmvhd\0\0\0\0", 24)?;
         let (len, scale) = (num(edits, 16), num(movie, 20).max(1));
