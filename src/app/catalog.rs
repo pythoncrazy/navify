@@ -44,7 +44,7 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) fn new(marks: String, data: Trio) -> Self {
+    pub(super) fn new(marks: String, mut data: Trio) -> Self {
         let (artists, albums, songs) = &data;
         let n = songs.len();
         let by_album = || by_key(songs, range(n), |s| (&s.album_id, s.disc, s.track));
@@ -65,6 +65,26 @@ impl Catalog {
             } else {
                 (by_id(), by_album(), rest())
             };
+        let mut prev: Option<(Arc<str>, Option<Arc<str>>)> = None;
+        for &i in &songs_by_album {
+            let song = &mut data.2[i as usize];
+            if song.cover.contains('#') {
+                continue;
+            }
+            let cover = match &prev {
+                Some((id, cover)) if *id == song.cover => cover.clone(),
+                _ => {
+                    let found = find_id(&data.1, &albums_by_id, &song.cover, |a| &a.id)
+                        .filter(|a| a.cover.contains('#'))
+                        .map(|a| a.cover.clone());
+                    prev = Some((song.cover.clone(), found.clone()));
+                    found
+                }
+            };
+            if let Some(cover) = cover {
+                song.cover = cover;
+            }
+        }
         Self {
             marks,
             artists_by_id,
@@ -146,22 +166,23 @@ fn by_key<'a, T, K: Ord>(rows: &'a [T], mut order: Vec<u32>, key: impl Fn(&'a T)
 
 pub(crate) fn by_text<'a, T>(
     rows: &'a [T],
-    mut order: Vec<u32>,
+    order: Vec<u32>,
     field: impl Fn(&'a T) -> (&'a str, bool),
 ) -> Vec<u32> {
-    let mut text = Vec::with_capacity(rows.len().saturating_mul(16).min(1 << 20));
-    let mut spans = Vec::with_capacity(rows.len());
+    let mut text = Vec::with_capacity(order.len().saturating_mul(16).min(1 << 20));
+    let mut items = Vec::with_capacity(order.len());
     let mut prev: Option<(*const u8, usize, bool, u32, u32)> = None;
     let is_art = |w: &[u8]| {
         ARTICLES
             .split(' ')
             .any(|a| a.as_bytes().eq_ignore_ascii_case(w))
     };
-    for (field, articles) in rows.iter().map(field) {
+    for idx in order {
+        let (field, articles) = field(&rows[idx as usize]);
         if let Some((ptr, len, art, s, e)) = prev
             && (ptr, len, art) == (field.as_ptr(), field.len(), articles)
         {
-            spans.push((s, e));
+            items.push((idx, s, e));
             continue;
         }
         let start = text.len();
@@ -195,14 +216,12 @@ pub(crate) fn by_text<'a, T>(
         let s = u32::try_from(start).expect("catalog key size");
         let e = u32::try_from(text.len()).expect("catalog key size");
         prev = Some((field.as_ptr(), field.len(), articles, s, e));
-        spans.push((s, e));
+        items.push((idx, s, e));
     }
-    let key = |i: u32| {
-        let (s, e) = spans[i as usize];
-        &text[s as usize..e as usize]
-    };
-    order.sort_by(|&a, &b| key(a).cmp(key(b)));
-    order
+    items.sort_by(|&(_, s1, e1), &(_, s2, e2)| {
+        text[s1 as usize..e1 as usize].cmp(&text[s2 as usize..e2 as usize])
+    });
+    items.into_iter().map(|(i, ..)| i).collect()
 }
 
 fn find_id<'a, T>(

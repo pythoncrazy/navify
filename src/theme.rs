@@ -1,4 +1,6 @@
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
+
+use hashbrown::{DefaultHashBuilder, HashMap};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
@@ -92,6 +94,17 @@ const LMS_TO_RGB: Matrix = [
 ];
 
 fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
+    let key = [
+        color.r.to_bits(),
+        color.g.to_bits(),
+        color.b.to_bits(),
+        max_luma.to_bits(),
+        chroma.to_bits(),
+    ];
+    thread_local!(static LEVELS: RefCell<Vec<([u32; 5], Color)>> = RefCell::default());
+    if let Some(hit) = LEVELS.with_borrow(|c| c.iter().find(|e| e.0 == key).map(|e| e.1)) {
+        return hit;
+    }
     let luma =
         |c: Color| c.r.powf(2.4) * 0.2126729 + c.g.powf(2.4) * 0.7151522 + c.b.powf(2.4) * 0.072175;
     if chroma == 1.0 && luma(color) <= max_luma {
@@ -121,7 +134,12 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
         };
         Color::from_linear_rgba(r, g, b, 1.0)
     };
-    with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0)
+    let out = with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0);
+    LEVELS.with_borrow_mut(|c| {
+        c.truncate(15);
+        c.insert(0, (key, out));
+    });
+    out
 }
 
 fn bisect(steps: u32, range: (f32, f32), raise: impl Fn(f32) -> bool) -> (f32, f32) {
@@ -209,7 +227,8 @@ struct Glyph(f32, u32);
 
 const MEMO: usize = 1024;
 
-thread_local!(static SHAPED: RefCell<[HashMap<u64, Rc<[Glyph]>>; 2]> = RefCell::default());
+type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
+thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
 fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     if content.is_empty() {
@@ -217,9 +236,7 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         return EMPTY.with(Rc::clone);
     }
     use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    (content, size.to_bits(), weight).hash(&mut hash);
+    use std::hash::BuildHasher;
     let shape = || {
         static LOADED: std::sync::Once = std::sync::Once::new();
         let mut fonts = font_system().write().expect("font system");
@@ -245,11 +262,12 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         }
         out.into()
     };
-    SHAPED.with_borrow_mut(|[new, old]| {
+    SHAPED.with_borrow_mut(|(hash, [new, old])| {
         if new.len() >= MEMO {
-            *old = std::mem::take(new);
+            std::mem::swap(new, old);
+            new.clear();
         }
-        let key = hash.finish();
+        let key = hash.hash_one((content, size.to_bits(), weight));
         let kept = old.remove(&key);
         let glyphs = new.entry(key).or_insert_with(|| kept.unwrap_or_else(shape));
         glyphs.clone()
@@ -258,7 +276,7 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
 
 #[cfg(test)]
 pub(crate) fn shaped() -> usize {
-    SHAPED.with_borrow(|maps| maps.iter().map(HashMap::len).sum())
+    SHAPED.with_borrow(|(_, maps)| maps.iter().map(HashMap::len).sum())
 }
 
 pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
@@ -513,4 +531,19 @@ pub fn switch<'a>(on: bool, message: Message) -> Btn<'a> {
     let knob = container(block(20, 20, TEXT, 10.0)).padding(2);
     let style = btn([idle, hover, hover], [TEXT; 3], 12.0);
     press(knob.width(42).align_x(side), 0, style, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyphs_cache_hits_previous_generation_across_rollover() {
+        let first = glyphs("rollover-sentinel", 14.0, Weight::Normal);
+        for i in 0..MEMO {
+            let _ = glyphs(&format!("fill-{i}"), 14.0, Weight::Normal);
+        }
+        let after = glyphs("rollover-sentinel", 14.0, Weight::Normal);
+        assert!(Rc::ptr_eq(&first, &after));
+    }
 }

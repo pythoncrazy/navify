@@ -420,11 +420,11 @@ fn a_turned_cover_matches_draw_pixmap_and_uses_the_cache() {
         };
         assert!(*pixel == want, "partial redraw pixel {i}");
     }
-    pipeline.trim_cache(std::iter::once(&item));
+    pipeline.trim_cache(std::iter::once(&item), false);
     let mut again = Pixmap::new(140, 140).expect("again");
     let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut again.as_mut(), screen, false);
     assert!(again == got, "cached turned cover stays identical");
-    pipeline.trim_cache(std::iter::empty());
+    pipeline.trim_cache(std::iter::empty(), false);
     let mut reloaded = Pixmap::new(140, 140).expect("reloaded");
     let _ = pipeline.draw(&item, Transformation::IDENTITY, &mut reloaded.as_mut(), screen, false);
     assert!(reloaded == got, "trimmed turned cover reloads cleanly");
@@ -460,6 +460,37 @@ fn a_round_cover_clips_to_a_circle_and_partial_redraws_match() {
         let want = if inside { full.pixels()[i] } else { bg };
         assert!(*pixel == want, "circle partial redraw pixel {i}");
     }
+
+    // Rectangular cover image cropped to a square circle (ContentFit::Cover).
+    let mut rect_rgba = vec![0u8; 96 * 64 * 4];
+    for (i, p) in rect_rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 96, i / 96);
+        p.copy_from_slice(&[(x * 2) as u8, (y * 3) as u8, 120, 255]);
+    }
+    let rect_handle = crate::core::image::Handle::from_rgba(96, 64, rect_rgba);
+    let rect_item = crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            border_radius: 24.0.into(),
+            ..crate::core::Image::new(rect_handle)
+        },
+        bounds: Rectangle::new(Point::new(4.0, 16.0), Size::new(72.0, 48.0)),
+        clip_bounds: bounds,
+    };
+    let mut rpipe = crate::raster::Pipeline::default();
+    let mut rfull = Pixmap::new(80, 80).expect("rfull");
+    rfull.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
+    let _ = rpipe.draw(&rect_item, Transformation::IDENTITY, &mut rfull.as_mut(), screen, false);
+    assert_eq!(rfull.pixels()[16 * 80 + 16], bg, "rect circle corner is bg");
+    assert_eq!(rfull.pixels()[40 * 80 + 10], bg, "outside clip_bounds is bg");
+    assert_ne!(rfull.pixels()[40 * 80 + 40], bg, "rect circle center is cover");
+    let mut rpart = Pixmap::new(80, 80).expect("rpart");
+    rpart.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
+    let _ = rpipe.draw(&rect_item, Transformation::IDENTITY, &mut rpart.as_mut(), clip, false);
+    for (i, pixel) in rpart.pixels().iter().enumerate() {
+        let inside = clip.contains(Point::new((i % 80) as f32, (i / 80) as f32));
+        let want = if inside { rfull.pixels()[i] } else { bg };
+        assert!(*pixel == want, "rect circle partial redraw pixel {i}");
+    }
 }
 
 #[test]
@@ -482,12 +513,12 @@ fn fast_resize_reuses_scaled_copy_and_settled_frame_matches_full_redraw() {
     let mut pipeline = crate::raster::Pipeline::default();
     let mut initial = Pixmap::new(128, 128).expect("initial");
     assert!(!pipeline.draw(&make(64.0), Transformation::IDENTITY, &mut initial.as_mut(), screen, false));
-    pipeline.trim_cache(std::iter::once(&make(64.0)));
+    pipeline.trim_cache(std::iter::once(&make(64.0)), false);
 
     let mut during = Pixmap::new(128, 128).expect("during");
     assert!(pipeline.draw(&make(80.0), Transformation::IDENTITY, &mut during.as_mut(), screen, true));
     assert!(during.pixels().iter().any(|p| p.alpha() == 255));
-    pipeline.trim_cache(std::iter::once(&make(80.0)));
+    pipeline.trim_cache(std::iter::once(&make(80.0)), true);
 
     let mut settled = Pixmap::new(128, 128).expect("settled");
     assert!(!pipeline.draw(&make(80.0), Transformation::IDENTITY, &mut settled.as_mut(), screen, false));
@@ -537,14 +568,14 @@ fn trim_cache_retains_small_offscreen_thumbnails_and_bounds_memory() {
     let large = make(20, 100.0);
     let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut frame.as_mut(), screen, false);
     let _ = pipeline.draw(&large, Transformation::IDENTITY, &mut frame.as_mut(), screen, false);
-    pipeline.trim_cache(std::iter::empty());
+    pipeline.trim_cache(std::iter::empty(), false);
     let mut again = Pixmap::new(120, 120).expect("again");
     let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut again.as_mut(), screen, false);
     assert_eq!(again.pixels()[0].alpha(), 255);
     for i in 0..100u8 {
         let thumb = make(i.wrapping_add(30), 64.0);
         let _ = pipeline.draw(&thumb, Transformation::IDENTITY, &mut frame.as_mut(), screen, false);
-        pipeline.trim_cache(std::iter::empty());
+        pipeline.trim_cache(std::iter::empty(), false);
     }
     let mut check = Pixmap::new(120, 120).expect("check");
     let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut check.as_mut(), screen, false);
@@ -736,4 +767,10 @@ fn extreme_scales_rounded_quads_and_fast_blits_preserve_partial_redraw_parity() 
             }
         }
     }
+}
+
+#[test]
+fn short_rgba_handle_decodes_to_none() {
+    let handle = crate::core::image::Handle::from_rgba(4, 4, vec![255; 12]);
+    assert!(crate::raster::decode(&handle).is_none());
 }

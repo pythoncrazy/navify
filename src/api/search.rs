@@ -165,6 +165,11 @@ fn append_folded(out: &mut String, s: &str) {
     }
 }
 
+pub(crate) fn fold_into(out: &mut String, s: &str) {
+    out.clear();
+    append_folded(out, s);
+}
+
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     append_folded(&mut out, s);

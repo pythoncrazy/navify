@@ -1,7 +1,10 @@
+use std::cell::RefCell;
+
 use crate::core::renderer::Quad;
 use crate::core::{Background, Color, Gradient, Rectangle, Transformation};
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Point, Rect, Shader};
 use tiny_skia::{GradientStop, LinearGradient, SpreadMode, Stroke, Transform};
+use wide::{u8x16, u16x8};
 
 // Each edge is rounded alone, so each damage area gives the same edge.
 fn edges(b: Rectangle, low: fn(f32) -> f32, high: fn(f32) -> f32) -> Rectangle {
@@ -82,16 +85,15 @@ pub(crate) fn clipped(
 }
 
 fn fill_span(span: &mut [u8], px: [u8; 4]) {
-    let block = [
-        px[0], px[1], px[2], px[3], px[0], px[1], px[2], px[3], px[0], px[1], px[2], px[3], px[0],
-        px[1], px[2], px[3],
-    ];
-    let (chunks, tail) = span.as_chunks_mut::<16>();
-    for chunk in chunks {
-        *chunk = block;
-    }
-    for pixel in tail.as_chunks_mut::<4>().0 {
+    let head = span.len().min(64);
+    for pixel in span[..head].as_chunks_mut::<4>().0 {
         *pixel = px;
+    }
+    let mut filled = head;
+    while filled < span.len() {
+        let n = filled.min(span.len() - filled);
+        span.copy_within(..n, filled);
+        filled += n;
     }
 }
 
@@ -108,8 +110,28 @@ fn blend_pixel(dst: &mut [u8; 4], src: u32, keep: u32) {
 }
 
 fn blend_span(span: &mut [u8], px: [u8; 4]) {
-    let (src, keep) = (u32::from_le_bytes(px), 255 - u32::from(px[3]));
-    for dst in span.as_chunks_mut::<4>().0 {
+    let keep = 255 - u32::from(px[3]);
+    let src_v = u16x8::from([
+        u16::from(px[0]),
+        u16::from(px[1]),
+        u16::from(px[2]),
+        u16::from(px[3]),
+        u16::from(px[0]),
+        u16::from(px[1]),
+        u16::from(px[2]),
+        u16::from(px[3]),
+    ]);
+    let keep_v = u16x8::splat(keep as u16);
+    let c255 = u16x8::splat(255);
+    let (quads, tail) = span.as_chunks_mut::<16>();
+    for chunk in quads {
+        let v = u8x16::from(*chunk);
+        let lo = (src_v + ((u16x8::from_u8x16_low(v) * keep_v + c255) >> 8_u16)).cast_signed();
+        let hi = (src_v + ((u16x8::from_u8x16_high(v) * keep_v + c255) >> 8_u16)).cast_signed();
+        *chunk = u8x16::narrow_i16x8(lo, hi).to_array();
+    }
+    let src = u32::from_le_bytes(px);
+    for dst in tail.as_chunks_mut::<4>().0 {
         blend_pixel(dst, src, keep);
     }
 }
@@ -126,20 +148,34 @@ fn paint_rect(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Col
     if blend && px[3] == 0 {
         return;
     }
-    let paint = if !blend || px[3] == 255 {
-        fill_span
-    } else {
-        blend_span
-    };
+    let opaque = !blend || px[3] == 255;
     let data = pixels.data_mut();
     if left == 0 && right == width {
-        paint(&mut data[top * width * 4..bottom * width * 4], px);
+        let span = &mut data[top * width * 4..bottom * width * 4];
+        if opaque {
+            fill_span(span, px);
+        } else {
+            blend_span(span, px);
+        }
         return;
     }
     let (l, r) = (left * 4, right * 4);
+    let stride = width * 4;
+    if opaque {
+        let first = top * stride;
+        fill_span(&mut data[first + l..first + r], px);
+        if bottom > top + 1 {
+            let (head, rest) = data.split_at_mut((top + 1) * stride);
+            let src = &head[first + l..first + r];
+            for row in rest.chunks_exact_mut(stride).take(bottom - top - 1) {
+                row[l..r].copy_from_slice(src);
+            }
+        }
+        return;
+    }
     for y in top..bottom {
-        let row = y * width * 4;
-        paint(&mut data[row + l..row + r], px);
+        let row = y * stride;
+        blend_span(&mut data[row + l..row + r], px);
     }
 }
 
@@ -277,14 +313,11 @@ pub(crate) fn rounded(
     let (left, top) = (bounds.x as i32, bounds.y as i32);
     let right = left + bounds.width as i32 - 1;
     let bottom = top + bounds.height as i32 - 1;
-    let est: usize = [top_left, top_right, bottom_right, bottom_left]
-        .into_iter()
-        .map(|r| {
-            let r = r.max(0.0);
-            (r * r * 0.25) as usize
-        })
-        .sum();
-    let mut old: Vec<(usize, f32, [u8; 4])> = Vec::with_capacity(est);
+    thread_local! {
+        static SAVED: RefCell<Vec<(usize, f32, [u8; 4])>> = const { RefCell::new(Vec::new()) };
+    }
+    let mut old = SAVED.with_borrow_mut(std::mem::take);
+    old.clear();
     let data = pixels.data_mut();
     for (radius, ox, oy, dx, dy) in [
         (top_left, left, top, 1, 1),
@@ -318,13 +351,16 @@ pub(crate) fn rounded(
             let b2 = b * b;
             let row = y * width;
             for i in 0..side {
-                let x = ox + dx * i;
-                if x < cx0 || x >= cx1 {
-                    continue;
-                }
                 let a = radius - i as f32 - 0.5;
                 let d2 = a * a + b2;
                 if d2 <= inner_sq {
+                    if a >= 0.5 {
+                        break;
+                    }
+                    continue;
+                }
+                let x = ox + dx * i;
+                if x < cx0 || x >= cx1 {
                     continue;
                 }
                 let cover = if d2 >= outer_sq {
@@ -342,7 +378,7 @@ pub(crate) fn rounded(
     }
     draw(pixels);
     let data = pixels.data_mut();
-    for (at, cover, saved) in old {
+    for &(at, cover, saved) in &old {
         let dst = &mut data[at..at + 4];
         if cover == 0.0 {
             dst.copy_from_slice(&saved);
@@ -352,6 +388,14 @@ pub(crate) fn rounded(
                 dst[k] = (f32::from(saved[k]) * inv + f32::from(dst[k]) * cover).round() as u8;
             }
         }
+    }
+    old.clear();
+    if old.capacity() <= 4096 {
+        SAVED.with_borrow_mut(|slot| {
+            if slot.capacity() < old.capacity() {
+                *slot = old;
+            }
+        });
     }
 }
 
@@ -581,7 +625,11 @@ pub(crate) fn into_color(color: Color) -> tiny_skia::Color {
 }
 
 pub(crate) fn into_pixel([r, g, b, a]: [u8; 4]) -> [u8; 4] {
-    bytemuck::cast(tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply())
+    match a {
+        0 => [0; 4],
+        255 => [b, g, r, 255],
+        _ => bytemuck::cast(tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply()),
+    }
 }
 
 pub(crate) fn into_transform(transformation: Transformation) -> Transform {

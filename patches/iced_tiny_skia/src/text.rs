@@ -144,13 +144,14 @@ impl Pipeline {
             }
         };
         let (position, scale) = (position * scale, scale.scale_factor());
+        let [cr, cg, cb, _] = color.into_rgba8();
         for run in buffer.layout_runs() {
             let line = (run.line_y * scale).round() as i32;
             for glyph in run.glyphs {
                 let at = glyph.physical((position.x, position.y), scale);
-                let own = glyph.color_opt.map(|color| color.as_rgba());
-                let [r, g, b, _] = color.into_rgba8();
-                let [r, g, b, a] = own.unwrap_or([r, g, b, 255]);
+                let [r, g, b, a] = glyph
+                    .color_opt
+                    .map_or([cr, cg, cb, 255], |color| color.as_rgba());
                 let drawn = self.glyphs.allocate(at.cache_key, |swash| {
                     let lock = fonts
                         .get_or_insert_with(|| font_system().write().expect("Write font system"));
@@ -306,29 +307,56 @@ pub(crate) fn blit_mask(
     let dst = pixels.data_mut();
     let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
     let solid = [b, g, r, 255];
+    let br = u32::from(b) | (u32::from(r) << 16);
+    let ga = u32::from(g) | (255u32 << 16);
     for row in y0..y1 {
         let s = ((row - y) * iw + x0 - x) as usize;
         let d = (row * w + x0) as usize * 4;
         let (from, to) = (&mask[s..s + count], &mut dst[d..d + count * 4]);
+        if scale == 256 {
+            for (&alpha, d) in from.iter().zip(to.as_chunks_mut::<4>().0) {
+                if alpha == 0 {
+                    continue;
+                }
+                if alpha == 255 {
+                    *d = solid;
+                    continue;
+                }
+                let a = u32::from(alpha);
+                let t0 = br * a + 0x0080_0080;
+                let p0 = ((t0 + ((t0 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+                let t1 = ga * a + 0x0080_0080;
+                let p1 = ((t1 + ((t1 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+                let keep = 255 - a;
+                let old = u32::from_le_bytes(*d);
+                let s0 = p0 + lanes(lanes(old, 0) * keep + 0x00ff_00ff, 8);
+                let c0 = s0 & 0x0100_0100;
+                let r0 = (s0 | (c0 - (c0 >> 8))) & 0x00ff_00ff;
+                let s1 = p1 + lanes(lanes(old, 8) * keep + 0x00ff_00ff, 8);
+                let c1 = s1 & 0x0100_0100;
+                let r1 = (s1 | (c1 - (c1 >> 8))) & 0x00ff_00ff;
+                *d = (r0 | (r1 << 8)).to_le_bytes();
+            }
+            continue;
+        }
         for (&alpha, d) in from.iter().zip(to.as_chunks_mut::<4>().0) {
             if alpha == 0 {
                 continue;
             }
-            if alpha == 255 && scale == 256 {
-                *d = solid;
-                continue;
-            }
-            let pixel = into_pixel([r, g, b, alpha]);
-            let new = u32::from_le_bytes(pixel);
-            let keep = 255 - ((u32::from(alpha) * scale) >> 8);
+            let a = u32::from(alpha);
+            let t0 = br * a + 0x0080_0080;
+            let p0 = ((t0 + ((t0 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+            let t1 = ga * a + 0x0080_0080;
+            let p1 = ((t1 + ((t1 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+            let keep = 255 - ((a * scale) >> 8);
             let old = u32::from_le_bytes(*d);
-            let mix = |by| {
-                let over = lanes(lanes(old, by) * keep + 0x00ff_00ff, 8);
-                let sum = lanes(lanes(new, by) * scale, 8) + over;
-                let carry = sum & 0x0100_0100;
-                (sum | (carry - (carry >> 8))) & 0x00ff_00ff
-            };
-            *d = (mix(0) | mix(8) << 8).to_le_bytes();
+            let s0 = lanes(p0 * scale, 8) + lanes(lanes(old, 0) * keep + 0x00ff_00ff, 8);
+            let c0 = s0 & 0x0100_0100;
+            let r0 = (s0 | (c0 - (c0 >> 8))) & 0x00ff_00ff;
+            let s1 = lanes(p1 * scale, 8) + lanes(lanes(old, 8) * keep + 0x00ff_00ff, 8);
+            let c1 = s1 & 0x0100_0100;
+            let r1 = (s1 | (c1 - (c1 >> 8))) & 0x00ff_00ff;
+            *d = (r0 | (r1 << 8)).to_le_bytes();
         }
     }
 }
