@@ -647,3 +647,29 @@ async fn only_a_successful_delete_discards_the_saved_song_ids() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_open_dialog_does_not_skip_confirmation() {
+    let mut a = old_playlist_app();
+    let add = a.update(Message::AddToPlaylist("p".into(), vec!["x".into()]));
+    a.modal = Some(("".into(), modal::SHORTCUTS));
+    drain(&mut a, add, |a| {
+        matches!(a.modal, Some((_, modal::DUPLICATE)))
+    })
+    .await;
+    assert_eq!(a.modal, Some(("p".into(), modal::DUPLICATE)));
+    assert_eq!(rows(&a, MIX), "xy");
+    assert!(a.edits.playlists.is_empty());
+    let _ = a.update(Message::Confirm);
+    assert!(a.modal.is_none() && a.edits.playlists.contains_key(MIX));
+
+    let mut a = player_app();
+    let _ = a.update(play(songs("ab")));
+    a.cfg.settings.confirm_queue = true;
+    a.modal = Some(("".into(), modal::SHORTCUTS));
+    let _ = a.update(play(songs("cd")));
+    assert_eq!(a.modal, Some(("".into(), modal::REPLACE_QUEUE)));
+    assert_eq!(queue(&a), "ab");
+    let _ = a.update(Message::Confirm);
+    assert!(a.modal.is_none() && queue(&a) == "cd");
+}

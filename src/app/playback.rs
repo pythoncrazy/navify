@@ -101,11 +101,29 @@ impl App {
         let held = self.play_stop.is_none() && std::mem::take(&mut self.held);
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
-            let (kept, all) = (self.kept(), queue.clone());
-            at = either(all.iter().nth(first).is_some_and(|s| !kept(s)), 0.0, at);
-            first -= all.iter().take(first).filter(|s| !kept(s)).count();
-            let songs = all.base();
-            queue.order().retain(|&row| kept(&songs[row as usize]));
+            assert!(queue.added.is_empty(), "a new queue has no added songs");
+            let kept = self.kept();
+            let (mut skipped, mut i) = (0usize, 0usize);
+            let songs = queue
+                .page
+                .as_ref()
+                .and_then(song_list)
+                .map_or(&[][..], |x| x.0);
+            let mut keep = |r: u32| {
+                let ok = kept(&songs[r as usize]);
+                if !ok {
+                    skipped += usize::from(i < first);
+                    at = either(i == first, 0.0, at);
+                }
+                i += 1;
+                ok
+            };
+            let order: Vec<u32> = match &queue.order {
+                Some(rows) => rows.iter().copied().filter(|&r| keep(r)).collect(),
+                None => (0..row32(songs.len())).filter(|&r| keep(r)).collect(),
+            };
+            queue.order = Some(Arc::new(order));
+            first -= skipped;
             if row.is_some() && first == queue.len() && !queue.is_empty() {
                 let note = "The queue filter removed this song and the songs after it.";
                 return Some(self.toast(note));
@@ -324,7 +342,18 @@ impl App {
                     return batch![done, self.handle(Message::Next(false))];
                 };
                 self.queue.index = index;
-                self.track_started()
+                if error.is_none() {
+                    self.track_started()
+                } else {
+                    (
+                        self.position,
+                        self.seek_preview,
+                        self.queue_drag,
+                        self.os.moved,
+                    ) = (0.0, None, None, true);
+                    self.listening = Default::default();
+                    None
+                }
             }
             None => {
                 self.position = self.pos();

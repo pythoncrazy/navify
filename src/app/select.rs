@@ -25,7 +25,12 @@ impl Selection {
             if !(same && mods.command()) {
                 self.rows = [n].into();
             } else if self.rows.remove(&n) {
-                let near = self.rows.iter().min_by_key(|i| i.abs_diff(n));
+                let before = self.rows.range(..n).next_back();
+                let after = self.rows.range(n..).next();
+                let near = [before, after]
+                    .into_iter()
+                    .flatten()
+                    .min_by_key(|i| i.abs_diff(n));
                 n = near.copied().unwrap_or(n);
             } else {
                 self.rows.insert(n);

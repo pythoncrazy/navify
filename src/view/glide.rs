@@ -132,7 +132,9 @@ impl Glide {
             self.stop();
         }
         self.track(event);
-        let is_mouse = matches!(event, Event::Mouse(_)) && at.position().is_some();
+        let is_mouse = matches!(event, Event::Mouse(_))
+            && at.position().is_some()
+            && CURSOR.load(Relaxed) != u64::MAX;
         let cursor = either(is_mouse, Cursor::Available(crate::app::cursor().into()), at);
         let wheels = matches!(event, Event::Mouse(WheelScrolled { .. }));
         let follows = self.wanted < LYRIC_FREE;

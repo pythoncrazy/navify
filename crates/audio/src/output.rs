@@ -10,9 +10,18 @@ pub struct Output {
     pub stream: cpal::Stream,
     pub ring: Producer<f32>,
     pub running: bool,
+    rates: Vec<(u32, u32)>,
 }
 
 impl Output {
+    pub fn nearest_rate(&self, wanted: u32) -> u32 {
+        self.rates
+            .iter()
+            .map(|&(min, max)| wanted.clamp(min, max))
+            .min_by_key(|&rate| rate.abs_diff(wanted))
+            .expect("supported sample rates")
+    }
+
     pub fn open(device: &str, wanted: u32, shared: &Arc<Shared>, events: &Events) -> Res<Output> {
         let host = cpal::default_host();
         let device = match device {
@@ -23,8 +32,16 @@ impl Output {
         let nearest =
             |c: &SupportedStreamConfigRange| wanted.clamp(c.min_sample_rate(), c.max_sample_rate());
         let all = device.supported_output_configs().into_iter().flatten();
-        let stereo = all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32);
-        let best = stereo.min_by_key(|c| nearest(c).abs_diff(wanted));
+        let stereo: Vec<_> = all
+            .filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32)
+            .collect();
+        let rates = stereo
+            .iter()
+            .map(|c| (c.min_sample_rate(), c.max_sample_rate()))
+            .collect();
+        let best = stereo
+            .into_iter()
+            .min_by_key(|c| nearest(c).abs_diff(wanted));
         let unsupported = "The audio output device does not support 32-bit float stereo output.";
         let best = best.ok_or(unsupported)?;
         let supported = best.with_sample_rate(nearest(&best));
@@ -68,6 +85,7 @@ impl Output {
             stream,
             ring,
             running: false,
+            rates,
         })
     }
 }
@@ -140,9 +158,18 @@ impl Speaker {
             true => 0.0,
             false => self.shared.volume.get().powi(3),
         };
-        for frame in out.as_chunks_mut::<2>().0 {
+        for frame in out[..played].as_chunks_mut::<2>().0 {
             self.volume += (target - self.volume) * ramp;
-            *frame = frame.map(|s| s * self.volume);
+            frame[0] *= self.volume;
+            frame[1] *= self.volume;
+        }
+        let silent = (out.len() - played) / 2;
+        if silent > 0 {
+            if (target - self.volume).abs() < 1e-6 {
+                self.volume = target;
+            } else {
+                self.volume = target + (self.volume - target) * (1.0 - ramp).powi(silent as i32);
+            }
         }
 
         self.read += played as u64;

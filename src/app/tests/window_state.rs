@@ -249,3 +249,18 @@ fn a_hidden_now_playing_panel_loads_the_artist_info_when_it_shows() {
     assert!(a.side() == panel::PLAYING && a.pages.is_loading("info:ar"));
     assert!(a.pages.is_loading("lyrics:b"));
 }
+
+#[test]
+fn a_resize_event_updates_the_view_size_at_once() {
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    a.cfg.settings.window = (1280.0, 800.0);
+    let resize = window::Event::Resized(iced::Size::new(1000.0, 700.0));
+    let _ = a.update(Message::Window(id, resize));
+    assert_eq!(a.view_size(), (1000.0, 700.0));
+    assert_eq!(a.cfg.settings.window, (1280.0, 800.0));
+    let tiny = window::Event::Resized(iced::Size::new(0.0, 0.0));
+    let _ = a.update(Message::Window(id, tiny));
+    assert_eq!(a.view_size(), (1000.0, 700.0));
+}

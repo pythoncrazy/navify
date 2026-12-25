@@ -39,7 +39,6 @@ struct Device {
     written: u64,
     rebase_pos: bool,
     resync_source: bool,
-    wanted_rate: u32,
     warm_failed: bool,
     cleanup_due: bool,
     waking_since: Option<Instant>,
@@ -305,7 +304,6 @@ impl Engine {
         if rate == 0 || self.device.output.is_some() || (self.paused && !warm) {
             return;
         }
-        self.device.wanted_rate = rate;
         match Output::open(&self.device.id, rate, &self.shared, &self.events) {
             Ok(mut output) => {
                 self.shared.heard.store(0, Relaxed);
@@ -323,7 +321,8 @@ impl Engine {
                 }
                 self.mixer.rate = self.shared.rate.load(Relaxed);
                 (device.output, device.idle_since, device.cleanup_due) = (Some(output), None, true);
-                (device.written, device.rebase_pos, device.resync_source) = (0, true, !new_play);
+                let resync = !new_play && batch.seek.is_none();
+                (device.written, device.rebase_pos, device.resync_source) = (0, true, resync);
             }
             Err(_) if !new_play && (self.paused || self.mixer.current.is_none()) => {
                 self.device.warm_failed = true;
@@ -345,8 +344,10 @@ impl Engine {
         };
         self.mixer.current = source.map_err(|e| self.emit(Event::Error(e))).ok();
         INTERRUPT.set(Some((self.turns.clone(), self.turn)));
-        let current = self.mixer.current.as_ref();
-        if current.is_some_and(|source| source.codec.rate as u32 != self.device.wanted_rate) {
+        if let Some(source) = self.mixer.current.as_ref()
+            && let Some(output) = self.device.output.as_ref()
+            && output.nearest_rate(source.codec.rate as u32) != self.mixer.rate
+        {
             self.device.output = None;
             self.device.ran_until = Some(Instant::now());
         }
@@ -400,6 +401,9 @@ impl Engine {
             }
             drop(turns);
             if let Some(event) = mark.event {
+                if !matches!(event, Event::Error(_)) && !self.previous_is_audible() {
+                    self.mixer.previous = None;
+                }
                 self.emit(event);
             }
         }
@@ -440,6 +444,9 @@ impl Engine {
             device.output = None;
             (device.idle_since, device.waking_since) = (None, None);
             if std::mem::take(&mut device.cleanup_due) {
+                if !self.previous_is_audible() {
+                    self.mixer.previous = None;
+                }
                 self.mixer.warm = None;
                 trim();
             }

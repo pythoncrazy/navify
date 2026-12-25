@@ -28,7 +28,9 @@ fn normalize(value: &mut Value) {
         }
     }
     let text = |key| map.get(key).and_then(Value::as_str);
-    let artists = map.get("artists").filter(|v| **v != json!([]));
+    let artists = map
+        .get("artists")
+        .filter(|v| v.as_array().is_none_or(|a| !a.is_empty()));
     match (artists, text("artist")) {
         (None, Some(name)) if !name.is_empty() => {
             let id = text("artistId").unwrap_or_default();
@@ -95,13 +97,14 @@ fn set_cover(map: &mut Map<String, Value>) {
     let text = |key| map.get(key).and_then(Value::as_str);
     let in_album = text("albumId").is_some_and(|id| !id.is_empty());
     let from_song = text("coverArt").is_none_or(|cover| cover.starts_with("mf-"));
-    if in_album && from_song && map.get("isDir") != Some(&true.into()) {
-        if map.insert("hasCoverArt".into(), false.into()) != Some(false.into()) {
+    let mut own_cover = map.get("hasCoverArt") != Some(&Value::Bool(false));
+    if in_album && from_song && map.get("isDir") != Some(&Value::Bool(true)) {
+        if own_cover {
             map.remove("imageHash");
         }
         map.remove("coverArt");
+        own_cover = false;
     }
-    let own_cover = map.get("hasCoverArt") != Some(&false.into());
     let owner = if own_cover { "id" } else { "albumId" };
     let id = map.get(owner).filter(|id| id.is_string()).cloned();
     let id = id.filter(|_| !map.contains_key("cover"));

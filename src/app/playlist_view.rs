@@ -5,7 +5,7 @@ pub(super) struct PlaylistView {
     pub(super) route: String,
     find: Option<String>,
     sort: u8,
-    pub(super) page: usize,
+    pub(super) page: Option<Weak<dyn Any + Send + Sync>>,
     rows: Option<Arc<Vec<u32>>>,
 }
 
@@ -20,16 +20,19 @@ impl App {
             self.playlist_view = PlaylistView::default();
             return;
         }
-        let page = self.pages.get(&self.route);
-        let page = page.map_or(0, |page| Arc::as_ptr(page).cast::<()>() as usize);
+        let page = self.pages.get(&self.route).map(Arc::downgrade);
         let view = &self.playlist_view;
         let same_route = view.route == self.route;
         let same_order = view.find == self.search.page && view.sort == self.playlist_sort;
-        let reorder = view.page == page;
+        let reorder = match (&view.page, &page) {
+            (Some(old), Some(new)) => old.ptr_eq(new),
+            (None, None) => true,
+            _ => false,
+        };
         if same_route && same_order && reorder {
             return;
         }
-        let gone = !same_order && !reorder || page == 0;
+        let gone = !same_order && !reorder || page.is_none();
         if same_route && gone && self.selection.is_in(&self.route) {
             self.selection.clear();
         }

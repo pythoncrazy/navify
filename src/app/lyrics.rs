@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 
@@ -30,13 +32,14 @@ pub struct LyricsLoad {
 
 pub(super) fn search_lyrics(
     data: &Trio,
+    by_id: &[u32],
     head: &str,
     query: &str,
     active: impl Fn() -> bool,
 ) -> anyhow::Result<LyricHits> {
     let words: Vec<&str> = query.split(' ').collect();
     let mut finders: Vec<_> = words.iter().map(Finder::new).collect();
-    finders.sort_unstable_by_key(|f| std::cmp::Reverse(f.needle().len()));
+    finders.sort_unstable_by_key(|f| Reverse(f.needle().len()));
     let phrase = Finder::new(query);
     if !active() {
         return Ok(LyricHits::default());
@@ -45,7 +48,9 @@ pub(super) fn search_lyrics(
     let file = file.context("The lyrics are not ready.")?;
     let mut file = BufReader::with_capacity(1 << 16, file);
     let (mut buf, mut at) = (Vec::new(), 0);
-    let mut hits = HashMap::new();
+    let songs = &data.2;
+    let mut hits: BinaryHeap<(u8, Reverse<u32>, usize, u64, usize)> =
+        BinaryHeap::with_capacity(LYRIC_HITS);
     while file.read_until(b'\n', &mut buf)? > 0 {
         if !active() {
             return Ok(LyricHits::default());
@@ -60,32 +65,42 @@ pub(super) fn search_lyrics(
             let text = &buf[tab + 1..];
             let text = &text[..memchr::memchr(b'\t', text).unwrap_or(text.len())];
             if finders.iter().all(|word| word.find(text).is_some()) {
-                let id = std::str::from_utf8(&buf[..tab])?.to_owned();
-                let exact = words.len() == 1 || phrase.find(text).is_some();
-                hits.insert(id, (exact, start, buf.len()));
+                let rank = u8::from(words.len() > 1 && phrase.find(text).is_none());
+                let keep =
+                    hits.len() < LYRIC_HITS || hits.peek().is_some_and(|worst| rank <= worst.0);
+                if keep {
+                    let id = std::str::from_utf8(&buf[..tab])?;
+                    if let Ok(found) = by_id.binary_search_by(|&i| (*songs[i as usize].id).cmp(id))
+                    {
+                        let i = by_id[found] as usize;
+                        let hit = (rank, Reverse(songs[i].play_count), i, start, buf.len());
+                        if hits.len() < LYRIC_HITS {
+                            hits.push(hit);
+                        } else if let Some(mut worst) = hits.peek_mut()
+                            && hit < *worst
+                        {
+                            *worst = hit;
+                        }
+                    }
+                }
             }
         }
         buf.clear();
     }
-    let songs = &data.2;
-    let ranks = songs.iter().enumerate().filter_map(|(i, s)| {
-        let (phrase, ..) = hits.get(&*s.id)?;
-        Some((i, u8::from(!phrase)))
-    });
-    let best = crate::api::top(songs, LYRIC_HITS, ranks, |s| s.play_count);
-    let found: Vec<_> = best.map(|i| songs[i].clone()).collect();
-    let mut shown = Vec::with_capacity(found.len());
+    let best = hits.into_sorted_vec();
+    let mut found = Vec::with_capacity(best.len());
+    let mut shown = Vec::with_capacity(best.len());
     let raw = file.get_mut();
-    for song in &found {
+    for (_, _, i, start, len) in best {
         if !active() {
             return Ok(LyricHits::default());
         }
-        let (_, start, len) = hits[&*song.id];
         raw.seek(SeekFrom::Start(start))?;
         buf.resize(len, 0);
         raw.read_exact(&mut buf)?;
         let text = std::str::from_utf8(&buf)?.trim_end();
         let lines = text.splitn(3, '\t').nth(2).context("A bad lyrics file")?;
+        found.push(songs[i].clone());
         shown.push(best_lyric(lines, query, &words));
     }
     Ok((found, shown))
@@ -94,17 +109,26 @@ pub(super) fn search_lyrics(
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     let lines = lines.split('\x1f').map(|line| line.split_once('\x1e'));
     let lines: Vec<_> = lines.map(Option::unwrap_or_default).collect();
+    let folded: Vec<_> = lines
+        .iter()
+        .map(|(_, text)| crate::api::fold(text))
+        .collect();
     let mut pair = String::new();
     let mut best = (0, &lines[..1]);
     let mut most = 0;
     for (i, span) in (1..=2).flat_map(|n| lines.windows(n).enumerate()) {
-        let mut text = span[0].1;
-        if let Some(next) = span.get(1) {
-            pair.clear();
-            pair.extend([text, " ", next.1]);
-            text = &pair;
-        }
-        let text = crate::api::fold(text);
+        let text = match span.len() {
+            1 => folded[i].as_str(),
+            _ => match (folded[i].as_str(), folded[i + 1].as_str()) {
+                ("", b) => b,
+                (a, "") => a,
+                (a, b) => {
+                    pair.clear();
+                    pair.extend([a, " ", b]);
+                    &pair
+                }
+            },
+        };
         if text.contains(query) {
             best = (i, span);
             break;
@@ -117,9 +141,10 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
     }
     let (first, span) = best;
     let (time, line) = span[0];
-    let folded = crate::api::fold(line);
-    let same = |l: &&(&str, &str)| crate::api::fold(l.1) == folded;
-    let copy = lines[..first].iter().filter(same).count();
+    let copy = folded[..first]
+        .iter()
+        .filter(|l| **l == folded[first])
+        .count();
     let text = span.get(1).map(|next| format!("{line} / {}", next.1));
     let ms = time.parse::<f32>().ok();
     let line: Vec<_> = text.as_deref().unwrap_or(line).split(' ').collect();
@@ -296,9 +321,12 @@ impl App {
             }
             let path = crate::api::cache_dir("lyrics");
             let finish = move || {
-                out.into_inner()?.sync_all()?;
-                crate::api::trim();
-                std::fs::rename(part, path)
+                let save = || {
+                    out.into_inner()?.sync_all()?;
+                    crate::api::trim();
+                    std::fs::rename(&part, path)
+                };
+                save().inspect_err(|_| drop(std::fs::remove_file(&part)))
             };
             a.perform(off(finish), move |a, done| match done {
                 _ if turn != a.lyrics.turn => None,

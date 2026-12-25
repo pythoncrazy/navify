@@ -660,3 +660,34 @@ async fn a_recently_played_row_keeps_its_hover_tag_after_a_reload() {
     }
     assert_eq!(tags[0], tags[1]);
 }
+
+#[tokio::test]
+async fn a_failed_next_song_does_not_scrobble_or_join_recent() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        log.lock()
+            .expect("a log")
+            .push(head.lines().next().unwrap_or_default().to_string());
+        subsonic(json!({"status": "ok"}))
+    });
+    let mut a = server_app(url, false);
+    a.cfg.settings.scrobble = true;
+    let start = a.update(play(songs("ab")));
+    drain(&mut a, start, |_| !asked.lock().expect("a log").is_empty()).await;
+    asked.lock().expect("a log").clear();
+    let failed = a.audio_event(0, Event::Failed("b".into(), "down".into()));
+    assert_eq!(
+        (playing(&a), a.position, a.playing, a.loaded),
+        ("b", 0.0, false, false)
+    );
+    assert_eq!(ids(&a.recent), "a");
+    assert!(
+        a.toast
+            .as_ref()
+            .is_some_and(|(_, note)| note.contains("down"))
+    );
+    let mut actions = into_stream(failed.expect("a task")).expect("a stream");
+    let _ = tokio::time::timeout(Duration::from_millis(200), actions.next()).await;
+    assert!(asked.lock().expect("a log").is_empty());
+}

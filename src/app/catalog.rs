@@ -33,8 +33,9 @@ pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
     pub(super) marks: String,
     search_text: crate::api::Hay,
+    artists_by_id: Vec<u32>,
     albums_by_id: Vec<u32>,
-    songs_by_id: Vec<u32>,
+    pub(super) songs_by_id: Arc<Vec<u32>>,
     songs_by_album: Vec<u32>,
     pub(crate) max_duration: f32,
     orders: RefCell<HashMap<String, Arc<Vec<u32>>>>,
@@ -43,12 +44,13 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub(super) fn new(marks: String, data: Trio) -> Self {
-        let (_, albums, songs) = &data;
+        let (artists, albums, songs) = &data;
         Self {
             marks,
             search_text: crate::api::hay(&data),
+            artists_by_id: by_key(artists, range(artists.len()), |a| &a.id),
             albums_by_id: by_key(albums, range(albums.len()), |a| &a.id),
-            songs_by_id: by_key(songs, range(songs.len()), |s| &s.id),
+            songs_by_id: Arc::new(by_key(songs, range(songs.len()), |s| &s.id)),
             songs_by_album: by_key(songs, range(songs.len()), |s| {
                 (&s.album_id, s.disc, s.track)
             }),
@@ -95,6 +97,10 @@ impl Catalog {
 
     pub(super) fn album(&self, id: &str) -> Option<&Album> {
         find_id(&self.data.1, &self.albums_by_id, id, |a| &a.id)
+    }
+
+    pub(super) fn artist(&self, id: &str) -> Option<&Artist> {
+        find_id(&self.data.0, &self.artists_by_id, id, |a| &a.id)
     }
 
     pub(super) fn home(&self) -> [Vec<Album>; 2] {
@@ -214,7 +220,18 @@ fn with_new_counts(data: &Trio, played: &[serde_json::Value], rated: &[serde_jso
 
 impl App {
     pub(super) fn find_songs<'a>(&'a self, ids: &'a [Id]) -> Vec<Option<&'a Song>> {
-        let wanted: HashSet<&Id> = ids.iter().collect();
+        let mut out: Vec<Option<&'a Song>> = match &self.catalog {
+            Some(c) => ids.iter().map(|id| c.song(id)).collect(),
+            None => vec![None; ids.len()],
+        };
+        if out.iter().all(Option::is_some) {
+            return out;
+        }
+        let wanted: HashSet<&Id> = ids
+            .iter()
+            .zip(&out)
+            .filter_map(|(id, hit)| hit.is_none().then_some(id))
+            .collect();
         let pages = self.pages.all().filter_map(song_list);
         let liked = self.data::<Lib>("lib").map_or(&[][..], |l| &l.songs[..]);
         let songs = pages.flat_map(|(songs, _)| songs).chain(self.queue.iter());
@@ -226,27 +243,34 @@ impl App {
         {
             found.entry(&song.id).or_insert(song);
         }
-        let indexed = |id| self.catalog.as_ref()?.song(id);
-        let song = |id: &'a Id| found.get(id).copied().or_else(|| indexed(id));
-        ids.iter().map(song).collect()
+        for (id, hit) in ids.iter().zip(&mut out) {
+            if hit.is_none() {
+                *hit = found.get(id).copied();
+            }
+        }
+        out
     }
 
     pub(super) fn find_album(&self, id: &str) -> Option<&Album> {
+        if let Some(album) = self.catalog.as_ref().and_then(|c| c.album(id)) {
+            return Some(album);
+        }
         let mut cached = self.pages.all().flat_map(|page| {
             let home = page.downcast_ref::<Home>().into_iter().flatten();
             let lists = album_list(page).into_iter();
             lists.chain(home.map(Vec::as_slice)).flatten()
         });
-        let album = cached.find(|a| *a.id == *id);
-        album.or_else(|| self.catalog.as_ref()?.album(id))
+        cached.find(|a| *a.id == *id)
     }
 
     pub fn find_artist(&self, id: &str) -> Option<&Artist> {
+        if let Some(artist) = self.catalog.as_ref().and_then(|c| c.artist(id)) {
+            return Some(artist);
+        }
         let artists = self.pages.all().filter_map(artist_list).flatten();
         let mut same = artists.filter(|a| *a.id == *id);
         let complete = same.clone().find(|a| !a.music_brainz_id.is_empty());
-        let artist = complete.or_else(|| same.next());
-        artist.or_else(|| self.catalog.as_ref()?.data.0.iter().find(|a| *a.id == *id))
+        complete.or_else(|| same.next())
     }
 
     pub(super) fn load_index(&mut self) -> Effect {
@@ -376,7 +400,7 @@ impl App {
         if let Some(order) = catalog.order(key) {
             return Some(order);
         }
-        let (artists, albums, songs) = &*catalog.data;
+        let (_, albums, songs) = &*catalog.data;
         let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
         let has_artist =
             |s: &&Song| *s.artist_id == *arg || s.artists.iter().any(|a| *a.id == *arg);
@@ -411,7 +435,7 @@ impl App {
                 Arc::new(order.iter().copied().filter(has_genre).collect::<Vec<_>>())
             }
             "artist" => {
-                let mut artist = artists.iter().find(|a| *a.id == *arg)?.clone();
+                let mut artist = catalog.artist(arg)?.clone();
                 let albums = catalog.releases(arg);
                 artist.song_count = albums.iter().map(|a| a.song_count).sum();
                 Arc::new((artist, albums))

@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 const TAIL: u64 = 64 << 10;
 const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
+const MAX_RETRIES: u32 = 8;
 const NEAR: u64 = 64 << 10;
 const NEAR_UNMEASURED: u64 = 16 << 10;
 const MATROSKA: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3];
@@ -63,6 +64,7 @@ pub struct Buffer {
     jump: bool,
     byte_rate: f64,
     latency: f64,
+    retries: u32,
 }
 
 impl Buffer {
@@ -227,9 +229,14 @@ impl Remote {
             let mut buffer = self.net.buffer();
             let left = buffer.end().saturating_sub(buffer.wanted);
             let thin = left < RETRY && buffer.byte_rate == 0.0;
-            if !buffer.jump && (buffer.len.is_none() || thin) {
-                buffer.error = Some(e);
-                break;
+            if buffer.jump {
+                buffer.retries = 0;
+            } else {
+                buffer.retries += 1;
+                if buffer.len.is_none() || thin || buffer.retries > MAX_RETRIES {
+                    buffer.error = Some(e);
+                    break;
+                }
             }
             (buffer.refill_below, buffer.byte_rate) = ((left / 2).max(RETRY), 0.0);
         }
@@ -326,7 +333,7 @@ impl Remote {
             tokio::spawn(self.clone().keep_spare_connection());
         }
         let mut buffer = self.net.buffer();
-        (buffer.byte_rate, buffer.eof) = (0.0, buffer.len.is_none());
+        (buffer.byte_rate, buffer.eof, buffer.retries) = (0.0, buffer.len.is_none(), 0);
         Ok(())
     }
 }
