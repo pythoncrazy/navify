@@ -35,9 +35,8 @@ impl Output {
             .min_by_key(|c| nearest(c).abs_diff(wanted))
             .ok_or("The audio output device does not support 32-bit float stereo output.")?;
         let supported = best.with_sample_rate(nearest(&best));
-        let rate = supported.sample_rate();
+        let (rate, mut config) = (supported.sample_rate(), supported.config());
         shared.rate.store(rate, Relaxed);
-        let mut config = supported.config();
         if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
             config.buffer_size = BufferSize::Fixed((rate / 20).clamp(min, max));
         }

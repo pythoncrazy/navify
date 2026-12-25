@@ -73,15 +73,14 @@ impl Mixer {
                 next.start(io, Duration::ZERO);
             }
             if near_end && let Some(opening) = &next.opening {
-                opening.3.load_full();
+                opening.2.load_full();
             }
             if next.track.duration > 0.0 {
                 fade = fade.min(f64::from(next.track.duration) / 2.0);
             }
         }
-        let in_fade = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
-        let next_open = self.next.as_ref().is_some_and(Preload::is_open);
-        if !in_fade || self.incoming.is_some() || !next_open {
+        let ok = crossfade > 0.0 && current.duration > 0.0 && left <= fade;
+        if !ok || self.incoming.is_some() || !self.next.as_ref().is_some_and(Preload::is_open) {
             return None;
         }
         match self.take_next(io) {

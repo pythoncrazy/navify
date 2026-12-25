@@ -18,8 +18,7 @@ impl Flac {
         let head = [b"fLaC\x80\0\0\x22".as_slice(), info].concat();
         let frames = track.num_frames.unwrap_or(0) as f64;
         let start = demux.into_inner().pos();
-        let mut points = vec![(start, 0.0)];
-        let buffer = http.net.buffer();
+        let (mut points, buffer) = (vec![(start, 0.0)], http.net.buffer());
         let end = buffer.len?;
         let mut rest = buffer.data.strip_prefix(b"fLaC").unwrap_or_default();
         while let Some((&[kind, a, b, c], blocks)) = rest.split_first_chunk::<4>() {
@@ -68,11 +67,9 @@ impl Flac {
 pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
     let layout = packet.get(3)? >> 4;
     let (frames, mut head) = frame_samples(packet)?;
-    head += match packet[2] & 15 {
-        12 => 1,
-        13 | 14 => 2,
-        _ => 0,
-    };
+    if matches!(packet[2] & 15, 12..=14) {
+        head += 1 + usize::from(packet[2] & 15 > 12);
+    }
     let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
     let mut channel = |is_side| wide_channel(&mut bits, 32 + u32::from(is_side), frames).ok();
     let first = channel(layout == SIDE_RIGHT)?;
@@ -114,10 +111,7 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
         (0..n).map(|_| b.read_bits_leq64_signed(w)).collect()
     };
     let (mut out, pred) = match kind {
-        0 => {
-            check(frames > 0)?;
-            (vec![bits.read_bits_leq64_signed(width)?; frames], None)
-        }
+        0 => (vec![bits.read_bits_leq64_signed(width)?; frames], None),
         1 => (read(bits, frames, width)?, None),
         8..=12 => {
             let order = (kind - 8) as usize;
@@ -164,7 +158,6 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
             }
         }
     }
-    check(out.len() == frames)?;
     out.iter_mut().for_each(|sample| *sample <<= wasted);
     Ok(out)
 }

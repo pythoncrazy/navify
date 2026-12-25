@@ -138,6 +138,7 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
         if let Some((_, msg)) = entry(id).filter(|_| ev == "clicked") {
             drop(tx.send(msg));
         }
+        Ok(())
     };
     b.property("Version").get(|_, _| Ok(3u32));
     str_props(b, &[("Status", "normal"), ("TextDirection", "ltr")]);
@@ -158,12 +159,9 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
     let args = ("ids", "propertyNames");
     b.method("GetGroupProperties", args, ("properties",), group);
     let args = ("id", "eventId", "data", "timestamp");
-    b.method("Event", args, (), move |_, tx, ev: MenuEvent| {
-        click(tx, ev);
-        Ok(())
-    });
+    b.method("Event", args, (), move |_, tx, ev| click(tx, ev));
     let many = move |_: &mut _, tx: &mut Sender, (evs,): (Vec<MenuEvent>,)| {
-        evs.into_iter().for_each(|ev| click(tx, ev));
+        evs.into_iter().try_for_each(|ev| click(tx, ev))?;
         Ok((Ids::new(),))
     };
     b.method("EventGroup", ("events",), ("idErrors",), many);

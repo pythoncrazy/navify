@@ -53,12 +53,11 @@ pub fn spawn(tx: UnboundedSender<Message>) -> Tray {
         }
     }));
     let image = icon();
-    let (width, height) = image.dimensions();
-    let icon = Icon::from_rgba(image.into_raw(), width, height)?;
+    let (w, h) = image.dimensions();
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("Navify")
-        .with_icon(icon)
+        .with_icon(Icon::from_rgba(image.into_raw(), w, h)?)
         .with_menu_on_left_click(cfg!(target_os = "macos"))
         .build()?;
     Ok((Box::new(tray), true))

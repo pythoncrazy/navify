@@ -128,22 +128,20 @@ fn main() -> iced::Result {
         libc::mallopt(libc::M_ARENA_MAX, 1);
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
     }
-    match std::env::args().nth(1).as_deref() {
-        Some("-h" | "--help") => {
-            println!("{USAGE}{LINUX_USAGE}");
-            return Ok(());
-        }
-        Some("-V" | "--version") => {
-            println!("navify {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
+    let info = match std::env::args().nth(1).as_deref() {
+        Some("-h" | "--help") => Some(format!("{USAGE}{LINUX_USAGE}")),
+        Some("-V" | "--version") => Some(format!("navify {}", env!("CARGO_PKG_VERSION"))),
         #[cfg(target_os = "linux")]
         Some(arg @ ("--install" | "--uninstall")) => linux::run(arg == "--install"),
         Some(arg) if arg.starts_with("--") => {
             eprintln!("Unknown option: {arg}\n\n{USAGE}{LINUX_USAGE}");
             std::process::exit(2);
         }
-        _ => {}
+        _ => None,
+    };
+    if let Some(info) = info {
+        println!("{info}");
+        return Ok(());
     }
     unsafe { std::env::set_var("TOKIO_WORKER_THREADS", "2") };
     #[cfg(target_os = "linux")]

@@ -224,10 +224,9 @@ impl<'s> Ogg<'s> {
             }
             let (samples, trim) = s.timing.samples(&data, &mut s.last_size);
             (total, trimmed) = (total + samples, trimmed + trim);
-            let dur = Duration::new(samples as u64);
-            let mut packet = Packet::new(p.2, Timestamp::ZERO, dur, data);
-            packet.trim_start = Duration::new(trim as u64);
-            s.packets.push_back(packet);
+            let mut pkt = Packet::new(p.2, Timestamp::ZERO, Duration::new(samples as u64), data);
+            pkt.trim_start = Duration::new(trim as u64);
+            s.packets.push_back(pkt);
         }
         let end = p.4.last().copied().unwrap_or(0);
         s.part.extend_from_slice(&p.5[end..]);
