@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::io::Cursor;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
-use wide::f32x4;
+use wide::{f32x4, i32x4};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
@@ -20,6 +20,7 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 // Full-size pixels are dropped after each frame. A new entry reads only the
 // image size, so a layout decodes no pixels for images off the screen.
 const AGE: u64 = 30;
+const CIRCLE: u32 = u32::MAX;
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
@@ -36,7 +37,7 @@ struct Cache {
 struct Entry {
     size: Size<u32>,
     pixels: Option<Pixmap>,
-    scaled: Vec<(u64, Pixmap, bool)>,
+    scaled: Vec<((u32, u32, u32), Pixmap, bool)>,
     keep: bool,
 }
 
@@ -59,37 +60,68 @@ impl Pipeline {
         pixels: &mut PixmapMut<'_>,
         clip: Rectangle,
     ) {
-        let Image::Raster { image, bounds, .. } = item else {
+        let Image::Raster {
+            image,
+            bounds,
+            clip_bounds,
+        } = item
+        else {
             unreachable!("only raster images enter the layer")
         };
         let physical = item.bounds() * scale;
+        let frame = if clip_bounds.width.is_finite() && clip_bounds.height.is_finite() {
+            round(*clip_bounds * scale)
+        } else {
+            clip
+        };
+        let Some(clip) = clip.intersection(&frame) else {
+            return;
+        };
         if !physical.intersects(&clip) {
             return;
         }
         let cache = self.cache.get_mut();
-        let frame = cache.frame;
         let Ok(entry) = cache.entry(&image.handle) else {
             return;
         };
 
-        // The app draws round covers with round pixels, so a full circle needs
-        // no corners.
         let target = round(*bounds * scale);
-        let side = target.width.min(target.height);
-        let radii = <[f32; 4]>::from(image.border_radius * scale.scale_factor())
-            .map(|r| if r < side / 2.0 { r } else { 0.0 });
+        let visible = target.intersection(&frame).unwrap_or(target);
+        let side = visible.width.min(visible.height);
+        let half = side / 2.0;
+        let radii =
+            <[f32; 4]>::from(image.border_radius * scale.scale_factor()).map(|r| r.min(half));
+        let circle = radii == [half; 4]
+            && half > 0.0
+            && target == frame
+            && target.width == target.height;
 
         // An upright image is scaled one time to its display size and
         // then copied to whole pixels.
         let (width, height) = (target.width as u32, target.height as u32);
         let upright = image.rotation.0 == 0.0 && side >= 1.0;
         if upright && width <= entry.size.width && height <= entry.size.height {
-            let Some(scaled) = entry.fit(&image.handle, (width, height), frame) else {
+            let Some(scaled) = entry.fit(&image.handle, (width, height), circle) else {
                 return;
             };
-            return rounded(pixels, target, radii, |pixels| {
+            let radii = if circle { [0.0; 4] } else { radii };
+            return rounded(pixels, visible, radii, clip, |pixels| {
                 let (x, y) = (target.x as i32, target.y as i32);
                 crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
+            });
+        }
+
+        let phys = *bounds * scale;
+        let (rw, rh) = (phys.width.round() as u32, phys.height.round() as u32);
+        if image.rotation.0 != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
+            let Some(turned) = entry.turned(&image.handle, (rw, rh), image.rotation.0) else {
+                return;
+            };
+            let center = physical.center();
+            let x = (center.x - turned.0.width() as f32 / 2.0).round() as i32;
+            let y = (center.y - turned.0.height() as f32 / 2.0).round() as i32;
+            return rounded(pixels, visible, radii, clip, |pixels| {
+                crate::text::blit(pixels, x, y, turned, image.opacity, clip);
             });
         }
 
@@ -106,7 +138,7 @@ impl Pipeline {
                 bounds.width / source.width() as f32,
                 bounds.height / source.height() as f32,
             );
-        rounded(pixels, target, radii, |pixels| {
+        rounded(pixels, visible, radii, clip, |pixels| {
             clipped(pixels, physical, clip, |pixels| {
                 let paint = smooth(image.opacity);
                 pixels.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
@@ -171,13 +203,10 @@ impl Entry {
         self.pixels.as_ref()
     }
 
-    fn fit(&mut self, handle: &Handle, wanted: (u32, u32), frame: u64) -> Option<(&Pixmap, bool)> {
+    fn fit(&mut self, handle: &Handle, wanted: (u32, u32), circle: bool) -> Option<(&Pixmap, bool)> {
+        let key = (wanted.0, wanted.1, if circle { CIRCLE } else { 0 });
         let size = |image: &Pixmap| (image.width(), image.height());
-        let found = self
-            .scaled
-            .iter()
-            .position(|(_, copy, _)| size(copy) == wanted);
-        let at = match found {
+        let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
             Some(at) => at,
             None => {
                 let mut half: Option<Pixmap> = None;
@@ -201,16 +230,85 @@ impl Entry {
                     };
                     half = Some(shrink(from, w, h)?);
                 }
-                let half = half?;
-                let opaque = half.pixels().iter().all(|pixel| pixel.alpha() == 255);
+                let mut half = half?;
+                let opaque = if circle {
+                    mask_circle(&mut half);
+                    false
+                } else {
+                    half.pixels().iter().all(|pixel| pixel.alpha() == 255)
+                };
                 self.scaled.truncate(2);
-                self.scaled.insert(0, (frame, half, opaque));
+                self.scaled.insert(0, (key, half, opaque));
                 0
             }
         };
-        let (used, copy, opaque) = &mut self.scaled[at];
-        *used = frame;
+        let (_, copy, opaque) = &self.scaled[at];
         Some((copy, *opaque))
+    }
+
+    fn turned(&mut self, handle: &Handle, (w, h): (u32, u32), angle: f32) -> Option<(&Pixmap, bool)> {
+        let key = (w, h, angle.to_bits());
+        let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
+            Some(at) => at,
+            None => {
+                let source = self.source(handle)?;
+                let (wf, hf) = (w as f32, h as f32);
+                let (sin, cos) = angle.sin_cos();
+                let mut rw = (wf * cos.abs() + hf * sin.abs()).ceil() as u32 + 2;
+                let mut rh = (wf * sin.abs() + hf * cos.abs()).ceil() as u32 + 2;
+                rw += u32::from(rw % 2 != w % 2);
+                rh += u32::from(rh % 2 != h % 2);
+                let mut pixmap = Pixmap::new(rw, rh)?;
+                let (cx, cy) = (rw as f32 / 2.0, rh as f32 / 2.0);
+                let transform = tiny_skia::Transform::from_scale(
+                    wf / source.width() as f32,
+                    hf / source.height() as f32,
+                )
+                .post_translate(cx - wf / 2.0, cy - hf / 2.0)
+                .post_rotate_at(angle.to_degrees(), cx, cy);
+                let _ = pixmap.draw_pixmap(0, 0, source.as_ref(), &smooth(1.0), transform, None);
+                self.scaled.truncate(2);
+                self.scaled.insert(0, (key, pixmap, false));
+                0
+            }
+        };
+        let (_, copy, opaque) = &self.scaled[at];
+        Some((copy, *opaque))
+    }
+}
+
+fn mask_circle(pixmap: &mut Pixmap) {
+    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+    let r = w.min(h) as f32 / 2.0;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let inner_sq = if r > 0.5 {
+        let inner = r - 0.5;
+        inner * inner
+    } else {
+        -1.0
+    };
+    let outer_sq = (r + 0.5) * (r + 0.5);
+    let data = pixmap.data_mut().as_chunks_mut::<4>().0;
+    for y in 0..h {
+        let dy = y as f32 + 0.5 - cy;
+        let dy2 = dy * dy;
+        let row = &mut data[y * w..(y + 1) * w];
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let dx = x as f32 + 0.5 - cx;
+            let d2 = dx * dx + dy2;
+            if d2 <= inner_sq {
+                continue;
+            }
+            if d2 >= outer_sq {
+                *pixel = [0, 0, 0, 0];
+                continue;
+            }
+            let alpha = (r - d2.sqrt() + 0.5).clamp(0.0, 1.0);
+            let k = (alpha * 255.0).round() as u32;
+            for c in pixel.iter_mut() {
+                *c = ((u32::from(*c) * k + 127) / 255) as u8;
+            }
+        }
     }
 }
 
@@ -239,9 +337,18 @@ fn taps(from: u32, to: u32) -> Vec<(usize, usize, f32)> {
 // size level of the release build makes no vector code from plain loops.
 pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
     let mut to = Pixmap::new(width, height)?;
-    let columns = taps(from.width(), width);
+    let columns: Vec<_> = taps(from.width(), width)
+        .into_iter()
+        .map(|(x0, x1, fx)| (x0, x1, 1.0 - fx, fx))
+        .collect();
+    let from_w = from.width() as usize;
     let source = from.data().as_chunks::<4>().0;
-    let mut rows = [0, 1].map(|_| (usize::MAX, Vec::new()));
+    let mut rows = [
+        (usize::MAX, Vec::with_capacity(from_w)),
+        (usize::MAX, Vec::with_capacity(from_w)),
+    ];
+    let inv = f32x4::splat(1.0 / 255.0);
+    let scale = f32x4::splat(255.0);
     let lines = to.data_mut().as_chunks_mut::<4>().0;
     let lines = lines.chunks_exact_mut(width as usize);
     for (line, (y0, y1, fy)) in lines.zip(taps(from.height(), height)) {
@@ -250,21 +357,22 @@ pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
         }
         for ((at, row), y) in rows.iter_mut().zip([y0, y1]) {
             if std::mem::replace(at, y) != y {
-                let source = source[y * from.width() as usize..].iter();
-                let light = |pixel: &[u8; 4]| f32x4::from(pixel.map(f32::from)) * (1.0 / 255.0);
                 row.clear();
-                row.extend(source.take(from.width() as usize).map(light));
+                for &[b, g, r, a] in &source[y * from_w..(y + 1) * from_w] {
+                    let v = i32x4::from([i32::from(b), i32::from(g), i32::from(r), i32::from(a)]);
+                    row.push(v.round_float() * inv);
+                }
             }
         }
         let [(_, top), (_, bottom)] = &rows;
-        for (pixel, &(x0, x1, fx)) in line.iter_mut().zip(&columns) {
-            let sum = top[x0] * ((1.0 - fx) * (1.0 - fy))
-                + top[x1] * (fx * (1.0 - fy))
-                + bottom[x0] * ((1.0 - fx) * fy)
-                + bottom[x1] * (fx * fy);
-            // 1.5 * 2^23 puts the nearest integer into the low bits.
-            let sum = sum.fast_min(f32x4::ONE) * 255.0 + 12_582_912.0;
-            *pixel = sum.to_array().map(|c| c.to_bits() as u8);
+        let (wy0, wy1) = (1.0 - fy, fy);
+        for (pixel, &(x0, x1, wx0, wx1)) in line.iter_mut().zip(&columns) {
+            let sum = top[x0] * (wx0 * wy0)
+                + top[x1] * (wx1 * wy0)
+                + bottom[x0] * (wx0 * wy1)
+                + bottom[x1] * (wx1 * wy1);
+            let [b, g, r, a] = (sum.fast_min(f32x4::ONE) * scale).round_int().to_array();
+            *pixel = [b as u8, g as u8, r as u8, a as u8];
         }
     }
     Some(to)

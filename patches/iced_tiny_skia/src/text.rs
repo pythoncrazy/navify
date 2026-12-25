@@ -370,7 +370,15 @@ pub(crate) fn blit(
             continue;
         }
         for (pixel, d) in from.as_chunks::<4>().0.iter().zip(to.as_chunks_mut::<4>().0) {
-            let (new, alpha) = (u32::from_le_bytes(*pixel), u32::from(pixel[3]));
+            let alpha = u32::from(pixel[3]);
+            if alpha == 0 {
+                continue;
+            }
+            if alpha == 255 && scale == 256 {
+                *d = *pixel;
+                continue;
+            }
+            let new = u32::from_le_bytes(*pixel);
             let keep = 255 - ((alpha * scale) >> 8);
             let old = u32::from_le_bytes(*d);
             let mix = |by| {
@@ -379,11 +387,7 @@ pub(crate) fn blit(
                 let carry = sum & 0x0100_0100;
                 (sum | (carry - (carry >> 8))) & 0x00ff_00ff
             };
-            *d = match (alpha, scale) {
-                (0, _) => continue,
-                (255, 256) => *pixel,
-                _ => (mix(0) | mix(8) << 8).to_le_bytes(),
-            };
+            *d = (mix(0) | mix(8) << 8).to_le_bytes();
         }
     }
 }

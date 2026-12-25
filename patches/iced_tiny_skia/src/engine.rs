@@ -27,32 +27,58 @@ pub(crate) fn clipped(
     draw: impl FnOnce(&mut PixmapMut<'_>),
 ) {
     let bounds = round_out(bounds);
-    if bounds.is_within(&clip) {
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    let (wf, hf) = (w as f32, h as f32);
+    let left = bounds.x.clamp(0.0, wf) as usize;
+    let right = (bounds.x + bounds.width).clamp(0.0, wf) as usize;
+    let top = bounds.y.clamp(0.0, hf) as usize;
+    let bottom = (bounds.y + bounds.height).clamp(0.0, hf) as usize;
+    if left >= right || top >= bottom {
         return draw(pixels);
     }
-    let (width, height) = (pixels.width() as f32, pixels.height() as f32);
-    let [left, right] = [bounds.x, bounds.x + bounds.width].map(|x| x.clamp(0.0, width));
-    let [top, bottom] = [bounds.y, bounds.y + bounds.height].map(|y| y.clamp(0.0, height));
-    let spans = || {
-        (top as usize..bottom as usize).flat_map(move |y| {
-            let inside = (clip.y..clip.y + clip.height).contains(&(y as f32));
-            let inner = [clip.x, clip.x + clip.width].map(|x| x.clamp(left, right));
-            let [from, to] = if inside { inner } else { [right; 2] };
-            [(left, from), (to, right)].map(|(a, b)| {
-                let at = |x: f32| (y * width as usize + x as usize) * 4;
-                at(a)..at(b)
-            })
-        })
-    };
-    let mut saved = Vec::new();
-    spans().for_each(|span| saved.extend_from_slice(&pixels.data_mut()[span]));
+    let cx0 = clip.x.clamp(left as f32, right as f32) as usize;
+    let cx1 = ((clip.x + clip.width).clamp(left as f32, right as f32) as usize).max(cx0);
+    let cy0 = clip.y.clamp(top as f32, bottom as f32) as usize;
+    let cy1 = ((clip.y + clip.height).clamp(top as f32, bottom as f32) as usize).max(cy0);
+    if left == cx0 && right == cx1 && top == cy0 && bottom == cy1 {
+        return draw(pixels);
+    }
+    let row_bytes = (right - left) * 4;
+    let (lw, rw) = ((cx0 - left) * 4, (right - cx1) * 4);
+    let total = ((cy0 - top) + (bottom - cy1)) * row_bytes + (cy1 - cy0) * (lw + rw);
+    fn visit(
+        w: usize,
+        [top, cy0, cy1, bottom]: [usize; 4],
+        [left, cx0, cx1, right]: [usize; 4],
+        mut f: impl FnMut(std::ops::Range<usize>),
+    ) {
+        for y in (top..cy0).chain(cy1..bottom) {
+            let base = y * w * 4;
+            f(base + left * 4..base + right * 4);
+        }
+        for y in cy0..cy1 {
+            let base = y * w * 4;
+            if left < cx0 {
+                f(base + left * 4..base + cx0 * 4);
+            }
+            if cx1 < right {
+                f(base + cx1 * 4..base + right * 4);
+            }
+        }
+    }
+    let mut saved = Vec::with_capacity(total);
+    let data = pixels.data_mut();
+    visit(w, [top, cy0, cy1, bottom], [left, cx0, cx1, right], |span| {
+        saved.extend_from_slice(&data[span]);
+    });
     draw(pixels);
     let mut rest = &saved[..];
-    for span in spans() {
+    let data = pixels.data_mut();
+    visit(w, [top, cy0, cy1, bottom], [left, cx0, cx1, right], |span| {
         let (row, next) = rest.split_at(span.len());
-        pixels.data_mut()[span].copy_from_slice(row);
+        data[span].copy_from_slice(row);
         rest = next;
-    }
+    });
 }
 
 // tiny-skia fills a solid rectangle one pixel at a time in this build. A copy
@@ -79,36 +105,94 @@ pub(crate) fn rounded(
     pixels: &mut PixmapMut<'_>,
     bounds: Rectangle,
     [top_left, top_right, bottom_right, bottom_left]: [f32; 4],
+    clip: Rectangle,
     draw: impl FnOnce(&mut PixmapMut<'_>),
 ) {
+    if top_left <= 0.0 && top_right <= 0.0 && bottom_right <= 0.0 && bottom_left <= 0.0 {
+        return draw(pixels);
+    }
     let (width, height) = (pixels.width() as i32, pixels.height() as i32);
+    let cx0 = (clip.x.floor() as i32).clamp(0, width);
+    let cy0 = (clip.y.floor() as i32).clamp(0, height);
+    let cx1 = ((clip.x + clip.width).ceil() as i32).clamp(cx0, width);
+    let cy1 = ((clip.y + clip.height).ceil() as i32).clamp(cy0, height);
     let (left, top) = (bounds.x as i32, bounds.y as i32);
     let right = left + bounds.width as i32 - 1;
     let bottom = top + bounds.height as i32 - 1;
-    let mut old = Vec::new();
-    for (radius, x, y, dx, dy) in [
+    let est: usize = [top_left, top_right, bottom_right, bottom_left]
+        .into_iter()
+        .map(|r| {
+            let r = r.max(0.0);
+            (r * r * 0.25) as usize
+        })
+        .sum();
+    let mut old: Vec<(usize, f32, [u8; 4])> = Vec::with_capacity(est);
+    let data = pixels.data_mut();
+    for (radius, ox, oy, dx, dy) in [
         (top_left, left, top, 1, 1),
         (top_right, right, top, -1, 1),
         (bottom_right, right, bottom, -1, -1),
         (bottom_left, left, bottom, 1, -1),
     ] {
+        if radius <= 0.0 {
+            continue;
+        }
         let side = radius.ceil() as i32;
-        for (i, j) in (0..side * side).map(|k| (k % side, k / side)) {
-            let (x, y) = (x + dx * i, y + dy * j);
-            let [a, b] = [i, j].map(|step| radius - step as f32 - 0.5);
-            let cover = (0.5 - (a.hypot(b) - radius)).clamp(0.0, 1.0);
-            if cover < 1.0 && (0..width).contains(&x) && (0..height).contains(&y) {
-                let at = (y * width + x) as usize * 4;
-                let pixel = &pixels.data_mut()[at..][..4];
-                old.push((at, cover, <[u8; 4]>::try_from(pixel).expect("a pixel")));
+        let (x_min, x_max) = if dx > 0 { (ox, ox + side - 1) } else { (ox - side + 1, ox) };
+        let (y_min, y_max) = if dy > 0 { (oy, oy + side - 1) } else { (oy - side + 1, oy) };
+        if x_max < cx0 || x_min >= cx1 || y_max < cy0 || y_min >= cy1 {
+            continue;
+        }
+        let inner_sq = if radius > 0.5 {
+            let inner = radius - 0.5;
+            inner * inner
+        } else {
+            -1.0
+        };
+        let outer = radius + 0.5;
+        let outer_sq = outer * outer;
+        for j in 0..side {
+            let y = oy + dy * j;
+            if y < cy0 || y >= cy1 {
+                continue;
+            }
+            let b = radius - j as f32 - 0.5;
+            let b2 = b * b;
+            let row = y * width;
+            for i in 0..side {
+                let x = ox + dx * i;
+                if x < cx0 || x >= cx1 {
+                    continue;
+                }
+                let a = radius - i as f32 - 0.5;
+                let d2 = a * a + b2;
+                if d2 <= inner_sq {
+                    continue;
+                }
+                let cover = if d2 >= outer_sq {
+                    0.0
+                } else {
+                    (0.5 - (d2.sqrt() - radius)).clamp(0.0, 1.0)
+                };
+                if cover < 1.0 {
+                    let at = (row + x) as usize * 4;
+                    let pixel = &data[at..at + 4];
+                    old.push((at, cover, [pixel[0], pixel[1], pixel[2], pixel[3]]));
+                }
             }
         }
     }
     draw(pixels);
-    for (at, cover, old) in old {
-        for (new, old) in pixels.data_mut()[at..].iter_mut().zip(old) {
-            let mix = f32::from(old) * (1.0 - cover) + f32::from(*new) * cover;
-            *new = mix.round() as u8;
+    let data = pixels.data_mut();
+    for (at, cover, saved) in old {
+        let dst = &mut data[at..at + 4];
+        if cover == 0.0 {
+            dst.copy_from_slice(&saved);
+        } else {
+            let inv = 1.0 - cover;
+            for k in 0..4 {
+                dst[k] = (f32::from(saved[k]) * inv + f32::from(dst[k]) * cover).round() as u8;
+            }
         }
     }
 }
@@ -191,13 +275,15 @@ pub(crate) fn draw_quad(
         ],
         _ => [Some((physical, Some((quad.bounds, corners)))), None, None],
     };
-    // A flat part with no border is drawn only near the clip area. The
-    // margin keeps the edges of the cut outside the clip area.
+    // A flat part with no border is drawn only inside an integer clip area, or
+    // near a fractional clip area.
+    let int_clip = clip == round(clip);
+    let flat_clip = if int_clip { clip } else { clip.expand(2.0) };
     let mut parts = [(Rectangle::default(), None); 3];
     let mut count = 0;
     for (area, path) in raw.into_iter().flatten() {
         let kept = match path {
-            None if flat => area.intersection(&clip.expand(2.0)).map(|area| (area, path)),
+            None if flat => area.intersection(&flat_clip).map(|area| (area, path)),
             _ => area.expand(1.0).intersects(&clip).then_some((area, path)),
         };
         if let Some(part) = kept {
@@ -224,8 +310,13 @@ pub(crate) fn draw_quad(
     let inside = !curved(0.0) && !curved(height);
     let rows = matches!(parts[..], [(_, Some(_))] if flat && inside).then_some(from..to);
     // The smooth edge of a path can go past the bounds by a fraction of a
-    // pixel.
-    let near = near.expand(1.0);
+    // pixel; flat integer-clipped rectangles and whole-pixel cuts stay inside.
+    let has_path = border > 0.0 || parts.iter().any(|(_, path)| path.is_some());
+    let near = if has_path && !cut {
+        near.expand(1.0)
+    } else {
+        near
+    };
     let near = match rows.clone() {
         Some(rows) => near.intersection(&Rectangle {
             y: rows.start as f32,
