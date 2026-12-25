@@ -44,7 +44,14 @@ impl Layer {
         let images = damage::list(
             &previous.images,
             &current.images,
-            |image| vec![image.bounds().expand(1.0)],
+            |image| {
+                image
+                    .bounds()
+                    .expand(1.0)
+                    .intersection(&current.bounds)
+                    .into_iter()
+                    .collect()
+            },
             Image::eq,
         );
 

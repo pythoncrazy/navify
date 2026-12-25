@@ -164,7 +164,10 @@ async fn load_home(s: &Session, old: Option<[Vec<Album>; 2]>) -> anyhow::Result<
 }
 
 async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
-    let (playlists, seen) = tokio::try_join!(s.playlists(), s.stars())?;
+    let need_starred = !s.server.native || old.is_none_or(|old| old.seen.is_empty());
+    let starred = iced::futures::future::OptionFuture::from(need_starred.then(|| s.starred()));
+    let starred = async { starred.await.transpose() };
+    let (playlists, seen, starred) = tokio::try_join!(s.playlists(), s.stars(), starred)?;
     let mut lib = Lib {
         playlists,
         seen,
@@ -175,7 +178,10 @@ async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
         lib.albums.clone_from(&old.albums);
         (lib.songs, lib.duration) = (old.songs.clone(), old.duration.clone());
     } else {
-        let (artists, albums, mut songs) = s.starred().await?;
+        let (artists, albums, mut songs) = match starred {
+            Some(starred) => starred,
+            None => s.starred().await?,
+        };
         songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
         (lib.artists, lib.albums, lib.songs) = (artists, albums, Arc::new(songs));
     }
@@ -304,7 +310,7 @@ impl App {
         let reads = |a: &Self, sel: &str| a.page_key(sel) == key;
         self.keep_picked(reads, |a| {
             if a.playlist_view.route == key {
-                a.playlist_view.page = 0;
+                a.playlist_view.page = None;
             }
             let cached = a.pages.cache.get_mut(key);
             if let Some(page) = cached.filter(|page| page.page.is::<T>()) {
@@ -350,12 +356,16 @@ impl App {
             self.pages.stop_words();
             let active = Arc::downgrade(self.pages.words.insert(format!("{key}#{offset}").into()));
             let current = active.clone();
-            let data = self.catalog.as_ref().map(|c| c.data.clone());
+            let data = self
+                .catalog
+                .as_ref()
+                .map(|c| (c.data.clone(), c.songs_by_id.clone()));
             let data = data.zip(self.lyrics_head());
             let query = crate::api::fold(query);
             let load = move || {
-                let (data, head) = data.context("The library index did not load.")?;
-                let hits = search_lyrics(&data, &head, &query, || active.strong_count() != 0)?;
+                let ((data, by_id), head) = data.context("The library index did not load.")?;
+                let hits =
+                    search_lyrics(&data, &by_id, &head, &query, || active.strong_count() != 0)?;
                 anyhow::Ok(Arc::new(hits) as AnyData)
             };
             let key = key.to_owned();

@@ -222,6 +222,7 @@ async fn random_session(seed: u64) {
         reply
     });
     let mut a = server_app(url, seed % 4 > 1);
+    a.cfg.settings.banners = false;
     let start = a.open_session().expect("the start requests");
     let mut actions = SelectAll::from_iter(into_stream(start));
     for step in 0..=STEPS {

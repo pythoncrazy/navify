@@ -31,7 +31,7 @@ pub enum Mode<'a> {
     Root(bool, usize, bool),
     Pane,
     Rows(usize),
-    Bands(Vec<(f32, Color)>, Option<f32>),
+    Bands([(f32, Color); 3], u8, Option<f32>),
     Turned(Handle, f32),
     Glow,
     Grow(f32),
@@ -55,7 +55,7 @@ struct State {
     scrolls: bool,
     scroll_y: f32,
     hovered: Option<Point>,
-    glide: Glide,
+    glide: Option<Box<Glide>>,
 }
 
 impl Focusable for State {
@@ -202,12 +202,14 @@ impl Wrap<'_> {
         let limits = Limits::new(bounds.size(), bounds.size());
         let state = tree.state.downcast_mut::<State>();
         match (&mut self.mode, frame) {
-            (Mode::Live(clock, _, true, shown), Some(now)) => {
+            (Mode::Live(clock, build, true, shown), Some(now)) => {
                 let position = clock();
                 let wait = position.floor() + 1.15 - position;
                 shell.request_redraw_at(now + Duration::from_secs_f32(wait));
                 if position.floor() != shown.floor() {
                     *shown = position;
+                    self.content = build(*shown);
+                    tree.diff_children(std::slice::from_ref(&self.content));
                     self.layout(tree, renderer, &limits);
                 }
             }
@@ -265,13 +267,8 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         self.content.as_widget().size()
     }
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
-        let built = match &self.mode {
-            Mode::Rise(build, _) => Some(build(eased(tree.state.downcast_ref::<State>().risen))),
-            Mode::Live(_, build, _, shown) => Some(build(*shown)),
-            _ => None,
-        };
-        if let Some(built) = built {
-            self.content = built;
+        if let Mode::Rise(build, _) = &self.mode {
+            self.content = build(eased(tree.state.downcast_ref::<State>().risen));
             tree.diff_children(std::slice::from_ref(&self.content));
         }
         let content = self.content.as_widget_mut();
@@ -317,11 +314,11 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 let grown = Transformation::translate(x, y) * back;
                 moved(renderer, grown, scale != 1.0);
             }
-            Mode::Bands(stops, height) => {
+            Mode::Bands(stops, count, height) => {
                 let height = height.map_or(bounds.height, |h| h.min(bounds.height));
                 let area = Rectangle { height, ..bounds };
                 if area.intersects(view) {
-                    draw_bands(renderer, stops, area, view);
+                    draw_bands(renderer, &stops[..usize::from(*count)], area, view);
                 }
                 content(renderer, view);
             }
@@ -415,24 +412,34 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         };
         self.animate(tree, frame, bounds, cursor, renderer, shell);
         let state = tree.state.downcast_mut::<State>();
-        let mut flat = Flat(clipboard);
+        if let Mode::Root(smooth, lyric_line, load_covers) = &mut self.mode {
+            if frame.is_some() && std::mem::take(load_covers) {
+                shell.publish(task(App::show_covers));
+            }
+            let mut flat = Flat(clipboard);
+            let child = Child {
+                widget: self.content.as_widget_mut(),
+                tree: &mut tree.children[0],
+                layout,
+                renderer,
+                clipboard: &mut flat,
+                view,
+            };
+            let glide = state.glide.get_or_insert_with(Default::default);
+            (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
+            glide.update(child, &typed_text_only(event), cursor, shell);
+            return;
+        }
         let mut child = Child {
             widget: self.content.as_widget_mut(),
             tree: &mut tree.children[0],
             layout,
             renderer,
-            clipboard: &mut flat,
+            clipboard,
             view,
         };
         match &mut self.mode {
-            Mode::Root(smooth, lyric_line, load_covers) => {
-                if frame.is_some() && std::mem::take(load_covers) {
-                    shell.publish(task(App::show_covers));
-                }
-                let glide = &mut state.glide;
-                (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
-                glide.update(child, &typed_text_only(event), cursor, shell);
-            }
+            Mode::Root(..) => unreachable!(),
             Mode::Pane => {
                 if state.hold(event, view.y, shell) {
                     return;

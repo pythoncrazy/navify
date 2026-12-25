@@ -248,7 +248,10 @@ impl App {
                 return batch![Task::batch(undo.filter_map(|undo| undo(a))), note];
             }
             let page = edit.reload.then(|| a.refetch(&key));
-            let cover = a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks);
+            let native = a.session.as_ref().is_some_and(|s| s.server.native);
+            let cover = (edit.cover_checks > 0 && native)
+                .then(|| a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks))
+                .flatten();
             batch![page.flatten(), cover]
         })
     }
@@ -328,21 +331,26 @@ impl App {
 
     pub(super) fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
         let step = self.edits.playlist_steps;
-        let check = move |a: &mut App, playlists: Vec<Playlist>| {
-            let key = format!("playlist:{id}");
-            let busy = a.edits.playlist_steps != step;
-            let new = playlists.iter().find(|p| p.id == id && !busy);
-            if let Some(new) = new {
+        let run = reply(self.session.as_ref()?.guard(), move |a| {
+            if a.edits.playlist_steps != step {
+                return None;
+            }
+            let check = move |a: &mut App, playlists: Vec<Playlist>| {
+                if a.edits.playlist_steps != step {
+                    return None;
+                }
+                let key = format!("playlist:{id}");
+                let new = playlists.iter().find(|p| p.id == id)?;
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
                 a.edit_playlist(&id, |p| p.clone_from(new));
-            }
-            let hash = old.split('#').nth(1);
-            let same = busy || new.is_some_and(|p| p.cover.split('#').nth(1) == hash);
-            let again = a.session.as_ref().filter(|_| tries > 0 && same);
-            let check = reply(again?.guard(), move |a| a.check_cover(id, old, tries - 1));
-            Some(later(COVER_WAIT, check))
-        };
-        let load = |s: Session| async move { s.playlists().await };
-        self.call(load, "Could not load the playlists.", check)
+                let same = new.cover.split('#').nth(1) == old.split('#').nth(1);
+                (tries > 1 && same)
+                    .then(|| a.check_cover(id, old, tries - 1))
+                    .flatten()
+            };
+            let load = |s: Session| async move { s.playlists().await };
+            a.call(load, "Could not load the playlists.", check)
+        });
+        Some(later(COVER_WAIT, run))
     }
 }

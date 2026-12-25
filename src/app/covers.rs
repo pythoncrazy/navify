@@ -149,10 +149,14 @@ fn read_colors(file: &Path) -> HashMap<String, Color> {
     text.split_inclusive('\n').filter_map(parse).collect()
 }
 
+static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> = LazyLock::new(Default::default);
+
+pub(super) fn clear_colors() {
+    *COLORS.lock().expect("color lock") = Default::default();
+}
+
 async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
     static ONE: Semaphore = Semaphore::const_new(1);
-    static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> =
-        LazyLock::new(Default::default);
     if files.is_empty() {
         return Vec::new();
     }
@@ -185,6 +189,9 @@ async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
         };
         let covers = files.into_iter().map(decode).collect();
         if !added.is_empty() {
+            if let Some(parent) = file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let mut options = std::fs::File::options();
             let file = options.create(true).append(true).open(&file);
             let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, added.as_bytes()));

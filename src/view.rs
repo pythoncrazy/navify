@@ -163,11 +163,17 @@ pub fn pill<'a>(label: &'a str, message: Message) -> El<'a> {
 }
 
 pub fn rise<'a>(shown: bool, build: impl Fn(f32) -> El<'a> + 'a) -> El<'a> {
-    wrap(build(0.0), Mode::Rise(Box::new(build), shown))
+    wrap(
+        Space::new().width(Fill).height(Fill),
+        Mode::Rise(Box::new(build), shown),
+    )
 }
 
 pub fn back<'a>(stops: &[(f32, Color)], height: Option<f32>, content: impl Into<El<'a>>) -> El<'a> {
-    wrap(content, Mode::Bands(stops.to_vec(), height))
+    assert!(stops.len() <= 3, "at most 3 band stops");
+    let mut fixed = [(0.0, CLEAR); 3];
+    fixed[..stops.len()].copy_from_slice(stops);
+    wrap(content, Mode::Bands(fixed, stops.len() as u8, height))
 }
 
 pub fn bands<'a>(stops: &[(f32, Color)]) -> El<'a> {

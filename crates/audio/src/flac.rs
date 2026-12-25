@@ -154,7 +154,10 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     } else {
         0
     };
-    let width = width.checked_sub(wasted).ok_or(ErrorKind::InvalidData)?;
+    let width = width
+        .checked_sub(wasted)
+        .filter(|&w| w > 0)
+        .ok_or(ErrorKind::InvalidData)?;
     let order = match kind {
         CONSTANT => 1,
         VERBATIM => frames,
@@ -162,14 +165,26 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
         LPC..=63 => (kind - LPC + 1) as usize,
         _ => return Err(ErrorKind::InvalidData.into()),
     };
+    if order > frames {
+        return Err(ErrorKind::InvalidData.into());
+    }
     let read = |_| bits.read_bits_leq64_signed(width);
     let mut out: Vec<i64> = (0..order).map(read).collect::<IoResult<_>>()?;
     let (weights, shift) = match kind {
         LPC.. => {
             let precision = bits.read_bits_leq32(4)? + 1;
-            let shift = bits.read_bits_leq32(5)?;
+            if precision > 15 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let shift = bits.read_bits_leq32_signed(5)?;
+            if shift < 0 {
+                return Err(ErrorKind::InvalidData.into());
+            }
             let read = |_| bits.read_bits_leq64_signed(precision);
-            ((0..order).map(read).collect::<IoResult<Vec<_>>>()?, shift)
+            (
+                (0..order).map(read).collect::<IoResult<Vec<_>>>()?,
+                shift as u32,
+            )
         }
         FIXED.. => {
             let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
@@ -180,8 +195,15 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     if kind == CONSTANT {
         out.resize(frames, out[0]);
     } else if kind != VERBATIM {
-        let parameter = 4 + bits.read_bits_leq32(2)?;
-        let parts = 1 << bits.read_bits_leq32(4)?;
+        let method = bits.read_bits_leq32(2)?;
+        if method > 1 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let parameter = 4 + method;
+        let parts = 1usize << bits.read_bits_leq32(4)?;
+        if !frames.is_multiple_of(parts) || frames / parts < order {
+            return Err(ErrorKind::InvalidData.into());
+        }
         for part in 1..=parts {
             let rice = bits.read_bits_leq32(parameter)?;
             let raw = (rice + 1 == 1 << parameter).then(|| bits.read_bits_leq32(5));
@@ -192,13 +214,26 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
                     Some(raw) => bits.read_bits_leq64_signed(raw)?,
                     None => {
                         let high = u64::from(bits.read_unary_zeros()?);
-                        let word = high << rice | bits.read_bits_leq64(rice)?;
+                        let low = if rice > 0 {
+                            bits.read_bits_leq64(rice)?
+                        } else {
+                            0
+                        };
+                        let word = high.checked_shl(rice).ok_or(ErrorKind::InvalidData)? | low;
                         (word >> 1) as i64 ^ -((word & 1) as i64)
                     }
                 };
-                let past = out.iter().rev().zip(&weights);
-                let guess: i64 = past.map(|(sample, weight)| sample * weight).sum();
-                let sample = (guess >> shift) + rest;
+                let guess = out
+                    .iter()
+                    .rev()
+                    .zip(&weights)
+                    .try_fold(0i64, |acc, (&sample, &weight)| {
+                        sample.checked_mul(weight).and_then(|p| acc.checked_add(p))
+                    })
+                    .ok_or(ErrorKind::InvalidData)?;
+                let sample = (guess >> shift)
+                    .checked_add(rest)
+                    .ok_or(ErrorKind::InvalidData)?;
                 if sample.unsigned_abs() >> width != 0 {
                     return Err(ErrorKind::InvalidData.into());
                 }
@@ -211,4 +246,43 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     }
     out.iter_mut().for_each(|sample| *sample <<= wasted);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_wide;
+
+    fn packet(head: &[u8], bits: &str) -> Vec<u8> {
+        let padded = format!("{bits}{}", "0".repeat((8 - bits.len() % 8) % 8));
+        let bytes = padded.as_bytes().chunks(8).map(|byte| {
+            let byte = std::str::from_utf8(byte).expect("binary digits");
+            u8::from_str_radix(byte, 2).expect("a byte")
+        });
+        head.iter().copied().chain(bytes).collect()
+    }
+
+    #[test]
+    fn invalid_wide_flac_subframes_return_none_without_panicking() {
+        let base = [0xff, 0xf8, 0x10, 0x10, 0, 0];
+        let reserved_method = format!("00010010{:032b}110000100000001{:064b}", 0, 0);
+        assert_eq!(decode_wide(&packet(&base, &reserved_method)), None);
+
+        let negative_shift = format!("01000000{:032b}111011111{:015b}000000111100000", 0, 1);
+        assert_eq!(decode_wide(&packet(&base, &negative_shift)), None);
+
+        let high = i32::MAX;
+        let overflow = format!(
+            "01000000{high:032b}111000000{:015b}000000111100000",
+            (1u16 << 14) - 1
+        );
+        assert_eq!(decode_wide(&packet(&base, &overflow)), None);
+
+        let one_frame = [0xff, 0xf8, 0x60, 0x10, 0, 0, 0];
+        let order_too_large = format!("00010100{:064b}", 0);
+        assert_eq!(decode_wide(&packet(&one_frame, &order_too_large)), None);
+
+        let three_frames = [0xff, 0xf8, 0x60, 0x10, 0, 2, 0];
+        let bad_parts = format!("00010010{:032b}0000010000000000", 0);
+        assert_eq!(decode_wide(&packet(&three_frames, &bad_parts)), None);
+    }
 }

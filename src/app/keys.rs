@@ -232,13 +232,14 @@ pub fn pressed_mods() -> Modifiers {
     Modifiers::from_bits_truncate(MODS.load(Relaxed))
 }
 
-pub static CURSOR: AtomicU64 = AtomicU64::new(0);
+pub static CURSOR: AtomicU64 = AtomicU64::new(u64::MAX);
 pub static SHIFT: AtomicU64 = AtomicU64::new(0);
 pub static ANCHOR: Mutex<iced::Rectangle> =
     Mutex::new(iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::ZERO));
 
 pub fn cursor() -> (f32, f32) {
-    point(CURSOR.load(Relaxed))
+    let raw = CURSOR.load(Relaxed);
+    either(raw == u64::MAX, (0.0, 0.0), point(raw))
 }
 
 pub fn bits(x: f32, y: f32) -> u64 {

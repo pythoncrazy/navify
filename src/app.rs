@@ -298,6 +298,7 @@ pub struct App {
     pub menu: Option<Menu>,
     pub modal: Option<(Id, u8)>,
     pub held_message: Option<Message>,
+    confirmed: bool,
     pub recording: Option<&'static str>,
     recorded: String,
     pub toast: Option<(u64, String)>,
@@ -449,6 +450,8 @@ impl App {
 
     pub(crate) fn clear_cache(&mut self) -> Task<Message> {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+        self.prefetch = None;
+        covers::clear_colors();
         let old = std::mem::take(&mut self.covers);
         (self.covers.want, self.covers.visible, self.os.art) = (old.want, old.visible, None);
         let remove = || loop {
@@ -547,14 +550,15 @@ impl App {
             }
             m => m,
         };
-        (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(held));
+        (self.menu, self.modal, self.held_message, self.search.quick) =
+            (None, Some(modal), Some(held), None);
         Some(focus_modal())
     }
 
     fn handle(&mut self, m: Message) -> Effect {
         use Message::*;
 
-        if self.modal.is_none()
+        if !self.confirmed
             && let Some(modal) = self.confirm_first(&m)
         {
             return self.hold_for_confirm(m, modal);
@@ -572,8 +576,9 @@ impl App {
             Noop => None,
             Loaded(key, offset, result) => self.page_loaded(key, offset, result),
             Confirm => {
+                self.confirmed = true;
                 let held = self.held_message.take().map(|held| self.update(held));
-                self.modal = None;
+                (self.confirmed, self.modal) = (false, None);
                 held
             }
 
@@ -741,7 +746,8 @@ impl App {
         let visible = self.playing && !self.hidden && !self.full && lyrics;
         let wait = || crate::pages::lyric_wait(self);
         let tick = visible.then(wait).flatten().map(|ms| {
-            iced::time::every(Duration::from_millis(ms)).map(|_| act(|a| a.position = a.pos()))
+            let step = (ms.saturating_add(125) / 250 * 250).max(250) | (ms & 1);
+            iced::time::every(Duration::from_millis(step)).map(|_| act(|a| a.position = a.pos()))
         });
         let dynamic = [divider, queue_row, tick].into_iter().flatten();
         Subscription::batch([input, messages].into_iter().chain(dynamic))

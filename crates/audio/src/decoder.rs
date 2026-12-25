@@ -128,12 +128,16 @@ impl Codec {
                     self.weights = stereo_weights(channels);
                 }
                 audio.copy_to_vec_interleaved(&mut self.samples);
-                pcm.extend(self.samples.chunks_exact(count).flat_map(|frame| {
-                    [0, 1].map(|side| {
-                        let parts = frame.iter().zip(&self.weights);
-                        parts.map(|(s, weight)| s * weight[side]).sum::<f32>()
-                    })
-                }));
+                if self.weights == [[1.0, 0.0], [0.0, 1.0]] {
+                    pcm.extend_from_slice(&self.samples);
+                } else {
+                    pcm.extend(self.samples.chunks_exact(count).flat_map(|frame| {
+                        [0, 1].map(|side| {
+                            let parts = frame.iter().zip(&self.weights);
+                            parts.map(|(s, weight)| s * weight[side]).sum::<f32>()
+                        })
+                    }));
+                }
             }
         }
         Ok(0)

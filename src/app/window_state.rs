@@ -64,6 +64,7 @@ impl App {
         let media = no_media.then(|| self.media_init(hwnd)).flatten();
         let settings = &self.cfg.settings;
         let to_tray = self.tray_host && (settings.tray || settings.min_tray);
+        let max = (!minimize).then(|| self.maximize(id)).flatten();
         let minimize = minimize.then(|| {
             if to_tray {
                 return self.hide();
@@ -71,7 +72,7 @@ impl App {
             self.hidden = true;
             Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
         });
-        batch![minimize.flatten(), media, self.maximize(id)]
+        batch![minimize.flatten(), media, max]
     }
 
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
@@ -96,6 +97,13 @@ impl App {
             E::Rescaled(scale) => self.window.scale = Some(scale),
             E::Resized(size) => {
                 self.window.newest_size = size;
+                if size.width > 100.0 && size.height > 100.0 && !self.hidden {
+                    let zoom = self.cfg.settings.zoom;
+                    self.window.size = Some((size.width * zoom, size.height * zoom));
+                    for (_, view_height) in self.scrolls.values_mut() {
+                        *view_height = size.height - BARS;
+                    }
+                }
                 let resize = move |maximized| {
                     task(move |a| {
                         let newest = a.window.newest_size == size;

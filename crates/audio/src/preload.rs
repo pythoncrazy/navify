@@ -4,9 +4,10 @@ const WARM_SECS: u64 = 4;
 const WARM_MIN: u64 = 64 << 10;
 
 pub struct Opening {
-    worker: Option<JoinHandle<()>>,
+    worker: JoinHandle<()>,
     result: oneshot::Receiver<Result<Source, String>>,
     stop: watch::Sender<Turn>,
+    wake: Sender<()>,
     pub net: Arc<Net>,
 }
 
@@ -14,35 +15,45 @@ impl Opening {
     fn new(
         io: &Io,
         net: Arc<Net>,
+        delay: Duration,
         open: impl FnOnce(&Io) -> Result<Source, String> + Send + 'static,
     ) -> Opening {
-        let (io, turn) = (io.clone(), Turn::default());
+        let (worker_io, turn) = (io.clone(), Turn::default());
         let (sender, result) = oneshot::channel();
         let (stop, turns) = watch::channel(turn);
-        let worker = thread::spawn(move || {
-            let _runtime = io.0.enter();
+        let (wake, delay_wake) = channel();
+        let worker = io.0.spawn_blocking(move || {
+            if !delay.is_zero() {
+                let _ = delay_wake.recv_timeout(delay);
+            }
+            if *turns.borrow() > turn {
+                return;
+            }
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    INTERRUPT.set(None);
+                }
+            }
+            let _reset = Reset;
             INTERRUPT.set(Some((turns, turn)));
-            let _ = sender.send(open(&io));
+            let _ = sender.send(open(&worker_io));
         });
         Opening {
-            worker: Some(worker),
+            worker,
             result,
             stop,
+            wake,
             net,
         }
-    }
-
-    fn worker(&self) -> &JoinHandle<()> {
-        self.worker.as_ref().expect("open thread")
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        let worker = self.worker.take().expect("open thread");
         self.stop.send_replace(Turn { play: 1, seek: 0 });
-        worker.thread().unpark();
-        worker.join().expect("open thread");
+        let _ = self.wake.send(());
+        self.worker.abort();
     }
 }
 
@@ -60,7 +71,9 @@ impl Preload {
 
     pub fn rewind(source: Source, io: &Io) -> Preload {
         let (track, net, at) = (source.track.clone(), source.net.clone(), 0.0);
-        let opening = Some(Opening::new(io, net, move |io| source.moved_to(io, 0.0)));
+        let opening = Some(Opening::new(io, net, Duration::ZERO, move |io| {
+            source.moved_to(io, 0.0)
+        }));
         Preload { track, at, opening }
     }
 
@@ -73,14 +86,13 @@ impl Preload {
             kbps => (u64::from(kbps) * 1000 / 8 * WARM_SECS).clamp(WARM_MIN, WARM_AHEAD),
         });
         let (track, at, stream) = (self.track.clone(), self.at, net.clone());
-        self.opening = Some(Opening::new(io, net, move |io| {
-            thread::park_timeout(delay);
+        self.opening = Some(Opening::new(io, net, delay, move |io| {
             Source::open(track, io, at, stream)
         }));
     }
 
     pub fn is_open(&self) -> bool {
-        self.opening.iter().any(|o| o.worker().is_finished())
+        self.opening.iter().any(|o| o.worker.is_finished())
     }
 
     pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
@@ -88,7 +100,7 @@ impl Preload {
         let mut opened = None;
         if let Some(opening) = &mut preload.opening {
             opening.net.load_full();
-            opening.worker().thread().unpark();
+            let _ = opening.wake.send(());
             match wait(&mut opening.result) {
                 Ok(result) => opened = result.ok().and_then(Result::ok),
                 Err(e) => {

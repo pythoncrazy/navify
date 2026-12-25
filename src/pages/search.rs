@@ -29,14 +29,20 @@ pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
     albums.find(is_genre).map(|a| &*a.cover)
 }
 
-fn genre_tile<'a>(app: &'a App, n: usize, name: &'a str, width: f32, height: f32) -> El<'a> {
+fn genre_tile<'a>(
+    app: &'a App,
+    n: usize,
+    name: &'a str,
+    art: Option<&'a str>,
+    width: f32,
+    height: f32,
+) -> El<'a> {
     let label = bold(name, 24.0).wrapping(text::Wrapping::WordOrGlyph);
     let style = theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0);
     let around = Padding::new(16.0).right(76);
     let tile = press(label, around, style, go("genre", name));
     let tile = tile.width(width).height(height);
     let size = width * 0.45;
-    let art = genre_cover(app, name);
     let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round()))) else {
         return stack![container(tile).padding(12)].into();
     };
@@ -54,8 +60,35 @@ fn browse(app: &App) -> Option<El<'_>> {
     let columns = (room / 280.0).max(2.0) as usize;
     let width = room / columns as f32 - 24.0;
     let height = (width * 0.5625).round();
-    let tiles = grid(app, genres.len(), columns, height + 24.0, 104.0, |n| {
-        genre_tile(app, n, &genres[n].name, width, height)
+    let step = height + 24.0;
+    let (top, view_h) = app.list_window(104.0);
+    let first = ((top / step).floor().max(0.0) as usize) * columns;
+    let last = ((((top + view_h) / step).ceil().max(0.0) as usize) * columns).min(genres.len());
+    let mut covers: std::collections::HashMap<String, Option<&str>> = genres[first.min(last)..last]
+        .iter()
+        .map(|g| (g.name.to_ascii_lowercase(), None))
+        .collect();
+    let mut left = covers.len();
+    let home = app.data::<Home>("home").into_iter().flatten();
+    let saved = app.data::<Lib>("lib").map(|lib| &lib.albums);
+    let all = app.catalog.as_ref().map(|catalog| &catalog.data.1);
+    for album in home.chain(saved).chain(all).flatten() {
+        if left == 0 {
+            break;
+        }
+        for genre in album.genre_names() {
+            if let Some(slot) = covers.get_mut(&genre.to_ascii_lowercase())
+                && slot.is_none()
+            {
+                *slot = Some(&*album.cover);
+                left -= 1;
+            }
+        }
+    }
+    let tiles = grid(app, genres.len(), columns, step, 104.0, |n| {
+        let name = &genres[n].name;
+        let art = covers.get(&name.to_ascii_lowercase()).copied().flatten();
+        genre_tile(app, n, name, art, width, height)
     });
     let title = container(bold("Browse all", 24.0)).padding(Padding::new(PAD).top(67).bottom(8));
     let body = container(down![0; title, tiles].width(room + 24.0));

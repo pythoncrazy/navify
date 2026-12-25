@@ -211,7 +211,7 @@ pub mod icon {
 #[derive(Clone, Copy)]
 struct Glyph {
     right: f32,
-    end: usize,
+    end: u32,
 }
 
 const MEMO: usize = 1024;
@@ -224,10 +224,13 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     let mut hash = DefaultHasher::new();
     (content, size.to_bits(), weight).hash(&mut hash);
     let shape = || {
+        static LOADED: std::sync::Once = std::sync::Once::new();
         let mut fonts = font_system().write().expect("font system");
-        FONTS
-            .into_iter()
-            .for_each(|font| fonts.load_font(font.into()));
+        LOADED.call_once(|| {
+            FONTS
+                .into_iter()
+                .for_each(|font| fonts.load_font(font.into()));
+        });
         let fonts = fonts.raw();
         let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * LINE));
         let style = to_attributes(figtree(weight));
@@ -241,7 +244,10 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         glyphs.sort_by_key(|g| g.0);
         let add = |right: &mut f32, (end, width): (usize, f32)| {
             *right += width;
-            Some(Glyph { right: *right, end })
+            Some(Glyph {
+                right: *right,
+                end: end as u32,
+            })
         };
         glyphs.into_iter().scan(0.0, add).collect()
     };
@@ -274,7 +280,7 @@ pub fn least(content: &str, size: f32, weight: Weight) -> f32 {
 
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
     let glyphs = glyphs(content, size, weight);
-    let blank = |g: &Glyph| content[..g.end].ends_with(char::is_whitespace);
+    let blank = |g: &Glyph| content[..g.end as usize].ends_with(char::is_whitespace);
     let words = glyphs.split_inclusive(blank).scan(0.0, |left, word| {
         let right = word.iter().rfind(|g| !blank(g)).map_or(*left, |g| g.right);
         Some((std::mem::replace(left, word.last()?.right), right))
@@ -303,7 +309,8 @@ pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weigh
     if glyphs.last().is_some_and(|g| g.right > max) {
         let room = max - width("\u{2026}", size, weight);
         let end = glyphs.iter().take_while(|g| g.right <= room).last();
-        content = format!("{}\u{2026}", content[..end.map_or(0, |g| g.end)].trim_end()).into();
+        let cut = end.map_or(0, |g| g.end as usize);
+        content = format!("{}\u{2026}", content[..cut].trim_end()).into();
     }
     let label = txt(content, size).font(figtree(weight));
     label.wrapping(text::Wrapping::None)

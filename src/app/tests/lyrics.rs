@@ -678,8 +678,9 @@ async fn a_lyrics_search_keeps_the_best_fifty_in_order() {
         })
         .collect();
     config::write(&crate::api::cache_dir("lyrics"), text.as_bytes(), false).expect("lyrics");
-    let data = (vec![], vec![], songs);
-    let (found, hits) = search_lyrics(&data, "head", "go go", || true).expect("hits");
+    let c = Catalog::new("head".into(), (vec![], vec![], songs));
+    let (found, hits) =
+        search_lyrics(&c.data, &c.songs_by_id, "head", "go go", || true).expect("hits");
     let expected = std::iter::once(53).chain(1..50).map(|i| format!("s{i}"));
     assert!(found.iter().map(|s| &*s.id).eq(expected));
     assert_eq!(hits.len(), 50);
@@ -712,7 +713,8 @@ async fn a_whole_lyric_line_comes_before_an_earlier_pair() {
     let _disk = DISK.lock().await;
     let file = b"head\na\thold on hold on hold on\t1000\x1eHold\x1f2000\x1eon\x1f3000\x1eHold on\x1f4000\x1eHold on\n";
     config::write(&crate::api::cache_dir("lyrics"), file, false).expect("lyrics");
-    let data = (vec![], vec![], songs("a"));
-    let (_, shown) = search_lyrics(&data, "head", "hold on", || true).expect("hits");
+    let c = Catalog::new("head".into(), (vec![], vec![], songs("a")));
+    let (_, shown) =
+        search_lyrics(&c.data, &c.songs_by_id, "head", "hold on", || true).expect("hits");
     assert_eq!((shown[0].time, shown[0].copy), (Some(3.0), 0));
 }

@@ -1022,3 +1022,88 @@ fn a_warm_open_of_an_mp3_song_loads_no_end_of_the_file() {
     thread::sleep(Duration::from_millis(300));
     assert_eq!(*ranges.lock().expect("log"), ["0-65535"]);
 }
+
+#[test]
+fn a_cancelled_preload_during_delay_sends_no_request() {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    let url = common::proxy(move |req| {
+        count.fetch_add(1, Relaxed);
+        common::part(&flat_wav(480, 0x1000), req)
+    });
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let mut warm = Preload::new(song(url), 0.0);
+    warm.start(&io, Duration::from_secs(5));
+    let started = Instant::now();
+    drop(warm);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(hits.load(Relaxed), 0);
+}
+
+#[test]
+fn a_short_incoming_song_finishes_a_crossfade() {
+    let old = flat_wav(48_000, 0x2000);
+    let new = flat_wav(400, 0x1000);
+    let url = common::proxy(move |req| match req.contains("/new") {
+        true => common::part(&new, req),
+        false => common::part(&old, req),
+    });
+    let tracks = ["old", "new"].map(|name| Track {
+        id: name.into(),
+        url: format!("{url}{name}"),
+        gain: 1.0,
+        duration: 1.0,
+        ..Default::default()
+    });
+    let (_rt, io) = network();
+    let pcm = render(io, tracks.into(), 48_000, 1.0, 1.0).expect("render");
+    assert_eq!(pcm.len(), 400 * 2);
+}
+
+#[test]
+fn a_repeatedly_dropping_download_stops_with_an_error() {
+    let data = [b'x'; 20_000];
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    let url = common::proxy(move |req| {
+        count.fetch_add(1, Relaxed);
+        let (head, mut body) = common::part(&data, req);
+        body.truncate(4);
+        (head, body)
+    });
+    let error = play_error(url);
+    assert_eq!(
+        error,
+        "The request failed. end of file before message length reached."
+    );
+    assert_eq!(hits.load(Relaxed), 9);
+}
+
+#[test]
+fn report_drops_previous_after_the_transition_mark() {
+    let wav = flat_wav(4_800, 0x1000);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let (_commands, receiver) = std::sync::mpsc::channel();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (_turns, turn_receiver) = watch::channel(Turn::default());
+    let shared = Arc::new(Shared::default());
+    let mut engine =
+        engine::Engine::new(receiver, events, shared.clone(), io.clone(), turn_receiver);
+    let source = Source::open(song(url), &io, 0.0, Net::new(AHEAD)).expect("open");
+    engine.mixer.previous = Some(source);
+    engine.marks.push_back(engine::Mark {
+        at: 10_000,
+        pos: None,
+        event: Some(Event::Started("next".into())),
+    });
+    shared.heard.store(5_000, Relaxed);
+    engine.report();
+    assert!(engine.mixer.previous.is_some());
+    shared.heard.store(10_000, Relaxed);
+    engine.report();
+    assert!(engine.mixer.previous.is_none());
+}

@@ -126,37 +126,46 @@ impl crate::graphics::Compositor for Compositor {
         let current = renderer.layers();
         let changed = |old: &Arc<[Layer]>| Layer::changes(old, current);
         let damage = last.map_or_else(|| vec![(bounds, current.len())], |old| changed(old));
-        let shown = match surface.frames.front() {
-            _ if age == 1 => damage.clone(),
-            Some((color, s, old)) if *color == background_color && *s == scale => changed(old),
-            _ => vec![(bounds, current.len())],
-        };
         let physical = |damage: Vec<(Rectangle, usize)>| {
             let damage = damage.into_iter().filter_map(|(area, above)| {
                 Layer::hidden(round_out(area * scale), &current[above..], scale)
             });
             damage::group(damage.collect(), whole(physical_size))
         };
-        let rects: Vec<_> = physical(shown)
-            .iter()
-            .filter_map(|r| {
-                Some(softbuffer::Rect {
-                    x: r.x as u32,
-                    y: r.y as u32,
-                    width: NonZeroU32::new(r.width as u32)?,
-                    height: NonZeroU32::new(r.height as u32)?,
+        let draw_damage = if damage.is_empty() {
+            Vec::new()
+        } else {
+            physical(damage)
+        };
+        let rects: Vec<_> = if surface.x11 {
+            Vec::new()
+        } else {
+            let shown = match surface.frames.front() {
+                _ if age == 1 => draw_damage.clone(),
+                Some((color, s, old)) if *color == background_color && *s == scale => {
+                    physical(changed(old))
+                }
+                _ => physical(vec![(bounds, current.len())]),
+            };
+            shown
+                .iter()
+                .filter_map(|r| {
+                    Some(softbuffer::Rect {
+                        x: r.x as u32,
+                        y: r.y as u32,
+                        width: NonZeroU32::new(r.width as u32)?,
+                        height: NonZeroU32::new(r.height as u32)?,
+                    })
                 })
-            })
-            .collect();
-        let layers = if damage.is_empty() {
+                .collect()
+        };
+        let layers = if draw_damage.is_empty() && last.is_some() {
             last.expect("previous frame").clone()
         } else {
             Arc::from(current)
         };
         surface.frames.push_front((background_color, scale, layers));
-        if !damage.is_empty() {
-            let damage = physical(damage);
-
+        if !draw_damage.is_empty() {
             let mut frame = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
                 physical_size.width,
@@ -164,7 +173,7 @@ impl crate::graphics::Compositor for Compositor {
             )
             .expect("valid frame dimensions");
 
-            renderer.draw(&mut frame, viewport, &damage, background_color);
+            renderer.draw(&mut frame, viewport, &draw_damage, background_color);
         }
 
         on_pre_present();
