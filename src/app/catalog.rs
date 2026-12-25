@@ -386,6 +386,8 @@ impl App {
         let old = self.catalog.as_ref().filter(|c| !c.marks.is_empty());
         let old = old.map(|c| (c.marks.clone(), c.data.clone(), c.songs_by_id.clone()));
         let fresh = old.is_none();
+        let had_rating = self.edits.items.keys().any(|(k, _)| *k == RATINGS);
+        let rating_seq = self.edits.rating_seq;
         let check = move |s: Session| async move {
             let old_marks = old.as_ref().map_or("", |(m, ..)| m.as_str());
             let mut parts = old_marks.split('\n').skip(1);
@@ -406,7 +408,7 @@ impl App {
                 }
                 if old_marks.split('\n').next() == Some(scan.as_str()) {
                     let patch = move || {
-                        let mut data = (*orig).clone();
+                        let (mut data, mut patched) = ((*orig).clone(), Vec::new());
                         for row in played.iter().chain(&rated) {
                             if let Some(id) = row["id"].as_str()
                                 && let Ok(at) =
@@ -415,9 +417,10 @@ impl App {
                                 let s = &mut data.2[by_id[at] as usize];
                                 s.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
                                 s.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
+                                patched.push(s.id.clone());
                             }
                         }
-                        (marks, data, orig)
+                        (marks, data, orig, patched)
                     };
                     return Ok(Some(Err(off(patch).await)));
                 }
@@ -432,24 +435,38 @@ impl App {
         self.ask(check, move |a, result| match result {
             Ok(update) => {
                 let pages = update.and_then(|update| {
+                    let sync_ratings = !had_rating && a.edits.rating_seq == rating_seq;
                     let swap = match update {
-                        Ok(c) => a.set_catalog(c),
-                        Err((marks, data, orig)) => a.keep_picked(
-                            |_, _| true,
-                            |a| {
-                                a.pages.home_rest = None;
-                                let old = a.catalog.take().filter(|c| Arc::ptr_eq(&c.data, &orig));
-                                a.catalog = Some(match old {
-                                    Some(old) => Catalog {
-                                        marks,
-                                        data: Arc::new(data),
-                                        ..old
-                                    },
-                                    None => Catalog::new(marks, data),
-                                });
-                                a.refresh_pages(true)
-                            },
-                        ),
+                        Ok(c) => {
+                            if sync_ratings {
+                                a.edits.ratings.clear();
+                            }
+                            a.set_catalog(c)
+                        }
+                        Err((marks, data, orig, patched)) => {
+                            if sync_ratings {
+                                for id in patched {
+                                    a.edits.ratings.remove(&id);
+                                }
+                            }
+                            a.keep_picked(
+                                |_, _| true,
+                                |a| {
+                                    a.pages.home_rest = None;
+                                    let old =
+                                        a.catalog.take().filter(|c| Arc::ptr_eq(&c.data, &orig));
+                                    a.catalog = Some(match old {
+                                        Some(old) => Catalog {
+                                            marks,
+                                            data: Arc::new(data),
+                                            ..old
+                                        },
+                                        None => Catalog::new(marks, data),
+                                    });
+                                    a.refresh_pages(true)
+                                },
+                            )
+                        }
                     };
                     let c = a.catalog.as_ref().expect("new catalog");
                     let save = a.save_index(INDEX_VERSION, c.marks.clone(), c.data.clone());

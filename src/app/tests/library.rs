@@ -718,6 +718,81 @@ async fn an_index_check_with_no_new_plays_or_ratings_asks_for_one_row_of_each() 
     assert_eq!(a.catalog.as_ref().map(|c| &*c.marks), Some("S\n2\n2"));
 }
 
+#[tokio::test]
+async fn index_check_syncs_ratings_and_keeps_pending_rating_edits() {
+    let url = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S"),
+            _ if head.contains("rated_at") => {
+                rows_in(head, &[json!({"id": "b", "rating": 4, "ratedAt": "2"})])
+            }
+            _ if head.contains("setRating") => json!({"subsonic-response": {"status": "ok"}}),
+            _ => json!([]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut a = server_app(url.clone(), true);
+    a.catalog = index_of("S\n1\n1", songs("abc"));
+    a.edits.ratings.insert("b".into(), 5);
+    a.edits.ratings.insert("c".into(), 0);
+    let t = a.check_index();
+    drain(&mut a, t, |a| {
+        a.catalog.as_ref().map(|c| &*c.marks) == Some("S\n1\n2")
+    })
+    .await;
+    assert!(!a.edits.ratings.contains_key("b"));
+    assert_eq!(a.edits.ratings.get("c"), Some(&0));
+    assert_eq!(a.rating_of(&song("b")), 4);
+    assert_eq!(a.rating_of(&song("c")), 0);
+
+    let mut b = server_app(url, true);
+    b.catalog = index_of("S\n1\n1", songs("abc"));
+    let check = b.check_index();
+    let rate = b.set_rating(("b".into(), 5));
+    drain(
+        &mut b,
+        Task::batch([check, rate].into_iter().flatten()),
+        |a| a.catalog.as_ref().map(|c| &*c.marks) == Some("S\n1\n2") && a.edits.writes == 0,
+    )
+    .await;
+    assert_eq!(b.edits.ratings.get("b"), Some(&5));
+    assert_eq!(b.rating_of(&song("b")), 5);
+
+    let full = serve(|head| {
+        let reply = match head {
+            _ if head.contains("getScanStatus") => scan_status("S2"),
+            _ if head.contains("getArtists") => {
+                json!({"subsonic-response": {"status": "ok", "artists": {"index": []}}})
+            }
+            _ if head.contains("getAlbumList2") => {
+                json!({"subsonic-response": {"status": "ok", "albumList2": {"album": []}}})
+            }
+            _ if head.contains("search3") => {
+                let list = either(
+                    head.contains("songOffset=0"),
+                    json!([{"id": "b", "userRating": 3}]),
+                    json!([]),
+                );
+                json!({"subsonic-response": {"status": "ok", "searchResult3": {"song": list}}})
+            }
+            _ => json!([]),
+        };
+        ("200 OK", reply.to_string())
+    });
+    let mut c = server_app(full, true);
+    c.catalog = index_of("S1\n1\n1", songs("ab"));
+    c.edits.ratings.insert("b".into(), 5);
+    let t = c.check_index();
+    drain(&mut c, t, |a| {
+        a.catalog
+            .as_ref()
+            .is_some_and(|c| c.marks.starts_with("S2"))
+    })
+    .await;
+    assert!(c.edits.ratings.is_empty());
+    assert_eq!(c.rating_of(&song("b")), 3);
+}
+
 #[test]
 fn popular_has_the_songs_of_the_own_albums_of_an_artist() {
     let mut a = test_app();

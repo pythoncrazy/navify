@@ -50,6 +50,34 @@ async fn embedded_lyrics_with_a_paragraph_mark_before_hebrew_have_a_width() {
 }
 
 #[tokio::test]
+async fn lyrics_page_streams_rows_and_keeps_total_count() {
+    let valid = r#"[{"offset": 500, "line": [{"start": 1500, "value": "Hello\nWorld"}]}]"#;
+    let body = json!([
+        {
+            "id": "a", "title": "Song A", "artist": "Band", "duration": 200,
+            "participants": {"artist": [{"id": "r1", "name": "Band"}]},
+            "lyrics": valid
+        },
+        {"id": "b", "lyrics": null, "extra": [1, 2, {"nested": true}]},
+        {"id": "c", "title": "No lyrics"},
+        {"id": "d", "lyrics": "plain text"},
+        {"id": "e", "lyrics": [{"line": [{"value": "raw array"}]}]}
+    ])
+    .to_string();
+    let url = serve_bytes(move |_| {
+        (
+            "200 OK",
+            "application/json\r\nX-Total-Count: 42",
+            body.clone().into_bytes(),
+        )
+    });
+    let s = server_app(url, true).session.expect("a session");
+    let (lines, count, total) = s.lyrics_page(0, 500).await.expect("lyrics");
+    assert_eq!((count, total), (5, 42));
+    assert_eq!(lines, ["a\thello world\t1000\x1eHello\x1f1000\x1eWorld"]);
+}
+
+#[tokio::test]
 async fn the_lyrics_stay_on_disk_after_a_restart() {
     let _disk = DISK.lock().await;
     let mut a = test_app();
