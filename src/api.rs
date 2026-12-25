@@ -1,12 +1,10 @@
-use std::borrow::Cow;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::io::{Error, ErrorKind};
-use std::slice;
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use std::{borrow::Cow, io::Error, io::ErrorKind, slice, sync::Arc, sync::Mutex, sync::OnceLock};
 
 use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
+use iced::futures::future::OptionFuture;
 pub(crate) use navify_audio::trim;
 use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -141,8 +139,7 @@ async fn read_response(response: Response) -> Result<Value> {
     let mut raw: Value = response.json().await.map_err(|_| invalid())?;
     let body = raw
         .get_mut("subsonic-response")
-        .map(Value::take)
-        .unwrap_or_default();
+        .map_or(Value::Null, Value::take);
     ensure!(body.is_object(), invalid());
     check_status(&body)?;
     ensure!(status.is_success(), invalid());
@@ -237,21 +234,14 @@ impl Session {
             true => read_response(probe).await?,
             false => session.get::<Value>("ping", (), "").await?,
         };
-        let ext = async {
-            match ping["openSubsonic"] == true {
-                true => session.extensions().await,
-                false => Ok(Vec::new()),
-            }
-        };
-        let native = async {
-            match ping["type"] == "navidrome" {
-                true => session.native_login(password).await,
-                false => Ok(None),
-            }
-        };
-        let (ext, native) = tokio::try_join!(ext, native)?;
-        let mut server = native.unwrap_or(session.server);
-        server.ext = ext;
+        let ext = (ping["openSubsonic"] == true).then(|| session.extensions());
+        let native = (ping["type"] == "navidrome").then(|| session.native_login(password));
+        let (ext, native) =
+            tokio::try_join!(async { OptionFuture::from(ext).await.transpose() }, async {
+                OptionFuture::from(native).await.transpose()
+            },)?;
+        let mut server = native.flatten().unwrap_or(session.server);
+        server.ext = ext.unwrap_or_default();
         Ok(Session::new(server))
     }
 
@@ -314,8 +304,9 @@ impl Session {
         self.get::<Value>(method, query, "").await.map(drop)
     }
 
-    async fn list<T: StreamRow>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> List<T> {
-        let res = send(self.http.get(self.api_url(m, &q))).await?;
+    async fn list<T: StreamRow>(&self, m: &str, q: impl Into<Value>, p: &str) -> List<T> {
+        let (k, f) = p.split_once('/').expect("list path");
+        let res = send(self.http.get(self.api_url(m, &q.into()))).await?;
         if !res.status().is_success() {
             let error = read_response(res).await;
             return Err(error.expect_err("a failed status is an error"));
@@ -323,19 +314,17 @@ impl Session {
         read_body(res, |body| rows(body, &["subsonic-response", k, f])).await
     }
 
-    async fn grouped_list(&self, m: &str, root: &str) -> Result<Vec<Artist>> {
-        let p = [root, "index"];
-        let (_, groups) = self.list::<Option<Group>>(m, Value::Null, p).await?;
-        let flat = groups.into_iter().flatten().flat_map(|g| g.artist);
-        Ok(flat.flatten().map(|a| a.0).collect())
+    async fn vec<T: StreamRow>(&self, m: &str, q: impl Into<Value>, p: &str) -> Result<Vec<T>> {
+        Ok(self.list(m, q, p).await?.1)
     }
 
-    async fn pair<T: Data, U: StreamRow>(
-        &self,
-        m: &str,
-        id: &str,
-        p: [&str; 2],
-    ) -> Result<(T, Vec<U>)> {
+    async fn grouped_list(&self, m: &str, p: &str) -> Result<Vec<Artist>> {
+        let groups = self.vec::<Option<Group>>(m, (), p).await?;
+        let flat = groups.into_iter().flatten().flat_map(|g| g.artist);
+        Ok(flat.flatten().collect())
+    }
+
+    async fn pair<T: Data, U: StreamRow>(&self, m: &str, id: &str, p: &str) -> Result<(T, Vec<U>)> {
         let (meta, list) = self.list(m, json!({"id": id}), p).await?;
         Ok((parse(meta)?, list))
     }
@@ -365,8 +354,10 @@ impl Session {
             return Err(Error::new(ErrorKind::PermissionDenied, msg).into());
         }
         ensure!(status.is_success(), http_err(status));
-        let (_, rows) = read_body(res, |body| rows(body, &[])).await?;
-        Ok((rows, total.unwrap_or_default()))
+        Ok((
+            read_body(res, |body| rows(body, &[])).await?.1,
+            total.unwrap_or_default(),
+        ))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {

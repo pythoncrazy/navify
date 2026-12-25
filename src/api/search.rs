@@ -39,8 +39,7 @@ pub type Hay = [Index; 3];
 
 impl Index {
     fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
-        let mut ends = Vec::with_capacity(rows.size_hint().0);
-        let mut text = String::new();
+        let (mut ends, mut text) = (Vec::with_capacity(rows.size_hint().0), String::new());
         for [name, artist, album] in rows {
             append_folded(&mut text, name);
             text.push('\n');
@@ -129,18 +128,8 @@ impl Index {
 }
 
 pub(crate) fn latin(c: char) -> Option<&'static str> {
-    Some(match c {
-        'ß' => "ss",
-        'æ' => "ae",
-        'œ' => "oe",
-        'þ' => "th",
-        'ø' => "o",
-        'đ' | 'ð' => "d",
-        'ł' => "l",
-        'ı' => "i",
-        'ς' => "σ",
-        _ => return None,
-    })
+    let pairs = "ßss æae œoe þth øo đd ðd łl ıi ςσ";
+    (!c.is_ascii()).then(|| pairs.split(' ').find_map(|p| p.strip_prefix(c)))?
 }
 
 fn append_folded(out: &mut String, s: &str) {

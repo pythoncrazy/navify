@@ -31,28 +31,21 @@ macro_rules! stored {
 pub(super) struct Snapshot<T> {
     server: String,
     #[serde(default)]
-    v: u32,
-    #[serde(default)]
     pub(super) scan: String,
     pub(super) data: T,
 }
 
-fn inflate(name: &str, magic: Option<&[u8]>) -> Option<(Vec<u8>, bool)> {
+fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
     let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
-    let rest = magic.and_then(|m| raw.strip_prefix(m));
     let mut out = Vec::new();
-    let mut dec = flate2::read::DeflateDecoder::new(rest.unwrap_or(&raw));
+    let mut dec = flate2::read::DeflateDecoder::new(raw.strip_prefix(magic)?);
     dec.read_to_end(&mut out).ok()?;
-    Some((out, rest.is_some()))
-}
-
-fn read_json<T: Data>(json: &[u8], server: &str, v: u32) -> Option<Snapshot<T>> {
-    let saved: Snapshot<T> = serde_json::from_slice(json).ok()?;
-    (saved.server == server && saved.v == v).then_some(saved)
+    Some(out)
 }
 
 pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<Snapshot<T>> {
-    read_json(&inflate(name, None)?.0, server, 1)
+    let saved: Snapshot<T> = serde_json::from_slice(&inflate(name, &[])?).ok()?;
+    (saved.server == server).then_some(saved)
 }
 
 #[derive(Default)]
@@ -298,21 +291,12 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<Snapshot<
         })
     })?;
     let (server, data) = (server.into(), (artists, albums, songs));
-    r.0.is_empty().then_some(Snapshot {
-        server,
-        v,
-        scan,
-        data,
-    })
+    r.0.is_empty().then_some(Snapshot { server, scan, data })
 }
 
 pub(super) fn read_index(server: &str, v: u32) -> Option<(Snapshot<Trio>, bool)> {
-    let (raw, binary) = inflate("index", Some(INDEX_MAGIC))?;
-    if binary {
-        return Some((decode_index(&raw, server, v)?, false));
-    }
-    let read = || read_json(&raw, server, v);
-    Some((crate::api::POOL.sync_scope(Default::default(), read)?, true))
+    let raw = inflate("index", INDEX_MAGIC)?;
+    Some((decode_index(&raw, server, v)?, false))
 }
 
 pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
@@ -362,18 +346,13 @@ impl App {
         let server = self.session.as_ref()?.server.id.clone();
         let n = SAVES.fetch_add(1, Relaxed);
         let level = either(prefix.is_empty(), C::default(), C::fast());
-        let save = move || {
+        Some(blocking("Could not save the cache. ", move || {
             let mut enc = Enc::new(prefix.to_vec(), level);
             body(server, &mut enc)?;
-            let bytes = enc.finish()?;
-            let path = crate::api::cache_dir(name);
-            let write = || match std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
-                true => Ok(()),
-                false => config::write(&path, &bytes, false),
-            };
+            let (bytes, path) = (enc.finish()?, crate::api::cache_dir(name));
+            let write = || config::write(&path, &bytes, false);
             anyhow::Ok(save_newest(name, n, write)?)
-        };
-        Some(blocking("Could not save the cache. ", save))
+        }))
     }
 
     pub(super) fn save_index(&self, v: u32, scan: String, data: Arc<Trio>) -> Effect {
@@ -394,7 +373,6 @@ impl App {
             let mut w = std::io::BufWriter::with_capacity(64 << 10, enc);
             let snap = Snapshot {
                 server,
-                v: 1,
                 scan: String::new(),
                 data: data(),
             };

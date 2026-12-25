@@ -28,10 +28,8 @@ impl Session {
         };
         let _turn = load.lock().await;
         let read = file.clone();
-        if let Some(saved) = off(move || std::fs::read(&read))
-            .await
-            .ok()
-            .filter(|s| !s.is_empty())
+        if let Ok(saved) = off(move || std::fs::read(&read)).await
+            && !saved.is_empty()
         {
             return Ok(saved.into());
         }

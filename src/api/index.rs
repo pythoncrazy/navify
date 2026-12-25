@@ -43,29 +43,32 @@ impl Session {
     }
 
     pub async fn lyrics_page(&self, start: usize, n: usize) -> Result<(Vec<String>, usize, usize)> {
-        let query = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
-        let (rows, total) = self.nd::<super::json::LyricsRow>("song", query).await?;
+        let q = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
+        let (rows, total) = self.nd::<super::json::LyricsRow>("song", q).await?;
         let mark = |c| matches!(c, '\t' | '\x1f') || super::PARAGRAPHS(c);
+        let (mut raw, mut folded, mut out) = (String::new(), String::new(), String::new());
         let lines = rows.iter().filter_map(|row| {
             let id = row.id.as_deref()?;
             let all: Vec<Value> = serde_json::from_str(row.lyrics.as_deref()?).ok()?;
-            let (mut words, mut lines) = (Vec::new(), Vec::new());
+            raw.clear();
+            out.clear();
             for part in &all {
-                let offset = part["offset"].as_i64().unwrap_or(0);
+                let off = part["offset"].as_i64().unwrap_or(0);
                 for line in part["line"].as_array().into_iter().flatten() {
-                    let start = line["start"].as_i64();
-                    let start = start.map(|ms| (ms - offset).max(0).to_string());
+                    let ms = line["start"].as_i64().map(|m| (m - off).max(0).to_string());
+                    let ms = ms.as_deref().unwrap_or("");
                     for text in line["value"].as_str().unwrap_or_default().lines() {
-                        let text = text.replace(mark, " ").trim().to_owned();
-                        if !text.is_empty() {
-                            lines.push(format!("{}\x1e{text}", start.as_deref().unwrap_or("")));
-                            words.push(text);
+                        let text = text.replace(mark, " ");
+                        if !text.trim().is_empty() {
+                            let sep = ["\x1f", ""][usize::from(out.is_empty())];
+                            out.extend([sep, ms, "\x1e", text.trim()]);
+                            raw.extend([text.trim(), " "]);
                         }
                     }
                 }
             }
-            let text = super::fold(&words.join(" "));
-            (!text.is_empty()).then(|| format!("{id}\t{text}\t{}", lines.join("\x1f")))
+            super::fold_into(&mut folded, &raw);
+            (!folded.is_empty()).then(|| format!("{id}\t{folded}\t{out}"))
         });
         Ok((lines.collect(), rows.len(), total))
     }
@@ -73,13 +76,12 @@ impl Session {
     pub async fn everything(&self) -> Result<Trio> {
         let album_page = |at, n| async move {
             let q = json!({"type": "alphabeticalByName", "size": n, "offset": at});
-            let p = ["albumList2", "album"];
-            Ok((self.list("getAlbumList2", q, p).await?.1, 0))
+            Ok((self.vec("getAlbumList2", q, "albumList2/album").await?, 0))
         };
         let song_page = |at, n| self.search_songs(at, n);
         let albums = collect(0, None, (500, 500), true, album_page, |a: &Album| &a.id);
         let songs = collect(0, None, (1250, 5000), true, song_page, |s: &Song| &s.id);
-        let artists = self.grouped_list("getArtists", "artists");
+        let artists = self.grouped_list("getArtists", "artists/index");
         let (ar, (al, _), (so, _)) =
             pooled(async { tokio::try_join!(artists, albums, songs) }).await?;
         Ok((ar, al, so))
