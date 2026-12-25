@@ -31,10 +31,8 @@ pub(super) fn profile(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let color = theme::hue(user.chars().next().map_or('?', |c| c.to_ascii_uppercase()) as usize);
     let count = plural(public(app).count() as u32, "Public Playlist");
     let settings = tool_btn(icon(icon::SETTINGS, 28.0), Message::Nav("settings".into()));
-    let (art, meta) = (
-        avatar(user, art_px(app)).into(),
-        sub(count, 14.0).color(TEXT).into(),
-    );
+    let art = avatar(user, art_px(app)).into();
+    let meta = sub(count, 14.0).color(TEXT).into();
     let tools = vec![tip(settings, "Go to settings", Top)];
     let head = (art, "Profile", user, meta);
     let body = body.padding(padding::top(17).bottom(PAD * 2.0)).into();
@@ -43,9 +41,8 @@ pub(super) fn profile(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
 
 fn album_grid(app: &App) -> Option<El<'_>> {
     let albums = app.listed(&app.route, |(_, a, _): &Trio| a)?;
-    Some(grid(app, albums.len(), None, |n| {
-        album_card(app, albums.at(n), &*albums.at(n).artist)
-    }))
+    let cell = |n| album_card(app, albums.at(n), &*albums.at(n).artist);
+    Some(grid(app, albums.len(), None, cell))
 }
 
 pub(super) const ALBUM_SORTS: [(&str, &str); 7] = pairs! {
@@ -88,17 +85,11 @@ pub(super) fn folders(app: &App) -> El<'_> {
         let glyph = glyph.style(fill(ELEVATED, 4.0)).into();
         let color = either(app.current_song().is_some_and(is_current), ACCENT, TEXT);
         let content = media(glyph, name, url, width - 80.0, color);
-        let line = press(content, [8, 16], theme::track(), open)
-            .width(Fill)
-            .height(row_height);
-        wrap(line, Mode::Warm(warm))
+        let line = press(content, [8, 16], theme::track(), open);
+        wrap(line.width(Fill).height(row_height), Mode::Warm(warm))
     };
     let folder_line = |name, id: &str| {
-        let route = if id.is_empty() {
-            String::new()
-        } else {
-            format!("folder:{id}")
-        };
+        let route = either(id.is_empty(), String::new(), format!("folder:{id}"));
         let fresh = app.pages.cache.get(&route).is_some_and(|c| c.is_fresh());
         let skip = route.is_empty() || fresh;
         let open = either(route.is_empty(), Message::Noop, Message::Nav(route.clone()));
@@ -114,9 +105,8 @@ pub(super) fn folders(app: &App) -> El<'_> {
             .map(|s| ("Radio stations", &s[..]))
     };
     let (name, songs) = dir.or_else(radio).unwrap_or(("Folders", &[]));
-    let meta = (!songs.is_empty())
-        .then(|| app.track_meta(key, songs))
-        .flatten();
+    let meta = (!songs.is_empty()).then(|| app.track_meta(key, songs));
+    let meta = meta.flatten();
     let dirs = meta.as_deref().map_or(&[][..], |m| &m.3);
     let has_tracks = !songs.is_empty() && key.starts_with("folder:") && dirs.len() < songs.len();
     let cols = has_tracks.then(|| columns(app, false, false, songs, 0));

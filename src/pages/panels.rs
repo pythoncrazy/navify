@@ -35,9 +35,8 @@ pub fn now_playing(app: &App) -> El<'_> {
         let color = head_color(app, &song.cover);
         let (pale, low) = (theme::pale(color), theme::deep(color));
         let lines = lines.map(|(time, l)| {
-            let color = either(now == Some(*time), TEXT, pale);
             let line = bold(l, 24.0).wrapping(text::Wrapping::WordOrGlyph);
-            line.color(color).into()
+            line.color(either(now == Some(*time), TEXT, pale)).into()
         });
         let stops = [(0.0, low.scale_alpha(0.0)), (1.0, low)];
         let shade = back(&stops, None, Space::new().width(Fill).height(40));
@@ -46,12 +45,8 @@ pub fn now_playing(app: &App) -> El<'_> {
         let lines = container(lines).max_height(124.0).clip(true);
         let body = down![16; bold("Lyrics preview", 16.0), lines].width(Fill);
         let style = theme::btn([low; 3], [TEXT; 3], 8.0);
-        press(
-            body,
-            Padding::new(16.0).top(20.0),
-            style,
-            Message::Nav("lyrics".into()),
-        )
+        let pad = Padding::new(16.0).top(20.0);
+        press(body, pad, style, Message::Nav("lyrics".into()))
     });
     let lead = song.artists.first();
     let name = lead.map_or(&*song.artist, |a| &*a.name);
@@ -145,19 +140,20 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     let (above, below) = drag.map_or((false, false), |(f, t)| (t < f, t > f));
     let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
     let [top, bot] = [above, below].map(|on| either(on, 6.0, 8.0));
-    let row =
-        down![0; mark(above), line.padding(Padding::new(8.0).top(top).bottom(bot)), mark(below)];
+    let line = line.padding(Padding::new(8.0).top(top).bottom(bot));
+    let row = down![0; mark(above), line, mark(below)];
     let menu = if !song.url.is_empty() {
         Message::Noop
     } else if let Some(place) = place {
-        let (id, id2) = (song.id.clone(), song.id.clone());
-        let remove = task(move |a| {
-            let mut places = std::iter::once(place).chain(a.queue.index + 1..a.queue.len());
-            a.remove_from_queue(places.find(|&n| a.queue.song(n).is_some_and(|s| s.id == id2))?)
-        });
+        let id = song.id.clone();
         task(move |a| {
             let song = a.queue.song(place).filter(|s| s.id == id).cloned()?;
-            let drop = (place != a.queue.index).then(|| ("Remove from queue", remove.clone()));
+            let id = id.clone();
+            let remove = task(move |a| {
+                let mut at = std::iter::once(place).chain(a.queue.index + 1..a.queue.len());
+                a.remove_from_queue(at.find(|&n| a.queue.song(n).is_some_and(|s| s.id == id))?)
+            });
+            let drop = (place != a.queue.index).then_some(("Remove from queue", remove));
             a.open_menu(MenuKind::Song(vec![song], drop))
         })
     } else {
@@ -242,8 +238,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         });
         link_btn(tab.padding(padding::top(8)).width(Shrink), color, show).into()
     });
-    let tabs = Row::with_children(tabs).spacing(24);
-    let head = panel_head(tabs, panel::QUEUE);
+    let head = panel_head(Row::with_children(tabs).spacing(24), panel::QUEUE);
     if !app.recent_tab && app.queue.is_empty() {
         let hint = "Click \"Add to queue\" in the menu of a song to show it here.";
         let (title, hint) = (bold("Add to your queue", 24.0), sub(hint, 16.0));

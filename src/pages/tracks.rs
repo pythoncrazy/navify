@@ -1,14 +1,7 @@
 use super::*;
 
-pub(super) const ORDER: [&str; 7] = [
-    "Custom order",
-    "Title",
-    "Artist",
-    "Album",
-    "Recently added",
-    "Release date",
-    "Duration",
-];
+pub(super) const ORDER: &str =
+    "Custom order,Title,Artist,Album,Recently added,Release date,Duration";
 pub(crate) const SORT_KEY: u8 = 15;
 pub(crate) const SORT_DOWN: u8 = 16;
 const MONTHS: &str =
@@ -53,10 +46,8 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let part = room / (6.0 + 4.0 * shows_second + 3.0 * shows_added);
     let (second, added) = (part * 4.0 * shows_second, part * 3.0 * shows_added);
     let title = (room - second - added).max(0.0);
-    Columns(
-        [title, second, added, number, length],
-        [has_numbers, ratings, plays],
-    )
+    let widths = [title, second, added, number, length];
+    Columns(widths, [has_numbers, ratings, plays])
 }
 
 pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
@@ -127,7 +118,6 @@ pub fn track<'a>(
     c: Columns,
 ) -> El<'a> {
     let ([cw, sw, aw, nw, lw], [has_num, has_ratings, has_plays]) = (c.0, c.1);
-    let s = &app.cfg.settings;
     let tag = format!("{key}#{row}");
     let (is_popular, is_album) = (key.starts_with("artist:"), key.starts_with("album:"));
     let is_compact = app.row_h() < COMPACT_ROW;
@@ -187,7 +177,7 @@ pub fn track<'a>(
     let ratings = has_ratings.then(|| stars(app, song, either(hot, SUB, CLEAR), false));
     let count = has_plays.then(|| plays(PLAYS_W));
     let heart = (hot || starred).then(|| heart_btn(app, SONG, &song.id, song.starred, 16.0));
-    let length = (!s.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
+    let length = (!app.cfg.settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
     let length = length.map(|l| l.width(lw).align_x(Right));
     let row_open = with(App::open_row_menu, (key.into(), row));
     let more = hot.then(|| {
@@ -237,11 +227,10 @@ pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Colum
 }
 
 pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Columns) -> El<'a> {
-    let (key, top) = (app.route.as_str(), list_y(app));
+    let (key, top, h) = (app.route.as_str(), list_y(app), app.row_h());
     let headers = app.disc_headers(key);
     let discs = headers.as_deref().map_or(&[][..], Vec::as_slice);
-    let count = songs.len() + discs.len();
-    let (win, h) = (app.list_window(top), app.row_h());
+    let (count, win) = (songs.len() + discs.len(), app.list_window(top));
     let extra = either(h < COMPACT_ROW, 5, 3);
     let list = long_list(win, h, count, extra, true, |line| {
         let before = discs.partition_point(|(at, _)| *at < line);

@@ -235,11 +235,8 @@ fn card<'a>(
     let hot = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, kind == "artist");
-    let style = theme::btn(
-        [either(hot, ELEVATED, CLEAR), ELEVATED, theme::MENU],
-        [TEXT; 3],
-        6.0,
-    );
+    let bg = [either(hot, ELEVATED, CLEAR), ELEVATED, theme::MENU];
+    let style = theme::btn(bg, [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
     let card = stack![card, rise(app.playing && app.source.page == route, play)];
@@ -248,8 +245,7 @@ fn card<'a>(
         a.hover = Some(format!("card:{key:#x}"));
         a.library_menu(menu_route.clone())
     });
-    let card = mouse_area(card).on_right_press(menu);
-    wrap(card, Mode::Warm(route))
+    wrap(mouse_area(card).on_right_press(menu), Mode::Warm(route))
 }
 
 fn album_card<'a>(app: &'a App, a: &'a Album, line: impl Into<Cow<'a, str>>) -> El<'a> {
@@ -406,25 +402,20 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tile = |(name, id, route): (&'a str, Option<&'a str>, String)| {
         let h = size.height;
         let (text_size, play_size, g) = either(h > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
-        let art = id.map_or_else(
-            || liked_art_r(h, border::left(4.0)),
-            |id| cover_r(app, id, app.bucket(h), h, border::left(4.0)),
-        );
-        let name = ell(
-            name,
-            size.width - h - either(h > 48.0, 76.0, 48.0),
-            text_size,
-            Bold,
-        );
+        let r = border::left(4.0);
+        let w = size.width - h - either(h > 48.0, 76.0, 48.0);
+        let art = match id {
+            Some(id) => cover_r(app, id, app.bucket(h), h, r),
+            None => liked_art_r(h, r),
+        };
         let idle = either(app.menu_on(&route), 0.2, 0.1);
         let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
+        let name = ell(name, w, text_size, Bold);
         let body = press(across![g; art, name], 0, style, Message::Nav(route.clone()));
         let body = body.width(size.width).height(h).clip(true);
         let shown = app.playing && app.source.page == route;
-        let (tag, menu) = (
-            format!("tile:{route}"),
-            with(App::library_menu, route.clone()),
-        );
+        let tag = format!("tile:{route}");
+        let menu = with(App::library_menu, route.clone());
         let play = move |alpha| {
             let play = container(play_btn(app, play_size, &route, alpha));
             play.align_right(Fill).center_y(h).padding([0, 8]).into()

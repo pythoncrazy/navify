@@ -65,14 +65,13 @@ impl<'a> Discography<'a> {
         })
     }
     fn releases(&self, app: &'a App) -> impl Iterator<Item = (&'a Album, f32, f32)> + use<'a> {
-        let (albums, order) = (self.3, self.order(app));
-        let (mut top, row_height) = (grid_y(app), app.row_h());
+        let (albums, order, mut top, row_h) = (self.3, self.order(app), grid_y(app), app.row_h());
         (0..order.len()).map(move |i| {
             let album = &albums[order[i] as usize];
             let songs = app.data::<AlbumPage>(&format!("album:{}", album.id));
             let count = songs.map(|(_, s)| s.len()).filter(|&n| n > 0);
             let count = count.unwrap_or(album.song_count as usize);
-            let height = RELEASE_HEAD + count as f32 * row_height + RELEASE_GAP;
+            let height = RELEASE_HEAD + count as f32 * row_h + RELEASE_GAP;
             top += height;
             (album, top - height, height)
         })
@@ -154,11 +153,8 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
         let meta = format!("{kind}{DOT}{}{count}", year(album));
         let info = down![8; name, sub(meta, 14.0), vertical(), tools].padding(padding::bottom(8));
-        let art = btn(
-            cover_r(app, &album.cover, app.bucket(COVER), COVER, 4.0),
-            open,
-        );
-        let head = row![art, info].spacing(PAD).height(COVER);
+        let art = cover_r(app, &album.cover, app.bucket(COVER), COVER, 4.0);
+        let head = row![btn(art, open), info].spacing(PAD).height(COVER);
         let songs = app.data::<AlbumPage>(key).map(|(_, s)| s.as_slice());
         let songs = songs.filter(|s| !s.is_empty());
         let count = songs.map_or(album.song_count as usize, <[Song]>::len);
@@ -199,10 +195,8 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let info = app.data::<Info>(&format!("info:{id}"));
     let (columns, cols) = (app.grid().0, ((app.main_w() - PAD) / 204.0).floor());
     let popular = (!songs.is_empty()).then(|| {
-        let (latest, all) = (
-            albums.first().filter(|_| cols >= 6.0),
-            app.artist.popular_all,
-        );
+        let latest = albums.first().filter(|_| cols >= 6.0);
+        let all = app.artist.popular_all;
         let width = app.main_w() - 2.0 * PAD;
         let latest_w = latest.map_or(0.0, |_| 3.0 * (width + PAD) / cols);
         let room = width - latest_w;
@@ -234,8 +228,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let data = app.page(&app.route).expect("artist page");
         let chosen = usize::from(app.artist.chip);
         let selected = either(has_group(albums, GROUPS[chosen].0), chosen, 0);
-        let (group, _) = GROUPS[selected];
-        let options = (columns, selected);
+        let (group, options) = (GROUPS[selected].0, (columns, selected));
         let build = || {
             let (groups, rows) = (GROUPS.map(|(g, _)| has_group(albums, g)), 0..albums.len());
             let rows = if selected > 0 {
@@ -294,14 +287,12 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let counts: Vec<_> = artist_counts(artist).collect();
     let banner = banner(app);
     let face = || {
-        wrap(
-            cover_at(app, &artist.cover, LARGE, art_px(app), true),
-            Mode::GlowRound,
-        )
+        let art = cover_at(app, &artist.cover, LARGE, art_px(app), true);
+        wrap(art, Mode::GlowRound)
     };
     let face = container(banner.is_none().then(face)).into();
     let follow = heart_btn(app, ARTIST, &artist.id, artist.starred, 0.0);
-    let tools = vec![follow, dots(format!("artist:{}", artist.id))];
+    let tools = vec![follow, dots(app.route.clone())];
     let meta = sub(counts.join(DOT), 14.0).color(TEXT).into();
     let color = head_color(app, banner.as_deref().unwrap_or(&artist.cover));
     let head = (face, "", &*artist.name, meta);

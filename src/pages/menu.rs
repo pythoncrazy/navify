@@ -12,12 +12,8 @@ type Entry = Option<(Option<char>, Cow<'static, str>, Message, u8)>;
 
 fn panel<'a>(content: impl Into<El<'a>>, radius: f32, w: f32, h: f32) -> MenuPanel<'a> {
     let c = container(content).padding(4).width(w).height(h);
-    let c = c.style(fill(theme::MENU, radius));
-    let body = either(
-        w > 0.0 && h > 0.0,
-        wrap(c, Mode::Shadow(radius)),
-        Space::new().into(),
-    );
+    let c = wrap(c.style(fill(theme::MENU, radius)), Mode::Shadow(radius));
+    let body = either(w > 0.0 && h > 0.0, c, Space::new().into());
     (body, Size::new(w, h))
 }
 
@@ -31,24 +27,22 @@ fn entry<'a>(content: Row<'a, Message>, msg: Message, h: f32) -> El<'a> {
 fn choice<'a>(l: &'a str, g: Option<char>, on: bool, mark: char, m: Message) -> El<'a> {
     let c = either(on, ACCENT, tint(0.9));
     let glyph = g.map(|g| icon(g, 16.0).color(either(on, ACCENT, SUB)));
-    let text = txt(l, 14.0).color(c).width(Fill);
     let end: Option<El<'a>> = if mark != '\0' {
         on.then(|| icon(mark, 16.0).color(c).into())
     } else {
         let edge = border::rounded(2).width(f32::from(!on)).color(SUB);
-        let bg = either(on, ACCENT, CLEAR);
-        let style = container::Style::default().background(bg).border(edge);
+        let style = container::Style::default().background(either(on, ACCENT, CLEAR));
         let box_ = container(on.then(|| icon(icon::CHECK, 12.0).color(BG))).center(16);
-        Some(box_.style(move |_| style).into())
+        Some(box_.style(move |_| style.border(edge)).into())
     };
-    let h = either(mark == '\0', 48.0, ROW);
-    entry(across![12; glyph, text, end], m, h)
+    let row = across![12; glyph, txt(l, 14.0).color(c).width(Fill), end];
+    entry(row, m, either(mark == '\0', 48.0, ROW))
 }
 
 fn choices<'a, const N: usize>(g: [(&'a str, Vec<El<'a>>); N], w: f32, r: f32) -> MenuPanel<'a> {
-    let (mut col, mut h, mut first) = (Column::new(), 8.0, true);
-    for (label, rows) in g.into_iter().filter(|(_, rows)| !rows.is_empty()) {
-        if w > 160.0 && !first {
+    let (mut col, mut h) = (Column::new(), 8.0);
+    for (i, (label, rows)) in g.into_iter().filter(|(_, r)| !r.is_empty()).enumerate() {
+        if w > 160.0 && i > 0 {
             let sep = container(rule()).padding(padding::top(2).bottom(3));
             (col, h) = (col.push(sep), h + 6.0);
         }
@@ -57,7 +51,7 @@ fn choices<'a, const N: usize>(g: [(&'a str, Vec<El<'a>>); N], w: f32, r: f32) -
             container(t).padding(Padding::new(12.0).top(13)).height(42)
         });
         h += rows.len() as f32 * r + either(head.is_some(), 42.0, 0.0);
-        (col, first) = (col.push(head).extend(rows), false);
+        col = col.push(head).extend(rows);
     }
     panel(col, 4.0, w, h)
 }
@@ -115,14 +109,14 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 "playlist" => {
                     let saved = app.playlist_sort;
                     let arrow = either(saved & SORT_DOWN != 0, icon::ARROW_DOWN, icon::ARROW_UP);
-                    let opt = |(&l, sort)| {
+                    let opt = |(l, sort)| {
                         let on = sort == saved & SORT_KEY;
                         let base = sort | either(sort == 4, SORT_DOWN, 0);
                         let next = either(sort == 0, 0, either(on, saved ^ SORT_DOWN, base));
                         let pick = act(move |a| (a.menu, a.playlist_sort) = (None, next));
                         choice(l, None, on, either(sort == 0, icon::CHECK, arrow), pick)
                     };
-                    (ORDER.iter().zip(0..).map(opt).collect(), of_rows)
+                    (ORDER.split(',').zip(0..).map(opt).collect(), of_rows)
                 }
                 _ => (Vec::new(), of_rows),
             };
@@ -136,8 +130,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 choice(l, None, n == s.lib_sort, icon::CHECK, pick)
             };
             let vopt = |(&g, v)| {
-                let on = s.lib_view == v;
-                let c = either(on, ACCENT, SUB);
+                let (on, c) = (s.lib_view == v, either(s.lib_view == v, ACCENT, SUB));
                 let style = theme::btn([either(on, 0.1, 0.0), 0.1, 0.1].map(tint), [c; 3], 4.0);
                 let btn = square(icon(g, 16.0).color(c).center(), 32.0, style, None);
                 focus_btn(btn.width(48), set(|s, v| s.lib_view = v, v), 4.0, true)
@@ -206,9 +199,11 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         items.extend(pls.into_iter().map(row));
     } else if level == SLEEP && matches!(menu.kind, MenuKind::Song(..)) {
         let after = |secs| with(App::sleep, secs);
-        let mins = [5, 10, 15, 30, 45].map(|n| (Cow::Owned(format!("{n} minutes")), n * 60));
-        let more = [(Cow::from("1 hour"), 3600), (Cow::from("End of track"), 0)];
-        for (l, secs) in mins.into_iter().chain(more) {
+        let times = pairs! {
+            "5 minutes" => 300, "10 minutes" => 600, "15 minutes" => 900, "30 minutes" => 1800,
+            "45 minutes" => 2700, "1 hour" => 3600, "End of track" => 0
+        };
+        for (l, secs) in times {
             let on = app.sleep.is_some_and(|x| x.0 == secs);
             items.push(item(on.then_some(icon::CHECK), l, after(Some(secs))));
         }
@@ -226,12 +221,10 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             let a = (k, id.clone(), !on);
             item(g, l, with(|a, (k, i, v)| a.set_starred(k, vec![i], v), a))
         };
-        let qpage = |k, id| {
-            let msg = Message::PlayFrom(format!("{k}:{id}"), 2, None);
-            item(icon::LISTPLUS, "Add to queue", msg)
-        };
-        let radio = |k, id| {
-            let msg = Message::PlayFrom(format!("similar:{id}"), 4, None);
+        let pf = |r, m| Message::PlayFrom(r, m, None);
+        let qpage = |k, id| item(icon::LISTPLUS, "Add to queue", pf(format!("{k}:{id}"), 2));
+        let radio = |k, id: &str| {
+            let msg = pf(format!("similar:{id}"), 4);
             item(icon::RADIO, format!("Go to {k} radio"), msg)
         };
         let goto = |k, g, id: &str| {
@@ -280,7 +273,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 ]);
                 if let [song] = songs.as_slice() {
                     let info = with(App::open_modal, (song.id.clone(), modal::SONG));
-                    items.extend([None, radio("song", song.id.clone())]);
+                    items.extend([None, radio("song", &song.id)]);
                     items.extend(goto("artist", icon::USER, &song.artist_id));
                     items.extend(goto("album", icon::ALBUM, &song.album_id));
                     let rate = submenu(icon::STAR, "Rate", RATE);
@@ -291,7 +284,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 let st = pairs! { icon::SAVE => "Add to Your Library", icon::SAVED => "Remove from Your Library" };
                 items.extend([star(ALBUM, &a.id, a.starred, st), qpage("album", &a.id)]);
                 if !a.artist_id.is_empty() {
-                    items.push(radio("artist", a.artist_id.clone()));
+                    items.push(radio("artist", &a.artist_id));
                     items.extend(goto("artist", icon::USER, &a.artist_id));
                 }
                 let add = submenu(icon::PLUS, "Add to playlist", PLAYLISTS);
@@ -300,7 +293,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
             MenuKind::Artist(a) => {
                 let st = [(icon::USERPLUS, "Follow"), (icon::X, "Unfollow")];
                 let follow = star(ARTIST, &a.id, a.starred, st);
-                items.extend([follow, radio("artist", a.id.clone()), pin("artist", &a.id)]);
+                items.extend([follow, radio("artist", &a.id), pin("artist", &a.id)]);
             }
             MenuKind::Playlist(p) => {
                 items.extend([qpage("playlist", &p.id), None]);
@@ -327,12 +320,10 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
     }
     let is_user = matches!(menu.kind, MenuKind::User);
     let signs = |g: Option<char>, s| 28.0 * (u8::from(s > MAIN) + u8::from(g.is_some())) as f32;
-    let width = |e: &Entry| {
-        let (g, l, _, s) = e.as_ref()?;
-        Some(theme::width(l, 14.0, Medium) + 37.0 + signs(*g, *s))
-    };
-    let least = either(is_user, 328.0, 250.0);
-    let width = items.iter().filter_map(width).fold(least, f32::max);
+    let least = either(is_user, 328.0f32, 250.0);
+    let width = items.iter().flatten().fold(least, |w, (g, l, _, s)| {
+        w.max(theme::width(l, 14.0, Medium) + 37.0 + signs(*g, *s))
+    });
     let width = width.min(360.0);
     let find = (level == PLAYLISTS).then(|| {
         let set_f = |f: String| act(move |a| a.menu.iter_mut().for_each(|m| m.find.clone_from(&f)));

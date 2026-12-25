@@ -129,7 +129,8 @@ pub(super) fn page<'a>(
     let view = (playable && has_table).then(|| {
         let (compact, list) = ((icon::COMPACT, "Compact"), (icon::LIST, "List"));
         let (glyph, label) = either(app.cfg.settings.compact, compact, list);
-        let order = ORDER[usize::from(app.playlist_sort & SORT_KEY)];
+        let key = usize::from(app.playlist_sort & SORT_KEY);
+        let order = ORDER.split(',').nth(key).expect("order");
         let label = either(app.route.starts_with("playlist:"), order, label);
         let label = either(app.main_w() < 600.0, "", label);
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
@@ -177,7 +178,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let (a, _) = data.downcast_ref::<AlbumPage>()?;
             let art = cover_r(app, &a.cover, LARGE, size, 4.0);
             let heart = heart_btn(app, ALBUM, &a.id, a.starred, 32.0);
-            tools.extend([heart, dots(format!("album:{}", a.id)), horizontal().into()]);
+            tools.extend([heart, dots(key.into()), horizontal().into()]);
             let mut names: Vec<_> = a.artists.iter().map(|a| (&*a.id, &*a.name)).collect();
             if names.is_empty() {
                 names.push((&a.artist_id, &a.artist));
@@ -210,8 +211,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
                 let open = |m| tool_btn(icon(icon::SEARCH, 20.0), m).into();
                 find_box(app, "Search in playlist", "plfind", 220.0, open)
             });
-            let menu = dots(format!("playlist:{}", p.id));
-            tools.extend([menu, horizontal().into(), find.into()]);
+            tools.extend([dots(key.into()), horizontal().into(), find.into()]);
             let art = cover_r(app, &p.cover, LARGE, size, 4.0);
             let (meta, color) = (owner_line(app, &p.owner, rest), head_color(app, &p.cover));
             (kind, art, meta, color, playable, p.song_count as usize)
@@ -256,8 +256,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         let part = (app.main_w() - 2.0 * PAD - 80.0 - columns.0[3]) / 7.0;
         (columns.0[0], columns.0[1]) = (4.0 * part, both - 4.0 * part);
     }
-    let (liked, own) = (route == "liked", own_playlist(app));
-    let edits = app.owns_playlist(key);
+    let (liked, own, edits) = (route == "liked", own_playlist(app), app.owns_playlist(key));
     let loaded = liked || app.pages.cache.contains_key(key);
     let is_new = edits && own.is_some_and(|(p, s)| s.is_empty() && p.song_count == 0);
     let tool = |glyph, label, on, message| {
@@ -310,8 +309,8 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let year = year.as_ref().map(|y| format!("{y} ")).unwrap_or_default();
             sub(format!("\u{2117} {year}{}", a.labels.join(", ")), 12.0)
         });
-        let notes = down![2; day.or(year).map(|d| sub(d, 14.0)), label]
-            .padding(Padding::from([0.0, PAD]).top(9));
+        let notes = down![2; day.or(year).map(|d| sub(d, 14.0)), label];
+        let notes = notes.padding(Padding::from([0.0, PAD]).top(9));
         let page = app.data::<ArtistPage>(&format!("artist:{}", a.artist_id));
         let artist = page.map_or("", |(artist, _)| &*artist.name);
         let albums = page.into_iter().flat_map(|(_, albums)| albums);
