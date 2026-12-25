@@ -684,3 +684,74 @@ fn a_new_index_keeps_the_selection_in_a_sorted_playlist() {
     assert_eq!(rows(&a, MIX), "abb");
     assert_eq!(a.selection.at, Some((MIX.into(), 0)));
 }
+
+#[tokio::test]
+async fn home_loads_recent_and_frequent_while_the_disk_index_loads() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        log.lock().expect("log").push(line.clone());
+        let id = match line.as_str() {
+            l if l.contains("_sort=play_date") => "rec",
+            l if l.contains("_sort=play_count") => "freq",
+            l if l.contains("_sort=recently_added") => "new",
+            l if l.contains("_sort=random") => "rnd",
+            _ => "other",
+        };
+        ("200 OK", json!([{"id": id}]).to_string())
+    });
+    let mut a = server_app(url.clone(), true);
+    a.pages.home_wait = Some(false);
+    put(
+        &mut a,
+        "home",
+        [albums(0..1), albums(5..6), albums(1..2), albums(6..7)],
+    );
+    a.pages.mark_stale("home");
+    let home_task = a.request("home", 0);
+    assert_eq!(a.pages.home_wait, Some(true));
+    drain(&mut a, home_task, |_| false).await;
+    {
+        let log = asked.lock().expect("log");
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(log.iter().any(|l| l.contains("_sort=play_date")));
+        assert!(log.iter().any(|l| l.contains("_sort=play_count")));
+    }
+    let home = a.data::<Home>("home").expect("home");
+    assert_eq!(
+        [
+            &*home[0][0].id,
+            &*home[1][0].id,
+            &*home[2][0].id,
+            &*home[3][0].id
+        ],
+        ["rec", "5", "freq", "6"]
+    );
+    let _ = a.set_catalog(catalog(albums(10..15), vec![]).expect("index"));
+    let home = a.data::<Home>("home").expect("home");
+    assert_eq!(&*home[0][0].id, "rec");
+    assert_eq!(home[1].len(), 5);
+    assert_eq!(&*home[2][0].id, "freq");
+    assert_eq!(home[3].len(), 5);
+
+    asked.lock().expect("log").clear();
+    let mut b = server_app(url, true);
+    b.pages.home_wait = Some(false);
+    let partial = b.request("home", 0);
+    let rest = b.load_home_rest();
+    drain(&mut b, rest, |_| false).await;
+    assert!(b.pages.home_rest.is_some());
+    drain(&mut b, partial, |_| false).await;
+    let home = b.data::<Home>("home").expect("home");
+    assert_eq!(
+        [
+            &*home[0][0].id,
+            &*home[1][0].id,
+            &*home[2][0].id,
+            &*home[3][0].id
+        ],
+        ["rec", "new", "freq", "rnd"]
+    );
+    assert_eq!(asked.lock().expect("log").len(), 4);
+}

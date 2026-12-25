@@ -155,50 +155,76 @@ pub(super) fn clear_colors() {
     *COLORS.lock().expect("color lock") = Default::default();
 }
 
+fn cached_color(file: &Path, id: &str) -> Option<Color> {
+    let mut colors = COLORS.lock().expect("color lock");
+    if colors.0 != file {
+        *colors = (file.to_path_buf(), read_colors(file));
+    }
+    colors.1.get(id).copied()
+}
+
+fn save_color(file: &Path, id: &str, color: Color) {
+    let mut colors = COLORS.lock().expect("color lock");
+    if colors.0 != file {
+        *colors = (file.to_path_buf(), read_colors(file));
+    }
+    if colors.1.insert(id.to_string(), color).is_some() {
+        return;
+    }
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let [r, g, b, _] = color.into_rgba8();
+    let line = format!("{id} {r:02x}{g:02x}{b:02x}\n");
+    let mut options = std::fs::File::options();
+    let file = options.create(true).append(true).open(file);
+    let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+}
+
+async fn decode_one(
+    s: Session,
+    colors_file: PathBuf,
+    (key, raw): Loaded<Bytes>,
+) -> Loaded<Decoded> {
+    static DECODE: Semaphore = Semaphore::const_new(4);
+    let _permit = DECODE
+        .acquire()
+        .await
+        .expect("the decode semaphore is open");
+    off(move || {
+        let (id, size) = &key;
+        let known = cached_color(&colors_file, id);
+        let cover = raw.and_then(|raw| {
+            decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
+                for size in SIZES {
+                    let _ = std::fs::remove_file(s.cover_file(id, size));
+                }
+            })
+        });
+        if known.is_none()
+            && let Ok((Some(color), ..)) = &cover
+        {
+            save_color(&colors_file, id, *color);
+        }
+        (key, cover)
+    })
+    .await
+}
+
 async fn decode_all(s: &Session, files: Vec<Loaded<Bytes>>) -> Images {
-    static ONE: Semaphore = Semaphore::const_new(1);
+    use iced::futures::{StreamExt, stream};
     if files.is_empty() {
         return Vec::new();
     }
-    let _one = ONE.acquire().await.expect("the decode semaphore is open");
-    let s = s.clone();
-    off(move || {
-        let file = s.cover_file("", 0).with_file_name("colors");
-        let mut colors = COLORS.lock().expect("color lock");
-        if colors.0 != file {
-            *colors = (file.clone(), read_colors(&file));
-        }
-        let mut added = String::new();
-        let decode = |(key, raw): Loaded<Bytes>| {
-            let (id, size) = &key;
-            let color = colors.1.get(id).copied();
-            let cover = raw.and_then(|raw| {
-                decode(raw, id, *size, color, &s.cover_file(id, *size)).inspect_err(|_| {
-                    for size in SIZES {
-                        let _ = std::fs::remove_file(s.cover_file(id, size));
-                    }
-                })
-            });
-            if let Ok((Some(color), ..)) = &cover
-                && colors.1.insert(id.clone(), *color).is_none()
-            {
-                let [r, g, b, _] = color.into_rgba8();
-                added += &format!("{id} {r:02x}{g:02x}{b:02x}\n");
-            }
-            (key, cover)
-        };
-        let covers = files.into_iter().map(decode).collect();
-        if !added.is_empty() {
-            if let Some(parent) = file.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let mut options = std::fs::File::options();
-            let file = options.create(true).append(true).open(&file);
-            let _ = file.and_then(|mut f| std::io::Write::write_all(&mut f, added.as_bytes()));
-        }
-        covers
-    })
-    .await
+    let colors_file = s.cover_file("", 0).with_file_name("colors");
+    if files.len() == 1 {
+        let item = files.into_iter().next().expect("one cover");
+        return vec![decode_one(s.clone(), colors_file, item).await];
+    }
+    let jobs = files
+        .into_iter()
+        .map(|item| decode_one(s.clone(), colors_file.clone(), item));
+    stream::iter(jobs).buffer_unordered(4).collect().await
 }
 
 async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
@@ -273,11 +299,21 @@ impl App {
         let (s, catalog) = (self.session.clone()?, self.catalog.as_ref()?);
         let (disk, data) = (s.clone(), catalog.data.clone());
         let missing = off(move || {
+            let dir = crate::api::cache_dir("covers").join(&disk.server.id);
+            let suffix = format!("-{}", crate::api::THUMB);
+            let mut seen: HashSet<String> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| name.ends_with(&suffix))
+                .collect();
             let (artists, albums, _) = &*data;
             let artists = artists.iter().map(|a| &a.cover);
             let covers = artists.chain(albums.iter().map(|a| &a.cover));
-            let on_disk = |id: &str| disk.cover_file(id, crate::api::THUMB).exists();
-            let missing = covers.filter(|id| !id.is_empty() && !on_disk(id));
+            let missing = covers.filter(|id| {
+                !id.is_empty() && seen.insert(crate::api::cover_name(id, crate::api::THUMB))
+            });
             missing.cloned().collect::<Vec<_>>()
         });
         let load = async move {

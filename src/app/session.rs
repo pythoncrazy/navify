@@ -224,7 +224,7 @@ impl App {
         self.reset_queue();
         clear!(recent, sleep, listening, edits, pages, warm);
         self.covers.visible.lock().expect("cover set").clear();
-        clear!(covers, catalog, index_due, prefetch, home_wait, renewal);
+        clear!(covers, catalog, index_due, prefetch, renewal);
         (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
         clear!(
             route, history, scrolls, panel, full, search, selection, hover

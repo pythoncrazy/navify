@@ -13,9 +13,9 @@ use super::{Session, net_err, off, send};
 
 impl Session {
     pub fn cover_file(&self, key: &str, size: u32) -> PathBuf {
-        let name = cover_id(key).replace([':', '/', '\\', '#'], "_");
-        let dir = cache_dir("covers").join(&self.server.id);
-        dir.join(format!("{name}-{size}"))
+        cache_dir("covers")
+            .join(&self.server.id)
+            .join(cover_name(key, size))
     }
 
     pub async fn cover(&self, key: &str, size: u32) -> Result<Bytes> {
@@ -113,6 +113,11 @@ pub fn crop(key: &str) -> Option<(f32, &str)> {
     let (tenths, id) = key.strip_prefix('b')?.split_once(':')?;
     let tenths: f32 = tenths.parse().ok()?;
     (tenths.is_finite() && tenths > 0.0).then_some((tenths, id))
+}
+
+pub(crate) fn cover_name(key: &str, size: u32) -> String {
+    let name = cover_id(key).replace([':', '/', '\\', '#'], "_");
+    format!("{name}-{size}")
 }
 
 fn cover_id(key: &str) -> &str {

@@ -251,7 +251,7 @@ impl App {
         self.perform(read, move |a, songs| match songs {
             _ if turn != a.lyrics.turn => None,
             Some(songs) => a.lyrics_ready(songs),
-            None => a.lyrics_step(turn, None, 0, 0),
+            None => a.lyrics_step(turn, None, 0, 0, 0),
         })
     }
 
@@ -271,6 +271,7 @@ impl App {
         out: Option<BufWriter<File>>,
         start: usize,
         songs: usize,
+        total: usize,
     ) -> Effect {
         if turn != self.lyrics.turn {
             return None;
@@ -281,8 +282,16 @@ impl App {
         };
         let part = crate::api::cache_dir("lyrics").with_extension(format!("part{turn}"));
         let file = part.clone();
+        let batch = if start > 0 && total > start {
+            (total - start).div_ceil(LYRICS_PAGE).min(4)
+        } else {
+            1
+        };
         let load = move |s: Session| async move {
-            let (lines, rows, total) = s.lyrics_page(start, LYRICS_PAGE).await?;
+            let pages = iced::futures::future::try_join_all(
+                (0..batch).map(|i| s.lyrics_page(start + i * LYRICS_PAGE, LYRICS_PAGE)),
+            )
+            .await?;
             let write = move || {
                 let mut out = match out {
                     Some(out) => out,
@@ -293,15 +302,25 @@ impl App {
                         out
                     }
                 };
-                lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
-                std::io::Result::Ok((out, rows, total, lines.len()))
+                let (mut rows, mut total, mut found, mut more) = (0, total, 0, true);
+                for (lines, count, page_total) in pages {
+                    lines.iter().try_for_each(|line| writeln!(out, "{line}"))?;
+                    rows += count;
+                    found += lines.len();
+                    total = total.max(page_total);
+                    if count < LYRICS_PAGE {
+                        more = false;
+                        break;
+                    }
+                }
+                std::io::Result::Ok((out, rows, total, found, more))
             };
             anyhow::Ok(off(write).await?)
         };
         let sent = Instant::now();
         self.ask(load, move |a, result| {
             let remove = |part| Task::future(off(move || std::fs::remove_file(part))).discard();
-            let (out, rows, total, found) = match result {
+            let (out, rows, total, found, more) = match result {
                 _ if turn != a.lyrics.turn => return Some(remove(part)),
                 Ok(step) => step,
                 Err(e) => {
@@ -315,9 +334,9 @@ impl App {
                 }
             };
             let (start, songs) = (start + rows, songs + found);
-            if rows == LYRICS_PAGE {
+            if more && (total == 0 || start < total) {
                 a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
-                return a.lyrics_step(turn, Some(out), start, songs);
+                return a.lyrics_step(turn, Some(out), start, songs, total);
             }
             let path = crate::api::cache_dir("lyrics");
             let finish = move || {

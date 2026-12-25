@@ -718,3 +718,46 @@ async fn a_whole_lyric_line_comes_before_an_earlier_pair() {
         search_lyrics(&c.data, &c.songs_by_id, "head", "hold on", || true).expect("hits");
     assert_eq!((shown[0].time, shown[0].copy), (Some(3.0), 0));
 }
+
+#[tokio::test]
+async fn lyrics_load_fetches_pages_after_the_first_in_parallel() {
+    let _disk = DISK.lock().await;
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let log = starts.clone();
+    let total = 1200usize;
+    let url = serve_bytes(move |head| {
+        let start: usize = head
+            .split("_start=")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        let end: usize = head
+            .split("_end=")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(start);
+        log.lock().expect("log").push(start);
+        let rows: Vec<Value> = (start..end.min(total))
+            .map(|i| {
+                let lyr = json!([{"line": [{"value": format!("word{i}")}]}]).to_string();
+                json!({"id": format!("s{i}"), "lyrics": lyr})
+            })
+            .collect();
+        (
+            "200 OK\r\nX-Total-Count: 1200",
+            "application/json",
+            serde_json::to_vec(&rows).expect("json"),
+        )
+    });
+    let all_songs: Vec<Song> = (0..total).map(|i| song(&format!("s{i}"))).collect();
+    let mut a = lyrics_app(url, "P\n\n", all_songs);
+    let _ = std::fs::remove_file(crate::api::cache_dir("lyrics"));
+    let t = a.load_lyrics();
+    drain_all(&mut a, t, |a| a.lyrics.status.contains("ready")).await;
+    assert_eq!(a.lyrics.status, "The lyrics of 1200 songs are ready.");
+    let mut got = starts.lock().expect("log").clone();
+    got.sort_unstable();
+    assert_eq!(got, vec![0, 500, 1000]);
+}

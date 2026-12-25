@@ -143,6 +143,24 @@ async fn the_window_shows_when_the_tray_host_stops() {
     assert!(!a.hidden && !a.tray_host);
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn start_minimized_waits_for_the_tray_host_reply() {
+    let mut a = App::default();
+    a.cfg.settings.tray = true;
+    (a.window.id, a.window.stays, a.window.start_min, a.hidden) =
+        (Some(window::Id::unique()), true, true, true);
+    let _ = a.tray_host_changed(true);
+    assert!(a.tray_host && a.hidden && a.window.in_tray && !a.window.start_min);
+
+    let mut b = App::default();
+    b.cfg.settings.tray = true;
+    (b.window.id, b.window.stays, b.window.start_min, b.hidden) =
+        (Some(window::Id::unique()), true, true, true);
+    let _ = b.tray_host_changed(false);
+    assert!(!b.tray_host && b.hidden && !b.window.in_tray && !b.window.start_min);
+}
+
 #[test]
 fn a_late_window_event_cannot_change_a_new_window() {
     let mut a = App::default();
