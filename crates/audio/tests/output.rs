@@ -41,6 +41,8 @@ fn the_sound_has_no_gap_after_the_output_opens_again() {
         ..Default::default()
     };
     player.play(track, 0.0);
+    let started = player.wait_started();
+    assert!(rt.block_on(started) && player.started());
     let end = async {
         loop {
             match events.recv().await {

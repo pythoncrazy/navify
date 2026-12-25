@@ -46,6 +46,7 @@ pub struct Engine {
     pub shared: Arc<Shared>,
     pub io: Io,
     pub turns: watch::Receiver<Turn>,
+    pub started: watch::Sender<(u64, bool)>,
     pub turn: Turn,
     pub device: Device,
     pub mixer: Mixer,
@@ -126,6 +127,7 @@ impl Engine {
                 self.shared.set_pos(source.pos(), self.device.written);
             }
         }
+        let before = self.device.written;
         let mut chunk = [0.0; CHUNK * 2];
         while self.mixer.current.is_some() && ring.slots() >= chunk.len() && !stopped() {
             let fade = self.shared.crossfade.get();
@@ -142,6 +144,11 @@ impl Engine {
             let pos = self.mixer.latest().map(Source::pos);
             self.marks.push_back(Mark(self.device.written, pos, event));
         }
+        if (self.device.written > before || self.mixer.current.is_some())
+            && self.started.borrow().0 < self.turn.play
+        {
+            self.started.send_replace((self.turn.play, true));
+        }
     }
 
     fn current_play(&self) -> Option<u64> {
@@ -151,6 +158,9 @@ impl Engine {
 
     fn emit(&self, event: Event) {
         if let Some(play) = self.current_play() {
+            if matches!(event, Event::Error(_)) && self.started.borrow().0 < play {
+                self.started.send_replace((play, false));
+            }
             let _ = self.events.send((play, event));
         }
     }

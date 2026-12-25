@@ -175,7 +175,10 @@ impl Remote {
             || head.starts_with(b"OggS")
             || head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
         let mut buffer = self.net.buffer();
-        let Some(len) = buffer.len.filter(|&len| reads_end && len > 2 * TAIL) else {
+        let Some(len) = buffer
+            .len
+            .filter(|&len| reads_end && len > 2 * TAIL && buffer.end() < len)
+        else {
             return;
         };
         buffer.tail = Some(Vec::new());

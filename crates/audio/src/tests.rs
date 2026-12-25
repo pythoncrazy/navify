@@ -379,6 +379,7 @@ type EngineRig = (
 fn make_engine(io: Io) -> EngineRig {
     let ((commands, rx), (events, event_rx)) = (channel(), unbounded_channel());
     let (turns, turn_rx) = watch::channel(Turn::default());
+    let (started, _) = watch::channel((0, false));
     let shared = Arc::new(Shared::default());
     let (turn, device, mixer, paused, marks) = Default::default();
     let (s, e) = (
@@ -389,6 +390,7 @@ fn make_engine(io: Io) -> EngineRig {
             shared,
             io,
             turns: turn_rx,
+            started,
             turn,
             device,
             mixer,
@@ -1139,4 +1141,90 @@ fn report_drops_previous_after_the_transition_mark() {
     shared.heard.store(10_000, Relaxed);
     engine.report();
     assert!(engine.mixer.previous.is_none());
+}
+
+#[test]
+fn a_flac_seektable_ignores_placeholder_points() {
+    let mut file = b"fLaC\0\0\0\x22".to_vec();
+    let mut info = [0u8; 34];
+    info[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
+    info[10..18]
+        .copy_from_slice(&((48_000u64 << 44) | (1 << 41) | (15 << 36) | 384_000).to_be_bytes());
+    file.extend(info);
+    file.extend([0x83, 0, 0, 36]);
+    file.extend(u64::MAX.to_be_bytes());
+    file.extend(1_000u64.to_be_bytes());
+    file.extend(0u16.to_be_bytes());
+    file.extend(192_000u64.to_be_bytes());
+    file.extend(50_000u64.to_be_bytes());
+    file.extend(4_096u16.to_be_bytes());
+    let start = file.len() as u64;
+    let total = start + 100_000;
+    file.extend([255, 248, 26, 24, 0, 80, 0, 0, 0, 0, 0, 0, 141, 86]);
+    file.resize(total as usize, 0);
+    let net = Net::new(AHEAD);
+    let mut buffer = net.buffer();
+    (buffer.data, buffer.len, buffer.eof) = (file, Some(total), true);
+    drop(buffer);
+    let http = reader(net, 0);
+    let stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
+    let demux = Box::new(
+        symphonia::default::formats::FlacReader::try_new(stream, Default::default())
+            .expect("a FLAC reader"),
+    );
+    let flac = Flac::new(http, demux).expect("a FLAC seeker");
+    assert_eq!(
+        flac.points,
+        vec![
+            (start, 0.0),
+            (start + 50_000, 192_000.0),
+            (total, 384_000.0)
+        ]
+    );
+}
+
+#[test]
+fn a_buffered_ogg_stream_skips_the_tail_request() {
+    let (file, _) = opus_with_large_tags();
+    let len = file.len() as u64;
+    let (url, ranges) = range_log(file.clone());
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let net = Net::new(AHEAD);
+    let mut buffer = net.buffer();
+    (buffer.data, buffer.len) = (file, Some(len));
+    drop(buffer);
+    let remote = Remote {
+        net,
+        http: io.1,
+        url: url.parse().expect("url"),
+    };
+    let mut tasks = JoinSet::new();
+    remote.fetch_tail(b"OggS", &mut tasks);
+    rt.block_on(async { while tasks.join_next().await.is_some() {} });
+    assert!(ranges.lock().expect("log").is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_or_replaced_play_does_not_report_started() {
+    let url = common::proxy(|_| {
+        thread::sleep(Duration::from_millis(50));
+        (
+            "500 Internal Server Error\r\nConnection: close".into(),
+            Vec::new(),
+        )
+    });
+    let (player, mut events) = Player::new(Handle::current(), common::client());
+    player.play(song(url.clone()), 0.0);
+    let replaced = player.wait_started();
+    player.play(song(url), 0.0);
+    let failed = player.wait_started();
+    assert!(!replaced.await);
+    assert!(!failed.await);
+    assert!(!player.started());
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .expect("an error event");
+    assert!(matches!(event, Some((_, Event::Error(_)))));
+    player.shutdown().await;
 }

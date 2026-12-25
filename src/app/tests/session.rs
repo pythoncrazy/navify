@@ -137,7 +137,7 @@ fn a_user_name_in_another_case_owns_its_playlists() {
 
 #[tokio::test]
 async fn log_out_clears_the_play_state() {
-    let mut a = player_app();
+    let mut a = test_app();
     let mut songs = songs("abc");
     for song in &mut songs {
         (song.duration, song.play_count) = (0.5, 4);
