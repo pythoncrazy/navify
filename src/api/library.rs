@@ -141,7 +141,7 @@ impl Session {
             let role = [("role", "albumartist")];
             return self.nd_list("artist", "name", (start, count), &role).await;
         }
-        let all = self.grouped_artists("getArtists", "/artists/index").await?;
+        let all = self.grouped_artists("getArtists", "artists").await?;
         let total = all.len();
         Ok((all.into_iter().skip(start).take(count).collect(), total))
     }
@@ -290,12 +290,12 @@ impl Session {
     }
 
     pub async fn indexes(&self) -> Result<Vec<Artist>> {
-        self.grouped_artists("getIndexes", "/indexes/index").await
+        pooled(self.grouped_artists("getIndexes", "indexes")).await
     }
 
     pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
         let (q, path) = (json!({"id": id}), ["directory", "child"]);
-        let (mut folder, songs) = self.list("getMusicDirectory", q, path).await?;
+        let (mut folder, songs) = pooled(self.list("getMusicDirectory", q, path)).await?;
         Ok((parse(folder["name"].take())?, songs))
     }
 

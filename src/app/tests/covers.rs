@@ -646,3 +646,35 @@ async fn parallel_cover_decodes_write_each_new_color_once() {
         .collect();
     assert_eq!(lines.len(), keys.len(), "{lines:?}");
 }
+
+#[tokio::test]
+async fn small_row_covers_reuse_192px_disk_thumbnails_without_reencoding() {
+    let _disk = DISK.lock().await;
+    let s = Session::new(Server {
+        id: "reuse-192".into(),
+        url: "http://127.0.0.1:9".into(),
+        ..Default::default()
+    });
+    let dir = crate::api::cache_dir("covers").join("reuse-192");
+    let _ = std::fs::remove_dir_all(&dir);
+    let img = RgbImage::from_fn(192, 192, |x, y| Rgb([x as u8, y as u8, 80]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, ImageFormat::Jpeg).expect("a JPEG");
+    let file_192 = s.cover_file("al1#h", crate::api::THUMB);
+    let file_128 = s.cover_file("al1#h", 128);
+    config::write(&file_192, jpeg.get_ref(), false).expect("192px file");
+    let mut a = App {
+        session: Some(s),
+        ..Default::default()
+    };
+    let load = a.want_covers(&[("al1#h".into(), 128)]);
+    drain_all(&mut a, load, |a| a.covers.want.is_empty()).await;
+    assert!(a.covers.get("al1#h", 128).is_some());
+    assert!(a.covers.get("al1#h", 192).is_some());
+    assert!(
+        !file_128.exists(),
+        "should not re-encode and write a 128px copy"
+    );
+    assert!(a.want_covers(&[("al1#h".into(), 128)]).is_none());
+    assert!(a.want_covers(&[("al1#h".into(), 192)]).is_none());
+}

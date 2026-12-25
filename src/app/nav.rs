@@ -2,6 +2,7 @@ use super::*;
 
 const HOVER_DELAY: f32 = 0.15;
 const SEARCH_DELAY: f32 = 0.12;
+const LYRICS_DELAY: f32 = 0.06;
 
 #[derive(Default)]
 pub(super) struct Warm {
@@ -162,7 +163,11 @@ impl App {
             return top;
         }
         let key = format!("search:{query}");
-        let known = self.catalog.is_some() || self.data::<Trio>(&key).is_some();
+        let lyrics_scan = i == 0
+            && self.search.tab == LYRICS_TAB
+            && self.catalog.is_some()
+            && self.data::<LyricHits>(&format!("words:{query}")).is_none();
+        let known = (self.catalog.is_some() || self.data::<Trio>(&key).is_some()) && !lyrics_scan;
         let wait = !submit && !query.is_empty() && !known;
         let run = move |a: &mut App| {
             let (finder, quick) = (a.search.songs.as_ref(), a.search.quick.as_ref());
@@ -176,7 +181,8 @@ impl App {
         let Some(session) = self.session.as_ref().filter(|_| wait) else {
             return batch![top, run(self)];
         };
-        let delay = later(SEARCH_DELAY, reply(session.guard(), run));
+        let secs = either(lyrics_scan, LYRICS_DELAY, SEARCH_DELAY);
+        let delay = later(secs, reply(session.guard(), run));
         batch![top, stoppable(delay, &mut self.search.stop[i])]
     }
 

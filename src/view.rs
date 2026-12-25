@@ -239,24 +239,30 @@ pub fn artist_links<'a>(
     (size, weight, color): (f32, Weight, Color),
 ) -> Row<'a, Message> {
     let w = |s: &str| theme::width(s, size, weight);
-    let mut line = Row::new();
-    for (n, (id, name)) in artists.into_iter().enumerate() {
-        let gap = either(n == 0, "", gap);
-        let left = w(gap);
-        let letter = name.chars().next().map_or(0, char::len_utf8);
-        if *room < left + w(name).min(w(&name[..letter]) + w("\u{2026}")) {
+    let (mut line, mut gap_w) = (Row::new(), None);
+    for (n, (id, raw)) in artists.into_iter().enumerate() {
+        let left = match n {
+            0 => 0.0,
+            _ => *gap_w.get_or_insert_with(|| w(gap)),
+        };
+        if *room <= left {
             break;
         }
         let name: Cow<str> = match n {
-            0 => name.into(),
-            _ => format!("{gap}{name}").into(),
+            0 => raw.into(),
+            _ => format!("{gap}{raw}").into(),
         };
-        let right = w(&name).min(*room);
-        let name = ell(name, *room, size, weight);
+        let (label, right) = theme::ell_fit(name, *room, size, weight);
+        if right >= *room {
+            let letter = raw.chars().next().map_or(0, char::len_utf8);
+            if *room < left + w(raw).min(w(&raw[..letter]) + w("\u{2026}")) {
+                break;
+            }
+        }
         line = line.push(if id.is_empty() {
-            name.color(color).into()
+            label.color(color).into()
         } else {
-            let link = link_btn(name, color, go("artist", id));
+            let link = link_btn(label, color, go("artist", id));
             theme::underline(link, left, right - left, size)
         });
         *room -= right;

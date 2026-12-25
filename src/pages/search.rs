@@ -181,30 +181,96 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let body: El = match app.search.tab {
         LYRICS_TAB => {
             let words = &format!("words:{find}");
-            match app.data::<LyricHits>(words) {
+            let page = app.page(words);
+            match page.and_then(|p| p.downcast_ref::<LyricHits>()) {
                 Some((found, shown)) if !found.is_empty() => {
+                    let page = page.expect("lyric page");
                     let columns = columns(app, true, false, found, 0);
-                    let left = 32.0 + columns.number + either(app.row_h() < COMPACT_ROW, 0.0, 52.0);
-                    let word = |(w, hit): &(String, bool)| {
-                        let font = theme::figtree(either(*hit, Medium, Normal));
-                        let word = span::<(), _>(format!("{w} ")).font(font);
-                        word.color(either(*hit, TEXT, SUB))
-                    };
-                    let rows = found.iter().zip(shown).enumerate().map(|(n, (song, hit))| {
-                        let lyric = rich_text(hit.words.iter().map(word).collect::<Vec<_>>());
+                    let compact = app.row_h() < COMPACT_ROW;
+                    let left = 32.0 + columns.number + either(compact, 0.0, 52.0);
+                    let text_w = (app.main_w() - 2.0 * PAD - left - 18.0).max(1.0);
+                    let opts = (text_w.to_bits(), compact);
+                    let layout = App::page_index(
+                        page,
+                        &app.pages.lyric_layout,
+                        |&s| s == opts,
+                        || {
+                            let (mut tops, mut runs) = (
+                                Vec::with_capacity(shown.len() + 1),
+                                Vec::with_capacity(shown.len()),
+                            );
+                            let (mut y, row_h) = (0.0f32, app.row_h());
+                            for hit in shown {
+                                tops.push(y);
+                                let (mut merged, mut plain) =
+                                    (Vec::<(String, bool)>::new(), String::new());
+                                for (w, on) in &hit.words {
+                                    if !plain.is_empty() {
+                                        plain.push(' ');
+                                    }
+                                    plain.push_str(w);
+                                    if let Some(last) = merged.last_mut().filter(|(_, p)| *p == *on)
+                                    {
+                                        last.0.push_str(w);
+                                        last.0.push(' ');
+                                    } else {
+                                        merged.push((format!("{w} "), *on));
+                                    }
+                                }
+                                y += row_h
+                                    + theme::wrapped_lines(&plain, text_w, 14.0, Normal) as f32
+                                        * 19.6
+                                    + 10.0;
+                                runs.push(merged);
+                            }
+                            tops.push(y);
+                            (opts, crate::app::LyricLayout { tops, runs })
+                        },
+                    );
+                    let ((offset, view), count) = (app.list_window(list_y(app)), found.len());
+                    let mut first = layout
+                        .tops
+                        .partition_point(|&y| y < offset)
+                        .saturating_sub(4);
+                    let mut end =
+                        (layout.tops.partition_point(|&y| y < offset + view) + 3).min(count);
+                    if app.selection.is_in(words)
+                        && let Some((_, row)) = &app.selection.at
+                    {
+                        let row = (*row).min(count - 1);
+                        (first, end) = (first.min(row), end.max(row + 1));
+                    }
+                    first = first.min(end);
+                    let rows = (first..end).map(|n| {
+                        let song = &found[n];
+                        let spans = layout.runs[n].iter().map(|(text, hit)| {
+                            let font = theme::figtree(either(*hit, Medium, Normal));
+                            span::<(), _>(text.clone())
+                                .font(font)
+                                .color(either(*hit, TEXT, SUB))
+                        });
+                        let lyric = rich_text(spans.collect::<Vec<_>>())
+                            .size(14)
+                            .line_height(1.4);
                         let (key, lyrics) = (words.to_string(), format!("lyrics:{}", song.id));
                         let jump = task(move |a| a.play_line(&key, n, true));
                         let load = task(move |a| a.request(&lyrics, 0));
-                        let lyric = mouse_area(lyric.size(14).line_height(1.4));
-                        let lyric = lyric.on_press(jump).on_enter(load);
+                        let lyric = mouse_area(lyric).on_press(jump).on_enter(load);
                         let lyric = lyric.interaction(iced::mouse::Interaction::Pointer);
                         let lyric =
                             container(lyric).padding(padding::left(left).right(18).bottom(10));
                         let row = down![0; track(app, song, (n, n + 1), words, columns), lyric];
-                        container(row).id(LYRIC_ROW).into()
+                        container(row).id(format!("{LYRIC_ROW}#{n}")).into()
                     });
-                    let rows = Column::with_children(rows).padding([0.0, PAD]);
-                    down![0; table_head(app, columns, 16.0), rows].into()
+                    let top_gap = Space::new().height(layout.tops[first]);
+                    let bot_gap =
+                        Space::new().height((layout.tops[count] - layout.tops[end]).max(0.0));
+                    let list = wrap(
+                        down![0; top_gap].extend(rows).push(bot_gap),
+                        Mode::Rows(first),
+                    );
+                    down![0; table_head(app, columns, 16.0), container(list).padding([0.0, PAD])]
+                        .into()
                 }
                 Some(_) => note("No lyrics contain these words.", 16.0, [0.0, PAD]),
                 None => note(&app.lyrics.status, 16.0, [0.0, PAD]),

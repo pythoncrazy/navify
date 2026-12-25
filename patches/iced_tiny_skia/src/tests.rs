@@ -496,3 +496,36 @@ fn fast_resize_reuses_scaled_copy_and_settled_frame_matches_full_redraw() {
     assert!(!fresh.draw(&make(80.0), Transformation::IDENTITY, &mut expected.as_mut(), screen, false));
     assert!(settled == expected, "settled frame matches full bilinear redraw");
 }
+
+#[test]
+fn trim_cache_retains_small_offscreen_thumbnails_and_bounds_memory() {
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(120.0, 120.0));
+    let mut pipeline = crate::raster::Pipeline::default();
+    let mut frame = Pixmap::new(120, 120).expect("frame");
+    let make = |v: u8, side: f32| {
+        let rgba = [v, 80, 40, 255].repeat(128 * 128);
+        let handle = crate::core::image::Handle::from_rgba(128, 128, rgba);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(side, side));
+        crate::graphics::Image::Raster {
+            image: crate::core::Image::new(handle),
+            bounds,
+            clip_bounds: bounds,
+        }
+    };
+    let small = make(10, 40.0);
+    let large = make(20, 100.0);
+    let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut frame.as_mut(), screen, false);
+    let _ = pipeline.draw(&large, Transformation::IDENTITY, &mut frame.as_mut(), screen, false);
+    pipeline.trim_cache(std::iter::empty());
+    let mut again = Pixmap::new(120, 120).expect("again");
+    let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut again.as_mut(), screen, false);
+    assert_eq!(again.pixels()[0].alpha(), 255);
+    for i in 0..100u8 {
+        let thumb = make(i.wrapping_add(30), 64.0);
+        let _ = pipeline.draw(&thumb, Transformation::IDENTITY, &mut frame.as_mut(), screen, false);
+        pipeline.trim_cache(std::iter::empty());
+    }
+    let mut check = Pixmap::new(120, 120).expect("check");
+    let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut check.as_mut(), screen, false);
+    assert_eq!(check.pixels()[0].alpha(), 255);
+}

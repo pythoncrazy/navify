@@ -162,14 +162,31 @@ pub(crate) fn by_text<'a, T>(
     mut order: Vec<u32>,
     field: impl Fn(&'a T) -> (&'a str, bool),
 ) -> Vec<u32> {
-    let mut text = Vec::new();
-    let mut ends = Vec::with_capacity(rows.len() + 1);
-    ends.push(0u32);
+    let mut text = Vec::with_capacity(rows.len().saturating_mul(16).min(1 << 20));
+    let mut spans = Vec::with_capacity(rows.len());
     let marks = '\u{300}'..='\u{36f}';
+    let mut prev: Option<(*const u8, usize, bool, u32, u32)> = None;
     for (field, articles) in rows.iter().map(field) {
+        if let Some((ptr, len, art, s, e)) = prev
+            && ptr == field.as_ptr()
+            && len == field.len()
+            && art == articles
+        {
+            spans.push((s, e));
+            continue;
+        }
         let start = text.len();
         if field.is_ascii() {
-            text.extend(field.bytes().map(|byte| byte.to_ascii_lowercase()));
+            let slice = if articles
+                && let Some(space) = field.as_bytes().iter().position(|&b| b == b' ')
+                && ARTICLES.split(' ').any(|a| {
+                    a.len() == space && field.as_bytes()[..space].eq_ignore_ascii_case(a.as_bytes())
+                }) {
+                &field[space + 1..]
+            } else {
+                field
+            };
+            text.extend(slice.bytes().map(|byte| byte.to_ascii_lowercase()));
         } else {
             let chars = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(field.chars());
             let chars = chars.filter(|c| !marks.contains(c));
@@ -183,17 +200,23 @@ pub(crate) fn by_text<'a, T>(
                 };
                 text.extend(plain.bytes());
             }
+            if articles
+                && let Some(space) = text[start..].iter().position(|&byte| byte == b' ')
+                && let word = &text[start..start + space]
+                && ARTICLES.split(' ').any(|a| a.as_bytes() == word)
+            {
+                text.drain(start..=start + space);
+            }
         }
-        if articles
-            && let Some(space) = text[start..].iter().position(|&byte| byte == b' ')
-            && let word = &text[start..start + space]
-            && ARTICLES.split(' ').any(|a| a.as_bytes() == word)
-        {
-            text.drain(start..=start + space);
-        }
-        ends.push(u32::try_from(text.len()).expect("catalog key size"));
+        let s = u32::try_from(start).expect("catalog key size");
+        let e = u32::try_from(text.len()).expect("catalog key size");
+        prev = Some((field.as_ptr(), field.len(), articles, s, e));
+        spans.push((s, e));
     }
-    let key = |i: u32| &text[ends[i as usize] as usize..ends[i as usize + 1] as usize];
+    let key = |i: u32| {
+        let (s, e) = spans[i as usize];
+        &text[s as usize..e as usize]
+    };
     order.sort_by(|&a, &b| key(a).cmp(key(b)));
     order
 }
@@ -284,23 +307,25 @@ impl App {
         self.pages.home_wait = Some(false);
         let server = s.server.id.clone();
         let read = move || {
-            let read = || read_snapshot::<Trio>("index", &server, INDEX_VERSION);
-            let mut index = crate::api::POOL.sync_scope(Default::default(), read)?;
+            let (mut index, legacy) = read_index(&server, INDEX_VERSION)?;
             let (artists, albums, songs) = &mut index.data;
             artists.shrink_to_fit();
             albums.shrink_to_fit();
             songs.shrink_to_fit();
             crate::api::trim();
-            Some(Catalog::new(index.scan, index.data))
+            Some((Catalog::new(index.scan, index.data), legacy))
         };
-        let set = |a: &mut App, catalog: Option<Catalog>| {
+        let set = |a: &mut App, loaded: Option<(Catalog, bool)>| {
             let need_rest = a.pages.home_wait.take() == Some(true);
-            let pages = catalog.map(|catalog| a.set_catalog(catalog));
+            let upgrade = loaded.as_ref().and_then(|(c, legacy)| {
+                legacy.then(|| a.save_index(INDEX_VERSION, c.marks.clone(), c.data.clone()))
+            });
+            let pages = loaded.map(|(catalog, _)| a.set_catalog(catalog));
             let native = a.session.as_ref().is_some_and(|s| s.server.native);
             let rest = (pages.is_none() && need_rest && a.catalog.is_none() && native)
                 .then(|| a.load_home_rest())
                 .flatten();
-            batch![pages, rest, a.check_index()]
+            batch![pages, rest, a.check_index(), upgrade.flatten()]
         };
         self.perform(off(read), set)
     }
@@ -352,7 +377,7 @@ impl App {
             Ok(catalog) => {
                 let pages = catalog.and_then(|catalog: Catalog| {
                     let (marks, data) = (catalog.marks.clone(), catalog.data.clone());
-                    let save = a.save_snapshot("index", INDEX_VERSION, marks, || data);
+                    let save = a.save_index(INDEX_VERSION, marks, data);
                     batch![a.set_catalog(catalog), save]
                 });
                 let lyrics = a.cfg.settings.lyrics_search.then(|| a.load_lyrics());

@@ -91,7 +91,7 @@ impl Session {
             |start, count| json!({"query": "", "songCount": count, "songOffset": start, "artistCount": 0, "albumCount": 0}),
             |s: &Song| &s.id,
         );
-        let artists = self.grouped_artists("getArtists", "/artists/index");
+        let artists = self.grouped_artists("getArtists", "artists");
         pooled(async { tokio::try_join!(artists, albums, songs) }).await
     }
 
@@ -126,8 +126,10 @@ impl Session {
         }
     }
 
-    pub(super) async fn grouped_artists(&self, method: &str, ptr: &str) -> Result<Vec<Artist>> {
-        let groups: Vec<Group> = self.get(method, (), ptr).await?;
+    pub(super) async fn grouped_artists(&self, method: &str, root: &str) -> Result<Vec<Artist>> {
+        let (_, groups) = self
+            .list::<Group>(method, Value::Null, [root, "index"])
+            .await?;
         Ok(groups.into_iter().flat_map(|group| group.artist).collect())
     }
 }

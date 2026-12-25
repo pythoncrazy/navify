@@ -21,6 +21,8 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 // image size, so a layout decodes no pixels for images off the screen.
 const AGE: u64 = 30;
 const CIRCLE: u32 = u32::MAX;
+const SMALL_PX: u32 = 64 * 64;
+const SMALL_BUDGET: usize = 512 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
@@ -177,21 +179,47 @@ impl Pipeline {
             })
             .collect();
         let Cache { entries, frame } = self.cache.get_mut();
+        let mut offscreen: Vec<(u64, Id, usize)> = Vec::new();
+        let mut small_bytes = 0usize;
         entries.retain(|id, (seen, entry)| {
             let visible = shown.contains(id);
             if visible {
                 *seen = *frame;
             }
+            let keep = *seen + AGE > *frame;
             if let Some(entry) = entry {
                 if !visible {
-                    entry.scaled.clear();
+                    entry
+                        .scaled
+                        .retain(|&((w, h, _), ..)| keep && w.saturating_mul(h) <= SMALL_PX);
+                    let bytes: usize = entry
+                        .scaled
+                        .iter()
+                        .map(|(_, p, _)| p.data().len())
+                        .sum();
+                    if bytes > 0 {
+                        small_bytes += bytes;
+                        offscreen.push((*seen, *id, bytes));
+                    }
                 }
                 if !std::mem::take(&mut entry.keep) {
                     entry.pixels = None;
                 }
             }
-            *seen + AGE > *frame
+            keep
         });
+        if small_bytes > SMALL_BUDGET {
+            offscreen.sort_unstable_by_key(|&(seen, ..)| seen);
+            for (_, id, bytes) in offscreen {
+                if small_bytes <= SMALL_BUDGET {
+                    break;
+                }
+                if let Some((_, Some(entry))) = entries.get_mut(&id) {
+                    entry.scaled.clear();
+                }
+                small_bytes = small_bytes.saturating_sub(bytes);
+            }
+        }
         *frame += 1;
     }
 }
