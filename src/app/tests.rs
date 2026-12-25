@@ -23,6 +23,7 @@ mod layout;
 mod library;
 mod lyrics;
 mod network;
+mod pixels;
 mod playback;
 mod playlists;
 mod queue;
@@ -31,6 +32,7 @@ mod search;
 mod selection;
 mod session;
 mod settings;
+mod unit;
 mod window_state;
 
 const MIX: &str = "playlist:p";

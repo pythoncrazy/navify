@@ -4,10 +4,9 @@ use hashbrown::{DefaultHashBuilder, HashMap};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
-use iced::widget::button::Status;
-use iced::widget::{Button, Container, Row, Space, Text, button, container, text};
-use iced::widget::{slider, text_input};
-use iced::{Background, Border, Color, Element, Font, Length, Padding, Theme, color};
+use iced::widget::{Button, Container, Row, Space, Text, button, container, slider, text};
+use iced::widget::{button::Status, text_input};
+use iced::{Background, Color, Element, Font, Length, Padding, Theme, border, color};
 
 use crate::app::Message;
 
@@ -142,11 +141,10 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
 }
 
 fn bisect(steps: u32, range: (f32, f32), raise: impl Fn(f32) -> bool) -> (f32, f32) {
-    let step = |(low, high), _| match (low + high) / 2.0 {
-        middle if raise(middle) => (middle, high),
-        middle => (low, middle),
-    };
-    (0..steps).fold(range, step)
+    (0..steps).fold(range, |(lo, hi), _| {
+        let mid = (lo + hi) / 2.0;
+        either(raise(mid), (mid, hi), (lo, mid))
+    })
 }
 
 pub fn limit(c: Color, y: f32) -> Color {
@@ -188,9 +186,8 @@ pub fn filled<'a>(c: char, size: f32) -> Text<'a> {
 }
 
 pub fn saved<'a>(on: bool, size: f32) -> Text<'a> {
-    let save = either(on, icon::SAVED, icon::SAVE);
-    let big = either(on, icon::SAVED_BIG, icon::SAVE_BIG);
-    icon(either(size > 16.0, big, save), size).color_maybe(on.then_some(ACCENT))
+    let g = [[icon::SAVE, icon::SAVED], [icon::SAVE_BIG, icon::SAVED_BIG]];
+    icon(g[usize::from(size > 16.0)][usize::from(on)], size).color_maybe(on.then_some(ACCENT))
 }
 
 macro_rules! icons {
@@ -203,33 +200,31 @@ pub mod fill {
 
 pub mod icon {
     icons! {
-        SHUFFLE '\u{f000}'  REPEAT '\u{f003}'  REPEAT1 '\u{f004}'  SAVE '\u{f017}'
-        SAVED '\u{f01f}'  HOME '\u{f00e}'  SEARCH '\u{f010}'  FULL '\u{f00c}'
-        DEVICE '\u{f007}'  LAPTOP '\u{e1d8}'  WINDOW '\u{f00d}'  LIBRARY '\u{f015}'
-        SIDE '\u{e12a}'  EXTERNAL '\u{e5a4}'  PIN '\u{e259}'  QUEUE '\u{e2e0}'
-        EQ '\u{e55a}'  LYRICS '\u{f005}'  VOL2 '\u{f008}'  VOL1 '\u{f009}'  MUTE '\u{f00a}'
-        PLAY '\u{f01d}'  PLUS '\u{f016}'  SETTINGS '\u{e154}'  MUSIC '\u{e122}'
-        ALBUM '\u{e494}'  RADIO '\u{e142}'  LEFT '\u{f013}'  RIGHT '\u{f014}'  X '\u{e1b2}'
-        CHECK '\u{e06c}'  DOTS '\u{f01c}'  CLOCK '\u{f01b}'  LISTPLUS '\u{e23f}'
-        USER '\u{e19f}'  USERPLUS '\u{e1a2}'  STAR '\u{e176}'  FOLDER '\u{e0d7}'
-        PENCIL '\u{e1f9}'  LIST '\u{f01a}'  GRID '\u{e0ff}'  GRID9 '\u{e3b1}'
-        DOWN '\u{e06d}'  INFO '\u{e0f9}'  GLOBE '\u{e0e8}'  LOCK '\u{e10b}'
-        MINUS '\u{e07e}'  COMPACT '\u{e115}'  ARROW_DOWN '\u{e042}'  ARROW_UP '\u{e04a}'
-        BROWSE '\u{f011}'  PAUSE '\u{f01e}'  PREV '\u{f001}'  NEXT '\u{f002}'
-        HOME_ON '\u{f00f}'  BROWSE_ON '\u{f012}'  SAVE_BIG '\u{f018}'  SAVED_BIG '\u{f020}'
-        SHUFFLE_BIG '\u{f019}'  LINES '\u{f006}'  CARET_RIGHT '\u{f021}'
+        SHUFFLE '\u{f000}' REPEAT '\u{f003}' REPEAT1 '\u{f004}' SAVE '\u{f017}' SAVED '\u{f01f}'
+        HOME '\u{f00e}' SEARCH '\u{f010}' FULL '\u{f00c}' DEVICE '\u{f007}' LAPTOP '\u{e1d8}'
+        WINDOW '\u{f00d}' LIBRARY '\u{f015}' SIDE '\u{e12a}' EXTERNAL '\u{e5a4}' PIN '\u{e259}'
+        QUEUE '\u{e2e0}' EQ '\u{e55a}' LYRICS '\u{f005}' VOL2 '\u{f008}' VOL1 '\u{f009}'
+        MUTE '\u{f00a}' PLAY '\u{f01d}' PLUS '\u{f016}' SETTINGS '\u{e154}' MUSIC '\u{e122}'
+        ALBUM '\u{e494}' RADIO '\u{e142}' LEFT '\u{f013}' RIGHT '\u{f014}' X '\u{e1b2}'
+        CHECK '\u{e06c}' DOTS '\u{f01c}' CLOCK '\u{f01b}' LISTPLUS '\u{e23f}' USER '\u{e19f}'
+        USERPLUS '\u{e1a2}' STAR '\u{e176}' FOLDER '\u{e0d7}' PENCIL '\u{e1f9}' LIST '\u{f01a}'
+        GRID '\u{e0ff}' GRID9 '\u{e3b1}' DOWN '\u{e06d}' INFO '\u{e0f9}' GLOBE '\u{e0e8}'
+        LOCK '\u{e10b}' MINUS '\u{e07e}' COMPACT '\u{e115}' ARROW_DOWN '\u{e042}'
+        ARROW_UP '\u{e04a}' BROWSE '\u{f011}' PAUSE '\u{f01e}' PREV '\u{f001}' NEXT '\u{f002}'
+        HOME_ON '\u{f00f}' BROWSE_ON '\u{f012}' SAVE_BIG '\u{f018}' SAVED_BIG '\u{f020}'
+        SHUFFLE_BIG '\u{f019}' LINES '\u{f006}' CARET_RIGHT '\u{f021}'
     }
 }
 
 #[derive(Clone, Copy)]
-struct Glyph(f32, u32);
+pub(crate) struct Glyph(f32, u32);
 
-const MEMO: usize = 1024;
+pub(crate) const MEMO: usize = 1024;
 
 type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
-fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
+pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     if content.is_empty() {
         thread_local!(static EMPTY: Rc<[Glyph]> = Rc::from([]));
         return EMPTY.with(Rc::clone);
@@ -238,10 +233,9 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         let (mut out, mut right) = (Vec::<Glyph>::with_capacity(iter.len()), 0.0);
         for (end, w) in iter {
             right += w;
-            let end = end as u32;
-            match out.last_mut().filter(|g| g.1 == end) {
+            match out.last_mut().filter(|g| g.1 == end as u32) {
                 Some(last) => last.0 = right,
-                None => out.push(Glyph(right, end)),
+                None => out.push(Glyph(right, end as u32)),
             }
         }
         out.into()
@@ -327,34 +321,28 @@ pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -
     }
 }
 
-pub fn ell_fit<'a>(
-    text: impl Into<Cow<'a, str>>,
-    max: f32,
-    size: f32,
-    weight: Weight,
-) -> (Text<'a>, f32) {
+pub fn ell_fit<'a>(s: impl Into<Cow<'a, str>>, max: f32, size: f32, w: Weight) -> (Text<'a>, f32) {
     const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
-    let mut content = text.into();
+    let mut content = s.into();
     if content.contains(BREAKS) {
         content = content.replace(BREAKS, " ").into();
     }
-    let glyphs = glyphs(&content, size, weight);
+    let glyphs = glyphs(&content, size, w);
     let full = glyphs.last().map_or(0.0, |g| g.0);
     if full > max {
-        let room = max - width("\u{2026}", size, weight);
-        let mut end = glyphs.partition_point(|g| g.0 <= room);
+        let mut end = glyphs.partition_point(|g| g.0 <= max - width("\u{2026}", size, w));
         let cut_at = |n: usize| {
             let cut = n.checked_sub(1).map_or(0, |i| glyphs[i].1 as usize);
             format!("{}\u{2026}", content[..cut].trim_end())
         };
         let mut shown = cut_at(end);
-        while !content.is_ascii() && end > 0 && width(&shown, size, weight) > max {
+        while !content.is_ascii() && end > 0 && width(&shown, size, w) > max {
             end -= 1;
             shown = cut_at(end);
         }
         content = shown.into();
     }
-    let label = txt(content, size).font(figtree(weight));
+    let label = txt(content, size).font(figtree(w));
     (label.wrapping(text::Wrapping::None), full.min(max))
 }
 
@@ -378,7 +366,7 @@ pub fn btn(shades: Shades, text: Shades, radius: f32) -> impl Fn(&Theme, Status)
     move |_, status| {
         let n = usize::from(status == Status::Hovered) + 2 * usize::from(status == Status::Pressed);
         let mut style = button::Style::default().with_background(shades[n]);
-        (style.text_color, style.border) = (text[n], Border::default().rounded(radius));
+        (style.text_color, style.border) = (text[n], border::rounded(radius));
         style
     }
 }
@@ -455,7 +443,7 @@ pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: impl Into<Option<Message>
     let style = |theme: &Theme, status| {
         let edge = either(status == Status::Active, FIELD, TEXT);
         let mut style = link(TEXT)(theme, status);
-        style.border = Border::default().color(edge).width(1).rounded(500);
+        style.border = border::rounded(500).color(edge).width(1);
         style
     };
     press(label, [7.0, PILL_X], style, message)
@@ -488,13 +476,22 @@ pub fn chips_wrap_h(labels: &[&str], room: f32) -> f32 {
     (lines - 1.0) * (CHIP_H + CHIP_GAP)
 }
 
-pub fn fill(
-    background: impl Into<Background>,
-    radius: impl Into<iced::border::Radius>,
+pub fn bordered(
+    bg: impl Into<Background>,
+    r: impl Into<border::Radius>,
+    color: Color,
+    width: f32,
 ) -> impl Fn(&Theme) -> container::Style {
-    let style = container::Style::default().background(background);
-    let border = Border::default().rounded(radius);
-    move |_| style.border(border)
+    let edge = border::rounded(r).color(color).width(width);
+    let style = container::Style::default().background(bg).border(edge);
+    move |_| style
+}
+
+pub fn fill(
+    bg: impl Into<Background>,
+    r: impl Into<border::Radius>,
+) -> impl Fn(&Theme) -> container::Style {
+    bordered(bg, r, CLEAR, 0.0)
 }
 
 pub fn gradient(angle: f32, start: Color, end: Color) -> Linear {
@@ -519,7 +516,7 @@ pub fn input(
     move |theme, status| {
         let focused = matches!(status, text_input::Status::Focused { .. });
         let lit = usize::from(focused || status == text_input::Status::Hovered);
-        let border = Border::default().color(edge[lit]).rounded(r);
+        let border = border::rounded(r).color(edge[lit]);
         let mut s = text_input::default(theme, status);
         s.border = border.width(w[usize::from(focused)]);
         (s.background, s.selection) = (bg[lit].into(), tint(0.3));
@@ -543,19 +540,4 @@ pub fn switch<'a>(on: bool, message: Message) -> Btn<'a> {
     let knob = container(block(20, 20, TEXT, 10.0)).padding(2);
     let style = btn([idle, hover, hover], [TEXT; 3], 12.0);
     press(knob.width(42).align_x(side), 0, style, message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn glyphs_cache_hits_previous_generation_across_rollover() {
-        let first = glyphs("rollover-sentinel", 14.0, Weight::Normal);
-        for i in 0..MEMO {
-            let _ = glyphs(&format!("fill-{i}"), 14.0, Weight::Normal);
-        }
-        let after = glyphs("rollover-sentinel", 14.0, Weight::Normal);
-        assert!(Rc::ptr_eq(&first, &after));
-    }
 }

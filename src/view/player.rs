@@ -11,18 +11,13 @@ fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message
     tip(square(content, 32.0, style, message), label, Top)
 }
 
-pub(super) fn player_bar(app: &App) -> El<'_> {
+pub(crate) fn player_bar(app: &App) -> El<'_> {
     let room = (app.view_size().0 - 16.0) * 0.3 - 8.0;
     let song = app.current_song();
     let info = song.filter(|_| !app.full).map(|song| {
         let width = (room - 112.0).max(80.0);
-        let on = app.star_state(SONG, &song.id).unwrap_or(song.starred);
-        let like = song.url.is_empty().then(|| {
-            let label = either(on, "Remove from Liked Songs", "Add to Liked Songs");
-            let args = (song.id.clone(), !on);
-            let msg = with(|a, (id, on)| a.set_starred(SONG, vec![id], on), args);
-            bar_btn(theme::saved(on, 16.0), false, label, msg)
-        });
+        let ok = song.url.is_empty();
+        let like = ok.then(|| star_btn(app, SONG, &song.id, song.starred, 16.0));
         let art = cover(app, &song.cover, 56.0, false);
         let open = app.side() == panel::PLAYING;
         let cover_tip = either(open, "Hide Now Playing view", "Show Now Playing view");

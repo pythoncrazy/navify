@@ -68,10 +68,9 @@ pub struct Net(Mutex<Buffer>, Notify, Notify);
 
 impl Net {
     pub fn new(ahead: u64) -> Arc<Net> {
-        let net = Arc::<Net>::default();
-        net.buffer().ahead = ahead;
-        net.buffer().refill_below = AHEAD;
-        net
+        let mut b = Buffer::default();
+        (b.ahead, b.refill_below) = (ahead, AHEAD);
+        Arc::new(Net(Mutex::new(b), Notify::new(), Notify::new()))
     }
 
     pub fn buffer(&self) -> MutexGuard<'_, Buffer> {
@@ -110,10 +109,9 @@ pub fn content_range(response: &Response) -> Option<(Range<u64>, u64)> {
 }
 
 pub fn reusable(response: &Response) -> bool {
-    let values = response.headers().get_all(CONNECTION).iter();
-    let mut options = values.flat_map(|value| value.to_str().unwrap_or_default().split(','));
-    response.version() == Version::HTTP_11
-        && !options.any(|option| option.trim().eq_ignore_ascii_case("close"))
+    let vals = response.headers().get_all(CONNECTION).iter();
+    let mut opts = vals.flat_map(|v| v.to_str().unwrap_or_default().split(','));
+    response.version() == Version::HTTP_11 && !opts.any(|o| o.trim().eq_ignore_ascii_case("close"))
 }
 
 #[derive(Clone)]
@@ -170,12 +168,11 @@ impl Remote {
         let reads_end = atom(0).is_some_and(late_moov)
             || head.starts_with(b"OggS")
             || head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
-        let mut buffer = self.net.buffer();
-        let len = buffer
-            .len
-            .filter(|&l| reads_end && l > 2 * TAIL && buffer.end() < l);
-        let Some(len) = len else { return };
-        buffer.tail = Some(Vec::new());
+        let mut b = self.net.buffer();
+        let Some(len) = b.len.filter(|&l| reads_end && l > 2 * TAIL && b.end() < l) else {
+            return;
+        };
+        b.tail = Some(Vec::new());
         let remote = self.clone();
         tasks.spawn(async move {
             let (start, mut tail) = (len.saturating_sub(TAIL), None);
@@ -314,25 +311,24 @@ pub struct Http {
 
 impl Read for Http {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        let pos = self.pos;
         let mut buffer = self.net.buffer();
-        if out.is_empty() || buffer.len.is_some_and(|len| pos >= len) {
+        if out.is_empty() || buffer.len.is_some_and(|len| self.pos >= len) {
             return Ok(0);
         }
         let tail_start = buffer.len.unwrap_or(0).saturating_sub(TAIL);
         loop {
             let b = &mut *buffer;
-            let at_tail = pos >= tail_start && !(b.start..b.end()).contains(&pos);
+            let at_tail = self.pos >= tail_start && !(b.start..b.end()).contains(&self.pos);
             let (start, data, in_tail) = match &b.tail {
                 Some(tail) if at_tail => (tail_start, tail, true),
                 _ => (b.start, &b.data, false),
             };
-            b.wanted = if in_tail { b.wanted } else { pos };
-            let ready = data.get(pos.wrapping_sub(start) as usize..);
+            b.wanted = if in_tail { b.wanted } else { self.pos };
+            let ready = data.get(self.pos.wrapping_sub(start) as usize..);
             if let Some(mut ready) = ready.filter(|data| !data.is_empty()) {
                 let n = ready.read(out)?;
                 let end = b.end();
-                if !in_tail && end - pos < b.ahead / 2 && b.len.is_none_or(|l| end < l) {
+                if !in_tail && end - self.pos < b.ahead / 2 && b.len.is_none_or(|l| end < l) {
                     self.net.2.notify_one();
                 }
                 self.pos += n as u64;
@@ -340,14 +336,14 @@ impl Read for Http {
             }
             match (&b.error, b.len, b.eof) {
                 (Some(e), _, _) => return Err(std::io::Error::other(e.clone())),
-                (None, None, _) if pos < b.start => return Err(ErrorKind::Unsupported.into()),
+                (None, None, _) if self.pos < b.start => return Err(ErrorKind::Unsupported.into()),
                 (None, _, true) => return Ok(0),
                 _ => {}
             }
             if !in_tail {
                 let est = b.byte_rate * b.latency + (64 << 10) as f64;
                 let near = if b.byte_rate > 0.0 { est } else { 16384.0 };
-                b.jump |= b.len.is_some() && pos.wrapping_sub(b.end()) as f64 > near;
+                b.jump |= b.len.is_some() && self.pos.wrapping_sub(b.end()) as f64 > near;
                 self.net.2.notify_one();
             }
             drop(buffer);

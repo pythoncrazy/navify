@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::pool::{pooled, round_cover, shared_list, text};
+use super::pool::{pooled, shared_list};
 
 pub type Id = Arc<str>;
 
@@ -14,12 +14,13 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 macro_rules! models {
-    ($($(#[$meta:meta])* pub struct $name:ident {
+    ($($(#[$meta:meta])* pub struct $name:ident $(($de:ident))? {
         $(pub $field:ident: $kind:ty $([$attr:meta])? $(=> $read:literal)?,)*
     })*) => {
-        $(#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+        $(#[derive(Clone, Debug, Default, Serialize)]
+        $(#[derive($de)] #[serde(default)])?
         $(#[$meta])*
-        #[serde(default, rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase")]
         pub struct $name {
             $($(#[serde($attr)])? $(#[serde(deserialize_with = $read)])?
             #[serde(skip_serializing_if = "is_default")]
@@ -30,7 +31,7 @@ macro_rules! models {
 
 models! {
     #[derive(Copy, PartialEq)]
-    pub struct Rg {
+    pub struct Rg(Deserialize) {
         pub track_gain: Option<f32> [alias = "rgTrackGain"],
         pub album_gain: Option<f32> [alias = "rgAlbumGain"],
         pub track_peak: Option<f32> [alias = "rgTrackPeak"],
@@ -38,23 +39,23 @@ models! {
     }
 
     #[derive(PartialEq)]
-    pub struct Genre {
+    pub struct Genre(Deserialize) {
         pub name: String [alias = "value"],
     }
 
     #[derive(PartialEq, Eq, Hash)]
     pub struct Artist {
-        pub id: Id => "pooled",
-        pub name: Arc<str> => "pooled",
-        pub cover: Arc<str> => "round_cover",
+        pub id: Id,
+        pub name: Arc<str>,
+        pub cover: Arc<str>,
         pub album_count: u32,
         pub song_count: u32,
         pub play_count: u32,
         pub starred: bool,
-        pub music_brainz_id: String [alias = "mbzArtistId"],
+        pub music_brainz_id: String,
     }
 
-    pub struct Album {
+    pub struct Album(Deserialize) {
         pub id: Id => "pooled",
         pub name: Arc<str> => "pooled",
         pub artist: Arc<str> [alias = "albumArtist"] => "pooled",
@@ -77,36 +78,36 @@ models! {
     }
 
     pub struct Song {
-        pub id: Id => "text",
-        pub title: Box<str> => "text",
-        pub track: u32 [alias = "trackNumber"],
+        pub id: Id,
+        pub title: Box<str>,
+        pub track: u32,
         pub disc: u32 [rename = "discNumber"],
         pub duration: f32,
-        pub album: Arc<str> => "pooled",
-        pub album_id: Arc<str> => "pooled",
-        pub artist: Arc<str> => "pooled",
-        pub artist_id: Id => "pooled",
-        pub genre: Arc<str> => "pooled",
+        pub album: Arc<str>,
+        pub album_id: Arc<str>,
+        pub artist: Arc<str>,
+        pub artist_id: Id,
+        pub genre: Arc<str>,
         pub year: u32,
-        pub sampling_rate: u32 [alias = "sampleRate"],
+        pub sampling_rate: u32,
         pub bit_rate: u32,
-        pub suffix: Arc<str> => "pooled",
+        pub suffix: Arc<str>,
         pub play_count: u32,
-        pub user_rating: u8 [alias = "rating"],
+        pub user_rating: u8,
         pub starred: bool,
         pub starred_at: Box<str>,
-        pub created: Box<str> [alias = "createdAt"],
-        pub cover: Arc<str> => "pooled",
+        pub created: Box<str>,
+        pub cover: Arc<str>,
         pub is_dir: bool,
         pub explicit: bool,
-        pub artists: Arc<[Artist]> => "shared_list",
-        pub url: Box<str> [alias = "streamUrl"],
+        pub artists: Arc<[Artist]>,
+        pub url: Box<str>,
         pub rg: Rg [flatten],
     }
 
     #[derive(PartialEq)]
-    pub struct Playlist {
-        pub id: Id => "text",
+    pub struct Playlist(Deserialize) {
+        pub id: Id,
         pub name: String,
         pub comment: String,
         pub owner: String [alias = "ownerName"],
@@ -118,12 +119,12 @@ models! {
         pub rules: Value,
     }
 
-    pub struct Info {
+    pub struct Info(Deserialize) {
         pub biography: String,
         pub similar: Vec<Artist> [rename = "similarArtist"],
     }
 
-    pub struct Lyrics {
+    pub struct Lyrics(Deserialize) {
         pub synced: bool,
         pub offset: i64,
         pub lines: Vec<(Option<u64>, String)> [rename = "line"],
@@ -141,11 +142,9 @@ impl Artist {
 
 impl Album {
     pub(crate) fn by(&self, id: &str) -> bool {
-        let artists = match self.album_artists.is_empty() {
-            true => &self.artists,
-            false => &self.album_artists,
-        };
-        self.artist_id.as_ref() == id || artists.iter().any(|a| *a.id == *id)
+        let a = &self.album_artists;
+        let artists = if a.is_empty() { &self.artists } else { a };
+        *self.artist_id == *id || artists.iter().any(|a| *a.id == *id)
     }
 
     pub(crate) fn genre_names(&self) -> impl Iterator<Item = &str> {

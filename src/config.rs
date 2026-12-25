@@ -1,6 +1,5 @@
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{io::ErrorKind, io::Write, path::Path, path::PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -17,25 +16,19 @@ pub struct Config {
 }
 
 fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
-    let mut s = renamed_keys(data)?;
+    let mut s = Settings::deserialize(data)?;
     let keys = s.keys.values_mut();
     keys.filter(|c| crate::app::fixed(c))
         .for_each(String::clear);
     s.check().map(|()| s).map_err(serde::de::Error::custom)
 }
 
-pub(crate) fn renamed_keys<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
-    let mut s = Settings::deserialize(data)?;
-    if let Some(combo) = s.keys.remove("lib_find") {
-        s.keys.entry("library_search".into()).or_insert(combo);
-    }
-    Ok(s)
-}
-
 type Range = std::ops::RangeInclusive<f32>;
 
 macro_rules! settings {
-    ($($field:ident: $ty:ty = $value:expr $(=> $allowed:expr $(=> $name:ident: $cty:ty)?)?),+ $(,)?) => {
+    ($($field:ident: $ty:ty = $value:expr
+        $(=> $allowed:expr $(=> $name:ident: $cty:ty)?)?
+        $(; $oname:ident: $octy:ty = $opts:expr)?),+ $(,)?) => {
         #[derive(Clone, Debug, Serialize, Deserialize)]
         #[serde(default)]
         pub struct Settings { $(pub $field: $ty,)+ }
@@ -45,24 +38,15 @@ macro_rules! settings {
         }
 
         impl Settings {
-            pub(crate) const REPLAYGAIN: [(&str, &str); 3] =
-                [("off", "Off"), ("track", "Track"), ("album", "Album")];
-            pub(crate) const FORMATS: [(&str, &str); 4] =
-                [("", "Original"), ("mp3", "MP3"), ("opus", "Opus"), ("aac", "AAC")];
-            pub(crate) const PLAY_MODES: [(u8, &str); 4] =
-                [(0, "Play now"), (3, "Add next"), (2, "Add to the end"), (1, "Shuffle")];
-            pub(crate) const ALIGNS: [(u8, &str); 3] = [(0, "Left"), (1, "Center"), (2, "Right")];
             pub(crate) const VOLUME: f32 = 0.8;
             $($($(pub(crate) const $name: $cty = $allowed;)?)?)+
+            $($(pub(crate) const $oname: $octy = $opts;)?)+
 
             pub fn check(&self) -> Result<(), &'static str> {
-                let ok = Self::REPLAYGAIN.iter().any(|&(k, _)| k == self.replaygain.as_str())
-                    && Self::FORMATS.iter().any(|&(k, _)| k == self.transcode_format.as_str())
-                    && Self::PLAY_MODES.iter().any(|&(k, _)| k == self.play_mode)
-                    && Self::ALIGNS.iter().any(|&(k, _)| k == self.lyrics_align)
-                    && (280.0..=480.0).contains(&self.panels.0)
+                let ok = (280.0..=480.0).contains(&self.panels.0)
                     && (280.0..=420.0).contains(&self.panels.1)
-                    $($(&& ($allowed).contains(&self.$field))?)+;
+                    $($(&& ($allowed).contains(&self.$field))?)+
+                    $($(&& Self::$oname.iter().any(|(k, _)| *k == self.$field))?)+;
                 ok.then_some(()).ok_or("A value in the settings is out of range.")
             }
         }
@@ -70,11 +54,13 @@ macro_rules! settings {
 }
 
 settings! {
-    replaygain: String = "track".into(),
+    replaygain: String = "track".into();
+        REPLAYGAIN: [(&str, &str); 3] = [("off", "Off"), ("track", "Track"), ("album", "Album")],
     preamp_db: f32 = 0.0 => -15.0..=15.0 => GAIN: Range,
     crossfade_secs: f32 = 0.0 => 0.0..=12.0 => CROSSFADE: Range,
     volume: f32 = Self::VOLUME => 0.0..=1.0,
-    transcode_format: String = String::new(),
+    transcode_format: String = String::new();
+        FORMATS: [(&str, &str); 4] = [("", "Original"), ("mp3", "MP3"), ("opus", "Opus"), ("aac", "AAC")],
     transcode_max_bitrate: u32 = 0 => [0, 320, 256, 192, 128, 96] => BITRATES: [u32; 6],
     queue_sync: bool = true,
     scrobble: bool = true,
@@ -101,7 +87,8 @@ settings! {
     scrobble_secs: f32 = 240.0 => 10.0..=600.0 => SCROBBLE_SECS: Range,
     lyrics_follow: bool = true,
     lyrics_search: bool = false,
-    play_mode: u8 = 0,
+    play_mode: u8 = 0;
+        PLAY_MODES: [(u8, &str); 4] = [(0, "Play now"), (3, "Add next"), (2, "Add to the end"), (1, "Shuffle")],
     ratings: bool = false,
     plays: bool = false,
     start_min: bool = false,
@@ -112,7 +99,7 @@ settings! {
     notify: bool = false,
     awake: bool = false,
     vol_step: f32 = 10.0 => 1.0..=25.0 => VOL_STEP: Range,
-    lyrics_align: u8 = 0,
+    lyrics_align: u8 = 0; ALIGNS: [(u8, &str); 3] = [(0, "Left"), (1, "Center"), (2, "Right")],
     smooth: bool = true,
     hide_album: bool = false,
     hide_added: bool = false,
@@ -159,6 +146,9 @@ fn path() -> PathBuf {
 }
 
 pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = path.parent().expect("a file directory");
     std::fs::create_dir_all(dir)?;
@@ -198,11 +188,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        let (path, bytes) = (path(), serde_json::to_vec_pretty(self)?);
-        if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
-            return Ok(());
-        }
-        Ok(write(&path, &bytes, true)?)
+        Ok(write(&path(), &serde_json::to_vec_pretty(self)?, true)?)
     }
 }
 
@@ -234,20 +220,4 @@ pub fn forget(server_id: &str) -> Result<()> {
         Err(_) | Ok(Err(keyring_core::Error::NoEntry)) => Ok(()),
         Ok(result) => result.context("Could not delete the password."),
     }
-}
-
-#[test]
-fn a_start_removes_old_temporary_config_files() {
-    use std::time::{Duration, SystemTime};
-    let dir = path().parent().expect("a folder").to_path_buf();
-    std::fs::create_dir_all(&dir).expect("a folder");
-    let (old, new) = (dir.join("navify-1-1.tmp"), dir.join("navify-1-2.tmp"));
-    let hours_ago = SystemTime::now() - Duration::from_secs(7200);
-    for (file, age) in [(&old, hours_ago), (&new, SystemTime::now())] {
-        let file = std::fs::File::create(file).expect("a file");
-        file.set_modified(age).expect("a time");
-    }
-    Config::load();
-    assert!(!old.exists() && new.exists());
-    std::fs::remove_file(new).expect("removed");
 }

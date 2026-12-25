@@ -141,14 +141,13 @@ impl App {
         self.set_size(size.width, size.height, None);
         let full = self.full;
         let query = move || {
-            let resize = move |max| {
+            let max = window::is_maximized(id).map(move |max| {
                 task(move |a| {
                     (a.window.newest_size == size).then_some(())?;
                     a.window.resizing = false;
                     a.resized(size.width, size.height, max)
                 })
-            };
-            let max = window::is_maximized(id).map(resize);
+            });
             if !full {
                 return max;
             }
@@ -177,9 +176,8 @@ impl App {
         let hide = either(stays, set_mode(id, Mode::Hidden), window::close(id));
         let keep = move |max| {
             task(move |a| {
-                let next = either(full, a.cfg.settings.maximized, max);
-                (next != a.cfg.settings.maximized).then(|| {
-                    a.cfg.settings.maximized = next;
+                (!full && max != a.cfg.settings.maximized).then(|| {
+                    a.cfg.settings.maximized = max;
                     a.persist()
                 })
             })
@@ -192,7 +190,7 @@ impl App {
     #[cfg(target_os = "linux")]
     pub(crate) fn tray_host_changed(&mut self, on: bool) -> Effect {
         self.tray_host = on;
-        if std::mem::take(&mut self.window.start_min)
+        if take(&mut self.window.start_min)
             && let Some(id) = self.window.id
         {
             return self.minimize_start(id);
@@ -218,10 +216,8 @@ impl App {
     }
 
     pub(super) fn close_window(&mut self) -> Effect {
-        match self.cfg.settings.tray && self.tray_host {
-            true => self.hide(),
-            false => self.quit(),
-        }
+        let tray = self.cfg.settings.tray && self.tray_host;
+        if tray { self.hide() } else { self.quit() }
     }
 
     pub(super) fn quit(&mut self) -> Effect {

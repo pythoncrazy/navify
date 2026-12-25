@@ -1,5 +1,3 @@
-use std::mem::replace;
-
 use tokio::sync::watch;
 
 use super::*;
@@ -119,7 +117,7 @@ impl App {
             self.hover.take_if(|h| h.starts_with("liked#"));
         }
         self.edits.stars[kind].extend(ids.iter().map(|id| (id.clone(), on)));
-        let mut old = std::mem::take(&mut self.edits.star_order[kind]);
+        let mut old = take(&mut self.edits.star_order[kind]);
         let (order, end) = (&mut old, usize::MAX);
         self.edit::<Lib>("lib", |l| {
             l.seen.clear();
@@ -137,12 +135,9 @@ impl App {
     }
 
     pub(crate) fn rating_of(&self, song: &Song) -> u8 {
-        self.edits
-            .ratings
-            .get(&song.id)
-            .copied()
-            .or_else(|| self.catalog.as_ref()?.song(&song.id).map(|s| s.user_rating))
-            .unwrap_or(song.user_rating)
+        let idx = || self.catalog.as_ref()?.song(&song.id).map(|s| s.user_rating);
+        let r = self.edits.ratings.get(&song.id).copied();
+        r.or_else(idx).unwrap_or(song.user_rating)
     }
 
     pub(crate) fn set_rating(&mut self, (id, rating): (Id, u8)) -> Effect {
@@ -217,9 +212,8 @@ impl App {
                 let edit = a.edits.items.get_mut(&key).expect("a pending item");
                 edit.0 -= 1;
                 edit.1 = either(result.is_ok(), Some(to), edit.1);
-                let saved = edit.1;
                 if edit.0 == 0 {
-                    a.edits.items.remove(&key);
+                    let (_, saved, _) = a.edits.items.remove(&key).expect("a pending item");
                     back.extend((saved != Some(to)).then_some((key, saved)));
                 }
             }

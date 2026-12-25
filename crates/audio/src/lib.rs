@@ -11,7 +11,7 @@ use symphonia::core::units::{TimeBase, Timestamp};
 use symphonia::core::{formats::FormatReader, packet::Packet};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 mod decoder;
@@ -102,14 +102,13 @@ pub fn devices() -> Result<Vec<(String, String)>, String> {
     let (mut counts, mut out) = (std::collections::HashMap::new(), Vec::new());
     let host = cpal::default_host();
     for d in host.output_devices().map_err(|e| e.to_string())? {
-        let (id, name) = (d.id().map_err(|e| e.to_string())?, d.to_string());
+        let (id, mut name) = (d.id().map_err(|e| e.to_string())?, d.to_string());
         let n = counts.entry(name.clone()).or_insert(0);
         *n += 1;
-        let label = match *n > 1 {
-            true => format!("{name} ({n})"),
-            false => name,
-        };
-        out.push((id.to_string(), label));
+        if *n > 1 {
+            name = format!("{name} ({n})");
+        }
+        out.push((id.to_string(), name));
     }
     Ok(out)
 }
@@ -163,10 +162,8 @@ impl Player {
             }
             .run()
         });
-        (
-            Player(commands, shared, engine.thread().clone(), turns, started_rx),
-            event_rx,
-        )
+        let player = Player(commands, shared, engine.thread().clone(), turns, started_rx);
+        (player, event_rx)
     }
 
     fn next_play(&self) -> Turn {

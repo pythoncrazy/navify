@@ -210,7 +210,7 @@ async fn a_restart_keeps_the_shuffle_order() {
     let save = a.save();
     let saved = |_: &App| {
         let order = super::read_snapshot::<SavedQueue>("order", "x");
-        order.is_some_and(|o| o.data.order == [2, 4, 0, 1, 3])
+        order.is_some_and(|o| o.order == [2, 4, 0, 1, 3])
     };
     drain(&mut a, save, saved).await;
     (a.queue, a.queue.shuffle) = (Queue::default(), Some(Vec::new()));
@@ -241,7 +241,7 @@ async fn a_restart_keeps_the_source_of_the_queue() {
         let save = a.save();
         let saved = |_: &App| {
             let order = super::read_snapshot::<SavedQueue>("order", "x");
-            order.is_some_and(|o| o.data.page == "songs")
+            order.is_some_and(|o| o.page == "songs")
         };
         drain(&mut a, save, saved).await;
         a.reset_queue();

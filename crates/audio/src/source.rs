@@ -31,10 +31,8 @@ pub struct Source {
 
 impl Source {
     pub fn open(track: Track, io: &Io, at: f32, net: Arc<Net>) -> Result<Source, String> {
-        let (url, opened) = (
-            track.url.clone(),
-            Self::try_open(track, io, at, net.clone()),
-        );
+        let url = track.url.clone();
+        let opened = Self::try_open(track, io, at, net.clone());
         opened.map_err(|e| match (net.buffer().error.clone(), e.downcast_ref()) {
             (Some(failed), _) => failed,
             (None, Some(Error::Unsupported(_))) => "Navify cannot play this audio format.".into(),
@@ -65,15 +63,15 @@ impl Source {
         track.transcoded = no_ranges;
         let mut tasks = JoinSet::new();
         tasks.spawn(remote.clone().fetch(response));
-        let make_http = |t| Http {
+        let mut http = Http {
             net: net.clone(),
             pos: 0,
-            _tasks: Arc::new(t),
+            _tasks: Arc::default(),
         };
         let mut head = Vec::new();
-        make_http(JoinSet::new()).take(64).read_to_end(&mut head)?;
+        http.by_ref().take(64).read_to_end(&mut head)?;
         remote.fetch_tail(&head, &mut tasks);
-        let http = make_http(tasks);
+        (http.pos, http._tasks) = (0, Arc::new(tasks));
         let stream = MediaSourceStream::new(Box::new(http.clone()), Default::default());
         let mut demux: Box<dyn FormatReader> = if head.starts_with(b"OggS") {
             Box::new(Ogg::new(stream)?)
@@ -284,8 +282,7 @@ impl Source {
     fn decode(&mut self, need: usize) -> Res<()> {
         while !self.eof && self.pcm.0.len() - self.pcm.1 < need {
             if self.pcm.1 > 0 {
-                self.pcm.0.drain(..self.pcm.1);
-                self.pcm.1 = 0;
+                self.pcm.0.drain(..take(&mut self.pcm.1));
             }
             let packet = match self.demux.next_packet() {
                 Ok(Some(packet)) if packet.track_id == self.codec.track_id => packet,
@@ -376,8 +373,7 @@ pub fn mp4_edit(buffer: &Buffer, rate: f64, frames: u64) -> Option<(u64, u64)> {
             .find_map(|d| d.windows(len).find(|w| w.starts_with(tag)))
     };
     let (delay, len) = if let Some(itunes) = find(b"iTunSMPB\0\0\0", 80) {
-        let start = itunes.iter().position(|&c| c == b' ')?;
-        let text = std::str::from_utf8(&itunes[start..]).ok()?;
+        let text = std::str::from_utf8(&itunes[itunes.iter().position(|&c| c == b' ')?..]).ok()?;
         let mut words = text.split_whitespace();
         let mut hex = || u64::from_str_radix(words.nth(1)?, 16).ok();
         hex().zip(hex())?

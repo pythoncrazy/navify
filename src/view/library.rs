@@ -139,10 +139,8 @@ fn lib_head(app: &App) -> El<'_> {
     let glyph = either(app.menu_is(&MenuKind::Create), icon::X, icon::PLUS);
     let plus = icon(glyph, 16.0).color(SUB);
     let style = theme::btn([ELEVATED, CHIP, CHIP], [TEXT; 3], 500.0);
-    let (create, collapse) = (
-        with(App::open_menu, MenuKind::Create),
-        act(App::lib_collapse),
-    );
+    let create = with(App::open_menu, MenuKind::Create);
+    let collapse = act(App::lib_collapse);
     if app.library_is_narrow() {
         let expand = icon(icon::LIBRARY, 24.0).center();
         let expand = square(expand, 40.0, theme::link(SUB), collapse);
@@ -174,6 +172,7 @@ fn lib_list(app: &App) -> El<'_> {
         GRID => col_w - 24.0,
         _ => 48.0,
     };
+    let radius = either(size <= 24.0, 2.0, either(size < 100.0, 4.0, 6.0));
     let fits = |filters: &[u8], name| {
         filters.contains(&app.lib_filter)
             && (find.is_empty() || crate::api::fold(name).contains(&find))
@@ -199,10 +198,11 @@ fn lib_list(app: &App) -> El<'_> {
         if route == "liked" {
             let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
             let line = format!("Playlist{DOT}{}", pages::plural(count, "song"));
-            return lib_item(app, (view, size), liked_art(size), name, line, route.into());
+            let art = liked_art_r(size, radius);
+            return lib_item(app, (view, size), art, name, line, route.into());
         }
         let (color, back) = either(route == "songs", (ACCENT, SONGS_BG), (SUB, ELEVATED));
-        let art = art(size, icon(glyph, 0.0).color(color), back);
+        let art = art_r(size, icon(glyph, 0.0).color(color), back, radius);
         lib_item(app, (view, size), art, name, "Library".into(), route.into())
     };
     let total = pins.len() + order.len();

@@ -34,7 +34,7 @@ pub use {panels::*, search::*, settings::*, tracks::*};
 
 type SongsPage = (Vec<Song>, usize);
 
-const PAD: f32 = 24.0;
+pub(crate) const PAD: f32 = 24.0;
 const HEADER_TOP: f32 = 72.0;
 pub const PAGE: f32 = 1955.0;
 const GRID_Y: f32 = 184.0;
@@ -166,21 +166,6 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
     mouse_area(play).on_enter(warm).into()
 }
 
-fn heart_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
-    let on = app.star_state(kind, id).unwrap_or(starred);
-    let args = (kind, id.into(), !on);
-    let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
-    if kind == ARTIST {
-        return pill(either(on, "Following", "Follow"), flip);
-    }
-    let labels = match kind {
-        ALBUM => ["Add to Your Library", "Remove from Your Library"],
-        _ => ["Add to Liked Songs", "Remove from Liked Songs"],
-    };
-    let label = labels[usize::from(on)];
-    tip(tool_btn(theme::saved(on, size), flip), label, Top)
-}
-
 fn dots<'a>(route: String) -> El<'a> {
     let open = menu_below(with(App::library_menu, route), 4.0, 16.0);
     let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0, false);
@@ -235,11 +220,8 @@ fn card<'a>(
     let hot = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, kind == "artist");
-    let style = theme::btn(
-        [either(hot, ELEVATED, CLEAR), ELEVATED, theme::MENU],
-        [TEXT; 3],
-        6.0,
-    );
+    let bg = [either(hot, ELEVATED, CLEAR), ELEVATED, theme::MENU];
+    let style = theme::btn(bg, [TEXT; 3], 6.0);
     let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
     let card = stack![card, rise(app.playing && app.source.page == route, play)];
@@ -248,8 +230,7 @@ fn card<'a>(
         a.hover = Some(format!("card:{key:#x}"));
         a.library_menu(menu_route.clone())
     });
-    let card = mouse_area(card).on_right_press(menu);
-    wrap(card, Mode::Warm(route))
+    wrap(mouse_area(card).on_right_press(menu), Mode::Warm(route))
 }
 
 fn album_card<'a>(app: &'a App, a: &'a Album, line: impl Into<Cow<'a, str>>) -> El<'a> {
@@ -406,25 +387,20 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
     let tile = |(name, id, route): (&'a str, Option<&'a str>, String)| {
         let h = size.height;
         let (text_size, play_size, g) = either(h > 48.0, (16.0, 48.0, 16), (14.0, 32.0, 8));
-        let art = id.map_or_else(
-            || liked_art_r(h, border::left(4.0)),
-            |id| cover_r(app, id, app.bucket(h), h, border::left(4.0)),
-        );
-        let name = ell(
-            name,
-            size.width - h - either(h > 48.0, 76.0, 48.0),
-            text_size,
-            Bold,
-        );
+        let r = border::left(4.0);
+        let w = size.width - h - either(h > 48.0, 76.0, 48.0);
+        let art = match id {
+            Some(id) => cover_r(app, id, app.bucket(h), h, r),
+            None => liked_art_r(h, r),
+        };
         let idle = either(app.menu_on(&route), 0.2, 0.1);
         let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
+        let name = ell(name, w, text_size, Bold);
         let body = press(across![g; art, name], 0, style, Message::Nav(route.clone()));
         let body = body.width(size.width).height(h).clip(true);
         let shown = app.playing && app.source.page == route;
-        let (tag, menu) = (
-            format!("tile:{route}"),
-            with(App::library_menu, route.clone()),
-        );
+        let tag = format!("tile:{route}");
+        let menu = with(App::library_menu, route.clone());
         let play = move |alpha| {
             let play = container(play_btn(app, play_size, &route, alpha));
             play.align_right(Fill).center_y(h).padding([0, 8]).into()

@@ -244,8 +244,7 @@ impl App {
                 return a.rollback(&key, edit.undo, step, format!("change the playlist. {e}"));
             }
             let page = edit.reload.then(|| a.refetch(&key));
-            let native = a.session.as_ref().is_some_and(|s| s.server.native);
-            let cover = (edit.cover_checks > 0 && native)
+            let cover = (edit.cover_checks > 0 && a.native())
                 .then(|| a.check_cover(id, old_cover.unwrap_or_default(), edit.cover_checks));
             batch![page.flatten(), cover.flatten()]
         })

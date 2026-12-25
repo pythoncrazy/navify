@@ -435,21 +435,18 @@ fn binary_index_round_trips_all_fields_and_shares_tables() {
     };
     let data: Trio = (vec![artist], vec![album], vec![song1, song2]);
     let raw = encode_index("srv1", 6, "scan\np\nr", &data);
-    let back = decode_index(&raw, "srv1", 6).expect("decoded index");
-    assert_eq!(back.scan, "scan\np\nr");
-    assert_eq!(back.data.0, data.0);
-    assert_eq!(back.data.1.len(), 1);
-    assert_eq!(back.data.1[0].name, data.1[0].name);
-    assert_eq!(back.data.1[0].genres, data.1[0].genres);
-    assert_eq!(back.data.1[0].labels, data.1[0].labels);
-    assert_eq!(back.data.2.len(), 2);
-    assert_eq!(back.data.2[0].rg, data.2[0].rg);
-    assert_eq!(back.data.2[1].rg, data.2[1].rg);
-    assert!(Arc::ptr_eq(&back.data.2[0].album, &back.data.2[1].album));
-    assert!(Arc::ptr_eq(
-        &back.data.2[0].artists,
-        &back.data.2[1].artists
-    ));
+    let (scan, back) = decode_index(&raw, "srv1", 6).expect("decoded index");
+    assert_eq!(scan, "scan\np\nr");
+    assert_eq!(back.0, data.0);
+    assert_eq!(back.1.len(), 1);
+    assert_eq!(back.1[0].name, data.1[0].name);
+    assert_eq!(back.1[0].genres, data.1[0].genres);
+    assert_eq!(back.1[0].labels, data.1[0].labels);
+    assert_eq!(back.2.len(), 2);
+    assert_eq!(back.2[0].rg, data.2[0].rg);
+    assert_eq!(back.2[1].rg, data.2[1].rg);
+    assert!(Arc::ptr_eq(&back.2[0].album, &back.2[1].album));
+    assert!(Arc::ptr_eq(&back.2[0].artists, &back.2[1].artists));
     assert!(decode_index(&raw, "other", 6).is_none());
     assert!(decode_index(&raw, "srv1", 5).is_none());
     assert!(decode_index(&[], "srv1", 6).is_none());

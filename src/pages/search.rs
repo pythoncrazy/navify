@@ -86,7 +86,7 @@ impl<'a> Found<'a> {
         (self.kind != PLAYLIST).then_some(())?;
         let on = app.star_state(self.kind, self.id).unwrap_or(self.meta.0);
         let show = always || on || self.kind == ARTIST;
-        show.then(|| heart_btn(app, self.kind, self.id, self.meta.0, 16.0))
+        show.then(|| star_btn(app, self.kind, self.id, self.meta.0, 16.0))
     }
     fn lines(&self, room: f32, size: f32, weight: iced::font::Weight) -> Column<'a, Message> {
         let dot = either(self.by.is_empty(), "", DOT);
@@ -151,12 +151,10 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round()))) else {
                 return stack![container(tile).padding(12)].into();
             };
-            let edge_b = border::rounded(12).color(theme::PANEL).width(4);
-            let outline = container::Style::default().border(edge_b);
             let edge = Space::new().width(width + 8.0).height(height + 8.0);
-            let edge = container(container(edge).style(move |_| outline)).padding(8);
+            let edge = container(edge).style(theme::bordered(CLEAR, 12, theme::PANEL, 4.0));
             let turned = container(wrap(tile, Mode::Turned(art, size))).padding(12);
-            stack![turned, edge].into()
+            stack![turned, container(edge).padding(8)].into()
         });
         let pad = Padding::new(PAD).top(67).bottom(8);
         let title = container(bold("Browse all", 24.0)).padding(pad);
@@ -182,10 +180,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     let body: El = match app.search.tab {
         LYRICS_TAB => {
             let words = &format!("words:{find}");
-            let hits = app
-                .page(words)
-                .and_then(|p| Some((p, p.downcast_ref::<LyricHits>()?)));
-            match hits {
+            let page = app.page(words);
+            match page.and_then(|p| Some((p, p.downcast_ref::<LyricHits>()?))) {
                 Some((page, (found, shown))) if !found.is_empty() => {
                     let cols = columns(app, true, false, found, 0);
                     let compact = app.row_h() < COMPACT_ROW;
@@ -201,14 +197,12 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                             plain.clear();
                             let mut merged = Vec::<(String, bool)>::new();
                             for (w, on) in &hit.words {
-                                plain.push_str(w);
-                                plain.push(' ');
+                                plain.extend([w.as_str(), " "]);
                                 if merged.last().is_none_or(|(_, p)| p != on) {
                                     merged.push((String::new(), *on));
                                 }
                                 let s = &mut merged.last_mut().expect("merged").0;
-                                s.push_str(w);
-                                s.push(' ');
+                                s.extend([w.as_str(), " "]);
                             }
                             let n = theme::wrapped_lines(plain.trim_end(), text_w, 14.0, Normal);
                             y += row_h + n as f32 * 19.6 + 10.0;
@@ -275,22 +269,21 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let follow_w = theme::width("Following", 14.0, Bold) + 2.0 * theme::PILL_X;
             let mut found = ranked(app, &app.route, lists, (find, &playlists)).into_iter();
             let top = found.next().map(|f| {
-                let [edge, art, gap, play, tool] = [16.0, 72.0, 24.0, 48.0, 32.0];
                 let heart_w = match f.kind {
-                    ARTIST => follow_w + edge,
+                    ARTIST => follow_w + 16.0,
                     PLAYLIST => 0.0,
-                    _ => tool + edge,
+                    _ => 48.0,
                 };
-                let room = width - 2.0 * edge - art - 2.0 * gap - play - heart_w;
+                let room = width - 200.0 - heart_w;
                 let (heart, lines) = (f.heart(app, true), f.lines(room, 24.0, Bold));
                 let glyph = icon(play_icon(app, f.live), 19.0).color(BG).center();
-                let play = square(glyph, play, theme::accent(1.0), f.play);
-                let tools = across![edge; heart, grow(play, 1.0)];
-                let art = cover(app, f.cover, art, f.kind == ARTIST);
-                let line = across![gap; art, lines.width(Fill), tools];
-                let style =
-                    theme::btn([color!(0x181818), theme::MENU, theme::MENU], [TEXT; 3], 8.0);
-                mouse_area(press(line, edge, style, f.open)).on_right_press(f.meta.2)
+                let play = square(glyph, 48.0, theme::accent(1.0), f.play);
+                let tools = across![16; heart, grow(play, 1.0)];
+                let art = cover(app, f.cover, 72.0, f.kind == ARTIST);
+                let line = across![24; art, lines.width(Fill), tools];
+                let bg = [color!(0x181818), theme::MENU, theme::MENU];
+                let style = theme::btn(bg, [TEXT; 3], 8.0);
+                mouse_area(press(line, 16, style, f.open)).on_right_press(f.meta.2)
             });
             let tools_w = 40.0 + follow_w;
             let min_kind = theme::width("Playlist", 12.0, Bold) + 16.0;
@@ -359,29 +352,18 @@ fn scored((ar, al, so): Lists, find: &str, pls: Option<&[Match]>) -> Vec<Hit> {
     };
     let so_n = so.len().min(10);
     let mut mix = Vec::with_capacity(so_n + ar.len().min(2) + al.len().min(4) + 3);
-    for (r, s) in so.iter().enumerate().take(so_n.min(6)) {
-        mix.push(score(SONG, r, &s.title));
-    }
-    for (r, a) in ar.iter().enumerate().take(2) {
-        mix.push(score(ARTIST, r, &a.name));
-    }
-    for (r, a) in al.iter().enumerate().take(4) {
-        mix.push(score(ALBUM, r, &a.name));
-    }
-    for (r, s) in so.iter().enumerate().take(so_n).skip(6) {
-        mix.push(score(SONG, r, &s.title));
-    }
+    mix.extend((0..so_n.min(6)).map(|r| score(SONG, r, &so[r].title)));
+    mix.extend((0..ar.len().min(2)).map(|r| score(ARTIST, r, &ar[r].name)));
+    mix.extend((0..al.len().min(4)).map(|r| score(ALBUM, r, &al[r].name)));
+    mix.extend((6..so_n).map(|r| score(SONG, r, &so[r].title)));
     let key = |&(_, &(c, (k, _))): &(usize, &(u8, Hit))| (c, either(c > 3, SONG - k, k));
     if let Some((i, _)) = mix.iter().enumerate().min_by_key(key) {
         mix[..=i].rotate_right(1);
     }
     if let Some(pls) = pls {
         let (at, p) = (mix.len().min(1), &pls[..pls.len().min(3)]);
-        let scored_pls: Vec<_> = p
-            .iter()
-            .map(|&(r, p)| score(PLAYLIST, r, &p.name))
-            .collect();
-        mix.splice(at..at, scored_pls);
+        let p = p.iter().map(|&(r, p)| score(PLAYLIST, r, &p.name));
+        mix.splice(at..at, p);
         mix.sort_by_key(|&(c, _)| c);
     }
     mix.into_iter().map(|(_, hit)| hit).collect()

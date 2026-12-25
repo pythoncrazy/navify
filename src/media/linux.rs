@@ -163,9 +163,8 @@ fn run_service(conn: &Connection, state: &Shared, mut woken: UnixStream) -> Opti
             let mut s = lock(state);
             if !s.changed.is_empty() {
                 let msg = sig("org.freedesktop.DBus.Properties", "PropertiesChanged");
-                let changed = std::mem::take(&mut s.changed);
-                conn.send(msg.append3(PLAYER, changed, Vec::<String>::new()))
-                    .ok()?;
+                let msg = msg.append3(PLAYER, std::mem::take(&mut s.changed), Vec::<String>::new());
+                conn.send(msg).ok()?;
             }
             if std::mem::take(&mut s.seeked) {
                 let pos = (f64::from((s.clock)()) * 1e6).max(0.0) as i64;

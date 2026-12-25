@@ -66,9 +66,8 @@ pub(super) fn accent(img: &RgbImage) -> Color {
     let (mut vivid, mut total) = (0u32, 0u32);
     for &(c, n) in &colors {
         total += n;
-        if u32::from(chroma(c)) * 20 > u32::from(c[0].max(c[1]).max(c[2])) * 3 {
-            vivid += n;
-        }
+        let hi = u32::from(chroma(c)) * 20 > u32::from(c[0].max(c[1]).max(c[2])) * 3;
+        vivid += u32::from(hi) * n;
     }
     if vivid as f32 <= 0.022 * total as f32 {
         return GRAY;

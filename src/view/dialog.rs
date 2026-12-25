@@ -6,7 +6,7 @@ use iced::widget::text::{Rich, Span};
 pub const QUICK_ROW: f32 = 64.0;
 pub const QUICK_LIST: &str = "quick list";
 
-pub(super) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
+pub(crate) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     match kind {
         modal::SHORTCUTS => shortcuts(app),
         modal::SONG => song_details(app, id),
@@ -43,11 +43,12 @@ fn load_note<'a>(app: &'a App, key: &str, loaded: bool, wait: &'static str) -> O
     error.or((!loaded).then_some(wait)).map(|n| sub(n, 14.0))
 }
 
+fn close_and(a: &mut App, msg: Option<Message>) -> iced::Task<Message> {
+    let close = a.update(Message::MenuClose);
+    close.chain(iced::Task::batch(msg.map(|m| a.update(m))))
+}
+
 fn quick_search(app: &App) -> El<'_> {
-    let close_and = |a: &mut App, msg: Option<Message>| {
-        let close = a.update(Message::MenuClose);
-        close.chain(iced::Task::batch(msg.map(|m| a.update(m))))
-    };
     let (rows, at) = pages::quick(app);
     let chosen = rows.get(at).map(|f| (f.open.clone(), f.play.clone()));
     let pick = |(o, p)| either(pressed_mods().shift(), p, o);
@@ -97,13 +98,11 @@ fn quick_search(app: &App) -> El<'_> {
         let line = press(line.height(Fill), [0, 17], style, open);
         line.width(row_w).height(QUICK_ROW).into()
     });
-    let list = Column::with_children(rows.chain(none))
-        .width(width - 16.0)
-        .padding(padding::bottom(8));
+    let list = Column::with_children(rows.chain(none)).width(width - 16.0);
+    let list = scroll(list.padding(padding::bottom(8))).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])].padding(padding::right(16));
-    let body = down![16; head, scroll(list).id(QUICK_LIST).height(Fill)];
+    let body = down![16; head, list.height(Fill)].padding(Padding::new(16.0).right(0));
     let height = (app.view_size().1 - 64.0).min(800.0);
-    let body = body.padding(Padding::new(16.0).right(0));
     card(body, color!(0x181818), 8.0, width, height)
 }
 
@@ -194,37 +193,18 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
             };
             let content = (!content.is_empty() && content != "0").then(|| content + unit)?;
             let content = txt(content, 16.0).wrapping(text::Wrapping::WordOrGlyph);
-            let artist_id = (key == "artist")
-                .then(|| {
-                    let first = || {
-                        song.get("artists")?
-                            .as_array()?
-                            .first()?
-                            .get("id")?
-                            .as_str()
-                    };
-                    song.get("artistId")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| first().filter(|s| !s.is_empty()))
-                })
-                .flatten();
-            if let Some(aid) = artist_id {
+            let row = down![2; content, sub(label, 14.0)];
+            let get = |v: &'a serde_json::Value| v.as_str().filter(|s| !s.is_empty());
+            if key == "artist"
+                && let Some(aid) = get(&song["artistId"]).or_else(|| get(&song["artists"][0]["id"]))
+            {
+                let open = go("artist", aid);
+                let open = task(move |a| close_and(a, Some(open.clone())));
                 let starred = app.find_artist(aid).is_some_and(|a| a.starred);
-                let on = app.star_state(ARTIST, aid).unwrap_or(starred);
-                let args = (ARTIST, Arc::from(aid), !on);
-                let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
-                let aid = aid.to_owned();
-                let open = task(move |a| {
-                    let close = a.update(Message::MenuClose);
-                    close.chain(a.update(go("artist", &aid)))
-                });
-                let info = btn(down![2; content, sub(label, 14.0)], open).width(Fill);
-                return Some(
-                    across![8; info, pill(either(on, "Following", "Follow"), flip)].into(),
-                );
+                let follow = star_btn(app, ARTIST, aid, starred, 0.0);
+                return Some(across![8; btn(row, open).width(Fill), follow].into());
             }
-            Some(down![2; content, sub(label, 14.0)].into())
+            Some(row.into())
         });
         let fields = Column::with_children([fields.next()?]).extend(fields);
         Some(down![24; bold(name, 20.0), fields.spacing(16)].into())
@@ -290,8 +270,8 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         let args = (id.into(), name.into(), editor.text().trim().into(), public);
         with(App::edit_info, args)
     });
-    let error = save.is_none();
-    let error = error.then(|| txt("Enter a name.", 12.0).color(theme::ERR));
+    let none = save.is_none();
+    let error = none.then(|| txt("Enter a name.", 12.0).color(theme::ERR));
     let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
     let name = text_input("Add a name", &app.form.name).id(LAYER).size(14);
     let name = name.line_height(theme::line_height(18.0));
@@ -303,25 +283,21 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
             editor.perform(action.clone());
         })
     };
-    let style = |_: &_, status| {
+    let style = |theme: &_, status| {
         let focused = matches!(status, text_editor::Status::Focused { .. });
-        text_editor::Style {
-            background: theme::MENU_HOVER.into(),
-            border: border::rounded(4).color(GREY).width(f32::from(focused)),
-            placeholder: SUB,
-            value: TEXT,
-            selection: tint(0.3),
-        }
+        let mut s = text_editor::default(theme, status);
+        s.border = border::rounded(4).color(GREY).width(f32::from(focused));
+        (s.background, s.selection) = (theme::MENU_HOVER.into(), tint(0.3));
+        (s.placeholder, s.value) = (SUB, TEXT);
+        s
     };
     let desc = text_editor(editor).id(LAYER).on_action(edit);
     let desc = desc.placeholder("Add an optional description");
     let desc = desc.height(124).padding(11).size(14).style(style);
     let fields = down![16; down![6; name, error], desc];
     let art = app.playlist(id).map_or("", |p| &*p.cover);
-    let art = wrap(
-        cover_r(app, art, app.bucket(180.0), 180.0, 4.0),
-        Mode::Shadow(4.0),
-    );
+    let art = cover_r(app, art, app.bucket(180.0), 180.0, 4.0);
+    let art = wrap(art, Mode::Shadow(4.0));
     let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
     let top = down![24; head, row![art, fields].spacing(16).padding(padding::right(9))];
     let glyph = either(public, icon::LOCK, icon::GLOBE);
@@ -335,132 +311,4 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let body = down![8; top, buttons.padding(padding::right(9))];
     let body = body.padding(Padding::new(24.0).top(22).right(15));
     card(body, MENU, 8.0, 524.0, Shrink)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::{Playlist, Server, Session};
-    use iced::advanced::renderer::{Headless, Style};
-    use iced::mouse::Cursor;
-    use iced_test::runtime::user_interface::{Cache, UserInterface};
-    use serde_json::json;
-
-    fn sim<'a>(size: (f32, f32), content: impl Into<El<'a>>) -> iced_test::Simulator<'a, Message> {
-        let settings = iced::Settings {
-            fonts: theme::FONTS.into_iter().map(Into::into).collect(),
-            default_font: theme::figtree(Normal),
-            ..Default::default()
-        };
-        iced_test::Simulator::with_size(settings, size, content)
-    }
-
-    fn render<'a>(size: (u32, u32), content: impl Into<El<'a>>) -> Vec<u8> {
-        let _ = sim((size.0 as f32, size.1 as f32), Space::new());
-        let mut r = iced::futures::executor::block_on(iced::Renderer::new(
-            theme::figtree(Normal),
-            16.into(),
-            Some("tiny-skia"),
-        ))
-        .expect("tiny-skia");
-        let logical = Size::new(size.0 as f32, size.1 as f32);
-        let mut ui = UserInterface::build(content, logical, Cache::default(), &mut r);
-        ui.draw(
-            &mut r,
-            &iced::Theme::Dark,
-            &Style::default(),
-            Cursor::Unavailable,
-        );
-        r.screenshot(Size::new(size.0, size.1), 1.0, BG)
-    }
-
-    fn logged_in() -> App {
-        let mut app = App::default();
-        let server = Server {
-            id: "x".into(),
-            url: "http://127.0.0.1:9".into(),
-            ..Default::default()
-        };
-        app.session = Some(Session::new(server));
-        app.cfg.settings.window = (1400.0, 900.0);
-        app
-    }
-
-    #[test]
-    fn shortcuts_hint_and_confirm_and_edit_heights_match_spec() {
-        let mut app = logged_in();
-        {
-            let mut ui = sim((600.0, 800.0), shortcuts(&app));
-            assert!(ui.find("?").is_ok());
-            assert!(ui.find("to open or close this dialog.").is_ok());
-        }
-        app.cfg
-            .settings
-            .keys
-            .insert("shortcuts".into(), "C+H".into());
-        {
-            let mut ui = sim((600.0, 800.0), shortcuts(&app));
-            assert!(ui.find("?").is_err());
-            assert!(ui.find("to open or close this dialog.").is_ok());
-        }
-
-        let pl = Playlist {
-            id: "p1".into(),
-            name: "Mix".into(),
-            ..Default::default()
-        };
-        let lib = Lib {
-            playlists: vec![pl],
-            ..Default::default()
-        };
-        app.pages.put("lib".into(), Arc::new(lib));
-        let rgba = render((420, 220), confirm(&app, "p1", modal::DELETE));
-        let red_rows = (0..220)
-            .filter(|&y| {
-                (0..420).any(|x| {
-                    let p = &rgba[(y * 420 + x) * 4..];
-                    p[0] > 0xd0 && p[1] < 0x30 && p[2] < 0x40
-                })
-            })
-            .count();
-        assert_eq!(red_rows, 46, "confirm pill height");
-
-        app.form.name = "Mix".into();
-        app.form.description = Some(text_editor::Content::new());
-        let rgba = render((524, 340), edit_playlist(&app, "p1"));
-        let px = |x: usize, y: usize| &rgba[(y * 524 + x) * 4..][..3];
-        let name_rows = (50..130)
-            .filter(|&y| px(300, y) == [0x3e, 0x3e, 0x3e])
-            .count();
-        assert_eq!(name_rows, 40, "edit name input height");
-        let save_rows = (240..340)
-            .filter(|&y| (380..500).any(|x| px(x, y) == [0xff, 0xff, 0xff]))
-            .count();
-        assert_eq!(save_rows, 48, "edit save pill height");
-        assert!(px(100, 260)[0] < 0x28, "edit cover shadow missing");
-    }
-
-    #[test]
-    fn song_details_artist_row_links_and_follows() {
-        let mut app = logged_in();
-        app.modal = Some(("s1".into(), modal::SONG));
-        app.pages.put(
-            "song:s1".into(),
-            Arc::new(json!({
-                "id": "s1",
-                "title": "Track",
-                "artist": "The Beatles",
-                "artistId": "ar1"
-            })),
-        );
-        let mut ui = sim((500.0, 600.0), song_details(&app, "s1"));
-        assert!(ui.find("Follow").is_ok());
-        let _ = ui.click("The Beatles").expect("artist link");
-        let msgs: Vec<_> = ui.into_messages().collect();
-        for m in msgs {
-            let _ = app.update(m);
-        }
-        assert!(app.modal.is_none());
-        assert_eq!(app.route, "artist:ar1");
-    }
 }

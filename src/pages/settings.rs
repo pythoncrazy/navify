@@ -98,7 +98,7 @@ impl<'a> Form<'a> {
 }
 
 pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
-    use serde_json::{Map, Value, from_str, to_value};
+    use serde_json::{Map, Value, from_str, from_value, to_value};
     let Value::Object(mut known) = to_value(old).expect("settings are JSON") else {
         unreachable!("settings are a JSON object")
     };
@@ -107,9 +107,7 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
         return Err("The text has no known setting.".into());
     }
     known.extend(new);
-    let json = serde_json::to_string(&known).expect("settings are JSON");
-    let mut de = serde_json::Deserializer::from_str(&json);
-    let mut new = crate::config::renamed_keys(&mut de).map_err(|e| e.to_string())?;
+    let mut new: Settings = from_value(Value::Object(known)).map_err(|e| e.to_string())?;
     new.check()?;
     let keys = &crate::app::KEYS;
     let combo = |k: &crate::app::KeyAction| k.binding(&new);
@@ -310,12 +308,12 @@ pub fn login(app: &App) -> El<'_> {
     let servers = down![0; bold("Saved servers", 14.0)].extend(servers);
     let servers = has_servers.then(|| servers.spacing(4).width(FORM_WIDTH));
     let title = bold("Log in to navify", 48.0).line_height(1.1);
-    let card = down![0;
+    let card = down![32;
         container(icon(icon::MUSIC, 36.0)).padding(8), title.align_x(Center), error,
         servers, has_servers.then(rule), form.width(FORM_WIDTH)
     ];
     let width = (app.view_size().0 - 64.0).clamp(FORM_WIDTH + 64.0, 734.0);
-    let card = container(card.spacing(32).align_x(Center)).padding([40, 32]);
+    let card = container(card.align_x(Center)).padding([40, 32]);
     let card = card.width(width).center_x(Fill).max_width(734);
     let card = card.style(fill(theme::PANEL, 8.0));
     let page = scroll(container(card).center_x(Fill).padding(32)).height(Fill);

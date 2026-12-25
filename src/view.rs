@@ -15,8 +15,8 @@ use iced::{Shrink, Size, border, border::Radius, color, padding};
 
 use crate::api::{Artist, Info, Song};
 use crate::app::{
-    ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act, key_label,
-    modal, panel, pressed_mods, set, task, with,
+    ALBUM, ARTIST, App, ArtistPage, DOWN, LARGE, Lib, Menu, MenuKind, Message, SONG, act,
+    key_label, modal, panel, pressed_mods, set, task, with,
 };
 use crate::pages::{self, DOT};
 use crate::theme::{self, ACCENT, BG, Btn, CHIP, CLEAR, ELEVATED, GREY, MENU, SUB, TEXT, press};
@@ -25,7 +25,7 @@ use crate::theme::{across, bold, down, either, ell, fill, icon, link_btn, square
 pub mod dialog;
 mod glide;
 mod library;
-mod player;
+pub(crate) mod player;
 mod wrap;
 
 pub use crate::theme::{El, Input};
@@ -37,8 +37,8 @@ pub const SCROLL: &str = "main-scroll";
 pub const SIDE: &str = "side-scroll";
 pub const LAYER_SCROLL: &str = "layer-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
-const PLAYER_BAR: f32 = 88.0;
-const TOP_BAR: f32 = 64.0;
+pub(crate) const PLAYER_BAR: f32 = 88.0;
+pub(crate) const TOP_BAR: f32 = 64.0;
 const OFF: Color = Color { a: 0.3, ..SUB };
 const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
@@ -59,9 +59,8 @@ static CORNERS: LazyLock<[image::Handle; 4]> = LazyLock::new(|| {
 
 fn glow_image(round: bool) -> image::Handle {
     let erf = |x: f32| {
-        let (square, a) = (x * x, 0.147);
-        let power = -square * (1.2732 + a * square) / (1.0 + a * square);
-        x.signum() * (1.0 - power.exp()).sqrt()
+        let s = x * x;
+        x.signum() * (1.0 - (-s * (1.2732 + 0.147 * s) / (1.0 + 0.147 * s)).exp()).sqrt()
     };
     let blur = |d: f32| (erf((116.0 - d) / 42.43) + erf((116.0 + d) / 42.43)) / 2.0;
     let pixels = (0..352 * 352).flat_map(|i: u32| {
@@ -96,6 +95,21 @@ pub fn icon_btn<'a>(glyph: char, size: f32, message: impl Into<Option<Message>>)
 
 pub fn tool_btn<'a>(glyph: Text<'a>, message: impl Into<Option<Message>>) -> Btn<'a> {
     square(glyph.center(), 32.0, theme::link(SUB), message)
+}
+
+pub fn star_btn<'a>(app: &App, kind: usize, id: &str, starred: bool, size: f32) -> El<'a> {
+    let on = app.star_state(kind, id).unwrap_or(starred);
+    let args = (kind, id.into(), !on);
+    let flip = with(|a, (k, id, on)| a.set_starred(k, vec![id], on), args);
+    if kind == ARTIST {
+        return pill(either(on, "Following", "Follow"), flip);
+    }
+    let labels = match kind {
+        ALBUM => ["Add to Your Library", "Remove from Your Library"],
+        _ => ["Add to Liked Songs", "Remove from Liked Songs"],
+    };
+    let label = labels[usize::from(on)];
+    tip(tool_btn(theme::saved(on, size), flip), label, Top)
 }
 
 pub fn picker<'a>(app: &App, kind: MenuKind, label: &'a str, glyph: char) -> Btn<'a> {
@@ -193,43 +207,28 @@ pub fn art_r<'a>(
     size: f32,
     glyph: Text<'a>,
     bg: impl Into<Background> + 'a,
-    radius: impl Into<border::Radius>,
+    r: impl Into<Radius>,
 ) -> El<'a> {
     let glyph = glyph.size(size * either(size <= 24.0, 0.5, 0.38)).center();
-    let style = fill(bg, radius.into());
+    let style = fill(bg, r.into());
     container(glyph).center(size).style(style).into()
 }
 
-pub fn art<'a>(size: f32, glyph: Text<'a>, background: impl Into<Background> + 'a) -> El<'a> {
-    let radius = either(size <= 24.0, 2.0, either(size < 100.0, 4.0, 6.0));
-    art_r(size, glyph, background, radius)
-}
-
 pub fn cover(app: &App, id: &str, size: f32, round: bool) -> El<'static> {
-    cover_at(app, id, app.bucket(size), size, round)
+    let radius = either(round, size / 2.0, either(size < 100.0, 4.0, 6.0));
+    cover_r(app, id, app.bucket(size), size, radius)
 }
 
-pub fn cover_r(
-    app: &App,
-    id: &str,
-    bucket: u32,
-    size: f32,
-    radius: impl Into<border::Radius>,
-) -> El<'static> {
-    let radius = radius.into();
+pub fn cover_r(app: &App, id: &str, bucket: u32, size: f32, r: impl Into<Radius>) -> El<'static> {
+    let r = r.into();
     if let Some(handle) = app.image(id, bucket) {
-        let img = image(handle).width(size).height(size).border_radius(radius);
+        let img = image(handle).width(size).height(size).border_radius(r);
         return img.content_fit(ContentFit::Cover).into();
     }
-    let round = <[f32; 4]>::from(radius) == [size / 2.0; 4];
+    let round = <[f32; 4]>::from(r) == [size / 2.0; 4];
     let glyph = icon(either(round, icon::USER, icon::MUSIC), size * 0.38);
     let blank = container(glyph.color(SUB)).center(size);
-    blank.style(fill(ELEVATED, radius)).into()
-}
-
-pub fn cover_at(app: &App, id: &str, bucket: u32, size: f32, round: bool) -> El<'static> {
-    let radius = either(round, size / 2.0, either(size < 100.0, 4.0, 6.0));
-    cover_r(app, id, bucket, size, radius)
+    blank.style(fill(ELEVATED, r)).into()
 }
 
 pub fn wide_photo(handle: image::Handle, height: f32, radius: impl Into<Radius>) -> Image {
@@ -237,19 +236,10 @@ pub fn wide_photo(handle: image::Handle, height: f32, radius: impl Into<Radius>)
     photo.border_radius(radius).content_fit(ContentFit::Fill)
 }
 
-pub fn liked_art_r<'a>(size: f32, radius: impl Into<border::Radius>) -> El<'a> {
+pub fn liked_art_r<'a>(size: f32, radius: impl Into<Radius>) -> El<'a> {
     let colors = theme::gradient(2.4, color!(0x450af5), color!(0xc4efd9));
-    art_r(
-        size,
-        theme::filled(fill::HEART, 0.0).color(TEXT),
-        colors,
-        radius,
-    )
-}
-
-pub fn liked_art<'a>(size: f32) -> El<'a> {
-    let radius = either(size <= 24.0, 2.0, either(size < 100.0, 4.0, 6.0));
-    liked_art_r(size, radius)
+    let heart = theme::filled(fill::HEART, 0.0).color(TEXT);
+    art_r(size, heart, colors, radius)
 }
 
 pub fn media<'a>(
@@ -259,8 +249,7 @@ pub fn media<'a>(
     w: f32,
     c: Color,
 ) -> Row<'a, Message> {
-    let line = line.into();
-    let title = ell(title, w, 16.0, Medium).color(c);
+    let (line, title) = (line.into(), ell(title, w, 16.0, Medium).color(c));
     if line.is_empty() {
         return across![12; art, title.width(Fill)];
     }
@@ -277,17 +266,16 @@ pub fn artist_links<'a>(
     let w = |s: &str| theme::width(s, size, weight);
     let (mut line, mut gap_w) = (Row::new(), None);
     for (n, (id, raw)) in artists.into_iter().enumerate() {
-        let left = match n {
-            0 => 0.0,
-            _ => *gap_w.get_or_insert_with(|| w(gap)),
+        let (left, name): (f32, Cow<str>) = match n {
+            0 => (0.0, raw.into()),
+            _ => (
+                *gap_w.get_or_insert_with(|| w(gap)),
+                format!("{gap}{raw}").into(),
+            ),
         };
         if *room <= left {
             break;
         }
-        let name: Cow<str> = match n {
-            0 => raw.into(),
-            _ => format!("{gap}{raw}").into(),
-        };
         let (label, right) = theme::ell_fit(name, *room, size, weight);
         if right >= *room {
             let letter = raw.chars().next().map_or(0, char::len_utf8);
@@ -351,11 +339,10 @@ pub fn fmt_long(seconds: f32) -> String {
 }
 
 fn keycaps<'a>(combo: &str, size: f32, color: Color) -> Row<'a, Message> {
-    let style = container::Style::default().border(border::rounded(4).color(theme::DIM).width(1));
     let keycap = |key: &str| {
         let key = container(txt(key.to_string(), size).color(color));
         let key = key.padding([0, 6]).center_y(size * 1.75);
-        key.style(move |_| style).into()
+        key.style(theme::bordered(CLEAR, 4, theme::DIM, 1.0)).into()
     };
     let keys = combo.split('+').filter(|key| !key.is_empty());
     Row::with_children(keys.chain(combo.ends_with('+').then_some("+")).map(keycap)).spacing(4)
@@ -415,12 +402,11 @@ pub fn find_box<'a>(
     let f = text_input(hint, find).id(id).on_submit(Message::Noop);
     let f = f.on_input(input).size(14).style(style).padding(pad);
     let close = right_center(icon_btn(icon::X, 14.0, set(None, false)));
-    if !lib {
-        let f = f.icon(glass(16.0)).width(width);
-        return stack![f, close].width(width).into();
-    }
-    let f = f.width(Fill).line_height(theme::line_height(18.0));
-    let search = tool_btn(icon(icon::SEARCH, 17.5), set(None, false));
+    let f = match lib {
+        true => f.width(Fill).line_height(theme::line_height(18.0)),
+        false => f.icon(glass(16.0)).width(width),
+    };
+    let search = lib.then(|| tool_btn(icon(icon::SEARCH, 17.5), set(None, false)));
     container(stack![f, search, close]).max_width(width).into()
 }
 
@@ -431,7 +417,7 @@ fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
     input.line_height(theme::line_height(22.0))
 }
 
-fn top_bar(app: &App) -> El<'_> {
+pub(crate) fn top_bar(app: &App) -> El<'_> {
     const WIDTH: f32 = 474.0;
     let (empty, is_open) = (app.search.text.is_empty(), app.route.starts_with("search"));
     let hot = color!(0x242424);
@@ -497,12 +483,12 @@ fn shield<'a>(content: impl Into<El<'a>>, message: Message) -> El<'a> {
 fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let (vw, vh) = app.view_size();
     let (max_x, max_y, room) = (vw - GAP, vh - GAP, vh - 2.0 * GAP);
-    let fit = |(panel, size): (El<'a>, Size)| match size.height > room {
-        true => {
-            let panel = scroll(panel).id(LAYER_SCROLL).height(room).into();
-            (panel, Size::new(size.width, room))
-        }
-        false => (panel, size),
+    let fit = |(p, s): (El<'a>, Size)| match s.height > room {
+        true => (
+            scroll(p).id(LAYER_SCROLL).height(room).into(),
+            Size::new(s.width, room),
+        ),
+        false => (p, s),
     };
     let (panel, Size { width, height }) = fit(pages::menu(app, menu, 0, room));
     let x = either(menu.x + width > max_x, menu.x + menu.dx - width, menu.x);
@@ -595,7 +581,7 @@ pub fn view(app: &App) -> El<'_> {
             let width = vw - 128.0 - side;
             let artists = artists_line(&s.artists, 24.0, width, TEXT);
             let lines = down![8; ell(&*s.title, width, 64.0, Black), artists];
-            let cover = wrap(cover_r(app, &s.cover, LARGE, side, 8.0), Mode::Glow);
+            let cover = wrap(cover_r(app, &s.cover, LARGE, side, 8.0), Mode::Glow(false));
             row![cover, lines].spacing(32).align_y(iced::Bottom)
         });
         let body = down![0; source, vertical(), info].padding(48).height(Fill);
@@ -604,10 +590,8 @@ pub fn view(app: &App) -> El<'_> {
         return stack![full].extend(overlays(app)).into();
     }
     let black = |bar| container(bar).style(fill(BG, 0.0));
-    let player = container(player::player_bar(app))
-        .center_y(PLAYER_BAR)
-        .into();
-    let window = down![0; black(top_bar(app)), panels(app).height(Fill), black(player)];
+    let player = container(player::player_bar(app)).center_y(PLAYER_BAR);
+    let window = down![0; black(top_bar(app)), panels(app).height(Fill), black(player.into())];
     let corners = |width: f32| {
         let c = |n: usize| image(CORNERS[n].clone()).width(8).height(8);
         let pair = |l, r| row![c(l), horizontal(), c(r)];
@@ -633,131 +617,4 @@ pub fn view(app: &App) -> El<'_> {
     let window = window.delay(Duration::from_millis(150));
     let warm = move |_| with(App::warm_page, route.into());
     window.on_show(warm).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::{Server, Session};
-    use iced::advanced::renderer::{Headless, Style};
-    use iced::{Point, Theme, mouse::Cursor};
-    use iced_test::runtime::user_interface::{Cache, UserInterface};
-
-    fn sim<'a>(size: (f32, f32), content: impl Into<El<'a>>) -> iced_test::Simulator<'a, Message> {
-        let settings = iced::Settings {
-            fonts: theme::FONTS.map(Into::into).into(),
-            default_font: theme::figtree(Normal),
-            ..Default::default()
-        };
-        iced_test::Simulator::with_size(settings, size, content)
-    }
-
-    fn render<'a>(size: (u32, u32), cursor: Cursor, content: impl Into<El<'a>>) -> Vec<u8> {
-        let _ = sim((size.0 as f32, size.1 as f32), Space::new());
-        let mut r = iced::futures::executor::block_on(iced::Renderer::new(
-            theme::figtree(Normal),
-            16.into(),
-            Some("tiny-skia"),
-        ))
-        .expect("tiny-skia");
-        let logical = Size::new(size.0 as f32, size.1 as f32);
-        let mut ui = UserInterface::build(content, logical, Cache::default(), &mut r);
-        ui.draw(&mut r, &Theme::Dark, &Style::default(), cursor);
-        r.screenshot(Size::new(size.0, size.1), 1.0, BG)
-    }
-
-    fn logged_in(w: f32, h: f32) -> App {
-        let mut app = App::default();
-        let server = Server {
-            id: "x".into(),
-            url: "http://127.0.0.1:9".into(),
-            ..Default::default()
-        };
-        app.session = Some(Session::new(server));
-        app.cfg.settings.window = (w, h);
-        app
-    }
-
-    #[test]
-    fn top_bar_snaps_divider_on_odd_and_even_widths() {
-        for (w, h) in [(2209.0, 1093.0), (2208.0, 1092.0), (800.0, 600.0)] {
-            let app = logged_in(w, h);
-            let mut ui = sim((w, TOP_BAR), container(top_bar(&app)).style(fill(BG, 0.0)));
-            let back = ui.find(icon::LEFT.to_string()).expect("back").bounds();
-            let fwd = ui.find(icon::RIGHT.to_string()).expect("fwd").bounds();
-            assert_eq!((fwd.center_x() - back.center_x()).round(), 34.0);
-            let home = ui.find(icon::HOME.to_string()).expect("home").bounds();
-            assert_eq!(home.x.fract(), 0.0, "{w} {home:?}");
-            let rgba = render(
-                (w as u32, TOP_BAR as u32),
-                Cursor::Unavailable,
-                container(top_bar(&app)).style(fill(BG, 0.0)),
-            );
-            let row = (21 * w as usize) * 4;
-            let px = |x: usize| &rgba[row + x * 4..row + x * 4 + 3];
-            let hits: Vec<_> = (0..w as usize)
-                .filter(|&x| px(x) == [0x7c, 0x7c, 0x7c])
-                .collect();
-            assert_eq!(hits.len(), 1, "{w} divider hits: {hits:?}");
-            assert_eq!(px(hits[0] - 1), &[0x1f, 0x1f, 0x1f], "{w} left");
-            assert_eq!(px(hits[0] + 1), &[0x1f, 0x1f, 0x1f], "{w} right");
-        }
-    }
-
-    #[test]
-    fn chip_height_and_player_scrub_stay_in_bounds() {
-        let chip_rgba = render(
-            (80, 40),
-            Cursor::Unavailable,
-            theme::chip_btn("All", false, Message::Noop),
-        );
-        let chip_h = (0..40)
-            .filter(|&y| chip_rgba[(y * 80 + 20) * 4..][..3] != [0, 0, 0])
-            .count();
-        assert_eq!(chip_h, 32);
-        let mut app = logged_in(1400.0, 900.0);
-        let song = Song {
-            id: "s".into(),
-            title: "Track".into(),
-            duration: 180.0,
-            ..Default::default()
-        };
-        app.queue = vec![song].into();
-        let make = || {
-            let bar = container(player::player_bar(&app)).center_y(PLAYER_BAR);
-            container(bar).style(fill(BG, 0.0))
-        };
-        let mut ui = sim((1400.0, PLAYER_BAR), make());
-        let play = ui.find(icon::PLAY.to_string()).expect("play").bounds();
-        assert_eq!((play.y, play.height), (16.0, 32.0));
-        let rgba = render(
-            (1400, PLAYER_BAR as u32),
-            Cursor::Available(Point::new(700.0, 64.0)),
-            make(),
-        );
-        let rows: Vec<_> = (0..88)
-            .filter(|&y| rgba[(y * 1400 + 700) * 4..][..3] == [0x2a, 0x2a, 0x2a])
-            .collect();
-        assert!(!rows.is_empty(), "scrub tooltip missing");
-        assert!(rows[0] >= 68, "overlaps play/rail: {rows:?}");
-        assert!(*rows.last().unwrap() < 88, "clipped at bottom: {rows:?}");
-    }
-
-    #[test]
-    fn glow_round_shadow_and_turned_render_cleanly() {
-        let dot = image::Handle::from_rgba(4, 4, vec![255; 64]);
-        let circle = wrap(theme::block(80, 80, TEXT, 40.0), Mode::GlowRound);
-        let menu = wrap(theme::block(80, 80, MENU, 4.0), Mode::Shadow(4.0));
-        let tile = wrap(
-            theme::block(160, 90, theme::hue(0), 8.0),
-            Mode::Turned(dot, 72.0),
-        );
-        let scene = container(across![24; circle, menu, tile])
-            .padding(24)
-            .style(fill(theme::PANEL, 0.0));
-        let rgba = render((440, 160), Cursor::Unavailable, scene);
-        let px = |x: usize, y: usize| rgba[(y * 440 + x) * 4];
-        assert!(px(64, 112) < 0x12, "GlowRound shadow missing");
-        assert!(px(168, 112) < 0x12, "Shadow quad missing");
-    }
 }

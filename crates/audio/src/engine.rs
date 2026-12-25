@@ -124,8 +124,7 @@ impl Engine {
                 self.shared.set_pos(source.pos(), self.device.written);
             }
         }
-        let before = self.device.written;
-        let mut chunk = [0.0; CHUNK * 2];
+        let (before, mut chunk) = (self.device.written, [0.0; CHUNK * 2]);
         while self.mixer.current.is_some() && ring.slots() >= chunk.len() && !stopped() {
             let fade = self.shared.crossfade.get();
             let (frames, event) = match self.mixer.step(&self.io, &mut chunk, fade) {
@@ -176,9 +175,8 @@ impl Engine {
             match command {
                 Command::Play { track, at, turn } => {
                     self.flush();
-                    self.turn = turn;
+                    (self.turn, self.device.warm_failed) = (turn, false);
                     self.shared.handled_play.store(turn.play, Relaxed);
-                    self.device.warm_failed = false;
                     let (m, url) = (&mut self.mixer, &track.url);
                     let hit = |p: &mut Preload| p.at == at && p.track.url == *url;
                     let pre = m.next.take_if(hit).or_else(|| m.warm.take_if(hit));
@@ -373,8 +371,7 @@ impl Engine {
                 self.device.ran_until = Some(now);
                 let rate = self.mixer.rate;
                 let failed = |(r, at): (u32, Instant)| r == rate && at.elapsed() < CLOSE_AFTER;
-                let skip = self.device.pause_failed.is_some_and(failed);
-                match (!skip).then(|| output.0.pause()) {
+                match (!self.device.pause_failed.is_some_and(failed)).then(|| output.0.pause()) {
                     Some(Ok(())) => self.device.pause_failed = None,
                     res => {
                         let linux = cfg!(target_os = "linux");

@@ -122,20 +122,6 @@ fn a_settings_paste_cannot_give_a_fixed_key_to_a_shortcut() {
 }
 
 #[test]
-fn a_shortcut_from_version_0_1_keeps_its_keys() {
-    let text = r#"{"settings": {"keys": {"lib_find": "C+Alt+G"}}}"#;
-    let cfg: Config = serde_json::from_str(text).expect("a config");
-    let old = &cfg.settings;
-    assert_eq!(
-        old.keys.get("library_search").map(String::as_str),
-        Some("C+Alt+G")
-    );
-    let copy = serde_json::to_string(old).expect("settings are JSON");
-    let pasted = crate::pages::parse_settings(&copy, old);
-    assert!(pasted.is_ok(), "{pasted:?}");
-}
-
-#[test]
 fn a_saved_shortcut_on_a_fixed_key_is_not_set() {
     let text = r#"{"settings": {"keys": {"next": "Shift+Enter", "prev": "C+J"}}}"#;
     let cfg: Config = serde_json::from_str(text).expect("a config");
@@ -148,14 +134,6 @@ fn a_saved_shortcut_on_a_fixed_key_is_not_set() {
     let copy = serde_json::to_string(old).expect("settings are JSON");
     let pasted = crate::pages::parse_settings(&copy, old);
     assert!(pasted.is_ok(), "{pasted:?}");
-}
-
-#[test]
-fn a_settings_paste_from_version_0_1_keeps_its_keys() {
-    let copy = r#"{"zoom": 1.25, "keys": {"lib_find": "C+Alt+G"}}"#;
-    let pasted = crate::pages::parse_settings(copy, &config::Settings::default());
-    let keys = pasted.expect("settings").keys;
-    assert_eq!(keys, [("library_search".into(), "C+Alt+G".into())].into());
 }
 
 #[tokio::test]

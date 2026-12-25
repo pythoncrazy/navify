@@ -188,10 +188,8 @@ impl App {
         let len = songs.len().min(self.shown_rows(&key));
         let row = row.min(len.checked_sub(1)?);
         let playable = |&i: &usize| !songs.at(i).is_dir;
-        let next = match up {
-            true => (0..row).rev().find(playable),
-            false => (row + 1..len).find(playable),
-        };
+        let next = up.then(|| (0..row).rev().find(playable));
+        let next = next.unwrap_or_else(|| (row + 1..len).find(playable));
         let row = next.unwrap_or(row);
         self.pick_row(key.clone(), row, mods);
         let list = match key.split(':').next() {

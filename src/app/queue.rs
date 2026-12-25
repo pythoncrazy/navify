@@ -126,8 +126,8 @@ impl Queue {
         }
         let start = self.base().len() + self.added.len();
         if at != self.len() || self.order.is_some() {
-            let rows = row32(start)..row32(start + added);
-            self.order().splice(at..at, rows);
+            self.order()
+                .splice(at..at, row32(start)..row32(start + added));
         }
         Arc::make_mut(&mut self.added).extend(songs);
         let order = self.shuffle.iter_mut().flatten();
@@ -141,10 +141,8 @@ impl Queue {
         let new = self.insert(at, songs);
         if let Some(order) = &mut self.shuffle {
             let place = either(next, self.index + 1, order.len());
-            let new = match next {
-                true => new.map(row32).collect(),
-                false => shuffle(new, usize::MAX),
-            };
+            let list = next.then(|| new.clone().map(row32).collect());
+            let new = list.unwrap_or_else(|| shuffle(new, usize::MAX));
             order.splice(place..place, new);
         }
     }
@@ -247,11 +245,10 @@ impl App {
     }
 
     pub(crate) fn next_index(&self, manual: bool) -> Option<usize> {
-        let repeat = self.cfg.settings.repeat;
-        let next = self.queue.index + usize::from(manual || repeat < 2);
-        let wrap = (repeat > 0).then_some(0);
-        let in_queue = |i: &usize| *i < self.queue.len();
-        Some(next).filter(in_queue).or(wrap.filter(in_queue))
+        let r = self.cfg.settings.repeat;
+        let next = self.queue.index + usize::from(manual || r < 2);
+        let ok = |i: &usize| *i < self.queue.len();
+        Some(next).filter(ok).or((r > 0).then_some(0).filter(ok))
     }
 
     pub(super) fn queue_next_refresh(&self) {
@@ -392,15 +389,16 @@ impl App {
             let id = s.server.id.clone();
             let order = off(move || read_snapshot::<SavedQueue>("order", &id));
             let (queue, order) = tokio::join!(s.play_queue(), order);
-            anyhow::Ok((queue?, order.map(|saved| saved.data)))
+            anyhow::Ok((queue?, order))
         };
         self.ask(load, move |a, saved| {
             let away = saved.as_ref().err().and_then(error_kind);
             a.saving.restore = away == Some(std::io::ErrorKind::NotConnected);
-            let fail = "Could not restore the play queue.";
             let ((songs, index, position), order) = match saved {
                 Ok(saved) => saved,
-                Err(e) => return Some(a.toast(&format!("{fail} {e:#}"))),
+                Err(e) => {
+                    return Some(a.toast(&format!("Could not restore the play queue. {e:#}")));
+                }
             };
             (seq == a.play_seq && a.cfg.settings.queue_sync).then_some(())?;
             if !songs.is_empty() && !a.loaded && a.queue.is_empty() {

@@ -1,8 +1,7 @@
 use super::*;
 
 pub struct Opening(
-    JoinHandle<()>,
-    oneshot::Receiver<Result<Source, String>>,
+    JoinHandle<Option<Source>>,
     watch::Sender<Turn>,
     pub Arc<Net>,
 );
@@ -15,27 +14,25 @@ impl Opening {
         open: impl FnOnce(&Io) -> Result<Source, String> + Send + 'static,
     ) -> Opening {
         let (worker_io, turn) = (io.clone(), Turn::default());
-        let (sender, result) = oneshot::channel();
         let (stop, mut turns) = watch::channel(turn);
         let worker = io.0.spawn_blocking(move || {
             if !delay.is_zero() {
                 let wait = tokio::time::timeout(delay, turns.changed());
                 let _ = worker_io.0.block_on(wait);
             }
-            if *turns.borrow() == turn {
-                INTERRUPT.set(Some((turns, turn)));
-                let opened = open(&worker_io);
-                INTERRUPT.set(None);
-                let _ = sender.send(opened);
-            }
+            (*turns.borrow() == turn).then_some(())?;
+            INTERRUPT.set(Some((turns, turn)));
+            let opened = open(&worker_io).ok();
+            INTERRUPT.set(None);
+            opened
         });
-        Opening(worker, result, stop, net)
+        Opening(worker, stop, net)
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        self.2.send_replace(Turn { play: 1, seek: 0 });
+        self.1.send_replace(Turn { play: 1, seek: 0 });
         self.0.abort();
     }
 }
@@ -82,10 +79,10 @@ impl Preload {
         let mut preload = slot.take()?;
         let mut opened = None;
         if let Some(opening) = &mut preload.opening {
-            opening.3.load_full();
-            opening.2.send_modify(|_| {});
-            match wait(&mut opening.1) {
-                Ok(result) => opened = result.ok().and_then(Result::ok),
+            opening.2.load_full();
+            opening.1.send_modify(|_| {});
+            match wait(&mut opening.0) {
+                Ok(result) => opened = result.ok().flatten(),
                 Err(e) => {
                     *slot = Some(preload);
                     return Some(Err(e.to_string()));
