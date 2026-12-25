@@ -22,72 +22,75 @@ fn normalize(value: &mut Value) {
         m.get(k).and_then(Value::as_str)
     }
     map.retain(|_, v| !v.is_null());
-    if let Some(Value::Object(mut roles)) = map.remove("participants") {
-        for (role, key) in [("artist", "artists"), ("albumartist", "albumArtists")] {
-            map.extend(roles.remove(role).map(|list| (key.to_string(), list)));
-        }
-    }
-    let artists = map
-        .get("artists")
-        .filter(|v| !matches!(v, Value::Array(a) if a.is_empty()));
-    match (artists, text(map, "artist")) {
-        (None, Some(name)) if !name.is_empty() => {
-            let id = text(map, "artistId").unwrap_or_default();
-            map.insert("artists".into(), json!([{"id": id, "name": name}]));
-        }
-        (Some(Value::Array(all)), Some(artist)) if all.len() > 1 => {
-            let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
-            let seps = ["/", " / ", "; ", ";", " \u{2022} "];
-            if seps.iter().any(|s| names.join(s) == artist) {
-                map.insert("artist".into(), names.join(", ").into());
+    let is_dir = map.get("isDir") == Some(&Value::Bool(true));
+    if !is_dir {
+        if let Some(Value::Object(mut roles)) = map.remove("participants") {
+            for (role, key) in [("artist", "artists"), ("albumartist", "albumArtists")] {
+                map.extend(roles.remove(role).map(|list| (key.to_string(), list)));
             }
         }
-        _ => {}
-    }
-    if let Some(Value::String(status)) = map.remove("explicitStatus") {
-        map.insert("explicit".into(), status.starts_with('e').into());
-    }
-    if let Some(Value::Object(gain)) = map.remove("replayGain") {
-        map.extend(gain);
-    }
-    let mut tags = map.remove("tags").unwrap_or_default();
-    let types = tags.get_mut("releasetype").map(Value::take).or_else(|| {
-        let types = text(map, "mbzAlbumType")?.split(['/', ';', ',']);
-        Some(types.map(|t| Value::from(t.trim())).collect())
-    });
-    if let Some(types) = types {
-        map.entry("releaseTypes").or_insert(types);
-    }
-    let labels = tags.get_mut("recordlabel").map(Value::take).or_else(|| {
-        let list = map.remove("recordLabels")?;
-        let list = list.as_array()?.iter();
-        Some(list.filter_map(|l| l.get("name").cloned()).collect())
-    });
-    map.extend(labels.map(|l| ("labels".to_string(), l)));
-    if let Some(Value::Object(date)) = map.get("releaseDate") {
-        let part = |(k, w)| Some(format!("{:0w$}", date.get(k)?.as_u64().filter(|&n| n > 0)?));
-        let ymd = [("year", 4), ("month", 2), ("day", 2)].into_iter();
-        let known: Vec<_> = ymd.map_while(part).collect();
-        map.insert("releaseDate".into(), known.join("-").into());
-    }
-    if let Some(starred) = map.get_mut("starred").filter(|s| !s.is_boolean()) {
-        let on = starred.as_str().is_some_and(|at| !at.is_empty());
-        let at = replace(starred, on.into());
-        map.entry("starredAt").or_insert(at);
-    }
-    if let Some(Value::Array(lines)) = map.get_mut("line") {
-        for line in lines.iter_mut().filter(|l| l.is_object()) {
-            *line = json!([line["start"], line["value"].as_str().unwrap_or_default()]);
+        let artists = map
+            .get("artists")
+            .filter(|v| !matches!(v, Value::Array(a) if a.is_empty()));
+        match (artists, text(map, "artist")) {
+            (None, Some(name)) if !name.is_empty() => {
+                let id = text(map, "artistId").unwrap_or_default();
+                map.insert("artists".into(), json!([{"id": id, "name": name}]));
+            }
+            (Some(Value::Array(all)), Some(artist)) if all.len() > 1 => {
+                let names: Vec<_> = all.iter().filter_map(|a| a["name"].as_str()).collect();
+                let seps = ["/", " / ", "; ", ";", " \u{2022} "];
+                if seps.iter().any(|s| names.join(s) == artist) {
+                    map.insert("artist".into(), names.join(", ").into());
+                }
+            }
+            _ => {}
         }
-    }
-    if map.contains_key("streamUrl")
-        && let Some(name) = map.remove("name")
-    {
-        map.extend([("title".into(), name), ("cover".into(), "".into())]);
+        if let Some(Value::String(status)) = map.remove("explicitStatus") {
+            map.insert("explicit".into(), status.starts_with('e').into());
+        }
+        if let Some(Value::Object(gain)) = map.remove("replayGain") {
+            map.extend(gain);
+        }
+        let mut tags = map.remove("tags").unwrap_or_default();
+        let types = tags.get_mut("releasetype").map(Value::take).or_else(|| {
+            let types = text(map, "mbzAlbumType")?.split(['/', ';', ',']);
+            Some(types.map(|t| Value::from(t.trim())).collect())
+        });
+        if let Some(types) = types {
+            map.entry("releaseTypes").or_insert(types);
+        }
+        let labels = tags.get_mut("recordlabel").map(Value::take).or_else(|| {
+            let list = map.remove("recordLabels")?;
+            let list = list.as_array()?.iter();
+            Some(list.filter_map(|l| l.get("name").cloned()).collect())
+        });
+        map.extend(labels.map(|l| ("labels".to_string(), l)));
+        if let Some(Value::Object(date)) = map.get("releaseDate") {
+            let part = |(k, w)| Some(format!("{:0w$}", date.get(k)?.as_u64().filter(|&n| n > 0)?));
+            let ymd = [("year", 4), ("month", 2), ("day", 2)].into_iter();
+            let known: Vec<_> = ymd.map_while(part).collect();
+            map.insert("releaseDate".into(), known.join("-").into());
+        }
+        if let Some(starred) = map.get_mut("starred").filter(|s| !s.is_boolean()) {
+            let on = starred.as_str().is_some_and(|at| !at.is_empty());
+            let at = replace(starred, on.into());
+            map.entry("starredAt").or_insert(at);
+        }
+        if let Some(Value::Array(lines)) = map.get_mut("line") {
+            for line in lines.iter_mut().filter(|l| l.is_object()) {
+                *line = json!([line["start"], line["value"].as_str().unwrap_or_default()]);
+            }
+        }
+        if map.contains_key("streamUrl")
+            && let Some(name) = map.remove("name")
+        {
+            map.extend([("title".into(), name), ("cover".into(), "".into())]);
+        }
     }
     let album = text(map, "albumId").is_some_and(|s| !s.is_empty())
         && text(map, "coverArt").is_none_or(|c| c.starts_with("mf-"))
-        && map.get("isDir") != Some(&Value::Bool(true));
+        && !is_dir;
     let own = map.get("hasCoverArt") != Some(&Value::Bool(false));
     let hash = map.remove("imageHash").filter(|_| !(album && own));
     let art = map.remove("coverArt").filter(|c| !album && c != "");

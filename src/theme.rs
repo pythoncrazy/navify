@@ -213,6 +213,10 @@ const MEMO: usize = 1024;
 thread_local!(static SHAPED: RefCell<[HashMap<u64, Rc<[Glyph]>>; 2]> = RefCell::default());
 
 fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
+    if content.is_empty() {
+        thread_local!(static EMPTY: Rc<[Glyph]> = Rc::from([]));
+        return EMPTY.with(Rc::clone);
+    }
     use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -283,21 +287,53 @@ pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 
     fits.ceil() + 1.0
 }
 
-pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
+pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -> usize {
+    if content.is_empty() || max_width <= 0.0 {
+        return 1;
+    }
+    let glyphs = glyphs(content, size, weight);
+    if glyphs.last().is_none_or(|g| g.0 <= max_width) {
+        return 1;
+    }
+    let blank = |g: &Glyph| content[..g.1 as usize].ends_with(char::is_whitespace);
+    let (mut count, mut start, mut left) = (1usize, 0.0f32, 0.0f32);
+    for word in glyphs.split_inclusive(blank) {
+        let Some(last) = word.last() else { continue };
+        let right = word.iter().rfind(|g| !blank(g)).map_or(left, |g| g.0);
+        if right - start > max_width {
+            count += 1;
+            start = left;
+        }
+        left = last.0;
+    }
+    count
+}
+
+pub fn ell_fit<'a>(
+    text: impl Into<Cow<'a, str>>,
+    max: f32,
+    size: f32,
+    weight: Weight,
+) -> (Text<'a>, f32) {
     const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
     let mut content = text.into();
     if content.contains(BREAKS) {
         content = content.replace(BREAKS, " ").into();
     }
     let glyphs = glyphs(&content, size, weight);
-    if glyphs.last().is_some_and(|g| g.0 > max) {
+    let full = glyphs.last().map_or(0.0, |g| g.0);
+    if full > max {
         let room = max - width("\u{2026}", size, weight);
         let end = glyphs.iter().take_while(|g| g.0 <= room).last();
         let cut = end.map_or(0, |g| g.1 as usize);
         content = format!("{}\u{2026}", content[..cut].trim_end()).into();
     }
     let label = txt(content, size).font(figtree(weight));
-    label.wrapping(text::Wrapping::None)
+    (label.wrapping(text::Wrapping::None), full.min(max))
+}
+
+pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
+    ell_fit(text, max, size, weight).0
 }
 
 pub fn line_height(px: f32) -> text::LineHeight {
@@ -377,9 +413,7 @@ pub fn ulink<'a>(
     color: Color,
     message: Message,
 ) -> El<'a> {
-    let content = content.into();
-    let line = width(&content, size, weight).min(max);
-    let label = ell(content, max, size, weight);
+    let (label, line) = ell_fit(content, max, size, weight);
     underline(link_btn(label, color, message), 0.0, line, size)
 }
 

@@ -47,12 +47,13 @@ pub(super) fn decode(
     let plain = aspect.is_none();
     let reader = || ImageReader::new(Cursor::new(&raw)).with_guessed_format();
     let png = raw.starts_with(b"\x89PNG");
+    let fit = size.max(crate::api::THUMB);
     if plain
         && !paint
         && !png
         && let Some((w, h)) = reader().ok().and_then(|r| r.into_dimensions().ok())
-        && w <= size
-        && h <= size
+        && w <= fit
+        && h <= fit
     {
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }

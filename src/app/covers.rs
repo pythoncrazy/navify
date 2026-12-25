@@ -232,7 +232,11 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
                 (!raw.is_empty()).then_some((found, raw))
             });
             let found = file.as_ref().map_or(0, |file| file.0);
-            let key = (id.clone(), found.min(size));
+            let store = match size == SIZES[0] && found == crate::api::THUMB {
+                true => found,
+                false => found.min(size),
+            };
+            let key = (id.clone(), store);
             files.extend(file.map(|(_, raw)| (key, Ok(raw.into()))));
             if found < size {
                 missing.push(((id, size), visible));
@@ -243,8 +247,14 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
     .await;
     let mut covers = decode_all(&s, files).await;
     let damaged = covers.extract_if(.., |cover| cover.1.is_err());
-    let damaged = damaged.filter(|(key, _)| asked.remove(key));
-    missing.extend(damaged.map(|(key, _)| (key, false)));
+    let damaged = damaged.filter_map(|(key, _)| {
+        if asked.remove(&key) {
+            return Some(key);
+        }
+        let small = (key.0, SIZES[0]);
+        (key.1 == crate::api::THUMB && asked.remove(&small)).then_some(small)
+    });
+    missing.extend(damaged.map(|key| (key, false)));
     (covers, missing)
 }
 
@@ -276,6 +286,13 @@ impl App {
     }
 
     pub(super) fn cover_key<'a>(&'a self, id: &'a str) -> &'a str {
+        if id.contains('#')
+            || id.starts_with("o:")
+            || id.starts_with("w:")
+            || crate::api::crop(id).is_some()
+        {
+            return id;
+        }
         let album = self.catalog.as_ref().and_then(|c| c.album(id));
         album.map_or(id, |a| &*a.cover)
     }
@@ -364,7 +381,16 @@ impl App {
             let (name, hash) = id.split_once('#').unwrap_or((id, ""));
             let entry = covers.map.get_mut(name);
             let entry = entry.filter(|entry| hash.is_empty() || entry.hash == hash);
-            if let Some(slot) = entry.and_then(|entry| entry.slots[slot(*size)].as_mut()) {
+            let hit = entry.and_then(|e| {
+                let want = slot(*size);
+                if e.slots[want].is_some() {
+                    return e.slots[want].as_mut();
+                }
+                (*size == SIZES[0])
+                    .then(|| e.slots[slot(crate::api::THUMB)].as_mut())
+                    .flatten()
+            });
+            if let Some(slot) = hit {
                 slot.0 = covers.tick;
                 continue;
             }
@@ -410,6 +436,9 @@ impl App {
         let visible = visible.lock().expect("cover set");
         for (key, cover) in covers {
             self.covers.want.remove(&key);
+            if key.1 == crate::api::THUMB {
+                self.covers.want.remove(&(key.0.clone(), SIZES[0]));
+            }
             if superseded(&key.0, visible.get(bare(&key.0))) {
                 continue;
             }

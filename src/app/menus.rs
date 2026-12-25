@@ -108,7 +108,7 @@ pub(super) const EDGE: f32 = 120.0;
 pub(super) enum Focus {
     Pick(bool, u8, usize, Option<usize>),
     Set(bool, usize, Option<Rectangle>),
-    Lyric(usize, Option<Rectangle>),
+    Lyric(WidgetId, Option<Rectangle>),
     Reveal(&'static str, Rectangle, Option<(f32, f32)>),
 }
 
@@ -118,7 +118,10 @@ impl Focus {
     }
 
     pub(super) fn lyric(n: usize) -> Task<Message> {
-        operate(Self::Lyric(n, None))
+        operate(Self::Lyric(
+            format!("{}#{n}", crate::pages::LYRIC_ROW).into(),
+            None,
+        ))
     }
 
     pub(super) fn modal() -> Task<Message> {
@@ -132,13 +135,10 @@ impl Operation<Message> for Focus {
     }
 
     fn container(&mut self, id: Option<&WidgetId>, mut b: Rectangle) {
-        let Self::Lyric(left, row) = self else { return };
-        if id == Some(&crate::pages::LYRIC_ROW.into()) {
-            if *left == 0 && row.is_none() {
-                (b.y, b.height) = (b.y - EDGE, b.height + EDGE);
-                *row = Some(b);
-            }
-            *left = left.saturating_sub(1);
+        let Self::Lyric(want, row) = self else { return };
+        if id == Some(want) && row.is_none() {
+            (b.y, b.height) = (b.y - EDGE, b.height + EDGE);
+            *row = Some(b);
         }
     }
 
@@ -203,8 +203,8 @@ impl Operation<Message> for Focus {
             &Self::Set(true, _, Some(row)) => {
                 Outcome::Chain(Box::new(Self::reveal(crate::view::LAYER_SCROLL, row)))
             }
-            &Self::Set(false, _, Some(row)) | &Self::Lyric(_, Some(row)) => {
-                Outcome::Chain(Box::new(Self::reveal(crate::view::SCROLL, row)))
+            Self::Set(false, _, Some(row)) | Self::Lyric(_, Some(row)) => {
+                Outcome::Chain(Box::new(Self::reveal(crate::view::SCROLL, *row)))
             }
             _ => Outcome::None,
         }

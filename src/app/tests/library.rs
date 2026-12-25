@@ -346,13 +346,166 @@ fn page_cache_evicts_old_entries_but_keeps_the_route_and_lib() {
     let _ = a.update(Message::Nav("album:a".into()));
     loaded(&mut a, "album:a", AlbumPage::default());
     for n in 0..100 {
-        loaded(&mut a, &format!("search:{n:02}"), Trio::default());
+        loaded(&mut a, &format!("album:{n:02}"), AlbumPage::default());
     }
     assert_eq!(a.pages.cache.len(), KEEP);
-    for key in ["lib", "album:a", "songs:recent", "search:99"] {
+    for key in ["lib", "album:a", "songs:recent", "album:99"] {
         assert!(a.pages.cache.contains_key(key));
     }
+    assert!(!a.pages.cache.contains_key("album:00"));
+    for n in 0..20 {
+        loaded(&mut a, &format!("search:{n:02}"), Trio::default());
+    }
+    let searches = a
+        .pages
+        .cache
+        .keys()
+        .filter(|k| k.starts_with("search:") || k.starts_with("words:"))
+        .count();
+    assert_eq!(searches, 8);
+    assert!(a.pages.cache.contains_key("search:19"));
     assert!(!a.pages.cache.contains_key("search:00"));
+}
+
+#[test]
+fn binary_index_round_trips_all_fields_and_shares_tables() {
+    let artist = Artist {
+        id: "ar1".into(),
+        name: "Björk".into(),
+        cover: "o:ar1#h1".into(),
+        album_count: 2,
+        song_count: 10,
+        play_count: 42,
+        starred: true,
+        music_brainz_id: "mb-1".into(),
+    };
+    let shared_artists: Arc<[Artist]> = Arc::from([artist.clone()]);
+    let album = Album {
+        id: "al1".into(),
+        name: "Homogenic".into(),
+        artist: "Björk".into(),
+        artist_id: "ar1".into(),
+        year: 1997,
+        song_count: 10,
+        duration: 2612.5,
+        play_count: 19,
+        starred: true,
+        cover: "al1#h2".into(),
+        compilation: false,
+        release_types: vec!["album".into()],
+        release_date: "1997-09-22".into(),
+        created: "2026-01-01".into(),
+        genre: "Electronic".into(),
+        genres: vec![crate::api::Genre {
+            name: "Electronic".into(),
+        }],
+        labels: vec!["One Little Indian".into()],
+        artists: shared_artists.clone(),
+        album_artists: shared_artists.clone(),
+    };
+    let song1 = Song {
+        id: "s1".into(),
+        title: "Hunter".into(),
+        track: 1,
+        disc: 1,
+        duration: 255.0,
+        album: "Homogenic".into(),
+        album_id: "al1".into(),
+        artist: "Björk".into(),
+        artist_id: "ar1".into(),
+        genre: "Electronic".into(),
+        year: 1997,
+        sampling_rate: 44100,
+        bit_rate: 320,
+        suffix: "flac".into(),
+        play_count: 9,
+        user_rating: 5,
+        starred: true,
+        starred_at: "2026-02-01".into(),
+        created: "2026-01-01".into(),
+        cover: "al1#h2".into(),
+        is_dir: false,
+        explicit: true,
+        artists: shared_artists.clone(),
+        url: "".into(),
+        rg: crate::api::Rg {
+            track_gain: Some(-6.5),
+            album_gain: Some(-5.2),
+            track_peak: Some(0.98),
+            album_peak: None,
+        },
+    };
+    let song2 = Song {
+        id: "s2".into(),
+        title: "Jóga".into(),
+        track: 2,
+        rg: crate::api::Rg::default(),
+        ..song1.clone()
+    };
+    let data: Trio = (vec![artist], vec![album], vec![song1, song2]);
+    let raw = encode_index("srv1", 6, "scan\np\nr", &data);
+    let back = decode_index(&raw, "srv1", 6).expect("decoded index");
+    assert_eq!(back.scan, "scan\np\nr");
+    assert_eq!(back.data.0, data.0);
+    assert_eq!(back.data.1.len(), 1);
+    assert_eq!(back.data.1[0].name, data.1[0].name);
+    assert_eq!(back.data.1[0].genres, data.1[0].genres);
+    assert_eq!(back.data.1[0].labels, data.1[0].labels);
+    assert_eq!(back.data.2.len(), 2);
+    assert_eq!(back.data.2[0].rg, data.2[0].rg);
+    assert_eq!(back.data.2[1].rg, data.2[1].rg);
+    assert!(Arc::ptr_eq(&back.data.2[0].album, &back.data.2[1].album));
+    assert!(Arc::ptr_eq(
+        &back.data.2[0].artists,
+        &back.data.2[1].artists
+    ));
+    assert!(decode_index(&raw, "other", 6).is_none());
+    assert!(decode_index(&raw, "srv1", 5).is_none());
+    assert!(decode_index(&raw[..raw.len() - 5], "srv1", 6).is_none());
+    let mut huge = vec![6, 4, b's', b'r', b'v', b'1', 0];
+    huge.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
+    assert!(decode_index(&huge, "srv1", 6).is_none());
+}
+
+#[test]
+fn folders_track_meta_counts_subdirectories_without_rescanning() {
+    let mut a = test_app();
+    let mut rows = Vec::new();
+    for i in 0..5 {
+        rows.push(with(song(&format!("d{i}")), |s| s.is_dir = true));
+    }
+    for i in 0..3 {
+        rows.push(with(song(&format!("s{i}")), |s| {
+            s.duration = (i + 1) as f32 * 60.0
+        }));
+    }
+    rows.push(with(song("d5"), |s| s.is_dir = true));
+    rows.push(with(song("s3"), |s| s.duration = 400.0));
+    put(&mut a, "folder:mix", (String::from("Mix"), rows));
+    let songs = &a
+        .data::<(String, Vec<Song>)>("folder:mix")
+        .expect("folder")
+        .1;
+    let m1 = a.track_meta("folder:mix", songs).expect("meta");
+    let m2 = a.track_meta("folder:mix", songs).expect("cached meta");
+    assert!(Arc::ptr_eq(&m1, &m2));
+    assert_eq!(m1.max_duration, 400.0);
+    assert_eq!(m1.dirs, vec![0, 1, 2, 3, 4, 8]);
+    assert_eq!(5 + 1 - m1.dirs.partition_point(|&i| (i as usize) < 5), 1);
+    assert_eq!(9 + 1 - m1.dirs.partition_point(|&i| (i as usize) < 9), 4);
+    let sub = a
+        .track_meta("folder:mix", &songs[..7])
+        .expect("subslice meta");
+    assert!(!Arc::ptr_eq(&m1, &sub));
+    assert_eq!(sub.max_duration, 120.0);
+    a.route = "artist:ar1".into();
+    put(
+        &mut a,
+        "top:ar1",
+        vec![with(song("t1"), |s| s.duration = 999.0)],
+    );
+    let top = a.data::<Vec<Song>>("top:ar1").expect("top");
+    assert!(a.track_meta("artist:ar1", top).is_none());
 }
 
 #[test]

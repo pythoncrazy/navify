@@ -98,6 +98,10 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let folder = folder.map(|(name, songs)| (&**name, &songs[..]));
     let (name, songs) = folder.or(stations).unwrap_or(("Folders", &[]));
     let columns = columns(app, false, false, songs, 0);
+    let meta = (!songs.is_empty())
+        .then(|| app.track_meta(key, songs))
+        .flatten();
+    let dirs = meta.as_deref().map_or(&[][..], |m| &m.dirs);
     let count = artists.len() + songs.len();
     let list = long_list(app.list_window(DIR_Y), row_height, count, 6, |n| {
         let Some(n) = n.checked_sub(artists.len()) else {
@@ -109,7 +113,7 @@ pub(super) fn folders(app: &App) -> El<'_> {
             return line(icon::FOLDER, &song.title, "", go("folder", &song.id));
         }
         if song.url.is_empty() {
-            let shown = n + 1 - songs[..n].iter().filter(|s| s.is_dir).count();
+            let shown = n + 1 - dirs.partition_point(|&i| (i as usize) < n);
             return track(app, song, (n, shown), key, columns);
         }
         let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);

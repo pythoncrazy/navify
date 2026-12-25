@@ -5,6 +5,7 @@ use super::*;
 pub const PAGE: usize = 100;
 pub(super) const STALE: Duration = Duration::from_secs(300);
 pub(super) const KEEP: usize = 64;
+const KEEP_SEARCH: usize = 8;
 pub(super) const HOME_ROW: usize = 12;
 pub(super) const SEARCH_HITS: usize = 20;
 
@@ -18,6 +19,18 @@ pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
 pub(super) type Cache = HashMap<String, CachedPage>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
+
+pub(crate) struct TrackMeta {
+    pub(crate) max_duration: f32,
+    pub(crate) max_track: usize,
+    pub(crate) all_numbered: bool,
+    pub(crate) dirs: Vec<u32>,
+}
+
+pub(crate) struct LyricLayout {
+    pub(crate) tops: Vec<f32>,
+    pub(crate) runs: Vec<Vec<(String, bool)>>,
+}
 
 #[derive(Clone)]
 pub(crate) struct CachedPage {
@@ -48,6 +61,8 @@ pub struct Pages {
     pub(super) home_wait: Option<bool>,
     pub(super) home_rest: Option<[Vec<Album>; 2]>,
     pub(super) last_warning: Option<String>,
+    pub(crate) track_meta: PageIndex<(usize, usize), TrackMeta>,
+    pub(crate) lyric_layout: PageIndex<(u32, bool), LyricLayout>,
 }
 
 impl Pages {
@@ -252,6 +267,46 @@ impl App {
             ((), either(headers.len() == 1, Vec::new(), headers))
         };
         Some(Self::page_index(page, &self.headers, |()| true, build))
+    }
+
+    pub(crate) fn track_meta(&self, key: &str, songs: &[Song]) -> Option<Arc<TrackMeta>> {
+        if key.starts_with("artist:") {
+            return None;
+        }
+        let page_key = match key {
+            "liked" => "lib",
+            _ => key,
+        };
+        let page = self.page(page_key)?;
+        let slice = (songs.as_ptr() as usize, songs.len());
+        let has_dirs = key.starts_with("folder:");
+        let build = || {
+            let (mut max_duration, mut max_track, mut all_numbered) = (0.0f32, 0usize, true);
+            let mut dirs = Vec::new();
+            for (i, s) in songs.iter().enumerate() {
+                max_duration = max_duration.max(s.duration);
+                max_track = max_track.max(s.track as usize);
+                all_numbered &= s.track > 0;
+                if has_dirs && s.is_dir {
+                    dirs.push(i as u32);
+                }
+            }
+            (
+                slice,
+                TrackMeta {
+                    max_duration,
+                    max_track,
+                    all_numbered,
+                    dirs,
+                },
+            )
+        };
+        Some(Self::page_index(
+            page,
+            &self.pages.track_meta,
+            |&saved| saved == slice,
+            build,
+        ))
     }
 
     pub(crate) fn songs_of(&self, key: &str) -> Option<(Rows<'_, Song>, &str, &AnyData)> {
@@ -570,7 +625,9 @@ impl App {
     }
 
     pub(super) fn trim_cache(&mut self) {
-        if self.pages.cache.len() <= KEEP {
+        let is_transient = |k: &String| k.starts_with("search:") || k.starts_with("words:");
+        let mut transient = self.pages.cache.keys().filter(|k| is_transient(k)).count();
+        if self.pages.cache.len() <= KEEP && transient <= KEEP_SEARCH {
             return;
         }
         let mut keep = self.page_keys();
@@ -579,6 +636,15 @@ impl App {
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
         keep.extend(self.finder_keys());
+        while transient > KEEP_SEARCH {
+            let free = |key: &String| is_transient(key) && !keep.contains(key);
+            let unused = self.pages.cache.iter().filter(|(key, _)| free(key));
+            let oldest = unused.min_by_key(|(key, cached)| (!cached.stale, cached.at, *key));
+            let Some((key, _)) = oldest else { break };
+            let key = key.clone();
+            self.pages.cache.remove(&key);
+            transient -= 1;
+        }
         while self.pages.cache.len() > KEEP {
             let free = |k| !keep.contains(k) && !self.edits.playlists.contains_key(k);
             let unused = self.pages.cache.iter().filter(|(k, _)| free(k));

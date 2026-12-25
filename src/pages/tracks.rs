@@ -11,8 +11,20 @@ pub(super) const ORDER: [&str; 7] = [
 ];
 pub(crate) const SORT_KEY: u8 = 15;
 pub(crate) const SORT_DOWN: u8 = 16;
-const MONTHS: &str = "January February March April May June July August September October \
-                      November December";
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 pub(super) const COMPACT_ROW: f32 = 56.0;
 const STARS_W: f32 = 90.0;
 const PLAYS_W: f32 = 64.0;
@@ -34,18 +46,38 @@ pub(super) fn in_album(app: &App) -> bool {
 
 pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usize) -> Columns {
     let is_album = in_album(app);
-    let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
     let rows = count.max(songs.len());
-    let tracks = songs.iter().map(|s| s.track as usize);
-    let top = match has_numbers {
-        true => tracks.fold(rows, usize::max),
-        false => rows,
-    };
-    let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let is_cat = |c: &&crate::app::Catalog| std::ptr::eq(songs, c.data.2.as_slice());
     let cat = app.catalog.as_ref().filter(is_cat);
-    let max_dur = || songs.iter().map(|s| s.duration).fold(0.0, f32::max);
-    let longest = cat.map_or_else(max_dur, |c| c.max_duration);
+    let meta = cat
+        .is_none()
+        .then(|| app.track_meta(&app.route, songs))
+        .flatten();
+    let (has_numbers, top, longest) = if let Some(c) = cat {
+        (false, rows, c.max_duration)
+    } else if let Some(m) = meta.as_deref() {
+        let has_numbers = is_album && m.all_numbered;
+        (
+            has_numbers,
+            either(has_numbers, rows.max(m.max_track), rows),
+            m.max_duration,
+        )
+    } else {
+        let has_numbers = is_album && songs.iter().all(|s| s.track > 0);
+        let top = match has_numbers {
+            true => songs
+                .iter()
+                .map(|s| s.track as usize)
+                .fold(rows, usize::max),
+            false => rows,
+        };
+        (
+            has_numbers,
+            top,
+            songs.iter().map(|s| s.duration).fold(0.0, f32::max),
+        )
+    };
+    let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let s = &app.cfg.settings;
     let plays = s.plays && !is_album && route_kind(app) != "artist";
@@ -101,15 +133,19 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
 }
 
 pub fn date(day: &str, full: bool) -> String {
-    let parts = day.get(..10).unwrap_or(day).split('-');
-    let parts: Vec<usize> = parts.filter_map(|part| part.parse().ok()).collect();
-    let name = |month| {
-        let name = MONTHS.split(' ').nth(month - 1).expect("a month");
-        either(full, name, &name[..3])
+    let mut parts = day
+        .get(..10)
+        .unwrap_or(day)
+        .split('-')
+        .filter_map(|part| part.parse::<usize>().ok());
+    let (Some(year), Some(month @ 1..=12)) = (parts.next(), parts.next()) else {
+        return String::new();
     };
-    match parts[..] {
-        [year, month @ 1..=12, day @ 1..=31] => format!("{} {day}, {year}", name(month)),
-        [year, month @ 1..=12] => format!("{} {year}", name(month)),
+    let name = MONTHS[month - 1];
+    let name = either(full, name, &name[..3]);
+    match (parts.next(), parts.next()) {
+        (Some(day @ 1..=31), None) => format!("{name} {day}, {year}"),
+        (None, None) => format!("{name} {year}"),
         _ => String::new(),
     }
 }
