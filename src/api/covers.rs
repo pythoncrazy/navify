@@ -111,7 +111,8 @@ pub fn prune(mut files: Vec<(PathBuf, SystemTime, u64)>, max_bytes: u64) -> u64 
 
 pub fn crop(key: &str) -> Option<(f32, &str)> {
     let (tenths, id) = key.strip_prefix('b')?.split_once(':')?;
-    Some((tenths.parse().ok()?, id))
+    let tenths: f32 = tenths.parse().ok()?;
+    (tenths.is_finite() && tenths > 0.0).then_some((tenths, id))
 }
 
 fn cover_id(key: &str) -> &str {

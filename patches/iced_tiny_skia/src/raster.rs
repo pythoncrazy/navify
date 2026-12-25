@@ -123,10 +123,13 @@ impl Pipeline {
             .collect();
         let Cache { entries, frame } = self.cache.get_mut();
         entries.retain(|id, (seen, entry)| {
+            let visible = shown.contains(id);
+            if visible {
+                *seen = *frame;
+            }
             if let Some(entry) = entry {
-                match shown.contains(id) {
-                    true => entry.scaled.retain(|(used, ..)| used + AGE > *frame),
-                    false => entry.scaled.clear(),
+                if !visible {
+                    entry.scaled.clear();
                 }
                 if !std::mem::take(&mut entry.keep) {
                     entry.pixels = None;
@@ -178,6 +181,14 @@ impl Entry {
             Some(at) => at,
             None => {
                 let mut half: Option<Pixmap> = None;
+                if (self.size.width, self.size.height) == wanted {
+                    let _ = self.source(handle)?;
+                    half = if self.keep {
+                        self.pixels.clone()
+                    } else {
+                        self.pixels.take()
+                    };
+                }
                 while half.as_ref().map(size) != Some(wanted) {
                     let from = match &half {
                         Some(half) => half,
@@ -277,17 +288,14 @@ pub(crate) fn decode_jpeg(handle: &Handle) -> Option<Pixmap> {
         return None;
     };
     let options = DecoderOptions::default().set_strict_mode(false);
-    let options = options.jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let options = options.jpeg_set_out_colorspace(ColorSpace::BGRA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&bytes[..]), options);
     decoder.decode_headers().ok()?;
     if decoder.input_colorspace() != Some(ColorSpace::YCbCr) || decoder.exif().is_some() {
         return None;
     }
     let (width, height) = decoder.dimensions()?;
-    let mut data = decoder.decode().ok()?;
-    for pixel in data.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
+    let data = decoder.decode().ok()?;
     Pixmap::from_vec(data, IntSize::from_wh(width as u32, height as u32)?)
 }
 

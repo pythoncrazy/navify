@@ -449,6 +449,8 @@ impl App {
 
     pub(crate) fn clear_cache(&mut self) -> Task<Message> {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+        self.prefetch = None;
+        covers::clear_colors();
         let old = std::mem::take(&mut self.covers);
         (self.covers.want, self.covers.visible, self.os.art) = (old.want, old.visible, None);
         let remove = || loop {

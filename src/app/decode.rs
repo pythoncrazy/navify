@@ -72,7 +72,9 @@ pub(super) fn decode(
     let cached = scaled.iter().find(|e| e.0 == hash).cloned();
     drop(scaled);
     if let Some((_, image, bytes)) = cached {
-        if let image::Handle::Bytes(_, scaled) = &image {
+        if let image::Handle::Bytes(_, scaled) = &image
+            && !file.exists()
+        {
             let _ = config::write(file, scaled, false);
         }
         return Ok((color, image, bytes));

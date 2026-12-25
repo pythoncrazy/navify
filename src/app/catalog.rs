@@ -36,6 +36,7 @@ pub(crate) struct Catalog {
     albums_by_id: Vec<u32>,
     songs_by_id: Vec<u32>,
     songs_by_album: Vec<u32>,
+    pub(crate) max_duration: f32,
     orders: RefCell<HashMap<String, Arc<Vec<u32>>>>,
     pub(super) likes: Option<[HashSet<Id>; 3]>,
 }
@@ -51,6 +52,7 @@ impl Catalog {
             songs_by_album: by_key(songs, range(songs.len()), |s| {
                 (&s.album_id, s.disc, s.track)
             }),
+            max_duration: songs.iter().map(|s| s.duration).fold(0.0, f32::max),
             orders: Default::default(),
             likes: None,
             data: Arc::new(data),

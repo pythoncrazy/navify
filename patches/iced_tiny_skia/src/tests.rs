@@ -322,3 +322,33 @@ fn a_redraw_below_an_opaque_quad_gives_the_pixels_of_a_full_redraw() {
         }
     }
 }
+
+#[test]
+fn a_mask_blit_gives_the_same_bytes_as_a_tinted_pixmap() {
+    let mut seed = 19u32;
+    let mut byte = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    };
+    let mask: Vec<u8> = (0..16 * 8)
+        .map(|i| [0, 255, byte()][i % 3])
+        .collect();
+    let mut frame = tiny_skia::Pixmap::new(20, 12).expect("frame");
+    frame.data_mut().iter_mut().for_each(|b| *b = byte());
+    let clip = Rectangle::new(Point::new(1., 2.), Size::new(18., 9.));
+    for color in [[255, 255, 255], [30, 215, 96], [179, 179, 179], [12, 88, 240]] {
+        let data: Vec<u8> = mask
+            .iter()
+            .flat_map(|&a| crate::engine::into_pixel([color[0], color[1], color[2], a]))
+            .collect();
+        let pixmap = tiny_skia::Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(16, 8).unwrap())
+            .expect("pixmap");
+        for opacity in [1.0, 0.75, 0.5, 0.2, 0.0] {
+            let mut old = frame.clone();
+            let mut new = frame.clone();
+            super::text::blit(&mut old.as_mut(), 3, 1, (&pixmap, false), opacity, clip);
+            super::text::blit_mask(&mut new.as_mut(), 3, 1, (16, 8, &mask), color, opacity, clip);
+            assert!(old == new, "{color:?} {opacity}");
+        }
+    }
+}

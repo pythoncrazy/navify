@@ -65,7 +65,7 @@ impl Renderer {
             let hidden = self.layers.as_slice().iter().enumerate().rev().find_map(|(n, layer)| {
                 let inside = damage.is_within(&engine::round(layer.bounds * scale_factor));
                 let covers = |(quad, color): &_| engine::covers(quad, color, scale, damage);
-                Some((n, layer.quads.iter().rposition(covers).filter(|_| inside)?))
+                inside.then(|| layer.quads.iter().rposition(covers)).flatten().map(|q| (n, q))
             });
             if hidden.is_none() {
                 engine::fill(pixels, damage, engine::into_color(background_color));

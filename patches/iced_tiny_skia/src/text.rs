@@ -2,7 +2,7 @@ use crate::core::alignment::Vertical;
 use crate::core::text::Alignment;
 use crate::core::{Point, Rectangle, Size, Transformation};
 use crate::engine::{into_pixel, round};
-use crate::graphics::text::cosmic_text::{CacheKey, FontSystem, SwashCache, SwashContent};
+use crate::graphics::text::cosmic_text::{CacheKey, SwashCache, SwashContent};
 use crate::graphics::text::{Text, cache, font_system};
 
 use rustc_hash::FxHashMap;
@@ -88,9 +88,8 @@ impl Pipeline {
     ) {
         let clip = ink(text).and_then(|ink| round(ink * scale).intersection(&clip));
         let Some(clip) = clip else { return };
-        let mut fonts = font_system().write().expect("Write font system");
-        let fonts = fonts.raw();
         let (shown_paragraph, shown_editor);
+        let mut fonts = None;
         let (buffer, position, color, scale) = match text {
             Text::Paragraph {
                 paragraph,
@@ -138,7 +137,8 @@ impl Pipeline {
                     shaping: *shaping,
                     align_x: *align_x,
                 };
-                let (_, entry) = self.cache.allocate(fonts, key);
+                let lock = fonts.get_or_insert_with(|| font_system().write().expect("Write font system"));
+                let (_, entry) = self.cache.allocate(lock.raw(), key);
                 let position = origin(bounds, entry.min_bounds, *align_x, *align_y);
                 (&entry.buffer, position, color, scale)
             }
@@ -151,11 +151,22 @@ impl Pipeline {
                 let own = glyph.color_opt.map(|color| color.as_rgba());
                 let [r, g, b, _] = color.into_rgba8();
                 let [r, g, b, a] = own.unwrap_or([r, g, b, 255]);
-                let drawn = self.glyphs.allocate(at.cache_key, [r, g, b], fonts);
-                if let Some((left, top, glyph)) = drawn {
-                    let (x, y) = (at.x + left, at.y - top + line);
+                let drawn = self.glyphs.allocate(at.cache_key, |swash| {
+                    let lock = fonts
+                        .get_or_insert_with(|| font_system().write().expect("Write font system"));
+                    swash.get_image_uncached(lock.raw(), at.cache_key)
+                });
+                if let Some(glyph) = drawn {
+                    let (x, y) = (at.x + glyph.left, at.y - glyph.top + line);
                     let opacity = color.a * f32::from(a) / 255.0;
-                    blit(pixels, x, y, (glyph, false), opacity, clip);
+                    match &glyph.image {
+                        GlyphImage::Mask(data) => {
+                            blit_mask(pixels, x, y, (glyph.width, glyph.height, data), [r, g, b], opacity, clip);
+                        }
+                        GlyphImage::Color(pixmap) => {
+                            blit(pixels, x, y, (pixmap, false), opacity, clip);
+                        }
+                    }
                 }
             }
         }
@@ -167,10 +178,37 @@ impl Pipeline {
     }
 }
 
+const GLYPH_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug)]
+enum GlyphImage {
+    Mask(Box<[u8]>),
+    Color(Pixmap),
+}
+
+#[derive(Debug)]
+struct CachedGlyph {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    image: GlyphImage,
+}
+
+impl CachedGlyph {
+    fn bytes(&self) -> usize {
+        match &self.image {
+            GlyphImage::Mask(data) => data.len(),
+            GlyphImage::Color(pixmap) => pixmap.data().len(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Glyphs {
-    entries: FxHashMap<(CacheKey, [u8; 3]), (usize, Option<(i32, i32, Pixmap)>)>,
+    entries: FxHashMap<CacheKey, (usize, Option<CachedGlyph>)>,
     swash: Option<SwashCache>,
+    bytes: usize,
     frame: usize,
 }
 
@@ -178,42 +216,119 @@ impl Glyphs {
     fn allocate(
         &mut self,
         key: CacheKey,
-        [r, g, b]: [u8; 3],
-        fonts: &mut FontSystem,
-    ) -> Option<&(i32, i32, Pixmap)> {
-        let mut render = || {
-            let swash = self.swash.get_or_insert_with(SwashCache::new);
-            let image = swash.get_image_uncached(fonts, key)?;
-            let size = IntSize::from_wh(image.placement.width, image.placement.height)?;
-            let data = match image.content {
-                SwashContent::Mask => {
-                    let pixels = image.data.iter().map(|&a| into_pixel([r, g, b, a]));
-                    pixels.flatten().collect()
+        raster: impl FnOnce(&mut SwashCache) -> Option<crate::graphics::text::cosmic_text::SwashImage>,
+    ) -> Option<&CachedGlyph> {
+        use std::collections::hash_map::Entry;
+        match self.entries.entry(key) {
+            Entry::Occupied(entry) => {
+                let (seen, glyph) = entry.into_mut();
+                *seen = self.frame;
+                glyph.as_ref()
+            }
+            Entry::Vacant(entry) => {
+                let swash = self.swash.get_or_insert_with(SwashCache::new);
+                let glyph = raster(swash).and_then(|image| {
+                    let size = IntSize::from_wh(image.placement.width, image.placement.height)?;
+                    let image_data = match image.content {
+                        SwashContent::Mask => GlyphImage::Mask(image.data.into_boxed_slice()),
+                        SwashContent::Color => {
+                            let pixels = image.data.as_chunks().0.iter();
+                            let data = pixels.flat_map(|&pixel| into_pixel(pixel)).collect();
+                            GlyphImage::Color(Pixmap::from_vec(data, size)?)
+                        }
+                        SwashContent::SubpixelMask => return None,
+                    };
+                    Some(CachedGlyph {
+                        left: image.placement.left,
+                        top: image.placement.top,
+                        width: size.width(),
+                        height: size.height(),
+                        image: image_data,
+                    })
+                });
+                if let Some(glyph) = &glyph {
+                    self.bytes += glyph.bytes();
                 }
-                SwashContent::Color => {
-                    let pixels = image.data.as_chunks().0.iter();
-                    pixels.flat_map(|&pixel| into_pixel(pixel)).collect()
-                }
-                SwashContent::SubpixelMask => return None,
-            };
-            let glyph = Pixmap::from_vec(data, size)?;
-            Some((image.placement.left, image.placement.top, glyph))
-        };
-        let entry = self.entries.entry((key, [r, g, b]));
-        let (seen, glyph) = entry.or_insert_with(|| (0, render()));
-        *seen = self.frame;
-        glyph.as_ref()
+                entry.insert((self.frame, glyph)).1.as_ref()
+            }
+        }
     }
 
     fn trim(&mut self) {
         self.frame += 1;
-        let age = match self.entries.len() {
-            0..16_384 => 300,
-            _ => 30,
+        let age = if self.bytes > GLYPH_BYTES || self.entries.len() >= 8_192 {
+            30
+        } else {
+            300
         };
-        if self.frame.is_multiple_of(age) {
-            self.entries
-                .retain(|_, (seen, _)| self.frame - *seen <= age);
+        if self.bytes > GLYPH_BYTES || self.frame.is_multiple_of(age) {
+            let mut bytes = 0;
+            self.entries.retain(|_, (seen, glyph)| {
+                let keep = self.frame - *seen < age;
+                if keep && let Some(glyph) = glyph {
+                    bytes += glyph.bytes();
+                }
+                keep
+            });
+            self.bytes = bytes;
+            if self.entries.capacity() > 1024 && self.entries.capacity() > self.entries.len() * 4 {
+                self.entries.shrink_to_fit();
+            }
+        }
+    }
+}
+
+pub(crate) fn blit_mask(
+    pixels: &mut PixmapMut<'_>,
+    x: i32,
+    y: i32,
+    (iw, ih, mask): (u32, u32, &[u8]),
+    [r, g, b]: [u8; 3],
+    opacity: f32,
+    clip: Rectangle,
+) {
+    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+    let (iw, ih) = (iw as i32, ih as i32);
+    let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
+    let (x0, x1) = (
+        x.max(0).max(clip.x as i32),
+        (x + iw).min(w).min(right as i32),
+    );
+    let (y0, y1) = (
+        y.max(0).max(clip.y as i32),
+        (y + ih).min(h).min(bottom as i32),
+    );
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    let count = (x1 - x0) as usize;
+    let dst = pixels.data_mut();
+    let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
+    let solid = [b, g, r, 255];
+    for row in y0..y1 {
+        let s = ((row - y) * iw + x0 - x) as usize;
+        let d = (row * w + x0) as usize * 4;
+        let (from, to) = (&mask[s..s + count], &mut dst[d..d + count * 4]);
+        for (&alpha, d) in from.iter().zip(to.as_chunks_mut::<4>().0) {
+            if alpha == 0 {
+                continue;
+            }
+            if alpha == 255 && scale == 256 {
+                *d = solid;
+                continue;
+            }
+            let pixel = into_pixel([r, g, b, alpha]);
+            let new = u32::from_le_bytes(pixel);
+            let keep = 255 - ((u32::from(alpha) * scale) >> 8);
+            let old = u32::from_le_bytes(*d);
+            let mix = |by| {
+                let over = lanes(lanes(old, by) * keep + 0x00ff_00ff, 8);
+                let sum = lanes(lanes(new, by) * scale, 8) + over;
+                let carry = sum & 0x0100_0100;
+                (sum | (carry - (carry >> 8))) & 0x00ff_00ff
+            };
+            *d = (mix(0) | mix(8) << 8).to_le_bytes();
         }
     }
 }

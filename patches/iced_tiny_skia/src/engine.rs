@@ -60,10 +60,17 @@ pub(crate) fn clipped(
 pub(crate) fn fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Color) {
     let width = pixels.width() as usize;
     let [left, right] = [area.x, area.x + area.width].map(|x| x.clamp(0.0, width as f32) as usize);
-    let bottom = (area.y + area.height).clamp(0.0, pixels.height() as f32) as usize;
-    let row = vec![color.premultiply().to_color_u8(); right - left];
-    for y in area.y.max(0.0) as usize..bottom {
-        pixels.pixels_mut()[y * width + left..][..row.len()].copy_from_slice(&row);
+    let [top, bottom] =
+        [area.y, area.y + area.height].map(|y| y.clamp(0.0, pixels.height() as f32) as usize);
+    if left >= right || top >= bottom {
+        return;
+    }
+    let pixel = color.premultiply().to_color_u8();
+    let all = pixels.pixels_mut();
+    let first = top * width + left..top * width + right;
+    all[first.clone()].fill(pixel);
+    for y in top + 1..bottom {
+        all.copy_within(first.clone(), y * width + left);
     }
 }
 
@@ -175,24 +182,30 @@ pub(crate) fn draw_quad(
         height: to - from,
         ..physical
     };
-    let parts = match () {
-        _ if solid => vec![(physical, None)],
-        _ if cut => vec![
-            (band(y, top), Some((high, [tl, tr, 0.0, 0.0]))),
-            (band(top, bottom), None),
-            (band(bottom, end), Some((low, [0.0, 0.0, br, bl]))),
+    let raw = match () {
+        _ if solid => [Some((physical, None)), None, None],
+        _ if cut => [
+            Some((band(y, top), Some((high, [tl, tr, 0.0, 0.0])))),
+            Some((band(top, bottom), None)),
+            Some((band(bottom, end), Some((low, [0.0, 0.0, br, bl])))),
         ],
-        _ => vec![(physical, Some((quad.bounds, corners)))],
+        _ => [Some((physical, Some((quad.bounds, corners)))), None, None],
     };
     // A flat part with no border is drawn only near the clip area. The
     // margin keeps the edges of the cut outside the clip area.
-    let parts: Vec<_> = parts
-        .into_iter()
-        .filter_map(|(area, path)| match path {
-            None if flat => Some((area.intersection(&clip.expand(2.0))?, path)),
+    let mut parts = [(Rectangle::default(), None); 3];
+    let mut count = 0;
+    for (area, path) in raw.into_iter().flatten() {
+        let kept = match path {
+            None if flat => area.intersection(&clip.expand(2.0)).map(|area| (area, path)),
             _ => area.expand(1.0).intersects(&clip).then_some((area, path)),
-        })
-        .collect();
+        };
+        if let Some(part) = kept {
+            parts[count] = part;
+            count += 1;
+        }
+    }
+    let parts = &parts[..count];
     let areas = parts.iter().map(|(area, _)| *area);
     let Some(near) = areas.reduce(|a, b| a.union(&b)) else {
         return;

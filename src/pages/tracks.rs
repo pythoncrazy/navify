@@ -42,7 +42,14 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
         false => rows,
     };
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
-    let longest = songs.iter().map(|s| s.duration).fold(0.0, f32::max);
+    let longest = app
+        .catalog
+        .as_ref()
+        .filter(|c| std::ptr::eq(songs, c.data.2.as_slice()))
+        .map_or_else(
+            || songs.iter().map(|s| s.duration).fold(0.0, f32::max),
+            |c| c.max_duration,
+        );
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let settings = &app.cfg.settings;
     let plays = settings.plays && !is_album && route_kind(app) != "artist";
