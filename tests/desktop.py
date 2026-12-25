@@ -405,7 +405,7 @@ def quit_app():
 
 def saved_pages():
     data = (Path(env["XDG_CACHE_HOME"]) / "navify/data").read_bytes()
-    return json.loads(zlib.decompress(data, -15))["data"]
+    return json.loads(zlib.decompress(data, -15))[1]
 
 
 def media_player():
