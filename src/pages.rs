@@ -274,7 +274,7 @@ fn grid<'a>(
         (columns, width + CARD_TEXT, grid_y(app))
     });
     let lines = count.div_ceil(columns);
-    let list = long_list(app.list_window(top), height, lines, 1, |line| {
+    let list = long_list(app.list_window(top), height, lines, 1, false, |line| {
         let first = line * columns;
         Row::with_children((first..(first + columns).min(count)).map(&cell)).into()
     });
@@ -320,6 +320,15 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
         let tiles = down![gap; line(), line()].padding(Padding::from([0.0, PAD]).bottom(16));
         let body = down![40; tiles, shelf(), shelf()];
         return body.padding([PAD, 16.0]).width(Fill).into();
+    }
+    if key == "folders" || key.starts_with("folder:") || key == "radio" {
+        let title = container(bar(200.0, 32.0)).padding(Padding::new(PAD).top(HEADER_TOP));
+        let row = |_| {
+            let line = across![12; bar(40.0, 40.0), bar(280.0, 16.0)].padding([8, 16]);
+            container(line).height(app.row_h()).into()
+        };
+        let rows = Column::with_children((0..8).map(row)).padding(Padding::new(PAD).top(0));
+        return centered(down![0; title.width(Fill).height(DIR_Y), rows]);
     }
     let size = art_px(app);
     let title = down![12; bar(80.0, 14.0), bar(360.0, 56.0), bar(220.0, 14.0)];

@@ -205,10 +205,18 @@ fn lib_list(app: &App) -> El<'_> {
         return container(sub(none, 14.0)).padding(8).into();
     }
     let shown = (app.lib_scroll.get(), app.view_size().1);
-    let list = pages::long_list(shown, height, total.div_ceil(columns), 6, |line| {
-        let cells = (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
-        Row::with_children(cells.map(|cell| container(cell).width(Fill).into())).into()
-    });
+    let list = pages::long_list(
+        shown,
+        height,
+        total.div_ceil(columns),
+        4,
+        app.library_is_narrow(),
+        |line| {
+            let cells =
+                (line * columns..(line + 1) * columns).map(|n| (n < total).then(|| item(n)));
+            Row::with_children(cells.map(|cell| container(cell).width(Fill).into())).into()
+        },
+    );
     let list = stepped(list, "library", &app.lib_scroll, height);
     list.height(Fill).into()
 }

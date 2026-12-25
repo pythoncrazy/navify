@@ -81,9 +81,40 @@ pub(crate) fn clipped(
     });
 }
 
-// tiny-skia fills a solid rectangle one pixel at a time in this build. A copy
-// of one filled row gives the same pixels faster.
-pub(crate) fn fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Color) {
+fn fill_span(span: &mut [u8], px: [u8; 4]) {
+    let block = [
+        px[0], px[1], px[2], px[3], px[0], px[1], px[2], px[3], px[0], px[1], px[2], px[3], px[0],
+        px[1], px[2], px[3],
+    ];
+    let (chunks, tail) = span.as_chunks_mut::<16>();
+    for chunk in chunks {
+        *chunk = block;
+    }
+    for pixel in tail.as_chunks_mut::<4>().0 {
+        *pixel = px;
+    }
+}
+
+#[inline(always)]
+fn blend_pixel(dst: &mut [u8; 4], src: u32, keep: u32) {
+    let old = u32::from_le_bytes(*dst);
+    let mix = |by: u32| {
+        let over = (((old >> by) & 0x00ff_00ff) * keep + 0x00ff_00ff) >> 8;
+        let sum = ((src >> by) & 0x00ff_00ff) + (over & 0x00ff_00ff);
+        let carry = sum & 0x0100_0100;
+        (sum | (carry - (carry >> 8))) & 0x00ff_00ff
+    };
+    *dst = (mix(0) | (mix(8) << 8)).to_le_bytes();
+}
+
+fn blend_span(span: &mut [u8], px: [u8; 4]) {
+    let (src, keep) = (u32::from_le_bytes(px), 255 - u32::from(px[3]));
+    for dst in span.as_chunks_mut::<4>().0 {
+        blend_pixel(dst, src, keep);
+    }
+}
+
+fn paint_rect(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Color, blend: bool) {
     let width = pixels.width() as usize;
     let [left, right] = [area.x, area.x + area.width].map(|x| x.clamp(0.0, width as f32) as usize);
     let [top, bottom] =
@@ -91,16 +122,139 @@ pub(crate) fn fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia
     if left >= right || top >= bottom {
         return;
     }
-    let pixel = color.premultiply().to_color_u8();
-    let all = pixels.pixels_mut();
-    if left == 0 && right == width {
-        all[top * width..bottom * width].fill(pixel);
+    let px: [u8; 4] = bytemuck::cast(color.premultiply().to_color_u8());
+    if blend && px[3] == 0 {
         return;
     }
-    let first = top * width + left..top * width + right;
-    all[first.clone()].fill(pixel);
-    for y in top + 1..bottom {
-        all.copy_within(first.clone(), y * width + left);
+    let paint = if !blend || px[3] == 255 {
+        fill_span
+    } else {
+        blend_span
+    };
+    let data = pixels.data_mut();
+    if left == 0 && right == width {
+        paint(&mut data[top * width * 4..bottom * width * 4], px);
+        return;
+    }
+    let (l, r) = (left * 4, right * 4);
+    for y in top..bottom {
+        let row = y * width * 4;
+        paint(&mut data[row + l..row + r], px);
+    }
+}
+
+pub(crate) fn fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Color) {
+    paint_rect(pixels, area, color, false);
+}
+
+pub(crate) fn blend_fill(pixels: &mut PixmapMut<'_>, area: Rectangle, color: tiny_skia::Color) {
+    paint_rect(pixels, area, color, true);
+}
+
+fn fill_rounded(
+    pixels: &mut PixmapMut<'_>,
+    bounds: Rectangle,
+    [tl, tr, br, bl]: [f32; 4],
+    color: tiny_skia::Color,
+    clip: Rectangle,
+) {
+    let (pw, ph) = (pixels.width() as i32, pixels.height() as i32);
+    let (left, top) = (bounds.x as i32, bounds.y as i32);
+    let (right, bottom) = (left + bounds.width as i32, top + bounds.height as i32);
+    let cx0 = (clip.x.floor() as i32).max(left).max(0);
+    let cx1 = ((clip.x + clip.width).ceil() as i32).min(right).min(pw);
+    let cy0 = (clip.y.floor() as i32).max(top).max(0);
+    let cy1 = ((clip.y + clip.height).ceil() as i32).min(bottom).min(ph);
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return;
+    }
+    let px: [u8; 4] = bytemuck::cast(color.premultiply().to_color_u8());
+    if px[3] == 0 {
+        return;
+    }
+    let opaque = px[3] == 255;
+    let paint_span = |span: &mut [u8]| {
+        if opaque {
+            fill_span(span, px);
+        } else {
+            blend_span(span, px);
+        }
+    };
+    let [tl_n, tr_n, br_n, bl_n] = [tl, tr, br, bl].map(|r| (r - 0.5).ceil().max(0.0) as i32);
+    let mid_top = top + tl_n.max(tr_n);
+    let mid_bot = bottom - bl_n.max(br_n);
+    let width = pw as usize;
+    let data = pixels.data_mut();
+    let corner_px = |dst: &mut [u8; 4], dx: f32, dy: f32, r: f32| {
+        let d2 = dx * dx + dy * dy;
+        let inner = r - 0.5;
+        if inner > 0.0 && d2 <= inner * inner {
+            if opaque {
+                *dst = px;
+            } else {
+                blend_pixel(dst, u32::from_le_bytes(px), 255 - u32::from(px[3]));
+            }
+            return;
+        }
+        let outer = r + 0.5;
+        if d2 >= outer * outer {
+            return;
+        }
+        let cov = (0.5 - (d2.sqrt() - r)).clamp(0.0, 1.0);
+        let k = (cov * 255.0).round() as u32;
+        let c = px.map(|v| ((u32::from(v) * k + 127) / 255) as u8);
+        if c[3] > 0 {
+            blend_pixel(dst, u32::from_le_bytes(c), 255 - u32::from(c[3]));
+        }
+    };
+    for y in cy0..cy1 {
+        let row = y as usize * width * 4;
+        if y >= mid_top && y < mid_bot {
+            paint_span(&mut data[row + cx0 as usize * 4..row + cx1 as usize * 4]);
+            continue;
+        }
+        let (lr, lr_n, rr, rr_n, dy_l, dy_r) = if y < mid_top {
+            (
+                tl,
+                tl_n,
+                tr,
+                tr_n,
+                tl - (y - top) as f32 - 0.5,
+                tr - (y - top) as f32 - 0.5,
+            )
+        } else {
+            (
+                bl,
+                bl_n,
+                br,
+                br_n,
+                bl - (bottom - 1 - y) as f32 - 0.5,
+                br - (bottom - 1 - y) as f32 - 0.5,
+            )
+        };
+        let l_end = if dy_l > 0.0 { left + lr_n } else { left };
+        let r_start = if dy_r > 0.0 { right - rr_n } else { right };
+        let mid_x0 = cx0.max(l_end);
+        let mid_x1 = cx1.min(r_start);
+        if mid_x0 < mid_x1 {
+            paint_span(&mut data[row + mid_x0 as usize * 4..row + mid_x1 as usize * 4]);
+        }
+        if dy_l > 0.0 {
+            for x in cx0..cx1.min(l_end) {
+                let dx = lr - (x - left) as f32 - 0.5;
+                let at = row + x as usize * 4;
+                let dst: &mut [u8; 4] = (&mut data[at..at + 4]).try_into().expect("pixel");
+                corner_px(dst, dx, dy_l, lr);
+            }
+        }
+        if dy_r > 0.0 {
+            for x in cx0.max(r_start)..cx1 {
+                let dx = rr - (right - 1 - x) as f32 - 0.5;
+                let at = row + x as usize * 4;
+                let dst: &mut [u8; 4] = (&mut data[at..at + 4]).try_into().expect("pixel");
+                corner_px(dst, dx, dy_r, rr);
+            }
+        }
     }
 }
 
@@ -243,11 +397,32 @@ pub(crate) fn draw_quad(
     let corners = radii.map(|r| r.min(limit));
     let solid = matches!(background, Background::Color(_)) && corners == [0.0; 4];
     let flat = matches!(background, Background::Color(_)) && border <= 0.0;
+    let s = scale.scale_factor();
+    if let Background::Color(color) = background
+        && flat
+        && clip == round(clip)
+        && physical == round(physical)
+    {
+        if solid {
+            if let Some(area) = physical.intersection(&clip) {
+                blend_fill(pixels, area, into_color(*color));
+            }
+            return;
+        }
+        let phys_r = corners.map(|r| r * s);
+        let [rtl, rtr, rbr, rbl] = phys_r.map(f32::ceil);
+        if rtl + rtr <= physical.width
+            && rbl + rbr <= physical.width
+            && rtl.max(rtr) + rbl.max(rbr) <= physical.height
+        {
+            fill_rounded(pixels, physical, phys_r, into_color(*color), clip);
+            return;
+        }
+    }
     let paint = |shader| Paint {
         shader,
         ..Default::default()
     };
-    let s = scale.scale_factor();
     let [tl, tr, br, bl] = corners;
     let (y, end) = (physical.y, physical.y + physical.height);
     let [top, bottom] = [(y + tl.max(tr) * s).ceil(), (end - br.max(bl) * s).floor()];
@@ -368,6 +543,12 @@ pub(crate) fn draw_quad(
                 }
                 (None, Some(color)) => fill(pixels, *area, color),
                 (None, None) => {
+                    if let Background::Color(color) = background
+                        && *area == round(*area)
+                    {
+                        blend_fill(pixels, *area, into_color(*color));
+                        continue;
+                    }
                     let rect = Rect::from_xywh(area.x, area.y, area.width, area.height);
                     if let Some(rect) = rect {
                         pixels.fill_rect(rect, &paint, Transform::identity(), None);

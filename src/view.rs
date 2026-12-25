@@ -228,8 +228,12 @@ pub fn media<'a>(
     c: Color,
 ) -> Row<'a, Message> {
     let line = line.into();
-    let line = (!line.is_empty()).then(|| ell(line, w, 14.0, Normal).color(SUB));
-    across![12; art, down![2; ell(title, w, 16.0, Medium).color(c), line].width(Fill)]
+    let title = ell(title, w, 16.0, Medium).color(c);
+    if line.is_empty() {
+        return across![12; art, title.width(Fill)];
+    }
+    let line = ell(line, w, 14.0, Normal).color(SUB);
+    across![12; art, down![2; title, line].width(Fill)]
 }
 
 pub fn artist_links<'a>(
@@ -591,7 +595,9 @@ pub fn view(app: &App) -> El<'_> {
     let tag = app.hover.as_deref().unwrap_or_default();
     let window = iced::widget::sensor(window).key_ref(tag);
     let target = tag.strip_prefix("tile:").or(tag.strip_prefix("lib:"));
-    let Some(route) = target.filter(|r| r.contains(':') && *r != app.route && !app.hidden) else {
+    let Some(route) =
+        target.filter(|r| !r.is_empty() && *r != "liked" && *r != app.route && !app.hidden)
+    else {
         return window.into();
     };
     let window = window.delay(Duration::from_millis(150));

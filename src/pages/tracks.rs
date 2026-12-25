@@ -261,6 +261,7 @@ pub(crate) fn long_list<'a>(
     h: f32,
     count: usize,
     extra: usize,
+    overlays: bool,
     row: impl Fn(usize) -> El<'a>,
 ) -> El<'a> {
     let at = |y: f32| (y / h).max(0.0) as usize;
@@ -269,7 +270,7 @@ pub(crate) fn long_list<'a>(
     let end = (at(offset + view) + extra + 1).clamp(first, count);
     let rows = down![0; Space::new().height(first as f32 * h)].extend((first..end).map(row));
     let rows = rows.push(Space::new().height((count - end) as f32 * h));
-    wrap(rows, Mode::Rows(first))
+    wrap(rows, Mode::Rows(first, overlays))
 }
 
 pub(super) fn hot_row<'a>(tag: String, alpha: f32, l: impl Into<El<'a>>) -> MouseArea<'a, Message> {
@@ -288,24 +289,32 @@ pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Colu
     let headers = app.disc_headers(key);
     let discs = headers.as_deref().map_or(&[][..], Vec::as_slice);
     let count = songs.len() + discs.len();
-    let list = long_list(app.list_window(top), app.row_h(), count, 6, |line| {
-        let before = discs.partition_point(|(at, _)| *at < line);
-        let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
-            let n = line - before;
-            return track(app, songs.at(n), (n, n + 1), key, columns);
-        };
-        let disc = songs.at(first).disc;
-        let tag = format!("{key}#d{disc}");
-        let hot = hovered(app, &tag);
-        let glyph: El = if hot {
-            let play = Message::PlayAt(key.into(), first);
-            btn(icon(icon::PLAY, 16.0).center(), play).width(18).into()
-        } else {
-            icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()
-        };
-        let label = bold(format!("Disc {disc}"), 16.0).color(SUB);
-        let head = across![16; glyph, label].padding([0, 16]).width(Fill);
-        hot_row(tag, either(hot, 0.1, 0.0), head.height(app.row_h())).into()
-    });
+    let extra = either(app.row_h() < COMPACT_ROW, 5, 3);
+    let list = long_list(
+        app.list_window(top),
+        app.row_h(),
+        count,
+        extra,
+        true,
+        |line| {
+            let before = discs.partition_point(|(at, _)| *at < line);
+            let Some(&(_, first)) = discs.get(before).filter(|(at, _)| *at == line) else {
+                let n = line - before;
+                return track(app, songs.at(n), (n, n + 1), key, columns);
+            };
+            let disc = songs.at(first).disc;
+            let tag = format!("{key}#d{disc}");
+            let hot = hovered(app, &tag);
+            let glyph: El = if hot {
+                let play = Message::PlayAt(key.into(), first);
+                btn(icon(icon::PLAY, 16.0).center(), play).width(18).into()
+            } else {
+                icon(icon::ALBUM, 16.0).color(SUB).width(18).center().into()
+            };
+            let label = bold(format!("Disc {disc}"), 16.0).color(SUB);
+            let head = across![16; glyph, label].padding([0, 16]).width(Fill);
+            hot_row(tag, either(hot, 0.1, 0.0), head.height(app.row_h())).into()
+        },
+    );
     container(list).padding(Padding::new(PAD).top(0)).into()
 }

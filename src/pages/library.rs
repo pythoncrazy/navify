@@ -80,14 +80,31 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
 
 pub(super) fn folders(app: &App) -> El<'_> {
     let (width, row_height) = (app.main_w() - 2.0 * PAD, app.row_h());
-    let line = |glyph: char, name, url, open: Message| -> El<'_> {
+    let line = |glyph: char, name, url, open: Message, warm: String| -> El<'_> {
         let is_current = |s: &Song| !str::is_empty(url) && *s.url == *url;
         let glyph = container(icon(glyph, 20.0).color(SUB).center()).center(row_height - 16.0);
         let glyph = glyph.style(fill(ELEVATED, 4.0)).into();
         let color = either(app.current_song().is_some_and(is_current), ACCENT, TEXT);
         let content = media(glyph, name, url, width - 80.0, color);
-        let line = press(content, [8, 16], theme::track(), open);
-        line.width(Fill).height(row_height).into()
+        let line = press(content, [8, 16], theme::track(), open)
+            .width(Fill)
+            .height(row_height);
+        wrap(line, Mode::Warm(warm))
+    };
+    let folder_line = |name, id: &str| {
+        let route = if id.is_empty() {
+            String::new()
+        } else {
+            format!("folder:{id}")
+        };
+        let fresh = app.pages.cache.get(&route).is_some_and(|c| c.is_fresh());
+        let warm = either(
+            route.is_empty() || fresh || app.pages.is_loading(&route),
+            String::new(),
+            route.clone(),
+        );
+        let open = either(route.is_empty(), Message::Noop, Message::Nav(route));
+        line(icon::FOLDER, name, "", open, warm)
     };
     let key = app.route.as_str();
     let artists = app.data::<Vec<Artist>>(key).map_or(&[][..], |a| a);
@@ -96,28 +113,38 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let folder = app.data::<(String, Vec<Song>)>(key);
     let folder = folder.map(|(name, songs)| (&**name, &songs[..]));
     let (name, songs) = folder.or(stations).unwrap_or(("Folders", &[]));
-    let columns = columns(app, false, false, songs, 0);
     let meta = (!songs.is_empty())
         .then(|| app.track_meta(key, songs))
         .flatten();
     let dirs = meta.as_deref().map_or(&[][..], |m| &m.dirs);
+    let has_tracks = !songs.is_empty() && key.starts_with("folder:") && dirs.len() < songs.len();
+    let cols = has_tracks.then(|| columns(app, false, false, songs, 0));
     let count = artists.len() + songs.len();
-    let list = long_list(app.list_window(DIR_Y), row_height, count, 6, |n| {
-        let Some(n) = n.checked_sub(artists.len()) else {
-            let artist = &artists[n];
-            return line(icon::FOLDER, &artist.name, "", go("folder", &artist.id));
-        };
-        let song = &songs[n];
-        if song.is_dir {
-            return line(icon::FOLDER, &song.title, "", go("folder", &song.id));
-        }
-        if song.url.is_empty() {
-            let shown = n + 1 - dirs.partition_point(|&i| (i as usize) < n);
-            return track(app, song, (n, shown), key, columns);
-        }
-        let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
-        line(icon::RADIO, &song.title, &song.url, play)
-    });
+    let list = long_list(
+        app.list_window(DIR_Y),
+        row_height,
+        count,
+        3,
+        has_tracks,
+        |n| {
+            let Some(n) = n.checked_sub(artists.len()) else {
+                let artist = &artists[n];
+                return folder_line(&artist.name, &artist.id);
+            };
+            let song = &songs[n];
+            if song.is_dir {
+                return folder_line(&song.title, &song.id);
+            }
+            if let Some(cols) = cols
+                && song.url.is_empty()
+            {
+                let shown = n + 1 - dirs.partition_point(|&i| (i as usize) < n);
+                return track(app, song, (n, shown), key, cols);
+            }
+            let play = Message::Play(vec![song.clone()], 0, song.title.to_string(), 0.0);
+            line(icon::RADIO, &song.title, &song.url, play, String::new())
+        },
+    );
     let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(HEADER_TOP));
     let none =
         (count == 0 && key == "radio").then(|| sub("The server has no radio stations.", 16.0));

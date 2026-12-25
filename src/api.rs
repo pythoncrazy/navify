@@ -11,7 +11,7 @@ use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use json::{check_status, rows, take};
+use json::{check_status, grouped_artist_rows, rows, song_rows, take};
 
 mod covers;
 mod edits;
@@ -135,14 +135,18 @@ async fn read_response(response: Response) -> Result<Value> {
     Ok(body)
 }
 
-async fn read_rows<T: Data>(res: Response, path: &[&str]) -> Result<(Value, Vec<T>)> {
+async fn read_body<T>(res: Response, parse: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
     let body = res.bytes().await.map_err(net_err)?;
-    let result = rows(&body, path);
+    let result = parse(&body);
     if body.len() > TRIM_AFTER_BYTES {
         drop(body);
         trim();
     }
     result
+}
+
+async fn read_rows<T: Data>(res: Response, path: &[&str]) -> Result<(Value, Vec<T>)> {
+    read_body(res, |body| rows(body, path)).await
 }
 
 impl Session {
@@ -299,13 +303,27 @@ impl Session {
         self.get::<Value>(method, query, "").await.map(drop)
     }
 
-    async fn list<T: Data>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> Result<(Value, Vec<T>)> {
+    async fn list_res(&self, m: &str, q: Value) -> Result<Response> {
         let res = send(self.http.get(self.api_url(m, &q))).await?;
         if !res.status().is_success() {
             let error = read_response(res).await;
             return Err(error.expect_err("a failed status is an error"));
         }
-        read_rows(res, &["subsonic-response", k, f]).await
+        Ok(res)
+    }
+
+    async fn list<T: Data>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> Result<(Value, Vec<T>)> {
+        read_rows(self.list_res(m, q).await?, &["subsonic-response", k, f]).await
+    }
+
+    async fn list_songs(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> Result<(Value, Vec<Song>)> {
+        let res = self.list_res(m, q).await?;
+        read_body(res, |body| song_rows(body, &["subsonic-response", k, f])).await
+    }
+
+    async fn grouped_list(&self, m: &str, root: &str) -> Result<Vec<Artist>> {
+        let res = self.list_res(m, Value::Null).await?;
+        read_body(res, |body| grouped_artist_rows(body, root)).await
     }
 
     async fn pair<T: Data, U: Data>(&self, m: &str, id: &str, p: [&str; 2]) -> Result<(T, Vec<U>)> {
@@ -313,7 +331,12 @@ impl Session {
         Ok((parse(meta)?, list))
     }
 
-    async fn nd<T: Data>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {
+    async fn pair_songs<T: Data>(&self, m: &str, id: &str, p: [&str; 2]) -> Result<(T, Vec<Song>)> {
+        let (meta, list) = self.list_songs(m, json!({"id": id}), p).await?;
+        Ok((parse(meta)?, list))
+    }
+
+    async fn nd_res(&self, path: &str, mut query: Value) -> Result<(Response, usize)> {
         if matches!(path, "album" | "song" | "artist") {
             query["missing"] = false.into();
         }
@@ -332,7 +355,17 @@ impl Session {
             return Err(Error::new(ErrorKind::PermissionDenied, msg).into());
         }
         ensure!(status.is_success(), "The server returned HTTP {code}.");
-        Ok((read_rows(res, &[]).await?.1, total.unwrap_or_default()))
+        Ok((res, total.unwrap_or_default()))
+    }
+
+    async fn nd<T: Data>(&self, path: &str, query: Value) -> Result<(Vec<T>, usize)> {
+        let (res, total) = self.nd_res(path, query).await?;
+        Ok((read_rows(res, &[]).await?.1, total))
+    }
+
+    async fn nd_songs(&self, query: Value) -> Result<(Vec<Song>, usize)> {
+        let (res, total) = self.nd_res("song", query).await?;
+        Ok((read_body(res, |body| song_rows(body, &[])).await?.1, total))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {

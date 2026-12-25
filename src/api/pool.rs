@@ -15,12 +15,25 @@ pub(crate) struct Pool {
 
 tokio::task_local! { pub(crate) static POOL: RefCell<Pool>; }
 
-fn intern(s: &str) -> Arc<str> {
+pub(super) fn intern(s: &str) -> Arc<str> {
     let shared = |pool: &RefCell<Pool>| {
         let strings = &mut pool.borrow_mut().strings;
         strings.get_or_insert_with(s, |s| s.into()).clone()
     };
     POOL.try_with(shared).unwrap_or_else(|_| s.into())
+}
+
+pub(super) fn intern_round(cover: &str) -> Arc<str> {
+    match cover.is_empty() || cover.starts_with("o:") {
+        true => intern(cover),
+        false => intern(&format!("o:{cover}")),
+    }
+}
+
+pub(super) fn intern_list(list: Vec<Artist>) -> Arc<[Artist]> {
+    let list: Arc<[Artist]> = list.into();
+    let share = |pool: &RefCell<Pool>| pool.borrow_mut().lists.get_or_insert(list.clone()).clone();
+    POOL.try_with(share).unwrap_or(list)
 }
 
 #[derive(Deserialize)]
@@ -35,15 +48,9 @@ pub(super) fn pooled<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Err
 }
 
 pub(super) fn round_cover<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    let Text(cover) = Text::deserialize(d)?;
-    Ok(match cover.is_empty() || cover.starts_with("o:") {
-        true => intern(&cover),
-        false => intern(&format!("o:{cover}")),
-    })
+    Ok(intern_round(&Text::deserialize(d)?.0))
 }
 
 pub(super) fn shared_list<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
-    let list: Arc<[Artist]> = Vec::deserialize(d)?.into();
-    let share = |pool: &RefCell<Pool>| pool.borrow_mut().lists.get_or_insert(list.clone()).clone();
-    Ok(POOL.try_with(share).unwrap_or(list))
+    Ok(intern_list(Vec::deserialize(d)?))
 }

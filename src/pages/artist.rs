@@ -176,7 +176,7 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let count = songs.map_or(album.song_count as usize, <[Song]>::len);
         let columns = columns(app, true, false, songs.unwrap_or_default(), count);
         let win = (offset - y - RELEASE_HEAD, view);
-        let rows = long_list(win, app.row_h(), count, 6, |n| {
+        let rows = long_list(win, app.row_h(), count, 4, true, |n| {
             let Some(songs) = songs else {
                 let bones = across![16; bone(16.0, 14.0, 4.0), bone(240.0, 14.0, 4.0)];
                 return bones.padding([0.0, PAD + 16.0]).height(app.row_h()).into();

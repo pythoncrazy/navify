@@ -529,3 +529,120 @@ fn trim_cache_retains_small_offscreen_thumbnails_and_bounds_memory() {
     let _ = pipeline.draw(&small, Transformation::IDENTITY, &mut check.as_mut(), screen, false);
     assert_eq!(check.pixels()[0].alpha(), 255);
 }
+
+#[test]
+fn translucent_and_rounded_quads_match_partial_redraws_and_tiny_skia() {
+    use crate::core::Renderer as _;
+    use crate::core::renderer::Quad;
+    use crate::graphics::Viewport;
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(80.0, 60.0));
+    let area = Rectangle::new(Point::new(5.0, 7.0), Size::new(63.0, 41.0));
+    for color in [
+        Color::WHITE.scale_alpha(0.1),
+        Color::WHITE.scale_alpha(0.3),
+        Color::BLACK.scale_alpha(0.5),
+        Color::from_rgba(0.2, 0.8, 0.4, 0.65),
+    ] {
+        let mut got = Pixmap::new(80, 60).expect("got");
+        let mut want = Pixmap::new(80, 60).expect("want");
+        let bg = tiny_skia::Color::from_rgba8(18, 18, 18, 255);
+        got.fill(bg);
+        want.fill(bg);
+        let c = crate::engine::into_color(color);
+        crate::engine::blend_fill(&mut got.as_mut(), area, c);
+        let paint = tiny_skia::Paint {
+            shader: tiny_skia::Shader::SolidColor(c),
+            ..Default::default()
+        };
+        let rect = tiny_skia::Rect::from_xywh(area.x, area.y, area.width, area.height).unwrap();
+        want.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+        let max_diff = got
+            .data()
+            .iter()
+            .zip(want.data())
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 1, "{color:?} max diff {max_diff}");
+    }
+    let view = Viewport::with_physical_size(Size::new(80, 60), 1.0);
+    let draw = |frame: &mut Pixmap, damage: &[Rectangle]| {
+        let mut renderer = crate::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        renderer.reset(screen);
+        let mut quad = |bounds, radius: [f32; 4], color: Color| {
+            let border = crate::core::Border::default().rounded(crate::core::border::Radius {
+                top_left: radius[0],
+                top_right: radius[1],
+                bottom_right: radius[2],
+                bottom_left: radius[3],
+            });
+            let quad = Quad { bounds, border, ..Quad::default() };
+            renderer.with_layer(screen, |r| r.fill_quad(quad, color));
+        };
+        quad(area, [4.0; 4], Color::from_rgb8(0x1f, 0x1f, 0x1f));
+        quad(
+            Rectangle::new(Point::new(10.0, 12.0), Size::new(50.0, 30.0)),
+            [0.0, 8.0, 4.0, 12.0],
+            Color::WHITE.scale_alpha(0.1),
+        );
+        quad(
+            Rectangle::new(Point::new(12.0, 44.0), Size::new(30.0, 15.0)),
+            [10.0, 0.0, 10.0, 0.0],
+            Color::from_rgb8(0x30, 0x70, 0xb0),
+        );
+        quad(
+            Rectangle::new(Point::new(-20.0, -10.0), Size::new(12.0, 12.0)),
+            [4.0; 4],
+            Color::WHITE,
+        );
+        quad(
+            Rectangle::new(Point::new(74.0, 52.0), Size::new(20.0, 16.0)),
+            [4.0; 4],
+            Color::WHITE.scale_alpha(0.4),
+        );
+        let _ = renderer.draw(&mut frame.as_mut(), &view, damage, Color::from_rgb8(18, 18, 18), false);
+    };
+    let mut full = Pixmap::new(80, 60).expect("full");
+    draw(&mut full, &[screen]);
+    assert_eq!(full.pixels()[58 * 80 + 41], full.pixels()[0]);
+    assert_eq!(full.pixels()[56 * 80 + 41], full.pixels()[0]);
+    for (x, y) in [(3, 5), (7, 9), (58, 10), (12, 38), (34, 50), (68, 48)] {
+        let damage = Rectangle::new(Point::new(x as f32, y as f32), Size::new(11.0, 11.0));
+        let mut part = full.clone();
+        crate::engine::fill(&mut part.as_mut(), damage, tiny_skia::Color::from_rgba8(2, 3, 4, 255));
+        draw(&mut part, &[damage]);
+        assert!(part == full, "partial rounded quad mismatch at {damage:?}");
+    }
+    let split = Quad {
+        bounds: Rectangle::new(Point::new(10.0, 10.0), Size::new(30.0, 16.0)),
+        border: crate::core::Border::default().rounded(crate::core::border::Radius {
+            top_left: 8.0,
+            top_right: 0.0,
+            bottom_right: 8.0,
+            bottom_left: 0.0,
+        }),
+        ..Quad::default()
+    };
+    let mut split_frame = Pixmap::new(50, 40).expect("split");
+    let bg = tiny_skia::Color::from_rgba8(18, 18, 18, 255);
+    split_frame.fill(bg);
+    let split_area = Rectangle::new(Point::ORIGIN, Size::new(50.0, 40.0));
+    crate::engine::draw_quad(
+        &split,
+        &Color::WHITE.into(),
+        Transformation::IDENTITY,
+        &mut split_frame.as_mut(),
+        split_area,
+    );
+    assert_eq!(split_frame.pixels()[10 * 50 + 10], split_frame.pixels()[0]);
+    assert_ne!(split_frame.pixels()[10 * 50 + 39], split_frame.pixels()[0]);
+    assert_ne!(split_frame.pixels()[25 * 50 + 10], split_frame.pixels()[0]);
+    assert_eq!(split_frame.pixels()[25 * 50 + 39], split_frame.pixels()[0]);
+    let off = Quad {
+        bounds: Rectangle::new(Point::new(-20.0, 10.0), Size::new(19.0, 12.0)),
+        border: crate::core::border::rounded(4.0),
+        ..Quad::default()
+    };
+    let clip = Rectangle::new(Point::new(-1.0, 10.0), Size::new(10.0, 12.0));
+    crate::engine::draw_quad(&off, &Color::WHITE.into(), Transformation::IDENTITY, &mut full.as_mut(), clip);
+}

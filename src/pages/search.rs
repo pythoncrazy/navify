@@ -273,7 +273,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                         Space::new().height((layout.tops[count] - layout.tops[end]).max(0.0));
                     let list = wrap(
                         down![0; top_gap].extend(rows).push(bot_gap),
-                        Mode::Rows(first),
+                        Mode::Rows(first, true),
                     );
                     down![0; table_head(app, cols, 16.0), container(list).padding([0.0, PAD])]
                         .into()

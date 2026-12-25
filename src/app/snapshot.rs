@@ -20,6 +20,9 @@ macro_rules! stored {
             "info" => $m!(Info),
             "lists" => $m!(Lists),
             "lyrics" => $m!(Vec<crate::api::Lyrics>),
+            "folders" => $m!(Vec<Artist>, v => v),
+            "folder" => $m!((String, Vec<Song>), p => p.1),
+            "radio" => $m!(Vec<Song>, v => v),
             _ => None,
         }
     };
@@ -372,7 +375,7 @@ pub(super) fn read_index(server: &str, v: u32) -> Option<(Snapshot<Trio>, bool)>
 pub(super) fn saved_pages(cache: Cache) -> HashMap<String, Box<RawValue>> {
     let mut pages: Vec<_> = cache.into_iter().collect();
     pages.sort_unstable_by_key(|(key, cached)| {
-        let first = matches!(key.as_str(), "home" | "lib" | "lists");
+        let first = matches!(key.as_str(), "home" | "lib" | "lists" | "folders");
         (!first, std::cmp::Reverse(cached.at))
     });
     let pages = pages.into_iter().filter_map(|(key, cached)| {

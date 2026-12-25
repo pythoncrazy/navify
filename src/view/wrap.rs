@@ -21,19 +21,21 @@ type Build<'a> = Box<dyn Fn(f32) -> El<'a> + 'a>;
 
 const RISE_PX: f32 = 8.0;
 const RISE_SECS: f32 = 0.3;
+const WARM_DELAY: Duration = Duration::from_millis(100);
 
 pub enum Mode<'a> {
     Focus(Option<Message>, f32, Option<Id>),
     Live(Box<dyn Fn() -> f32>, Build<'a>, bool, f32),
     Root(bool, usize, bool),
     Pane,
-    Rows(usize),
+    Rows(usize, bool),
     Bands([(f32, Color); 3], u8, Option<f32>),
     Turned(Handle, f32),
     Glow,
     Grow(f32),
     Rise(Build<'a>, bool),
     Scrub(f32, f32),
+    Warm(String),
     Pick,
 }
 
@@ -45,6 +47,8 @@ pub(super) struct Wrap<'a> {
 #[derive(Default)]
 struct State {
     focused: bool,
+    warmed: bool,
+    warm_hash: u64,
     first_row: usize,
     risen: f32,
     last_frame: Option<Instant>,
@@ -289,9 +293,19 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         tree::Tag::of::<State>()
     }
     fn state(&self) -> tree::State {
+        let warm_hash = match &self.mode {
+            Mode::Warm(route) => {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                route.hash(&mut h);
+                h.finish()
+            }
+            _ => 0,
+        };
         tree::State::new(State {
+            warm_hash,
             first_row: match self.mode {
-                Mode::Rows(first) => first,
+                Mode::Rows(first, _) => first,
                 _ => usize::MAX,
             },
             risen: f32::from(matches!(self.mode, Mode::Rise(_, true))),
@@ -306,12 +320,22 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         if matches!(self.mode, Mode::Rise(..)) {
             return;
         }
-        if let Mode::Rows(first) = self.mode {
+        if let Mode::Rows(first, _) = self.mode {
             let old = std::mem::replace(&mut tree.state.downcast_mut::<State>().first_row, first);
             let rows = &mut tree.children[0].children;
             let (count, moved) = (rows.len().saturating_sub(2), first.abs_diff(old));
             if moved < count {
                 rows[1..=count].rotate_left(either(first > old, moved, count - moved));
+            }
+        }
+        if let Mode::Warm(route) = &self.mode {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            route.hash(&mut h);
+            let hash = h.finish();
+            let state = tree.state.downcast_mut::<State>();
+            if std::mem::replace(&mut state.warm_hash, hash) != hash {
+                (state.due, state.warmed) = (None, false);
             }
         }
         tree.diff_children(std::slice::from_ref(&self.content));
@@ -356,6 +380,23 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 let hovered = cursor.position_over(bounds);
                 if std::mem::replace(&mut state.hovered, hovered) != hovered {
                     shell.request_redraw();
+                }
+            }
+            (Mode::Warm(route), _) if !route.is_empty() => {
+                if cursor.is_over(bounds) {
+                    if !state.warmed {
+                        let due = *state
+                            .due
+                            .get_or_insert_with(|| frame.unwrap_or_else(Instant::now) + WARM_DELAY);
+                        if frame.is_some_and(|now| now >= due) {
+                            (state.due, state.warmed) = (None, true);
+                            shell.publish(Message::Warm(route.clone()));
+                        } else {
+                            shell.request_redraw_at(due);
+                        }
+                    }
+                } else {
+                    (state.due, state.warmed) = (None, false);
                 }
             }
             (Mode::Rise(_, shown), frame) => {
@@ -455,6 +496,9 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         view: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        if matches!(self.mode, Mode::Rows(_, false)) {
+            return None;
+        }
         let content = self.content.as_widget_mut();
         content.overlay(&mut tree.children[0], layout, renderer, view, translation)
     }

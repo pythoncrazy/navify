@@ -265,7 +265,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     let (width, height) = (app.right_w() - 16.0, (app.view_size().1 - 208.0).max(64.0));
     let rows = |above: f32, count: usize, row: &dyn Fn(usize) -> El<'a>| {
         let top = (app.side_at().get() - above).min((count as f32 * QUEUE_ROW - height).max(0.0));
-        long_list((top, height), QUEUE_ROW, count, 6, row)
+        long_list((top, height), QUEUE_ROW, count, 3, false, row)
     };
     let list = if app.recent_tab {
         let songs: Vec<_> = recent(app).collect();

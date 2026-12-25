@@ -46,7 +46,7 @@ impl CachedPage {
         Self { at, page, stale }
     }
 
-    pub(super) fn is_fresh(&self) -> bool {
+    pub(crate) fn is_fresh(&self) -> bool {
         !self.stale && self.at.elapsed() < STALE
     }
 }
@@ -615,7 +615,7 @@ impl App {
             return;
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
-        keep.extend(["lists", "devices", "disk", "songs:recent"].map(String::from));
+        keep.extend(["lists", "devices", "disk", "songs:recent", "folders"].map(String::from));
         keep.extend(crate::pages::disc_keys(self));
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
@@ -652,13 +652,17 @@ impl App {
     }
 
     pub fn load_near(&mut self) -> Task<Message> {
-        let key = self.key_of(&self.route);
+        let key = self.page_key(&self.route);
         let (offset, view) = self.scroll();
         let near = |rows: &usize| offset + view * 3.0 >= crate::pages::rows_end(self, *rows);
         let more = self.next_offset(&key).filter(near);
-        let more = more.and_then(|n| self.request(&key, n));
-        let discs = self.request_all(crate::pages::disc_keys(self));
-        Task::batch(more.into_iter().chain([discs]))
+        let key = more.is_some().then(|| key.into_owned());
+        let more = more.zip(key).and_then(|(n, key)| self.request(&key, n));
+        let discs = self
+            .route
+            .starts_with("discography:")
+            .then(|| self.request_all(crate::pages::disc_keys(self)));
+        Task::batch(more.into_iter().chain(discs))
     }
 
     pub(crate) fn page_key<'a>(&self, route: &'a str) -> std::borrow::Cow<'a, str> {
