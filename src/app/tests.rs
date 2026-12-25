@@ -22,6 +22,7 @@ mod covers;
 mod layout;
 mod library;
 mod lyrics;
+mod network;
 mod playback;
 mod playlists;
 mod queue;

@@ -235,40 +235,44 @@ impl Session {
             }
         };
         let native = async {
-            if ping["type"] != "navidrome" {
-                return Ok(None);
+            match ping["type"] == "navidrome" {
+                true => session.native_login(password).await,
+                false => Ok(None),
             }
-            let body = json!({"username": user, "password": password});
-            let url = format!("{}/auth/login", session.server.url);
-            let response = send(session.http.post(url).json(&body)).await?;
-            let (status, code) = (response.status(), response.status().as_u16());
-            ensure!(
-                code != 429 && code < 500,
-                "The server returned HTTP {code}."
-            );
-            if !status.is_success() && status != 401 {
-                return Ok(None);
-            }
-            let body: Value = response.json().await.unwrap_or_default();
-            let refused = "The server refused the login. Check the username and password.";
-            let message = body["message"].as_str().unwrap_or(refused);
-            ensure!(status != 401, "{message}");
-            let field = |key: &str| match body[key].as_str() {
-                Some(text) if !text.is_empty() => Ok(text.to_string()),
-                _ => Err(anyhow!("The server login response has no {key}.")),
-            };
-            Ok(Some(Server {
-                salt: field("subsonicSalt")?,
-                token: field("subsonicToken")?,
-                jwt: field("token")?,
-                native: true,
-                ..session.server.clone()
-            }))
         };
         let (ext, native) = tokio::try_join!(ext, native)?;
         let mut server = native.unwrap_or(session.server);
         server.ext = ext;
         Ok(Session::new(server))
+    }
+
+    pub(crate) async fn native_login(&self, password: &str) -> Result<Option<Server>> {
+        let body = json!({"username": &self.server.user, "password": password});
+        let url = format!("{}/auth/login", self.server.url);
+        let response = send(self.http.post(url).json(&body)).await?;
+        let (status, code) = (response.status(), response.status().as_u16());
+        ensure!(
+            code != 429 && code < 500,
+            "The server returned HTTP {code}."
+        );
+        if !status.is_success() && status != 401 {
+            return Ok(None);
+        }
+        let body: Value = response.json().await.unwrap_or_default();
+        let refused = "The server refused the login. Check the username and password.";
+        let message = body["message"].as_str().unwrap_or(refused);
+        ensure!(status != 401, "{message}");
+        let field = |key: &str| match body[key].as_str() {
+            Some(text) if !text.is_empty() => Ok(text.to_string()),
+            _ => Err(anyhow!("The server login response has no {key}.")),
+        };
+        Ok(Some(Server {
+            salt: field("subsonicSalt")?,
+            token: field("subsonicToken")?,
+            jwt: field("token")?,
+            native: true,
+            ..self.server.clone()
+        }))
     }
 
     fn api_url(&self, method: &str, query: &Value) -> Url {
@@ -339,14 +343,20 @@ impl Session {
         }
         let url = format!("{}/api/{path}", self.server.url);
         let url = Url::parse_with_params(&url, query_pairs(&query))?;
-        let token = format!("Bearer {}", self.jwt());
+        let sent = self.jwt();
+        let token = format!("Bearer {sent}");
         let res = send(self.http.get(url).header("x-nd-authorization", token)).await?;
         let header = |name| res.headers().get(name)?.to_str().ok();
-        if let Some(new) = header("x-nd-authorization").filter(|t| !t.is_empty()) {
-            *self.jwt.lock().expect("JWT lock") = new.to_string();
+        let (status, code) = (res.status(), res.status().as_u16());
+        if status.is_success()
+            && let Some(new) = header("x-nd-authorization").filter(|t| !t.is_empty())
+        {
+            let mut jwt = self.jwt.lock().expect("JWT lock");
+            if *jwt == sent {
+                *jwt = new.to_string();
+            }
         }
         let total = header("x-total-count").and_then(|c| c.parse().ok());
-        let (status, code) = (res.status(), res.status().as_u16());
         if status == 401 {
             let msg = "The server session expired.";
             return Err(Error::new(ErrorKind::PermissionDenied, msg).into());

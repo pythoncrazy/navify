@@ -10,6 +10,7 @@ pub(super) struct Warm {
     pub(super) opened: Option<(String, Id)>,
     pub(super) cursor: u64,
     pub(super) timer: Timer,
+    pub(super) page_timer: Timer,
 }
 
 #[derive(Default)]
@@ -68,7 +69,9 @@ impl App {
         (self.search.stop, self.recording, self.menu, self.headers) = Default::default();
         self.pages.stop_words();
         let route = self.history.routes[self.history.at].clone();
-        self.warm.aim.take_if(|aim| *aim != route);
+        if self.warm.aim.take_if(|aim| *aim != route).is_some() {
+            self.warm.page_timer = None;
+        }
         if self.warm.timer.is_some() && self.warm.opened.as_ref().is_none_or(|o| o.0 != route) {
             (self.warm.timer, self.warm.opened) = (None, None);
         }
@@ -203,15 +206,17 @@ impl App {
         let page = (!in_index).then(|| key.clone());
         let now = self.request_all(page.into_iter().chain(parts.into_iter().flatten()));
         let banner = self.banner_of(&route);
+        self.warm.page_timer = None;
         let delayed = (in_index || banner.is_some() || cover.is_some()).then(|| {
             let rest = move |a: &mut App| {
+                a.warm.page_timer = None;
                 (a.warm.aim.as_ref() == Some(&route)).then_some(())?;
                 let page = in_index.then(|| key.clone());
                 let pages = a.request_all(banner.clone().into_iter().chain(page));
                 let cover = cover.as_deref().map(|s| (a.cover_key(s).to_owned(), LARGE));
                 batch![pages, a.want_covers(cover.as_slice())]
             };
-            later(HOVER_DELAY, task(rest))
+            stoppable(later(HOVER_DELAY, task(rest)), &mut self.warm.page_timer)
         });
         batch![now, delayed]
     }

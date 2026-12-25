@@ -158,21 +158,25 @@ impl App {
         }
         self.renewal.keys.push(key);
         (self.renewal.keys.len() == 1).then_some(())?;
-        let Server { id, url, user, .. } = s.server.clone();
+        let s = s.clone();
         let wait = self.renewal.last.is_some_and(|t| t.elapsed() <= STALE);
         let login = async move {
             anyhow::ensure!(!wait, "The server refused the new session.");
+            let id = s.server.id.clone();
             match off(move || config::recall(&id)).await? {
-                Some(pass) => Session::login(&url, &user, &pass).await.map(Some),
+                Some(pass) => Ok(Some(s.native_login(&pass).await?.unwrap_or(Server {
+                    native: false,
+                    ..s.server
+                }))),
                 None => Ok(None),
             }
         };
-        let done = move |a: &mut App, session: anyhow::Result<Option<Session>>| {
+        let done = move |a: &mut App, session: anyhow::Result<Option<Server>>| {
             let keys = std::mem::take(&mut a.renewal.keys);
             let s = a.session.as_mut().expect("a session");
             let error = match session {
                 Ok(Some(new)) => {
-                    s.renew(new.server);
+                    s.renew(new);
                     a.renewal.last = Some(Instant::now());
                     None
                 }

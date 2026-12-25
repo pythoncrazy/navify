@@ -177,8 +177,11 @@ impl App {
         let hide = either(stays, set_mode(id, Mode::Hidden), window::close(id));
         let keep = move |max| {
             task(move |a| {
-                a.cfg.settings.maximized = either(full, a.cfg.settings.maximized, max);
-                a.persist()
+                let next = either(full, a.cfg.settings.maximized, max);
+                (next != a.cfg.settings.maximized).then(|| {
+                    a.cfg.settings.maximized = next;
+                    a.persist()
+                })
             })
         };
         let hide = window::is_maximized(id).map(keep).chain(hide);

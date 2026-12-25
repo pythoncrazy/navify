@@ -349,6 +349,16 @@ impl App {
             return None;
         }
         let s = self.session.as_ref()?;
+        let top = key.strip_prefix("top:").filter(|_| !s.server.native);
+        let name = top.and_then(|id| self.artist_name(id));
+        if let Some(id) = top
+            && name.is_none()
+            && !s.server.supports("topSongsByArtistId")
+            && self.pages.is_loading(&format!("artist:{id}"))
+        {
+            self.pages.outdated.insert(key.into());
+            return None;
+        }
         let pending = format!("{key}#{offset}");
         self.pages.pending.insert(pending).then_some(())?;
         let partial = key == "home" && self.catalog.is_none() && self.pages.home_wait.is_some();
@@ -382,10 +392,6 @@ impl App {
         let rest = home.and_then(|h| h.or_else(|| partial.then(Default::default)));
         let lib = (key == "lib").then(|| self.pages.get(key)?.clone().downcast().ok());
         let lib = lib.flatten();
-        let top = key.strip_prefix("top:").filter(|_| !s.server.native);
-        let name = top
-            .and_then(|id| self.find_artist(id))
-            .map(|a| a.name.clone());
         let (s, full, key, sent) = (s.clone(), key.to_owned(), key.to_owned(), Instant::now());
         let load = async move {
             let (kind, arg) = full.split_once(':').unwrap_or((&full, ""));
@@ -501,6 +507,9 @@ impl App {
                         .insert(key.clone(), CachedPage::new(seed, true));
                 }
                 self.pages.asked.remove(&key);
+                if let Some(id) = key.strip_prefix("artist:") {
+                    self.pages.outdated.remove(&format!("top:{id}"));
+                }
                 let dialog = match &self.modal {
                     Some((id, modal::SONG)) => key.strip_prefix("song:") == Some(&**id),
                     Some((id, modal::ARTIST)) => key.strip_prefix("artist:") == Some(&**id),
@@ -551,9 +560,14 @@ impl App {
             batch![index, self.refresh_pages(false), restore.flatten()]
         });
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
+        let top = key
+            .strip_prefix("artist:")
+            .map(|id| format!("top:{id}"))
+            .filter(|k| self.pages.outdated.remove(k))
+            .and_then(|k| self.request(&k, 0));
         let shown = key == self.page_key(&self.route) || (self.route == "home" && key == "lib");
         self.covers.wait |= offset == 0 && !seeded && shown && missing;
-        batch![lib.flatten(), banner, self.load_near()]
+        batch![lib.flatten(), banner, top, self.load_near()]
     }
 
     pub(super) fn trim_cache(&mut self) {

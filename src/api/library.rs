@@ -34,32 +34,44 @@ async fn collect<T, F: Future<Output = Paged<T>>>(
     load: impl Fn(usize, usize) -> F,
     id: fn(&T) -> &str,
 ) -> Paged<T> {
-    let (mut rows, mut seen, mut server_total) = (Vec::new(), HashSet::new(), 0);
+    let (mut rows, mut seen, mut server_total, mut seen_max) = (Vec::new(), HashSet::new(), 0, 0);
+    let bounded = limit.is_some();
     loop {
         let (at, wanted) = (start + rows.len(), limit.map_or(5000, |l| l - rows.len()));
-        let (mut page, total) = load(at, wanted).await?;
-        let (counted, bounded) = (total > 0, limit.is_some());
-        if counted {
-            server_total = total;
-        }
-        let Some(first) = page.first() else {
-            let ok = bounded || at >= server_total;
-            ensure!(ok, "The server did not return all the rows.");
-            return Ok((rows, at));
+        let batch = match !bounded && server_total > at && seen_max > 0 {
+            true => (server_total - at).div_ceil(seen_max).min(4),
+            false => 1,
         };
-        let done =
-            counted && (bounded || at + page.len() >= total) || bounded && page.len() >= wanted;
-        if !rows.is_empty() || !done {
-            let new = seen.insert(id(first).to_owned());
-            ensure!(new, "The server repeated a page.");
-        }
-        if bounded {
-            page.truncate(wanted);
-        }
-        rows.extend(page);
-        if done {
-            let more = start + rows.len() + 1;
-            return Ok((rows, if counted { total } else { more }));
+        let step = if batch > 1 { seen_max } else { wanted };
+        let pages = try_join_all((0..batch).map(|i| load(at + i * step, step))).await?;
+        for (mut page, total) in pages {
+            let (at, counted) = (start + rows.len(), total > 0);
+            if counted {
+                server_total = total;
+            }
+            let Some(first) = page.first() else {
+                let ok = bounded || at >= server_total;
+                ensure!(ok, "The server did not return all the rows.");
+                return Ok((rows, at));
+            };
+            let count = page.len();
+            let done = counted && (bounded || at + count >= total) || bounded && count >= wanted;
+            if !rows.is_empty() || !done {
+                let new = seen.insert(id(first).to_owned());
+                ensure!(new, "The server repeated a page.");
+            }
+            if bounded {
+                page.truncate(wanted);
+            }
+            rows.extend(page);
+            if done {
+                let more = start + rows.len() + 1;
+                return Ok((rows, if counted { total } else { more }));
+            }
+            seen_max = seen_max.max(count);
+            if batch > 1 && count != step {
+                break;
+            }
         }
     }
 }
