@@ -61,8 +61,7 @@ pub(super) fn search_lyrics(
             let text = &text[..memchr::memchr(b'\t', text).unwrap_or(text.len())];
             if finders.iter().all(|w| w.find(text).is_some()) {
                 let id = std::str::from_utf8(&buf[..tab])?;
-                if let Ok(found) = by_id.binary_search_by(|&i| (*songs[i as usize].id).cmp(id)) {
-                    let i = by_id[found] as usize;
+                if let Some(i) = song_at(songs, by_id, id) {
                     let rank = u8::from(words.len() > 1 && phrase.find(text).is_none());
                     matched.push((i, rank));
                     pos.insert(i, (start, len));
@@ -89,8 +88,8 @@ pub(super) fn search_lyrics(
 }
 
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
-    let lines: Vec<_> = lines
-        .split('\x1f')
+    let parts = lines.split('\x1f');
+    let lines: Vec<_> = parts
         .map(|l| l.split_once('\x1e').unwrap_or_default())
         .collect();
     let folded: Vec<_> = lines.iter().map(|(_, t)| crate::api::fold(t)).collect();
@@ -141,11 +140,9 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
             marks[i] = words.iter().any(|word| text.contains(*word));
         }
     }
-    LyricHit {
-        time: time.parse::<f32>().ok().map(|ms| ms / 1000.0),
-        copy,
-        words: line.into_iter().map(String::from).zip(marks).collect(),
-    }
+    let time = time.parse::<f32>().ok().map(|ms| ms / 1000.0);
+    let words = line.into_iter().map(String::from).zip(marks).collect();
+    LyricHit { time, copy, words }
 }
 
 fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
@@ -235,7 +232,7 @@ impl App {
     pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.pages.stop_words();
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
-        self.lyrics.done = std::mem::take(&mut self.lyrics.head);
+        self.lyrics.done = take(&mut self.lyrics.head);
         for (k, c) in &mut self.pages.cache {
             c.stale |= k.starts_with("words:");
         }

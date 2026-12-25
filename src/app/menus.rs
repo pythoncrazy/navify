@@ -6,11 +6,10 @@ use super::*;
 use crate::view::{LAYER_SCROLL, SCROLL, dialog::QUICK_LIST};
 
 pub(crate) fn account_url(raw: &str) -> Option<String> {
-    (!raw.bytes().any(|b| b.is_ascii_control()))
-        .then(|| reqwest::Url::parse(raw).ok())
-        .flatten()
-        .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
-        .map(|u| u.as_str().replace('"', "%22"))
+    let ok = !raw.bytes().any(|b| b.is_ascii_control());
+    let u = ok.then(|| reqwest::Url::parse(raw).ok())??;
+    let http = matches!(u.scheme(), "http" | "https") && u.has_host();
+    http.then(|| u.as_str().replace('"', "%22"))
 }
 
 impl App {
@@ -152,11 +151,10 @@ impl Focus {
                 };
                 Outcome::Chain(Box::new(Self::new(Op::Set(*layer, next, None))))
             }
-            Op::Set(layer, _, Some(row)) => {
-                let list = either(*layer, LAYER_SCROLL, SCROLL);
+            Op::Set(_, _, Some(row)) | Op::Lyric(_, Some(row)) => {
+                let list = either(matches!(op, Op::Set(true, ..)), LAYER_SCROLL, SCROLL);
                 Outcome::Chain(Box::new(Self::reveal(list, *row)))
             }
-            Op::Lyric(_, Some(row)) => Outcome::Chain(Box::new(Self::reveal(SCROLL, *row))),
             _ => Outcome::None,
         })
     }

@@ -14,9 +14,8 @@ pub(super) const MEDIA_ART: f32 = 56.0;
 
 type Visible = Mutex<HashMap<String, String>>;
 type CoverId = (String, u32);
-type Loaded<T> = (CoverId, Result<T, String>);
-type Images = Vec<Loaded<Decoded>>;
-type Wanted = Vec<(CoverId, bool)>;
+type Cover = (CoverId, Result<Decoded, String>);
+type Images = Vec<Cover>;
 type Slot = (u64, image::Handle, usize);
 
 #[derive(Default)]
@@ -113,10 +112,8 @@ impl Covers {
             (entry.1, entry.0, entry.2) = (Default::default(), hash.into(), None);
         }
         entry.2 = color.or(entry.2);
-        if let Some(old) = entry.1[slot(size)].replace(Box::new((self.tick, image, bytes))) {
-            self.bytes -= old.2;
-        }
-        self.bytes += bytes;
+        let old = entry.1[slot(size)].replace(Box::new((self.tick, image, bytes)));
+        self.bytes = self.bytes + bytes - old.map_or(0, |s| s.2);
         if self.bytes <= COVER_CAP {
             return;
         }
@@ -126,11 +123,11 @@ impl Covers {
         let slots = entries.flat_map(|(_, entry)| &mut entry.1);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         full.sort_unstable_by_key(|(used, _)| *used);
-        for (_, slot) in full {
+        let mut it = full.into_iter();
+        while self.bytes > COVER_CAP
+            && let Some((_, slot)) = it.next()
+        {
             self.bytes -= slot.take().map_or(0, |s| s.2);
-            if self.bytes <= COVER_CAP {
-                break;
-            }
         }
         self.map.retain(|_, e| e.1.iter().any(Option::is_some));
     }
@@ -160,19 +157,17 @@ fn colors(file: &Path) -> std::sync::MutexGuard<'_, (PathBuf, HashMap<String, Co
     colors
 }
 
-async fn decode_one(s: Session, (key, raw): Loaded<Bytes>) -> Loaded<Decoded> {
+async fn decode_one(s: Session, (key, raw): (CoverId, Bytes)) -> Cover {
     static DECODE: Semaphore = Semaphore::const_new(4);
     let _permit = DECODE.acquire().await.expect("decode semaphore");
     off(move || {
         let (id, size) = &key;
         let file = s.cover_file("", 0).with_file_name("colors");
         let known = colors(&file).1.get(id).copied();
-        let cover = raw.and_then(|raw| {
-            decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
-                for size in SIZES {
-                    let _ = std::fs::remove_file(s.cover_file(id, size));
-                }
-            })
+        let cover = decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
+            for size in SIZES {
+                let _ = std::fs::remove_file(s.cover_file(id, size));
+            }
         });
         if known.is_none()
             && let Ok((Some(color), ..)) = &cover
@@ -181,76 +176,14 @@ async fn decode_one(s: Session, (key, raw): Loaded<Bytes>) -> Loaded<Decoded> {
             if map.1.insert(id.clone(), *color).is_none() {
                 let _ = file.parent().map(std::fs::create_dir_all);
                 let [r, g, b, _] = color.into_rgba8();
-                let open = std::fs::File::options()
-                    .create(true)
-                    .append(true)
-                    .open(&file);
+                let mut opts = std::fs::File::options();
+                let open = opts.create(true).append(true).open(&file);
                 let _ = open.and_then(|mut f| writeln!(f, "{id} {r:02x}{g:02x}{b:02x}"));
             }
         }
         (key, cover)
     })
     .await
-}
-
-async fn read_covers(s: Session, wanted: Wanted, visible: Arc<Visible>) -> (Images, Wanted) {
-    let (files, mut skipped, mut missing, mut asked, s) = off(move || {
-        let asked: HashMap<CoverId, bool> = wanted.iter().cloned().collect();
-        let (mut files, mut skipped, mut missing) = (Vec::new(), Vec::new(), Vec::new());
-        for ((id, size), shown) in wanted {
-            if shown && is_gone(&visible, &id) {
-                skipped.push(((id, size), Err(String::new())));
-                continue;
-            }
-            let file = larger_first(size).find_map(|found| {
-                let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
-                (!raw.is_empty()).then_some((found, raw))
-            });
-            let found = file.as_ref().map_or(0, |f| f.0);
-            let small = size == SIZES[0] && found == crate::api::THUMB;
-            let store = either(small, found, found.min(size));
-            files.extend(file.map(|(_, raw)| ((id.clone(), store), Ok(raw.into()))));
-            if found < size {
-                missing.push(((id, size), shown));
-            }
-        }
-        (files, skipped, missing, asked, s)
-    })
-    .await;
-    let jobs = files.into_iter().map(|i| decode_one(s.clone(), i));
-    let mut covers: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
-    let damaged = covers
-        .extract_if(.., |c| c.1.is_err())
-        .filter_map(|(k, _)| {
-            let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
-            asked
-                .remove_entry(&k)
-                .or_else(|| asked.remove_entry(&small?))
-        });
-    missing.extend(damaged);
-    covers.append(&mut skipped);
-    (covers, missing)
-}
-
-async fn download(s: Session, key: CoverId, shown: bool, visible: Arc<Visible>) -> (Images, bool) {
-    static NET: Semaphore = Semaphore::const_new(16);
-    let gone = || shown && is_gone(&visible, &key.0);
-    let (mut offline, mut raw) = (false, Err(String::new()));
-    if !gone() {
-        let _net = NET.acquire().await.expect("the cover semaphore is open");
-        if !gone() {
-            raw = s.cover(&key.0, key.1).await.map_err(|e| {
-                offline = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
-                e.to_string()
-            });
-        }
-    }
-    let cover = match raw {
-        Ok(_) if gone() => (key, Err(String::new())),
-        Ok(raw) => decode_one(s, (key, Ok(raw))).await,
-        Err(e) => (key, Err(e)),
-    };
-    (vec![cover], offline)
 }
 
 impl App {
@@ -353,17 +286,11 @@ impl App {
                 }
                 known = &e.0;
             }
-            let key = match hash.is_empty() && !known.is_empty() {
-                true => (format!("{name}#{known}"), *size),
-                false => (id.clone(), *size),
-            };
+            let fresh = (hash.is_empty() && !known.is_empty()).then(|| format!("{name}#{known}"));
+            let key = (fresh.unwrap_or_else(|| id.clone()), *size);
             let current = visible.get(name);
-            if !name.is_empty()
-                && !name.ends_with(':')
-                && !covers.failed.contains(&key.0)
-                && !superseded(id, current)
-                && covers.want.insert(key.clone())
-            {
+            let ok = !name.is_empty() && !name.ends_with(':') && !covers.failed.contains(&key.0);
+            if ok && !superseded(id, current) && covers.want.insert(key.clone()) {
                 wanted.push((key, current.is_some()));
             }
         }
@@ -371,8 +298,41 @@ impl App {
         (!wanted.is_empty()).then_some(())?;
         self.covers.disk_reads += 1;
         let visible = self.covers.visible.clone();
-        let read_visible = visible.clone();
-        let read = |s| read_covers(s, wanted, read_visible);
+        let read_vis = visible.clone();
+        let read = move |s: Session| async move {
+            let (files, mut skipped, mut missing, mut asked, s) = off(move || {
+                let asked: HashMap<CoverId, bool> = wanted.iter().cloned().collect();
+                let (mut files, mut skipped, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+                for ((id, size), shown) in wanted {
+                    if shown && is_gone(&read_vis, &id) {
+                        skipped.push(((id, size), Err(String::new())));
+                        continue;
+                    }
+                    let file = larger_first(size).find_map(|found| {
+                        let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
+                        (!raw.is_empty()).then_some((found, raw))
+                    });
+                    let found = file.as_ref().map_or(0, |f| f.0);
+                    let small = size == SIZES[0] && found == crate::api::THUMB;
+                    let store = either(small, found, found.min(size));
+                    files.extend(file.map(|(_, raw)| ((id.clone(), store), raw.into())));
+                    if found < size {
+                        missing.push(((id, size), shown));
+                    }
+                }
+                (files, skipped, missing, asked, s)
+            })
+            .await;
+            let jobs = files.into_iter().map(|i| decode_one(s.clone(), i));
+            let mut covers: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
+            for (k, _) in covers.extract_if(.., |c| c.1.is_err()) {
+                let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
+                let hit = asked.remove_entry(&k);
+                missing.extend(hit.or_else(|| asked.remove_entry(&small?)));
+            }
+            covers.append(&mut skipped);
+            (covers, missing)
+        };
         self.ask(read, move |a, (covers, missing)| {
             a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
             a.covers.wait &= a.covers.disk_reads > 0;
@@ -383,8 +343,28 @@ impl App {
                     a.covers.shown.retain(|s| *s != key);
                     return None;
                 }
-                let visible = visible.clone();
-                a.ask(|s| download(s, key, was_visible, visible), App::add_covers)
+                let vis = visible.clone();
+                let dl = move |s: Session| async move {
+                    static NET: Semaphore = Semaphore::const_new(16);
+                    let gone = || was_visible && is_gone(&vis, &key.0);
+                    let (mut offline, mut cover) = (false, (key.clone(), Err(String::new())));
+                    if !gone() {
+                        let _net = NET.acquire().await.expect("the cover semaphore is open");
+                        if !gone() {
+                            cover = match s.cover(&key.0, key.1).await {
+                                Ok(_) if gone() => cover,
+                                Ok(raw) => decode_one(s, (key, raw)).await,
+                                Err(e) => {
+                                    offline =
+                                        error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
+                                    (key, Err(e.to_string()))
+                                }
+                            };
+                        }
+                    }
+                    (vec![cover], offline)
+                };
+                a.ask(dl, App::add_covers)
             });
             batch![shown, Task::batch(load)]
         })
@@ -392,7 +372,7 @@ impl App {
 
     fn add_covers(&mut self, (covers, offline): (Images, bool)) -> Effect {
         let song = self.current_song().map(|s| self.cover_key(&s.cover));
-        let playing = |(key, cover): &Loaded<Decoded>| Some(&*key.0) == song && cover.is_ok();
+        let playing = |(key, cover): &Cover| Some(&*key.0) == song && cover.is_ok();
         let art = self.media.is_some() && self.os.art.is_none() && covers.iter().any(playing);
         let mut error = None;
         let visible = self.covers.visible.clone();
@@ -409,9 +389,7 @@ impl App {
                 Ok(cover) => self.covers.insert(key.0, key.1, cover),
                 Err(e) if e.is_empty() => self.covers.shown.retain(|s| *s != key),
                 Err(e) => {
-                    if !offline {
-                        self.covers.failed.insert(key.0);
-                    }
+                    (!offline).then(|| self.covers.failed.insert(key.0));
                     error = Some(e);
                 }
             }

@@ -2,6 +2,7 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    mem::{replace, take},
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
     sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
@@ -157,12 +158,11 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
     fail: &'static str,
     f: impl FnOnce() -> Result<(), E> + Send + 'static,
 ) -> Task<Message> {
-    Task::perform(off(f), move |result| match result {
-        Ok(()) => Message::Noop,
-        Err(e) => {
+    Task::perform(off(f), move |r| {
+        r.err().map_or(Message::Noop, |e| {
             let note = format!("{fail}{e:#}");
             task(move |a| a.toast(&note))
-        }
+        })
     })
 }
 
@@ -322,17 +322,12 @@ impl App {
             });
             p
         });
-        let mut app = Self {
-            session,
-            player,
-            loud: cfg.settings.volume,
-            history: History::new(&route),
-            route,
-            cfg,
-            ..Self::default()
-        };
+        let mut app = Self::default();
         app.pages.cache = cache.unwrap_or_default();
-        app.queue.shuffle = app.cfg.settings.shuffle.then(Vec::new);
+        app.queue.shuffle = cfg.settings.shuffle.then(Vec::new);
+        app.history = History::new(&route);
+        (app.session, app.player, app.loud, app.route, app.cfg) =
+            (session, player, cfg.settings.volume, route, cfg);
         app
     }
 
@@ -414,20 +409,16 @@ impl App {
             }
         }
         let ((w, h), max) = (self.view_size(), self.cfg.settings.maximized);
-        let tasks = [
-            layout.then(|| self.resized(w, h, max)).flatten(),
-            scrobble.then(|| self.listen(self.playing)).flatten(),
-            lyrics.then(|| self.load_lyrics()).flatten(),
-            Some(self.persist()),
-        ];
-        Task::batch(tasks.into_iter().flatten())
+        let a = layout.then(|| self.resized(w, h, max)).flatten();
+        let b = scrobble.then(|| self.listen(self.playing)).flatten();
+        let c = lyrics.then(|| self.load_lyrics()).flatten();
+        batch![a, b, c, self.persist()].expect("settings")
     }
 
     pub(crate) fn panel_changed(&mut self) -> Effect {
         self.queue_drag = None;
-        let native = self.session.as_ref().is_some_and(|s| s.server.native);
         let need = self.panel == panel::ADD || self.panel == panel::QUEUE && self.recent_tab;
-        let load = (native && need).then(|| self.request("songs:recent", 0));
+        let load = (self.native() && need).then(|| self.request("songs:recent", 0));
         batch![load.flatten(), self.scroll_side()]
     }
 
@@ -435,7 +426,7 @@ impl App {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
         self.prefetch = None;
         covers::clear_colors();
-        let old = std::mem::take(&mut self.covers);
+        let old = take(&mut self.covers);
         (self.covers.want, self.covers.visible, self.os.art) = (old.want, old.visible, None);
         let remove = || loop {
             match std::fs::remove_dir_all(crate::api::cache_dir("")) {
@@ -476,34 +467,34 @@ impl App {
             player.set_crossfade(self.cfg.settings.crossfade_secs);
         }
         let (media, side) = (self.update_media(had_art), self.side());
-        let about = (std::mem::replace(&mut self.side_shown, side) != side).then(|| self.about());
+        let about = (replace(&mut self.side_shown, side) != side).then(|| self.about());
         Task::batch([task, warm, media, about].into_iter().flatten())
     }
 
-    fn confirm_first(&self, m: &Message) -> Option<(Id, u8)> {
+    fn confirm_hold(&mut self, m: Message) -> Result<Message, Effect> {
         use Message::*;
-        let settings = &self.cfg.settings;
-        let replace = match m {
+        let s = &self.cfg.settings;
+        let modal = match &m {
+            _ if self.confirmed => return Ok(m),
             AddToPlaylist(id, ids) => {
                 let ids: HashSet<_> = ids.iter().collect();
-                let duplicate = self.playlist_ids(id)?.any(|id| ids.contains(id));
-                return duplicate.then(|| (id.clone(), modal::DUPLICATE));
+                let p = self.playlist_ids(id);
+                let dup = p.is_some_and(|mut p| p.any(|id| ids.contains(id)));
+                dup.then(|| (id.clone(), modal::DUPLICATE))
             }
-            _ if !settings.confirm_queue || self.queue.is_empty() => false,
-            Play(..) | PlayFrom(_, 4, _) => true,
+            _ if !s.confirm_queue || self.queue.is_empty() => None,
+            Play(..) | PlayFrom(_, 4, _) => Some((Arc::from(""), modal::REPLACE_QUEUE)),
             PlayFrom(key, mode @ 0..=1, row) => {
                 let songs = row.and_then(|r| Some((self.songs_of(key)?.0, r)));
                 let ok = songs.is_none_or(|(s, r)| s.get(r).is_some_and(|s| !s.is_dir));
-                (*mode == 1 || settings.play_mode < 2) && *key != self.source.page && ok
+                let rep = (*mode == 1 || s.play_mode < 2) && *key != self.source.page && ok;
+                rep.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
             }
-            _ => false,
+            _ => None,
         };
-        replace.then(|| (Arc::from(""), modal::REPLACE_QUEUE))
-    }
-
-    fn hold_for_confirm(&mut self, m: Message, modal: (Id, u8)) -> Effect {
+        let Some(modal) = modal else { return Ok(m) };
         let held = match m {
-            Message::PlayFrom(key, 0, Some(row))
+            PlayFrom(key, 0, Some(row))
                 if let Some((songs, ..)) = self.songs_of(&key)
                     && let Some(song) = songs.get(row) =>
             {
@@ -525,16 +516,15 @@ impl App {
         };
         (self.menu, self.modal, self.held_message) = (None, Some(modal), Some(held));
         self.search.quick = None;
-        Some(Focus::modal())
+        Err(Some(Focus::modal()))
     }
 
     pub(crate) fn handle(&mut self, m: Message) -> Effect {
         use Message::*;
-        if !self.confirmed
-            && let Some(modal) = self.confirm_first(&m)
-        {
-            return self.hold_for_confirm(m, modal);
-        }
+        let m = match self.confirm_hold(m) {
+            Ok(m) => m,
+            Err(effect) => return effect,
+        };
         match m {
             Hover(tag, on) => {
                 if on {
@@ -565,11 +555,10 @@ impl App {
             Panel(panel) => {
                 self.queue_y = Default::default();
                 self.panel = either(self.panel == panel && !self.full, 0, panel);
-                let window = self.set_full(false);
                 self.search.songs.take_if(|_| self.panel != panel::ADD);
                 let devices = (self.panel == panel::DEVICES).then(scan_devices);
                 let find = (self.panel == panel::ADD).then(|| op::focus("pladd"));
-                batch![window, self.panel_changed(), devices, find]
+                batch![self.set_full(false), self.panel_changed(), devices, find]
             }
 
             Play(songs, i, source, at) => {
@@ -659,18 +648,15 @@ impl App {
             let mut rx = CH.1.lock().expect("ch").take().expect("one");
             iced::futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
         });
-        let divider = self.drag.map(|_| {
+        let drag = (self.drag.is_some() || self.queue_drag.is_some()).then(|| {
             listen_with(|e, _, _| match e {
                 Event::Mouse(CursorMoved { position: p }) => {
                     Some(act(move |a| a.drag_divider(p.x)))
                 }
-                Event::Mouse(ButtonReleased(_)) => Some(task(|a| (a.drag = None, a.persist()).1)),
+                Event::Mouse(ButtonReleased(_)) => Some(task(|a| {
+                    batch![a.drag.take().map(|_| a.persist()), a.drop_queue_row()]
+                })),
                 _ => None,
-            })
-        });
-        let queue_row = self.queue_drag.map(|_| {
-            listen_with(|e, _, _| {
-                matches!(e, Event::Mouse(ButtonReleased(_))).then(|| task(App::drop_queue_row))
             })
         });
         let lyrics = self.route == "lyrics" || self.side() == panel::PLAYING;
@@ -681,7 +667,7 @@ impl App {
             let every = iced::time::every(Duration::from_millis(step));
             every.map(|_| act(|a| a.position = a.pos()))
         });
-        let subs = [Some(input), Some(messages), divider, queue_row, tick];
+        let subs = [Some(input), Some(messages), drag, tick];
         Subscription::batch(subs.into_iter().flatten())
     }
 }

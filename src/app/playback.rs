@@ -67,7 +67,7 @@ impl App {
         mut at: f32,
     ) -> Effect {
         let filtered = !queue.is_empty();
-        let held = self.play_stop.is_none() && std::mem::take(&mut self.held);
+        let held = self.play_stop.is_none() && take(&mut self.held);
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             assert!(queue.added.is_empty(), "a new queue has no added songs");
@@ -102,11 +102,10 @@ impl App {
             return batch![done, self.halt(), note];
         }
         let first = either(shuffled, 0, first);
-        let play = match held {
-            true => self.stop_at(first),
-            false => self.play_index(first, at),
-        };
-        batch![done, play]
+        if held {
+            return batch![done, self.stop_at(first)];
+        }
+        batch![done, self.play_index(first, at)]
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
@@ -140,11 +139,10 @@ impl App {
         self.recent.retain(|s| s.id != song.id);
         self.recent.insert(0, song.clone());
         self.recent.truncate(RECENT);
-        (self.cfg.settings.scrobble && song.url.is_empty()).then(|| {
-            let send = |s: Session| async move { s.scrobble(&song.id, false).await };
-            let fail = "Could not send the playing track to the server.";
-            self.call(send, fail, |_, ()| None)
-        })?
+        (self.cfg.settings.scrobble && song.url.is_empty()).then_some(())?;
+        let send = |s: Session| async move { s.scrobble(&song.id, false).await };
+        let fail = "Could not send the playing track to the server.";
+        self.call(send, fail, |_, ()| None)
     }
 
     fn track_started(&mut self, now: bool) -> Effect {
@@ -179,7 +177,7 @@ impl App {
             l.since = None;
             return None;
         }
-        let since = std::mem::replace(&mut l.since, on.then(Instant::now));
+        let since = replace(&mut l.since, on.then(Instant::now));
         l.heard += since.map_or(0.0, |t| t.elapsed().as_secs_f32());
         let (heard, sent, s) = (l.heard, l.sent, &self.cfg.settings);
         let ok = |t: &&Song| s.scrobble && !sent && t.duration > 0.0 && t.url.is_empty();
@@ -198,14 +196,14 @@ impl App {
         let played = id.clone();
         let send = |s: Session| async move { s.scrobble(&played, true).await };
         self.ask(send, move |a, result| {
-            let Err(error) = result else {
-                let key = format!("song:{id}");
-                a.pages.cache.get_mut(&key)?.stale = true;
-                return (a.modal == Some((id, modal::SONG))).then(|| a.request(&key, 0))?;
-            };
-            a.edits.plays.entry(id).and_modify(|n| *n -= 1);
-            let note = format!("Could not send the played track to the server. {error}");
-            Some(a.toast(&note))
+            if let Err(e) = result {
+                a.edits.plays.entry(id).and_modify(|n| *n -= 1);
+                let note = format!("Could not send the played track to the server. {e}");
+                return Some(a.toast(&note));
+            }
+            let key = format!("song:{id}");
+            a.pages.cache.get_mut(&key)?.stale = true;
+            (a.modal == Some((id, modal::SONG))).then(|| a.request(&key, 0))?
         })
     }
 
@@ -390,10 +388,8 @@ impl App {
     }
 
     pub(super) fn play_from(&mut self, key: String, mode: u8, row: Option<usize>) -> Effect {
-        let (radio, mode) = (
-            mode == 4,
-            either(mode > 0, mode, self.cfg.settings.play_mode),
-        );
+        let (radio, m) = (mode == 4, self.cfg.settings.play_mode);
+        let mode = either(mode > 0, mode, m);
         let shuffled = mode == 1 || self.queue.shuffled();
         let (add, next) = (matches!(mode, 2 | 3), mode == 3);
         self.menu.take_if(|_| row.is_none());
@@ -488,7 +484,7 @@ impl App {
             }
         };
         let cursor = CURSOR.load(Relaxed);
-        if std::mem::replace(&mut self.warm.cursor, cursor) != cursor {
+        if replace(&mut self.warm.cursor, cursor) != cursor {
             open(self);
             return None;
         }

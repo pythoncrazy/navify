@@ -5,7 +5,9 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 use super::*;
 
 const INDEX_VERSION: u32 = 6;
-const ARTICLES: &str = "the el la los las le les os as o a";
+const ARTICLES: [&[u8]; 11] = [
+    b"the", b"el", b"la", b"los", b"las", b"le", b"les", b"os", b"as", b"o", b"a",
+];
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -58,8 +60,7 @@ impl Catalog {
             if n >= 1000 {
                 std::thread::scope(|s| {
                     let (al, id, r) = (s.spawn(by_album), s.spawn(by_id), rest());
-                    let id = id.join().expect("song id index");
-                    let al = al.join().expect("song album index");
+                    let (id, al) = (id.join().expect("song id"), al.join().expect("song album"));
                     (id, al, r)
                 })
             } else {
@@ -71,30 +72,20 @@ impl Catalog {
             if song.cover.contains('#') {
                 continue;
             }
-            let cover = match &prev {
-                Some((id, cover)) if *id == song.cover => cover.clone(),
-                _ => {
-                    let found = find_id(&data.1, &albums_by_id, &song.cover, |a| &a.id)
-                        .filter(|a| a.cover.contains('#'))
-                        .map(|a| a.cover.clone());
-                    prev = Some((song.cover.clone(), found.clone()));
-                    found
-                }
-            };
-            if let Some(cover) = cover {
-                song.cover = cover;
+            if prev.as_ref().is_none_or(|(id, _)| *id != song.cover) {
+                let found = find_id(&data.1, &albums_by_id, &song.cover, |a| &a.id);
+                let found = found.filter(|a| a.cover.contains('#'));
+                prev = Some((song.cover.clone(), found.map(|a| a.cover.clone())));
+            }
+            if let Some((_, Some(cover))) = &prev {
+                song.cover.clone_from(cover);
             }
         }
-        Self {
-            marks,
-            artists_by_id,
-            albums_by_id,
-            songs_by_id: Arc::new(songs_by_id),
-            songs_by_album,
-            max_duration,
-            data: Arc::new(data),
-            ..Default::default()
-        }
+        let mut c = Self::default();
+        (c.marks, c.data, c.max_duration) = (marks, Arc::new(data), max_duration);
+        (c.artists_by_id, c.albums_by_id) = (artists_by_id, albums_by_id);
+        (c.songs_by_id, c.songs_by_album) = (Arc::new(songs_by_id), songs_by_album);
+        c
     }
 
     pub(super) fn order(&self, key: &str) -> Option<Arc<Vec<u32>>> {
@@ -172,11 +163,7 @@ pub(crate) fn by_text<'a, T>(
     let mut text = Vec::with_capacity(order.len().saturating_mul(16).min(1 << 20));
     let mut keyed = Vec::with_capacity(order.len());
     let mut prev: Option<(*const u8, usize, bool, u32, u32)> = None;
-    let is_art = |w: &[u8]| {
-        ARTICLES
-            .split(' ')
-            .any(|a| a.as_bytes().eq_ignore_ascii_case(w))
-    };
+    let is_art = |w: &[u8]| ARTICLES.iter().any(|a| a.eq_ignore_ascii_case(w));
     for &i in &order {
         let (field, articles) = field(&rows[i as usize]);
         if let Some((p, l, a, s, e)) = prev
@@ -188,9 +175,7 @@ pub(crate) fn by_text<'a, T>(
         let start = text.len();
         if field.is_ascii() {
             let b = field.as_bytes();
-            let sp = articles
-                .then(|| b.iter().position(|&c| c == b' '))
-                .flatten();
+            let sp = articles.then(|| memchr::memchr(b' ', b)).flatten();
             let cut = sp.filter(|&p| is_art(&b[..p])).map_or(0, |p| p + 1);
             text.extend(b[cut..].iter().map(u8::to_ascii_lowercase));
         } else {
@@ -207,14 +192,13 @@ pub(crate) fn by_text<'a, T>(
                 text.extend(plain.bytes());
             }
             if articles
-                && let Some(p) = text[start..].iter().position(|&b| b == b' ')
+                && let Some(p) = memchr::memchr(b' ', &text[start..])
                 && is_art(&text[start..start + p])
             {
                 text.drain(start..=start + p);
             }
         }
-        let s = u32::try_from(start).expect("catalog key size");
-        let e = u32::try_from(text.len()).expect("catalog key size");
+        let (s, e) = (row32(start), row32(text.len()));
         prev = Some((field.as_ptr(), field.len(), articles, s, e));
         keyed.push((i, s, e));
     }
@@ -222,6 +206,11 @@ pub(crate) fn by_text<'a, T>(
     order.clear();
     order.extend(keyed.into_iter().map(|(i, _, _)| i));
     order
+}
+
+pub(super) fn song_at(songs: &[Song], by_id: &[u32], id: &str) -> Option<usize> {
+    let at = by_id.binary_search_by(|&i| (*songs[i as usize].id).cmp(id));
+    Some(by_id[at.ok()?] as usize)
 }
 
 fn find_id<'a, T>(
@@ -283,9 +272,8 @@ impl App {
         let c = self.catalog.as_ref();
         let mut out: Vec<_> = ids.iter().map(|id| c?.song(id)).collect();
         let missing = ids.iter().zip(&out);
-        let wanted: HashSet<&Id> = missing
-            .filter_map(|(id, h)| h.is_none().then_some(id))
-            .collect();
+        let wanted = missing.filter_map(|(id, h)| h.is_none().then_some(id));
+        let wanted: HashSet<_> = wanted.collect();
         if wanted.is_empty() {
             return out;
         }
@@ -307,11 +295,9 @@ impl App {
     }
 
     pub(super) fn find_album(&self, id: &str) -> Option<&Album> {
-        if let Some(album) = self.catalog.as_ref().and_then(|c| c.album(id)) {
-            return Some(album);
-        }
         let mut albums = self.pages.all().flat_map(page_albums);
-        albums.find(|a| *a.id == *id)
+        let cat = self.catalog.as_ref().and_then(|c| c.album(id));
+        cat.or_else(|| albums.find(|a| *a.id == *id))
     }
 
     pub fn find_artist(&self, id: &str) -> Option<&Artist> {
@@ -360,28 +346,24 @@ impl App {
         self.pages.home_wait = Some(false);
         let server = s.server.id.clone();
         let read = move || {
-            let (mut index, legacy) = read_index(&server, INDEX_VERSION)?;
+            let (mut index, _) = read_index(&server, INDEX_VERSION)?;
             index.data.0.shrink_to_fit();
             index.data.1.shrink_to_fit();
             index.data.2.shrink_to_fit();
             crate::api::trim();
-            Some((Catalog::new(index.scan, index.data), legacy))
+            Some(Catalog::new(index.scan, index.data))
         };
         self.perform(off(read), |a, loaded| {
             let need_rest = a.pages.home_wait.take() == Some(true);
-            let upgrade = loaded.as_ref().and_then(|(c, legacy)| {
-                legacy.then(|| a.save_index(INDEX_VERSION, c.marks.clone(), c.data.clone()))
-            });
-            let pages = loaded.map(|(c, _)| a.set_catalog(c));
-            let native = a.session.as_ref().is_some_and(|s| s.server.native);
-            let need = pages.is_none() && need_rest && a.catalog.is_none() && native;
+            let pages = loaded.map(|c| a.set_catalog(c));
+            let need = pages.is_none() && need_rest && a.catalog.is_none() && a.native();
             let rest = need.then(|| a.load_home_rest()).flatten();
-            batch![pages, rest, a.check_index(), upgrade.flatten()]
+            batch![pages, rest, a.check_index()]
         })
     }
 
     pub(super) fn check_index(&mut self) -> Effect {
-        self.session.as_ref().filter(|s| s.server.native)?;
+        self.native().then_some(())?;
         self.index_due = Some(Instant::now() + STALE);
         let old = self.catalog.as_ref().filter(|c| !c.marks.is_empty());
         let old = old.map(|c| (c.marks.clone(), c.data.clone(), c.songs_by_id.clone()));
@@ -410,13 +392,13 @@ impl App {
                     let patch = move || {
                         let (mut data, mut patched) = ((*orig).clone(), Vec::new());
                         for row in played.iter().chain(&rated) {
-                            if let Some(id) = row["id"].as_str()
-                                && let Ok(at) =
-                                    by_id.binary_search_by(|&i| (*data.2[i as usize].id).cmp(id))
-                            {
-                                let s = &mut data.2[by_id[at] as usize];
-                                s.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
-                                s.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
+                            let hit = row["id"]
+                                .as_str()
+                                .and_then(|id| song_at(&data.2, &by_id, id));
+                            if let Some(i) = hit {
+                                let s = &mut data.2[i];
+                                s.play_count = row["playCount"].as_u64().unwrap_or(0) as u32;
+                                s.user_rating = row["rating"].as_u64().unwrap_or(0) as u8;
                                 patched.push(s.id.clone());
                             }
                         }
@@ -435,37 +417,25 @@ impl App {
         self.ask(check, move |a, result| match result {
             Ok(update) => {
                 let pages = update.and_then(|update| {
-                    let sync_ratings = !had_rating && a.edits.rating_seq == rating_seq;
+                    let sync = !had_rating && a.edits.rating_seq == rating_seq;
                     let swap = match update {
                         Ok(c) => {
-                            if sync_ratings {
+                            if sync {
                                 a.edits.ratings.clear();
                             }
                             a.set_catalog(c)
                         }
                         Err((marks, data, orig, patched)) => {
-                            if sync_ratings {
-                                for id in patched {
-                                    a.edits.ratings.remove(&id);
-                                }
+                            if sync {
+                                patched.iter().for_each(|id| _ = a.edits.ratings.remove(id));
                             }
-                            a.keep_picked(
-                                |_, _| true,
-                                |a| {
-                                    a.pages.home_rest = None;
-                                    let old =
-                                        a.catalog.take().filter(|c| Arc::ptr_eq(&c.data, &orig));
-                                    a.catalog = Some(match old {
-                                        Some(old) => Catalog {
-                                            marks,
-                                            data: Arc::new(data),
-                                            ..old
-                                        },
-                                        None => Catalog::new(marks, data),
-                                    });
-                                    a.refresh_pages(true)
-                                },
-                            )
+                            a.swap_catalog(|old| {
+                                if let Some(mut c) = old.filter(|c| Arc::ptr_eq(&c.data, &orig)) {
+                                    (c.marks, c.data) = (marks, Arc::new(data));
+                                    return c;
+                                }
+                                Catalog::new(marks, data)
+                            })
                         }
                     };
                     let c = a.catalog.as_ref().expect("new catalog");
@@ -488,13 +458,19 @@ impl App {
         })
     }
 
+    fn swap_catalog(&mut self, build: impl FnOnce(Option<Catalog>) -> Catalog) -> Task<Message> {
+        self.keep_picked(
+            |_, _| true,
+            |a| {
+                a.pages.home_rest = None;
+                a.catalog = Some(build(a.catalog.take()));
+                a.refresh_pages(true)
+            },
+        )
+    }
+
     pub(super) fn set_catalog(&mut self, catalog: Catalog) -> Task<Message> {
-        let change = |a: &mut App| {
-            a.pages.home_rest = None;
-            a.catalog = Some(catalog);
-            a.refresh_pages(true)
-        };
-        self.keep_picked(|_, _| true, change)
+        self.swap_catalog(|_| catalog)
     }
 
     pub(super) fn refresh_pages(&mut self, new_catalog: bool) -> Task<Message> {
@@ -556,9 +532,8 @@ impl App {
             |s: &&Song| *s.artist_id == *arg || s.artists.iter().any(|a| *a.id == *arg);
         Some(match kind {
             "search" => {
-                let text = catalog
-                    .search_text
-                    .get_or_init(|| crate::api::hay(&catalog.data));
+                let hay = || crate::api::hay(&catalog.data);
+                let text = catalog.search_text.get_or_init(hay);
                 Arc::new(crate::api::find(&catalog.data, text, arg, SEARCH_HITS))
             }
             "playlist" => {
@@ -569,11 +544,11 @@ impl App {
                 Arc::new((playlist.clone(), songs.collect::<Option<Vec<Song>>>()?))
             }
             "genres" => {
+                use crate::api::Genre;
                 let names = albums.iter().rev().flat_map(Album::genre_names);
                 let names = names.filter(|n| !n.is_empty());
                 let names: BTreeMap<_, _> = names.map(|n| (n.to_lowercase(), n)).collect();
-                let names = names.into_values();
-                let genres = names.map(|name| crate::api::Genre { name: name.into() });
+                let genres = names.into_values().map(|n| Genre { name: n.into() });
                 Arc::new(genres.collect::<Vec<_>>())
             }
             "genre" => {
@@ -582,8 +557,7 @@ impl App {
                 Arc::new(order.iter().copied().filter(ok).collect::<Vec<_>>())
             }
             "artist" => {
-                let mut artist = catalog.artist(arg)?.clone();
-                let albums = catalog.releases(arg);
+                let (mut artist, albums) = (catalog.artist(arg)?.clone(), catalog.releases(arg));
                 artist.song_count = albums.iter().map(|a| a.song_count).sum();
                 Arc::new((artist, albums))
             }
@@ -614,9 +588,10 @@ impl App {
             "album" => {
                 let songs = self.catalog.iter().flat_map(|c| {
                     let song = |&i: &u32| &c.data.2[i as usize];
-                    let order = &c.songs_by_album;
-                    let start = order.partition_point(|i| &*song(i).album_id < id);
-                    order[start..].iter().map(song)
+                    let start = c
+                        .songs_by_album
+                        .partition_point(|i| &*song(i).album_id < id);
+                    c.songs_by_album[start..].iter().map(song)
                 });
                 let songs = songs.take_while(|s| *s.album_id == *id).cloned();
                 Arc::new((self.find_album(id)?.clone(), songs.collect::<Vec<_>>()))

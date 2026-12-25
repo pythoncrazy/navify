@@ -62,7 +62,7 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
                 srv.id.clone_from(&old.id);
             }
             let (id, pass) = (s.server.id.clone(), pass.clone());
-            let password = match std::mem::take(&mut a.login).remember {
+            let password = match take(&mut a.login).remember {
                 true => blocking("", move || config::remember(&id, &pass)),
                 false => blocking("", move || config::forget(&id)),
             };
@@ -77,6 +77,10 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
 }
 
 impl App {
+    pub(super) fn native(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.server.native)
+    }
+
     pub(super) fn perform<T: Send + 'static>(
         &self,
         load: impl Future<Output = T> + Send + 'static,
@@ -171,8 +175,8 @@ impl App {
                 None => Ok(None),
             }
         };
-        let done = move |a: &mut App, session: anyhow::Result<Option<Server>>| {
-            let keys = std::mem::take(&mut a.renewal.keys);
+        self.perform(login, move |a, session: anyhow::Result<Option<Server>>| {
+            let keys = take(&mut a.renewal.keys);
             let s = a.session.as_mut().expect("a session");
             let error = match session {
                 Ok(Some(new)) => {
@@ -188,8 +192,7 @@ impl App {
             s.server.native &= error.is_none();
             keys.iter().for_each(|key| a.pages.mark_stale(key));
             batch![a.request_all(keys), error.map(|e| a.toast(&e)), a.persist()]
-        };
-        self.perform(login, done)
+        })
     }
 
     pub(super) fn reset(&mut self) -> Effect {
