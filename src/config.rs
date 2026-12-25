@@ -17,21 +17,20 @@ pub struct Config {
 }
 
 fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
-    let mut settings = renamed_keys(data)?;
-    let keys = settings.keys.values_mut();
-    keys.filter(|combo| crate::app::fixed(combo))
+    let mut s = renamed_keys(data)?;
+    let keys = s.keys.values_mut();
+    keys.filter(|c| crate::app::fixed(c))
         .for_each(String::clear);
-    settings.check().map_err(serde::de::Error::custom)?;
-    Ok(settings)
+    s.check().map_err(serde::de::Error::custom)?;
+    Ok(s)
 }
 
 pub(crate) fn renamed_keys<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Error> {
-    let mut settings = Settings::deserialize(data)?;
-    let keys = &mut settings.keys;
-    if let Some(combo) = keys.remove("lib_find") {
-        keys.entry("library_search".into()).or_insert(combo);
+    let mut s = Settings::deserialize(data)?;
+    if let Some(combo) = s.keys.remove("lib_find") {
+        s.keys.entry("library_search".into()).or_insert(combo);
     }
-    Ok(settings)
+    Ok(s)
 }
 
 macro_rules! settings {
@@ -117,10 +116,7 @@ settings! {
 }
 
 pub fn dir(kind: &str) -> PathBuf {
-    let env = |name: &str| {
-        let path = PathBuf::from(std::env::var_os(name)?);
-        path.is_absolute().then_some(path)
-    };
+    let env = |n| Some(PathBuf::from(std::env::var_os(n)?)).filter(|p| p.is_absolute());
     let home = || std::env::home_dir().expect("The system has no home directory.");
     let support = "Library/Application Support";
     let (app_data, library, xdg, folder) = match kind {
@@ -209,9 +205,8 @@ fn entry(server_id: &str) -> Result<keyring_core::Entry> {
 }
 
 pub fn remember(server_id: &str, password: &str) -> Result<()> {
-    entry(server_id)?
-        .set_password(password)
-        .context("Could not store the password.")
+    let set = entry(server_id)?.set_password(password);
+    set.context("Could not store the password.")
 }
 
 pub fn recall(server_id: &str) -> Result<Option<String>> {

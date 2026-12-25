@@ -7,7 +7,6 @@ pub struct Opening {
     worker: JoinHandle<()>,
     result: oneshot::Receiver<Result<Source, String>>,
     stop: watch::Sender<Turn>,
-    wake: Sender<()>,
     pub net: Arc<Net>,
 }
 
@@ -20,30 +19,23 @@ impl Opening {
     ) -> Opening {
         let (worker_io, turn) = (io.clone(), Turn::default());
         let (sender, result) = oneshot::channel();
-        let (stop, turns) = watch::channel(turn);
-        let (wake, delay_wake) = channel();
+        let (stop, mut turns) = watch::channel(turn);
         let worker = io.0.spawn_blocking(move || {
             if !delay.is_zero() {
-                let _ = delay_wake.recv_timeout(delay);
+                let wait = tokio::time::timeout(delay, turns.changed());
+                let _ = worker_io.0.block_on(wait);
             }
-            if *turns.borrow() > turn {
-                return;
+            if *turns.borrow() == turn {
+                INTERRUPT.set(Some((turns, turn)));
+                let opened = open(&worker_io);
+                INTERRUPT.set(None);
+                let _ = sender.send(opened);
             }
-            struct Reset;
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    INTERRUPT.set(None);
-                }
-            }
-            let _reset = Reset;
-            INTERRUPT.set(Some((turns, turn)));
-            let _ = sender.send(open(&worker_io));
         });
         Opening {
             worker,
             result,
             stop,
-            wake,
             net,
         }
     }
@@ -52,7 +44,6 @@ impl Opening {
 impl Drop for Opening {
     fn drop(&mut self) {
         self.stop.send_replace(Turn { play: 1, seek: 0 });
-        let _ = self.wake.send(());
         self.worker.abort();
     }
 }
@@ -100,7 +91,7 @@ impl Preload {
         let mut opened = None;
         if let Some(opening) = &mut preload.opening {
             opening.net.load_full();
-            let _ = opening.wake.send(());
+            opening.stop.send_modify(|_| {});
             match wait(&mut opening.result) {
                 Ok(result) => opened = result.ok().and_then(Result::ok),
                 Err(e) => {
@@ -109,12 +100,14 @@ impl Preload {
                 }
             }
         }
-        let source = opened.map(Ok).unwrap_or_else(|| {
+        let mut source = opened.map(Ok).unwrap_or_else(|| {
             Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD))
         });
-        if source.is_err() && stopped() {
-            *slot = Some(Preload::new(preload.track.clone(), preload.at));
+        if let Ok(s) = &mut source {
+            s.track = preload.track;
+        } else if stopped() {
+            *slot = Some(Preload::new(preload.track, preload.at));
         }
-        Some(source.map(|source| source.with_track(preload.track)))
+        Some(source)
     }
 }

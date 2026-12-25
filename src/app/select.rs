@@ -25,12 +25,11 @@ impl Selection {
             if !(same && mods.command()) {
                 self.rows = [n].into();
             } else if self.rows.remove(&n) {
-                let before = self.rows.range(..n).next_back();
-                let after = self.rows.range(n..).next();
-                let near = [before, after]
-                    .into_iter()
-                    .flatten()
-                    .min_by_key(|i| i.abs_diff(n));
+                let near = [
+                    self.rows.range(..n).next_back(),
+                    self.rows.range(n..).next(),
+                ];
+                let near = near.into_iter().flatten().min_by_key(|i| i.abs_diff(n));
                 n = near.copied().unwrap_or(n);
             } else {
                 self.rows.insert(n);
@@ -56,17 +55,13 @@ impl App {
         let kept = self.selection.at.as_ref().and_then(|(sel, row)| {
             let (songs, ..) = reads(self, sel).then(|| self.songs_of(sel))??;
             let rows = &self.selection.rows;
-            let id = |&i: &usize| Some((songs.get(i)?.id.clone(), (0usize, 0usize, 0usize)));
-            let mut ids = hashbrown::HashMap::with_capacity(rows.len());
-            ids.extend(rows.iter().filter_map(id));
+            let id = |&i: &usize| Some((songs.get(i)?.id.clone(), (0usize, Vec::new())));
+            let mut ids: hashbrown::HashMap<_, _> = rows.iter().filter_map(id).collect();
             let mut kept = Vec::with_capacity(rows.len());
             let mut selected = rows.iter().copied().peekable();
-            for (i, s) in songs
-                .iter()
-                .take(rows.last()?.saturating_add(1))
-                .enumerate()
-            {
-                if let Some((count, ..)) = ids.get_mut(&s.id) {
+            let end = rows.last()?.saturating_add(1);
+            for (i, s) in songs.iter().take(end).enumerate() {
+                if let Some((count, _)) = ids.get_mut(&s.id) {
                     if selected.next_if_eq(&i).is_some() {
                         kept.push((i, s.id.clone(), *count));
                     }
@@ -82,27 +77,21 @@ impl App {
                 self.selection.clear();
                 return result;
             };
-            let mut remaining = 0;
-            for (count, start, _) in ids.values_mut() {
-                *start = remaining;
-                remaining += *count;
-            }
-            let mut places = vec![0; remaining];
+            let mut left: usize = ids.values().map(|v| v.0).sum();
             for (i, s) in songs.iter().enumerate() {
-                if let Some((count, start, used)) = ids.get_mut(&s.id)
-                    && *used < *count
+                if let Some((count, places)) = ids.get_mut(&s.id)
+                    && places.len() < *count
                 {
-                    places[*start + *used] = i;
-                    *used += 1;
-                    remaining -= 1;
-                    if remaining == 0 {
+                    places.push(i);
+                    left -= 1;
+                    if left == 0 {
                         break;
                     }
                 }
             }
             let moved = kept.into_iter().filter_map(|(old, id, copy)| {
-                let (_, start, used) = ids[&id];
-                Some((old, places[start + copy.min(used.checked_sub(1)?)]))
+                let places = &ids[&id].1;
+                Some((old, *places.get(copy).or_else(|| places.last())?))
             });
             self.move_picked(sel, row, moved.collect());
         }
@@ -140,8 +129,7 @@ impl App {
         let tracks = rows.filter(|(_, s)| !s.is_dir && s.url.is_empty());
         self.selection.rows = tracks.map(|(i, _)| i).collect();
         let first = self.selection.rows.first().copied();
-        self.selection.anchor = first.unwrap_or(0);
-        self.selection.at = first.map(|i| (key, i));
+        (self.selection.anchor, self.selection.at) = (first.unwrap_or(0), first.map(|i| (key, i)));
         self.set_full(false)
     }
 
@@ -174,8 +162,9 @@ impl App {
         if songs.is_empty() {
             return None;
         }
-        let remove = self.remove_picked(&key);
-        let remove = remove.map(|remove| ("Remove from this playlist", remove));
+        let remove = self
+            .remove_picked(&key)
+            .map(|m| ("Remove from this playlist", m));
         self.open_menu(MenuKind::Song(songs, remove));
         self.menu.as_mut()?.row = format!("{key}#{n}");
         None
@@ -190,9 +179,10 @@ impl App {
         let len = songs.len().min(self.shown_rows(&key));
         let row = row.min(len.checked_sub(1)?);
         let playable = |&i: &usize| !songs.at(i).is_dir;
-        let next = match up {
-            true => (0..row).rev().find(playable),
-            false => (row + 1..len).find(playable),
+        let next = if up {
+            (0..row).rev().find(playable)
+        } else {
+            (row + 1..len).find(playable)
         };
         let row = next.unwrap_or(row);
         self.selection.pick(key.clone(), row, mods);
@@ -202,17 +192,16 @@ impl App {
             Some("folder") => crate::pages::DIR_Y,
             _ => crate::pages::list_y(self),
         };
-        let next_page = self.next_offset(&key);
-        let next_page = next_page.filter(|&loaded| row + LOAD_AHEAD >= loaded);
+        let next_page = self.next_offset(&key).filter(|&n| row + LOAD_AHEAD >= n);
         let more = next_page.and_then(|offset| self.request(&key, offset));
         let headers = self.disc_headers(&self.route);
         let headers = headers.map_or(0, |h| h.partition_point(|&(_, first)| first <= row));
-        let top = list + (row + headers) as f32 * self.row_h();
-        let bottom = top + self.row_h();
+        let h = self.row_h();
+        let top = list + (row + headers) as f32 * h;
         let (offset, height) = (self.at.get(), self.scroll().1);
         let target = match () {
             _ if top < offset + EDGE => (top - EDGE).max(0.0),
-            _ if bottom > offset + height => (bottom - height).max(0.0),
+            _ if top + h > offset + height => (top + h - height).max(0.0),
             _ => return more,
         };
         self.scrolls.insert(self.route.clone(), (target, height));

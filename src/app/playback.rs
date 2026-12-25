@@ -22,7 +22,7 @@ async fn route_songs(
     artist: Option<Arc<str>>,
 ) -> anyhow::Result<(Vec<Song>, String)> {
     let (kind, id) = route.split_once(':').unwrap_or((&route, ""));
-    let sort = if id.is_empty() { "name" } else { id };
+    let sort = either(id.is_empty(), "name", id);
     let by_id = s.server.native || s.server.supports("topSongsByArtistId");
     Ok(match kind {
         "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
@@ -40,24 +40,22 @@ async fn route_songs(
         }
         "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
         "songs" => (s.all_songs(sort).await?, "Songs".into()),
+        "similar" => (s.similar_songs(id, RADIO_SONGS).await?, "Radio".into()),
         _ => (Vec::new(), String::new()),
     })
 }
 
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
-        let (settings, rg) = (&self.cfg.settings, &song.rg);
-        let track = (rg.track_gain, rg.track_peak);
-        let album = (rg.album_gain, rg.album_peak);
-        let (first, other) = match settings.replaygain.as_str() {
-            "track" => (track, album),
-            "album" => (album, track),
+        let (s, r) = (&self.cfg.settings, &song.rg);
+        let (db, pk) = match s.replaygain.as_str() {
+            "track" => (r.track_gain.or(r.album_gain), r.track_peak.or(r.album_peak)),
+            "album" => (r.album_gain.or(r.track_gain), r.album_peak.or(r.track_peak)),
             _ => return 1.0,
         };
-        let gain = first.0.or(other.0).unwrap_or(settings.fallback_db) + settings.preamp_db;
-        let gain = 10f32.powf(gain / 20.0);
-        let peak = first.1.or(other.1).unwrap_or(1.0).max(1e-3);
-        gain.min(either(settings.rg_clip, 1.0 / peak, f32::MAX))
+        let gain = 10f32.powf((db.unwrap_or(s.fallback_db) + s.preamp_db) / 20.0);
+        let peak = pk.unwrap_or(1.0).max(1e-3);
+        gain.min(either(s.rg_clip, 1.0 / peak, f32::MAX))
     }
 
     pub(super) fn track(&self, song: &Song) -> Track {
@@ -102,26 +100,16 @@ impl App {
         let mut first = row.unwrap_or(either(shuffled, usize::MAX, 0));
         if queue.base().iter().any(|s| s.is_dir) || !self.cfg.settings.queue_skip.is_empty() {
             assert!(queue.added.is_empty(), "a new queue has no added songs");
-            let kept = self.kept();
-            let (mut skipped, mut i) = (0usize, 0usize);
-            let songs = queue
-                .page
-                .as_ref()
-                .and_then(song_list)
-                .map_or(&[][..], |x| x.0);
-            let mut keep = |r: u32| {
-                let ok = kept(&songs[r as usize]);
-                if !ok {
+            let (kept, songs, mut skipped) = (self.kept(), queue.base(), 0);
+            let keep = |i| {
+                let r = queue.row(i)?;
+                kept(&songs[r]).then_some(row32(r)).or_else(|| {
                     skipped += usize::from(i < first);
                     at = either(i == first, 0.0, at);
-                }
-                i += 1;
-                ok
+                    None
+                })
             };
-            let order: Vec<u32> = match &queue.order {
-                Some(rows) => rows.iter().copied().filter(|&r| keep(r)).collect(),
-                None => (0..row32(songs.len())).filter(|&r| keep(r)).collect(),
-            };
+            let order: Vec<u32> = (0..queue.len()).filter_map(keep).collect();
             queue.order = Some(Arc::new(order));
             first -= skipped;
             if row.is_some() && first == queue.len() && !queue.is_empty() {
@@ -147,11 +135,9 @@ impl App {
     }
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
-        if self.queue.is_empty() {
-            return None;
-        }
+        let last = self.queue.len().checked_sub(1)?;
         let done = self.listen(false);
-        (self.queue.index, self.playing) = (i.min(self.queue.len() - 1), true);
+        (self.queue.index, self.playing) = (i.min(last), true);
         let song = self.current_song().expect("a song at the index");
         let position = either(song.url.is_empty(), position, 0.0);
         if let Some(player) = &self.player {
@@ -169,28 +155,24 @@ impl App {
 
     fn track_started(&mut self) -> Effect {
         (self.queue_drag, self.seek_preview) = (None, None);
-        let song = self.current_song().map(|s| s.id.clone());
-        let song = song.unwrap_or_default();
-        let new_lyrics = self.route == "lyrics" && self.listening.song != song;
+        let song = self.current_song().expect("a playing song").clone();
+        let new_lyrics = self.route == "lyrics" && self.listening.song != song.id;
         let top = new_lyrics.then(|| self.scroll_to(0.0));
         let l = &mut self.listening;
-        (l.song, l.sent, l.heard) = (song, false, 0.0);
+        (l.song, l.sent, l.heard) = (song.id.clone(), false, 0.0);
         (self.position, self.loaded, self.lyric, self.os.moved) = (0.0, true, true, true);
         self.queue_next_refresh();
-        let song = self.current_song().cloned()?;
         self.recent.retain(|s| s.id != song.id);
         self.recent.insert(0, song.clone());
         self.recent.truncate(RECENT);
-        let scrobble = self.cfg.settings.scrobble && song.url.is_empty();
-        let sent = scrobble.then(|| {
+        let sent = (self.cfg.settings.scrobble && song.url.is_empty()).then(|| {
             let id = song.id.clone();
             let send = |s: Session| async move { s.scrobble(&id, false).await };
             let fail = "Could not send the playing track to the server.";
             self.call(send, fail, |_, ()| None)
         });
-        let about = self.about();
         let note = self.cfg.settings.notify.then(|| self.notify(song));
-        batch![top, about, sent.flatten(), note, self.save_later()]
+        batch![top, self.about(), sent.flatten(), note, self.save_later()]
     }
 
     pub(super) fn about(&mut self) -> Task<Message> {
@@ -204,21 +186,17 @@ impl App {
     }
 
     pub(super) fn listen(&mut self, on: bool) -> Effect {
-        if !self.loaded {
-            return None;
-        }
-        let listening = &mut self.listening;
-        listening.timer = None;
-        let since = std::mem::replace(&mut listening.since, on.then(Instant::now));
-        listening.heard += since.map_or(0.0, |t| t.elapsed().as_secs_f32());
-        let (heard, sent) = (listening.heard, listening.sent);
-        let settings = &self.cfg.settings;
-        let counts = |s: &&Song| settings.scrobble && !sent && s.duration > 0.0 && s.url.is_empty();
-        let song = self.current_song().filter(counts)?;
-        let part = (song.duration * settings.scrobble_pct / 100.0).min(SCROBBLE_MAX);
-        let target = either(settings.scrobble_by_time, settings.scrobble_secs, part);
-        let end = song.duration - settings.crossfade_secs.min(song.duration / 2.0);
-        let left = target.min(end) - heard;
+        self.loaded.then_some(())?;
+        let l = &mut self.listening;
+        l.timer = None;
+        let since = std::mem::replace(&mut l.since, on.then(Instant::now));
+        l.heard += since.map_or(0.0, |t| t.elapsed().as_secs_f32());
+        let (heard, sent, s) = (l.heard, l.sent, &self.cfg.settings);
+        let ok = |t: &&Song| s.scrobble && !sent && t.duration > 0.0 && t.url.is_empty();
+        let song = self.current_song().filter(ok)?;
+        let part = (song.duration * s.scrobble_pct / 100.0).min(SCROBBLE_MAX);
+        let target = either(s.scrobble_by_time, s.scrobble_secs, part);
+        let left = target.min(song.duration - s.crossfade_secs.min(song.duration / 2.0)) - heard;
         if left > 0.0 {
             let check = task(|a| a.listen(a.listening.since.is_some()));
             return on.then(|| stoppable(later(left, check), &mut self.listening.timer));
@@ -233,7 +211,7 @@ impl App {
             let Err(error) = result else {
                 let key = format!("song:{id}");
                 a.pages.cache.get_mut(&key)?.stale = true;
-                let open = matches!(&a.modal, Some((open, modal::SONG)) if *open == id);
+                let open = a.modal == Some((id, modal::SONG));
                 return open.then(|| a.request(&key, 0)).flatten();
             };
             a.edits.plays.entry(id).and_modify(|n| *n -= 1);
@@ -262,20 +240,19 @@ impl App {
         batch![seek, (!self.playing).then(|| self.toggle()).flatten()]
     }
 
-    pub(super) fn seek(&mut self, position: f32) -> Effect {
-        let song = self.current_song().filter(|s| s.url.is_empty());
-        let duration = song.map(|s| s.duration).filter(|&d| d > 0.0)?;
-        let position = position.clamp(0.0, duration);
+    pub(crate) fn seek(&mut self, position: f32) -> Effect {
+        let song = self.current_song()?;
+        (song.url.is_empty() && song.duration > 0.0).then_some(())?;
+        let position = position.clamp(0.0, song.duration);
         let restarts = position < 5.0 && self.pos() > 10.0;
         (self.position, self.lyric, self.os.moved) = (position, true, true);
         self.player.iter().for_each(|p| p.seek(position));
-        let save = self.save_later();
-        if !restarts {
-            return save;
-        }
-        let done = self.listen(false);
-        (self.listening.sent, self.listening.heard) = (false, 0.0);
-        batch![done, self.listen(self.playing), save]
+        let reset = restarts.then(|| {
+            let done = self.listen(false);
+            (self.listening.sent, self.listening.heard) = (false, 0.0);
+            batch![done, self.listen(self.playing)]
+        });
+        batch![reset.flatten(), self.save_later()]
     }
 
     pub(super) fn halt(&mut self) -> Effect {
@@ -310,8 +287,7 @@ impl App {
             return;
         };
         let mut track = self.track(song);
-        let rate = either(track.rate > 0, track.rate, 48_000);
-        track.rate = either(device, rate, 0);
+        track.rate = either(device, either(track.rate > 0, track.rate, 48_000), 0);
         if self.loaded || !song.url.is_empty() {
             track.url.clear();
         }
@@ -319,53 +295,36 @@ impl App {
     }
 
     pub(super) fn audio_event(&mut self, plays: u64, event: Event) -> Effect {
-        if self.player.as_ref().is_some_and(|p| p.plays() != plays) {
-            return None;
-        }
+        let same_play = self.player.as_ref().is_none_or(|p| p.plays() == plays);
+        same_play.then_some(())?;
         let (id, error) = match event {
             Event::Started(id) => (Some(id), None),
             Event::Failed(id, e) => (Some(id), Some(e)),
             Event::Error(e) => (None, Some(e)),
             Event::Ended if self.sleep.is_some_and(|s| s.0 == 0) => {
-                let next = self.next_index(false).unwrap_or(0);
                 self.sleep = None;
-                return self.stop_at(next);
+                return self.stop_at(self.next_index(false).unwrap_or(0));
             }
             Event::Ended => return self.handle(Message::Next(false)),
         };
         let done = self.listen(false);
-        let started = match id {
-            Some(id) => {
-                let song = |i: usize| self.queue.song(i);
-                let same = |i: &usize| song(*i).is_some_and(|s| *s.id == *id);
-                let Some(index) = self.next_index(false).filter(same) else {
-                    return batch![done, self.handle(Message::Next(false))];
-                };
-                self.queue.index = index;
-                if error.is_none() {
-                    self.track_started()
-                } else {
-                    (
-                        self.position,
-                        self.seek_preview,
-                        self.queue_drag,
-                        self.os.moved,
-                    ) = (0.0, None, None, true);
-                    self.listening = Default::default();
-                    None
-                }
+        if let Some(id) = id {
+            let same = |i: &usize| self.queue.song(*i).is_some_and(|s| *s.id == *id);
+            let Some(index) = self.next_index(false).filter(same) else {
+                return batch![done, self.handle(Message::Next(false))];
+            };
+            self.queue.index = index;
+            if error.is_none() {
+                return batch![done, self.track_started(), self.listen(self.playing)];
             }
-            None => {
-                self.position = self.pos();
-                None
-            }
-        };
-        let Some(e) = error else {
-            return batch![done, started, self.listen(self.playing)];
-        };
+            (self.position, self.os.moved) = (0.0, true);
+            (self.seek_preview, self.queue_drag, self.listening) = Default::default();
+        } else {
+            self.position = self.pos();
+        }
         (self.playing, self.loaded) = (false, false);
-        let e = crate::api::server_error(e);
-        batch![done, started, self.toast(&format!("Playback failed. {e}"))]
+        let e = crate::api::server_error(error.expect("failed event has error"));
+        batch![done, self.toast(&format!("Playback failed. {e}"))]
     }
 
     pub(super) fn load_songs(
@@ -376,8 +335,13 @@ impl App {
         fail: &'static str,
         then: impl FnOnce(&mut App, Vec<Song>, String) -> Effect + Send + 'static,
     ) -> Effect {
+        let empty = match (adding, route.starts_with("similar:")) {
+            (true, _) => "Nothing to add.",
+            (_, true) => "No similar songs were found.",
+            _ => "Nothing to play.",
+        };
         let use_songs = move |a: &mut App, songs: Vec<Song>, name| match songs.is_empty() {
-            true => Some(a.toast(either(adding, "Nothing to add.", "Nothing to play."))),
+            true => Some(a.toast(empty)),
             false => then(a, songs, name),
         };
         if self.next_offset(&route).is_none()
@@ -389,22 +353,17 @@ impl App {
             let songs = rows.iter().filter(|s| !s.is_dir).cloned().collect();
             return use_songs(self, songs, name.to_owned());
         }
-        let name = |id| Some(self.find_artist(id)?.name.clone());
+        let name = |id| Some(self.find_artist(id)?.name.clone()).filter(|n| !n.is_empty());
         let artist = route.strip_prefix("artist:").and_then(name);
-        let artist = artist.filter(|name: &Arc<str>| !name.is_empty());
-        let load = |s: Session| route_songs(s, route, artist);
         let seq = replace.then(|| self.replace_play());
         let done = move |a: &mut App, (songs, name): (Vec<Song>, String)| {
             if let Some(seq) = seq {
-                if a.play_seq != seq {
-                    return None;
-                }
-                a.play_stop = None;
-                a.held &= !songs.is_empty();
+                (a.play_seq == seq).then_some(())?;
+                (a.play_stop, a.held) = (None, a.held && !songs.is_empty());
             }
             use_songs(a, songs, name)
         };
-        let load = self.call(load, fail, done)?;
+        let load = self.call(|s| route_songs(s, route, artist), fail, done)?;
         Some(match replace {
             true => stoppable(load, &mut self.play_stop),
             false => load,
@@ -433,32 +392,43 @@ impl App {
                 && (shuffled && row.is_none()
                     || !list.iter().skip(row.unwrap_or(0)).any(self.kept()));
             if !add && !needs_all && list.iter().any(|s| !s.is_dir) {
-                let (page, order): (AnyData, _) = match page.clone().downcast::<Vec<u32>>() {
-                    Ok(order) => {
-                        let catalog = self.catalog.as_ref().expect("song index");
-                        (catalog.data.clone(), Some(order))
-                    }
-                    Err(page) if key == "liked" => {
-                        let lib = page.downcast_ref::<Lib>().expect("liked songs");
-                        (lib.songs.clone(), None)
-                    }
-                    Err(page) => (page, self.playlist_rows(&key).cloned()),
+                let (page, order): (AnyData, _) = if let Ok(order) = page.clone().downcast() {
+                    let data = self.catalog.as_ref().expect("song index").data.clone();
+                    (data, Some(order))
+                } else if let Some(lib) = page.downcast_ref::<Lib>() {
+                    (lib.songs.clone(), None)
+                } else {
+                    (page.clone(), self.playlist_rows(&key).cloned())
                 };
                 let mut queue = Queue::default();
                 (queue.page, queue.order) = (Some(page), order);
-                let source = Source::new(source, &key);
-                let now = self.start(queue, source, row, shuffled, 0.0);
+                let now = self.start(queue, Source::new(source, &key), row, shuffled, 0.0);
                 if !partial {
                     return now;
                 }
                 let fail = "Could not load all the songs of the list.";
                 let base = self.queue.page.clone().expect("a started queue");
-                let complete = |a: &mut App, songs, _| a.complete_queue(songs, base);
+                let complete = move |a: &mut App, songs: Vec<Song>, _| {
+                    let same = a.queue.page.as_ref().is_some_and(|p| Arc::ptr_eq(p, &base));
+                    (same && a.queue_rest.take().is_some()).then_some(())?;
+                    let base = a.queue.base();
+                    let (loaded, last) = (base.len(), base.last().map(|s| &s.id));
+                    let same = |s: &Song| Some(&s.id) == last;
+                    let start = match loaded.checked_sub(1).and_then(|r| songs.get(r)) {
+                        Some(song) if same(song) => loaded,
+                        _ => songs.iter().position(same).map_or(loaded, |r| r + 1),
+                    };
+                    let rest = songs.into_iter().skip(start).filter(a.kept()).collect();
+                    a.queue.complete(rest);
+                    a.queue_drag = None;
+                    a.queue_next_refresh();
+                    a.save_later()
+                };
                 let rest = self.load_songs(key, false, false, fail, complete);
                 return batch![now, rest.map(|rest| stoppable(rest, &mut self.queue_rest))];
             }
         } else if row.is_some() {
-            return self.handle(Message::PlayPage(key, 0));
+            return self.play_from(key, 0, None);
         }
         let page = key.clone();
         let play = move |a: &mut App, songs: Vec<Song>, source| {
@@ -466,46 +436,9 @@ impl App {
                 return a.add_to_queue(songs, next);
             }
             let shuffled = mode == 1 || a.queue.shuffled();
-            let source = Source::new(source, &page);
-            a.start(songs.into(), source, row, shuffled, 0.0)
+            a.start(songs.into(), Source::new(source, &page), row, shuffled, 0.0)
         };
         self.load_songs(key, !add, add, "Could not play.", play)
-    }
-
-    fn complete_queue(&mut self, songs: Vec<Song>, base: AnyData) -> Effect {
-        let same = matches!(&self.queue.page, Some(page) if Arc::ptr_eq(page, &base));
-        if !same || self.queue_rest.take().is_none() {
-            return None;
-        }
-        let base = self.queue.base();
-        let (loaded, last) = (base.len(), base.last().map(|s| &s.id));
-        let same = |s: &Song| Some(&s.id) == last;
-        let start = match loaded.checked_sub(1).and_then(|row| songs.get(row)) {
-            Some(song) if same(song) => loaded,
-            _ => songs.iter().position(same).map_or(loaded, |row| row + 1),
-        };
-        let rest: Vec<Song> = songs.into_iter().skip(start).filter(self.kept()).collect();
-        self.queue.complete(rest);
-        self.queue_drag = None;
-        self.queue_next_refresh();
-        self.save_later()
-    }
-
-    pub(super) fn start_radio(&mut self, id: Id) -> Effect {
-        self.menu = None;
-        let seq = self.replace_play();
-        let load = |s: Session| async move { s.similar_songs(&id, RADIO_SONGS).await };
-        let play = move |a: &mut App, songs: Vec<Song>| match songs.is_empty() {
-            _ if a.play_seq != seq => None,
-            true => Some(a.toast("No similar songs were found.")),
-            false => {
-                let source = Source::new("Radio", "");
-                a.play_stop = None;
-                a.start(songs.into(), source, Some(0), a.queue.shuffled(), 0.0)
-            }
-        };
-        let radio = self.call(load, "Could not start the radio.", play)?;
-        Some(stoppable(radio, &mut self.play_stop))
     }
 
     pub(super) fn warm_track(&mut self) -> Effect {
@@ -525,9 +458,7 @@ impl App {
         let song = songs.iter().skip(row).find(|s| kept(s));
         let song = song.filter(|s| s.url.is_empty())?;
         let target = Some((target.clone(), song.id.clone()));
-        if self.warm.opened == target {
-            return None;
-        }
+        (self.warm.opened != target).then_some(())?;
         let track = self.track(song);
         self.warm.aim.take_if(|_| on_row);
         self.warm.opened.clone_from(&target);

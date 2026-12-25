@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use bytes::Bytes;
 use reqwest::{Url, header};
 use serde_json::{Value, json};
@@ -39,35 +39,31 @@ impl Session {
         };
         let response = send(self.http.get(url)).await?;
         let status = response.status().as_u16();
-        if status >= 300 {
-            bail!("The server returned HTTP {status} for cover art.");
-        }
+        let ok = status < 300;
+        ensure!(ok, "The server returned HTTP {status} for cover art.");
         let kind = response.headers().get(header::CONTENT_TYPE);
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let text = ["json", "xml", "text"].iter().any(|t| kind.contains(t));
         ensure!(!text, "The server did not return a cover image.");
         let cover = response.bytes().await.map_err(net_err)?;
-        if cover.is_empty() {
-            bail!("The server returned an empty cover image.");
-        }
+        let empty = cover.is_empty();
+        ensure!(!empty, "The server returned an empty cover image.");
         let copy = cover.clone();
         let _ = off(move || crate::config::write(&file, &copy, false)).await;
         Ok(cover)
     }
 
     pub async fn banner(&self, artist: &str) -> Result<String> {
-        let base = "https://www.theaudiodb.com/api/v1/json/123";
-        let music_brainz_id = artist.strip_prefix("mb:");
-        let url = match music_brainz_id {
-            Some(id) => Url::parse_with_params(&format!("{base}/artist-mb.php"), [("i", id)]),
-            None => Url::parse_with_params(&format!("{base}/search.php"), [("s", artist)]),
-        }?;
+        let mb = artist.strip_prefix("mb:");
+        let (ep, k, v) = mb.map_or(("search", "s", artist), |id| ("artist-mb", "i", id));
+        let url = format!("https://www.theaudiodb.com/api/v1/json/123/{ep}.php");
+        let url = Url::parse_with_params(&url, [(k, v)])?;
         let response = send(self.http.get(url)).await?.error_for_status()?;
         let body: Value = response.json().await?;
         let wanted = Some(artist.to_lowercase());
-        let found = body["artists"].as_array().into_iter().flatten().find(|a| {
-            music_brainz_id.is_some() || a["strArtist"].as_str().map(str::to_lowercase) == wanted
-        });
+        let mut list = body["artists"].as_array().into_iter().flatten();
+        let found =
+            list.find(|a| mb.is_some() || a["strArtist"].as_str().map(str::to_lowercase) == wanted);
         let banner = found.and_then(|a| a["strArtistFanart"].as_str());
         Ok(banner.unwrap_or_default().into())
     }
@@ -98,10 +94,7 @@ pub fn prune(mut files: Vec<(PathBuf, SystemTime, u64)>, max_bytes: u64) -> u64 
     let all: u64 = files.iter().map(|(_, _, size)| size).sum();
     let mut total = all;
     for (path, modified, size) in files {
-        let remove = match tmp(&path) {
-            true => modified < hour_ago,
-            false => total > max_bytes,
-        };
+        let remove = tmp(&path) && modified < hour_ago || !tmp(&path) && total > max_bytes;
         if remove && std::fs::remove_file(&path).is_ok() {
             total -= size;
         }

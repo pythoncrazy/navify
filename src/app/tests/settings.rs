@@ -6,7 +6,14 @@ async fn a_start_uses_the_saved_player_settings() {
     let saved = &mut cfg.settings;
     (saved.shuffle, saved.repeat, saved.volume) = (true, 1, 0.3);
     let a = App::new(cfg);
-    assert_eq!((a.queue.shuffled(), a.repeat, a.volume), (true, 1, 0.3));
+    assert_eq!(
+        (
+            a.queue.shuffled(),
+            a.cfg.settings.repeat,
+            a.cfg.settings.volume
+        ),
+        (true, 1, 0.3)
+    );
 }
 
 #[test]
@@ -94,12 +101,12 @@ fn a_settings_paste_changes_only_the_given_settings() {
 #[test]
 fn a_settings_paste_sets_the_volume_as_the_volume_bar_does() {
     let mut a = test_app();
-    (a.volume, a.loud, a.muted) = (0.0, 0.3, true);
+    (a.cfg.settings.volume, a.loud, a.muted) = (0.0, 0.3, true);
     drop(crate::pages::apply_settings(
         &mut a,
         Some(r#"{"volume": 0.5}"#.into()),
     ));
-    assert_eq!((a.volume, a.loud, a.muted), (0.5, 0.5, false));
+    assert_eq!((a.cfg.settings.volume, a.loud, a.muted), (0.5, 0.5, false));
 }
 
 #[test]
@@ -258,12 +265,12 @@ async fn tab_during_a_shortcut_record_moves_the_focus() {
 #[tokio::test]
 async fn a_held_key_does_not_run_the_shortcut_that_it_records() {
     let mut a = test_app();
-    (a.volume, a.recording) = (0.5, Some("vol_up"));
+    (a.cfg.settings.volume, a.recording) = (0.5, Some("vol_up"));
     let press = |repeat| Message::Key("U".into(), repeat);
     send(&mut a, [press(false), press(true), press(true)]);
-    assert_eq!((a.binding("vol_up"), a.volume), ("U", 0.5));
+    assert_eq!((a.binding("vol_up"), a.cfg.settings.volume), ("U", 0.5));
     send(&mut a, [press(false), press(true)]);
-    assert!(a.volume > 0.55, "{}", a.volume);
+    assert!(a.cfg.settings.volume > 0.55, "{}", a.cfg.settings.volume);
 }
 
 #[test]

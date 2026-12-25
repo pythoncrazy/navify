@@ -76,6 +76,10 @@ pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stati
     }
 }
 
+pub(super) async fn pooled<T>(f: impl Future<Output = T>) -> T {
+    POOL.scope(Default::default(), f).await
+}
+
 fn net_err(e: reqwest::Error) -> anyhow::Error {
     Error::new(ErrorKind::NotConnected, navify_audio::net_error(&e)).into()
 }
@@ -85,7 +89,7 @@ fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, String)> {
     set.flat_map(|(key, value)| {
         let values = value.as_array().map_or(slice::from_ref(value), |all| all);
         let known = values.iter().filter(|value| !value.is_null());
-        let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), Into::into);
+        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), Into::into);
         known.map(move |value| (key.as_str(), text(value)))
     })
 }
@@ -97,19 +101,15 @@ fn is_bulk(method: &str) -> bool {
 
 fn server_address(input: &str) -> Result<(String, String)> {
     let input = input.trim();
-    let address = match input.contains("://") {
-        true => input.to_string(),
-        false => format!("https://{input}"),
-    };
+    let prefix = ["https://", ""][usize::from(input.contains("://"))];
     let invalid = || anyhow!("The server address is not valid.");
-    let mut url = Url::parse(&address).map_err(|_| invalid())?;
+    let mut url = Url::parse(&format!("{prefix}{input}")).map_err(|_| invalid())?;
     let name = url.host_str().ok_or_else(invalid)?.to_string();
     let path = url.path().trim_end_matches('/');
-    let api = path.rsplit_once("/rest/");
-    let api = api.filter(|(_, method)| !method.contains('/'));
+    let api = path.rsplit_once("/rest/").filter(|(_, m)| !m.contains('/'));
     let path = api.map_or(path, |(base, _)| base);
     let base = path.strip_suffix("/app").or(path.strip_suffix("/rest"));
-    let path = base.unwrap_or(path).to_string();
+    let path = base.unwrap_or(path).to_owned();
     url.set_path(&path);
     url.set_query(None);
     url.set_fragment(None);
@@ -127,12 +127,22 @@ async fn read_response(response: Response) -> Result<Value> {
         true => anyhow!("The server returned an invalid response."),
         false => anyhow!("The server returned HTTP {status}."),
     };
-    let body = response.json().await;
-    let mut body = take(&mut body.map_err(|_| invalid())?, "subsonic-response");
+    let mut raw = response.json().await.map_err(|_| invalid())?;
+    let body = take(&mut raw, "subsonic-response");
     ensure!(body.is_object(), invalid());
-    check_status(&mut body)?;
+    check_status(&body)?;
     ensure!(status < 300, invalid());
     Ok(body)
+}
+
+async fn read_rows<T: Data>(res: Response, path: &[&str]) -> Result<(Value, Vec<T>)> {
+    let body = res.bytes().await.map_err(net_err)?;
+    let result = rows(&body, path);
+    if body.len() > TRIM_AFTER_BYTES {
+        drop(body);
+        trim();
+    }
+    result
 }
 
 impl Session {
@@ -176,10 +186,6 @@ impl Session {
         move |s| Arc::ptr_eq(&s.jwt, &jwt)
     }
 
-    pub fn same(&self, other: &Session) -> bool {
-        Arc::ptr_eq(&self.jwt, &other.jwt)
-    }
-
     pub fn renew(&mut self, new: Server) {
         *self.jwt.lock().expect("JWT lock") = new.jwt.clone();
         let old = &mut self.server;
@@ -194,62 +200,52 @@ impl Session {
         let ((url, name), user) = (server_address(address)?, user.trim());
         let id = BuildHasherDefault::<DefaultHasher>::default().hash_one((&url, user));
         let salt = format!("{:032x}", fastrand::u128(..));
-        let digest = md5::compute(format!("{password}{salt}"));
+        let token = format!("{:x}", md5::compute(format!("{password}{salt}")));
         let mut session = Session::new(Server {
             id: format!("{id:016x}"),
             name,
             url,
             user: user.to_string(),
             salt,
-            token: format!("{digest:x}"),
+            token,
             ..Server::default()
         });
         let ping_url = session.api_url("ping", &Value::Null);
-        let hint = match address.contains("://") {
-            true => "",
-            false => " If the server uses HTTP, start the address with http://.",
-        };
+        let http = " If the server uses HTTP, start the address with http://.";
+        let hint = if address.contains("://") { "" } else { http };
         let probe = send(session.http.get(ping_url.clone())).await;
         let probe = probe.map_err(|e| anyhow!("{e}{hint}"))?;
-        let mut reached = probe.url().clone();
-        let kept_query = reached.query() == ping_url.query();
-        reached.set_query(None);
-        if let Some(base) = reached.as_str().strip_suffix("/rest/ping") {
+        let reached = probe.url().as_str().split(['?', '#']).next();
+        if let Some(base) = reached.and_then(|u| u.strip_suffix("/rest/ping")) {
             session.server.url = base.into();
         }
-        let ping = match kept_query {
+        let ping = match probe.url().query() == ping_url.query() {
             true => read_response(probe).await?,
             false => session.get::<Value>("ping", (), "").await?,
         };
-        let extensions = async {
+        let ext = async {
             match ping["openSubsonic"] == true {
                 true => session.extensions().await,
                 false => Ok(Vec::new()),
             }
         };
-        let native = async {
-            match ping["type"] == "navidrome" {
-                true => session.native_login(user, password).await,
-                false => Ok(None),
-            }
-        };
-        let (ext, native) = tokio::try_join!(extensions, native)?;
-        Ok(Session::new(Server {
-            ext,
-            ..native.unwrap_or(session.server)
-        }))
+        let native = session.native_login(ping["type"] == "navidrome", user, password);
+        let (ext, native) = tokio::try_join!(ext, native)?;
+        let mut server = native.unwrap_or(session.server);
+        server.ext = ext;
+        Ok(Session::new(server))
     }
 
-    async fn native_login(&self, user: &str, password: &str) -> Result<Option<Server>> {
+    async fn native_login(&self, ok: bool, user: &str, password: &str) -> Result<Option<Server>> {
+        if !ok {
+            return Ok(None);
+        }
         let body = json!({"username": user, "password": password});
         let url = format!("{}/auth/login", self.server.url);
         let response = send(self.http.post(url).json(&body)).await?;
-        let status = response.status();
-        let code = status.as_u16();
-        ensure!(
-            code != 429 && code < 500,
-            "The server returned HTTP {code}."
-        );
+        let (status, code) = (response.status(), response.status().as_u16());
+        let transient = code == 429 || code >= 500;
+        ensure!(!transient, "The server returned HTTP {code}.");
         if !status.is_success() && status != 401 {
             return Ok(None);
         }
@@ -271,16 +267,9 @@ impl Session {
     }
 
     fn api_url(&self, method: &str, query: &Value) -> Url {
-        let server = &self.server;
-        let auth = [
-            ("c", "navify"),
-            ("f", "json"),
-            ("s", &server.salt),
-            ("t", &server.token),
-            ("u", &server.user),
-            ("v", "1.13.0"),
-        ];
-        let url = format!("{}/rest/{method}", server.url);
+        let s = &self.server;
+        let url = format!("{}/rest/{method}?c=navify&f=json&v=1.13.0", s.url);
+        let auth = [("u", &s.user), ("t", &s.token), ("s", &s.salt)];
         let mut url = Url::parse_with_params(&url, auth).expect("the server URL is valid");
         url.query_pairs_mut().extend_pairs(query_pairs(query));
         url
@@ -310,30 +299,17 @@ impl Session {
         self.get::<Value>(method, query, "").await.map(drop)
     }
 
-    async fn list<T: Data>(
-        &self,
-        method: &str,
-        query: Value,
-        [kind, key]: [&str; 2],
-    ) -> Result<(Value, Vec<T>)> {
-        let response = send(self.http.get(self.api_url(method, &query))).await?;
-        if !response.status().is_success() {
-            let error = read_response(response).await;
+    async fn list<T: Data>(&self, m: &str, q: Value, [k, f]: [&str; 2]) -> Result<(Value, Vec<T>)> {
+        let res = send(self.http.get(self.api_url(m, &q))).await?;
+        if !res.status().is_success() {
+            let error = read_response(res).await;
             return Err(error.expect_err("a failed status is an error"));
         }
-        let body = response.bytes().await.map_err(net_err)?;
-        let (meta, mut items) = rows(&body, &["subsonic-response", kind, key])?;
-        items.shrink_to_fit();
-        Ok((meta, items))
+        read_rows(res, &["subsonic-response", k, f]).await
     }
 
-    async fn detail<T: Data, U: Data>(
-        &self,
-        method: &str,
-        id: &str,
-        path: [&str; 2],
-    ) -> Result<(T, Vec<U>)> {
-        let (meta, list) = self.list(method, json!({"id": id}), path).await?;
+    async fn pair<T: Data, U: Data>(&self, m: &str, id: &str, p: [&str; 2]) -> Result<(T, Vec<U>)> {
+        let (meta, list) = self.list(m, json!({"id": id}), p).await?;
         Ok((parse(meta)?, list))
     }
 
@@ -344,26 +320,19 @@ impl Session {
         let url = format!("{}/api/{path}", self.server.url);
         let url = Url::parse_with_params(&url, query_pairs(&query))?;
         let token = format!("Bearer {}", self.jwt());
-        let response = send(self.http.get(url).header("x-nd-authorization", token)).await?;
-        let header = |name| response.headers().get(name)?.to_str().ok();
+        let res = send(self.http.get(url).header("x-nd-authorization", token)).await?;
+        let header = |name| res.headers().get(name)?.to_str().ok();
         if let Some(new) = header("x-nd-authorization").filter(|t| !t.is_empty()) {
             *self.jwt.lock().expect("JWT lock") = new.to_string();
         }
-        let total = header("x-total-count").and_then(|count| count.parse().ok());
-        let status = response.status();
+        let total = header("x-total-count").and_then(|c| c.parse().ok());
+        let (status, code) = (res.status(), res.status().as_u16());
         if status == 401 {
-            let message = "The server session expired.";
-            return Err(Error::new(ErrorKind::PermissionDenied, message).into());
+            let msg = "The server session expired.";
+            return Err(Error::new(ErrorKind::PermissionDenied, msg).into());
         }
-        let code = status.as_u16();
         ensure!(status.is_success(), "The server returned HTTP {code}.");
-        let body = response.bytes().await.map_err(net_err)?;
-        let result = rows(&body, &[]);
-        if body.len() > TRIM_AFTER_BYTES {
-            drop(body);
-            trim();
-        }
-        Ok((result?.1, total.unwrap_or_default()))
+        Ok((read_rows(res, &[]).await?.1, total.unwrap_or_default()))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {

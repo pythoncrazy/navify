@@ -14,9 +14,9 @@ fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Ve
     use ::image::{RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
     let mut out = Cursor::new(Vec::new());
     if img.pixels().all(|p| p[3] == 255) {
-        let jpeg = JpegEncoder::new_with_quality(&mut out, 90);
         let rgb: RgbImage = img.convert();
-        rgb.write_with_encoder(jpeg).ok()?;
+        rgb.write_with_encoder(JpegEncoder::new_with_quality(&mut out, 90))
+            .ok()?;
     } else if limit.is_none() {
         img.write_to(&mut out, ImageFormat::Png).ok()?;
     } else {
@@ -58,9 +58,12 @@ pub(super) fn decode(
     }
     let shape = (size, aspect.map(f32::to_bits));
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
-    let scaled = SCALED.lock().expect("cover lock");
-    let cached = scaled.iter().find(|e| e.0 == hash).cloned();
-    drop(scaled);
+    let cached = SCALED
+        .lock()
+        .expect("cover lock")
+        .iter()
+        .find(|e| e.0 == hash)
+        .cloned();
     if let Some((_, image, bytes)) = cached {
         if let image::Handle::Bytes(_, scaled) = &image
             && !file.exists()
@@ -96,10 +99,10 @@ pub(super) fn decode(
     let (w, h) = img.dimensions();
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
-    let image = match small {
-        Some(small) => image::Handle::from_bytes(small),
-        None => image::Handle::from_rgba(w, h, img.into_raw()),
-    };
+    let image = small.map_or_else(
+        || image::Handle::from_rgba(w, h, img.into_raw()),
+        image::Handle::from_bytes,
+    );
     if large && aspect.is_none() && size <= 300 {
         let mut scaled = SCALED.lock().expect("cover lock");
         scaled.truncate(3);

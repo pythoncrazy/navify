@@ -135,7 +135,8 @@ pub fn set<T: Clone + Send + Sync + 'static>(f: fn(&mut config::Settings, T), v:
 
 fn scan_devices() -> Task<Message> {
     Task::perform(off(navify_audio::devices), |devices| {
-        Message::Loaded("devices".into(), 0, devices.map(|v| Arc::new(v) as AnyData))
+        let devices = devices.map(|v| Arc::new(v) as AnyData);
+        task(move |a| a.page_loaded("devices".into(), 0, devices.clone()))
     })
 }
 
@@ -185,7 +186,6 @@ static CH: LazyLock<(UnboundedSender<Message>, Receiver)> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub enum Message {
-    Loaded(String, usize, PageResult),
     Nav(String),
     Back,
     Forward,
@@ -222,8 +222,6 @@ pub enum Message {
     PlayAt(String, usize),
     Arrow(bool, Modifiers),
     ShowWindow,
-    CloseWindow,
-    Minimized(window::Id),
     Window(window::Id, window::Event),
     Key(String, bool),
     Confirm,
@@ -253,12 +251,10 @@ pub struct App {
     player: Option<navify_audio::Player>,
     pub queue: Queue,
     pub source: Source,
-    pub repeat: u8,
     pub playing: bool,
     loaded: bool,
     pub position: f32,
     pub seek_preview: Option<f32>,
-    pub volume: f32,
     pub muted: bool,
     pub loud: f32,
     pub sleep: Option<(u16, Option<Instant>)>,
@@ -302,13 +298,12 @@ pub struct App {
     recorded: String,
     pub toast: Option<(u64, String)>,
     toast_seq: u64,
-    last_warning: Option<String>,
 
     pub selection: Selection,
     pub hover: Option<String>,
     pub form: PlaylistForm,
     pub playlist_sort: u8,
-    playlist_view: PlaylistView,
+    playlist_view: Option<PlaylistView>,
     pub artist: ArtistView,
     headers: PageIndex<(), DiscHeaders>,
 }
@@ -320,49 +315,46 @@ impl App {
         let session = active.cloned().map(Session::new);
         let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
         let route = session.as_ref().map_or("login", |_| "home").to_string();
-        let runtime = tokio::runtime::Handle::try_current().ok();
-        let player = runtime.map(|runtime| {
-            let (player, mut events) =
-                navify_audio::Player::new(runtime.clone(), Session::client());
-            player.set_device(&cfg.settings.device);
-            runtime.spawn(async move {
-                while let Some((plays, event)) = events.recv().await {
-                    let message = task(move |a| a.audio_event(plays, event.clone()));
-                    let _ = CH.0.send(message);
+        let player = tokio::runtime::Handle::try_current().ok().map(|rt| {
+            let (p, mut events) = navify_audio::Player::new(rt.clone(), Session::client());
+            p.set_device(&cfg.settings.device);
+            rt.spawn(async move {
+                while let Some((n, e)) = events.recv().await {
+                    let _ = CH.0.send(task(move |a| a.audio_event(n, e.clone())));
                 }
             });
-            player
+            p
         });
-        Self {
-            pages: Pages {
-                cache: cache.unwrap_or_default(),
-                ..Pages::default()
-            },
+        let mut app = Self {
             session,
             player,
-            volume: cfg.settings.volume,
             loud: cfg.settings.volume,
-            queue: Queue {
-                shuffle: cfg.settings.shuffle.then(Vec::new),
-                ..Queue::default()
-            },
-            repeat: cfg.settings.repeat,
-            cfg,
             history: History::new(&route),
             route,
+            cfg,
             ..Self::default()
-        }
+        };
+        app.pages.cache = cache.unwrap_or_default();
+        app.queue.shuffle = app.cfg.settings.shuffle.then(Vec::new);
+        app
     }
 
     pub fn boot() -> (Self, Task<Message>) {
         let mut app = Self::new(Config::load());
-        let env = |key| std::env::var(key).ok();
         let open = app.open(app.cfg.settings.start_min);
         let start = if app.session.is_some() {
-            batch![app.open_session(), app.load_extensions()]
-        } else if let Some(url) = env("NAVIFY_URL")
-            && let Some(user) = env("NAVIFY_USER")
-            && let Some(pass) = env("NAVIFY_PASS")
+            let ext = app.ask(
+                |s| async move { s.extensions().await },
+                |a, extensions| {
+                    let server = &mut a.session.as_mut().expect("a session").server;
+                    server.ext = extensions.ok().filter(|ext| server.ext != *ext)?;
+                    a.pages.cache.retain(|key, _| !key.starts_with("lyrics:"));
+                    batch![a.persist(), a.about()]
+                },
+            );
+            batch![app.open_session(), ext]
+        } else if let [Ok(url), Ok(user), Ok(pass)] =
+            ["NAVIFY_URL", "NAVIFY_USER", "NAVIFY_PASS"].map(std::env::var)
         {
             app.login.busy = true;
             Some(login(url, user, pass))
@@ -384,17 +376,16 @@ impl App {
     }
 
     fn warn(&mut self, error: String, prefix: &str) -> Effect {
-        if self.last_warning.as_ref() == Some(&error) {
+        if self.pages.last_warning.as_ref() == Some(&error) {
             return None;
         }
         let text = format!("{prefix}{error}");
-        self.last_warning = Some(error);
+        self.pages.last_warning = Some(error);
         Some(self.toast(&text))
     }
 
     pub(crate) fn persist(&mut self) -> Task<Message> {
-        (self.cfg.settings.shuffle, self.cfg.settings.repeat) =
-            (self.queue.shuffled(), self.repeat);
+        self.cfg.settings.shuffle = self.queue.shuffled();
         if let Some(s) = &self.session
             && let Some(saved) = self.cfg.servers.iter_mut().find(|v| v.id == s.server.id)
         {
@@ -432,10 +423,12 @@ impl App {
             }
         }
         let ((w, h), max) = (self.view_size(), self.cfg.settings.maximized);
-        let layout = layout.then(|| self.resized(w, h, max)).flatten();
-        let listen = scrobble.then(|| self.listen(self.playing)).flatten();
-        let lyrics = lyrics.then(|| self.load_lyrics()).flatten();
-        let tasks = [layout, listen, lyrics, Some(self.persist())];
+        let tasks = [
+            layout.then(|| self.resized(w, h, max)).flatten(),
+            scrobble.then(|| self.listen(self.playing)).flatten(),
+            lyrics.then(|| self.load_lyrics()).flatten(),
+            Some(self.persist()),
+        ];
         Task::batch(tasks.into_iter().flatten())
     }
 
@@ -443,9 +436,9 @@ impl App {
         self.queue_drag = None;
         let native = self.session.as_ref().is_some_and(|s| s.server.native);
         let (queue, add) = (self.panel == panel::QUEUE, self.panel == panel::ADD);
-        let load = native && (queue && self.recent_tab || add);
-        let load = load.then(|| self.request("songs:recent", 0)).flatten();
-        batch![load, self.scroll_side()]
+        let load =
+            (native && (queue && self.recent_tab || add)).then(|| self.request("songs:recent", 0));
+        batch![load.flatten(), self.scroll_side()]
     }
 
     pub(crate) fn clear_cache(&mut self) -> Task<Message> {
@@ -491,13 +484,12 @@ impl App {
             self.awake = awake;
         }
         if let Some(player) = &self.player {
-            player.set_volume(if self.muted { 0.0 } else { self.volume });
+            player.set_volume(either(self.muted, 0.0, self.cfg.settings.volume));
             player.set_crossfade(self.cfg.settings.crossfade_secs);
         }
         let media = self.update_media(had_art);
         let side = self.side();
-        let shown = std::mem::replace(&mut self.side_shown, side) != side;
-        let about = shown.then(|| self.about());
+        let about = (std::mem::replace(&mut self.side_shown, side) != side).then(|| self.about());
         if warm.is_none() && media.is_none() && about.is_none() {
             return task.unwrap_or_else(Task::none);
         }
@@ -552,7 +544,7 @@ impl App {
         };
         (self.menu, self.modal, self.held_message, self.search.quick) =
             (None, Some(modal), Some(held), None);
-        Some(focus_modal())
+        Some(Focus::modal())
     }
 
     fn handle(&mut self, m: Message) -> Effect {
@@ -574,7 +566,6 @@ impl App {
             }
             Do(f) => f(self),
             Noop => None,
-            Loaded(key, offset, result) => self.page_loaded(key, offset, result),
             Confirm => {
                 self.confirmed = true;
                 let held = self.held_message.take().map(|held| self.update(held));
@@ -584,7 +575,7 @@ impl App {
 
             Nav(route) => self.nav(route),
             Back | Forward => {
-                let step = if matches!(m, Back) { -1 } else { 1 };
+                let step = either(matches!(m, Back), -1, 1);
                 self.history.at = self.history.step(step).filter(|_| self.modal.is_none())?;
                 self.show()
             }
@@ -616,7 +607,15 @@ impl App {
                 self.replace_play();
                 self.play_index(i, 0.0)
             }
-            Radio(id) => self.start_radio(id),
+            Radio(id) => {
+                self.menu = None;
+                let play = |a: &mut App, s: Vec<Song>, n| {
+                    let src = Source::new(n, "");
+                    a.start(s.into(), src, Some(0), a.queue.shuffled(), 0.0)
+                };
+                let fail = "Could not start the radio.";
+                self.load_songs(format!("similar:{id}"), true, false, fail, play)
+            }
             Toggle => self.toggle(),
             Prev => {
                 let track = self.current_song().is_some_and(|s| s.url.is_empty());
@@ -632,23 +631,38 @@ impl App {
             Seek(position) => self.seek(position),
             Shuffle => self.toggle_shuffle(),
             Volume(volume) => {
-                (self.volume, self.cfg.settings.volume, self.muted) = (volume, volume, false);
+                (self.cfg.settings.volume, self.muted) = (volume, false);
                 self.loud = either(volume > 0.0, volume, self.loud);
                 None
             }
             Step(true, steps) => {
-                let volume = self.volume + steps * self.cfg.settings.vol_step / 100.0;
+                let volume = self.cfg.settings.volume + steps * self.cfg.settings.vol_step / 100.0;
                 self.handle(Volume(volume.clamp(0.0, 1.0)))
             }
             Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
-            RemoveFromQueue(i) => self.remove_from_queue(i),
+            RemoveFromQueue(i) => {
+                (self.queue_drag, self.menu) = (None, None);
+                if i >= self.queue.len() || i == self.queue.index {
+                    return None;
+                }
+                self.queue.remove(i);
+                self.queue_edited()
+            }
 
             Star(kind, ids, on) => self.set_starred(kind, ids, on),
             CreatePlaylist(name, ids) => self.create_playlist(name, ids),
             AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
             EditPlaylist(id, name, text, public) => self.edit_info(id, name, text, public),
 
-            MenuBelow(open, dx, dy) => self.open_menu_below(*open, dx, dy),
+            MenuBelow(open, dx, dy) => {
+                let task = self.handle(*open);
+                let anchor = *ANCHOR.lock().expect("the anchor lock");
+                if let Some(menu) = &mut self.menu {
+                    (menu.x, menu.y) = (anchor.x + dx, anchor.y + anchor.height + dy);
+                    (menu.dx, menu.dy) = (anchor.width - 2.0 * dx, anchor.height / 2.0 + dy);
+                }
+                task
+            }
             MenuClose => self.close_layer(),
             LibraryMenu(route) => {
                 let kind = match route.split_once(':')? {
@@ -665,17 +679,19 @@ impl App {
             Key(combo, repeat) => self.key_pressed(combo, repeat),
 
             LogOut => self.log_out(),
-            UseServer(id) => self.use_server(id),
-
-            Window(id, _) | Minimized(id) if self.window.id != Some(id) => None,
-            Window(id, event) => self.window_event(id, event),
-            Minimized(_) => {
-                self.hidden = true;
-                let to_tray = self.cfg.settings.min_tray && self.tray_host;
-                to_tray.then(|| self.hide()).flatten()
+            UseServer(id) => {
+                let at = self.cfg.servers.iter().position(|s| s.id == id)?;
+                self.cfg.active = Some(id);
+                let saved = self.persist();
+                let server = self.cfg.servers[at].clone();
+                let reset = self.reset();
+                (self.session, self.login) = (Some(Session::new(server)), Login::default());
+                batch![reset, saved, self.open_session()]
             }
+
+            Window(id, event) if self.window.id == Some(id) => self.window_event(id, event),
+            Window(..) => None,
             ShowWindow => Some(self.show_window()),
-            CloseWindow => self.close_window(),
             Close => self.quit(),
         }
     }
@@ -705,20 +721,20 @@ impl App {
         use iced::{Event, Subscription, keyboard::Event::KeyPressed, window::Event as W};
         let input = listen_with(|event, status, id| match event {
             Event::Window(
-                event @ (W::Focused
+                e @ (W::Focused
                 | W::Unfocused
                 | W::CloseRequested
                 | W::Opened { .. }
                 | W::Resized(_)
                 | W::Rescaled(_)),
-            ) => Some(Message::Window(id, event)),
+            ) => Some(Message::Window(id, e)),
             Event::Keyboard(KeyPressed {
                 key,
-                physical_key,
-                modifiers,
-                repeat,
+                physical_key: p,
+                modifiers: m,
+                repeat: r,
                 ..
-            }) => key_event(&key, physical_key, modifiers, repeat, status),
+            }) => key_event(&key, p, m, r, status),
             Event::Mouse(ButtonPressed(Button::Back)) => Some(Message::Back),
             Event::Mouse(ButtonPressed(Button::Forward)) => Some(Message::Forward),
             _ => None,
@@ -730,16 +746,16 @@ impl App {
         });
         let divider = self.drag.map(|_| {
             listen_with(|event, _, _| match event {
-                Event::Mouse(CursorMoved { position }) => {
-                    Some(act(move |a| a.drag_divider(position.x)))
+                Event::Mouse(CursorMoved { position: p }) => {
+                    Some(act(move |a| a.drag_divider(p.x)))
                 }
                 Event::Mouse(ButtonReleased(_)) => Some(Message::Drag(None)),
                 _ => None,
             })
         });
         let queue_row = self.queue_drag.map(|_| {
-            listen_with(|event, _, _| {
-                matches!(event, Event::Mouse(ButtonReleased(_))).then(|| task(App::drop_queue_row))
+            listen_with(|e, _, _| {
+                matches!(e, Event::Mouse(ButtonReleased(_))).then(|| task(App::drop_queue_row))
             })
         });
         let lyrics = self.route == "lyrics" || self.side() == panel::PLAYING;

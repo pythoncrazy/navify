@@ -173,11 +173,7 @@ async fn a_queue_restore_that_failed_runs_again_when_the_server_answers() {
         subsonic(json!({"status": "ok", "playQueue": queue}))
     });
     server_mut(&mut a).url = url;
-    let t = a.update(Message::Loaded(
-        "lib".into(),
-        0,
-        Ok(Arc::new(Lib::default())),
-    ));
+    let t = a.page_loaded("lib".into(), 0, Ok(Arc::new(Lib::default())));
     drain_all(&mut a, t, |a| !a.queue.is_empty()).await;
     assert_eq!(queue(&a), "a");
 }
@@ -441,7 +437,7 @@ async fn the_queue_panel_counts_the_hidden_songs() {
 async fn now_playing_shows_the_first_song_next_with_repeat_all() {
     let mut a = player_app();
     a.queue = vec![song("a"), with(song("b"), |v| v.title = "Last".into())].into();
-    (a.queue.index, a.repeat) = (1, 1);
+    (a.queue.index, a.cfg.settings.repeat) = (1, 1);
     let mut panel = ui(
         window::Settings::default().size,
         crate::pages::now_playing(&a),

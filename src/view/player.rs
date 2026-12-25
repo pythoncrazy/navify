@@ -42,12 +42,10 @@ fn progress(app: &App, duration: f32) -> El<'_> {
             task(move |a| {
                 let seeks = a.seek_preview.is_none() && !DOWN.load(Relaxed);
                 a.seek_preview = (!seeks).then_some(to);
-                iced::Task::batch(seeks.then(|| a.update(Message::Seek(to))))
+                seeks.then(|| a.seek(to)).flatten()
             })
         };
-        let release = task(|a| {
-            iced::Task::batch(a.seek_preview.take().map(|to| a.update(Message::Seek(to))))
-        });
+        let release = task(|a| a.seek_preview.take().and_then(|to| a.seek(to)));
         let seek = slider(0.0..=length, position, drag).step(0.01f32);
         let seek = seek.on_release(release).style(theme::seek);
         let seek = wrap(seek, Mode::Scrub(position, length));
@@ -70,7 +68,7 @@ fn controls(app: &App) -> El<'_> {
     let play = mouse_area(grow(play, 0.0)).on_enter(act(|a| a.warm_current(true)));
     let shuffles = app.queue.shuffled();
     let shuffle = either(shuffles, "Disable shuffle", "Enable shuffle");
-    let (repeat, repeat_label) = match app.repeat {
+    let (repeat, repeat_label) = match app.cfg.settings.repeat {
         0 => (icon::REPEAT, "Enable repeat"),
         1 => (icon::REPEAT, "Enable repeat one"),
         _ => (icon::REPEAT1, "Disable repeat"),
@@ -80,7 +78,7 @@ fn controls(app: &App) -> El<'_> {
         bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
         container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, 8]),
         bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),
-        bar_btn(glyph(repeat), app.repeat > 0, repeat_label, act(App::repeat))
+        bar_btn(glyph(repeat), app.cfg.settings.repeat > 0, repeat_label, act(App::repeat))
     ];
     let progress = match song.filter(|s| s.url.is_empty()) {
         Some(song) => progress(app, song.duration),
@@ -98,9 +96,7 @@ fn controls(app: &App) -> El<'_> {
 fn tools(app: &App, room: f32) -> El<'_> {
     let song = app.current_song();
     let glyph = |glyph| icon(glyph, 16.0);
-    let panel_btn = |glyph: Text<'static>, panel: u8, label| {
-        bar_btn(glyph, app.side() == panel, label, Message::Panel(panel))
-    };
+    let panel_btn = |g: Text<'static>, p, l| bar_btn(g, app.side() == p, l, Message::Panel(p));
     let on_lyrics = app.route == "lyrics";
     let flip_lyrics = match on_lyrics {
         false => Message::Nav("lyrics".into()),
@@ -115,41 +111,36 @@ fn tools(app: &App, room: f32) -> El<'_> {
         row![lyrics, track_hover(queue, "queue".into())]
     });
     let free = room - either(app.full, 108.0, 184.0);
-    let has_device = free >= 56.0;
-    let free = either(has_device, free, free + 36.0);
-    let device = glyph(icon::DEVICE);
-    let device = has_device.then(|| panel_btn(device, panel::DEVICES, "Connect to a device"));
-    let label = either(app.full, "Exit full screen", "Full screen");
-    let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
-    let full = match app.full || song.is_some() {
-        true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
-        false => El::from(container(full.color(OFF)).center(32)),
-    };
-    let tools = across![0; pages, device].extend(volume_tools(app, free));
-    tools.push(Space::new().width(8)).push(full).into()
-}
-
-fn volume_tools(app: &App, width: f32) -> [El<'_>; 2] {
-    let volume = either(app.muted, 0.0, app.volume);
+    let device = (free >= 56.0)
+        .then(|| panel_btn(glyph(icon::DEVICE), panel::DEVICES, "Connect to a device"));
+    let saved = app.cfg.settings.volume;
+    let volume = either(app.muted, 0.0, saved);
     let speaker = match volume {
         0.5.. => icon::VOL2,
         v if v > 0.0 => icon::VOL1,
         _ => icon::MUTE,
     };
     let loud = either(app.loud > 0.0, app.loud, Settings::default().volume);
-    let unmute = Message::Volume(either(app.volume > 0.0, app.volume, loud));
+    let unmute = Message::Volume(either(saved > 0.0, saved, loud));
     let mute = act(|a| a.muted = true);
     let (label, mute) = either(volume == 0.0, ("Unmute", unmute), ("Mute", mute));
-    let mute = bar_btn(icon(speaker, 16.0), false, label, mute);
-    let drag = |v| act(move |a| (a.volume, a.muted) = (v, false));
-    let volume = slider(0.0..=1.0, volume, drag).step(0.01f32);
-    let volume = volume.on_release(task(|a| a.update(Message::Volume(a.volume))));
-    let volume = volume.width(width.clamp(16.0, 93.0)).style(theme::seek);
-    let volume = mouse_area(volume).on_scroll(|delta| match delta {
+    let mute = bar_btn(glyph(speaker), false, label, mute);
+    let drag = |v| act(move |a| (a.cfg.settings.volume, a.muted) = (v, false));
+    let release = task(|a| a.update(Message::Volume(a.cfg.settings.volume)));
+    let width = either(device.is_some(), free, free + 36.0).clamp(16.0, 93.0);
+    let vol = slider(0.0..=1.0, volume, drag).step(0.01f32);
+    let vol = vol.on_release(release).width(width).style(theme::seek);
+    let vol = mouse_area(vol).on_scroll(|delta| match delta {
         ScrollDelta::Lines { y, .. } => Message::Step(true, y.clamp(-1.0, 1.0)),
         ScrollDelta::Pixels { y, .. } => Message::Step(true, y.clamp(-60.0, 60.0) / 60.0),
     });
-    [mute, volume.into()]
+    let label = either(app.full, "Exit full screen", "Full screen");
+    let full = glyph(either(app.full, icon::WINDOW, icon::FULL));
+    let full = match app.full || song.is_some() {
+        true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
+        false => El::from(container(full.color(OFF)).center(32)),
+    };
+    across![0; pages, device, mute, vol, Space::new().width(8), full].into()
 }
 
 pub(super) fn player_bar(app: &App) -> El<'_> {

@@ -100,9 +100,9 @@ async fn a_dropped_task_does_not_start_its_blocking_work() {
 async fn a_server_change_keeps_shuffle_and_repeat() {
     let mut a = test_app();
     a.cfg.servers = vec![server(&a)];
-    (a.queue, a.queue.shuffle, a.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
+    (a.queue, a.queue.shuffle, a.cfg.settings.repeat) = (songs("ab").into(), Some(vec![1, 0]), 1);
     let _ = a.update(Message::UseServer("x".into()));
-    assert!(a.queue.is_empty() && a.queue.shuffle == Some(Vec::new()) && a.repeat == 1);
+    assert!(a.queue.is_empty() && a.queue.shuffle == Some(Vec::new()));
     assert!(a.cfg.settings.shuffle && a.cfg.settings.repeat == 1);
 }
 
@@ -111,7 +111,7 @@ async fn a_new_server_shows_an_error_that_the_old_server_showed() {
     let mut a = test_app();
     a.cfg.servers = vec![server(&a)];
     let error = "Could not connect to the server.".to_string();
-    let fail = |a: &mut App| drop(a.update(Message::Loaded("lib".into(), 0, Err(error.clone()))));
+    let fail = |a: &mut App| drop(a.page_loaded("lib".into(), 0, Err(error.clone())));
     fail(&mut a);
     assert!(a.toast.take().is_some());
     let _ = a.update(Message::UseServer("x".into()));

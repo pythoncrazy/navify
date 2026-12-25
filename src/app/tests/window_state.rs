@@ -137,7 +137,7 @@ async fn the_now_playing_panel_loads_the_new_song_after_the_tray_hides_full_scre
 async fn the_window_shows_when_the_tray_host_stops() {
     let mut a = App::default();
     (a.cfg.settings.tray, a.tray_host) = (true, true);
-    send(&mut a, [Message::ShowWindow, Message::CloseWindow]);
+    send(&mut a, [Message::ShowWindow, task(App::close_window)]);
     assert!(a.hidden);
     send(&mut a, [task(|a| a.tray_host_changed(false))]);
     assert!(!a.hidden && !a.tray_host);
@@ -170,7 +170,10 @@ fn a_late_window_event_cannot_change_a_new_window() {
     let resize = window::Event::Resized(iced::Size::new(900.0, 600.0));
     send(
         &mut a,
-        [Message::Window(old, resize), Message::Minimized(old)],
+        [
+            Message::Window(old, resize),
+            task(move |a| a.minimized(old)),
+        ],
     );
     assert_eq!(a.view_size(), size);
     assert!(!a.hidden);

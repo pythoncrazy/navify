@@ -1,6 +1,4 @@
 use anyhow::Context;
-use iced::futures::future::BoxFuture;
-use std::future::ready;
 
 use super::*;
 
@@ -49,6 +47,7 @@ pub struct Pages {
     pub(super) outdated: HashSet<String>,
     pub(super) home_wait: Option<bool>,
     pub(super) home_rest: Option<[Vec<Album>; 2]>,
+    pub(super) last_warning: Option<String>,
 }
 
 impl Pages {
@@ -97,6 +96,10 @@ pub struct ArtistView {
 
 pub(super) trait Shared: Clone + Any + Send + Sync {}
 impl<T: Clone + Any + Send + Sync> Shared for T {}
+
+fn any<T: Any + Send + Sync>(v: anyhow::Result<T>) -> anyhow::Result<AnyData> {
+    Ok(Arc::new(v?) as AnyData)
+}
 
 fn unique<T: Shared>(page: &mut AnyData) -> &mut T {
     if Arc::get_mut(page).is_none() {
@@ -154,32 +157,14 @@ macro_rules! list_in {
     }};
 }
 
-async fn load_home(s: &Session, old: Option<[Vec<Album>; 2]>) -> anyhow::Result<Home> {
-    let list = async |sort, known| match known {
-        Some(rows) => anyhow::Ok(rows),
-        None => Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0),
-    };
-    let [newest, random] = old.map(|v| v.map(Some)).unwrap_or_default();
-    let (recent, frequent) = (list("recent", None), list("frequent", None));
-    let (newest, random) = (list("newest", newest), list("random", random));
-    Ok(tokio::try_join!(recent, newest, frequent, random)?.into())
-}
-
 async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
     let need_starred = !s.server.native || old.is_none_or(|old| old.seen.is_empty());
     let starred = iced::futures::future::OptionFuture::from(need_starred.then(|| s.starred()));
     let starred = async { starred.await.transpose() };
     let (playlists, seen, starred) = tokio::try_join!(s.playlists(), s.stars(), starred)?;
-    let mut lib = Lib {
-        playlists,
-        seen,
-        ..Lib::default()
-    };
-    if let Some(old) = old.filter(|old| !lib.seen.is_empty() && old.seen == lib.seen) {
-        lib.artists.clone_from(&old.artists);
-        lib.albums.clone_from(&old.albums);
-        (lib.songs, lib.duration) = (old.songs.clone(), old.duration.clone());
-    } else {
+    let same = old.filter(|o| !seen.is_empty() && o.seen == seen);
+    let mut lib = same.cloned().unwrap_or_default();
+    if same.is_none() {
         let (artists, albums, mut songs) = match starred {
             Some(starred) => starred,
             None => s.starred().await?,
@@ -187,6 +172,7 @@ async fn load_lib(s: &Session, old: Option<&Lib>) -> anyhow::Result<Lib> {
         songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
         (lib.artists, lib.albums, lib.songs) = (artists, albums, Arc::new(songs));
     }
+    (lib.playlists, lib.seen) = (playlists, seen);
     Ok(lib)
 }
 
@@ -271,8 +257,8 @@ impl App {
     pub(crate) fn songs_of(&self, key: &str) -> Option<(Rows<'_, Song>, &str, &AnyData)> {
         if key == "liked" {
             let page = self.page("lib")?;
-            let lib = page.downcast_ref::<Lib>()?;
-            return Some((Rows(&lib.songs, None), "Liked Songs", page));
+            let rows = Rows(&page.downcast_ref::<Lib>()?.songs, None);
+            return Some((rows, "Liked Songs", page));
         }
         if let Some(id) = key.strip_prefix("artist:") {
             let page = self.page(&format!("top:{id}"))?;
@@ -311,9 +297,7 @@ impl App {
         self.sidebar.borrow_mut().take_if(|_| key == "lib");
         let reads = |a: &Self, sel: &str| a.page_key(sel) == key;
         self.keep_picked(reads, |a| {
-            if a.playlist_view.route == key {
-                a.playlist_view.page = None;
-            }
+            a.playlist_view.take_if(|v| v.route == key);
             let cached = a.pages.cache.get_mut(key);
             if let Some(page) = cached.filter(|page| page.page.is::<T>()) {
                 edit(unique(&mut page.page));
@@ -356,19 +340,15 @@ impl App {
             self.pages.stop_words();
             let active = Arc::downgrade(self.pages.words.insert(format!("{key}#{offset}").into()));
             let current = active.clone();
-            let data = self
-                .catalog
-                .as_ref()
-                .map(|c| (c.data.clone(), c.songs_by_id.clone()));
+            let c = self.catalog.as_ref();
+            let data = c.map(|c| (c.data.clone(), c.songs_by_id.clone()));
             let data = data.zip(self.lyrics_head());
-            let query = crate::api::fold(query);
+            let (query, key) = (crate::api::fold(query), key.to_owned());
             let load = move || {
                 let ((data, by_id), head) = data.context("The library index did not load.")?;
-                let hits =
-                    search_lyrics(&data, &by_id, &head, &query, || active.strong_count() != 0)?;
-                anyhow::Ok(Arc::new(hits) as AnyData)
+                let on = || active.strong_count() != 0;
+                any(search_lyrics(&data, &by_id, &head, &query, on))
             };
-            let key = key.to_owned();
             return self.perform(off(load), move |a, page| {
                 current.upgrade()?;
                 a.pages.words = None;
@@ -381,70 +361,69 @@ impl App {
         {
             self.pages.asked.insert(key.into(), p.changed.clone());
         }
-        let s = s.clone();
-        let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
-        let arg = match (kind, arg) {
-            ("albums", "") => "newest",
-            ("songs", "") => "name",
-            _ => arg,
-        };
-        let arg = arg.to_owned();
-        let n = either(s.server.native, PAGE, usize::MAX);
-        macro_rules! load {
-            ($get:expr) => {
-                Box::pin(async move { anyhow::Ok(Arc::new($get.await?) as AnyData) })
-            };
-        }
-        let load: BoxFuture<'static, anyhow::Result<AnyData>> = match kind {
-            "home" => {
-                let old = self
-                    .catalog
-                    .as_ref()
-                    .map(Catalog::home)
-                    .or_else(|| partial.then(Default::default));
-                load!(load_home(&s, old))
-            }
-            "lib" => {
-                let old = self.pages.get(key).cloned();
-                let old = old.and_then(|p| p.downcast::<Lib>().ok());
-                load!(load_lib(&s, old.as_deref()))
-            }
-            "album" => load!(s.album(&arg)),
-            "artist" => load!(async {
-                let (artist, mut albums) = s.artist(&arg).await?;
-                sort_releases(&mut albums);
-                anyhow::Ok((artist, albums))
-            }),
-            "top" => {
-                let artist = (!s.server.native).then(|| self.find_artist(&arg)).flatten();
-                let name = artist.map(|a| a.name.clone());
-                load!(s.top_songs(&arg, name.as_deref()))
-            }
-            "info" => load!(s.artist_info(&arg)),
-            "appears" => load!(s.appears(&arg)),
-            "banner" => load!(async {
-                let url = s.banner(&arg).await.unwrap_or_default();
-                if !url.is_empty() {
-                    let _ = s.cover(&url, LARGE).await;
+        let home = (key == "home").then(|| {
+            self.catalog
+                .as_ref()
+                .map(Catalog::home)
+                .or_else(|| partial.then(Default::default))
+                .map(|rows| rows.map(Some))
+        });
+        let [newest, random] = home.flatten().unwrap_or_default();
+        let lib = (key == "lib").then(|| self.pages.get(key)?.clone().downcast::<Lib>().ok());
+        let lib = lib.flatten();
+        let artist = key.strip_prefix("top:").filter(|_| !s.server.native);
+        let name = artist.and_then(|id| self.find_artist(id));
+        let name = name.map(|a| a.name.clone());
+        let (s, full, key, sent) = (s.clone(), key.to_owned(), key.to_owned(), Instant::now());
+        let load = async move {
+            let (kind, arg) = full.split_once(':').unwrap_or((&full, ""));
+            let sort = |default| either(arg.is_empty(), default, arg);
+            let n = either(s.server.native, PAGE, usize::MAX);
+            match kind {
+                "home" => {
+                    let list = async |sort, known| match known {
+                        Some(rows) => anyhow::Ok(rows),
+                        None => Ok(s.albums(sort, &[], 0, HOME_ROW, false).await?.0),
+                    };
+                    let (a, b) = (list("recent", None), list("newest", newest));
+                    let (c, d) = (list("frequent", None), list("random", random));
+                    any(tokio::try_join!(a, b, c, d).map(Home::from))
                 }
-                anyhow::Ok(url)
-            }),
-            "playlist" => load!(s.playlist(&arg)),
-            "albums" => load!(s.albums(&arg, &[], offset, PAGE, true)),
-            "artists" => load!(s.artists(offset, n)),
-            "songs" => load!(s.songs(&arg, offset, Some(PAGE))),
-            "genre" => load!(s.albums("newest", &[("genre", arg.as_str())], offset, PAGE, true)),
-            "genres" => load!(s.genres()),
-            "folders" => load!(s.indexes()),
-            "radio" => load!(s.radios()),
-            "folder" => load!(s.directory(&arg)),
-            "lyrics" => load!(s.lyrics(&arg)),
-            "song" => load!(s.song(&arg)),
-            "search" => load!(s.search(&arg, SEARCH_HITS)),
-            "profile" => load!(s.top()),
-            _ => Box::pin(ready(Err(anyhow::anyhow!("Unknown page: {key}")))),
+                "lib" => any(load_lib(&s, lib.as_deref()).await),
+                "album" => any(s.album(arg).await),
+                "artist" => {
+                    let (artist, mut albums) = s.artist(arg).await?;
+                    sort_releases(&mut albums);
+                    Ok(Arc::new((artist, albums)) as AnyData)
+                }
+                "top" => any(s.top_songs(arg, name.as_deref()).await),
+                "info" => any(s.artist_info(arg).await),
+                "appears" => any(s.appears(arg).await),
+                "banner" => {
+                    let url = s.banner(arg).await.unwrap_or_default();
+                    if !url.is_empty() {
+                        let _ = s.cover(&url, LARGE).await;
+                    }
+                    Ok(Arc::new(url) as AnyData)
+                }
+                "playlist" => any(s.playlist(arg).await),
+                "albums" => any(s.albums(sort("newest"), &[], offset, PAGE, true).await),
+                "artists" => any(s.artists(offset, n).await),
+                "songs" => any(s.songs(sort("name"), offset, Some(PAGE)).await),
+                "genre" => any(s
+                    .albums("newest", &[("genre", arg)], offset, PAGE, true)
+                    .await),
+                "genres" => any(s.genres().await),
+                "folders" => any(s.indexes().await),
+                "radio" => any(s.radios().await),
+                "folder" => any(s.directory(arg).await),
+                "lyrics" => any(s.lyrics(arg).await),
+                "song" => any(s.song(arg).await),
+                "search" => any(s.search(arg, SEARCH_HITS).await),
+                "profile" => any(s.top().await),
+                _ => anyhow::bail!("Unknown page: {full}"),
+            }
         };
-        let (key, sent) = (key.to_owned(), Instant::now());
         self.perform(load, move |a, page| match page {
             Err(e) if is_expired(&e) => a.renew_session(key, sent),
             Ok(mut page) if partial => {
@@ -517,39 +496,36 @@ impl App {
         if offset == 0 && self.pages.outdated.remove(&key) {
             self.pages.asked.remove(&key);
             let gone = |id| self.playlist(id).is_none() && self.pages.cache.contains_key("lib");
-            let gone = key.strip_prefix("playlist:").is_some_and(gone);
-            if self.edits.playlists.contains_key(&key) || gone {
+            let skip = self.edits.playlists.contains_key(&key)
+                || key.strip_prefix("playlist:").is_some_and(gone);
+            return (!skip).then(|| self.refetch(&key))?;
+        }
+        let page = match page {
+            Ok(page) => page,
+            Err(error) => {
+                if let Some(seed) = self.pages.take_seed(&key)
+                    && self.catalog.is_some()
+                    && !key.starts_with("playlist:")
+                {
+                    let cached = CachedPage::new(seed, true);
+                    self.pages.cache.insert(key.clone(), cached);
+                }
+                self.pages.asked.remove(&key);
+                let dialog = match &self.modal {
+                    Some((id, modal::SONG)) => format!("song:{id}"),
+                    Some((id, modal::ARTIST)) => format!("artist:{id}"),
+                    _ => String::new(),
+                };
+                if self.pages.cache.contains_key(&key)
+                    || key != self.page_key(&self.route) && key != dialog
+                {
+                    return self.warn(error, "");
+                }
+                self.pages.put(key, Arc::new(error));
                 return None;
             }
-            return self.refetch(&key);
-        }
-        let error = match page {
-            Ok(page) => return self.store_page(key, offset, page),
-            Err(error) => error,
         };
-        if let Some(seed) = self.pages.take_seed(&key)
-            && self.catalog.is_some()
-            && !key.starts_with("playlist:")
-        {
-            let page = CachedPage::new(seed, true);
-            self.pages.cache.insert(key.clone(), page);
-        }
-        self.pages.asked.remove(&key);
-        let dialog = match &self.modal {
-            Some((id, modal::SONG)) => format!("song:{id}"),
-            Some((id, modal::ARTIST)) => format!("artist:{id}"),
-            _ => String::new(),
-        };
-        if self.pages.cache.contains_key(&key) || key != self.page_key(&self.route) && key != dialog
-        {
-            return self.warn(error, "");
-        }
-        self.pages.put(key, Arc::new(error));
-        None
-    }
-
-    fn store_page(&mut self, key: String, offset: usize, page: AnyData) -> Effect {
-        self.last_warning = None;
+        self.pages.last_warning = None;
         if let Some((playlist, songs)) = page.downcast_ref::<PlaylistPage>()
             && let Some(changed) = self.pages.asked.remove(&key)
         {
@@ -604,9 +580,9 @@ impl App {
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
         keep.extend(self.finder_keys());
         while self.pages.cache.len() > KEEP {
-            let free = |key| !keep.contains(key) && !self.edits.playlists.contains_key(key);
-            let unused = self.pages.cache.iter().filter(|(key, _)| free(key));
-            let oldest = unused.min_by_key(|(key, cached)| (!cached.stale, cached.at, *key));
+            let free = |k| !keep.contains(k) && !self.edits.playlists.contains_key(k);
+            let unused = self.pages.cache.iter().filter(|(k, _)| free(k));
+            let oldest = unused.min_by_key(|(k, c)| (!c.stale, c.at, *k));
             let Some((key, _)) = oldest else { break };
             let key = key.clone();
             self.pages.cache.remove(&key);
@@ -614,12 +590,11 @@ impl App {
     }
 
     pub fn load_near(&mut self) -> Task<Message> {
-        let key = self.page_key(&self.route);
+        let key = self.key_of(&self.route);
         let (offset, view) = self.scroll();
         let near = |rows: &usize| offset + view * 3.0 >= crate::pages::rows_end(self, *rows);
-        let next = self.next_offset(&key).filter(near);
-        let next = next.map(|rows| (key.into_owned(), rows));
-        let more = next.and_then(|(key, rows)| self.request(&key, rows));
+        let more = self.next_offset(&key).filter(near);
+        let more = more.and_then(|n| self.request(&key, n));
         let discs = self.request_all(crate::pages::disc_keys(self));
         Task::batch(more.into_iter().chain([discs]))
     }

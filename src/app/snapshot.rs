@@ -120,7 +120,7 @@ impl App {
             let covers = files.into_iter().filter(|file| file.0.starts_with(&covers));
             total - cover_limit.map_or(0, |limit| crate::api::prune(covers.collect(), limit))
         };
-        let done = |bytes| Message::Loaded("disk".into(), 0, Ok(Arc::new(bytes)));
+        let done = |bytes| task(move |a| a.page_loaded("disk".into(), 0, Ok(Arc::new(bytes))));
         Task::perform(off(scan), done)
     }
 }

@@ -224,48 +224,27 @@ pub(crate) fn contains(text: &str, lower: &str) -> bool {
     parts.any(|part| part.eq_ignore_ascii_case(lower.as_bytes()))
 }
 
-pub(super) fn indexed(key: &str) -> bool {
-    let (kind, sort) = key.split_once(':').unwrap_or((key, ""));
-    match kind {
-        "songs" | "albums" => !matches!(sort, "recent" | "frequent" | "rating"),
-        "artists" | "genres" | "genre" | "artist" | "top" | "appears" | "playlist" => true,
-        "search" => !sort.is_empty(),
-        _ => false,
-    }
-}
-
-fn with_new_counts(data: &Trio, played: &[serde_json::Value], rated: &[serde_json::Value]) -> Trio {
-    let rows = played.iter().chain(rated);
-    let rows = rows.filter_map(|row| Some((row["id"].as_str()?, row)));
-    let rows: HashMap<_, _> = rows.collect();
-    let mut data = data.clone();
-    let songs = data.2.iter_mut();
-    for (row, song) in songs.filter_map(|s| Some((rows.get(&*s.id)?, s))) {
-        song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
-        song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
-    }
-    data
-}
-
 impl App {
     pub(super) fn find_songs<'a>(&'a self, ids: &'a [Id]) -> Vec<Option<&'a Song>> {
         let mut out: Vec<Option<&'a Song>> = match &self.catalog {
             Some(c) => ids.iter().map(|id| c.song(id)).collect(),
             None => vec![None; ids.len()],
         };
-        if out.iter().all(Option::is_some) {
-            return out;
-        }
-        let wanted: HashSet<&Id> = ids
+        let missing = ids
             .iter()
             .zip(&out)
-            .filter_map(|(id, hit)| hit.is_none().then_some(id))
-            .collect();
+            .filter_map(|(id, h)| h.is_none().then_some(id));
+        let wanted: HashSet<&Id> = missing.collect();
+        if wanted.is_empty() {
+            return out;
+        }
         let pages = self.pages.all().filter_map(song_list);
         let liked = self.data::<Lib>("lib").map_or(&[][..], |l| &l.songs[..]);
         let songs = pages.flat_map(|(songs, _)| songs).chain(self.queue.iter());
-        let songs = songs.chain(&self.recent).chain(liked);
-        let mut songs = songs.filter(|s| wanted.contains(&s.id));
+        let mut songs = songs
+            .chain(&self.recent)
+            .chain(liked)
+            .filter(|s| wanted.contains(&s.id));
         let mut found = HashMap::with_capacity(wanted.len());
         while found.len() < wanted.len()
             && let Some(song) = songs.next()
@@ -273,9 +252,7 @@ impl App {
             found.entry(&song.id).or_insert(song);
         }
         for (id, hit) in ids.iter().zip(&mut out) {
-            if hit.is_none() {
-                *hit = found.get(id).copied();
-            }
+            *hit = hit.or_else(|| found.get(id).copied());
         }
         out
     }
@@ -335,23 +312,37 @@ impl App {
         let old = old.map(|c| (c.marks.clone(), c.data.clone()));
         let fresh = old.is_none();
         let check = move |s: Session| async move {
-            let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
-            let mut old_marks = old_marks.split('\n');
-            let mut next = || old_marks.next().unwrap_or_default();
-            let (old_scan, old_play, old_rating) = (next(), next(), next());
-            let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
-            let data = async { data.await.transpose() };
-            let played = s.newer("play_date", "playDate", old_play, fresh);
-            let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
-            let (scan, data, (play, played), (rating, rated)) =
-                tokio::try_join!(s.scanned(), data, played, rated)?;
+            let (scan, data, (play, played), (rating, rated)) = {
+                let old_marks = old.as_ref().map_or("", |(marks, _)| marks.as_str());
+                let mut parts = old_marks.split('\n').skip(1);
+                let (old_play, old_rating) =
+                    (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
+                let data = async { data.await.transpose() };
+                let played = s.newer("play_date", "playDate", old_play, fresh);
+                let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
+                tokio::try_join!(s.scanned(), data, played, rated)?
+            };
             let Some(scan) = scan else { return Ok(None) };
-            let rescanned = scan != old_scan;
             let marks = format!("{scan}\n{play}\n{rating}");
             let data = match (data, old) {
                 (Some(data), _) => data,
                 (None, Some((old_marks, _))) if old_marks == marks => return Ok(None),
-                (None, Some((_, data))) if !rescanned => with_new_counts(&data, &played, &rated),
+                (None, Some((old_marks, data)))
+                    if old_marks.split('\n').next() == Some(scan.as_str()) =>
+                {
+                    let rows = played.iter().chain(&rated);
+                    let rows: HashMap<_, _> =
+                        rows.filter_map(|r| Some((r["id"].as_str()?, r))).collect();
+                    let mut data = (*data).clone();
+                    for song in &mut data.2 {
+                        if let Some(row) = rows.get(&*song.id) {
+                            song.play_count = row["playCount"].as_u64().unwrap_or_default() as u32;
+                            song.user_rating = row["rating"].as_u64().unwrap_or_default() as u8;
+                        }
+                    }
+                    data
+                }
                 _ => s.everything().await?,
             };
             Ok(Some(off(move || Catalog::new(marks, data)).await))
@@ -405,7 +396,15 @@ impl App {
                 return true;
             }
             let Some(id) = key.strip_prefix("playlist:") else {
-                return !new_catalog || !indexed(key);
+                let (kind, sort) = key.split_once(':').unwrap_or((key, ""));
+                let indexed = match kind {
+                    "songs" | "albums" => !matches!(sort, "recent" | "frequent" | "rating"),
+                    "search" => !sort.is_empty(),
+                    k => "artists genres genre artist top appears playlist"
+                        .split(' ')
+                        .any(|x| x == k),
+                };
+                return !new_catalog || !indexed;
             };
             let Some((old, _)) = cached.page.downcast_ref::<PlaylistPage>() else {
                 return false;

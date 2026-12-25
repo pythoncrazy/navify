@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 
 const CLOSE_AFTER: Duration = Duration::from_secs(30);
@@ -26,14 +25,10 @@ pub struct Batch {
     warm_rate: u32,
 }
 
-pub struct Mark {
-    pub at: u64,
-    pub pos: Option<f32>,
-    pub event: Option<Event>,
-}
+pub struct Mark(pub u64, pub Option<f32>, pub Option<Event>);
 
 #[derive(Default)]
-struct Device {
+pub struct Device {
     id: String,
     output: Option<Output>,
     written: u64,
@@ -49,51 +44,32 @@ struct Device {
 }
 
 impl Device {
-    fn close(&mut self) {
-        (self.output, self.ran_until, self.waking_since) = (None, None, None);
+    fn close_output(&mut self, forget_wake: bool) {
+        (self.output, self.idle_since, self.waking_since) = (None, None, None);
+        self.ran_until = self.ran_until.filter(|_| !forget_wake);
     }
 }
 
 pub struct Engine {
-    commands: Receiver<Command>,
-    events: Events,
-    shared: Arc<Shared>,
-    io: Io,
-    turns: watch::Receiver<Turn>,
-    turn: Turn,
-    device: Device,
+    pub commands: Receiver<Command>,
+    pub events: Events,
+    pub shared: Arc<Shared>,
+    pub io: Io,
+    pub turns: watch::Receiver<Turn>,
+    pub turn: Turn,
+    pub device: Device,
     pub mixer: Mixer,
-    paused: bool,
+    pub paused: bool,
     pub marks: VecDeque<Mark>,
 }
 
 impl Engine {
-    pub fn new(
-        commands: Receiver<Command>,
-        events: Events,
-        shared: Arc<Shared>,
-        io: Io,
-        turns: watch::Receiver<Turn>,
-    ) -> Self {
-        Engine {
-            commands,
-            events,
-            shared,
-            io,
-            turns,
-            turn: Turn::default(),
-            device: Device::default(),
-            mixer: Mixer::default(),
-            paused: false,
-            marks: VecDeque::new(),
-        }
-    }
-
     pub fn run(mut self) {
         let rt = self.io.0.clone();
         let _runtime = rt.enter();
         while let Some(batch) = self.read_commands() {
             self.handle(batch);
+            self.report();
             self.wait_for_work();
         }
     }
@@ -105,80 +81,174 @@ impl Engine {
         }
         self.paused = self.shared.paused.load(Relaxed);
         let new_play = batch.play.is_some();
-        if self.shared.broken.load(Relaxed) {
-            self.device.close();
-            self.shared.broken.store(false, Relaxed);
+        if self.shared.broken.swap(false, Relaxed) {
+            self.device.close_output(true);
             if !self.paused {
                 self.mixer.clear();
                 self.marks.clear();
             }
         }
         self.open_output(&mut batch, new_play);
-        if let Some((target, open_source)) = batch.play.take().filter(|_| self.is_last_play()) {
-            self.start(target, open_source);
+        if let Some((target, open)) = batch.play.take().filter(|_| self.current_play().is_some()) {
+            let play = self.turn.play;
+            INTERRUPT.set(Some((self.turns.clone(), Turn { play, seek: NEVER })));
+            let source = match open {
+                Some(mut open) => {
+                    open.track = target.track;
+                    open.moved_to(&self.io, target.at)
+                }
+                None => Preload::take(&mut Some(target), &self.io).expect("a track"),
+            };
+            self.mixer.current = source.map_err(|e| self.emit(Event::Error(e))).ok();
+            INTERRUPT.set(Some((self.turns.clone(), self.turn)));
+            if let Some((s, o)) = self.mixer.current.as_ref().zip(self.device.output.as_ref())
+                && o.nearest_rate(s.codec.rate as u32) != self.mixer.rate
+            {
+                (self.device.output, self.device.ran_until) = (None, Some(Instant::now()));
+            }
             self.open_output(&mut batch, new_play);
         }
-        if !self.paused {
-            let pos = self.shared.pos.get();
-            if std::mem::take(&mut self.device.resync_source)
-                && self.mixer.latest().is_some_and(|s| s.pos() != pos)
-            {
-                self.seek(pos);
-            }
-            self.write();
+        if self.paused {
+            return;
         }
-        self.report();
+        let pos = self.shared.pos.get();
+        let resync = take(&mut self.device.resync_source);
+        if resync && self.mixer.latest().is_some_and(|s| s.pos() != pos) {
+            self.seek(pos);
+        }
+        let Some(Output { ring, .. }) = &mut self.device.output else {
+            return;
+        };
+        if let Some(source) = self.mixer.latest().filter(|_| !stopped()) {
+            if let Some(since) = self.device.waking_since.take() {
+                let secs = (WAKE_SECS - since.elapsed().as_secs_f64()).max(0.0);
+                let n = (secs * f64::from(self.mixer.rate)) as usize * 2;
+                let silence = ring.write_chunk(n).expect("ring buffer has room");
+                self.device.written += silence.len() as u64;
+                silence.commit_all();
+            }
+            if take(&mut self.device.rebase_pos) {
+                self.shared.set_pos(source.pos(), self.device.written);
+            }
+        }
+        let mut chunk = [0.0; CHUNK * 2];
+        while self.mixer.current.is_some() && ring.slots() >= chunk.len() && !stopped() {
+            let fade = self.shared.crossfade.get();
+            let (frames, event) = match self.mixer.step(&self.io, &mut chunk, fade) {
+                Ok(step) => step,
+                Err(_) if stopped() => break,
+                Err(e) => {
+                    self.mixer.clear();
+                    (0, Some(Event::Error(e.to_string())))
+                }
+            };
+            ring.push_entire_slice(&chunk[..frames * 2]).expect("ring");
+            self.device.written += frames as u64 * 2;
+            let pos = self.mixer.latest().map(Source::pos);
+            self.marks.push_back(Mark(self.device.written, pos, event));
+        }
     }
 
-    fn is_last_play(&self) -> bool {
-        self.shared.handled_play.load(Relaxed) == self.turns.borrow().play
+    fn current_play(&self) -> Option<u64> {
+        let play = self.shared.handled_play.load(Relaxed);
+        (play == self.turns.borrow().play).then_some(play)
     }
 
     fn emit(&self, event: Event) {
-        if self.is_last_play() {
-            let play = self.shared.handled_play.load(Relaxed);
+        if let Some(play) = self.current_play() {
             let _ = self.events.send((play, event));
         }
     }
 
     fn seek(&mut self, secs: f32) {
         let source = self.mixer.incoming.take().or(self.mixer.current.take());
-        let moved = source.map(|source| source.moved_to(&self.io, secs));
-        self.mixer.current =
-            moved.and_then(|source| source.map_err(|e| self.emit(Event::Error(e))).ok());
+        let moved = source.map(|s| s.moved_to(&self.io, secs));
+        self.mixer.current = moved.and_then(|r| r.map_err(|e| self.emit(Event::Error(e))).ok());
     }
 
     pub fn read_commands(&mut self) -> Option<Batch> {
         let mut batch = Batch::default();
-        let paused = self.shared.paused.load(Relaxed);
-        let lost = self.device.output.is_none() && !paused && !self.marks.is_empty();
-        let mut queued = lost.then(|| Command::Seek(self.shared.now(), self.turn));
+        let lost = self.device.output.is_none() && !self.shared.paused.load(Relaxed);
+        let mut queued =
+            (lost && !self.marks.is_empty()).then(|| Command::Seek(self.shared.now(), self.turn));
         while let Some(command) = queued.take().or_else(|| self.commands.try_recv().ok()) {
             match command {
                 Command::Play { track, at, turn } => {
                     self.flush();
                     self.turn = turn;
-                    self.plan_play(&mut batch, track, at);
+                    self.shared.handled_play.store(turn.play, Relaxed);
+                    self.device.warm_failed = false;
+                    let m = &mut self.mixer;
+                    let same_pre = |p: &mut Preload| p.at == at && p.track.url == track.url;
+                    let pre = m
+                        .next
+                        .take_if(same_pre)
+                        .or_else(|| m.warm.take_if(same_pre));
+                    let same = |s: &mut Source| {
+                        !track.transcoded
+                            && s.track.url == track.url
+                            && s.net.buffer().error.is_none()
+                    };
+                    let open = m.current.take_if(same).or_else(|| m.previous.take_if(same));
+                    let ranged = |s: &Source| s.net.buffer().len.is_some();
+                    let prev = m.previous.take().filter(ranged);
+                    m.previous = m.current.take().filter(ranged).or(prev);
+                    (m.incoming, m.next_error, batch.seek) = (None, None, None);
+                    let opening = pre.and_then(|p| p.opening);
+                    batch.play = Some((Preload { track, at, opening }, open));
+                    self.shared.hold_pos(at);
                 }
-                Command::Next(next) => queued = self.plan_next(&mut batch, next),
+                Command::Next(next) => {
+                    let audible = self.previous_is_audible();
+                    if audible && (next.is_some() || self.mixer.latest().is_some()) {
+                        if let Some(s) = self.mixer.latest_mut()
+                            && let Some(t) = next.as_ref().filter(|t| t.url == s.track.url)
+                        {
+                            s.track.gain = t.gain;
+                        } else {
+                            let read = self.shared.read.load(Relaxed);
+                            let at = self.shared.pos_at(read, self.mixer.rate);
+                            self.plan_seek(&mut batch, at, self.turn, true);
+                            queued = Some(Command::Next(next));
+                        }
+                    } else if let (Some(n), Some(t)) = (&mut self.mixer.next, &next)
+                        && n.track.url == t.url
+                    {
+                        n.track = t.clone();
+                    } else {
+                        let next = next.map(|t| Preload::new(t, 0.0));
+                        (self.mixer.next, self.mixer.next_error) = (next, None);
+                    }
+                }
                 Command::Warm(track, at) => {
                     batch.warm_rate = track.rate;
-                    self.warm(track, at);
+                    let m = &mut self.mixer;
+                    let same = |t: &Track| t.url == track.url;
+                    let known = m.current.iter().any(|s| same(&s.track))
+                        || [&m.next, &m.warm]
+                            .into_iter()
+                            .flatten()
+                            .any(|p| same(&p.track));
+                    if !track.transcoded && !track.url.is_empty() && !known {
+                        let mut warm = Preload::new(track, at);
+                        warm.start(&self.io, WARM_DELAY);
+                        m.warm = Some(warm);
+                    }
                 }
                 Command::Seek(secs, turn) => {
                     self.plan_seek(&mut batch, secs, turn, self.previous_is_audible());
                 }
                 Command::Gain(gain) => {
-                    let planned = batch.play.as_mut().map(|(target, _)| &mut target.track);
-                    let latest = self.mixer.latest_mut().map(|source| &mut source.track);
+                    let planned = batch.play.as_mut().map(|(t, _)| &mut t.track);
+                    let latest = self.mixer.latest_mut().map(|s| &mut s.track);
                     if let Some(track) = planned.or(latest) {
                         track.gain = gain;
                     }
                 }
                 Command::Device(id) => {
-                    self.device.id = id;
-                    self.device.close();
-                    (self.device.warm_failed, self.device.pause_failed) = (false, None);
+                    self.device.close_output(true);
+                    let d = &mut self.device;
+                    (d.id, d.warm_failed, d.pause_failed) = (id, false, None);
                     queued = (!self.marks.is_empty())
                         .then(|| Command::Seek(self.shared.now(), self.turn));
                 }
@@ -196,7 +266,7 @@ impl Engine {
     }
 
     fn previous_is_audible(&self) -> bool {
-        let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
+        let mut events = self.marks.iter().filter_map(|m| m.2.as_ref());
         let change = !matches!(events.next(), None | Some(Event::Error(_)));
         let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
         kept && change && events.next().is_none()
@@ -209,26 +279,15 @@ impl Engine {
         (self.device.rebase_pos, self.device.resync_source) = (true, false);
     }
 
-    fn warm(&mut self, track: Track, at: f32) {
-        let mixer = &mut self.mixer;
-        let same = |t: &Track| t.url == track.url;
-        let preloads = [&mixer.next, &mixer.warm];
-        let known = mixer.current.as_ref().is_some_and(|s| same(&s.track))
-            || preloads.into_iter().flatten().any(|p| same(&p.track));
-        if track.transcoded || track.url.is_empty() || known {
-            return;
-        }
-        let mut warm = Preload::new(track, at);
-        warm.start(&self.io, WARM_DELAY);
-        mixer.warm = Some(warm);
-    }
-
     fn plan_seek(&mut self, batch: &mut Batch, mut secs: f32, turn: Turn, undo: bool) {
         if undo {
-            self.mixer.undo_transition(&self.io);
+            let m = &mut self.mixer;
+            let current = || replace(&mut m.current, m.previous.take());
+            if let Some(next) = m.incoming.take().or_else(current) {
+                m.next = Some(Preload::rewind(next, &self.io));
+            }
         } else {
-            let marks = std::mem::take(&mut self.marks);
-            for event in marks.into_iter().filter_map(|mark| mark.event) {
+            for event in take(&mut self.marks).into_iter().filter_map(|m| m.2) {
                 if matches!(event, Event::Started(_)) {
                     secs = 0.0;
                 }
@@ -244,56 +303,6 @@ impl Engine {
         }
     }
 
-    fn plan_next(&mut self, batch: &mut Batch, next: Option<Track>) -> Option<Command> {
-        if self.previous_is_audible() && (next.is_some() || self.mixer.latest().is_some()) {
-            if let Some(source) = self.mixer.latest_mut()
-                && let Some(next) = next.as_ref().filter(|t| t.url == source.track.url)
-            {
-                source.track.gain = next.gain;
-                return None;
-            }
-            let shared = &self.shared;
-            let at = shared.pos_at(shared.read.load(Relaxed), self.mixer.rate);
-            self.plan_seek(batch, at, self.turn, true);
-            return Some(Command::Next(next));
-        }
-        match (&mut self.mixer.next, next) {
-            (Some(next), Some(track)) if next.track.url == track.url => next.track = track,
-            (_, track) => {
-                self.mixer.next = track.map(|track| Preload::new(track, 0.0));
-                self.mixer.next_error = None;
-            }
-        }
-        None
-    }
-
-    fn plan_play(&mut self, batch: &mut Batch, track: Track, at: f32) {
-        self.shared.handled_play.store(self.turn.play, Relaxed);
-        self.device.warm_failed = false;
-        let mixer = &mut self.mixer;
-        let preload = [&mut mixer.next, &mut mixer.warm]
-            .into_iter()
-            .find_map(|slot| slot.take_if(|p| p.at == at && p.track.url == track.url));
-        let mut open = [mixer.current.take(), mixer.previous.take()];
-        let open_source = open.iter_mut().find_map(|slot| {
-            slot.take_if(|source| {
-                !track.transcoded
-                    && source.track.url == track.url
-                    && source.net.buffer().error.is_none()
-            })
-        });
-        let mut open = open.into_iter().flatten();
-        mixer.previous = open.find(|source| source.net.buffer().len.is_some());
-        (mixer.incoming, mixer.next_error) = (None, None);
-        batch.seek = None;
-        let target = match preload {
-            Some(preload) => Preload { track, ..preload },
-            None => Preload::new(track, at),
-        };
-        batch.play = Some((target, open_source));
-        self.shared.hold_pos(at);
-    }
-
     fn open_output(&mut self, batch: &mut Batch, new_play: bool) {
         let rate = match (&batch.play, &self.mixer.current) {
             (Some((target, _)), _) => target.track.rate,
@@ -306,23 +315,21 @@ impl Engine {
         }
         match Output::open(&self.device.id, rate, &self.shared, &self.events) {
             Ok(mut output) => {
-                self.shared.heard.store(0, Relaxed);
-                self.shared.read.store(0, Relaxed);
-                self.shared.flush_to.store(0, Relaxed);
+                for a in [&self.shared.heard, &self.shared.read, &self.shared.flush_to] {
+                    a.store(0, Relaxed);
+                }
                 output.running = self.mixer.current.is_none();
-                if output.running
-                    && let Err(e) = output.stream.play()
-                {
+                if let Err(e) = output.running.then(|| output.stream.play()).transpose() {
                     self.emit(Event::Error(e.to_string()));
                 }
-                let device = &mut self.device;
-                if device.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
-                    device.waking_since.get_or_insert_with(Instant::now);
+                let d = &mut self.device;
+                if d.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
+                    d.waking_since.get_or_insert_with(Instant::now);
                 }
                 self.mixer.rate = self.shared.rate.load(Relaxed);
-                (device.output, device.idle_since, device.cleanup_due) = (Some(output), None, true);
+                (d.output, d.idle_since, d.cleanup_due) = (Some(output), None, true);
                 let resync = !new_play && batch.seek.is_none();
-                (device.written, device.rebase_pos, device.resync_source) = (0, true, resync);
+                (d.written, d.rebase_pos, d.resync_source) = (0, true, resync);
             }
             Err(_) if !new_play && (self.paused || self.mixer.current.is_none()) => {
                 self.device.warm_failed = true;
@@ -335,143 +342,82 @@ impl Engine {
         }
     }
 
-    fn start(&mut self, target: Preload, open_source: Option<Source>) {
-        let play = self.turn.play;
-        INTERRUPT.set(Some((self.turns.clone(), Turn { play, seek: NEVER })));
-        let source = match open_source {
-            Some(open) => open.with_track(target.track).moved_to(&self.io, target.at),
-            None => Preload::take(&mut Some(target), &self.io).expect("a track"),
-        };
-        self.mixer.current = source.map_err(|e| self.emit(Event::Error(e))).ok();
-        INTERRUPT.set(Some((self.turns.clone(), self.turn)));
-        if let Some(source) = self.mixer.current.as_ref()
-            && let Some(output) = self.device.output.as_ref()
-            && output.nearest_rate(source.codec.rate as u32) != self.mixer.rate
-        {
-            self.device.output = None;
-            self.device.ran_until = Some(Instant::now());
-        }
-    }
-
-    fn write(&mut self) {
-        let Some(Output { ring, .. }) = &mut self.device.output else {
-            return;
-        };
-        if !stopped()
-            && let Some(source) = self.mixer.latest()
-        {
-            if let Some(since) = self.device.waking_since.take() {
-                let secs = (WAKE_SECS - since.elapsed().as_secs_f64()).max(0.0);
-                let silence = ring.write_chunk((secs * f64::from(self.mixer.rate)) as usize * 2);
-                let silence = silence.expect("ring buffer has room");
-                self.device.written += silence.len() as u64;
-                silence.commit_all();
-            }
-            if std::mem::take(&mut self.device.rebase_pos) {
-                self.shared.set_pos(source.pos(), self.device.written);
-            }
-        }
-        let mut chunk = [0.0; CHUNK * 2];
-        while self.mixer.current.is_some() && ring.slots() >= chunk.len() && !stopped() {
-            let crossfade = self.shared.crossfade.get();
-            let (frames, event) = match self.mixer.step(&self.io, &mut chunk, crossfade) {
-                Ok(step) => step,
-                Err(_) if stopped() => break,
-                Err(e) => {
-                    self.mixer.clear();
-                    (0, Some(Event::Error(e.to_string())))
-                }
-            };
-            ring.push_entire_slice(&chunk[..frames * 2])
-                .expect("ring buffer has room");
-            self.device.written += frames as u64 * 2;
-            let (at, pos) = (self.device.written, self.mixer.latest().map(Source::pos));
-            self.marks.push_back(Mark { at, pos, event });
-        }
-    }
-
     pub fn report(&mut self) {
         let heard = self.shared.heard.load(Relaxed);
-        while self.marks.front().is_some_and(|mark| mark.at <= heard)
-            && let Some(mark) = self.marks.pop_front()
+        while self.marks.front().is_some_and(|mark| mark.0 <= heard)
+            && let Some(Mark(at, pos, event)) = self.marks.pop_front()
         {
-            let turns = self.turns.borrow();
-            if let Some(pos) = mark.pos.filter(|_| *turns == self.turn) {
-                self.shared.set_pos(pos, mark.at);
+            if let Some(pos) = pos.filter(|_| *self.turns.borrow() == self.turn) {
+                self.shared.set_pos(pos, at);
             }
-            drop(turns);
-            if let Some(event) = mark.event {
+            if let Some(event) = event {
                 if !matches!(event, Event::Error(_)) && !self.previous_is_audible() {
                     self.mixer.previous = None;
                 }
                 self.emit(event);
             }
         }
-        let next = self.marks.iter().find(|mark| mark.event.is_some());
-        let next = next.map_or(NEVER, |mark| mark.at);
+        let next = self.marks.iter().find(|m| m.2.is_some());
+        let next = next.map_or(NEVER, |m| m.0);
         self.shared.next_event.store(next, Relaxed);
     }
 
     fn wait_for_work(&mut self) {
+        let now = Instant::now();
         let playing = !self.paused && (self.mixer.current.is_some() || !self.marks.is_empty());
         let lag = self.shared.lag.load(Relaxed) as f64 / 2.0 / f64::from(self.mixer.rate.max(1));
-        let device = &mut self.device;
-        let quiet_at = || Instant::now() + Duration::from_secs_f64(lag + PAUSE_MARGIN_SECS);
-        device.quiet_at = (!playing).then(|| device.quiet_at.unwrap_or_else(quiet_at));
-        let awake_until = device.waking_since.map(|since| since + KEEP_AWAKE);
-        let needed_until = awake_until.max(device.quiet_at);
-        let needed_for = needed_until.and_then(|at| at.checked_duration_since(Instant::now()));
+        let quiet = || now + Duration::from_secs_f64(lag + PAUSE_MARGIN_SECS);
+        let d = &mut self.device;
+        d.quiet_at = (!playing).then(|| d.quiet_at.unwrap_or_else(quiet));
+        let needed_until = d.waking_since.map(|s| s + KEEP_AWAKE).max(d.quiet_at);
+        let needed_for = needed_until.and_then(|at| at.checked_duration_since(now));
         let needed = playing || needed_for.is_some();
-        if let Some(output) = device.output.as_mut().filter(|o| o.running != needed) {
+        if let Some(output) = self.device.output.as_mut().filter(|o| o.running != needed) {
             output.running = needed;
-            if !needed {
-                self.suspend();
-            } else if let Err(e) = output.stream.play() {
-                self.emit(Event::Error(e.to_string()));
+            if needed {
+                if let Err(e) = output.stream.play() {
+                    self.emit(Event::Error(e.to_string()));
+                }
+            } else {
+                use cpal::ErrorKind::{BackendError, UnsupportedOperation};
+                self.shared.suspending.store(true, Relaxed);
+                self.device.ran_until = Some(now);
+                let rate = self.mixer.rate;
+                let failed = |(r, at): (u32, Instant)| r == rate && at.elapsed() < CLOSE_AFTER;
+                let skip = self.device.pause_failed.is_some_and(failed);
+                match (!skip).then(|| output.stream.pause()) {
+                    Some(Ok(())) => self.device.pause_failed = None,
+                    res => {
+                        if let Some(Err(e)) = res
+                            && cfg!(target_os = "linux")
+                            && matches!(e.kind(), UnsupportedOperation | BackendError)
+                        {
+                            self.device.pause_failed = Some((rate, now));
+                        }
+                        self.device.close_output(false);
+                    }
+                }
+                self.shared.suspending.store(false, Relaxed);
             }
         }
-        let device = &mut self.device;
-        let idle = device.idle_since.get_or_insert_with(Instant::now).elapsed();
-        if device.output.is_some() && needed {
-            device.idle_since = None;
-            match needed_for.filter(|_| !playing) {
-                Some(time) => thread::park_timeout(time),
-                None => thread::park(),
-            }
-        } else if device.output.is_some() && idle < CLOSE_AFTER {
-            thread::park_timeout(CLOSE_AFTER - idle);
+        let d = &mut self.device;
+        let idle = d.idle_since.get_or_insert(now).elapsed();
+        let wait = if d.output.is_some() && needed {
+            d.idle_since = None;
+            needed_for.filter(|_| !playing)
+        } else if d.output.is_some() && idle < CLOSE_AFTER {
+            Some(CLOSE_AFTER - idle)
         } else {
-            device.output = None;
-            (device.idle_since, device.waking_since) = (None, None);
-            if std::mem::take(&mut device.cleanup_due) {
+            d.close_output(false);
+            if take(&mut d.cleanup_due) {
                 if !self.previous_is_audible() {
                     self.mixer.previous = None;
                 }
                 self.mixer.warm = None;
                 trim();
             }
-            thread::park();
-        }
-    }
-
-    fn suspend(&mut self) {
-        let (device, rate) = (&mut self.device, self.mixer.rate);
-        let Some(output) = &device.output else { return };
-        self.shared.suspending.store(true, Relaxed);
-        device.ran_until = Some(Instant::now());
-        let failed_before = |(r, at): (u32, Instant)| r == rate && at.elapsed() < CLOSE_AFTER;
-        if device.pause_failed.is_some_and(failed_before) {
-            device.output = None;
-        } else if let Err(e) = output.stream.pause() {
-            use cpal::ErrorKind::{BackendError, UnsupportedOperation};
-            let no_pause = matches!(e.kind(), UnsupportedOperation | BackendError);
-            if cfg!(target_os = "linux") && no_pause {
-                device.pause_failed = Some((rate, Instant::now()));
-            }
-            device.output = None;
-        } else {
-            device.pause_failed = None;
-        }
-        self.shared.suspending.store(false, Relaxed);
+            None
+        };
+        wait.map_or_else(thread::park, thread::park_timeout);
     }
 }

@@ -16,11 +16,7 @@ type Loaded<T> = (CoverId, Result<T, String>);
 type Images = Vec<Loaded<Decoded>>;
 type Wanted = Vec<(CoverId, bool)>;
 
-struct Slot {
-    used: u64,
-    image: image::Handle,
-    bytes: usize,
-}
+type Slot = (u64, image::Handle, usize);
 
 #[derive(Default)]
 struct Entry {
@@ -79,7 +75,7 @@ impl Covers {
         let id = bare(id);
         let other = || {
             let url = crop_of(id)?;
-            let mut crops = self.map.iter().filter(|(key, _)| crop_of(key) == Some(url));
+            let mut crops = self.map.iter().filter(|(k, _)| crop_of(k) == Some(url));
             crops.next().map(|(_, entry)| entry)
         };
         self.map.get(id).or_else(other)
@@ -88,7 +84,7 @@ impl Covers {
     pub(super) fn get(&self, id: &str, size: u32) -> Option<image::Handle> {
         let slots = self.entry(id)?.slots.iter().zip(SIZES);
         let images = slots.filter_map(|(slot, px)| Some((px.abs_diff(size), slot.as_ref()?)));
-        images.min_by_key(|x| x.0).map(|x| x.1.image.clone())
+        images.min_by_key(|x| x.0).map(|x| x.1.1.clone())
     }
 
     pub fn color(&self, id: &str) -> Option<Color> {
@@ -97,15 +93,15 @@ impl Covers {
 
     pub fn bytes(&self) -> usize {
         let slots = self.map.values().flat_map(|entry| &entry.slots).flatten();
-        slots.map(|slot| slot.bytes).sum()
+        slots.map(|slot| slot.2).sum()
     }
 
     pub(super) fn insert(&mut self, id: String, size: u32, (color, image, bytes): Decoded) {
         let (id, hash) = id.split_once('#').unwrap_or((&id, ""));
         if let Some(url) = crop_of(id) {
             let shown = |key: &str| self.shown.iter().any(|(id, _)| bare(id) == key);
-            let keep = |key: &str| key == id || crop_of(key) != Some(url) || shown(key);
-            self.map.retain(|key, _| keep(key));
+            self.map
+                .retain(|k, _| k == id || crop_of(k) != Some(url) || shown(k));
         }
         self.tick += 1;
         let entry = self.map.entry(id.to_string()).or_default();
@@ -116,8 +112,7 @@ impl Covers {
             (entry.slots, entry.hash, entry.color) = (Default::default(), hash.into(), None);
         }
         entry.color = color.or(entry.color);
-        let used = self.tick;
-        entry.slots[slot(size)] = Some(Box::new(Slot { used, image, bytes }));
+        entry.slots[slot(size)] = Some(Box::new((self.tick, image, bytes)));
         let mut total = self.bytes();
         if total <= COVER_CAP {
             return;
@@ -126,11 +121,11 @@ impl Covers {
         let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| shared(bare(id))).collect();
         let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
         let slots = entries.flat_map(|(_, entry)| &mut entry.slots);
-        let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.used, s))).collect();
+        let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         while total > COVER_CAP {
             let oldest = full.iter().enumerate().min_by_key(|(_, (used, _))| *used);
             let Some((at, _)) = oldest else { break };
-            total -= full.swap_remove(at).1.take().map_or(0, |slot| slot.bytes);
+            total -= full.swap_remove(at).1.take().map_or(0, |slot| slot.2);
         }
         self.map.retain(|_, e| e.slots.iter().any(Option::is_some));
     }
@@ -256,8 +251,11 @@ async fn read_covers(s: Session, wanted: Wanted) -> (Images, Wanted) {
 async fn download(s: Session, key: CoverId, shown: bool, visible: Arc<Visible>) -> (Images, bool) {
     static NET: Semaphore = Semaphore::const_new(16);
     let net = NET.acquire().await.expect("the cover semaphore is open");
-    let name = bare(&key.0);
-    let gone = shown && !visible.lock().expect("cover set").contains_key(name);
+    let gone = shown
+        && !visible
+            .lock()
+            .expect("cover set")
+            .contains_key(bare(&key.0));
     let mut offline = false;
     let raw = match gone {
         true => Err(String::new()),
@@ -367,7 +365,7 @@ impl App {
             let entry = covers.map.get_mut(name);
             let entry = entry.filter(|entry| hash.is_empty() || entry.hash == hash);
             if let Some(slot) = entry.and_then(|entry| entry.slots[slot(*size)].as_mut()) {
-                slot.used = covers.tick;
+                slot.0 = covers.tick;
                 continue;
             }
             let known = covers.map.get(name).map_or("", |entry| &entry.hash);

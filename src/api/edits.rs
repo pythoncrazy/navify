@@ -1,29 +1,27 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::pool::POOL;
-use super::{Id, Playlist, Session, Song};
+use super::{Id, Playlist, Session, Song, pooled};
 
 impl Session {
     pub async fn scrobble(&self, id: &str, submission: bool) -> Result<()> {
-        let query = json!({"id": id, "submission": submission});
-        self.act("scrobble", query).await
+        let q = json!({"id": id, "submission": submission});
+        self.act("scrobble", q).await
     }
 
     pub async fn star(&self, [artists, albums, songs]: &[Vec<Id>; 3], on: bool) -> Result<()> {
-        let method = if on { "star" } else { "unstar" };
-        let query = json!({"id": songs, "albumId": albums, "artistId": artists});
-        self.act(method, query).await
+        let q = json!({"id": songs, "albumId": albums, "artistId": artists});
+        self.act(if on { "star" } else { "unstar" }, q).await
     }
 
     pub async fn rate(&self, id: &str, rating: u8) -> Result<()> {
-        let query = json!({"id": id, "rating": rating});
-        self.act("setRating", query).await
+        let q = json!({"id": id, "rating": rating});
+        self.act("setRating", q).await
     }
 
     pub async fn playlist_create(&self, name: &str, ids: &[Id]) -> Result<Playlist> {
-        let query = json!({"name": name, "songId": ids});
-        self.get("createPlaylist", query, "/playlist").await
+        let q = json!({"name": name, "songId": ids});
+        self.get("createPlaylist", q, "/playlist").await
     }
 
     pub async fn playlist_update(
@@ -50,16 +48,15 @@ impl Session {
             false => ("getPlayQueue", "playQueue"),
         };
         let load = self.list(method, Value::Null, [key, "entry"]);
-        let (queue, songs): (_, Vec<Song>) = POOL.scope(Default::default(), load).await?;
+        let (queue, songs): (_, Vec<Song>) = pooled(load).await?;
         let id = &queue["current"];
         let current = id.as_str().map_or_else(|| id.to_string(), Into::into);
         let index = match queue["currentIndex"].as_u64() {
-            Some(index) => Some(index as usize).filter(|&i| i < songs.len()),
+            Some(i) => (i < songs.len() as u64).then_some(i as usize),
             None => songs.iter().position(|s| *s.id == *current),
         };
-        let position = queue["position"].as_u64().unwrap_or_default();
-        let (index, position) = index.map_or((0, 0), |index| (index, position));
-        Ok((songs, index, position))
+        let pos = index.map_or(0, |_| queue["position"].as_u64().unwrap_or_default());
+        Ok((songs, index.unwrap_or(0), pos))
     }
 
     pub async fn save_queue_ids<'a>(

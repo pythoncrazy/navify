@@ -1,3 +1,5 @@
+use iced::advanced::widget::operate;
+
 use super::*;
 use crate::view::dialog::{QUICK_LIST, QUICK_ROW};
 
@@ -27,10 +29,17 @@ pub(super) fn key_event(
             latin.map_or_else(|| c.to_uppercase(), |c| c.to_uppercase().collect())
         }
     };
-    let on = [mods.command(), mods.alt(), mods.shift()];
-    let held = ["C+", "Alt+", "Shift+"].into_iter().zip(on);
-    let held = held.filter(|x| x.1).map(|x| x.0);
-    let combo = held.chain([&*name]).collect::<String>();
+    let flags = [
+        ("C+", mods.command()),
+        ("Alt+", mods.alt()),
+        ("Shift+", mods.shift()),
+    ];
+    let combo: String = flags
+        .into_iter()
+        .filter(|x| x.1)
+        .map(|x| x.0)
+        .chain([&*name])
+        .collect();
     let alt = mods.alt() && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
     match status {
         _ if PICKED.swap(false, Relaxed) => None,
@@ -90,10 +99,13 @@ impl App {
         });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
-        let message = match (action, key) {
-            (Some(KeyAction { message, .. }), _) => {
+        match (action, key) {
+            (Some(action), _) => {
                 self.menu = None;
-                message()
+                const REPEATS: &str =
+                    "close prev next seek_back seek_fwd vol_up vol_down back forward";
+                let repeats = REPEATS.split(' ').any(|id| id == action.id);
+                (repeats || !repeat).then(|| (action.run)(self)).flatten()
             }
             (_, "ArrowUp" | "ArrowDown") if self.search.quick.is_some() => {
                 let (rows, at) = crate::pages::quick(self);
@@ -102,71 +114,24 @@ impl App {
                 self.search.quick_pick = rows.get(at).map(|found| (found.kind, found.id.into()));
                 let top = iced::Point::new(0.0, at as f32 * QUICK_ROW);
                 let row = iced::Rectangle::new(top, iced::Size::new(0.0, QUICK_ROW));
-                let reveal = Focus::reveal(QUICK_LIST, row);
-                return Some(iced::advanced::widget::operate(reveal));
+                Some(operate(Focus::reveal(QUICK_LIST, row)))
             }
-            (_, "Tab") => return Some(self.focus_move(combo.contains("Shift+"))),
+            (_, "Tab") => Some(self.focus_move(combo.contains("Shift+"))),
             (_, "ArrowUp" | "ArrowDown") if open => {
-                let mut mods = Modifiers::empty();
-                mods.set(Modifiers::SHIFT, combo.contains("Shift+"));
-                Message::Arrow(key == "ArrowUp", mods)
+                let mods = either(
+                    combo.contains("Shift+"),
+                    Modifiers::SHIFT,
+                    Modifiers::empty(),
+                );
+                self.move_selection(key == "ArrowUp", mods)
             }
-            (_, "Enter") if no_layer => {
+            (_, "Enter") if no_layer && !repeat => {
                 let (key, row) = self.selection.at.clone()?;
-                Message::PlayAt(key, row)
+                self.handle(Message::PlayAt(key, row))
             }
-            (_, "Delete" | "Backspace") if no_layer => task(App::delete_selected),
-            _ => return None,
-        };
-        use Message as M;
-        let repeats = matches!(message, M::Step(..) | M::Arrow(..) | M::Prev | M::Next(_));
-        let repeats = repeats || matches!(message, M::Back | M::Forward | M::CloseWindow);
-        (repeats || !repeat).then(|| self.handle(message)).flatten()
-    }
-
-    fn open_quick_search(&mut self) -> Effect {
-        (self.menu, self.modal) = (None, Some((Arc::from(""), modal::QUICK)));
-        (self.search.quick, self.search.quick_pick) = (Some(String::new()), None);
-        batch![op::focus("layer"), self.request("home", 0)]
-    }
-
-    fn focus_search(&mut self) -> Effect {
-        let route = either(self.route.starts_with("search"), &*self.route, "search");
-        let focus = op::focus("search").chain(op::select_all("search"));
-        batch![self.nav(route.into()), focus]
-    }
-
-    fn focus_filter(&mut self) -> Effect {
-        let id = match self.route.as_str() {
-            "settings" => "setfind",
-            route if route.starts_with("playlist:") => "plfind",
-            _ => return None,
-        };
-        self.search.page.get_or_insert_default();
-        let height = self.scroll().1;
-        self.scrolls.insert(self.route.clone(), (0.0, height));
-        batch![self.set_full(false), self.scroll_to(0.0), op::focus(id)]
-    }
-
-    fn focus_library(&mut self) -> Effect {
-        let collapsed = std::mem::replace(&mut self.cfg.settings.lib_collapsed, false);
-        if self.library_is_narrow() {
-            self.cfg.settings.lib_collapsed = collapsed;
-            return None;
+            (_, "Delete" | "Backspace") if no_layer && !repeat => self.delete_selected(),
+            _ => None,
         }
-        self.search.library.get_or_insert_default();
-        batch![self.set_full(false), op::focus("libfind")]
-    }
-
-    fn toggle_shortcuts(&mut self) {
-        let open = matches!(self.modal, Some((_, modal::SHORTCUTS)));
-        self.modal = (!open).then(|| (Arc::from(""), modal::SHORTCUTS));
-    }
-
-    fn like_current(&mut self) -> Effect {
-        let song = self.current_song().filter(|s| s.url.is_empty())?;
-        let like = !self.star_state(SONG, &song.id).unwrap_or(song.starred);
-        self.set_starred(SONG, vec![song.id.clone()], like)
     }
 }
 
@@ -174,7 +139,7 @@ pub struct KeyAction {
     pub id: &'static str,
     pub label: &'static str,
     pub combo: &'static str,
-    pub message: fn() -> Message,
+    run: fn(&mut App) -> Effect,
 }
 
 impl KeyAction {
@@ -188,41 +153,74 @@ pub const KEY_GROUPS: [(&str, usize); 4] =
     crate::theme::pairs! { "Basic" => 11, "Playback" => 10, "Navigation" => 4, "Layout" => 3 };
 
 macro_rules! keys {
-    ($($id:literal, $label:literal, $combo:literal => $message:expr;)+) => {
+    ($($id:literal, $label:literal, $combo:literal => |$a:ident| $run:expr;)+) => {
         pub const KEYS: [KeyAction; 28] =
-            [$(KeyAction { id: $id, label: $label, combo: $combo, message: || $message }),+];
+            [$(KeyAction { id: $id, label: $label, combo: $combo, run: |$a| $run }),+];
     };
 }
 
 keys! {
-    "new_playlist", "Create new playlist", "C+N" => Message::CreatePlaylist(String::new(), Vec::new());
-    "quick", "Quick search", "C+K" => task(App::open_quick_search);
-    "search", "Search", "C+L" => task(App::focus_search);
-    "select_all", "Select all", "C+A" => task(App::select_all);
-    "filter", "Filter", "C+F" => task(App::focus_filter);
-    "library_search", "Search in Your Library", "C+Alt+F" => task(App::focus_library);
-    "settings", "Settings", "C+," => Message::Nav("settings".into());
-    "shortcuts", "Keyboard shortcuts", "C+/" => act(App::toggle_shortcuts);
-    "close", "Close the window", "C+W" => Message::CloseWindow;
-    "quit", "Quit", "C+Q" => Message::Close;
-    "log_out", "Log out", "Alt+Shift+F6" => Message::LogOut;
-    "toggle", "Play or pause", "Space" => Message::Toggle;
-    "like", "Like the current song", "Alt+Shift+B" => task(App::like_current);
-    "shuffle", "Shuffle", "C+S" => Message::Shuffle;
-    "repeat", "Repeat", "C+R" => act(App::repeat);
-    "prev", "Previous track", "C+ArrowLeft" => Message::Prev;
-    "next", "Next track", "C+ArrowRight" => Message::Next(true);
-    "seek_back", "Seek backward", "Shift+ArrowLeft" => Message::Step(false, -1.0);
-    "seek_fwd", "Seek forward", "Shift+ArrowRight" => Message::Step(false, 1.0);
-    "vol_up", "Volume up", "C+ArrowUp" => Message::Step(true, 1.0);
-    "vol_down", "Volume down", "C+ArrowDown" => Message::Step(true, -1.0);
-    "home", "Home", "Alt+Shift+H" => Message::Nav("home".into());
-    "back", "Go back", "Alt+ArrowLeft" => Message::Back;
-    "forward", "Go forward", "Alt+ArrowRight" => Message::Forward;
-    "liked", "Liked Songs", "Alt+Shift+S" => Message::Nav("liked".into());
-    "library", "Collapse Your Library", "Alt+Shift+L" => act(App::lib_collapse);
-    "now_playing", "Now playing view", "Alt+Shift+J" => Message::Panel(panel::PLAYING);
-    "queue", "Queue", "Alt+Shift+Q" => Message::Panel(panel::QUEUE);
+    "new_playlist", "Create new playlist", "C+N" => |a| a.create_playlist(String::new(), Vec::new());
+    "quick", "Quick search", "C+K" => |a| {
+        a.modal = Some((Arc::from(""), modal::QUICK));
+        (a.search.quick, a.search.quick_pick) = (Some(String::new()), None);
+        batch![op::focus("layer"), a.request("home", 0)]
+    };
+    "search", "Search", "C+L" => |a| {
+        let route = either(a.route.starts_with("search"), &*a.route, "search");
+        batch![a.nav(route.into()), op::focus("search").chain(op::select_all("search"))]
+    };
+    "select_all", "Select all", "C+A" => |a| a.select_all();
+    "filter", "Filter", "C+F" => |a| {
+        let id = match a.route.as_str() {
+            "settings" => "setfind",
+            route if route.starts_with("playlist:") => "plfind",
+            _ => return None,
+        };
+        a.search.page.get_or_insert_default();
+        let height = a.scroll().1;
+        a.scrolls.insert(a.route.clone(), (0.0, height));
+        batch![a.set_full(false), a.scroll_to(0.0), op::focus(id)]
+    };
+    "library_search", "Search in Your Library", "C+Alt+F" => |a| {
+        let collapsed = std::mem::replace(&mut a.cfg.settings.lib_collapsed, false);
+        if a.library_is_narrow() {
+            a.cfg.settings.lib_collapsed = collapsed;
+            return None;
+        }
+        a.search.library.get_or_insert_default();
+        batch![a.set_full(false), op::focus("libfind")]
+    };
+    "settings", "Settings", "C+," => |a| a.nav("settings".into());
+    "shortcuts", "Keyboard shortcuts", "C+/" => |a| {
+        let open = matches!(a.modal, Some((_, modal::SHORTCUTS)));
+        a.modal = (!open).then(|| (Arc::from(""), modal::SHORTCUTS));
+        None
+    };
+    "close", "Close the window", "C+W" => |a| a.close_window();
+    "quit", "Quit", "C+Q" => |a| a.quit();
+    "log_out", "Log out", "Alt+Shift+F6" => |a| a.log_out();
+    "toggle", "Play or pause", "Space" => |a| a.toggle();
+    "like", "Like the current song", "Alt+Shift+B" => |a| {
+        let song = a.current_song().filter(|s| s.url.is_empty())?;
+        let like = !a.star_state(SONG, &song.id).unwrap_or(song.starred);
+        a.set_starred(SONG, vec![song.id.clone()], like)
+    };
+    "shuffle", "Shuffle", "C+S" => |a| a.toggle_shuffle();
+    "repeat", "Repeat", "C+R" => |a| { a.repeat(); None };
+    "prev", "Previous track", "C+ArrowLeft" => |a| a.handle(Message::Prev);
+    "next", "Next track", "C+ArrowRight" => |a| a.handle(Message::Next(true));
+    "seek_back", "Seek backward", "Shift+ArrowLeft" => |a| a.handle(Message::Step(false, -1.0));
+    "seek_fwd", "Seek forward", "Shift+ArrowRight" => |a| a.handle(Message::Step(false, 1.0));
+    "vol_up", "Volume up", "C+ArrowUp" => |a| a.handle(Message::Step(true, 1.0));
+    "vol_down", "Volume down", "C+ArrowDown" => |a| a.handle(Message::Step(true, -1.0));
+    "home", "Home", "Alt+Shift+H" => |a| a.nav("home".into());
+    "back", "Go back", "Alt+ArrowLeft" => |a| a.handle(Message::Back);
+    "forward", "Go forward", "Alt+ArrowRight" => |a| a.handle(Message::Forward);
+    "liked", "Liked Songs", "Alt+Shift+S" => |a| a.nav("liked".into());
+    "library", "Collapse Your Library", "Alt+Shift+L" => |a| { a.lib_collapse(); None };
+    "now_playing", "Now playing view", "Alt+Shift+J" => |a| a.handle(Message::Panel(panel::PLAYING));
+    "queue", "Queue", "Alt+Shift+Q" => |a| a.handle(Message::Panel(panel::QUEUE));
 }
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);

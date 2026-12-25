@@ -66,11 +66,14 @@ impl App {
                 Err(e) => eprintln!("The tray icon is not available. {e}"),
             }
         }
-        let no_media = self.media.is_none();
-        let media = no_media.then(|| self.media_init(hwnd)).flatten();
+        let media = self
+            .media
+            .is_none()
+            .then(|| self.media_init(hwnd))
+            .flatten();
         let settings = &self.cfg.settings;
         let want_tray = settings.tray || settings.min_tray;
-        let max = (!minimize).then(|| self.maximize(id)).flatten();
+        let max = (!minimize && settings.maximized).then(|| window::maximize(id, true));
         let minimize = minimize.then(|| {
             #[cfg(target_os = "linux")]
             if spawned && self.tray.is_some() && want_tray {
@@ -93,6 +96,15 @@ impl App {
         Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
     }
 
+    pub(super) fn minimized(&mut self, id: window::Id) -> Effect {
+        if self.window.id != Some(id) {
+            return None;
+        }
+        self.hidden = true;
+        let to_tray = self.cfg.settings.min_tray && self.tray_host;
+        to_tray.then(|| self.hide()).flatten()
+    }
+
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
         use window::Event as E;
         match event {
@@ -102,9 +114,9 @@ impl App {
                 (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
                 let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
-                let minimized =
-                    move |on| either(on == Some(true), Message::Minimized(id), Message::Noop);
-                return Some(check.map(minimized));
+                let hide = task(move |a| a.minimized(id));
+                let m = move |on| either(on == Some(true), hide.clone(), Message::Noop);
+                return Some(check.map(m));
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } => {
@@ -228,15 +240,12 @@ impl App {
         let Some(id) = self.window.id else {
             return self.open(false);
         };
+        let max = self.cfg.settings.maximized;
+        let max = max.then(|| window::maximize(id, true));
         Task::batch((self.window.stays && !self.full).then(|| set_mode(id, Mode::Windowed)))
             .chain(window::minimize(id, false))
-            .chain(Task::batch(self.maximize(id)))
+            .chain(Task::batch(max))
             .chain(window::gain_focus(id))
-    }
-
-    fn maximize(&self, id: window::Id) -> Effect {
-        let on = self.cfg.settings.maximized;
-        on.then(|| window::maximize(id, true))
     }
 
     pub(super) fn close_window(&mut self) -> Effect {

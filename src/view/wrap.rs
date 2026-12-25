@@ -76,15 +76,13 @@ impl State {
             Event::Mouse(CursorMoved { .. } | ButtonPressed(_) | ButtonReleased(_)) => {}
             Event::Window(RedrawRequested(now)) => {
                 let old = std::mem::replace(&mut self.scroll_y, scroll_y);
-                if (scroll_y - old).abs() > 1e-3 {
-                    let due = *now + Duration::from_millis(80);
-                    self.due = Some(due);
-                    shell.request_redraw_at(due);
-                    return std::mem::replace(&mut self.scrolls, true);
+                let moved = (scroll_y - old).abs() > 1e-3;
+                if moved {
+                    self.due = Some(*now + Duration::from_millis(80));
                 }
                 if let Some(due) = self.due.filter(|due| due > now) {
                     shell.request_redraw_at(due);
-                    return true;
+                    return !moved || std::mem::replace(&mut self.scrolls, true);
                 }
             }
             _ => return false,
@@ -117,11 +115,13 @@ impl State {
     }
 }
 
-struct Flat<'a>(&'a mut dyn Clipboard);
+struct Flat<'a>(&'a mut dyn Clipboard, bool);
 
 impl Clipboard for Flat<'_> {
     fn read(&self, kind: Kind) -> Option<String> {
-        Some(self.0.read(kind)?.replace(PARAGRAPHS, " "))
+        let text = self.0.read(kind)?;
+        let flat = self.1.then(|| text.replace(PARAGRAPHS, " "));
+        Some(flat.unwrap_or(text))
     }
     fn write(&mut self, kind: Kind, contents: String) {
         self.0.write(kind, contents);
@@ -139,19 +139,17 @@ fn fill(renderer: &mut Renderer, bounds: Rectangle, border: Border, color: Color
 }
 
 fn draw_bands(renderer: &mut Renderer, stops: &[(f32, Color)], area: Rectangle, view: &Rectangle) {
-    let color_at = |at: f32| {
+    let count = (area.height / 4.0).ceil().max(1.0);
+    let edge = |n: f32| (area.y + area.height * n / count).round();
+    for n in (0..count as usize).map(|n| n as f32) {
+        let at = (n + 0.5) / count;
         let end = stops.iter().position(|s| s.0 >= at);
         let end = end.unwrap_or(stops.len() - 1);
         let ((from, a), (to, b)) = (stops[end.saturating_sub(1)], stops[end]);
         let part = (at - from) / (to - from);
         let part = either(part.is_nan(), 1.0, part.clamp(0.0, 1.0));
         let mix = |a: f32, b: f32| a + (b - a) * part;
-        Color::from_rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
-    };
-    let count = (area.height / 4.0).ceil().max(1.0);
-    let edge = |n: f32| (area.y + area.height * n / count).round();
-    for n in (0..count as usize).map(|n| n as f32) {
-        let color = color_at((n + 0.5) / count);
+        let color = Color::from_rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a));
         let size = Size::new(area.width, edge(n + 1.0) - edge(n));
         let bounds = Rectangle::new(Point::new(area.x, edge(n)), size);
         if bounds.intersects(view) && color.a > 0.0 {
@@ -187,93 +185,6 @@ fn draw_scrub(renderer: &mut Renderer, bounds: Rectangle, x: f32, position: f32,
         fill(renderer, area, border::rounded(4), CHIP);
         renderer.fill_text(label, area.center(), TEXT, area);
     });
-}
-
-impl Wrap<'_> {
-    fn animate(
-        &mut self,
-        tree: &mut Tree,
-        frame: Option<Instant>,
-        bounds: Rectangle,
-        cursor: Cursor,
-        renderer: &Renderer,
-        shell: &mut Shell,
-    ) {
-        let limits = Limits::new(bounds.size(), bounds.size());
-        let state = tree.state.downcast_mut::<State>();
-        match (&mut self.mode, frame) {
-            (Mode::Live(clock, build, true, shown), Some(now)) => {
-                let position = clock();
-                let wait = position.floor() + 1.15 - position;
-                shell.request_redraw_at(now + Duration::from_secs_f32(wait));
-                if position.floor() != shown.floor() {
-                    *shown = position;
-                    self.content = build(*shown);
-                    tree.diff_children(std::slice::from_ref(&self.content));
-                    self.layout(tree, renderer, &limits);
-                }
-            }
-            (Mode::Scrub(..), _) => {
-                let hovered = cursor.position_over(bounds);
-                if std::mem::replace(&mut state.hovered, hovered) != hovered {
-                    shell.request_redraw();
-                }
-            }
-            (Mode::Rise(_, shown), _) => {
-                let goal = f32::from(*shown || cursor.is_over(bounds));
-                match frame {
-                    _ if state.risen == goal => state.last_frame = None,
-                    None => shell.request_redraw(),
-                    Some(now) => {
-                        let was_hidden = state.risen == 0.0;
-                        let step = state.last_frame.map_or(FRAME, |last| now - last);
-                        let step = step.as_secs_f32() / RISE_SECS;
-                        state.risen += (goal - state.risen).clamp(-step, step);
-                        if state.risen != goal {
-                            state.last_frame = Some(now);
-                            shell.request_redraw_at(now + FRAME);
-                        } else {
-                            state.last_frame = None;
-                        }
-                        if was_hidden {
-                            shell.invalidate_layout();
-                            shell.request_redraw();
-                        } else if state.risen == 0.0 {
-                            self.content = iced::widget::Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .into();
-                            tree.diff_children(std::slice::from_ref(&self.content));
-                        } else {
-                            self.layout(tree, renderer, &limits);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn typed_text_only(event: &Event) -> Event {
-    let mut event = event.clone();
-    if let Event::Keyboard(KeyPressed {
-        key,
-        modifiers,
-        text,
-        ..
-    }) = &mut event
-    {
-        let held = modifiers.command() != modifiers.alt();
-        let shortcut = held && !(cfg!(target_os = "macos") && modifiers.alt());
-        if matches!(key, Key::Character(_)) && shortcut {
-            *text = None;
-        }
-        if let Some(typed) = text.as_mut().filter(|typed| typed.contains(PARAGRAPHS)) {
-            *typed = typed.replace(PARAGRAPHS, " ").into();
-        }
-    }
-    event
 }
 
 impl Widget<Message, Theme, Renderer> for Wrap<'_> {
@@ -437,37 +348,95 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         };
         let hidden_rise =
             matches!(self.mode, Mode::Rise(..)) && tree.state.downcast_ref::<State>().risen == 0.0;
-        self.animate(tree, frame, bounds, cursor, renderer, shell);
+        let limits = Limits::new(bounds.size(), bounds.size());
         let state = tree.state.downcast_mut::<State>();
-        if let Mode::Root(smooth, lyric_line, load_covers) = &mut self.mode {
-            if frame.is_some() && std::mem::take(load_covers) {
-                shell.publish(task(App::show_covers));
+        match (&mut self.mode, frame) {
+            (Mode::Live(clock, build, true, shown), Some(now)) => {
+                let pos = clock();
+                shell.request_redraw_at(now + Duration::from_secs_f32(pos.floor() + 1.15 - pos));
+                if pos.floor() != shown.floor() {
+                    *shown = pos;
+                    self.content = build(*shown);
+                    tree.diff_children(std::slice::from_ref(&self.content));
+                    self.layout(tree, renderer, &limits);
+                }
             }
-            let mut flat = Flat(clipboard);
-            let child = Child {
-                widget: self.content.as_widget_mut(),
-                tree: &mut tree.children[0],
-                layout,
-                renderer,
-                clipboard: &mut flat,
-                view,
-            };
-            let glide = state.glide.get_or_insert_with(Default::default);
-            (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
-            glide.update(child, &typed_text_only(event), cursor, shell);
-            return;
+            (Mode::Scrub(..), _) => {
+                let hovered = cursor.position_over(bounds);
+                if std::mem::replace(&mut state.hovered, hovered) != hovered {
+                    shell.request_redraw();
+                }
+            }
+            (Mode::Rise(_, shown), _) => {
+                let goal = f32::from(*shown || cursor.is_over(bounds));
+                match frame {
+                    _ if state.risen == goal => state.last_frame = None,
+                    None => shell.request_redraw(),
+                    Some(now) => {
+                        let was_hidden = state.risen == 0.0;
+                        let step = state.last_frame.map_or(FRAME, |last| now - last);
+                        let step = step.as_secs_f32() / RISE_SECS;
+                        state.risen += (goal - state.risen).clamp(-step, step);
+                        if state.risen != goal {
+                            state.last_frame = Some(now);
+                            shell.request_redraw_at(now + FRAME);
+                        } else {
+                            state.last_frame = None;
+                        }
+                        if was_hidden {
+                            shell.invalidate_layout();
+                            shell.request_redraw();
+                        } else if state.risen == 0.0 {
+                            self.content = iced::widget::Space::new()
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .into();
+                            tree.diff_children(std::slice::from_ref(&self.content));
+                        } else {
+                            self.layout(tree, renderer, &limits);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
+        let mut flat = Flat(clipboard, matches!(self.mode, Mode::Root(..)));
         let mut child = Child {
             widget: self.content.as_widget_mut(),
             tree: &mut tree.children[0],
             layout,
             renderer,
-            clipboard,
+            clipboard: &mut flat,
             view,
         };
+        let state = tree.state.downcast_mut::<State>();
         match &mut self.mode {
-            Mode::Root(..) => unreachable!(),
             Mode::Rise(..) if hidden_rise || state.risen == 0.0 => {}
+            Mode::Root(smooth, lyric_line, load_covers) => {
+                if frame.is_some() && std::mem::take(load_covers) {
+                    shell.publish(task(App::show_covers));
+                }
+                let mut event = event.clone();
+                if let Event::Keyboard(KeyPressed {
+                    key,
+                    modifiers: m,
+                    text,
+                    ..
+                }) = &mut event
+                {
+                    let held = m.command() != m.alt();
+                    let shortcut = held && !(cfg!(target_os = "macos") && m.alt());
+                    if matches!(key, Key::Character(_)) && shortcut {
+                        *text = None;
+                    }
+                    if let Some(typed) = text.as_mut().filter(|t| t.contains(PARAGRAPHS)) {
+                        *typed = typed.replace(PARAGRAPHS, " ").into();
+                    }
+                }
+                let glide = state.glide.get_or_insert_with(Default::default);
+                (glide.smooth, glide.wanted) = (*smooth, *lyric_line);
+                glide.update(child, &event, cursor, shell);
+            }
             Mode::Pane => {
                 if state.hold(event, view.y, shell) {
                     return;

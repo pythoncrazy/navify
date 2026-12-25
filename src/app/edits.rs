@@ -7,6 +7,7 @@ use super::*;
 const RATINGS: usize = 3;
 
 type ItemKey = (usize, Id);
+pub(super) type ItemEdit = (usize, Option<u8>, watch::Receiver<()>);
 
 #[derive(Default)]
 pub(crate) struct Edits {
@@ -18,12 +19,6 @@ pub(crate) struct Edits {
     pub(super) items: HashMap<ItemKey, ItemEdit>,
     pub(super) playlists: HashMap<String, PlaylistEdit>,
     pub(super) playlist_steps: usize,
-}
-
-pub(super) struct ItemEdit {
-    count: usize,
-    saved: Option<u8>,
-    last: watch::Receiver<()>,
 }
 
 fn star_rows<T>(
@@ -190,15 +185,11 @@ impl App {
         let mut earlier = Vec::new();
         for (key, was) in &items {
             let entry = self.edits.items.entry(key.clone());
-            let edit = entry.or_insert_with(|| ItemEdit {
-                count: 0,
-                saved: *was,
-                last: last.clone(),
-            });
-            if edit.count > 0 {
-                earlier.push(replace(&mut edit.last, last.clone()));
+            let edit = entry.or_insert_with(|| (0, *was, last.clone()));
+            if edit.0 > 0 {
+                earlier.push(replace(&mut edit.2, last.clone()));
             }
-            edit.count += 1;
+            edit.0 += 1;
         }
         let send = |s| {
             let send = send(s);
@@ -214,10 +205,10 @@ impl App {
             let mut back = Vec::new();
             for (key, _) in items {
                 let edit = a.edits.items.get_mut(&key).expect("a pending item");
-                edit.count -= 1;
-                edit.saved = either(result.is_ok(), Some(to), edit.saved);
-                let saved = edit.saved;
-                if edit.count == 0 {
+                edit.0 -= 1;
+                edit.1 = either(result.is_ok(), Some(to), edit.1);
+                let saved = edit.1;
+                if edit.0 == 0 {
                     a.edits.items.remove(&key);
                     back.extend((saved != Some(to)).then_some((key, saved)));
                 }

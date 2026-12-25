@@ -8,37 +8,28 @@ use crate::view::dialog::QUICK_LIST;
 
 impl App {
     pub(crate) fn open_menu(&mut self, kind: MenuKind) -> Effect {
-        let (cursor_x, cursor_y) = cursor();
+        let (cx, cy) = cursor();
         let (x, y) = match kind {
             MenuKind::Create if self.library_is_narrow() => (64.0, 128.0),
             MenuKind::Create => (self.library_width() - 108.0, 123.0),
             MenuKind::User => (self.view_size().0 - 10.0, 65.0),
             MenuKind::View => {
                 let right = self.library_width() + (self.pane_w() + self.main_w()) / 2.0;
-                (right - 148.0, cursor_y + 24.0)
+                (right - 148.0, cy + 24.0)
             }
-            MenuKind::Disc => (crate::pages::disc_x(self), cursor_y + 24.0),
-            MenuKind::LibSort => (self.library_width() - 220.0, cursor_y + 24.0),
-            _ => (cursor_x, cursor_y + 8.0),
+            MenuKind::Disc => (crate::pages::disc_x(self), cy + 24.0),
+            MenuKind::LibSort => (self.library_width() - 220.0, cy + 24.0),
+            _ => (cx, cy + 8.0),
         };
+        let dy = y - cy;
         self.menu = Some(Menu {
             x,
             y,
-            dy: y - cursor_y,
+            dy,
             kind,
             ..Default::default()
         });
         None
-    }
-
-    pub(super) fn open_menu_below(&mut self, open: Message, dx: f32, dy: f32) -> Effect {
-        let task = self.handle(open);
-        let anchor = *ANCHOR.lock().expect("the anchor lock");
-        if let Some(menu) = &mut self.menu {
-            (menu.x, menu.y) = (anchor.x + dx, anchor.y + anchor.height + dy);
-            (menu.dx, menu.dy) = (anchor.width - 2.0 * dx, anchor.height / 2.0 + dy);
-        }
-        task
     }
 
     pub(crate) fn open_account(&mut self) -> Task<Message> {
@@ -49,8 +40,8 @@ impl App {
             "macos" => ("open", &[]),
             _ => ("xdg-open", &[]),
         };
-        let mut command = std::process::Command::new(command);
-        match command.args(args).arg(url).spawn() {
+        let mut cmd = std::process::Command::new(command);
+        match cmd.args(args).arg(url).spawn() {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => return self.toast(&format!("Could not open the browser. {error}")),
         }
@@ -80,11 +71,11 @@ impl App {
                     return Some(self.toast("The playlist is not available."));
                 };
                 if kind == modal::EDIT {
-                    let comment = text_editor::Content::with_text(&p.comment);
-                    (self.form.name, self.form.public) = (p.name.clone(), p.public);
-                    self.form.description = Some(comment);
+                    let desc = text_editor::Content::with_text(&p.comment);
+                    (self.form.name, self.form.public, self.form.description) =
+                        (p.name.clone(), p.public, Some(desc));
                 }
-                Some(focus_modal().chain(op::select_all("layer")))
+                Some(Focus::modal().chain(op::select_all("layer")))
             }
         };
         self.modal = Some((id, kind));
@@ -108,41 +99,30 @@ impl App {
 
     pub(super) fn focus_move(&self, back: bool) -> Task<Message> {
         let layer = self.modal.is_some() || self.menu.is_some();
-        match back {
-            true => focus_by(layer, |at, count| (at.unwrap_or(0) + count - 1) % count),
-            false => focus_by(layer, |at, count| at.map_or(0, |i| (i + 1) % count)),
-        }
+        operate(Focus::Pick(layer, back.into(), 0, None))
     }
 }
 
-type Pick = fn(Option<usize>, usize) -> usize;
-
 pub(super) const EDGE: f32 = 120.0;
 
-#[derive(Default)]
-pub(super) struct Focus {
-    layer: bool,
-    pick: Option<Pick>,
-    count: usize,
-    target: Option<usize>,
-    row: Option<Rectangle>,
-    lyric: Option<usize>,
-    list: Option<&'static str>,
-    moved: Option<(f32, f32)>,
+pub(super) enum Focus {
+    Pick(bool, u8, usize, Option<usize>),
+    Set(bool, usize, Option<Rectangle>),
+    Lyric(usize, Option<Rectangle>),
+    Reveal(&'static str, Rectangle, Option<(f32, f32)>),
 }
 
 impl Focus {
     pub(super) fn reveal(list: &'static str, row: Rectangle) -> Self {
-        let mut focus = Self::default();
-        (focus.list, focus.row) = (Some(list), Some(row));
-        focus
+        Self::Reveal(list, row, None)
     }
 
     pub(super) fn lyric(n: usize) -> Task<Message> {
-        operate(Self {
-            lyric: Some(n),
-            ..Self::default()
-        })
+        operate(Self::Lyric(n, None))
+    }
+
+    pub(super) fn modal() -> Task<Message> {
+        operate(Self::Pick(true, 2, 0, None))
     }
 }
 
@@ -151,14 +131,14 @@ impl Operation<Message> for Focus {
         f(self);
     }
 
-    fn container(&mut self, id: Option<&WidgetId>, mut bounds: Rectangle) {
-        if self.lyric.is_some() && id == Some(&crate::pages::LYRIC_ROW.into()) {
-            if self.lyric == Some(self.count) && self.row.is_none() {
-                bounds.y -= EDGE;
-                bounds.height += EDGE;
-                self.row = Some(bounds);
+    fn container(&mut self, id: Option<&WidgetId>, mut b: Rectangle) {
+        let Self::Lyric(left, row) = self else { return };
+        if id == Some(&crate::pages::LYRIC_ROW.into()) {
+            if *left == 0 && row.is_none() {
+                (b.y, b.height) = (b.y - EDGE, b.height + EDGE);
+                *row = Some(b);
             }
-            self.count += 1;
+            *left = left.saturating_sub(1);
         }
     }
 
@@ -170,67 +150,63 @@ impl Operation<Message> for Focus {
         at: iced::Vector,
         state: &mut dyn Scrollable,
     ) {
-        let (Some(list), Some(row)) = (self.list, self.row) else {
+        let Self::Reveal(list, row, moved) = self else {
             return;
         };
-        let in_list = list == QUICK_LIST;
-        if id == Some(&list.into()) && (in_list || content.contains(row.center())) {
-            let top = row.y - either(in_list, 0.0, content.y);
+        let quick = *list == QUICK_LIST;
+        if id == Some(&WidgetId::from(*list)) && (quick || content.contains(row.center())) {
+            let top = row.y - either(quick, 0.0, content.y);
             let y = at.y.min(top).max(top + row.height - view.height);
             state.scroll_to(AbsoluteOffset {
                 x: None,
                 y: Some(y),
             });
-            self.moved = (y != at.y).then_some((y, view.height));
+            *moved = (y != at.y).then_some((y, view.height));
         }
     }
 
-    fn focusable(&mut self, id: Option<&WidgetId>, bounds: Rectangle, state: &mut dyn Focusable) {
-        if self.lyric.is_some() || self.list.is_some() {
-            return;
-        }
-        let included = !self.layer || id == Some(&"layer".into());
-        let target = included && self.target == Some(self.count);
-        match self.pick {
-            Some(_) if included && state.is_focused() => self.target = Some(self.count),
-            Some(_) => {}
-            None if target => {
-                state.focus();
-                self.row = Some(bounds);
+    fn focusable(&mut self, id: Option<&WidgetId>, b: Rectangle, state: &mut dyn Focusable) {
+        let on = |layer: bool| !layer || id == Some(&"layer".into());
+        match self {
+            Self::Pick(layer, _, count, at) if on(*layer) => {
+                *at = state.is_focused().then_some(*count).or(*at);
+                *count += 1;
             }
-            None => state.unfocus(),
+            Self::Set(layer, left, row) => {
+                let hit = on(*layer);
+                if hit && *left == 0 && row.is_none() {
+                    state.focus();
+                    *row = Some(b);
+                } else {
+                    state.unfocus();
+                }
+                *left = left.saturating_sub(usize::from(hit));
+            }
+            _ => {}
         }
-        self.count += usize::from(included);
     }
 
     fn finish(&self) -> Outcome<Message> {
-        match (self.list, self.pick, self.row) {
-            (Some(crate::view::SCROLL), _, _) if let Some((y, height)) = self.moved => {
-                Outcome::Some(task(move |a| {
-                    a.at.set(y);
-                    a.scrolled(y, height)
-                }))
-            }
-            (None, Some(pick), _) if self.count > 0 => Outcome::Chain(Box::new(Focus {
-                layer: self.layer,
-                target: Some(pick(self.target, self.count)),
-                ..Focus::default()
+        match self {
+            &Self::Reveal(crate::view::SCROLL, _, Some((y, h))) => Outcome::Some(task(move |a| {
+                a.at.set(y);
+                a.scrolled(y, h)
             })),
-            (None, None, Some(row)) => {
-                let list = either(self.layer, crate::view::LAYER_SCROLL, crate::view::SCROLL);
-                Outcome::Chain(Box::new(Focus::reveal(list, row)))
+            &Self::Pick(layer, mode, n, at) if n > 0 => {
+                let next = match mode {
+                    0 => at.map_or(0, |i| (i + 1) % n),
+                    1 => (at.unwrap_or(0) + n - 1) % n,
+                    _ => n.min(2) - 1,
+                };
+                Outcome::Chain(Box::new(Self::Set(layer, next, None)))
+            }
+            &Self::Set(true, _, Some(row)) => {
+                Outcome::Chain(Box::new(Self::reveal(crate::view::LAYER_SCROLL, row)))
+            }
+            &Self::Set(false, _, Some(row)) | &Self::Lyric(_, Some(row)) => {
+                Outcome::Chain(Box::new(Self::reveal(crate::view::SCROLL, row)))
             }
             _ => Outcome::None,
         }
     }
-}
-
-pub(super) fn focus_modal() -> Task<Message> {
-    focus_by(true, |_, count| count.min(2) - 1)
-}
-
-fn focus_by(layer: bool, pick: Pick) -> Task<Message> {
-    let mut focus = Focus::default();
-    (focus.layer, focus.pick) = (layer, Some(pick));
-    operate(focus)
 }

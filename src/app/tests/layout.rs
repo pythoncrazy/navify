@@ -405,7 +405,7 @@ fn the_volume_bar_stays_in_a_narrow_window_at_a_large_zoom() {
     use crate::theme::icon::{FULL, VOL2};
     for zoom in [1.0, 1.25, 1.5] {
         let mut a = small_app(zoom);
-        (a.queue, a.volume) = (songs("a").into(), 0.8);
+        (a.queue, a.cfg.settings.volume) = (songs("a").into(), 0.8);
         let mut ui = window_ui(&a);
         let mut at = |glyph: char| ui.find(glyph.to_string()).expect("a button").bounds();
         let (mute, full) = (at(VOL2), at(FULL));
@@ -825,11 +825,7 @@ fn the_details_dialogs_show_a_load_error_in_place_of_the_load_note() {
     ] {
         let mut a = test_app();
         drop(a.update(Message::Modal("s".into(), kind)));
-        drop(a.update(Message::Loaded(
-            key.into(),
-            0,
-            Err("The server is down.".into()),
-        )));
+        drop(a.page_loaded(key.into(), 0, Err("The server is down.".into())));
         let mut ui = window_ui(&a);
         let loading = format!("Loading the {what} details.");
         assert!(ui.find(loading.as_str()).is_err(), "{key}");
