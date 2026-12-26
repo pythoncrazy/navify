@@ -476,6 +476,20 @@ async fn unchanged_config_and_snapshots_skip_disk_writes() {
         .expect("mtime");
     assert_eq!(after_same, old_time);
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let public = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(&cfg_path, public).expect("change the mode");
+        cfg.save().expect("save the same settings");
+        let mode = cfg_path
+            .metadata()
+            .expect("config file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     cfg.settings.compact = true;
     cfg.save().expect("changed save");
     let after_change = std::fs::metadata(&cfg_path)

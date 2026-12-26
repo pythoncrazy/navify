@@ -65,6 +65,12 @@ fn config_load_backs_up_corrupt_json_and_drops_invalid_server_urls() {
     assert!(loaded.servers.is_empty() && loaded.active.is_none());
     assert!(!file.exists() && dir.join("config.json.bak").exists());
 
+    std::fs::write(&file, "{second").expect("write another invalid file");
+    let _ = Config::load_from(&file);
+    let read = |name| std::fs::read_to_string(dir.join(name)).expect("a backup");
+    assert_eq!(read("config.json.bak"), "{not valid json");
+    assert_eq!(read("config.json.bak.1"), "{second");
+
     let mixed = json!({
         "active": "bad",
         "servers": [
