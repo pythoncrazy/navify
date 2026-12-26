@@ -168,14 +168,12 @@ pub(crate) fn by_text<'a, T>(
     for &i in &order {
         let (field, articles) = field(&rows[i as usize]);
         let key = (field.as_ptr(), field.len());
-        if let Some((p, l, a, s, e)) = prev
-            && (p, l, a) == (key.0, key.1, articles)
-        {
-            keyed.push((i, s, e));
-            continue;
-        }
-        if articles && let Some(&(s, e)) = seen.get(&key) {
-            prev = Some((key.0, key.1, true, s, e));
+        let hit = prev
+            .filter(|&(p, l, a, ..)| (p, l, a) == (key.0, key.1, articles))
+            .map(|(.., s, e)| (s, e))
+            .or_else(|| articles.then(|| seen.get(&key).copied()).flatten());
+        if let Some((s, e)) = hit {
+            prev = Some((key.0, key.1, articles, s, e));
             keyed.push((i, s, e));
             continue;
         }

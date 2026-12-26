@@ -43,8 +43,10 @@ pub(super) fn inflate_bytes(raw: &[u8], magic: &[u8]) -> Option<Vec<u8>> {
         .min(data.len().saturating_mul(16).max(4096))
         .min(MAX_INFLATE);
     let mut out = Vec::with_capacity(cap.saturating_add(1));
-    let mut dec = flate2::read::DeflateDecoder::new(body).take(MAX_INFLATE as u64 + 1);
-    dec.read_to_end(&mut out).ok()?;
+    flate2::read::DeflateDecoder::new(body)
+        .take(MAX_INFLATE as u64 + 1)
+        .read_to_end(&mut out)
+        .ok()?;
     (out.len() <= MAX_INFLATE && exact.is_none_or(|n| n == out.len())).then_some(out)
 }
 
@@ -152,12 +154,11 @@ impl<'a> BinIn<'a> {
     fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.u32()? as usize;
         (n <= self.0.len()).then_some(())?;
-        let step = (self.0.len() / size_of::<T>().max(1)).clamp(1, 1024);
-        let mut out = Vec::with_capacity(n.min(step));
+        let cap = (self.0.len() / size_of::<T>().max(1)).clamp(1, 1024);
+        let mut out = Vec::with_capacity(n.min(cap));
         for _ in 0..n {
             if out.len() == out.capacity() {
-                let cap = out.len().saturating_mul(2).min(n);
-                out.reserve_exact(cap - out.len());
+                out.reserve_exact(out.len().saturating_mul(2).min(n) - out.len());
             }
             out.push(read(self)?);
         }
@@ -250,10 +251,9 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, 
     };
     let lists: Vec<Arc<[Artist]>> = r.list(|r| {
         let v = r.list(artist)?;
-        Some(if v.is_empty() {
-            empty_artists()
-        } else {
-            v.into()
+        Some(match v.is_empty() {
+            true => empty_artists(),
+            false => v.into(),
         })
     })?;
     let artists = r.list(artist)?;
@@ -377,18 +377,15 @@ impl App {
         let level = either(sized, C::fast(), C::default());
         Some(blocking("Could not save the cache. ", move || {
             let mut header = prefix.to_vec();
-            if sized {
-                header.extend_from_slice(&[0; 4]);
-            }
+            header.resize(prefix.len() + usize::from(sized) * 4, 0);
             let mut enc = Enc::new(header, level);
             body(server, &mut enc)?;
-            let raw_len = enc.total_in();
-            let (mut bytes, path) = (enc.finish()?, crate::api::cache_dir(name));
+            let (raw_len, mut bytes) = (enc.total_in(), enc.finish()?);
             if sized {
                 let len = u32::try_from(raw_len)?.to_le_bytes();
                 bytes[prefix.len()..prefix.len() + 4].copy_from_slice(&len);
             }
-            let write = || config::write(&path, &bytes, false);
+            let write = || config::write(&crate::api::cache_dir(name), &bytes, false);
             anyhow::Ok(save_newest(name, n, write)?)
         }))
     }

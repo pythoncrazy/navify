@@ -91,19 +91,17 @@ impl Output {
                 let played = samples.pop_partial_slice(&mut out[..len]).0.len();
                 out[played..].fill(0.0);
                 let vol = s.volume.get();
-                let target = if paused || !vol.is_finite() {
-                    0.0
-                } else {
+                let target = if !paused && vol.is_finite() {
                     vol.clamp(0.0, 1.0).powi(3)
+                } else {
+                    0.0
                 };
                 if (target - volume).abs() < 1e-6 {
                     volume = target;
                     if volume == 0.0 {
                         out[..played].fill(0.0);
                     } else if (volume - 1.0).abs() >= 1e-6 {
-                        for v in &mut out[..played] {
-                            *v *= volume;
-                        }
+                        out[..played].iter_mut().for_each(|v| *v *= volume);
                     }
                 } else {
                     for frame in out[..played].as_chunks_mut::<2>().0 {
@@ -112,10 +110,12 @@ impl Output {
                     }
                 }
                 let silent = (out.len() - played) / 2;
-                if silent > 0 && (target - volume).abs() >= 1e-6 {
-                    volume = target + (volume - target) * (1.0 - ramp).powi(silent as i32);
-                } else if silent > 0 {
-                    volume = target;
+                if silent > 0 {
+                    volume = if (target - volume).abs() >= 1e-6 {
+                        target + (volume - target) * (1.0 - ramp).powi(silent as i32)
+                    } else {
+                        target
+                    };
                 }
                 read += played as u64;
                 if cut + played > 0 {

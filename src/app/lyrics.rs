@@ -22,27 +22,27 @@ const MISSING: u32 = u32::MAX - 1;
 
 type TopHit = (u8, Reverse<u32>, usize, u64, usize);
 type Narrow = (String, Vec<(u32, u64, u32, u32)>, Vec<u8>);
-
-#[derive(PartialEq, Eq)]
-struct LyricsKey {
-    path: PathBuf,
-    head: String,
-    meta: (u64, Option<SystemTime>, (u64, u64)),
-    sample: [u8; 64],
-    songs: (usize, Option<Id>, Option<Id>, Option<Id>),
-}
-
-struct LyricsCache(LyricsKey, Vec<u32>, Option<Arc<Narrow>>);
+type LyricsKey = (
+    PathBuf,
+    String,
+    (u64, Option<SystemTime>, (u64, u64)),
+    [u8; 64],
+    (usize, [Option<Id>; 3]),
+);
+type LyricsCache = (LyricsKey, Vec<u32>, Option<Arc<Narrow>>);
 
 static LYRICS_CACHE: Mutex<Option<LyricsCache>> = Mutex::new(None);
 
-fn clear_lyrics_cache() {
-    *LYRICS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+fn lyrics_cache() -> std::sync::MutexGuard<'static, Option<LyricsCache>> {
+    LYRICS_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn push_lyric_hit(hits: &mut BinaryHeap<TopHit>, hit: TopHit) {
-    let key = |h: &TopHit| (h.0, h.1, h.2);
-    if hits.len() == LYRIC_HITS && hits.peek().is_some_and(|w| key(&hit) > key(w)) {
+    if hits.len() == LYRIC_HITS
+        && hits
+            .peek()
+            .is_some_and(|w| (hit.0, hit.1, hit.2) > (w.0, w.1, w.2))
+    {
         return;
     }
     if hits.iter().any(|h| h.2 == hit.2) {
@@ -71,8 +71,10 @@ fn read_some(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
 }
 
 fn song_at_hint(songs: &[Song], by_id: &[u32], id: &str, hint: &mut usize) -> Option<usize> {
-    let end = (*hint + 4).min(by_id.len());
-    for (off, &idx) in by_id[*hint..end].iter().enumerate() {
+    for (off, &idx) in by_id[*hint..(*hint + 4).min(by_id.len())]
+        .iter()
+        .enumerate()
+    {
         match (*songs[idx as usize].id).cmp(id) {
             std::cmp::Ordering::Equal => {
                 *hint += off + 1;
@@ -134,8 +136,7 @@ pub(super) fn search_lyrics(
         return Ok(LyricHits::default());
     }
     let header_nl = memchr::memchr(b'\n', &probe[..probe_len]);
-    if header_nl.is_some() || probe_len < probe.len() {
-        let end = header_nl.unwrap_or(probe_len);
+    if let Some(end) = header_nl.or((probe_len < probe.len()).then_some(probe_len)) {
         anyhow::ensure!(
             &probe[..end] == head.as_bytes(),
             "The lyrics are not ready."
@@ -144,10 +145,9 @@ pub(super) fn search_lyrics(
             return Ok(LyricHits::default());
         }
     }
-    let sample_src = header_nl.map_or(&probe[..probe_len], |nl| &probe[nl + 1..probe_len]);
+    let src = header_nl.map_or(&probe[..probe_len], |nl| &probe[nl + 1..probe_len]);
     let mut sample = [0u8; 64];
-    let copy = sample_src.len().min(sample.len());
-    sample[..copy].copy_from_slice(&sample_src[..copy]);
+    sample[..src.len().min(64)].copy_from_slice(&src[..src.len().min(64)]);
     #[cfg(unix)]
     let dev_ino = {
         use std::os::unix::fs::MetadataExt;
@@ -156,42 +156,48 @@ pub(super) fn search_lyrics(
     #[cfg(not(unix))]
     let dev_ino = (0, 0);
     let songs = &data.2;
-    let key = LyricsKey {
+    let key: LyricsKey = (
         path,
-        head: head.to_owned(),
-        meta: (meta.len(), meta.modified().ok(), dev_ino),
+        head.to_owned(),
+        (meta.len(), meta.modified().ok(), dev_ino),
         sample,
-        songs: (
+        (
             songs.len(),
-            songs.first().map(|s| s.id.clone()),
-            songs.get(songs.len() / 2).map(|s| s.id.clone()),
-            songs.last().map(|s| s.id.clone()),
+            [songs.first(), songs.get(songs.len() / 2), songs.last()]
+                .map(|s| s.map(|s| s.id.clone())),
         ),
-    };
+    );
     let can_narrow = |prev: &str| {
         !prev.is_empty() && prev.split(' ').all(|p| words.iter().any(|q| q.contains(p)))
     };
-    let (narrow, mut line_songs) = {
-        let mut guard = LYRICS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_mut().filter(|c| c.0 == key) {
-            Some(c) => {
-                let narrow = c.2.as_ref().filter(|n| can_narrow(&n.0)).cloned();
-                let ids = if narrow.is_none() {
-                    take(&mut c.1)
-                } else {
-                    Vec::new()
-                };
-                (narrow, ids)
-            }
-            None => (None, Vec::new()),
-        }
+    let (narrow, mut line_songs) = match lyrics_cache().as_mut().filter(|c| c.0 == key) {
+        Some(c) => match c.2.as_ref().filter(|n| can_narrow(&n.0)).cloned() {
+            Some(n) => (Some(n), Vec::new()),
+            None => (None, take(&mut c.1)),
+        },
+        None => (None, Vec::new()),
     };
     let mut hits: BinaryHeap<TopHit> = BinaryHeap::with_capacity(LYRIC_HITS);
+    let (mut next_rows, mut next_text, mut collect, mut ok) = (Vec::new(), Vec::new(), true, true);
+    let mut record_cache = |i: usize, start: u64, len: usize, text: &[u8]| {
+        if next_rows.len() < CACHE_ROWS_CAP
+            && next_text.len().saturating_add(text.len()) <= CACHE_TEXT_CAP
+            && u32::try_from(len).is_ok()
+        {
+            next_text.extend_from_slice(text);
+            next_rows.push((i as u32, start, len as u32, next_text.len() as u32));
+            true
+        } else {
+            (next_rows, next_text) = (Vec::new(), Vec::new());
+            false
+        }
+    };
     if let Some(prev) = narrow {
-        let (mut next_rows, mut next_text, mut prev_end) = (Vec::new(), Vec::new(), 0usize);
+        let mut prev_end = 0usize;
         for &(song_idx, start, len, text_end) in &prev.1 {
             if !active() {
-                return Ok(LyricHits::default());
+                ok = false;
+                break;
             }
             let text = &prev.2[prev_end..text_end as usize];
             prev_end = text_end as usize;
@@ -202,25 +208,18 @@ pub(super) fn search_lyrics(
                     &mut hits,
                     (rank, Reverse(songs[i].play_count), i, start, len as usize),
                 );
-                next_text.extend_from_slice(text);
-                next_rows.push((song_idx, start, len, next_text.len() as u32));
+                collect = collect && record_cache(i, start, len as usize, text);
             }
         }
-        let next = Arc::new((query.to_owned(), next_rows, next_text));
-        let mut guard = LYRICS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.as_mut().filter(|c| c.0 == key) {
-            c.2 = Some(next);
-        }
     } else {
-        let (mut next_rows, mut next_text, mut collect) = (Vec::new(), Vec::new(), true);
         let (mut row, mut hint, mut scratch) = (0usize, 0usize, Vec::new());
-        let mut at = header_nl.map_or_else(
-            || {
+        let mut at = match header_nl {
+            Some(nl) => (nl + 1) as u64,
+            None => {
                 scratch.extend_from_slice(&probe[..probe_len]);
                 0
-            },
-            |nl| (nl + 1) as u64,
-        );
+            }
+        };
         let mut scan_line = |line: &[u8], start: u64| -> anyhow::Result<bool> {
             if !active() {
                 return Ok(false);
@@ -260,22 +259,7 @@ pub(super) fn search_lyrics(
                     &mut hits,
                     (rank, Reverse(songs[i].play_count), i, start, line.len()),
                 );
-                if collect {
-                    let fits = next_rows.len() < CACHE_ROWS_CAP
-                        && next_text.len().saturating_add(text.len()) <= CACHE_TEXT_CAP
-                        && u32::try_from(line.len()).is_ok();
-                    if fits {
-                        next_text.extend_from_slice(text);
-                        next_rows.push((
-                            i as u32,
-                            start,
-                            line.len() as u32,
-                            next_text.len() as u32,
-                        ));
-                    } else {
-                        (collect, next_rows, next_text) = (false, Vec::new(), Vec::new());
-                    }
-                }
+                collect = collect && record_cache(i, start, line.len(), text);
             }
             Ok(true)
         };
@@ -305,38 +289,37 @@ pub(super) fn search_lyrics(
             scratch.extend_from_slice(&avail[off..]);
             Ok(true)
         };
-        let mut completed =
-            header_nl.is_none() || feed(&probe[header_nl.unwrap_or(0) + 1..probe_len])?;
-        if completed && probe_len == probe.len() {
+        ok = header_nl.map_or(Ok(true), |nl| feed(&probe[nl + 1..probe_len]))?;
+        if ok && probe_len == probe.len() {
             let mut chunk = vec![0u8; 1 << 16];
             loop {
                 let n = read_some(&mut file, &mut chunk)?;
                 if n == 0 || !feed(&chunk[..n])? {
-                    completed &= n == 0;
+                    ok &= n == 0;
                     break;
                 }
             }
         }
-        if completed && !scratch.is_empty() {
-            completed = scan_line(&scratch, at)?;
+        if ok && !scratch.is_empty() {
+            ok = scan_line(&scratch, at)?;
         }
-        let narrow =
-            completed.then(|| collect.then(|| Arc::new((query.to_owned(), next_rows, next_text))));
-        let mut guard = LYRICS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_mut().filter(|c| c.0 == key) {
-            Some(c) => {
-                if line_songs.len() >= c.1.len() {
-                    c.1 = line_songs;
-                }
-                if let Some(narrow) = narrow {
-                    c.2 = narrow;
-                }
+    }
+    let next = (ok && collect).then(|| Arc::new((query.to_owned(), next_rows, next_text)));
+    let mut guard = lyrics_cache();
+    match guard.as_mut().filter(|c| c.0 == key) {
+        Some(c) => {
+            if line_songs.len() >= c.1.len() {
+                c.1 = line_songs;
             }
-            None => *guard = Some(LyricsCache(key, line_songs, narrow.flatten())),
+            if ok {
+                c.2 = next;
+            }
         }
-        if !completed {
-            return Ok(LyricHits::default());
-        }
+        None => *guard = Some((key, line_songs, next)),
+    }
+    drop(guard);
+    if !ok {
+        return Ok(LyricHits::default());
     }
     let (mut found, mut shown, mut buf) = (
         Vec::with_capacity(hits.len()),
@@ -468,7 +451,7 @@ impl App {
             return None;
         }
         self.pages.stop_words();
-        clear_lyrics_cache();
+        *lyrics_cache() = None;
         self.lyrics.turn += 1;
         (self.lyrics.head, self.lyrics.done) = (head.clone().unwrap_or_default(), String::new());
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.turn);
@@ -503,7 +486,7 @@ impl App {
 
     pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.pages.stop_words();
-        clear_lyrics_cache();
+        *lyrics_cache() = None;
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = take(&mut self.lyrics.head);
         for (k, c) in &mut self.pages.cache {

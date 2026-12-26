@@ -331,42 +331,23 @@ pub(crate) fn rounded(
             continue;
         }
         let side = radius.ceil() as i32;
-        let span = side.saturating_sub(1);
-        let (x_min, x_max) = if dx > 0 {
-            (ox, ox.saturating_add(span))
-        } else {
-            (ox.saturating_sub(span), ox)
+        let axis = |o: i32, d: i32, c0: i32, c1: i32| {
+            if d > 0 {
+                (
+                    c0.saturating_sub(o).max(0),
+                    c1.saturating_sub(o).clamp(0, side),
+                )
+            } else {
+                (
+                    o.saturating_sub(c1 - 1).max(0),
+                    o.saturating_sub(c0).saturating_add(1).clamp(0, side),
+                )
+            }
         };
-        let (y_min, y_max) = if dy > 0 {
-            (oy, oy.saturating_add(span))
-        } else {
-            (oy.saturating_sub(span), oy)
-        };
-        if x_max < cx0 || x_min >= cx1 || y_max < cy0 || y_min >= cy1 {
+        let ((i0, i1), (j0, j1)) = (axis(ox, dx, cx0, cx1), axis(oy, dy, cy0, cy1));
+        if i0 >= i1 || j0 >= j1 {
             continue;
         }
-        let (j0, j1) = if dy > 0 {
-            (
-                cy0.saturating_sub(oy).max(0),
-                cy1.saturating_sub(oy).clamp(0, side),
-            )
-        } else {
-            (
-                oy.saturating_sub(cy1 - 1).max(0),
-                oy.saturating_sub(cy0).saturating_add(1).clamp(0, side),
-            )
-        };
-        let (i0, i1) = if dx > 0 {
-            (
-                cx0.saturating_sub(ox).max(0),
-                cx1.saturating_sub(ox).clamp(0, side),
-            )
-        } else {
-            (
-                ox.saturating_sub(cx1 - 1).max(0),
-                ox.saturating_sub(cx0).saturating_add(1).clamp(0, side),
-            )
-        };
         let inner_sq = if radius > 0.5 {
             let inner = radius - 0.5;
             inner * inner

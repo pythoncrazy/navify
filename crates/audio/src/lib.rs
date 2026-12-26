@@ -248,12 +248,11 @@ impl Player {
         self.send(Command::Device(id.to_string()));
     }
     pub fn set_volume(&self, volume: f32) {
-        let volume = if volume.is_finite() {
+        self.1.volume.set(if volume.is_finite() {
             volume.clamp(0.0, 1.0)
         } else {
             0.0
-        };
-        self.1.volume.set(volume);
+        });
     }
     pub fn set_crossfade(&self, secs: f32) {
         self.1.crossfade.set(clean_secs(secs));

@@ -132,6 +132,13 @@ fn wide_channel(
     };
     let width = width.checked_sub(wasted).filter(|&w| w > 0);
     let width = width.ok_or(ErrorKind::InvalidData)?;
+    let mut read_samples = |bits: &mut BitReaderLtr<'_>, n: usize| -> IoResult<()> {
+        out.reserve(frames);
+        for _ in 0..n {
+            out.push(bits.read_bits_leq64_signed(width)?);
+        }
+        Ok(())
+    };
     let mut weights = [0i64; 32];
     let pred = match kind {
         0 => {
@@ -139,19 +146,13 @@ fn wide_channel(
             None
         }
         1 => {
-            out.reserve(frames);
-            for _ in 0..frames {
-                out.push(bits.read_bits_leq64_signed(width)?);
-            }
+            read_samples(bits, frames)?;
             None
         }
         8..=12 => {
             let order = (kind - 8) as usize;
             check(order <= frames)?;
-            out.reserve(frames);
-            for _ in 0..order {
-                out.push(bits.read_bits_leq64_signed(width)?);
-            }
+            read_samples(bits, order)?;
             let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
             weights[..order].copy_from_slice(fixed[order]);
             Some((order, 0u32))
@@ -159,10 +160,7 @@ fn wide_channel(
         32..=63 => {
             let order = (kind - 31) as usize;
             check(order <= frames)?;
-            out.reserve(frames);
-            for _ in 0..order {
-                out.push(bits.read_bits_leq64_signed(width)?);
-            }
+            read_samples(bits, order)?;
             let prec = bits.read_bits_leq32(4)? + 1;
             let shift = bits.read_bits_leq32_signed(5)?;
             check(prec <= 15 && shift >= 0)?;

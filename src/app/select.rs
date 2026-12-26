@@ -13,7 +13,7 @@ impl std::ops::Deref for RowSet {
 
 impl RowSet {
     pub(super) fn from_vec(mut rows: Vec<usize>) -> Self {
-        if !rows.windows(2).all(|w| w[0] < w[1]) {
+        if !rows.is_sorted_by(|a, b| a < b) {
             rows.sort_unstable();
             rows.dedup();
         }
@@ -182,11 +182,8 @@ impl App {
         let (songs, ..) = self.songs_of(&key)?;
         let count = songs.len().min(self.shown_rows(&key));
         let mut picked = Vec::with_capacity(count);
-        for (i, s) in songs.iter().take(count).enumerate() {
-            if !s.is_dir && s.url.is_empty() {
-                picked.push(i);
-            }
-        }
+        let tracks = songs.iter().take(count).enumerate();
+        picked.extend(tracks.filter_map(|(i, s)| (!s.is_dir && s.url.is_empty()).then_some(i)));
         self.selection.rows = RowSet(picked);
         let first = self.selection.rows.first().copied();
         (self.selection.anchor, self.selection.at) = (first.unwrap_or(0), first.map(|i| (key, i)));

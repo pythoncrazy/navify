@@ -99,10 +99,8 @@ impl App {
             return;
         }
         let prev = self.playlist_view.take().filter(|_| same_page);
-        let (old_query, old_sort, old_rows, mut folded) = match prev {
-            Some(v) => (v.query, v.sort, v.rows, v.folded),
-            None => (String::new(), 0, None, None),
-        };
+        let (old_query, old_sort, old_rows, mut folded) =
+            prev.map_or_else(Default::default, |v| (v.query, v.sort, v.rows, v.folded));
         let songs = page.downcast_ref::<PlaylistPage>().map(|p| &p.1);
         let rows = songs.and_then(|songs| {
             (!query.is_empty() || self.playlist_sort != 0).then_some(())?;
@@ -175,7 +173,8 @@ impl App {
             let at = |i| old.map_or_else(|| Some(row32(i)), |r| r.get(i).copied());
             let want = [Some(row), Some(self.selection.anchor), self.menu_row(&sel)]
                 .map(|i| i.filter(|i| self.selection.rows.contains(i)).and_then(at));
-            let (next, moved) = match self.playlist_rows(&sel) {
+            let mut moved = [None; 3];
+            let next = match self.playlist_rows(&sel) {
                 Some(new) => {
                     let mut mark = vec![0u64; len.div_ceil(64)];
                     for &i in self.selection.rows.iter() {
@@ -184,7 +183,6 @@ impl App {
                         }
                     }
                     let mut next = Vec::with_capacity(self.selection.rows.len().min(new.len()));
-                    let mut moved = [None; 3];
                     for (i, &n) in new.iter().enumerate() {
                         if (mark[n as usize / 64] >> (n & 63)) & 1 != 0 {
                             next.push(i);
@@ -195,16 +193,15 @@ impl App {
                             }
                         }
                     }
-                    (next, moved)
+                    next
                 }
                 None => {
-                    let next = self
-                        .selection
+                    moved = want.map(|n| n.map(|n| n as usize));
+                    self.selection
                         .rows
                         .iter()
                         .filter_map(|&i| Some(at(i)? as usize))
-                        .collect();
-                    (next, want.map(|n| n.map(|n| n as usize)))
+                        .collect()
                 }
             };
             self.move_picked(sel, select::RowSet::from_vec(next), moved);

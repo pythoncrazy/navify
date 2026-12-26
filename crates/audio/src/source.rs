@@ -266,8 +266,7 @@ impl Source {
                 break;
             }
             let target = clean_gain(self.track.gain);
-            let dst = &mut out[filled..filled + n];
-            let src = &buf[*at..*at + n];
+            let (dst, src) = (&mut out[filled..filled + n], &buf[*at..*at + n]);
             if (target - self.level).abs() < 1e-6 {
                 self.level = target;
                 if (target - 1.0).abs() < 1e-6 {
@@ -275,17 +274,11 @@ impl Source {
                 } else if target == 0.0 {
                     dst.fill(0.0);
                 } else {
-                    for (o, &s) in dst.iter_mut().zip(src) {
-                        *o = s * target;
-                    }
+                    dst.iter_mut().zip(src).for_each(|(o, &s)| *o = s * target);
                 }
             } else {
-                for (out, frame) in dst
-                    .as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<2>().0)
-                {
+                let pairs = dst.as_chunks_mut::<2>().0.iter_mut();
+                for (out, frame) in pairs.zip(src.as_chunks::<2>().0) {
                     self.level += (target - self.level) * ramp;
                     *out = frame.map(|s| s * self.level);
                 }

@@ -160,9 +160,8 @@ fn append_folded(out: &mut String, s: &str) {
         let mut space = false;
         for &b in s.as_bytes() {
             if b.is_ascii_alphanumeric() {
-                if space {
+                if std::mem::take(&mut space) {
                     out.push(' ');
-                    space = false;
                 }
                 out.push(b.to_ascii_lowercase() as char);
             } else if matches!(b, b' ' | 0x09..=0x0d) && out.len() > start {
@@ -199,20 +198,21 @@ pub fn fold(s: &str) -> String {
 }
 
 pub fn hay((artists, albums, songs): &Trio) -> Hay {
-    let b_cap = albums
-        .iter()
-        .map(|a| a.name.len() + a.artist.len() + 2)
-        .sum();
-    let s_cap = songs
-        .iter()
-        .map(|s| s.title.len() + s.artist.len() + s.album.len() + 2)
-        .sum();
     [
         Index::new(artists.iter().map(|a| [&*a.name, "", ""])),
-        Index::with_cap(albums.iter().map(|a| [&*a.name, &*a.artist, ""]), b_cap),
+        Index::with_cap(
+            albums.iter().map(|a| [&*a.name, &*a.artist, ""]),
+            albums
+                .iter()
+                .map(|a| a.name.len() + a.artist.len() + 2)
+                .sum(),
+        ),
         Index::with_cap(
             songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]),
-            s_cap,
+            songs
+                .iter()
+                .map(|s| s.title.len() + s.artist.len() + s.album.len() + 2)
+                .sum(),
         ),
     ]
 }
