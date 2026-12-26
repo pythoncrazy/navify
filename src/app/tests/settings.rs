@@ -413,3 +413,115 @@ fn the_settings_title_keeps_a_gap_to_the_open_search_field() {
         assert!(gap >= 16.0 && inside, "{zoom} {title:?} {field:?}");
     }
 }
+
+#[test]
+fn key_groups_match_keys_and_have_unique_ids_and_defaults() {
+    let total: usize = KEY_GROUPS.iter().map(|(_, count)| *count).sum();
+    assert_eq!(total, KEYS.len());
+    let mut ids = HashSet::new();
+    let mut defaults = HashSet::new();
+    for action in &KEYS {
+        assert!(ids.insert(action.0), "duplicate id {}", action.0);
+        assert!(!action.2.is_empty(), "empty default for {}", action.0);
+        assert!(!fixed(action.2), "fixed default for {}", action.0);
+        assert!(defaults.insert(action.2), "duplicate combo {}", action.2);
+    }
+}
+
+#[tokio::test]
+async fn zoom_mute_and_lyrics_shortcuts_work_and_support_cyrillic() {
+    use iced::keyboard::key::Code;
+    let mut a = test_app();
+    assert_eq!(a.cfg.settings.zoom, 1.0);
+    for (combo, want) in [
+        ("C+=", 1.1),
+        ("C+Shift+=", 1.25),
+        ("C+Shift++", 1.5),
+        ("C++", 1.5),
+    ] {
+        let _ = a.update(key(combo));
+        assert_eq!(a.cfg.settings.zoom, want, "{combo}");
+    }
+    for want in [1.25, 1.1, 1.0, 0.9, 0.8, 0.8] {
+        let _ = a.update(key("C+-"));
+        assert_eq!(a.cfg.settings.zoom, want);
+    }
+    let _ = a.update(key("C+0"));
+    assert_eq!(a.cfg.settings.zoom, 1.0);
+
+    a.cfg.settings.keys.insert("zoom_in".into(), "C+]".into());
+    let _ = a.update(key("C+Shift+="));
+    assert_eq!(a.cfg.settings.zoom, 1.0);
+    let _ = a.update(key("C+]"));
+    assert_eq!(a.cfg.settings.zoom, 1.1);
+    a.cfg.settings.keys.clear();
+
+    a.cfg
+        .settings
+        .keys
+        .insert("search".into(), "C+Shift++".into());
+    let _ = a.update(key("C+Shift++"));
+    assert_eq!((a.route.as_str(), a.cfg.settings.zoom), ("search", 1.1));
+    a.cfg.settings.keys.clear();
+
+    (a.cfg.settings.volume, a.loud, a.muted) = (0.6, 0.6, false);
+    let _ = a.update(key("C+Shift+ArrowDown"));
+    assert!(a.muted);
+    let _ = a.update(key("C+Shift+ArrowDown"));
+    assert!(!a.muted && a.cfg.settings.volume == 0.6);
+    (a.cfg.settings.volume, a.loud, a.muted) = (0.0, 0.4, false);
+    let _ = a.update(key("C+Shift+ArrowDown"));
+    assert!(!a.muted && a.cfg.settings.volume == 0.4);
+
+    let _ = a.update(Message::Nav("home".into()));
+    let _ = a.update(key("Alt+Shift+Y"));
+    assert_eq!(a.route, "lyrics");
+    let _ = a.update(key("Alt+Shift+Y"));
+    assert_eq!(a.route, "home");
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let _ = a.set_full(true);
+    let _ = a.update(key("Alt+Shift+Y"));
+    assert_eq!((a.route.as_str(), a.full), ("lyrics", false));
+
+    let press = |text: &str, code, mods| {
+        let key = Key::Character(text.into());
+        match key_event(
+            &key,
+            Physical::Code(code),
+            mods,
+            false,
+            iced::event::Status::Ignored,
+        ) {
+            Some(Message::Key(combo, _)) => combo,
+            _ => panic!("no shortcut"),
+        }
+    };
+    assert_eq!(press("=", Code::Equal, Modifiers::COMMAND), "C+=");
+    assert_eq!(
+        press(
+            "\u{44a}",
+            Code::Equal,
+            Modifiers::COMMAND | Modifiers::SHIFT
+        ),
+        "C+Shift+="
+    );
+    assert_eq!(press("\u{445}", Code::Minus, Modifiers::COMMAND), "C+-");
+    assert_eq!(press("0", Code::Digit0, Modifiers::COMMAND), "C+0");
+    assert_eq!(
+        press("\u{43d}", Code::KeyY, Modifiers::ALT | Modifiers::SHIFT),
+        "Alt+Shift+Y"
+    );
+
+    let _ = a.update(key("C+/"));
+    let mut ui = window_ui(&a);
+    for label in [
+        "Mute or unmute",
+        "Lyrics",
+        "Zoom in",
+        "Zoom out",
+        "Reset zoom",
+    ] {
+        ui.find(label).expect(label);
+    }
+}

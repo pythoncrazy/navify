@@ -535,3 +535,79 @@ async fn volume_release_persists_settings_without_reentrant_update() {
         "volume release must return a persist task"
     );
 }
+
+#[test]
+fn zero_duration_rows_and_headers_omit_zero_seconds() {
+    let mut a = test_app();
+    let zero = with(song("z"), |s| s.duration = 0.0);
+    let known = with(song("k"), |s| s.duration = 125.0);
+
+    let album = item::<Album>(
+        json!({"id": "al", "name": "Zero", "artist": "Art", "songCount": 2, "duration": 0}),
+    );
+    put(
+        &mut a,
+        "album:al",
+        (album, vec![zero.clone(), known.clone()]),
+    );
+    let _ = a.update(Message::Nav("album:al".into()));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("-:--").is_ok());
+    assert!(ui.find("2:05").is_ok());
+    assert!(ui.find("0:00").is_err());
+    let (facts, _) = text_with(&mut ui, crate::pages::DOT);
+    assert!(
+        facts.contains("2 songs") && !facts.contains("0 sec"),
+        "{facts}"
+    );
+    drop(ui);
+
+    let pl = with(playlist("p", "v1"), |p| {
+        (p.song_count, p.duration) = (1, 0.0)
+    });
+    put(&mut a, "lib", lib(vec![pl.clone()], vec![zero.clone()]));
+    put(&mut a, MIX, (pl, vec![zero.clone()]));
+    let _ = a.update(Message::Nav(MIX.into()));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("-:--").is_ok() && ui.find("0:00").is_err());
+    let (facts, _) = text_with(&mut ui, crate::pages::DOT);
+    assert!(
+        facts.contains("1 song") && !facts.contains("0 sec"),
+        "{facts}"
+    );
+    drop(ui);
+
+    let _ = a.update(Message::Nav("liked".into()));
+    let mut ui = window_ui(&a);
+    let (facts, _) = text_with(&mut ui, crate::pages::DOT);
+    assert!(
+        facts.contains("1 song") && !facts.contains("0 sec"),
+        "{facts}"
+    );
+}
+
+#[test]
+fn empty_profile_shows_centered_empty_state() {
+    let mut a = test_app();
+    put(
+        &mut a,
+        "profile",
+        (Vec::<Artist>::new(), Vec::<Song>::new()),
+    );
+    let _ = a.update(Message::Nav("profile".into()));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Your profile is empty").is_ok());
+    assert!(ui.find("Play songs or make a playlist public.").is_ok());
+    let at = ui.find("Find songs").expect("Find songs").bounds().center();
+    click_at(&mut ui, at);
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    assert_eq!(a.route, "search");
+
+    let mut pl = playlist("p", "v1");
+    pl.public = true;
+    put(&mut a, "lib", lib(vec![pl], vec![]));
+    let _ = a.update(Message::Nav("profile".into()));
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Your profile is empty").is_err());
+    assert!(ui.find("Public Playlists").is_ok());
+}

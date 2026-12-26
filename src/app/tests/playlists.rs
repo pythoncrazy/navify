@@ -1008,3 +1008,145 @@ async fn editing_another_playlist_keeps_cover_refresh_and_pending_add_load() {
     .await;
     assert_eq!(a.playlist("p").map(|p| &*p.cover), Some("pl-p#v2"));
 }
+
+#[test]
+fn playlist_column_headers_sort_toggle_caret_and_keep_columns_menu() {
+    use crate::pages::SORT_DOWN;
+    use crate::theme::{fill, icon};
+    let mut a = test_app();
+    a.cfg.settings.window = (1400.0, 900.0);
+    let list = vec![
+        rich_song(
+            "b",
+            "Bravo",
+            "Zed".into(),
+            "Mint".into(),
+            "2024-01-01",
+            2020,
+            200.0,
+        ),
+        rich_song(
+            "a",
+            "Alpha",
+            "Art".into(),
+            "Zebra".into(),
+            "2024-03-01",
+            2022,
+            100.0,
+        ),
+    ];
+    let mut pl = playlist("p", "v1");
+    pl.song_count = list.len() as u32;
+    put(&mut a, "lib", lib(vec![pl.clone()], vec![]));
+    put(&mut a, MIX, (pl, list));
+    let _ = a.update(Message::Nav(MIX.into()));
+
+    let header_pos = |a: &App, label: &str| {
+        let mut ui = window_ui(a);
+        texts(&mut ui, |t| t == label)
+            .into_iter()
+            .max_by(|x, y| x.1.y.total_cmp(&y.1.y))
+            .expect(label)
+            .1
+            .center()
+    };
+    let click_label = |a: &mut App, text: &str| {
+        let at = header_pos(a, text);
+        let mut ui = window_ui(a);
+        click_at(&mut ui, at);
+        ui.into_messages().for_each(|m| drop(a.update(m)));
+    };
+    click_label(&mut a, "Title");
+    assert_eq!((a.playlist_sort, rows(&a, MIX).as_str()), (1, "ab"));
+    assert!(window_ui(&a).find(fill::CARET_UP.to_string()).is_ok());
+
+    click_label(&mut a, "Title");
+    assert_eq!(
+        (a.playlist_sort, rows(&a, MIX).as_str()),
+        (1 | SORT_DOWN, "ba")
+    );
+    assert!(window_ui(&a).find(fill::CARET.to_string()).is_ok());
+
+    click_label(&mut a, "Album");
+    assert_eq!((a.playlist_sort, rows(&a, MIX).as_str()), (3, "ba"));
+
+    click_label(&mut a, "Date added");
+    assert_eq!(
+        (a.playlist_sort, rows(&a, MIX).as_str()),
+        (4 | SORT_DOWN, "ab")
+    );
+    click_label(&mut a, "Date added");
+    assert_eq!((a.playlist_sort, rows(&a, MIX).as_str()), (4, "ba"));
+
+    click_label(&mut a, &icon::CLOCK.to_string());
+    assert_eq!((a.playlist_sort, rows(&a, MIX).as_str()), (6, "ab"));
+
+    a.cfg.settings.compact = true;
+    click_label(&mut a, "Artist");
+    assert_eq!((a.playlist_sort, rows(&a, MIX).as_str()), (2, "ab"));
+
+    let at = header_pos(&a, "Title");
+    let mut ui = window_ui(&a);
+    ui.point_at(at);
+    let moved = iced::Event::Mouse(CursorMoved { position: at });
+    let press = iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+        iced::mouse::Button::Right,
+    ));
+    ui.simulate([moved, press]);
+    ui.into_messages().for_each(|m| drop(a.update(m)));
+    assert!(matches!(
+        a.menu.as_ref().map(|m| &m.kind),
+        Some(MenuKind::Columns)
+    ));
+}
+
+#[test]
+fn native_songs_column_headers_switch_sort_and_show_active_caret() {
+    use crate::theme::{fill, icon};
+    let mut a = server_app("http://127.0.0.1:9".into(), true);
+    a.cfg.settings.window = (1500.0, 900.0);
+    (
+        a.cfg.settings.compact,
+        a.cfg.settings.ratings,
+        a.cfg.settings.plays,
+    ) = (true, true, true);
+    let list = songs("ab");
+    for route in [
+        "songs:name",
+        "songs:artist",
+        "songs:album",
+        "songs:newest",
+        "songs:frequent",
+        "songs:rating",
+    ] {
+        put(&mut a, route, (list.clone(), list.len()));
+    }
+    let _ = a.update(Message::Nav("songs:name".into()));
+    assert!(window_ui(&a).find(fill::CARET_UP.to_string()).is_ok());
+
+    for (label, want, caret) in [
+        ("Artist".to_string(), "songs:artist", fill::CARET_UP),
+        ("Album".to_string(), "songs:album", fill::CARET_UP),
+        ("Date added".to_string(), "songs:newest", fill::CARET),
+        ("Plays".to_string(), "songs:frequent", fill::CARET),
+        (icon::STAR.to_string(), "songs:rating", fill::CARET),
+    ] {
+        let mut ui = window_ui(&a);
+        let at = ui.find(label.as_str()).expect(&label).bounds().center();
+        click_at(&mut ui, at);
+        ui.into_messages().for_each(|m| drop(a.update(m)));
+        assert_eq!(a.route, want, "{label}");
+        assert!(window_ui(&a).find(caret.to_string()).is_ok(), "{want}");
+    }
+
+    let mut plain = server_app("http://127.0.0.1:9".into(), false);
+    plain.cfg.settings.window = (1500.0, 900.0);
+    put(&mut plain, "songs", (list.clone(), list.len()));
+    let _ = plain.update(Message::Nav("songs".into()));
+    let mut ui = window_ui(&plain);
+    assert!(ui.find(fill::CARET_UP.to_string()).is_err());
+    let at = ui.find("Album").expect("Album").bounds().center();
+    click_at(&mut ui, at);
+    ui.into_messages().for_each(|m| drop(plain.update(m)));
+    assert_eq!(plain.route, "songs");
+}
