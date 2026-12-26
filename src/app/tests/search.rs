@@ -132,6 +132,7 @@ fn a_quick_search_row_keeps_the_name_left_of_the_kind_at_a_large_zoom() {
 #[test]
 fn the_search_chips_wrap_in_a_narrow_pane() {
     let mut a = small_app(1.5);
+    server_mut(&mut a).native = true;
     a.cfg.settings.lyrics_search = true;
     let _ = a.update(Message::Nav("search:x".into()));
     let found: Song = item(json!({"id": "s", "title": "x"}));
@@ -147,9 +148,27 @@ fn the_search_chips_wrap_in_a_narrow_pane() {
 }
 
 #[test]
+fn non_native_search_hides_the_lyrics_chip() {
+    let mut a = small_app(1.5);
+    a.cfg.settings.lyrics_search = true;
+    let _ = a.update(Message::Nav("search:x".into()));
+    let found: Song = item(json!({"id": "s", "title": "x"}));
+    put(&mut a, "search:x", (vec![], vec![], vec![found]) as Trio);
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Playlists").is_ok());
+    assert!(ui.find("Lyrics").is_err());
+    drop(ui);
+    put(&mut a, "search:x", Trio::default());
+    let mut ui = window_ui(&a);
+    assert!(ui.find("No results found for \u{201c}x\u{201d}").is_ok());
+    assert!(ui.find("Lyrics").is_err());
+}
+
+#[test]
 fn the_search_song_rows_start_at_the_list_top_when_the_chips_wrap() {
     let row_at = |window, lyrics_search| {
         let mut a = test_app();
+        server_mut(&mut a).native = true;
         (a.cfg.settings.window, a.cfg.settings.zoom) = (window, 1.5);
         a.cfg.settings.lyrics_search = lyrics_search;
         let _ = a.update(Message::Nav("search:x".into()));

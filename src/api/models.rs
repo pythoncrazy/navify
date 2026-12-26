@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::pool::{empty_artists, empty_str, pooled};
+use super::pool::{empty_artists, empty_str};
 
 pub type Id = Arc<str>;
 
@@ -125,14 +125,14 @@ macro_rules! models {
 
 models! {
     struct RgWire(Deserialize) {
-        track_gain: Option<f32> [alias = "rgTrackGain"],
-        album_gain: Option<f32> [alias = "rgAlbumGain"],
-        track_peak: Option<f32> [alias = "rgTrackPeak"],
-        album_peak: Option<f32> [alias = "rgAlbumPeak"],
+        track_gain: Option<f32>,
+        album_gain: Option<f32>,
+        track_peak: Option<f32>,
+        album_peak: Option<f32>,
     }
     #[derive(PartialEq)]
-    pub struct Genre(Deserialize) {
-        pub name: String [alias = "value"],
+    pub struct Genre {
+        pub name: String,
     }
 
     #[derive(PartialEq, Eq, Hash)]
@@ -198,28 +198,28 @@ models! {
     }
 
     #[derive(PartialEq)]
-    pub struct Playlist(Deserialize) {
-        pub id: Id => "pooled",
+    pub struct Playlist {
+        pub id: Id,
         pub name: String,
         pub comment: String,
-        pub owner: String [alias = "ownerName"],
+        pub owner: String,
         pub public: bool,
         pub song_count: u32,
         pub duration: f32,
-        pub cover: Arc<str> => "pooled",
-        pub changed: String [alias = "updatedAt"],
+        pub cover: Arc<str>,
+        pub changed: String,
         pub rules: Value,
     }
 
     pub struct Info(Deserialize) {
-        pub biography: String,
-        pub similar: Vec<Artist> [rename = "similarArtist"],
+        pub biography: String => "crate::api::json::clean_str",
+        pub similar: Vec<Artist> [rename = "similarArtist"] => "crate::api::json::or_default",
     }
 
     pub struct Lyrics(Deserialize) {
-        pub synced: bool,
-        pub offset: i64,
-        pub lines: Vec<(Option<u64>, String)> [rename = "line"],
+        pub synced: bool => "crate::api::json::or_default",
+        pub offset: i64 => "crate::api::json::or_default",
+        pub lines: Vec<(Option<u64>, String)> [rename = "line"] => "crate::api::json::lyrics_lines",
     }
 }
 

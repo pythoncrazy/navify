@@ -1,12 +1,31 @@
-use std::{borrow::Cow, fmt::Formatter, mem::replace, sync::Arc};
+use std::{any::TypeId, borrow::Cow, cell::Cell, fmt::Formatter, mem::replace, sync::Arc};
 
 use anyhow::{Result, anyhow};
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::pool::{Text, empty_str, intern, intern_list, intern_round};
 use super::{Album, Artist, Data, Genre, Id, Playlist, Rg, Song};
+
+thread_local! {
+    static NATIVE: Cell<bool> = const { Cell::new(true) };
+}
+
+fn is_native() -> bool {
+    NATIVE.with(Cell::get)
+}
+
+pub(crate) fn with_native<T>(native: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            NATIVE.with(|n| n.set(self.0));
+        }
+    }
+    let _reset = Reset(NATIVE.with(|n| n.replace(native)));
+    f()
+}
 
 pub const PARAGRAPHS: fn(char) -> bool =
     |c| matches!(c, '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
@@ -40,8 +59,7 @@ fn normalize(value: &mut Value) {
         _ => return,
     };
     map.retain(|_, v| !v.is_null());
-    let is_dir = map.get("isDir") == Some(&Value::Bool(true));
-    if !is_dir {
+    if map.get("isDir") != Some(&Value::Bool(true)) {
         if let (Some(Value::Array(all)), Some(artist)) = (
             map.get("artists"),
             map.get("artist").and_then(Value::as_str),
@@ -54,29 +72,13 @@ fn normalize(value: &mut Value) {
         if let Some(Value::Object(gain)) = map.remove("replayGain") {
             map.extend(gain);
         }
-        if let Some(Value::Array(lines)) = map.get_mut("line") {
-            let pair = |l: &mut Value| *l = json!([l["start"], l["value"].as_str().unwrap_or("")]);
-            lines.iter_mut().filter(|l| l.is_object()).for_each(pair);
-        }
     }
-    const ALIASES: &str = "created:createdAt owner:ownerName changed:updatedAt name:value trackGain:rgTrackGain albumGain:rgAlbumGain";
-    for pair in ALIASES.split(' ') {
-        let (primary, alias) = pair.split_once(':').expect("alias pair");
-        if let Some(alt) = map.remove(alias)
-            && map
-                .get(primary)
-                .is_none_or(|v| v.as_str().is_some_and(str::is_empty))
-        {
-            map.insert(primary.into(), alt);
-        }
-    }
-    let [art, hash] = ["coverArt", "imageHash"].map(|k| map.remove(k));
-    let [a, h] = [&art, &hash].map(|v| v.as_ref().and_then(Value::as_str).map(Cow::Borrowed));
-    let no = map.get("hasCoverArt") == Some(&Value::Bool(false));
-    let cov = Cover([map.contains_key("cover").then_some("".into()), a, h], no);
-    let [id, al] = ["id", "albumId"].map(|k| map.get(k).and_then(Value::as_str).unwrap_or(""));
-    if let Some(c) = cov.resolve(id, al, is_dir, false) {
-        map.insert("cover".into(), c.into_owned().into());
+    if let Some(alt) = map.remove("createdAt")
+        && map
+            .get("created")
+            .is_none_or(|v| v.as_str().is_some_and(str::is_empty))
+    {
+        map.insert("created".into(), alt);
     }
     map.iter_mut()
         .filter(|(k, _)| *k != "rules")
@@ -147,8 +149,11 @@ impl<'a> Cover<'a> {
     }
 
     fn resolve(self, id: &'a str, al: &'a str, dir: bool, keep: bool) -> Option<Cow<'a, str>> {
-        let ([prev, a, hash], own) = (self.0, !self.1);
-        let album = !al.is_empty() && !dir && a.as_deref().is_none_or(|c| c.starts_with("mf-"));
+        let ([prev, a, hash], own, native) = (self.0, !self.1, is_native());
+        let album = !al.is_empty()
+            && !dir
+            && a.as_deref()
+                .is_none_or(|c| c.is_empty() || (native && c.starts_with("mf-")));
         let owner = crate::theme::either(own && !album, id, al);
         let fb = (prev.is_none() && !owner.is_empty()).then_some(Cow::Borrowed(owner));
         let Some(base) = a.filter(|c| !album && !c.is_empty()).or(fb) else {
@@ -157,14 +162,14 @@ impl<'a> Cover<'a> {
         if let Some(h) = hash.filter(|_| !(album && own)) {
             return Some(format!("{base}#{h}").into());
         }
-        let fixed = match base.split_once('-') {
+        let fixed = native.then(|| match base.split_once('-') {
             Some(("dc", r)) => r.split(':').next().map(str::to_owned),
             Some(("al" | "ar" | "mf" | "pl", r)) => {
                 r.rsplit_once('_').map(|(i, h)| format!("{i}#{h}"))
             }
             _ => None,
-        };
-        Some(fixed.map_or(base, Cow::Owned))
+        });
+        Some(fixed.flatten().map_or(base, Cow::Owned))
     }
 
     fn intern(self, id: &'a str, al: &'a str, dir: bool, round: bool) -> Id {
@@ -230,6 +235,104 @@ pub(super) struct Group {
 struct Named {
     name: Option<String>,
     value: Option<String>,
+}
+
+impl From<Named> for Genre {
+    fn from(g: Named) -> Self {
+        let s = g
+            .name
+            .filter(|s| !s.is_empty())
+            .or(g.value)
+            .unwrap_or_default();
+        Self {
+            name: clean(&s).unwrap_or(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Genre {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Named::deserialize(d)?.into())
+    }
+}
+
+impl<'de> Deserialize<'de> for Playlist {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_map(Self::default())
+    }
+}
+
+impl<'de> Visitor<'de> for Playlist {
+    type Value = Self;
+    fn expecting(&self, f: &mut Formatter) -> std::fmt::Result {
+        f.write_str("playlist")
+    }
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self, A::Error> {
+        let [mut owner, mut changed] = [const { (None::<Cow<'de, str>>, None) }; 2];
+        let cov = walk_map(&mut map, |key, map| {
+            match key {
+                "id" => put_pool(map, &mut self.id)?,
+                "name" => put_str(map, &mut self.name)?,
+                "comment" => put_str(map, &mut self.comment)?,
+                "owner" => put_str(map, &mut owner.0)?,
+                "ownerName" => put_str(map, &mut owner.1)?,
+                "public" => read(map, &mut self.public)?,
+                "songCount" => read(map, &mut self.song_count)?,
+                "duration" => read(map, &mut self.duration)?,
+                "changed" => put_str(map, &mut changed.0)?,
+                "updatedAt" => put_str(map, &mut changed.1)?,
+                "rules" => read(map, &mut self.rules)?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        let pick = |(p, alt): (Option<Cow<'de, str>>, Option<Cow<'de, str>>)| {
+            p.filter(|s| !s.is_empty())
+                .or(alt)
+                .map_or_else(String::new, Cow::into_owned)
+        };
+        [self.owner, self.changed] = [owner, changed].map(pick);
+        self.cover = cov.intern(&self.id, "", false, false);
+        Ok(self)
+    }
+}
+
+pub(super) fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+pub(super) fn clean_str<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<Text<'de>>::deserialize(d)?
+        .map_or_else(String::new, |Text(s)| clean_cow(s).into_owned()))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LyricLine<'a> {
+    Pair(Option<u64>, #[serde(borrow)] Text<'a>),
+    Obj {
+        start: Option<u64>,
+        #[serde(borrow)]
+        value: Option<Text<'a>>,
+    },
+}
+
+pub(super) fn lyrics_lines<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(Option<u64>, String)>, D::Error> {
+    let lines = Option::<Vec<LyricLine<'de>>>::deserialize(d)?.unwrap_or_default();
+    Ok(lines
+        .into_iter()
+        .map(|l| match l {
+            LyricLine::Pair(start, Text(s)) => (start, clean_cow(s).into_owned()),
+            LyricLine::Obj { start, value } => (
+                start,
+                value.map_or_else(String::new, |Text(s)| clean_cow(s).into_owned()),
+            ),
+        })
+        .collect())
 }
 
 #[derive(Default, Deserialize)]
@@ -351,17 +454,7 @@ impl<'de> Visitor<'de> for Album {
         if let Some(l) = tags.recordlabel.or(rec) {
             self.labels = l;
         }
-        let to_genre = |g: Named| {
-            let s = g
-                .name
-                .filter(|s| !s.is_empty())
-                .or(g.value)
-                .unwrap_or_default();
-            Genre {
-                name: clean(&s).unwrap_or(s),
-            }
-        };
-        self.genres = genres.into_iter().map(to_genre).collect();
+        self.genres = genres.into_iter().map(Genre::from).collect();
         let clean_in = |s: &mut String| clean(s).into_iter().for_each(|c| *s = c);
         self.release_types
             .iter_mut()
@@ -389,7 +482,8 @@ impl<'de> Visitor<'de> for Song {
     }
     fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self, A::Error> {
         let (mut stream_url, mut radio_name, mut explicit_status) = (None, None, None);
-        let (mut starred_at, mut star_str, mut rg_nested) = (None, None, None::<Rg>);
+        let (mut starred_at, mut star_str, mut rg_nested, mut rg_alt) =
+            (None, None, None::<Rg>, Rg::default());
         let (mut artists, mut parts) = (Vec::<Artist>::new(), Group::default());
         let mut cov = walk_map(&mut map, |key, map| {
             match key {
@@ -421,10 +515,14 @@ impl<'de> Visitor<'de> for Song {
                 "streamUrl" => put_str(map, &mut stream_url)?,
                 "url" => put_str(map, &mut self.url)?,
                 "replayGain" => read(map, &mut rg_nested)?,
-                "trackGain" | "rgTrackGain" => self.rg.set(0, map.next_value()?),
-                "albumGain" | "rgAlbumGain" => self.rg.set(1, map.next_value()?),
-                "trackPeak" | "rgTrackPeak" => self.rg.set(2, map.next_value()?),
-                "albumPeak" | "rgAlbumPeak" => self.rg.set(3, map.next_value()?),
+                "trackGain" => self.rg.set(0, map.next_value()?),
+                "albumGain" => self.rg.set(1, map.next_value()?),
+                "trackPeak" => self.rg.set(2, map.next_value()?),
+                "albumPeak" => self.rg.set(3, map.next_value()?),
+                "rgTrackGain" => rg_alt.set(0, map.next_value()?),
+                "rgAlbumGain" => rg_alt.set(1, map.next_value()?),
+                "rgTrackPeak" => rg_alt.set(2, map.next_value()?),
+                "rgAlbumPeak" => rg_alt.set(3, map.next_value()?),
                 _ => return Ok(false),
             }
             Ok(true)
@@ -451,7 +549,7 @@ impl<'de> Visitor<'de> for Song {
                 self.artist = intern(&j);
             }
             self.explicit = explicit_status.map_or(self.explicit, |e| e.starts_with('e'));
-            self.rg = rg_nested.map_or(self.rg, |n| n.or(self.rg));
+            self.rg = rg_nested.map_or(self.rg, |n| n.or(self.rg)).or(rg_alt);
         }
         self.artists = intern_list(artists);
         self.cover = cov.intern(&self.id, &self.album_id, self.is_dir, false);
@@ -508,11 +606,11 @@ macro_rules! stream_rows {
 }
 
 stream_rows! {
-    Song, Artist, Album, LyricsRow, Option<Group> => |s| s.next_element();
-    Playlist, Value => |s| {
+    Song, Artist, Album, Playlist, LyricsRow, Option<Group> => |s| s.next_element();
+    Value => |s| {
         let Some(mut row) = s.next_element()? else { return Ok(None) };
         normalize(&mut row);
-        serde_json::from_value(row).map(Some).map_err(A::Error::custom)
+        Ok(Some(row))
     };
 }
 
@@ -585,7 +683,13 @@ pub(crate) fn rows<T: StreamRow>(body: &[u8], path: &[&str]) -> Result<(Value, V
 }
 
 pub fn parse<T: Data>(mut value: Value) -> Result<T> {
-    normalize(&mut value);
+    let id = TypeId::of::<T>();
+    if id == TypeId::of::<Value>()
+        || id == TypeId::of::<Vec<Value>>()
+        || id == TypeId::of::<String>()
+    {
+        normalize(&mut value);
+    }
     let value = serde_json::from_value::<Option<T>>(value).map_err(unexpected)?;
     Ok(value.unwrap_or_default())
 }

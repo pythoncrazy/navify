@@ -1,55 +1,5 @@
 use super::*;
-
-struct Folded {
-    text: Vec<u8>,
-    ends: Vec<u32>,
-}
-
-impl Folded {
-    fn new(songs: &[Song]) -> Self {
-        let mut text = Vec::with_capacity(songs.len().saturating_mul(64));
-        let mut ends = Vec::with_capacity(songs.len());
-        let mut seen: HashMap<(*const u8, usize), (usize, usize)> = HashMap::new();
-        let mut buf = String::new();
-        for s in songs {
-            crate::api::fold_into(&mut buf, &s.title);
-            text.extend_from_slice(buf.as_bytes());
-            text.push(b'\n');
-            for t in [&*s.artist, &*s.album] {
-                if !t.is_empty() {
-                    if let Some(&(start, end)) = seen.get(&(t.as_ptr(), t.len())) {
-                        text.extend_from_within(start..end);
-                    } else {
-                        crate::api::fold_into(&mut buf, t);
-                        let start = text.len();
-                        text.extend_from_slice(buf.as_bytes());
-                        seen.insert((t.as_ptr(), t.len()), (start, text.len()));
-                    }
-                }
-                text.push(b'\n');
-            }
-            ends.push(row32(text.len()));
-        }
-        Self { text, ends }
-    }
-
-    fn find(&self, query: &str) -> Vec<u32> {
-        let finder = memchr::memmem::Finder::new(query);
-        let (mut rows, mut at, mut next) = (Vec::new(), 0usize, 0usize);
-        while let Some(pos) = finder.find(&self.text[at..]) {
-            let found = at + pos;
-            let row = if (self.ends[next] as usize) > found {
-                next
-            } else {
-                next + self.ends[next..].partition_point(|&e| e as usize <= found)
-            };
-            rows.push(row32(row));
-            next = row + 1;
-            at = self.ends[row] as usize;
-        }
-        rows
-    }
-}
+use crate::api::search::Index;
 
 pub(super) struct PlaylistView {
     pub(super) route: String,
@@ -58,7 +8,7 @@ pub(super) struct PlaylistView {
     sort: u8,
     page: Weak<dyn Any + Send + Sync>,
     rows: Option<Arc<Vec<u32>>>,
-    folded: Option<Folded>,
+    folded: Option<Index>,
 }
 
 impl App {
@@ -108,23 +58,21 @@ impl App {
             let same_key = same_page && (old_sort & key) == (self.playlist_sort & key);
             let flipped = (old_sort & down) != (self.playlist_sort & down);
             let narrow = !query.is_empty() && query.contains(&old_query);
+            let build =
+                || Index::separated(songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]));
             if same_key && (query == old_query || narrow && old_rows.is_some()) {
                 let mut rows = if query == old_query {
                     old_rows
                         .as_deref()
                         .map_or_else(|| range(songs.len()), Vec::clone)
                 } else {
-                    let index = folded.get_or_insert_with(|| Folded::new(songs));
+                    let index = folded.get_or_insert_with(build);
                     let finder = memchr::memmem::Finder::new(query.as_str());
-                    let hit = |&i: &u32| {
-                        let i = i as usize;
-                        let start = i.checked_sub(1).map_or(0, |p| index.ends[p] as usize);
-                        finder
-                            .find(&index.text[start..index.ends[i] as usize])
-                            .is_some()
-                    };
                     let prev = old_rows.as_deref().expect("checked");
-                    prev.iter().copied().filter(hit).collect()
+                    prev.iter()
+                        .copied()
+                        .filter(|&i| index.row_has(i, &finder))
+                        .collect()
                 };
                 if flipped {
                     rows.reverse();
@@ -133,9 +81,7 @@ impl App {
             }
             let mut rows = match query.is_empty() {
                 true => range(songs.len()),
-                false => folded
-                    .get_or_insert_with(|| Folded::new(songs))
-                    .find(&query),
+                false => folded.get_or_insert_with(build).find_rows(&query),
             };
             let song = |i: u32| &songs[i as usize];
             match usize::from(self.playlist_sort & key) {

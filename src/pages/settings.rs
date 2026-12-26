@@ -199,9 +199,11 @@ pub(super) fn settings(app: &App) -> El<'_> {
     opt! { "Show the play count column", plays }
     opt! { "Smooth scrolling", smooth }
     opt! { "Scroll the lyrics with the track", lyrics_follow }
-    opt! { "Search the lyrics (loads the lyrics of all songs)", lyrics_search }
-    if s.lyrics_search {
-        form.line(&app.lyrics.status, Space::new());
+    if app.native() {
+        opt! { "Search the lyrics (loads the lyrics of all songs)", lyrics_search }
+        if s.lyrics_search {
+            form.line(&app.lyrics.status, Space::new());
+        }
     }
     opt! { "Lyrics offset (positive shows the lines later)", lyrics_offset, Settings::LYRICS_OFFSET, " s" }
     opt! { "Lyrics text size in a narrow window", lyrics_size, Settings::LYRICS_SIZE, " px" }

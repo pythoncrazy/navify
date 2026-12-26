@@ -56,18 +56,8 @@ pub(super) fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<T> {
-    #[derive(serde::Deserialize)]
-    struct Legacy<T> {
-        server: String,
-        data: T,
-    }
     let raw = inflate(name, &[])?;
-    let (saved, data) = match raw.iter().find(|b| !b.is_ascii_whitespace()) {
-        Some(b'{') => serde_json::from_slice::<Legacy<T>>(&raw)
-            .map(|s| (s.server, s.data))
-            .ok()?,
-        _ => serde_json::from_slice(&raw).ok()?,
-    };
+    let (saved, data): (String, T) = serde_json::from_slice(&raw).ok()?;
     (saved == server).then_some(data)
 }
 
@@ -168,9 +158,6 @@ impl<'a> BinIn<'a> {
         let cap = (self.0.len() / size_of::<T>().max(1)).clamp(1, 1024);
         let mut out = Vec::with_capacity(n.min(cap));
         for _ in 0..n {
-            if out.len() == out.capacity() {
-                out.reserve_exact(out.len().saturating_mul(2).min(n) - out.len());
-            }
             out.push(read(self)?);
         }
         Some(out)

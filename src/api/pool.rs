@@ -64,10 +64,6 @@ pub(super) fn intern_list(mut list: Vec<Artist>) -> Arc<[Artist]> {
 #[derive(Deserialize)]
 pub(super) struct Text<'a>(#[serde(borrow)] pub(super) Cow<'a, str>);
 
-pub(super) fn pooled<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
-    Ok(intern(&Text::deserialize(d)?.0))
-}
-
 pub(super) fn shared_list<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
     Ok(intern_list(Vec::deserialize(d)?))
 }

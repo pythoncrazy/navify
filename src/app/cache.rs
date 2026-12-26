@@ -382,6 +382,14 @@ impl App {
             .flatten();
         let lib = (key == "lib").then(|| self.pages.get(key)?.clone().downcast::<Lib>().ok());
         let lib = lib.flatten();
+        let lyric_meta = key
+            .strip_prefix("lyrics:")
+            .filter(|_| !s.server.supports("songLyrics"))
+            .and_then(|id| {
+                let ids = [Id::from(id)];
+                let song = self.find_songs(&ids).into_iter().next().flatten()?;
+                Some((song.artist.to_string(), song.title.to_string()))
+            });
         let (s, full, key, sent) = (s.clone(), key.to_owned(), key.to_owned(), Instant::now());
         let load = async move {
             let (kind, arg) = full.split_once(':').unwrap_or((&full, ""));
@@ -420,7 +428,13 @@ impl App {
                 "folders" => any(s.indexes().await),
                 "radio" => any(s.radios().await),
                 "folder" => any(s.directory(arg).await),
-                "lyrics" => any(s.lyrics(arg).await),
+                "lyrics" => {
+                    let (a, t) = match &lyric_meta {
+                        Some((a, t)) => (Some(a.as_str()), Some(t.as_str())),
+                        None => (None, None),
+                    };
+                    any(s.lyrics_of(arg, a, t).await)
+                }
                 "song" => any(s.song(arg).await),
                 "search" => any(s.search(arg, SEARCH_HITS).await),
                 "profile" => any(s.top().await),
