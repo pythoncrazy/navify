@@ -1629,6 +1629,7 @@ def run_decorations(binary):
                         y, x = header(235)
                         double_click(x + 120, y + 16)
                         wait_for(lambda: header(235)[1] < x, "The title bar did not maximize the window.")
+                        click(x + 120, y + 120)
                         xdo("key", "ctrl+q")
                         assert app.wait(timeout=1) == 0
                     finally:
