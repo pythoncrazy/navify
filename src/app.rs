@@ -272,6 +272,8 @@ pub struct App {
     side_shown: u8,
     power: Option<std::sync::mpsc::Sender<bool>>,
     window: Window,
+    #[cfg(target_os = "linux")]
+    pub dark_title: Option<bool>,
     pub hidden: bool,
     pub full: bool,
 
@@ -608,6 +610,8 @@ impl App {
     pub fn view(&self, _: iced::window::Id) -> iced::Element<'_, Message> {
         self.covers.frame.borrow_mut().clear();
         let body = crate::view::view(self);
+        #[cfg(target_os = "linux")]
+        let body = iced::widget::themer(Some(iced::Theme::Dark), body);
         let new_covers = *self.covers.frame.borrow() != self.covers.shown;
         let changed = new_covers || (self.covers.wait && self.covers.disk_reads == 0);
         let load = !self.hidden && !self.window.resizing && self.session.is_some() && changed;

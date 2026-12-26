@@ -26,18 +26,24 @@ type Sender = UnboundedSender<Message>;
 
 fn serve_loop(conn: Connection, tx: Sender, has_host: bool) {
     drop(tx.send(task(move |app| app.tray_host_changed(has_host))));
+    if let Err(e) = crate::power::watch_theme(&conn, tx.clone()) {
+        eprintln!("Could not monitor the desktop colors. {e}");
+    }
     while conn.process(Duration::from_millis(i32::MAX as u64)).is_ok() {}
     drop(tx.send(task(|app| app.tray_host_changed(false))));
 }
 
 pub fn spawn(tx: Sender) -> Tray {
-    let run = move || match Connection::new_session()
-        .map_err(anyhow::Error::from)
-        .and_then(|c| Ok((setup(&c, &tx)?, c)))
-    {
-        Ok((has_host, conn)) => serve_loop(conn, tx, has_host),
+    let run = move || match Connection::new_session() {
+        Ok(conn) => {
+            let has_host = setup(&conn, &tx).unwrap_or_else(|e| {
+                eprintln!("The tray icon is not available. {e}");
+                false
+            });
+            serve_loop(conn, tx, has_host);
+        }
         Err(e) => {
-            eprintln!("The tray icon is not available. {e}");
+            eprintln!("Could not connect to the session bus. {e}");
             drop(tx.send(task(|app| app.tray_host_changed(false))));
         }
     };

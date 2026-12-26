@@ -63,7 +63,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
         let mut text_input_data = data.inner.lock().unwrap();
         match event {
             TextInputEvent::Enter { surface } => {
-                let window_id = wayland::make_wid(&surface);
+                let window_id = wayland::focus_wid(&surface);
                 text_input_data.surface = Some(surface);
 
                 let mut window = match windows.get(&window_id) {
@@ -87,7 +87,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 text_input.disable();
                 text_input.commit();
 
-                let window_id = wayland::make_wid(&surface);
+                let window_id = wayland::focus_wid(&surface);
 
                 // XXX this check is essential, because `leave` could have a
                 // reference to nil surface...
@@ -117,7 +117,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
             },
             TextInputEvent::Done { .. } => {
                 let window_id = match text_input_data.surface.as_ref() {
-                    Some(surface) => wayland::make_wid(surface),
+                    Some(surface) => wayland::focus_wid(surface),
                     None => return,
                 };
 

@@ -3,6 +3,7 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
+use sctk::compositor::SurfaceData;
 use sctk::reexports::client::globals::{BindError, GlobalError};
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{self, ConnectError, DispatchError, Proxy};
@@ -75,6 +76,11 @@ impl DeviceId {
 #[inline]
 fn make_wid(surface: &WlSurface) -> WindowId {
     WindowId(surface.id().as_ptr() as u64)
+}
+
+fn focus_wid(surface: &WlSurface) -> WindowId {
+    let parent = surface.data::<SurfaceData>().and_then(SurfaceData::parent_surface);
+    make_wid(parent.unwrap_or(surface))
 }
 
 /// The default routine does floor, but we need round on Wayland.

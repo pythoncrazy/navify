@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use iced::{Font, Theme};
+use iced::Font;
 
 use navify::{app::App, theme::FONTS};
 
@@ -153,13 +153,24 @@ fn main() -> iced::Result {
     let app = iced::daemon(App::boot, App::update, App::view)
         .subscription(App::subscription)
         .scale_factor(|a: &App, _| a.cfg.settings.zoom)
-        .theme(|_: &App, _| Theme::Dark)
         .style(|_, _| iced::theme::Style {
             background_color: navify::theme::PANEL,
             text_color: iced::Color::WHITE,
         })
         .default_font(Font::with_name("Figtree"))
         .title(|a: &App, _| a.title());
+    #[cfg(target_os = "linux")]
+    let app = app.theme(|a: &App, _| {
+        a.dark_title.map(|dark| {
+            if dark {
+                iced::Theme::Dark
+            } else {
+                iced::Theme::Light
+            }
+        })
+    });
+    #[cfg(not(target_os = "linux"))]
+    let app = app.theme(iced::Theme::Dark);
     FONTS.into_iter().fold(app, iced::Daemon::font).run()
 }
 

@@ -92,8 +92,8 @@ impl App {
     }
 
     fn opened(&mut self, id: window::Id, (hwnd, stays): (isize, bool), minimize: bool) -> Effect {
-        self.window.stays = stays;
         (self.window.id == Some(id)).then_some(())?;
+        self.window.stays = stays;
         let spawned = self.spawn_tray();
         let _ = spawned;
         let media = self.media.is_none().then(|| self.media_init(hwnd));
@@ -143,7 +143,13 @@ impl App {
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } => {
-                let set = |s| act(move |a| a.window.scale = Some(s));
+                let set = move |s| {
+                    act(move |a| {
+                        if a.window.id == Some(id) {
+                            a.window.scale = Some(s);
+                        }
+                    })
+                };
                 let scale = window::scale_factor(id).map(set);
                 return batch![scale, self.apply_resize(id, size, false)];
             }
@@ -187,10 +193,11 @@ impl App {
         self.window.newest_size = size;
         self.set_size(size.width, size.height, None);
         let full = self.full;
+        let current = move |a: &App| a.window.id == Some(id) && a.window.newest_size == size;
         let query = move || {
             let max = window::is_maximized(id).map(move |max| {
                 task(move |a| {
-                    (a.window.newest_size == size).then_some(())?;
+                    current(a).then_some(())?;
                     a.window.resizing = false;
                     a.resized(size.width, size.height, max)
                 })
@@ -198,7 +205,9 @@ impl App {
             if !full {
                 return max;
             }
-            let left = |m| task(move |a| (m != Mode::Fullscreen).then(|| a.set_full(false))?);
+            let left = move |m| {
+                task(move |a| (current(a) && m != Mode::Fullscreen).then(|| a.set_full(false))?)
+            };
             window::mode(id).map(left).chain(max)
         };
         (self.window.resizing, self.window.resize_timer) = (debounce, None);

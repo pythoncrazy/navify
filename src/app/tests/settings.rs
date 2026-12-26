@@ -226,7 +226,28 @@ async fn a_key_press_closes_an_open_settings_list() {
         click_at(&mut ui, iced::Point::new(1056.0, 221.0));
         if key {
             assert_eq!(ui.tap_key(Escape), iced::event::Status::Captured);
-            assert!(PICKED.swap(false, Relaxed));
+            let captured = iced::event::Status::Captured;
+            let code = iced::keyboard::key::Code::Escape;
+            let esc = key_event(
+                &Key::Named(Escape),
+                Physical::Code(code),
+                Modifiers::empty(),
+                false,
+                captured,
+            );
+            assert!(esc.is_none());
+            click_at(&mut ui, iced::Point::new(1056.0, 221.0));
+            let q = Key::Character("q".into());
+            let mut press = iced_test::simulator::press_key(q.clone(), None);
+            if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { modifiers, .. }) =
+                &mut press
+            {
+                *modifiers = Modifiers::COMMAND;
+            }
+            let status = ui.simulate([press])[0];
+            let code = iced::keyboard::key::Code::KeyQ;
+            let quit = key_event(&q, Physical::Code(code), Modifiers::COMMAND, false, status);
+            assert!(matches!(quit, Some(Message::Key(combo, false)) if combo == "C+Q"));
         }
         click_at(&mut ui, iced::Point::new(1056.0, 253.0));
         ui.into_messages().for_each(|m| drop(a.update(m)));

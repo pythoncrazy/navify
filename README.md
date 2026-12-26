@@ -33,7 +33,8 @@ If you select **Remember password**, Navify stores the password in your system k
 ### Linux
 
 Navify needs ALSA and D-Bus. It uses Wayland when available.
-On X11 without DRI3, Navify selects software rendering unless you specify a renderer.
+Navify uses software rendering on Linux unless you select a renderer.
+On GNOME Wayland, the Adwaita title bar follows the desktop light or dark setting. The player stays dark.
 
 AppImage files need FUSE (`libfuse2` on Debian or Ubuntu, `fuse2` on Arch Linux, `fuse-libs` on Fedora).
 If FUSE is not installed, run the file with `--appimage-extract-and-run`.
@@ -50,8 +51,10 @@ Press `Ctrl+/` to see all shortcuts. Change them in **Settings**. On macOS, use 
 | Play or pause | `Space` |
 | Previous or next track | `Ctrl+Left` or `Ctrl+Right` |
 | Seek back or forward 5 seconds | `Shift+Left` or `Shift+Right` |
-| Search | `Ctrl+K` |
+| Open quick search | `Ctrl+K` |
+| Go to the search field | `Ctrl+L` |
 | Open Settings | `Ctrl+,` |
+| Enter or exit full screen with a track in the queue | `F11` |
 | Close the window and keep playing if the tray is on | `Ctrl+W` |
 | Quit Navify | `Ctrl+Q` |
 

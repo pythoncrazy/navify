@@ -16,6 +16,7 @@ pub(super) fn key_event(
         Code::Quote => '\'', Code::BracketLeft => '[', Code::BracketRight => ']',
         Code::Minus => '-', Code::Equal => '=', Code::Backquote => '`', Code::Backslash => '\\'
     };
+    let picked = status == iced::event::Status::Captured && PICKED.swap(false, Relaxed);
     let name = match key {
         Key::Named(
             Shift | Control | Alt | AltGraph | Super | Meta | Hyper | Symbol | SymbolLock | Fn
@@ -34,7 +35,7 @@ pub(super) fn key_event(
     let combo: String = parts.filter(|x| x.0).map(|x| x.1).chain([&*name]).collect();
     let alt = flags[1] && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
     match status {
-        _ if PICKED.swap(false, Relaxed) => None,
+        _ if picked => (mods.command() || mods.alt()).then_some(Message::Key(combo, repeat)),
         _ if combo == "Escape" => Some(Message::MenuClose),
         iced::event::Status::Captured if !alt => None,
         _ => Some(Message::Key(combo, repeat)),
@@ -141,11 +142,11 @@ impl KeyAction {
 }
 
 pub const KEY_GROUPS: [(&str, usize); 4] =
-    crate::theme::pairs! { "Basic" => 11, "Playback" => 10, "Navigation" => 4, "Layout" => 3 };
+    crate::theme::pairs! { "Basic" => 11, "Playback" => 10, "Navigation" => 4, "Layout" => 4 };
 
 macro_rules! keys {
     ($($id:literal, $label:literal, $combo:literal => |$a:ident| $run:expr;)+) => {
-        pub const KEYS: [KeyAction; 28] = [$(KeyAction($id, $label, $combo, |$a| $run)),+];
+        pub const KEYS: [KeyAction; 29] = [$(KeyAction($id, $label, $combo, |$a| $run)),+];
     };
 }
 
@@ -210,6 +211,9 @@ keys! {
     "library", "Collapse Your Library", "Alt+Shift+L" => |a| { a.lib_collapse(); None };
     "now_playing", "Now playing view", "Alt+Shift+J" => |a| a.handle(Message::Panel(panel::PLAYING));
     "queue", "Queue", "Alt+Shift+Q" => |a| a.handle(Message::Panel(panel::QUEUE));
+    "full", "Full screen", "F11" => |a| {
+        (a.full || a.current_song().is_some()).then(|| a.set_full(!a.full))?
+    };
 }
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);
