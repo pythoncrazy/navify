@@ -63,7 +63,8 @@ impl App {
     pub(super) fn nav(&mut self, route: String) -> Effect {
         self.menu = None;
         if route == self.route {
-            return self.set_full(false);
+            self.scrolls.remove(&route);
+            return batch![self.set_full(false), self.scroll_to(0.0)];
         }
         self.history.routes.truncate(self.history.at + 1);
         self.history.routes.push(route);
@@ -254,5 +255,28 @@ impl App {
             stoppable(later(HOVER_DELAY, task(rest)), &mut self.warm.page_timer)
         });
         batch![now, delayed]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigating_to_active_route_clears_scroll_and_exits_fullscreen() {
+        let mut a = App {
+            route: "home".into(),
+            history: History::new("home"),
+            full: true,
+            ..Default::default()
+        };
+        a.scrolls.insert("home".into(), (420.0, 600.0));
+        a.at.set(420.0);
+        let effect = a.nav("home".into());
+        assert!(effect.is_some());
+        assert!(!a.scrolls.contains_key("home"));
+        assert_eq!(a.at.get(), 0.0);
+        assert!(!a.full);
+        assert_eq!(a.history.routes, ["home"]);
     }
 }

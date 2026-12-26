@@ -104,18 +104,22 @@ fn lib_item<'a>(
         let room = width - either(pinned, 18.0, 0.0);
         down![2; name(width, 16.0), across![4; pin, ell(line, room, 14.0, Normal).color(SUB)]]
     };
-    let (body, padding) = match view {
-        _ if narrow => (row![art], Padding::from([8, 4])),
-        SMALL_GRID => (row![art], 4.into()),
+    let (body, padding, tip_line) = match view {
+        _ if narrow => (row![art], Padding::from([8, 4]), Some(line)),
+        SMALL_GRID => (row![art], 4.into(), None),
         COMPACT => {
             let kind = line.split(DOT).next().unwrap_or_default();
             let kind = sub(format!("{DOT}{kind}"), 14.0).width(Fill);
-            (row![name(width - 160.0, 14.0), kind, speaker], 8.into())
+            (
+                row![name(width - 160.0, 14.0), kind, speaker],
+                8.into(),
+                None,
+            )
         }
-        GRID => (row![down![8; art, lines(size, line)]], 12.into()),
+        GRID => (row![down![8; art, lines(size, line)]], 12.into(), None),
         _ => {
             let line = row![art, lines(width - 112.0, line).width(Fill), speaker];
-            (line.spacing(12), 8.into())
+            (line.spacing(12), 8.into(), None)
         }
     };
     let shades = match within(&app.route) {
@@ -129,9 +133,24 @@ fn lib_item<'a>(
     let menu = with(App::library_menu, route);
     let item = mouse_area(item.width(Fill)).on_right_press(menu);
     let item = track_hover(item, tag);
-    match narrow {
-        true => tip(item, title, Right),
-        false => item.into(),
+    match tip_line {
+        Some(line) => {
+            let head = ell(title, 280.0, 14.0, Bold)
+                .color(color)
+                .line_height(theme::line_height(20.0));
+            let sub = ell(line, 280.0, 12.0, Normal)
+                .color(SUB)
+                .line_height(theme::line_height(16.0));
+            let card = container(down![2; head, sub])
+                .padding([6, 10])
+                .style(fill(MENU, 4.0));
+            tooltip(item, card, Right)
+                .gap(8)
+                .padding(0)
+                .delay(Duration::from_millis(200))
+                .into()
+        }
+        None => item.into(),
     }
 }
 
@@ -186,7 +205,9 @@ fn lib_list(app: &App) -> El<'_> {
             let (art, name, kind, id, owner) = lib_row(lib, order[n - pins.len()] as usize);
             let line: Cow<'_, str> = match kind {
                 "artist" => "Artist".into(),
+                "album" if owner.is_empty() => "Album".into(),
                 "album" => format!("Album{DOT}{owner}").into(),
+                _ if owner.is_empty() => "Playlist".into(),
                 _ => format!("Playlist{DOT}{owner}").into(),
             };
             let art = match view {

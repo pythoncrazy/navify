@@ -213,6 +213,7 @@ pub mod icon {
         ARROW_UP '\u{e04a}' BROWSE '\u{f011}' PAUSE '\u{f01e}' PREV '\u{f001}' NEXT '\u{f002}'
         HOME_ON '\u{f00f}' BROWSE_ON '\u{f012}' SAVE_BIG '\u{f018}' SAVED_BIG '\u{f020}'
         SHUFFLE_BIG '\u{f019}' LINES '\u{f006}' CARET_RIGHT '\u{f021}'
+        NOW_PLAYING '\u{e431}'
     }
 }
 
