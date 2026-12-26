@@ -49,6 +49,7 @@ fn load_note<'a>(app: &'a App, key: &str, loaded: bool, wait: &'static str) -> O
 }
 
 fn close_and(a: &mut App, msg: Option<Message>) -> iced::Task<Message> {
+    a.hover.take_if(|h| h.starts_with("quick:"));
     let close = iced::Task::batch(a.handle(Message::MenuClose));
     close.chain(iced::Task::batch(msg.and_then(|m| a.handle(m))))
 }
@@ -87,24 +88,57 @@ fn quick_search(app: &App) -> El<'_> {
         hint(&["Shift", "Enter"], "Play"),
     ];
     let text = find.trim();
-    let searched = !text.is_empty() && app.pages.cache.contains_key(&format!("search:{text}"));
+    let key = format!("search:{text}");
+    let loading = !text.is_empty() && rows.is_empty() && app.pages.is_loading(&key);
+    let searched = !text.is_empty() && !loading && app.pages.cache.contains_key(&key);
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
     let (vw, vh) = app.view_size();
     let (width, height) = (fit(vw, 722.0), (vh - 64.0).clamp(1.0, 800.0));
     let (row_w, room) = ((width - 32.0).max(1.0), (width - 205.0).max(0.0));
+    let bones = loading.then(|| {
+        let row = |f: f32| {
+            let w1 = (room * f).clamp(0.0, 220.0);
+            let art = theme::block(40.0, 40.0, CHIP, 4.0);
+            let lines = down![8; theme::block(w1, 14.0, CHIP, 4.0), theme::block(w1 * 0.65, 12.0, CHIP, 4.0)];
+            let kind = theme::block(52.0_f32.min(row_w), 24.0, CHIP, 4.0);
+            let line = across![16; art, lines.width(Fill), kind];
+            container(line).padding([0, 17]).width(row_w).height(QUICK_ROW).into()
+        };
+        Column::with_children([0.55, 0.42, 0.62, 0.48, 0.52].map(row)).into()
+    });
     let rows = rows.into_iter().enumerate().map(|(n, found)| {
+        let tag_id = format!("quick:{n}");
+        let (hot, is_artist) = (hovered(app, &tag_id), found.kind == ARTIST);
         let name = ell(found.name, room, 16.0, Medium).color(either(found.live, ACCENT, TEXT));
         let by = (!found.by.is_empty()).then(|| ell(found.by, room, 14.0, Normal).color(SUB));
         let kind = ["Artist", "Album", "Track", "Playlist"][found.kind];
-        let art = cover(app, found.cover, 40.0, found.kind == ARTIST);
+        let over = hot.then(|| {
+            let play = task(move |a| close_and(a, Some(found.play.clone())));
+            (found.live && app.playing, play)
+        });
+        let art = cover_play(
+            cover(app, found.cover, 40.0, is_artist),
+            40.0,
+            is_artist,
+            over,
+        );
         let line = across![16; art, down![0; name, by].width(Fill), tag(txt(kind, 14.0), [4, 8])];
-        let shades = [either(n == at, 0.1, 0.0), 0.1, 0.1].map(tint);
+        let alpha = either(n == at || hot, 0.1, 0.0);
         let open = task(move |a| close_and(a, Some(found.open.clone())));
-        let style = theme::btn(shades, [TEXT; 3], 4.0);
-        let line = press(line.height(Fill), [0, 17], style, open);
-        line.width(row_w).height(QUICK_ROW).into()
+        let row = container(line.height(Fill))
+            .padding([0, 17])
+            .width(row_w)
+            .height(QUICK_ROW)
+            .style(fill(tint(alpha), 4.0));
+        track_hover(
+            mouse_area(row)
+                .on_press(open)
+                .interaction(Interaction::Pointer),
+            tag_id,
+        )
+        .into()
     });
-    let list = Column::with_children(rows.chain(none)).width((width - 16.0).max(1.0));
+    let list = Column::with_children(rows.chain(bones).chain(none)).width((width - 16.0).max(1.0));
     let list = scroll(list.padding(padding::bottom(8))).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])].padding(padding::right(16));
     let body = down![16; head, list.height(Fill)].padding(Padding::new(16.0).right(0));
@@ -150,18 +184,35 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let (vw, vh) = app.view_size();
     let (width, height) = (fit(vw, 768.0), fit(vh, vh * 0.7));
     let photo_h = (height * 0.45).clamp(1.0, PHOTO_HEIGHT);
-    let key = format!("artist:{id}");
+    let (key, info_key) = (format!("artist:{id}"), format!("info:{id}"));
     let artist = app.data::<ArtistPage>(&key);
-    let info = app.data::<Info>(&format!("info:{id}"));
-    let biography = info.map_or(String::new(), |i| pages::plain(&i.biography));
-    let photo = app.image(&format!("b18:{}", app.artist_cover(id)), LARGE);
-    let photo =
-        photo.map(|h| wide_photo(h, photo_h, border::top(8)).content_fit(ContentFit::Cover));
-    let style = theme::solid([0.7, 0.8, 0.7].map(|alpha| BG.scale_alpha(alpha)), TEXT);
-    let x = square(icon(icon::X, 16.0).center(), 32.0, style, None);
-    let x = container(focus_btn(x, Message::MenuClose, 16.0, true)).align_right(Fill);
-    let photo = container(photo).width(Fill).height(photo_h);
-    let top = stack![photo, x.padding(16)];
+    let info = app.data::<Info>(&info_key);
+    let empty_bio = artist.is_some() && !app.pages.is_loading(&info_key);
+    let biography = match info
+        .map(|i| pages::plain(&i.biography))
+        .filter(|b| !b.is_empty())
+    {
+        Some(bio) => Cow::Owned(bio),
+        None => Cow::Borrowed(either(empty_bio, "No artist biography is available.", "")),
+    };
+    let pad = either(width < 560.0, 24.0, 40.0);
+    let top: El<'a> = if let Some(h) = app.image(&format!("b18:{}", app.artist_cover(id)), LARGE) {
+        let photo = wide_photo(h, photo_h, border::top(8)).content_fit(ContentFit::Cover);
+        let style = theme::solid([0.7, 0.8, 0.7].map(|alpha| BG.scale_alpha(alpha)), TEXT);
+        let x = square(icon(icon::X, 16.0).center(), 32.0, style, None);
+        let x = container(focus_btn(x, Message::MenuClose, 16.0, true)).align_right(Fill);
+        stack![container(photo).width(Fill).height(photo_h), x.padding(16)].into()
+    } else {
+        let name = artist
+            .map(|(a, _)| &*a.name)
+            .or_else(|| app.find_artist(id).map(|a| &*a.name))
+            .filter(|n| !n.is_empty())
+            .unwrap_or("About the artist");
+        let room = (width - 2.0 * pad - 40.0).max(0.0);
+        let head = across![8; ell(name, room, 24.0, Bold).width(Fill), close_btn(20.0)];
+        let head = container(head).height(64).padding([0.0, pad]);
+        down![0; head, pages::rule()].into()
+    };
     let counts = artist.map_or([0; 3], |(a, _)| [a.album_count, a.song_count, a.play_count]);
     let counts = counts.into_iter().zip(["Albums", "Songs", "Plays"]);
     let counts = counts.filter(|(n, _)| *n > 0);
@@ -171,7 +222,6 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let bio = sub(biography, 16.0)
         .width(Fill)
         .wrapping(text::Wrapping::WordOrGlyph);
-    let pad = either(width < 560.0, 24.0, 40.0);
     let body = row![counts.width(180), bio].padding(pad);
     let page = scroll(down![0; top, body]).id(LAYER_SCROLL);
     card(page, theme::PANEL, 8.0, width, height)
@@ -342,4 +392,83 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         false => (body.into(), Shrink),
     };
     card(body, MENU, 8.0, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Album, Artist};
+
+    fn sim<'a>(size: (f32, f32), view: El<'a>) -> iced_test::Simulator<'a, Message> {
+        let settings = iced::Settings {
+            fonts: theme::FONTS.map(Into::into).into(),
+            default_font: theme::figtree(Normal),
+            ..Default::default()
+        };
+        iced_test::Simulator::with_size(settings, size, view)
+    }
+
+    #[test]
+    fn artist_modal_without_photo_collapses_header_and_handles_empty_bio() {
+        let mut a = App::default();
+        let artist = Artist {
+            id: "ar".into(),
+            name: "Miles".into(),
+            album_count: 4,
+            ..Default::default()
+        };
+        a.pages
+            .put("artist:ar".into(), Arc::new((artist, Vec::<Album>::new())));
+        let mut ui = sim((800.0, 700.0), modal(&a, "ar", modal::ARTIST));
+        assert!(ui.find("Miles").is_ok());
+        assert!(ui.find("No artist biography is available.").is_ok());
+        let albums = ui.find("Albums").expect("albums count").bounds();
+        assert!(albums.y < 180.0, "header did not collapse: {albums:?}");
+        drop(ui);
+
+        a.pages.pending.insert("info:ar#0".into());
+        assert!(a.pages.is_loading("info:ar"));
+        let mut ui = sim((800.0, 700.0), modal(&a, "ar", modal::ARTIST));
+        assert!(ui.find("No artist biography is available.").is_err());
+    }
+
+    #[test]
+    fn quick_search_shows_loading_skeleton_and_hover_cover_play() {
+        let mut a = App::default();
+        a.modal = Some(("".into(), modal::QUICK));
+        a.search.quick = Some("miles".into());
+        a.pages.pending.insert("search:miles#0".into());
+        assert!(a.pages.is_loading("search:miles"));
+        let mut ui = sim((800.0, 700.0), modal(&a, "", modal::QUICK));
+        assert!(ui.find("No results found").is_err());
+        drop(ui);
+
+        a.pages.pending.remove("search:miles#0");
+        a.search.quick = Some(String::new());
+        let album = Album {
+            id: "al1".into(),
+            name: "Blue".into(),
+            ..Default::default()
+        };
+        a.pages.put(
+            "home".into(),
+            Arc::new([vec![album], vec![], vec![], vec![]]),
+        );
+        a.hover = Some("quick:0".into());
+        let mut ui = sim((800.0, 700.0), modal(&a, "", modal::QUICK));
+        let _ = ui
+            .click(icon::PLAY.to_string())
+            .expect("hover play overlay");
+        let msgs: Vec<_> = ui.into_messages().collect();
+        assert_eq!(
+            msgs.len(),
+            1,
+            "clicking cover_play should not also open row"
+        );
+        for m in msgs {
+            let _ = a.update(m);
+        }
+        assert!(a.modal.is_none());
+        assert!(a.hover.is_none());
+    }
 }

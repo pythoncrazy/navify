@@ -323,6 +323,15 @@ impl App {
         batch![done, self.save_later()]
     }
 
+    pub fn clear_upcoming(&mut self) -> Effect {
+        let song = self.current_song()?.clone();
+        let shuffle = self.queue.shuffle.as_ref().map(|_| vec![0]);
+        self.queue = Queue::from(vec![song]);
+        self.queue.shuffle = shuffle;
+        (self.queue_rest, self.queue_drag) = (None, None);
+        self.queue_edited()
+    }
+
     pub(super) fn reset_queue(&mut self) {
         let shuffle = self.queue.shuffle.as_ref().map(|_| Vec::new());
         (self.queue, self.queue_rest) = (Queue::default(), None);
@@ -421,5 +430,43 @@ impl App {
             }
             Some(a.about())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Song {
+        Song {
+            id: id.into(),
+            title: id.into(),
+            duration: 60.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn clear_upcoming_keeps_current_song_and_shuffle() {
+        let mut a = App::default();
+        assert!(a.clear_upcoming().is_none());
+
+        a.queue = vec![track("a"), track("b"), track("c")].into();
+        (a.queue.index, a.playing, a.loaded) = (1, true, true);
+        let (_, handle) = Task::<Message>::none().abortable();
+        a.queue_rest = Some(handle.abort_on_drop());
+        let _ = a.clear_upcoming();
+        assert_eq!(a.queue.len(), 1);
+        assert_eq!(a.queue.index, 0);
+        assert_eq!(a.current_song().map(|s| &*s.id), Some("b"));
+        assert!(a.playing && a.loaded && a.queue.shuffle.is_none() && a.queue_rest.is_none());
+
+        a.queue = vec![track("a"), track("b"), track("c")].into();
+        (a.queue.shuffle, a.queue.index) = (Some(vec![2, 0, 1]), 1);
+        let _ = a.clear_upcoming();
+        assert_eq!(a.queue.len(), 1);
+        assert_eq!(a.queue.index, 0);
+        assert_eq!(a.current_song().map(|s| &*s.id), Some("a"));
+        assert_eq!(a.queue.shuffle, Some(vec![0]));
     }
 }
