@@ -373,3 +373,60 @@ fn genre_covers_match_non_ascii_case_and_skip_empty_covers() {
         "{wanted:?}"
     );
 }
+
+#[test]
+fn browse_shows_empty_note_caches_genre_covers_and_clears_rotated_art() {
+    let mut a = app_at("search");
+    put(&mut a, "genres", Vec::<crate::api::Genre>::new());
+    {
+        let mut ui = window_ui(&a);
+        assert!(ui.find("Browse all").is_ok());
+        assert!(ui.find("No genres found.").is_ok());
+    }
+
+    let long_name = "ElectronicExperimentalAmbientSynthwave";
+    let genres = vec![crate::api::Genre {
+        name: long_name.into(),
+    }];
+    let album1 = Album {
+        id: "a1".into(),
+        genre: long_name.into(),
+        cover: "c-first".into(),
+        ..Default::default()
+    };
+    let album2 = Album {
+        id: "a2".into(),
+        genre: long_name.into(),
+        cover: "c-second".into(),
+        ..Default::default()
+    };
+    a.catalog = catalog(vec![album1], vec![]);
+    put(&mut a, "genres", genres);
+
+    let g = a.data::<Vec<crate::api::Genre>>("genres").expect("genres");
+    let first = crate::pages::genre_covers(&a, g);
+    let second = crate::pages::genre_covers(&a, g);
+    assert!(Arc::ptr_eq(&first, &second), "genre cover map should cache");
+    assert_eq!(first[0].as_deref(), Some("c-first"));
+
+    a.catalog = catalog(vec![album2], vec![]);
+    let g = a.data::<Vec<crate::api::Genre>>("genres").expect("genres");
+    let third = crate::pages::genre_covers(&a, g);
+    assert!(
+        !Arc::ptr_eq(&first, &third),
+        "cache must invalidate on catalog change"
+    );
+    assert_eq!(third[0].as_deref(), Some("c-second"));
+
+    let mut ui = window_ui(&a);
+    let (_, label) = text_with(&mut ui, "Electronic");
+    let room = (a.main_w() - 24.0).min(1152.0 + 24.0);
+    let columns = (room / 280.0).max(2.0) as usize;
+    let tile_w = room / columns as f32 - 24.0;
+    let tile_x = label.x - 16.0;
+    let art_left = tile_x + tile_w * 0.55;
+    assert!(
+        label.x + label.width <= art_left,
+        "genre label {label:?} reaches rotated art at {art_left} (tile_w={tile_w})"
+    );
+}

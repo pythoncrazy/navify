@@ -1,4 +1,5 @@
 use super::*;
+use std::{any::Any, cell::RefCell, sync::Weak};
 
 pub(super) const ORDER: &str =
     "Custom order,Title,Artist,Album,Recently added,Release date,Duration";
@@ -11,16 +12,50 @@ const STARS_W: f32 = 90.0;
 const PLAYS_W: f32 = 64.0;
 
 #[derive(Clone, Copy)]
-pub struct Columns(pub(super) [f32; 5], [bool; 3]);
+pub struct Columns(pub(super) [f32; 6], [bool; 3]);
 
 pub(super) fn in_album(app: &App) -> bool {
     matches!(route_kind(app), "album" | "discography")
 }
 
+type AnyWeak = Weak<dyn Any + Send + Sync>;
+type PlaysCache = Option<(AnyWeak, usize, usize, u32)>;
+
+fn max_plays(app: &App, songs: &[Song], cat: Option<&crate::app::Catalog>) -> u32 {
+    let scan = || songs.iter().map(|s| s.play_count).max().unwrap_or(0);
+    if songs.len() <= 64 {
+        return scan();
+    }
+    let owner: Option<AnyWeak> = match cat {
+        Some(c) => Some(Arc::downgrade(&c.data) as AnyWeak),
+        None => app
+            .page(either(app.route == "liked", "lib", &app.route))
+            .map(Arc::downgrade),
+    };
+    let Some(owner) = owner else { return scan() };
+    let (ptr, len) = (songs.as_ptr() as usize, songs.len());
+    thread_local! {
+        static CACHE: RefCell<PlaysCache> = const { RefCell::new(None) };
+    }
+    CACHE.with(|slot| {
+        let mut saved = slot.borrow_mut();
+        if let Some((old, p, l, max)) = saved.as_ref()
+            && old.ptr_eq(&owner)
+            && (*p, *l) == (ptr, len)
+        {
+            return *max;
+        }
+        let max = scan();
+        *saved = Some((owner, ptr, len, max));
+        max
+    })
+}
+
 pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usize) -> Columns {
     let (is_album, rows) = (in_album(app), count.max(songs.len()));
     let is_cat = |c: &&crate::app::Catalog| std::ptr::eq(songs, c.data.2.as_slice());
-    let (has_numbers, top, longest) = match app.catalog.as_ref().filter(is_cat) {
+    let cat = app.catalog.as_ref().filter(is_cat);
+    let (has_numbers, top, longest) = match cat {
         Some(c) => (false, rows, c.max_duration),
         None => {
             let m = app
@@ -36,9 +71,18 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let base = app.main_w() - 2.0 * PAD - 122.0 - number - either(s.hide_duration, -12.0, length);
     let ratings = s.ratings && base - (STARS_W + 16.0) >= 120.0;
     let room = base - (STARS_W + 16.0) * f32::from(ratings);
-    let plays =
-        s.plays && !is_album && route_kind(app) != "artist" && room - (PLAYS_W + 16.0) >= 120.0;
-    let room = room - (PLAYS_W + 16.0) * f32::from(plays);
+    let want_plays = s.plays && !is_album && route_kind(app) != "artist";
+    let plays_w = if want_plays {
+        let edited = app.edits.plays.values().copied().max().unwrap_or(0);
+        let most = max_plays(app, songs, cat).max(edited);
+        theme::width(&fmt_n(most as usize), 14.0, Normal)
+            .ceil()
+            .max(PLAYS_W)
+    } else {
+        PLAYS_W
+    };
+    let plays = want_plays && room - (plays_w + 16.0) >= 120.0;
+    let room = room - (plays_w + 16.0) * f32::from(plays);
     let hide = either(is_album, s.hide_plays, s.hide_album);
     let shows_second = f32::from(second && !hide && room > 480.0);
     let shows_added = f32::from(added && !s.hide_added && room > 640.0);
@@ -46,12 +90,12 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let part = room / (6.0 + 4.0 * shows_second + 3.0 * shows_added);
     let (second, added) = (part * 4.0 * shows_second, part * 3.0 * shows_added);
     let title = (room - second - added).max(0.0);
-    let widths = [title, second, added, number, length];
+    let widths = [title, second, added, number, length, plays_w];
     Columns(widths, [has_numbers, ratings, plays])
 }
 
 pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
-    let ([cw, sw, aw, nw, lw], [_, has_ratings, has_plays]) = (c.0, c.1);
+    let ([cw, sw, aw, nw, lw, pw], [_, has_ratings, has_plays]) = (c.0, c.1);
     let (hidden, is_album) = (app.cfg.settings.hide_duration, in_album(app));
     let label = |l, w: f32| (w > 0.0).then(|| sub(l, 14.0).width(w));
     let half = cw / 2.0 - 8.0;
@@ -68,7 +112,7 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
         false => container(l),
     });
     let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(STARS_W);
-    let plays = has_plays.then(|| sub("Plays", 14.0).width(PLAYS_W).align_x(Right));
+    let plays = has_plays.then(|| sub("Plays", 14.0).width(pw).align_x(Right));
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", aw),
         has_ratings.then(star), plays, clock.padding(padding::right(32))
@@ -117,7 +161,7 @@ pub fn track<'a>(
     key: &str,
     c: Columns,
 ) -> El<'a> {
-    let ([cw, sw, aw, nw, lw], [has_num, has_ratings, has_plays]) = (c.0, c.1);
+    let ([cw, sw, aw, nw, lw, pw], [has_num, has_ratings, has_plays]) = (c.0, c.1);
     let tag = format!("{key}#{row}");
     let (is_popular, is_album) = (key.starts_with("artist:"), key.starts_with("album:"));
     let is_compact = app.row_h() < COMPACT_ROW;
@@ -174,8 +218,11 @@ pub fn track<'a>(
         let day = either(key == "liked", &song.starred_at, &song.created);
         sub(date(day, false), 14.0).width(aw)
     });
-    let ratings = has_ratings.then(|| stars(app, song, either(hot, SUB, CLEAR), false));
-    let count = has_plays.then(|| plays(PLAYS_W));
+    let ratings: Option<El> = has_ratings.then(|| match hot || app.rating_of(song) > 0 {
+        true => stars(app, song, either(hot, SUB, CLEAR), false).into(),
+        false => Space::new().width(STARS_W).into(),
+    });
+    let count = has_plays.then(|| plays(pw));
     let heart = (hot || starred).then(|| star_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!app.cfg.settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
     let length = length.map(|l| l.width(lw).align_x(Right));

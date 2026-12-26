@@ -271,7 +271,8 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let photo = photo.map(|h| wide_photo(h, ABOUT_HEIGHT, 8.0));
         let plays = fmt_n(artist.play_count as usize);
         let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
-        let lines = down![8; plays, container(txt(plain(bio), 16.0)).max_height(63.0).clip(true)];
+        let bio = txt(plain(bio), 16.0).wrapping(text::Wrapping::WordOrGlyph);
+        let lines = down![8; plays, container(bio).max_height(63.0).clip(true)];
         let over = container(container(lines).padding(40).max_width(672));
         let over = over.align_bottom(Fill).width(Fill);
         let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);

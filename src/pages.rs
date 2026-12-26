@@ -128,7 +128,7 @@ fn fade<'a>(top: Color, height: f32, body: impl Into<El<'a>>) -> El<'a> {
 }
 
 fn centered<'a>(content: impl Into<El<'a>>) -> El<'a> {
-    let content = container(content).max_width(PAGE);
+    let content = container(content).width(Fill).max_width(PAGE);
     container(content).center_x(Fill).into()
 }
 
