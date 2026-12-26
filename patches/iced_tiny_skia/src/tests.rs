@@ -1204,3 +1204,196 @@ fn damage_rects_clamp_to_bounds_and_reject_invalid_inputs() {
     ];
     assert!(damage_rects(&offscreen, size).is_some_and(|r| r.is_empty()));
 }
+
+#[test]
+fn subpixel_flat_rounded_quads_match_partial_redraws_and_edges() {
+    use crate::core::{Border, border, renderer::Quad};
+
+    let bg = tiny_skia::Color::from_rgba8(18, 18, 18, 255);
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(96.0, 96.0));
+    let cases = [
+        (Rectangle::new(Point::new(12.3, 14.7), Size::new(47.4, 33.6)), [6.0; 4], 1.0, 1.0),
+        (Rectangle::new(Point::new(5.5, 8.25), Size::new(24.5, 16.5)), [6.0, 0.0, 4.0, 8.0], 0.45, 1.25),
+        (Rectangle::new(Point::new(10.3, 10.3), Size::new(0.4, 12.0)), [0.0; 4], 1.0, 1.0),
+        (Rectangle::new(Point::new(7.4, 9.6), Size::new(38.2, 26.8)), [0.0; 4], 0.6, 1.5),
+    ];
+    for (bounds, r, alpha, scale_f) in cases {
+        let quad = Quad {
+            bounds,
+            border: Border::default().rounded(border::Radius {
+                top_left: r[0],
+                top_right: r[1],
+                bottom_right: r[2],
+                bottom_left: r[3],
+            }),
+            ..Quad::default()
+        };
+        let color = Color::from_rgba(0.25, 0.75, 0.5, alpha).into();
+        let scale = Transformation::scale(scale_f);
+        let mut full = Pixmap::new(96, 96).expect("full");
+        full.fill(bg);
+        crate::engine::draw_quad(&quad, &color, scale, &mut full.as_mut(), screen);
+        assert!(full.pixels().iter().any(|&p| p != full.pixels()[0]));
+
+        let clip = Rectangle::new(Point::new(10.0, 12.0), Size::new(37.0, 29.0));
+        let mut part = Pixmap::new(96, 96).expect("part");
+        part.fill(bg);
+        crate::engine::draw_quad(&quad, &color, scale, &mut part.as_mut(), clip);
+        for (i, &pixel) in part.pixels().iter().enumerate() {
+            let inside = clip.contains(Point::new((i % 96) as f32, (i / 96) as f32));
+            let want = if inside { full.pixels()[i] } else { part.pixels()[0] };
+            assert_eq!(pixel, want, "subpixel quad {bounds:?} pixel {i}");
+        }
+    }
+}
+
+#[test]
+fn circle_fast_path_tolerates_one_pixel_rounding_wobble() {
+    let rgba = [210u8, 90, 50, 255].repeat(200 * 200);
+    let handle = crate::core::image::Handle::from_rgba(200, 200, rgba);
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(220.0, 220.0));
+    let mut pipeline = crate::raster::Pipeline::default();
+    let mut frame = Pixmap::new(220, 220).expect("frame");
+    for (x, y) in [(12.4, 12.2), (12.4, 12.6), (12.6, 12.2)] {
+        let bounds = Rectangle::new(Point::new(x, y), Size::new(168.6, 168.6));
+        let item = crate::graphics::Image::Raster {
+            image: crate::core::Image {
+                border_radius: 84.3.into(),
+                ..crate::core::Image::new(handle.clone())
+            },
+            bounds,
+            clip_bounds: bounds,
+        };
+        assert!(!pipeline.draw(&item, Transformation::IDENTITY, &mut frame.as_mut(), screen, false));
+    }
+    assert_eq!(pipeline.decodes(&handle), 1, "1 px wobble must not re-decode");
+    assert_eq!(pipeline.scaled_keys(&handle), vec![(169, 169, u32::MAX)]);
+
+    // Rectangular Cover image cropped to a circular clip with 1 px wobble.
+    let rect_rgba = [60u8, 160, 220, 255].repeat(120 * 80);
+    let rect_handle = crate::core::image::Handle::from_rgba(120, 80, rect_rgba);
+    let mut rpipe = crate::raster::Pipeline::default();
+    let rect_item = crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            border_radius: 23.8.into(),
+            ..crate::core::Image::new(rect_handle.clone())
+        },
+        bounds: Rectangle::new(Point::new(4.0, 12.6), Size::new(71.4, 47.6)),
+        clip_bounds: Rectangle::new(Point::new(16.2, 12.6), Size::new(47.6, 47.6)),
+    };
+    let mut full = Pixmap::new(100, 100).expect("full");
+    full.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
+    let bg = full.pixels()[0];
+    let _ = rpipe.draw(
+        &rect_item,
+        Transformation::IDENTITY,
+        &mut full.as_mut(),
+        Rectangle::new(Point::ORIGIN, Size::new(100.0, 100.0)),
+        false,
+    );
+    assert_eq!(rpipe.decodes(&rect_handle), 1);
+    assert_eq!(rpipe.scaled_keys(&rect_handle), vec![(48, 48, u32::MAX)]);
+    assert_eq!(full.pixels()[13 * 100 + 16], bg);
+    assert_ne!(full.pixels()[36 * 100 + 40], bg);
+}
+
+#[test]
+fn clip_rect_and_blend_over_cover_bounds_and_channel_math() {
+    let mut frame = Pixmap::new(16, 12).expect("frame");
+    let clip = Rectangle::new(Point::new(2.0, 3.0), Size::new(10.0, 6.0));
+    assert_eq!(
+        crate::engine::clip_rect(&frame.as_mut(), 0, 0, 16, 12, clip),
+        Some((2, 12, 3, 9))
+    );
+    assert_eq!(crate::engine::clip_rect(&frame.as_mut(), 4, 4, 0, 4, clip), None);
+    assert_eq!(crate::engine::clip_rect(&frame.as_mut(), 4, 4, 4, -1, clip), None);
+    assert_eq!(crate::engine::clip_rect(&frame.as_mut(), i32::MAX, 0, 4, 4, clip), None);
+    assert_eq!(crate::engine::clip_rect(&frame.as_mut(), i32::MIN, 0, 4, 4, clip), None);
+
+    let base = [40, 80, 120, 200];
+    let mut dst = base;
+    crate::engine::blend_over(&mut dst, [10, 20, 30, 0], 256);
+    assert_eq!(dst, base);
+    crate::engine::blend_over(&mut dst, [10, 20, 30, 255], 256);
+    assert_eq!(dst, [10, 20, 30, 255]);
+    for scale in [256u32, 128, 64, 0] {
+        let mut got = base;
+        let src = [60, 100, 140, 180];
+        crate::engine::blend_over(&mut got, src, scale);
+        let keep = 255 - ((u32::from(src[3]) * scale) >> 8);
+        let want: [u8; 4] = std::array::from_fn(|k| {
+            let over = (u32::from(base[k]) * keep + 255) >> 8;
+            (((u32::from(src[k]) * scale) >> 8) + over).min(255) as u8
+        });
+        assert_eq!(got, want, "scale {scale}");
+    }
+}
+
+#[test]
+fn surface_reset_and_fail_clear_size_and_frame_history() {
+    use crate::graphics::compositor::SurfaceError;
+    use crate::window::compositor::{ResizeState, Surface};
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    let mut surface = Surface {
+        window: None,
+        frames: VecDeque::from([(Color::BLACK, 1.0, Arc::from([]))]),
+        max_age: 2,
+        x11: false,
+        wayland: true,
+        size: (800, 600),
+        resize: ResizeState::default(),
+    };
+    surface.reset();
+    assert_eq!(surface.size, (0, 0));
+    assert!(surface.frames.is_empty());
+
+    for err in [SurfaceError::Lost, SurfaceError::Outdated] {
+        surface.size = (640, 480);
+        surface.frames.push_front((Color::WHITE, 2.0, Arc::from([])));
+        assert_eq!(surface.fail(err.clone()), Err(err));
+        assert_eq!(surface.size, (0, 0));
+        assert!(surface.frames.is_empty());
+    }
+}
+
+#[test]
+fn blit_scaled_fast_opaque_and_translucent_preserve_partial_redraws() {
+    let mut rgba = vec![0u8; 64 * 64 * 4];
+    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 64, i / 64);
+        p.copy_from_slice(&[((x * 4) % 256) as u8, ((y * 4) % 256) as u8, 180, 255]);
+    }
+    let handle = crate::core::image::Handle::from_rgba(64, 64, rgba);
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(128.0, 128.0));
+    let mut pipeline = crate::raster::Pipeline::default();
+    let base = crate::graphics::Image::Raster {
+        image: crate::core::Image::new(handle.clone()),
+        bounds: Rectangle::new(Point::new(8.0, 8.0), Size::new(48.0, 48.0)),
+        clip_bounds: screen,
+    };
+    let mut seed = Pixmap::new(128, 128).expect("seed");
+    assert!(!pipeline.draw(&base, Transformation::IDENTITY, &mut seed.as_mut(), screen, false));
+
+    for opacity in [1.0_f32, 0.5_f32, 0.0_f32] {
+        let upscaled = crate::graphics::Image::Raster {
+            image: crate::core::Image::new(handle.clone()).opacity(opacity),
+            bounds: Rectangle::new(Point::new(8.0, 8.0), Size::new(91.0, 91.0)),
+            clip_bounds: screen,
+        };
+        let mut full = Pixmap::new(128, 128).expect("full");
+        full.fill(tiny_skia::Color::from_rgba8(20, 30, 40, 255));
+        let bg = full.pixels()[0];
+        assert!(pipeline.draw(&upscaled, Transformation::IDENTITY, &mut full.as_mut(), screen, true));
+        let clip = Rectangle::new(Point::new(15.0, 17.0), Size::new(53.0, 49.0));
+        let mut part = Pixmap::new(128, 128).expect("part");
+        part.fill(tiny_skia::Color::from_rgba8(20, 30, 40, 255));
+        assert!(pipeline.draw(&upscaled, Transformation::IDENTITY, &mut part.as_mut(), clip, true));
+        for (i, &pixel) in part.pixels().iter().enumerate() {
+            let inside = clip.contains(Point::new((i % 128) as f32, (i / 128) as f32));
+            let want = if inside { full.pixels()[i] } else { bg };
+            assert_eq!(pixel, want, "opacity {opacity} pixel {i}");
+        }
+    }
+}

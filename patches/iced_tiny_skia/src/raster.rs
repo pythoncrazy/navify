@@ -1,6 +1,9 @@
 use crate::core::image::{Allocation, Error, Handle, Id, allocate};
 use crate::core::{Rectangle, Size, Transformation};
-use crate::engine::{clipped, into_pixel, into_transform, round, rounded};
+use crate::engine::{
+    blend_over, circle_cov, clip_rect, clipped, into_pixel, into_transform, round, rounded,
+    rounded_rectangle,
+};
 use crate::graphics::{self, Image};
 
 use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
@@ -19,10 +22,10 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 // keeps the covers that are on screen but outside the damage area.
 // Full-size pixels are dropped after each frame. A new entry reads only the
 // image size, so a layout decodes no pixels for images off the screen.
-const AGE: u64 = 30;
+const AGE: u64 = 180;
 const CIRCLE: u32 = u32::MAX;
 const SMALL_PX: u32 = 64 * 64;
-const SMALL_BUDGET: usize = 512 * 1024;
+const SMALL_BUDGET: usize = 1536 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
@@ -129,14 +132,24 @@ impl Pipeline {
             && visible.y >= target.y
             && ((visible.x - target.x) as u32).abs_diff(width.saturating_sub(vw) / 2) <= 1
             && ((visible.y - target.y) as u32).abs_diff(height.saturating_sub(vh) / 2) <= 1;
-        let clip_half = frame.map_or(half, |_| {
-            let c = *clip_bounds * scale;
-            (c.width.min(c.height) / 2.0).min(half)
-        });
-        let circle = if width >= 1 && width == height && is_round(target_half) {
-            Some((width, target))
-        } else if vw >= 1 && vw == vh && centered && is_round(clip_half) {
-            Some((vw, visible))
+        let near_square = |w: u32, h: u32, raw: Rectangle| {
+            w == h || (w.min(h) >= 4 && w.abs_diff(h) <= 1 && (raw.width - raw.height).abs() <= 1.0)
+        };
+        let circle = if width >= 1 && near_square(width, height, phys) && is_round(target_half) {
+            let s = (phys.width.min(phys.height).round() as u32).clamp(1, width.max(height));
+            Some((s, Rectangle::new(target.position(), Size::new(s as f32, s as f32)), (s, s)))
+        } else if let Some(c) = frame.map(|_| *clip_bounds * scale)
+            && vw >= 1
+            && near_square(vw, vh, c)
+            && centered
+            && is_round((c.width.min(c.height) / 2.0).min(half))
+        {
+            let s = (c.width.min(c.height).round() as u32).clamp(1, vw.max(vh));
+            Some((
+                s,
+                Rectangle::new(visible.position(), Size::new(s as f32, s as f32)),
+                (width.max(s), height.max(s)),
+            ))
         } else {
             None
         };
@@ -148,18 +161,14 @@ impl Pipeline {
         let in_range = width <= entry.size.width.saturating_mul(2)
             && height <= entry.size.height.saturating_mul(2);
         if upright && in_range {
-            let (tag, key, dest, radii, crop) = match circle {
-                Some((s, dest)) => (CIRCLE, (s, s, CIRCLE, [0; 4]), dest, [0.0; 4], Some(s)),
-                None => (0, (width, height, 0, [0; 4]), target, radii, None),
+            let (tag, key, dest, wanted, radii, crop) = match circle {
+                Some((s, dest, wanted)) => {
+                    (CIRCLE, (s, s, CIRCLE, [0; 4]), dest, wanted, [0.0; 4], Some(s))
+                }
+                None => (0, (width, height, 0, [0; 4]), target, (width, height), radii, None),
             };
-            if let Some(scaled) = entry.cached(key) {
-                rounded(pixels, visible, radii, clip, |pixels| {
-                    let (x, y) = (dest.x as i32, dest.y as i32);
-                    crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
-                });
-                return false;
-            }
-            if fast
+            if entry.cached(key).is_none()
+                && fast
                 && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == tag)
             {
                 rounded(pixels, visible, radii, clip, |pixels| {
@@ -167,12 +176,11 @@ impl Pipeline {
                 });
                 return true;
             }
-            let Some(scaled) = entry.fit(&image.handle, (width, height), crop) else {
+            let Some(scaled) = entry.fit(&image.handle, wanted, crop) else {
                 return false;
             };
             rounded(pixels, visible, radii, clip, |pixels| {
-                let (x, y) = (dest.x as i32, dest.y as i32);
-                crate::text::blit(pixels, x, y, scaled, image.opacity, clip);
+                crate::text::blit(pixels, dest.x as i32, dest.y as i32, scaled, image.opacity, clip);
             });
             return false;
         }
@@ -283,6 +291,9 @@ impl Pipeline {
                 small_bytes = small_bytes.saturating_sub(bytes);
             }
         }
+        if entries.capacity() > 512 && entries.capacity() > entries.len() * 4 {
+            entries.shrink_to_fit();
+        }
         *frame += 1;
     }
 }
@@ -341,55 +352,47 @@ impl Entry {
             None => (wanted.0, wanted.1, 0, [0; 4]),
         };
         let size = |image: &Pixmap| (image.width(), image.height());
-        let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
-            Some(at) => at,
-            None => {
-                let mut half: Option<Pixmap> = None;
-                if (self.size.width, self.size.height) == wanted {
-                    let _ = self.source(handle)?;
-                    half = if self.keep {
-                        self.pixels.clone()
-                    } else {
-                        self.pixels.take()
-                    };
-                }
-                while half.as_ref().map(size) != Some(wanted) {
-                    let from = match &half {
-                        Some(half) => half,
-                        None => self.source(handle)?,
-                    };
-                    let (w, h) = (from.width() / 2, from.height() / 2);
-                    let (w, h) = match w < wanted.0 || h < wanted.1 {
-                        true => wanted,
-                        false => (w, h),
-                    };
-                    half = Some(shrink(from, w, h)?);
-                }
-                let mut half = half?;
-                let opaque = if let Some(side) = circle {
-                    if half.width() != side || half.height() != side {
-                        let (ox, oy) = ((half.width() - side) / 2, (half.height() - side) / 2);
-                        let mut cropped = Pixmap::new(side, side)?;
-                        let (sw, cw) = (half.width() as usize * 4, side as usize * 4);
-                        let (src, dst) = (half.data(), cropped.data_mut());
-                        for y in 0..side as usize {
-                            let s = (oy as usize + y) * sw + ox as usize * 4;
-                            dst[y * cw..(y + 1) * cw].copy_from_slice(&src[s..s + cw]);
-                        }
-                        half = cropped;
-                    }
-                    mask_circle(&mut half);
-                    false
+        if self.cached(key).is_none() {
+            let mut half: Option<Pixmap> = None;
+            if (self.size.width, self.size.height) == wanted {
+                let _ = self.source(handle)?;
+                half = if self.keep {
+                    self.pixels.clone()
                 } else {
-                    half.pixels().iter().all(|pixel| pixel.alpha() == 255)
+                    self.pixels.take()
                 };
-                self.scaled.truncate(2);
-                self.scaled.insert(0, (key, half, opaque));
-                0
             }
-        };
-        let (_, copy, opaque) = &self.scaled[at];
-        Some((copy, *opaque))
+            while half.as_ref().map(size) != Some(wanted) {
+                let from = match &half {
+                    Some(half) => half,
+                    None => self.source(handle)?,
+                };
+                let (w, h) = (from.width() / 2, from.height() / 2);
+                let (w, h) = if w < wanted.0 || h < wanted.1 { wanted } else { (w, h) };
+                half = Some(shrink(from, w, h)?);
+            }
+            let mut half = half?;
+            let opaque = if let Some(side) = circle {
+                if half.width() != side || half.height() != side {
+                    let (ox, oy) = ((half.width() - side) / 2, (half.height() - side) / 2);
+                    let mut cropped = Pixmap::new(side, side)?;
+                    let (sw, cw) = (half.width() as usize * 4, side as usize * 4);
+                    let (src, dst) = (half.data(), cropped.data_mut());
+                    for y in 0..side as usize {
+                        let s = (oy as usize + y) * sw + ox as usize * 4;
+                        dst[y * cw..(y + 1) * cw].copy_from_slice(&src[s..s + cw]);
+                    }
+                    half = cropped;
+                }
+                mask_circle(&mut half);
+                false
+            } else {
+                half.pixels().iter().all(|pixel| pixel.alpha() == 255)
+            };
+            self.scaled.truncate(2);
+            self.scaled.insert(0, (key, half, opaque));
+        }
+        self.cached(key)
     }
 
     fn turned(
@@ -400,72 +403,44 @@ impl Entry {
         radii: [f32; 4],
     ) -> Option<(&Pixmap, bool)> {
         let key = (w, h, angle.to_bits(), radii.map(f32::to_bits));
-        let at = match self.scaled.iter().position(|(k, ..)| *k == key) {
-            Some(at) => at,
-            None => {
-                let source = self.source(handle)?;
-                let (wf, hf) = (w as f32, h as f32);
-                let (sin, cos) = angle.sin_cos();
-                let mut rw = (wf * cos.abs() + hf * sin.abs()).ceil() as u32 + 2;
-                let mut rh = (wf * sin.abs() + hf * cos.abs()).ceil() as u32 + 2;
-                rw += u32::from(rw % 2 != w % 2);
-                rh += u32::from(rh % 2 != h % 2);
-                let mut pixmap = Pixmap::new(rw, rh)?;
-                let (cx, cy) = (rw as f32 / 2.0, rh as f32 / 2.0);
-                let scale = tiny_skia::Transform::from_scale(
-                    wf / source.width() as f32,
-                    hf / source.height() as f32,
-                );
-                let rotate = tiny_skia::Transform::from_translate(cx - wf / 2.0, cy - hf / 2.0)
-                    .post_rotate_at(angle.to_degrees(), cx, cy);
-                if radii == [0.0; 4] {
-                    let transform = scale.post_concat(rotate);
-                    let _ = pixmap.draw_pixmap(0, 0, source.as_ref(), &smooth(1.0), transform, None);
-                } else {
-                    let [tl, tr, br, bl] = radii;
-                    let mut path = tiny_skia::PathBuilder::new();
-                    path.move_to(tl, 0.0);
-                    for (px, py, dx, dy, r) in [
-                        (wf, 0.0, 1.0, 0.0, tr),
-                        (wf, hf, 0.0, 1.0, br),
-                        (0.0, hf, -1.0, 0.0, bl),
-                        (0.0, 0.0, 0.0, -1.0, tl),
-                    ] {
-                        path.line_to(px - dx * r, py - dy * r);
-                        if r > 0.0 {
-                            let near = r * 0.447_715_2;
-                            path.cubic_to(
-                                px - dx * near,
-                                py - dy * near,
-                                px - dy * near,
-                                py + dx * near,
-                                px - dy * r,
-                                py + dx * r,
-                            );
-                        }
-                    }
-                    path.close();
-                    let path = path.finish()?;
-                    let paint = tiny_skia::Paint {
-                        shader: tiny_skia::Pattern::new(
-                            source.as_ref(),
-                            tiny_skia::SpreadMode::Pad,
-                            FilterQuality::Bilinear,
-                            1.0,
-                            scale,
-                        ),
-                        anti_alias: true,
-                        ..Default::default()
-                    };
-                    pixmap.fill_path(&path, &paint, tiny_skia::FillRule::EvenOdd, rotate, None);
-                }
-                self.scaled.truncate(2);
-                self.scaled.insert(0, (key, pixmap, false));
-                0
+        if self.cached(key).is_none() {
+            let source = self.source(handle)?;
+            let (wf, hf) = (w as f32, h as f32);
+            let (sin, cos) = angle.sin_cos();
+            let mut rw = (wf * cos.abs() + hf * sin.abs()).ceil() as u32 + 2;
+            let mut rh = (wf * sin.abs() + hf * cos.abs()).ceil() as u32 + 2;
+            rw += u32::from(rw % 2 != w % 2);
+            rh += u32::from(rh % 2 != h % 2);
+            let mut pixmap = Pixmap::new(rw, rh)?;
+            let (cx, cy) = (rw as f32 / 2.0, rh as f32 / 2.0);
+            let scale = tiny_skia::Transform::from_scale(
+                wf / source.width() as f32,
+                hf / source.height() as f32,
+            );
+            let rotate = tiny_skia::Transform::from_translate(cx - wf / 2.0, cy - hf / 2.0)
+                .post_rotate_at(angle.to_degrees(), cx, cy);
+            if radii == [0.0; 4] {
+                let transform = scale.post_concat(rotate);
+                let _ = pixmap.draw_pixmap(0, 0, source.as_ref(), &smooth(1.0), transform, None);
+            } else {
+                let path = rounded_rectangle(Rectangle::with_size(Size::new(wf, hf)), radii)?;
+                let paint = tiny_skia::Paint {
+                    shader: tiny_skia::Pattern::new(
+                        source.as_ref(),
+                        tiny_skia::SpreadMode::Pad,
+                        FilterQuality::Bilinear,
+                        1.0,
+                        scale,
+                    ),
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                pixmap.fill_path(&path, &paint, tiny_skia::FillRule::EvenOdd, rotate, None);
             }
-        };
-        let (_, copy, opaque) = &self.scaled[at];
-        Some((copy, *opaque))
+            self.scaled.truncate(2);
+            self.scaled.insert(0, (key, pixmap, false));
+        }
+        self.cached(key)
     }
 }
 
@@ -476,66 +451,66 @@ fn blit_scaled(
     opacity: f32,
     clip: Rectangle,
 ) {
-    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+    let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
     let (tx, ty) = (target.x as i32, target.y as i32);
     let (tw, th) = (target.width as i32, target.height as i32);
     let (sw, sh) = (image.width() as usize, image.height() as usize);
-    if tw <= 0 || th <= 0 || sw == 0 || sh == 0 {
+    let Some((x0, x1, y0, y1)) = (scale > 0 && sw > 0 && sh > 0)
+        .then(|| clip_rect(pixels, tx, ty, tw, th, clip))
+        .flatten()
+    else {
         return;
-    }
-    let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
-    let (x0, x1) = (
-        tx.max(0).max(clip.x as i32),
-        tx.saturating_add(tw).min(w).min(right as i32),
-    );
-    let (y0, y1) = (
-        ty.max(0).max(clip.y as i32),
-        ty.saturating_add(th).min(h).min(bottom as i32),
-    );
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    };
+    let (w, count) = (pixels.width() as usize, (x1 - x0) as usize);
     let src = image.data().as_chunks::<4>().0;
     let dst = pixels.data_mut().as_chunks_mut::<4>().0;
     let step_x = ((sw as u64) << 16) / tw as u64;
     let step_y = ((sh as u64) << 16) / th as u64;
     let start_x = u64::from(x0.abs_diff(tx)) * step_x + (step_x >> 1);
     let mut sy_acc = u64::from(y0.abs_diff(ty)) * step_y + (step_y >> 1);
-    let max_x = sw - 1;
-    let max_y = sh - 1;
-    let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
+    let (max_x, max_y) = (sw - 1, sh - 1);
+    if scale == 256 && opaque {
+        let mut prev: Option<(usize, usize)> = None;
+        for row in y0..y1 {
+            let sy = ((sy_acc >> 16) as usize).min(max_y);
+            sy_acc += step_y;
+            let d = row as usize * w + x0 as usize;
+            if let Some((py, pd)) = prev
+                && py == sy
+            {
+                dst.copy_within(pd..pd + count, d);
+                continue;
+            }
+            prev = Some((sy, d));
+            let src_row = &src[sy * sw..(sy + 1) * sw];
+            let mut sx = start_x;
+            let (quads, tail) = dst[d..d + count].as_chunks_mut::<4>();
+            for out in quads {
+                *out = [
+                    src_row[((sx >> 16) as usize).min(max_x)],
+                    src_row[(((sx + step_x) >> 16) as usize).min(max_x)],
+                    src_row[(((sx + step_x * 2) >> 16) as usize).min(max_x)],
+                    src_row[(((sx + step_x * 3) >> 16) as usize).min(max_x)],
+                ];
+                sx += step_x * 4;
+            }
+            for pixel in tail {
+                *pixel = src_row[((sx >> 16) as usize).min(max_x)];
+                sx += step_x;
+            }
+        }
+        return;
+    }
     for row in y0..y1 {
         let sy = ((sy_acc >> 16) as usize).min(max_y);
         sy_acc += step_y;
         let src_row = &src[sy * sw..(sy + 1) * sw];
-        let d = (row * w + x0) as usize;
-        let to = &mut dst[d..d + (x1 - x0) as usize];
-        let mut sx_acc = start_x;
-        if scale == 256 && opaque {
-            for pixel in to {
-                *pixel = src_row[((sx_acc >> 16) as usize).min(max_x)];
-                sx_acc += step_x;
-            }
-            continue;
-        }
-        for pixel in to {
-            let s = src_row[((sx_acc >> 16) as usize).min(max_x)];
-            sx_acc += step_x;
-            let (new, alpha) = (u32::from_le_bytes(s), u32::from(s[3]));
-            let keep = 255 - ((alpha * scale) >> 8);
-            let old = u32::from_le_bytes(*pixel);
-            let mix = |by| {
-                let over = lanes(lanes(old, by) * keep + 0x00ff_00ff, 8);
-                let sum = lanes(lanes(new, by) * scale, 8) + over;
-                let carry = sum & 0x0100_0100;
-                (sum | (carry - (carry >> 8))) & 0x00ff_00ff
-            };
-            *pixel = match (alpha, scale) {
-                (0, _) => continue,
-                (255, 256) => s,
-                _ => (mix(0) | mix(8) << 8).to_le_bytes(),
-            };
+        let d = row as usize * w + x0 as usize;
+        let mut sx = start_x;
+        for pixel in &mut dst[d..d + count] {
+            let s = src_row[((sx >> 16) as usize).min(max_x)];
+            sx += step_x;
+            blend_over(pixel, s, scale);
         }
     }
 }
@@ -544,32 +519,21 @@ fn mask_circle(pixmap: &mut Pixmap) {
     let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
     let r = w.min(h) as f32 / 2.0;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let inner_sq = if r > 0.5 {
-        let inner = r - 0.5;
-        inner * inner
-    } else {
-        -1.0
-    };
-    let outer_sq = (r + 0.5) * (r + 0.5);
     let data = pixmap.data_mut().as_chunks_mut::<4>().0;
     for y in 0..h {
         let dy = y as f32 + 0.5 - cy;
         let dy2 = dy * dy;
-        let row = &mut data[y * w..(y + 1) * w];
-        for (x, pixel) in row.iter_mut().enumerate() {
+        for (x, pixel) in data[y * w..(y + 1) * w].iter_mut().enumerate() {
             let dx = x as f32 + 0.5 - cx;
-            let d2 = dx * dx + dy2;
-            if d2 <= inner_sq {
+            let cov = circle_cov(dx * dx + dy2, r);
+            if cov >= 1.0 {
                 continue;
             }
-            if d2 >= outer_sq {
-                *pixel = [0, 0, 0, 0];
-                continue;
-            }
-            let alpha = (r - d2.sqrt() + 0.5).clamp(0.0, 1.0);
-            let k = (alpha * 255.0).round() as u32;
-            for c in pixel.iter_mut() {
-                *c = ((u32::from(*c) * k + 127) / 255) as u8;
+            if cov == 0.0 {
+                *pixel = [0; 4];
+            } else {
+                let k = (cov * 255.0).round() as u32;
+                *pixel = pixel.map(|c| ((u32::from(c) * k + 127) / 255) as u8);
             }
         }
     }
@@ -699,33 +663,25 @@ pub(crate) fn decode_jpeg(handle: &Handle) -> Option<Pixmap> {
 }
 
 pub(crate) fn decode(handle: &Handle) -> Option<Pixmap> {
-    if let Handle::Rgba {
-        width,
-        height,
-        pixels,
-        ..
-    } = handle
-    {
-        let size = IntSize::from_wh(*width, *height)?;
-        let mut pixmap = Pixmap::new(size.width(), size.height())?;
-        if pixels.len() < pixmap.data().len() {
-            return None;
+    let (size, mut data) = match handle {
+        Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } => {
+            let size = IntSize::from_wh(*width, *height)?;
+            let len = size.width() as usize * size.height() as usize * 4;
+            (size, pixels.get(..len)?.to_vec())
         }
-        for (dst, &src) in pixmap
-            .data_mut()
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(pixels.as_chunks::<4>().0)
-        {
-            *dst = into_pixel(src);
+        _ => {
+            let image = graphics::image::load(handle).ok()?;
+            let size = IntSize::from_wh(image.width(), image.height())?;
+            let mut data: Vec<u8> = image.into_raw().into();
+            data.truncate(size.width() as usize * size.height() as usize * 4);
+            (size, data)
         }
-        return Some(pixmap);
-    }
-    let image = graphics::image::load(handle).ok()?;
-    let size = IntSize::from_wh(image.width(), image.height())?;
-    let mut data: Vec<u8> = image.into_raw().into();
-    data.truncate(size.width() as usize * size.height() as usize * 4);
+    };
     for pixel in data.as_chunks_mut::<4>().0 {
         *pixel = into_pixel(*pixel);
     }
