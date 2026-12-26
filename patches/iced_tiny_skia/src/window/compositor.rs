@@ -1,9 +1,8 @@
 use crate::core::{Color, Rectangle, Size};
 use crate::engine::round_out;
-use crate::graphics::compositor::{self, Information};
-use crate::graphics::damage;
+use crate::graphics::compositor::{self, Information, SurfaceError};
 use crate::graphics::error::{self, Error};
-use crate::graphics::{self, Shell, Viewport};
+use crate::graphics::{self, Shell, Viewport, damage};
 use crate::{Layer, Renderer, Settings};
 
 use raw_window_handle::RawWindowHandle;
@@ -15,49 +14,22 @@ use std::time::{Duration, Instant};
 const RESIZE_WINDOW: Duration = Duration::from_millis(250);
 const FAST_WINDOW: Duration = Duration::from_millis(140);
 
-#[derive(Default)]
-struct ResizeState {
-    last: Option<Instant>,
-    until: Option<Instant>,
-    draft: bool,
-}
-
-impl ResizeState {
-    fn on_resize(&mut self, now: Instant) {
-        let live = self
-            .last
-            .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WINDOW);
-        self.until = live.then(|| now + FAST_WINDOW);
-        self.last = Some(now);
-    }
-
-    fn begin_present(&mut self, now: Instant) -> (bool, bool) {
-        if self.until.is_some_and(|until| now < until) {
-            return (true, false);
-        }
-        self.until = None;
-        (false, std::mem::take(&mut self.draft))
-    }
-
-    fn mark_draft(&mut self) {
-        self.draft = true;
-    }
-}
-
 pub struct Compositor {
     context: softbuffer::Context<Box<dyn compositor::Display>>,
     settings: Settings,
 }
 
+#[derive(Default)]
 pub struct Surface {
-    window:
-        Option<softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>>,
+    window: Option<softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>>,
     frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
     x11: bool,
     wayland: bool,
     size: (u32, u32),
-    resize: ResizeState,
+    last_resize: Option<Instant>,
+    fast_until: Option<Instant>,
+    draft: bool,
 }
 
 impl Surface {
@@ -66,10 +38,7 @@ impl Surface {
         self.frames.clear();
     }
 
-    fn fail(
-        &mut self,
-        error: compositor::SurfaceError,
-    ) -> Result<(), compositor::SurfaceError> {
+    fn fail(&mut self, error: SurfaceError) -> Result<(), SurfaceError> {
         self.reset();
         Err(error)
     }
@@ -86,19 +55,17 @@ impl crate::graphics::Compositor for Compositor {
         _shell: Shell,
         backend: Option<&str>,
     ) -> Result<Self, Error> {
-        match backend {
-            None | Some("tiny-skia") | Some("tiny_skia") => {
-                let context = softbuffer::Context::new(Box::new(display) as _)
-                    .map_err(|e| Error::BackendError(e.to_string()))?;
-                Ok(Self { context, settings })
-            }
-            Some(backend) => Err(Error::GraphicsAdapterNotFound {
+        if let Some(b) = backend.filter(|b| !matches!(*b, "tiny-skia" | "tiny_skia")) {
+            return Err(Error::GraphicsAdapterNotFound {
                 backend: "tiny-skia",
                 reason: error::Reason::DidNotMatch {
-                    preferred_backend: backend.to_owned(),
+                    preferred_backend: b.to_owned(),
                 },
-            }),
+            });
         }
+        let context = softbuffer::Context::new(Box::new(display) as _)
+            .map_err(|e| Error::BackendError(e.to_string()))?;
+        Ok(Self { context, settings })
     }
 
     fn create_renderer(&self) -> Self::Renderer {
@@ -107,46 +74,44 @@ impl crate::graphics::Compositor for Compositor {
 
     fn create_surface<W: compositor::Window + Clone>(
         &mut self,
-        window: W,
+        w: W,
         width: u32,
         height: u32,
-    ) -> Self::Surface {
-        let raw = window.window_handle().ok().map(|h| h.as_raw());
-        let x11 = matches!(raw, Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
-        let wayland = matches!(raw, Some(RawWindowHandle::Wayland(_)));
-        let window = softbuffer::Surface::new(&self.context, Box::new(window) as _).ok();
-
-        let mut surface = Surface {
-            window,
-            frames: VecDeque::new(),
-            max_age: 0,
-            x11,
-            wayland,
-            size: (0, 0),
-            resize: ResizeState::default(),
+    ) -> Surface {
+        let raw = w.window_handle().ok().map(|h| h.as_raw());
+        let mut s = Surface {
+            x11: matches!(
+                raw,
+                Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+            ),
+            wayland: matches!(raw, Some(RawWindowHandle::Wayland(_))),
+            window: softbuffer::Surface::new(&self.context, Box::new(w) as _).ok(),
+            ..Default::default()
         };
-
         if width > 0 && height > 0 {
-            self.configure_surface(&mut surface, width, height);
+            self.configure_surface(&mut s, width, height);
         }
-
-        surface
+        s
     }
 
-    fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
+    fn configure_surface(&mut self, s: &mut Surface, width: u32, height: u32) {
         let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-            surface.reset();
-            return;
+            return s.reset();
         };
-        if surface.size == (width, height) {
+        if s.size == (width, height) {
             return;
         }
-        surface.resize.on_resize(Instant::now());
-        surface.reset();
-        if let Some(window) = &mut surface.window
+        let now = Instant::now();
+        s.fast_until = s
+            .last_resize
+            .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WINDOW)
+            .then(|| now + FAST_WINDOW);
+        s.last_resize = Some(now);
+        s.reset();
+        if let Some(window) = &mut s.window
             && window.resize(w, h).is_ok()
         {
-            surface.size = (width, height);
+            s.size = (width, height);
         }
     }
 
@@ -159,163 +124,132 @@ impl crate::graphics::Compositor for Compositor {
 
     fn present(
         &mut self,
-        renderer: &mut Self::Renderer,
-        surface: &mut Self::Surface,
+        renderer: &mut Renderer,
+        s: &mut Surface,
         viewport: &Viewport,
-        background_color: Color,
+        bg: Color,
         on_pre_present: impl FnOnce(),
-    ) -> Result<(), compositor::SurfaceError> {
-        let physical_size = viewport.physical_size();
-        if physical_size.width == 0 || physical_size.height == 0 {
+    ) -> Result<(), SurfaceError> {
+        let phys = viewport.physical_size();
+        let size = (phys.width, phys.height);
+        if size.0 == 0 || size.1 == 0 {
             return Ok(());
         }
-
-        let (fast, invalidate) = surface.resize.begin_present(Instant::now());
-        if invalidate {
-            surface.frames.clear();
+        let fast = s.fast_until.is_some_and(|until| Instant::now() < until);
+        if !fast {
+            s.fast_until = None;
+            if std::mem::take(&mut s.draft) {
+                s.frames.clear();
+            }
         }
-
-        let Some(window) = &mut surface.window else {
-            return surface.fail(compositor::SurfaceError::Lost);
+        let Some(window) = &mut s.window else {
+            return s.fail(SurfaceError::Lost);
         };
-        if surface.size != (physical_size.width, physical_size.height) {
-            surface.frames.clear();
-            return Err(compositor::SurfaceError::Outdated);
+        if s.size != size {
+            s.frames.clear();
+            return Err(SurfaceError::Outdated);
         }
         let Ok(mut buffer) = window.buffer_mut() else {
-            return surface.fail(compositor::SurfaceError::Lost);
+            return s.fail(SurfaceError::Lost);
         };
-        if (buffer.width().get(), buffer.height().get())
-            != (physical_size.width, physical_size.height)
-        {
+        if (buffer.width().get(), buffer.height().get()) != size {
             drop(buffer);
-            return surface.fail(compositor::SurfaceError::Outdated);
+            return s.fail(SurfaceError::Outdated);
         }
 
         let age = buffer.age();
-        surface.max_age = surface.max_age.max(age);
-        surface.frames.truncate(surface.max_age as usize);
+        s.max_age = s.max_age.max(age);
+        s.frames.truncate(s.max_age as usize);
         let scale = viewport.scale_factor();
-        let last = age
-            .checked_sub(1)
-            .and_then(|n| surface.frames.get(n as usize))
-            .filter(|(color, s, _)| *color == background_color && *s == scale)
-            .map(|(_, _, layers)| layers);
         let bounds = Rectangle::with_size(viewport.logical_size());
-        let current = renderer.layers();
-        let changed = |old: &Arc<[Layer]>| Layer::changes(old, current);
-        let damage = last.map_or_else(|| vec![(bounds, current.len())], |old| changed(old));
-        let physical = |damage: Vec<(Rectangle, usize)>| {
-            let damage = damage.into_iter().filter_map(|(area, above)| {
-                Layer::hidden(round_out(area * scale), &current[above..], scale)
-            });
-            damage::group(damage.collect(), whole(physical_size))
+        let whole = Rectangle::with_size(Size::new(size.0 as f32, size.1 as f32));
+        let cur = renderer.layers();
+        let frame_dmg = |n: usize| {
+            let old = s
+                .frames
+                .get(n)
+                .filter(|(c, sc, _)| *c == bg && *sc == scale)
+                .map(|(.., ls)| ls);
+            let dmg = old.map_or_else(|| vec![(bounds, cur.len())], |o| Layer::changes(o, cur));
+            let dmg = dmg
+                .into_iter()
+                .filter_map(|(a, above)| Layer::hidden(round_out(a * scale), &cur[above..], scale));
+            (old, damage::group(dmg.collect(), whole))
         };
-        let draw_damage = physical(damage);
-        let rects = if surface.x11 {
-            None
-        } else {
-            let shown = match surface.frames.front() {
-                _ if age == 1 => draw_damage.clone(),
-                Some((color, s, old)) if *color == background_color && *s == scale => {
-                    physical(changed(old))
+        let (last, draw_dmg) = frame_dmg(age.checked_sub(1).map_or(usize::MAX, usize::from));
+        let rects = (!s.x11)
+            .then(|| {
+                if age == 1 {
+                    damage_rects(&draw_dmg, phys)
+                } else {
+                    damage_rects(&frame_dmg(0).1, phys)
                 }
-                _ => physical(vec![(bounds, current.len())]),
-            };
-            damage_rects(&shown, physical_size)
-        };
-        let layers = match last.filter(|_| draw_damage.is_empty()) {
-            Some(last) => last.clone(),
-            None => Arc::from(current),
-        };
-        if !draw_damage.is_empty() {
+            })
+            .flatten();
+        let layers = last
+            .filter(|_| draw_dmg.is_empty())
+            .cloned()
+            .unwrap_or_else(|| Arc::from(cur));
+        if !draw_dmg.is_empty() {
             let Some(mut frame) = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
-                physical_size.width,
-                physical_size.height,
+                size.0,
+                size.1,
             ) else {
                 drop(buffer);
-                return surface.fail(compositor::SurfaceError::Outdated);
+                return s.fail(SurfaceError::Outdated);
             };
-
-            if renderer.draw(&mut frame, viewport, &draw_damage, background_color, fast) {
-                surface.resize.mark_draft();
-            }
+            s.draft |= renderer.draw(&mut frame, viewport, &draw_dmg, bg, fast);
         }
-        surface.frames.push_front((background_color, scale, layers));
+        s.frames.push_front((bg, scale, layers));
 
-        if !surface.wayland {
+        if !s.wayland {
             on_pre_present();
         }
         let shown = match rects.as_deref() {
-            Some(rects) => buffer.present_with_damage(rects),
+            Some(r) => buffer.present_with_damage(r),
             None => buffer.present(),
         };
         if shown.is_err() {
-            return surface.fail(compositor::SurfaceError::Lost);
+            return s.fail(SurfaceError::Lost);
         }
         Ok(())
     }
 
-    fn screenshot(
-        &mut self,
-        renderer: &mut Self::Renderer,
-        viewport: &Viewport,
-        background_color: Color,
-    ) -> Vec<u8> {
-        screenshot(renderer, viewport, background_color)
+    fn screenshot(&mut self, r: &mut Renderer, vp: &Viewport, bg: Color) -> Vec<u8> {
+        r.screenshot(vp, bg)
     }
 }
 
 fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<softbuffer::Rect>> {
-    let max_w = f64::from(i32::try_from(size.width).ok()?);
-    let max_h = f64::from(i32::try_from(size.height).ok()?);
+    let mw = f64::from(i32::try_from(size.width).ok()?);
+    let mh = f64::from(i32::try_from(size.height).ok()?);
+    let span = |a: f32, len: f32, hi: f64| {
+        let a = f64::from(a);
+        let p = a.floor().clamp(0.0, hi) as u32;
+        let q = (a + f64::from(len)).ceil().clamp(0.0, hi) as u32;
+        NonZeroU32::new(q.saturating_sub(p)).map(|d| (p, d))
+    };
     let mut rects = Vec::with_capacity(shown.len());
     for r in shown {
-        if ![r.x, r.y, r.width, r.height].into_iter().all(f32::is_finite)
+        if ![r.x, r.y, r.width, r.height]
+            .into_iter()
+            .all(f32::is_finite)
             || r.width < 0.0
             || r.height < 0.0
         {
             return None;
         }
-        let x = f64::from(r.x).floor().clamp(0.0, max_w) as u32;
-        let y = f64::from(r.y).floor().clamp(0.0, max_h) as u32;
-        let x1 = (f64::from(r.x) + f64::from(r.width)).ceil().clamp(0.0, max_w) as u32;
-        let y1 = (f64::from(r.y) + f64::from(r.height)).ceil().clamp(0.0, max_h) as u32;
-        let (Some(width), Some(height)) = (
-            NonZeroU32::new(x1.saturating_sub(x)),
-            NonZeroU32::new(y1.saturating_sub(y)),
-        ) else {
-            continue;
-        };
-        rects.push(softbuffer::Rect { x, y, width, height });
+        if let (Some((x, width)), Some((y, height))) =
+            (span(r.x, r.width, mw), span(r.y, r.height, mh))
+        {
+            rects.push(softbuffer::Rect {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
     }
     Some(rects)
-}
-
-fn whole(size: Size<u32>) -> Rectangle {
-    Rectangle::with_size(Size::new(size.width as f32, size.height as f32))
-}
-
-pub fn screenshot(
-    renderer: &mut Renderer,
-    viewport: &Viewport,
-    background_color: Color,
-) -> Vec<u8> {
-    let size = viewport.physical_size();
-    let Some(mut pixels) = tiny_skia::Pixmap::new(size.width, size.height) else {
-        return Vec::new();
-    };
-    let _ = renderer.draw(
-        &mut pixels.as_mut(),
-        viewport,
-        &[whole(size)],
-        background_color,
-        false,
-    );
-    let mut rgba = pixels.take();
-    for pixel in rgba.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    rgba
 }
