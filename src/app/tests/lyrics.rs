@@ -127,6 +127,28 @@ fn lyrics_follow_the_position() {
 }
 
 #[test]
+fn invalid_lyric_times_do_not_start_a_timer() {
+    let mut a = test_app();
+    a.queue = songs("a").into();
+    let _ = a.update(Message::Nav("lyrics".into()));
+    let mut lyrics = sung([(1000, "Start"), (u64::MAX, "End")]);
+    lyrics[0].offset = i64::MIN;
+    loaded(&mut a, "lyrics:a", lyrics);
+    assert_eq!(crate::pages::lyric_wait(&a), None);
+    window_ui(&a).find("End").expect("plain lyrics");
+}
+
+#[tokio::test]
+async fn the_lyrics_index_keeps_a_large_time_after_the_offset() {
+    let lyrics = json!([{"offset": -1, "line": [{"start": i64::MAX, "value": "End"}]}]);
+    let body = json!([{"id": "a", "lyrics": lyrics.to_string()}]);
+    let url = serve(move |_| ("200 OK", body.to_string()));
+    let s = server_app(url, true).session.expect("a session");
+    let (lines, ..) = s.lyrics_page(0, 500).await.expect("lyrics");
+    assert_eq!(lines, ["a\tend\t9223372036854775808\x1eEnd"]);
+}
+
+#[test]
 fn a_lyrics_offset_keeps_the_last_line_synced() {
     let mut a = test_app();
     a.queue = songs("a").into();

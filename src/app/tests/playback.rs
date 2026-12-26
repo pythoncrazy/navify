@@ -12,6 +12,17 @@ async fn failed_scrobbles_do_not_count() {
 }
 
 #[tokio::test]
+async fn a_full_play_count_does_not_wrap_or_drop_on_a_failed_scrobble() {
+    let mut a = test_app();
+    let _ = a.update(play(vec![with(song("a"), |s| s.play_count = u32::MAX)]));
+    a.listening.heard = 60.0;
+    let sent = a.listen(false);
+    drain(&mut a, sent, |_| false).await;
+    assert!(a.toast.is_some());
+    assert_eq!(a.edits.plays["a"], u32::MAX);
+}
+
+#[tokio::test]
 async fn stations_have_no_restart_and_no_place_in_playlists() {
     let mut a = test_app();
     let mut v = songs("ab");
