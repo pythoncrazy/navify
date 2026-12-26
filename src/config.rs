@@ -125,7 +125,7 @@ settings! {
     fallback_db: f32 = 0.0 => Self::GAIN,
     device: String = String::new(),
     device_name: String = String::new(),
-    zoom: f32 = 1.0 => [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] => ZOOMS: [f32; 6],
+    zoom: f32 = 1.0 => [0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5] => ZOOMS: [f32; 7],
     window: (f32, f32) = (1280.0, 800.0),
     maximized: bool = false,
     remaining: bool = false,

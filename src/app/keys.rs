@@ -155,7 +155,7 @@ fn set_zoom(a: &mut App, step: Option<isize>) -> Effect {
                 .iter()
                 .enumerate()
                 .min_by(|x, y| (x.1 - cur).abs().total_cmp(&(y.1 - cur).abs()))
-                .map_or(2, |(i, _)| i);
+                .map_or(3, |(i, _)| i);
             zooms[at.saturating_add_signed(delta).min(zooms.len() - 1)]
         }
         None => 1.0,
@@ -165,7 +165,8 @@ fn set_zoom(a: &mut App, step: Option<isize>) -> Effect {
     }
     let old = a.cfg.settings.clone();
     a.cfg.settings.zoom = next;
-    Some(a.settings(old))
+    let note = a.toast(&format!("Zoom: {}%", (next * 100.0).round() as u32));
+    batch![a.settings(old), note]
 }
 
 pub const KEY_GROUPS: [(&str, usize); 4] =
@@ -192,6 +193,7 @@ keys! {
     "filter", "Filter", "C+F" => |a| {
         let id = match a.route.as_str() {
             "settings" => "setfind",
+            "liked" => "plfind",
             route if route.starts_with("playlist:") => "plfind",
             _ => return None,
         };

@@ -134,7 +134,9 @@ pub(super) fn page<'a>(
         let (glyph, label) = either(app.cfg.settings.compact, compact, list);
         let key = usize::from(app.playlist_sort & SORT_KEY);
         let order = ORDER.split(',').nth(key).expect("order");
-        let label = either(app.route.starts_with("playlist:"), order, label);
+        let liked = route_kind(app) == "liked";
+        let order = either(liked && key == 0, "Default order", order);
+        let label = either(app.route.starts_with("playlist:") || liked, order, label);
         let label = either(app.main_w() < 600.0, "", label);
         container(picker(app, MenuKind::View, label, glyph)).padding(padding::right(8))
     });
@@ -175,6 +177,13 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
     let (songs, title, data) = app.songs_of(key)?;
     let size = art_px(app);
     let mut tools = Vec::with_capacity(3);
+    let find_in = |hint| {
+        let open = |m| tool_btn(icon(icon::SEARCH, 20.0), m).into();
+        let narrow = app.main_w() < 500.0;
+        let fixed = either(narrow, 260.0, either(app.main_w() < 600.0, 320.0, 432.0));
+        let width = (app.main_w() - fixed).clamp(96.0, 220.0);
+        find_box(app, hint, "plfind", width, open)
+    };
     let tail = |d: f32| either(d > 0.0, format!(", {}", fmt_long(d)), String::new());
     let (kind, art, meta, color, playable, count) = match route {
         "album" => {
@@ -213,13 +222,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
                 format!("{DOT}{count}{}", tail(p.duration)),
                 String::new(),
             );
-            let find = playable.then(|| {
-                let open = |m| tool_btn(icon(icon::SEARCH, 20.0), m).into();
-                let narrow = app.main_w() < 500.0;
-                let fixed = either(narrow, 260.0, either(app.main_w() < 600.0, 320.0, 432.0));
-                let width = (app.main_w() - fixed).clamp(96.0, 220.0);
-                find_box(app, "Search in playlist", "plfind", width, open)
-            });
+            let find = playable.then(|| find_in("Search in playlist"));
             tools.extend([dots(key.into()), horizontal().into(), find.into()]);
             let art = cover_r(app, &p.cover, LARGE, size, 4.0);
             let (meta, color) = (owner_line(app, &p.owner, rest), head_color(app, &p.cover));
@@ -227,14 +230,17 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         }
         "liked" => {
             let lib = data.downcast_ref::<Lib>()?;
-            let mut rest = format!("{DOT}{}", plural(songs.len() as u32, "song"));
-            if !songs.is_empty() {
+            let total = lib.songs.len();
+            let on = total > 0;
+            let mut rest = format!("{DOT}{}", plural(total as u32, "song"));
+            if on {
                 let sum = || lib.songs.iter().map(|s| s.duration).sum();
                 rest.push_str(&tail(*lib.duration.get_or_init(sum)));
             }
-            tools.push(horizontal().into());
-            let (meta, on) = (owner_line(app, user(app), rest), !songs.is_empty());
-            ("Playlist", liked_art_r(size, 4.0), meta, LIKED, on, 0)
+            let find = on.then(|| find_in("Search in Liked Songs"));
+            tools.extend([horizontal().into(), find.into()]);
+            let meta = owner_line(app, user(app), rest);
+            ("Playlist", liked_art_r(size, 4.0), meta, LIKED, on, total)
         }
         "songs" => {
             const SORTS: [(&str, &str); 8] = pairs! {
@@ -283,7 +289,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
     });
     let table = (!songs.is_empty()).then(|| table_head(app, columns, 16.0));
     let none = (loaded && songs.is_empty() && !is_new).then(|| {
-        if !liked {
+        if !liked || playable {
             return note("There are no songs to show.", 16.0, PAD);
         }
         let title = bold("Songs that you like show here", 32.0);
