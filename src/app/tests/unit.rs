@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::api::json::{LyricsRow, rows};
 use crate::api::search::{Index, top};
-use crate::api::{Artist, Song, fold, parse, rank, server_address};
+use crate::api::{Album, Artist, Song, fold, parse, rank, server_address};
 use crate::config::{Config, dir};
 use crate::theme::{MEMO, glyphs};
 
@@ -331,4 +331,104 @@ fn ascii_and_unicode_folding_match_reference_and_dedup_index() {
         idx.0,
         "hunter\nbjork homogenic 1997joga\nbjork homogenic 1997bachelorette\nbjork "
     );
+}
+
+#[test]
+fn streaming_album_rows_match_normalize_and_parse_across_navidrome_and_subsonic() {
+    let raw = r#"[
+        {
+            "id": "al-nd-1",
+            "name": "Caf\u00e9\u2029Album",
+            "artist": "",
+            "albumArtist": "Main\u0085Band",
+            "artistId": "",
+            "albumArtistId": "ar-main",
+            "year": null,
+            "maxYear": 2024,
+            "songCount": 11,
+            "duration": 2450.5,
+            "playCount": 19,
+            "starred": "2026-01-02T03:04:05Z",
+            "compilation": null,
+            "isCompilation": true,
+            "created": "",
+            "createdAt": "2025-12-01T00:00:00Z",
+            "imageHash": "h99",
+            "genre": "Indie",
+            "genres": [{"id": "g1", "name": "Indie\u001eRock"}, {"name": "", "value": "Alt"}],
+            "releaseDate": "2024-03-15",
+            "tags": {"releasetype": ["album", "live\u2029set"], "recordlabel": ["Sub\u0085Pop"]},
+            "participants": {
+                "artist": [{"id": "ar1", "name": "One"}],
+                "albumartist": [{"id": "ar-main", "name": "Main Band"}]
+            },
+            "unknown": {"nested": [1, true, null]}
+        },
+        {
+            "id": "al-sub-2",
+            "name": "Split Album",
+            "artist": "Alice / Bob",
+            "albumArtist": "Ignored Fallback",
+            "artistId": "ar-a",
+            "albumArtistId": "ar-ignored",
+            "year": 1999,
+            "maxYear": 2020,
+            "songCount": 8,
+            "duration": 1800,
+            "playCount": 4,
+            "starred": false,
+            "compilation": false,
+            "isCompilation": true,
+            "coverArt": "al-sub-2_abc",
+            "created": "2020-01-01",
+            "createdAt": "2021-02-02",
+            "mbzAlbumType": "album / ep, live",
+            "recordLabels": [{"name": "4AD"}, {"other": 1}],
+            "releaseDate": {"year": 1999, "month": 7, "day": 4},
+            "artists": [{"id": "ar-a", "name": "Alice"}, {"id": "ar-b", "name": "Bob"}]
+        },
+        {
+            "id": "al-sub-3",
+            "name": "Partial Date & Synthesized Artist",
+            "artist": "Solo Artist",
+            "artistId": "ar-solo",
+            "hasCoverArt": false,
+            "releaseTypes": ["single"],
+            "tags": {"releasetype": ["ignored"]},
+            "labels": ["Direct Label"],
+            "releaseDate": {"year": 2021, "month": 0, "day": 9}
+        },
+        {
+            "id": "al-empty",
+            "name": "Minimal",
+            "releaseDate": {"year": 0}
+        }
+    ]"#;
+    let (_, streamed) = crate::api::POOL
+        .sync_scope(Default::default(), || rows::<Album>(raw.as_bytes(), &[]))
+        .expect("stream albums");
+    let parsed: Vec<Album> = crate::api::POOL
+        .sync_scope(Default::default(), || {
+            parse(serde_json::from_str(raw).expect("value"))
+        })
+        .expect("parse albums");
+    assert_eq!(
+        serde_json::to_value(&streamed).expect("streamed json"),
+        serde_json::to_value(&parsed).expect("parsed json")
+    );
+    assert_eq!(&*streamed[0].artist, "Main Band");
+    assert_eq!(&*streamed[0].cover, "al-nd-1#h99");
+    assert_eq!(streamed[0].year, 2024);
+    assert!(streamed[0].compilation && streamed[0].starred);
+    assert_eq!(&*streamed[1].artist, "Alice, Bob");
+    assert_eq!(&*streamed[1].cover, "sub-2#abc");
+    assert_eq!(&*streamed[1].release_date, "1999-07-04");
+    assert_eq!(streamed[1].release_types, ["album", "ep", "live"]);
+    assert_eq!(streamed[1].labels, ["4AD"]);
+    assert_eq!(&*streamed[2].cover, "");
+    assert_eq!(&*streamed[2].release_date, "2021");
+    assert_eq!(streamed[2].release_types, ["single"]);
+    assert_eq!(streamed[2].labels, ["Direct Label"]);
+    assert_eq!(streamed[2].artists.len(), 1);
+    assert_eq!(&*streamed[3].release_date, "");
 }

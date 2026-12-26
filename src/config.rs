@@ -26,7 +26,7 @@ fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Err
 
 type Range = std::ops::RangeInclusive<f32>;
 
-trait Bound<T> {
+pub(crate) trait Bound<T> {
     fn fit(&self, value: T, default: T) -> T;
 }
 

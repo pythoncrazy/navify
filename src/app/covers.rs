@@ -8,6 +8,8 @@ use tokio::sync::Semaphore;
 use super::*;
 
 pub(super) const COVER_CAP: usize = 8 * 1024 * 1024;
+pub(super) const COVER_IDLE_CAP: usize = 1024 * 1024;
+const MAX_COLORS: usize = 4096;
 pub(super) const SIZES: [u32; 4] = [128, 192, 300, LARGE];
 pub const LARGE: u32 = 640;
 pub(super) const MEDIA_ART: f32 = 56.0;
@@ -114,7 +116,11 @@ impl Covers {
         entry.2 = color.or(entry.2);
         let old = entry.1[slot(size)].replace(Box::new((self.tick, image, bytes)));
         self.bytes = self.bytes + bytes - old.map_or(0, |s| s.2);
-        if self.bytes <= COVER_CAP {
+        self.trim(COVER_CAP);
+    }
+
+    pub(super) fn trim(&mut self, cap: usize) {
+        if self.bytes <= cap {
             return;
         }
         let shared = |id| crop_of(id).unwrap_or(id);
@@ -124,7 +130,7 @@ impl Covers {
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         full.sort_unstable_by_key(|(used, _)| *used);
         let mut it = full.into_iter();
-        while self.bytes > COVER_CAP
+        while self.bytes > cap
             && let Some((_, slot)) = it.next()
         {
             self.bytes -= slot.take().map_or(0, |s| s.2);
@@ -151,7 +157,13 @@ fn colors(file: &Path) -> std::sync::MutexGuard<'_, (PathBuf, HashMap<String, Co
             let [_, r, g, b] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
             Some((id.to_string(), Color::from_rgb8(r, g, b)))
         };
-        let map = text.split_inclusive('\n').filter_map(parse).collect();
+        let mut map = HashMap::new();
+        for (id, color) in text.split_inclusive('\n').rev().filter_map(parse) {
+            if map.len() >= MAX_COLORS {
+                break;
+            }
+            map.entry(id).or_insert(color);
+        }
         *colors = (file.to_path_buf(), map);
     }
     colors
@@ -173,7 +185,11 @@ async fn decode_one(s: Session, (key, raw): (CoverId, Bytes)) -> Cover {
             && let Ok((Some(color), ..)) = &cover
         {
             let mut map = colors(&file);
-            if map.1.insert(id.clone(), *color).is_none() {
+            if !map.1.contains_key(id) {
+                if map.1.len() >= MAX_COLORS {
+                    map.1.clear();
+                }
+                map.1.insert(id.clone(), *color);
                 let _ = file.parent().map(std::fs::create_dir_all);
                 let [r, g, b, _] = color.into_rgba8();
                 let mut opts = std::fs::File::options();

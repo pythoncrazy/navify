@@ -42,6 +42,7 @@ pub(crate) struct Catalog {
     pub(super) songs_by_id: Arc<Vec<u32>>,
     songs_by_album: Vec<u32>,
     pub(crate) max_duration: f32,
+    pub(crate) max_plays: u32,
     orders: RefCell<HashMap<String, Arc<Vec<u32>>>>,
     pub(super) likes: Option<[HashSet<Id>; 3]>,
 }
@@ -55,9 +56,12 @@ impl Catalog {
         let rest = || {
             let a = by_key(artists, range(artists.len()), |a| &a.id);
             let b = by_key(albums, range(albums.len()), |a| &a.id);
-            (a, b, songs.iter().map(|s| s.duration).fold(0.0, f32::max))
+            let (d, p) = songs.iter().fold((0.0f32, 0u32), |(d, p), s| {
+                (d.max(s.duration), p.max(s.play_count))
+            });
+            (a, b, d, p)
         };
-        let (songs_by_id, songs_by_album, (artists_by_id, albums_by_id, max_duration)) =
+        let (songs_by_id, songs_by_album, (artists_by_id, albums_by_id, max_duration, max_plays)) =
             if n >= 1000 {
                 std::thread::scope(|s| {
                     let (al, id, r) = (s.spawn(by_album), s.spawn(by_id), rest());
@@ -83,7 +87,8 @@ impl Catalog {
             }
         }
         let mut c = Self::default();
-        (c.marks, c.data, c.max_duration) = (marks, Arc::new(data), max_duration);
+        (c.marks, c.data, c.max_duration, c.max_plays) =
+            (marks, Arc::new(data), max_duration, max_plays);
         (c.artists_by_id, c.albums_by_id) = (artists_by_id, albums_by_id);
         (c.songs_by_id, c.songs_by_album) = (Arc::new(songs_by_id), songs_by_album);
         c
@@ -220,9 +225,13 @@ pub(crate) fn by_text<'a, T>(
     order
 }
 
+fn find_at<T>(rows: &[T], order: &[u32], id: &str, key: impl Fn(&T) -> &str) -> Option<usize> {
+    let at = order.binary_search_by(|&i| key(&rows[i as usize]).cmp(id));
+    Some(order[at.ok()?] as usize)
+}
+
 pub(super) fn song_at(songs: &[Song], by_id: &[u32], id: &str) -> Option<usize> {
-    let at = by_id.binary_search_by(|&i| (*songs[i as usize].id).cmp(id));
-    Some(by_id[at.ok()?] as usize)
+    find_at(songs, by_id, id, |s| &s.id)
 }
 
 fn find_id<'a, T>(
@@ -231,8 +240,7 @@ fn find_id<'a, T>(
     id: &str,
     key: impl Fn(&T) -> &str,
 ) -> Option<&'a T> {
-    let at = order.binary_search_by(|&i| key(&rows[i as usize]).cmp(id));
-    Some(&rows[order[at.ok()?] as usize])
+    Some(&rows[find_at(rows, order, id, key)?])
 }
 
 pub(super) fn sort_releases(albums: &mut [Album]) {
@@ -382,8 +390,7 @@ impl App {
             let old_marks = old.as_ref().map_or("", |(m, ..)| m.as_str());
             let mut parts = old_marks.split('\n').skip(1);
             let (old_play, old_rating) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-            let data = iced::futures::future::OptionFuture::from(fresh.then(|| s.everything()));
-            let data = async { data.await.transpose() };
+            let data = crate::api::opt(fresh.then(|| s.everything()));
             let played = s.newer("play_date", "playDate", old_play, fresh);
             let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
             let (data, (play, played), (rating, rated)) = tokio::try_join!(data, played, rated)?;
@@ -408,7 +415,8 @@ impl App {
                                 patched.push(s.id.clone());
                             }
                         }
-                        (marks, data, orig, patched)
+                        let max_plays = data.2.iter().map(|s| s.play_count).max().unwrap_or(0);
+                        (marks, data, orig, patched, max_plays)
                     };
                     return Ok((false, Some(Err(off(patch).await))));
                 }
@@ -443,13 +451,14 @@ impl App {
                             }
                             a.set_catalog(c)
                         }
-                        Err((marks, data, orig, patched)) => {
+                        Err((marks, data, orig, patched, max_plays)) => {
                             if sync {
                                 patched.iter().for_each(|id| _ = a.edits.ratings.remove(id));
                             }
                             a.swap_catalog(|old| {
                                 if let Some(mut c) = old.filter(|c| Arc::ptr_eq(&c.data, &orig)) {
-                                    (c.marks, c.data) = (marks, Arc::new(data));
+                                    (c.marks, c.data, c.max_plays) =
+                                        (marks, Arc::new(data), max_plays);
                                     return c;
                                 }
                                 Catalog::new(marks, data)
@@ -480,7 +489,11 @@ impl App {
         self.keep_picked(
             |_, _| true,
             |a| {
-                a.catalog = Some(build(a.catalog.take()));
+                let c = build(a.catalog.take());
+                a.edits
+                    .plays
+                    .retain(|id, &mut n| c.song(id).is_some_and(|s| n > s.play_count));
+                a.catalog = Some(c);
                 a.refresh_pages(true)
             },
         )
@@ -528,7 +541,11 @@ impl App {
         });
         let artist = shown.strip_prefix("artist:");
         let parts = artist.map(|id| ["top", "appears"].map(|kind| format!("{kind}:{id}")));
-        let keys = [shown].into_iter().chain(parts.into_iter().flatten());
+        let skip = self.search.tab == LYRICS_TAB && shown.starts_with("search:");
+        let keys = (!skip)
+            .then_some(shown)
+            .into_iter()
+            .chain(parts.into_iter().flatten());
         let keys: Vec<_> = keys.chain(self.finder_keys()).collect();
         self.request_all(keys)
     }

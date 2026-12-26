@@ -3,6 +3,8 @@ use super::*;
 const HOVER_DELAY: f32 = 0.15;
 const SEARCH_DELAY: f32 = 0.12;
 const LYRICS_DELAY: f32 = 0.06;
+pub(super) const MAX_HISTORY: usize = 256;
+pub(super) const MAX_SCROLLS: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Warm {
@@ -65,6 +67,10 @@ impl App {
         }
         self.history.routes.truncate(self.history.at + 1);
         self.history.routes.push(route);
+        if self.history.routes.len() > MAX_HISTORY {
+            let extra = self.history.routes.len() - MAX_HISTORY;
+            self.history.routes.drain(..extra);
+        }
         self.history.at = self.history.routes.len() - 1;
         self.show()
     }
@@ -82,7 +88,10 @@ impl App {
         let (offset, height) = self.scroll();
         if offset != self.at.get() && self.route != "lyrics" {
             let scroll = (self.at.get(), height);
-            self.scrolls.insert(self.route.clone(), scroll);
+            self.save_scroll(self.route.clone(), scroll);
+        }
+        if self.route.starts_with("search:") && !route.starts_with("search:") {
+            lyrics::clear_cache();
         }
         if !route.starts_with("search") && std::mem::take(&mut self.search.tab) != 0 {
             self.scrolls.remove(&self.route);
@@ -115,8 +124,30 @@ impl App {
         batch![pages, window, near, scroll, sys, self.trim_later()]
     }
 
+    pub(super) fn save_scroll(&mut self, route: String, scroll: (f32, f32)) {
+        self.scrolls.insert(route, scroll);
+        if self.scrolls.len() <= MAX_SCROLLS {
+            return;
+        }
+        let active: HashSet<&str> = self
+            .history
+            .routes
+            .iter()
+            .map(String::as_str)
+            .chain([self.route.as_str()])
+            .collect();
+        self.scrolls.retain(|k, _| active.contains(k.as_str()));
+        let mut extra = self.scrolls.len().saturating_sub(MAX_SCROLLS);
+        let cur = self.route.as_str();
+        self.scrolls.retain(|k, _| {
+            let drop = extra > 0 && k != cur;
+            extra -= usize::from(drop);
+            !drop
+        });
+    }
+
     pub(crate) fn scrolled(&mut self, offset: f32, height: f32) -> Effect {
-        self.scrolls.insert(self.route.clone(), (offset, height));
+        self.save_scroll(self.route.clone(), (offset, height));
         batch![self.load_near(), self.trim_later()]
     }
 
@@ -134,6 +165,9 @@ impl App {
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {
         if n != self.search.tab {
             self.pages.stop_words();
+            if self.search.tab == LYRICS_TAB {
+                lyrics::clear_cache();
+            }
         }
         (self.search.tab, self.selection) = (n, Selection::default());
         self.scrolls.remove(&self.route);
@@ -148,7 +182,7 @@ impl App {
             query => format!("search:{query}"),
         };
         if route == self.route {
-            return self.request(&self.key_of(&route), 0);
+            return Some(self.request_all(self.page_keys()));
         }
         self.scrolls.remove(&route);
         if !self.route.starts_with("search") {

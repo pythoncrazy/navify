@@ -526,17 +526,59 @@ async fn zoom_change_updates_newest_size_for_future_resizes() {
 }
 
 #[test]
-fn unfocused_only_schedules_minimize_check_when_min_tray_and_host_are_active() {
+fn unfocused_only_schedules_minimize_check_when_min_tray_host_and_platform_support_it() {
     let id = window::Id::unique();
-    for (min_tray, tray_host, expected) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, false),
-        (true, true, true),
+    for (min_tray, tray_host, stays, expected) in [
+        (false, false, true, false),
+        (false, true, true, false),
+        (true, false, true, false),
+        (true, true, true, true),
+        (true, true, false, !cfg!(target_os = "linux")),
     ] {
         let mut a = App::default();
-        (a.window.id, a.cfg.settings.min_tray, a.tray_host) = (Some(id), min_tray, tray_host);
+        (
+            a.window.id,
+            a.window.stays,
+            a.cfg.settings.min_tray,
+            a.tray_host,
+        ) = (Some(id), stays, min_tray, tray_host);
         let eff = a.window_event(id, window::Event::Unfocused);
-        assert_eq!(eff.is_some(), expected, "{min_tray} {tray_host}");
+        assert_eq!(eff.is_some(), expected, "{min_tray} {tray_host} {stays}");
     }
+}
+
+#[test]
+fn history_and_scrolls_stay_bounded_and_keep_active_routes() {
+    let mut a = test_app();
+    for i in 0..320 {
+        let route = format!("album:a{i}");
+        let _ = a.nav(route);
+        let _ = a.scrolled((i + 1) as f32 * 10.0, 600.0);
+    }
+    assert_eq!(a.history.routes.len(), MAX_HISTORY);
+    assert_eq!(a.history.at, MAX_HISTORY - 1);
+    assert_eq!(a.route, "album:a319");
+    assert!(a.scrolls.len() <= MAX_SCROLLS);
+    assert_eq!(a.scrolls.get("album:a319").map(|s| s.0), Some(3200.0));
+    assert!(!a.scrolls.contains_key("album:a0"));
+    for i in 0..300 {
+        a.save_scroll(format!("search:q{i}"), (10.0, 600.0));
+    }
+    assert!(a.scrolls.len() <= MAX_SCROLLS);
+    assert!(a.scrolls.contains_key("album:a319"));
+}
+
+#[tokio::test]
+async fn hide_trims_off_screen_covers_to_idle_cap() {
+    let mut a = test_app();
+    (a.window.id, a.window.stays) = (Some(window::Id::unique()), true);
+    a.covers.shown = vec![("shown#1".into(), 300)];
+    a.covers.insert("shown#1".into(), 300, cover(200 << 10));
+    for i in 0..6 {
+        a.covers.insert(format!("off{i}"), 300, cover(512 << 10));
+    }
+    assert!(a.covers.bytes() > COVER_IDLE_CAP);
+    let _ = a.hide();
+    assert!(a.covers.bytes() <= COVER_IDLE_CAP);
+    assert!(a.covers.get("shown#1", 300).is_some());
 }

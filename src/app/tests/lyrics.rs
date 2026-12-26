@@ -1042,3 +1042,61 @@ async fn reset_clears_lyrics_cache_and_cancelled_lyrics_load_removes_part_file()
         "orphan lyrics.part* file remained after logout"
     );
 }
+
+#[tokio::test]
+async fn leaving_lyrics_tab_or_search_clears_cache_and_skips_catalog_search() {
+    let _disk = DISK.lock().await;
+    let file = crate::api::cache_dir("lyrics");
+    config::write(&file, b"head\na\thello world\t1000\x1eHello world\n", false).expect("lyrics");
+    let c = Catalog::new("head".into(), (vec![], vec![], songs("a")));
+    let _ = search_lyrics(&c.data, &c.songs_by_id, "head", "hello", || true).expect("hits");
+    assert!(super::lyrics::has_cache());
+
+    let mut a = test_app();
+    a.cfg.settings.lyrics_search = true;
+    a.catalog = Some(Catalog::new("head".into(), (vec![], vec![], songs("a"))));
+    let _ = a.update(Message::Nav("search:hello".into()));
+    let _ = a.show_tab(LYRICS_TAB);
+    assert!(super::lyrics::has_cache());
+    let _ = a.show_tab(0);
+    assert!(!super::lyrics::has_cache());
+
+    let _ = search_lyrics(&c.data, &c.songs_by_id, "head", "hello", || true).expect("hits");
+    let _ = a.show_tab(LYRICS_TAB);
+    assert!(super::lyrics::has_cache());
+    let _ = a.update(Message::Nav("home".into()));
+    assert!(!super::lyrics::has_cache());
+
+    a.pages.cache.clear();
+    let _ = a.update(Message::Nav("search:dark".into()));
+    let _ = a.show_tab(LYRICS_TAB);
+    a.pages.cache.remove("search:moon");
+    let _ = a.search("moon".into());
+    assert!(!a.pages.cache.contains_key("search:moon"));
+    assert!(a.pages.is_loading("words:moon"));
+}
+
+#[tokio::test]
+async fn broad_lyrics_query_stops_caching_at_cap_and_returns_exact_hits() {
+    let _disk = DISK.lock().await;
+    let pad = "common ".repeat(40);
+    let mut text = String::from("cap-head\n");
+    let mut all_songs = Vec::new();
+    for i in 0..2_500usize {
+        let id = format!("s{i:04}");
+        text.push_str(&format!("{id}\t{pad}row{i}\t1000\x1e{pad}row{i}\n"));
+        all_songs.push(with(song(&id), |s| s.play_count = i as u32));
+    }
+    assert!(text.len() > 600_000, "exceeds CACHE_TEXT_CAP");
+    config::write(&crate::api::cache_dir("lyrics"), text.as_bytes(), false).expect("lyrics");
+    let c = Catalog::new("cap-head".into(), (vec![], vec![], all_songs));
+    let (found, hits) =
+        search_lyrics(&c.data, &c.songs_by_id, "cap-head", "common", || true).expect("broad hits");
+    assert_eq!(found.len(), 50);
+    assert_eq!(hits.len(), 50);
+    assert_eq!(&*found[0].id, "s2499");
+    let (narrow, _) =
+        search_lyrics(&c.data, &c.songs_by_id, "cap-head", "row2499", || true).expect("narrow");
+    assert_eq!(narrow.len(), 1);
+    assert_eq!(&*narrow[0].id, "s2499");
+}

@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use super::pool::{Text, empty_str, intern, intern_list, intern_round};
-use super::{Album, Artist, Data, Playlist, Rg, Song};
+use super::{Album, Artist, Data, Genre, Playlist, Rg, Song};
 
 pub const PARAGRAPHS: fn(char) -> bool =
     |c| matches!(c, '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
@@ -137,12 +137,16 @@ enum Loose<'a> {
     Any(IgnoredAny),
 }
 
+fn clean_cow<'a>(Text(s): Text<'a>) -> Cow<'a, str> {
+    clean(&s).map_or(s, Cow::Owned)
+}
+
 fn put_str<'de, A: MapAccess<'de>, T: From<Cow<'de, str>>>(
     map: &mut A,
     dst: &mut T,
 ) -> Result<(), A::Error> {
-    if let Some(Text(s)) = map.next_value::<Option<Text<'de>>>()? {
-        *dst = clean(&s).map_or(s, Cow::Owned).into();
+    if let Some(t) = map.next_value::<Option<Text<'de>>>()? {
+        *dst = clean_cow(t).into();
     }
     Ok(())
 }
@@ -251,6 +255,207 @@ impl<'de> Visitor<'de> for Artist {
 pub(super) struct Group {
     #[serde(default)]
     pub(super) artist: Option<Vec<Artist>>,
+    #[serde(default)]
+    albumartist: Option<Vec<Artist>>,
+}
+
+struct CleanStr(String);
+
+impl<'de> Deserialize<'de> for CleanStr {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self(clean_cow(Text::deserialize(d)?).into_owned()))
+    }
+}
+
+#[derive(Deserialize)]
+struct RawGenre {
+    #[serde(default)]
+    name: Option<CleanStr>,
+    #[serde(default)]
+    value: Option<CleanStr>,
+}
+
+#[derive(Default, Deserialize)]
+struct AlbumTags {
+    #[serde(default)]
+    releasetype: Option<Vec<CleanStr>>,
+    #[serde(default)]
+    recordlabel: Option<Vec<CleanStr>>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    #[serde(default)]
+    name: Option<CleanStr>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReleaseDate<'a> {
+    #[serde(borrow)]
+    Str(Text<'a>),
+    Obj {
+        #[serde(default)]
+        year: Option<u64>,
+        #[serde(default)]
+        month: Option<u64>,
+        #[serde(default)]
+        day: Option<u64>,
+    },
+}
+
+fn fix_artists(artists: &mut Vec<Artist>, artist: &str, artist_id: &str) -> Option<String> {
+    if artist.is_empty() {
+        return None;
+    }
+    if artists.is_empty() {
+        let cover = Cover::default().resolve(artist_id, "", false, false);
+        artists.push(Artist {
+            id: intern(artist_id),
+            name: intern(artist),
+            cover: intern_round(cover.as_deref().unwrap_or("")),
+            ..Default::default()
+        });
+        None
+    } else if artists.len() > 1 {
+        join_artists(artist, artists.iter().map(|a| &*a.name))
+    } else {
+        None
+    }
+}
+
+struct StreamAlbum(Album);
+
+impl<'de> Deserialize<'de> for StreamAlbum {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_map(Self(Album::default()))
+    }
+}
+
+impl<'de> Visitor<'de> for StreamAlbum {
+    type Value = Self;
+    fn expecting(&self, f: &mut Formatter) -> std::fmt::Result {
+        f.write_str("album")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let (mut a, mut cov) = (self.0, Cover::default());
+        let (mut artist, mut album_artist) = (None::<Cow<'de, str>>, None::<Cow<'de, str>>);
+        let (mut artist_id, mut album_artist_id) = (None::<Cow<'de, str>>, None::<Cow<'de, str>>);
+        let (mut created, mut created_at) = (None::<Cow<'de, str>>, None::<Cow<'de, str>>);
+        let (mut year, mut max_year) = (None::<u32>, None::<u32>);
+        let (mut compilation, mut is_compilation) = (None::<bool>, None::<bool>);
+        let (mut mbz_type, mut tags) = (None::<Cow<'de, str>>, AlbumTags::default());
+        let (mut release_types, mut labels) = (None::<Vec<CleanStr>>, None::<Vec<CleanStr>>);
+        let (mut record_labels, mut genres) = (None::<Vec<Named>>, Vec::<RawGenre>::new());
+        let (mut artists, mut album_artists) = (Vec::<Artist>::new(), Vec::<Artist>::new());
+        let mut parts = Group::default();
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if cov.take(&key, &mut map)? {
+                continue;
+            }
+            match &*key {
+                "id" => put_pool(&mut map, &mut a.id)?,
+                "name" => put_pool(&mut map, &mut a.name)?,
+                "artist" => put_str(&mut map, &mut artist)?,
+                "albumArtist" => put_str(&mut map, &mut album_artist)?,
+                "artistId" => put_str(&mut map, &mut artist_id)?,
+                "albumArtistId" => put_str(&mut map, &mut album_artist_id)?,
+                "year" => read(&mut map, &mut year)?,
+                "maxYear" => read(&mut map, &mut max_year)?,
+                "songCount" => read(&mut map, &mut a.song_count)?,
+                "duration" => read(&mut map, &mut a.duration)?,
+                "playCount" => read(&mut map, &mut a.play_count)?,
+                "starred" => _ = read_star(&mut map, &mut a.starred)?,
+                "compilation" => read(&mut map, &mut compilation)?,
+                "isCompilation" => read(&mut map, &mut is_compilation)?,
+                "releaseTypes" => read(&mut map, &mut release_types)?,
+                "mbzAlbumType" => put_str(&mut map, &mut mbz_type)?,
+                "tags" => read(&mut map, &mut tags)?,
+                "labels" => read(&mut map, &mut labels)?,
+                "recordLabels" => read(&mut map, &mut record_labels)?,
+                "releaseDate" => {
+                    if let Some(d) = map.next_value::<Option<ReleaseDate<'de>>>()? {
+                        let s = match d {
+                            ReleaseDate::Str(t) => clean_cow(t),
+                            ReleaseDate::Obj { year, month, day } => {
+                                let parts = [year, month, day].into_iter().zip([4, 2, 2]);
+                                let ymd: Vec<_> = parts
+                                    .map_while(|(n, w)| {
+                                        Some(format!("{:0w$}", n.filter(|&v| v > 0)?))
+                                    })
+                                    .collect();
+                                Cow::Owned(ymd.join("-"))
+                            }
+                        };
+                        a.release_date = intern(&s);
+                    }
+                }
+                "created" => put_str(&mut map, &mut created)?,
+                "createdAt" => put_str(&mut map, &mut created_at)?,
+                "genre" => put_pool(&mut map, &mut a.genre)?,
+                "genres" => read(&mut map, &mut genres)?,
+                "artists" => read(&mut map, &mut artists)?,
+                "albumArtists" => read(&mut map, &mut album_artists)?,
+                "participants" => read(&mut map, &mut parts)?,
+                _ => _ = map.next_value::<IgnoredAny>()?,
+            }
+        }
+        let mut artists = parts.artist.unwrap_or(artists);
+        let album_artists = parts.albumartist.unwrap_or(album_artists);
+        if let Some(j) = fix_artists(
+            &mut artists,
+            artist.as_deref().unwrap_or(""),
+            artist_id.as_deref().unwrap_or(""),
+        ) {
+            artist = Some(Cow::Owned(j));
+        }
+        let pick = |p: Option<Cow<'de, str>>, alt: Option<Cow<'de, str>>| {
+            intern(p.filter(|s| !s.is_empty()).or(alt).as_deref().unwrap_or(""))
+        };
+        let unwrap = |v: Vec<CleanStr>| v.into_iter().map(|s| s.0).collect::<Vec<_>>();
+        a.artist = pick(artist, album_artist);
+        a.artist_id = pick(artist_id, album_artist_id);
+        a.created = pick(created, created_at);
+        a.year = year.or(max_year).unwrap_or(0);
+        a.compilation = compilation.or(is_compilation).unwrap_or(false);
+        a.release_types = release_types
+            .or(tags.releasetype)
+            .map(unwrap)
+            .or_else(|| {
+                let s = mbz_type?;
+                Some(s.split(['/', ';', ',']).map(|t| t.trim().into()).collect())
+            })
+            .unwrap_or_default();
+        a.labels = tags
+            .recordlabel
+            .map(unwrap)
+            .or_else(|| {
+                let list = record_labels?;
+                Some(
+                    list.into_iter()
+                        .filter_map(|l| l.name.map(|s| s.0))
+                        .collect(),
+                )
+            })
+            .or_else(|| labels.map(unwrap))
+            .unwrap_or_default();
+        a.genres = genres
+            .into_iter()
+            .map(|g| Genre {
+                name: g
+                    .name
+                    .map(|s| s.0)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| g.value.map(|s| s.0))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        a.artists = intern_list(artists);
+        a.album_artists = intern_list(album_artists);
+        let c = cov.resolve(&a.id, "", false, true);
+        a.cover = intern(c.as_deref().unwrap_or(""));
+        Ok(Self(a))
+    }
 }
 
 impl<'de> Deserialize<'de> for Song {
@@ -325,18 +530,7 @@ impl<'de> Visitor<'de> for Song {
             }
         }
         if !s.is_dir {
-            if artists.is_empty() && !s.artist.is_empty() {
-                let cover = Cover::default().resolve(&s.artist_id, "", false, false);
-                artists.push(Artist {
-                    id: s.artist_id.clone(),
-                    name: s.artist.clone(),
-                    cover: intern_round(cover.as_deref().unwrap_or("")),
-                    ..Default::default()
-                });
-            } else if artists.len() > 1
-                && !s.artist.is_empty()
-                && let Some(j) = join_artists(&s.artist, artists.iter().map(|a| &*a.name))
-            {
+            if let Some(j) = fix_artists(&mut artists, &s.artist, &s.artist_id) {
                 s.artist = intern(&j);
             }
             s.explicit = explicit_status.map_or(s.explicit, |e| e.starts_with('e'));
@@ -401,7 +595,8 @@ macro_rules! stream_rows {
 
 stream_rows! {
     Song, Artist, LyricsRow, Option<Group> => |s| s.next_element();
-    Album, Playlist, Value => |s| {
+    Album => |s| Ok(s.next_element::<StreamAlbum>()?.map(|a| a.0));
+    Playlist, Value => |s| {
         let Some(mut row) = s.next_element()? else { return Ok(None) };
         normalize(&mut row);
         serde_json::from_value(row).map(Some).map_err(A::Error::custom)

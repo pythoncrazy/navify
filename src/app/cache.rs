@@ -21,19 +21,20 @@ pub(super) type Cache = HashMap<String, CachedPage>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
 pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
 
-pub(crate) type TrackMeta = (f32, usize, bool, Vec<u32>);
+pub(crate) type TrackMeta = (f32, usize, bool, Vec<u32>, u32);
 
 pub(crate) fn track_meta_of(songs: &[Song], has_dirs: bool) -> TrackMeta {
-    let (mut d, mut t, mut n, mut dirs) = (0.0f32, 0usize, true, Vec::new());
+    let (mut d, mut t, mut n, mut dirs, mut plays) = (0.0f32, 0usize, true, Vec::new(), 0u32);
     for (i, s) in songs.iter().enumerate() {
         d = d.max(s.duration);
         t = t.max(s.track as usize);
         n &= s.track > 0;
+        plays = plays.max(s.play_count);
         if has_dirs && s.is_dir {
             dirs.push(i as u32);
         }
     }
-    (d, t, n, dirs)
+    (d, t, n, dirs, plays)
 }
 
 pub(crate) type LyricLayout = (Vec<f32>, Vec<Vec<(String, bool)>>);
@@ -178,8 +179,7 @@ async fn home_pair(s: &Session, a: &str, b: &str, got: Option<HomeHalf>) -> Resu
 
 async fn load_lib(s: &Session, old: Option<&Lib>) -> Result<Lib> {
     let need = !s.server.native || old.is_none_or(|o| o.seen.is_empty());
-    let st = iced::futures::future::OptionFuture::from(need.then(|| s.starred()));
-    let st = async { st.await.transpose() };
+    let st = crate::api::opt(need.then(|| s.starred()));
     let (playlists, seen, starred) = tokio::try_join!(s.playlists(), s.stars(), st)?;
     let mut lib = match old.filter(|o| !seen.is_empty() && o.seen == seen) {
         Some(same) => same.clone(),
@@ -531,8 +531,19 @@ impl App {
 
     pub(super) fn trim_cache(&mut self) {
         let is_transient = |k: &String| k.starts_with("search:") || k.starts_with("words:");
-        let transient = self.pages.cache.keys().filter(|k| is_transient(k)).count();
-        if self.pages.cache.len() <= KEEP && transient <= KEEP_SEARCH {
+        let pinned = |k: &String| {
+            matches!(
+                k.as_str(),
+                "lib" | "lists" | "devices" | "disk" | "songs:recent" | "folders"
+            ) || *k == self.route
+        };
+        let now = Instant::now();
+        let (mut transient, mut expired) = (0usize, false);
+        for (k, c) in &self.pages.cache {
+            transient += usize::from(is_transient(k));
+            expired |= !pinned(k) && now.saturating_duration_since(c.at) >= STALE;
+        }
+        if !expired && self.pages.cache.len() <= KEEP && transient <= KEEP_SEARCH {
             return;
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
@@ -543,6 +554,18 @@ impl App {
         keep.extend(self.current_song().map(|s| format!("lyrics:{}", s.id)));
         keep.extend(self.modal_keys().into_iter().flatten());
         let (cache, playlists) = (&mut self.pages.cache, &self.edits.playlists);
+        if expired {
+            let before = cache.len();
+            cache.retain(|k, c| {
+                keep.contains(k)
+                    || playlists.contains_key(k)
+                    || now.saturating_duration_since(c.at) < STALE
+            });
+            if cache.len() < before {
+                crate::api::trim();
+                transient = cache.keys().filter(|k| is_transient(k)).count();
+            }
+        }
         for pass in 0..2 {
             let (have, cap) = either(pass == 0, (transient, KEEP_SEARCH), (cache.len(), KEEP));
             let excess = have.saturating_sub(cap);
@@ -597,15 +620,19 @@ impl App {
     }
 
     pub(super) fn page_keys(&self) -> Vec<String> {
-        let mut keys = vec![self.key_of(&self.route), "lib".into()];
+        let find = self.route.strip_prefix("search:");
+        let lyrics = self.search.tab == LYRICS_TAB && find.is_some();
+        let mut keys = Vec::with_capacity(6);
+        if !lyrics {
+            keys.push(self.key_of(&self.route));
+        }
+        keys.push("lib".into());
         if let Some(id) = self.route.strip_prefix("artist:") {
             keys.extend(["top", "info", "appears"].map(|kind| format!("{kind}:{id}")));
             let artist = self.find_artist(id).filter(|_| self.cfg.settings.banners);
             keys.extend(artist.map(Artist::banner_key));
         }
-        let find = self.route.strip_prefix("search:");
-        let ok =
-            self.search.tab == LYRICS_TAB && self.catalog.is_some() && self.lyrics.head.is_empty();
+        let ok = lyrics && self.catalog.is_some() && self.lyrics.head.is_empty();
         keys.extend(find.filter(|_| ok).map(|f| format!("words:{f}")));
         keys
     }

@@ -15,13 +15,15 @@ use crate::api::Lyrics;
 const LYRICS_VERSION: u32 = 5;
 const LYRICS_PAGE: usize = 500;
 const LYRIC_HITS: usize = 50;
-const CACHE_ROWS_CAP: usize = 16_384;
-const CACHE_TEXT_CAP: usize = 4 << 20;
+const CACHE_ROWS_CAP: usize = 4_096;
+const CACHE_TEXT_CAP: usize = 512 << 10;
 const UNRESOLVED: u32 = u32::MAX;
 const MISSING: u32 = u32::MAX - 1;
 
 type TopHit = (u8, Reverse<u32>, usize, u64, usize);
-type Narrow = (String, Vec<(u32, u64, u32, u32)>, Vec<u8>);
+type NarrowRows = Vec<(u32, u64, u32, u32)>;
+type Narrow = (String, NarrowRows, Vec<u8>);
+type NextCache = Option<(NarrowRows, Vec<u8>)>;
 type LyricsKey = (
     PathBuf,
     String,
@@ -84,11 +86,32 @@ fn push_lyric_hit(hits: &mut BinaryHeap<TopHit>, hit: TopHit) {
     }
 }
 
-fn read_some(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+fn refill<R: Read>(r: &mut BufReader<R>) -> std::io::Result<usize> {
     loop {
-        match file.read(buf) {
+        match r.fill_buf() {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            res => return res,
+            res => return res.map(<[u8]>::len),
+        }
+    }
+}
+
+fn record_hit(
+    songs: &[Song],
+    hits: &mut BinaryHeap<TopHit>,
+    next: &mut NextCache,
+    (i, rank, start, len): (usize, u8, u64, usize),
+    text: &[u8],
+) {
+    push_lyric_hit(hits, (rank, Reverse(songs[i].play_count), i, start, len));
+    if let Some((rows, buf)) = next {
+        if rows.len() < CACHE_ROWS_CAP
+            && buf.len().saturating_add(text.len()) <= CACHE_TEXT_CAP
+            && u32::try_from(len).is_ok()
+        {
+            buf.extend_from_slice(text);
+            rows.push((i as u32, start, len as u32, buf.len() as u32));
+        } else {
+            *next = None;
         }
     }
 }
@@ -146,31 +169,24 @@ pub(super) fn search_lyrics(
         return Ok(LyricHits::default());
     }
     let path = crate::api::cache_dir("lyrics");
-    let mut file = File::open(&path).context("The lyrics are not ready.")?;
+    let file = File::open(&path).context("The lyrics are not ready.")?;
     let meta = file.metadata()?;
-    let (mut probe, mut probe_len) = ([0u8; 256], 0usize);
-    while probe_len < probe.len() {
-        match read_some(&mut file, &mut probe[probe_len..])? {
-            0 => break,
-            n => probe_len += n,
-        }
-    }
-    if probe_len == 0 {
+    let mut reader = BufReader::with_capacity(64 << 10, file);
+    let mut header = Vec::with_capacity(128);
+    if reader.read_until(b'\n', &mut header)? == 0 {
         return Ok(LyricHits::default());
     }
-    let header_nl = memchr::memchr(b'\n', &probe[..probe_len]);
-    if let Some(end) = header_nl.or((probe_len < probe.len()).then_some(probe_len)) {
-        anyhow::ensure!(
-            &probe[..end] == head.as_bytes(),
-            "The lyrics are not ready."
-        );
-        if header_nl.is_none() {
-            return Ok(LyricHits::default());
-        }
+    let has_nl = header.last() == Some(&b'\n');
+    let head_bytes = header.strip_suffix(b"\n").unwrap_or(&header);
+    anyhow::ensure!(head_bytes == head.as_bytes(), "The lyrics are not ready.");
+    if !has_nl {
+        return Ok(LyricHits::default());
     }
-    let src = header_nl.map_or(&probe[..probe_len], |nl| &probe[nl + 1..probe_len]);
+    let mut at = header.len() as u64;
+    let _ = refill(&mut reader)?;
     let mut sample = [0u8; 64];
-    sample[..src.len().min(64)].copy_from_slice(&src[..src.len().min(64)]);
+    let peek = reader.buffer();
+    sample[..peek.len().min(64)].copy_from_slice(&peek[..peek.len().min(64)]);
     #[cfg(unix)]
     let dev_ino = {
         use std::os::unix::fs::MetadataExt;
@@ -201,20 +217,10 @@ pub(super) fn search_lyrics(
         None => (None, Vec::new()),
     };
     let mut hits: BinaryHeap<TopHit> = BinaryHeap::with_capacity(LYRIC_HITS);
-    let (mut next_rows, mut next_text, mut collect, mut ok) = (Vec::new(), Vec::new(), true, true);
-    let mut record_cache = |i: usize, start: u64, len: usize, text: &[u8]| {
-        if next_rows.len() < CACHE_ROWS_CAP
-            && next_text.len().saturating_add(text.len()) <= CACHE_TEXT_CAP
-            && u32::try_from(len).is_ok()
-        {
-            next_text.extend_from_slice(text);
-            next_rows.push((i as u32, start, len as u32, next_text.len() as u32));
-            true
-        } else {
-            (next_rows, next_text) = (Vec::new(), Vec::new());
-            false
-        }
-    };
+    let mut next: NextCache =
+        (narrow.is_some() || query.len() >= 2 || meta.len() <= CACHE_TEXT_CAP as u64)
+            .then(|| (Vec::new(), Vec::new()));
+    let mut ok = true;
     if let Some(prev) = narrow {
         let mut prev_end = 0usize;
         for &(song_idx, start, len, text_end) in &prev.1 {
@@ -226,31 +232,20 @@ pub(super) fn search_lyrics(
             prev_end = text_end as usize;
             if finders.iter().all(|w| w.find(text).is_some()) {
                 let rank = u8::from(words.len() > 1 && phrase.find(text).is_none());
-                let i = song_idx as usize;
-                push_lyric_hit(
+                record_hit(
+                    songs,
                     &mut hits,
-                    (rank, Reverse(songs[i].play_count), i, start, len as usize),
+                    &mut next,
+                    (song_idx as usize, rank, start, len as usize),
+                    text,
                 );
-                collect = collect && record_cache(i, start, len as usize, text);
             }
         }
     } else {
         let (mut row, mut hint, mut scratch) = (0usize, 0usize, Vec::new());
-        let mut at = match header_nl {
-            Some(nl) => (nl + 1) as u64,
-            None => {
-                scratch.extend_from_slice(&probe[..probe_len]);
-                0
-            }
-        };
         let mut scan_line = |line: &[u8], start: u64| -> anyhow::Result<bool> {
             if !active() {
                 return Ok(false);
-            }
-            if start == 0 {
-                let header = line.strip_suffix(b"\n").unwrap_or(line);
-                anyhow::ensure!(header == head.as_bytes(), "The lyrics are not ready.");
-                return Ok(true);
             }
             let idx = row;
             row += 1;
@@ -261,7 +256,8 @@ pub(super) fn search_lyrics(
                 return Ok(true);
             }
             let rank = u8::from(words.len() > 1 && phrase.find(text).is_none());
-            if !collect && hits.len() == LYRIC_HITS && hits.peek().is_some_and(|w| rank > w.0) {
+            if next.is_none() && hits.len() == LYRIC_HITS && hits.peek().is_some_and(|w| rank > w.0)
+            {
                 return Ok(true);
             }
             let found = match line_songs.get(idx).copied().unwrap_or(UNRESOLVED) {
@@ -278,56 +274,51 @@ pub(super) fn search_lyrics(
                 i => Some(i as usize),
             };
             if let Some(i) = found {
-                push_lyric_hit(
+                record_hit(
+                    songs,
                     &mut hits,
-                    (rank, Reverse(songs[i].play_count), i, start, line.len()),
+                    &mut next,
+                    (i, rank, start, line.len()),
+                    text,
                 );
-                collect = collect && record_cache(i, start, line.len(), text);
             }
             Ok(true)
         };
-        let mut feed = |avail: &[u8]| -> anyhow::Result<bool> {
-            let mut off = 0;
+        while ok {
+            let avail = refill(&mut reader)?;
+            if avail == 0 {
+                break;
+            }
+            let (buf, mut off) = (reader.buffer(), 0);
             if !scratch.is_empty() {
-                let Some(nl) = memchr::memchr(b'\n', avail) else {
-                    scratch.extend_from_slice(avail);
-                    return Ok(true);
+                let Some(nl) = memchr::memchr(b'\n', buf) else {
+                    scratch.extend_from_slice(buf);
+                    reader.consume(avail);
+                    continue;
                 };
-                scratch.extend_from_slice(&avail[..=nl]);
-                if !scan_line(&scratch, at)? {
-                    return Ok(false);
-                }
-                at += scratch.len() as u64;
+                scratch.extend_from_slice(&buf[..=nl]);
+                ok = scan_line(&scratch, at)?;
+                (at, off) = (at + scratch.len() as u64, nl + 1);
                 scratch.clear();
-                off = nl + 1;
             }
-            while let Some(nl) = memchr::memchr(b'\n', &avail[off..]) {
-                let line = &avail[off..off + nl + 1];
-                if !scan_line(line, at)? {
-                    return Ok(false);
-                }
-                at += line.len() as u64;
-                off += nl + 1;
+            while ok && let Some(nl) = memchr::memchr(b'\n', &buf[off..]) {
+                let line = &buf[off..off + nl + 1];
+                ok = scan_line(line, at)?;
+                (at, off) = (at + line.len() as u64, off + nl + 1);
             }
-            scratch.extend_from_slice(&avail[off..]);
-            Ok(true)
-        };
-        ok = header_nl.map_or(Ok(true), |nl| feed(&probe[nl + 1..probe_len]))?;
-        if ok && probe_len == probe.len() {
-            let mut chunk = vec![0u8; 1 << 16];
-            loop {
-                let n = read_some(&mut file, &mut chunk)?;
-                if n == 0 || !feed(&chunk[..n])? {
-                    ok &= n == 0;
-                    break;
-                }
+            if ok {
+                scratch.extend_from_slice(&buf[off..]);
             }
+            reader.consume(avail);
         }
         if ok && !scratch.is_empty() {
             ok = scan_line(&scratch, at)?;
         }
     }
-    let next = (ok && collect).then(|| Arc::new((query.to_owned(), next_rows, next_text)));
+    let next = ok
+        .then_some(next)
+        .flatten()
+        .map(|(rows, text)| Arc::new((query.to_owned(), rows, text)));
     let mut guard = lyrics_cache();
     match guard.as_mut().filter(|c| c.0 == key) {
         Some(c) => {
@@ -344,6 +335,7 @@ pub(super) fn search_lyrics(
     if !ok {
         return Ok(LyricHits::default());
     }
+    let mut file = reader.into_inner();
     let (mut found, mut shown, mut buf) = (
         Vec::with_capacity(hits.len()),
         Vec::with_capacity(hits.len()),
