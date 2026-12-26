@@ -278,11 +278,6 @@ pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     })
 }
 
-#[cfg(test)]
-pub(crate) fn shaped() -> usize {
-    SHAPED.with_borrow(|(_, maps)| maps.iter().map(HashMap::len).sum())
-}
-
 pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
     glyphs(content, size, weight).last().map_or(0.0, |g| g.0)
 }

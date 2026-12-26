@@ -223,13 +223,6 @@ fn write_index<'a>(
     w.write_all(&body.0)
 }
 
-#[cfg(test)]
-pub(super) fn encode_index(server: &str, v: u32, scan: &str, data: &Trio) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_index(server, v, scan, data, &mut out).expect("in-memory encode");
-    out
-}
-
 pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, Trio)> {
     let mut r = BinIn(raw);
     (r.u32()? == v && r.str()? == server).then_some(())?;

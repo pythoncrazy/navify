@@ -93,7 +93,7 @@ macro_rules! settings {
                 ok.then_some(()).ok_or("A value in the settings is out of range.")
             }
 
-            pub fn sanitize(&mut self) {
+            fn sanitize(&mut self) {
                 self.panels = (
                     Self::PANELS.0.fit(self.panels.0, 300.0),
                     Self::PANELS.1.fit(self.panels.1, 320.0),
@@ -178,19 +178,7 @@ pub fn dir(kind: &str) -> PathBuf {
         "config" => ("APPDATA", support, "XDG_CONFIG_HOME", ".config"),
         _ => ("APPDATA", support, "XDG_DATA_HOME", ".local/share"),
     };
-    if cfg!(test) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
-        static CLEAN: std::sync::Once = std::sync::Once::new();
-        CLEAN.call_once(|| {
-            let age = |e: &std::fs::DirEntry| {
-                e.metadata().and_then(|m| m.modified()).ok()?.elapsed().ok()
-            };
-            let runs = std::fs::read_dir(&root).into_iter().flatten().flatten();
-            let old = runs.filter(|e| age(e).is_some_and(|age| age.as_secs() > 3600));
-            old.for_each(|e| drop(std::fs::remove_dir_all(e.path())));
-        });
-        root.join(format!("navify-test-{}", std::process::id()))
-    } else if cfg!(windows) {
+    if cfg!(windows) {
         env(app_data).expect("The system has no application data directory.")
     } else if cfg!(target_os = "macos") {
         home().join(library)
@@ -241,13 +229,10 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
 
 impl Config {
     pub fn load() -> Self {
-        Self::load_from(&path())
-    }
-
-    pub(crate) fn load_from(path: &Path) -> Self {
+        let path = path();
         let dir = path.parent().expect("a config folder");
         crate::api::prune(crate::api::cache_files(dir), u64::MAX);
-        let text = match std::fs::read_to_string(path) {
+        let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),
             Err(e) => {
@@ -267,7 +252,7 @@ impl Config {
                         i += 1;
                         to = bak.with_added_extension(i.to_string());
                     }
-                    std::fs::rename(path, &to).map(|()| to)
+                    std::fs::rename(&path, &to).map(|()| to)
                 };
                 match backup() {
                     Ok(to) => eprintln!("Moved the file to {}.", to.display()),

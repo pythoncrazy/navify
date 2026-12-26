@@ -46,36 +46,9 @@ struct Entry {
     opaque: Option<bool>,
     scaled: Vec<((u32, u32, u32, [u32; 4]), Pixmap, bool)>,
     keep: bool,
-    #[cfg(test)]
-    decodes: usize,
 }
 
 impl Pipeline {
-    #[cfg(test)]
-    pub(crate) fn decodes(&self, handle: &Handle) -> usize {
-        self.cache
-            .borrow()
-            .entries
-            .get(&handle.id())
-            .and_then(|(_, e)| e.as_ref())
-            .map_or(0, |e| e.decodes)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn scaled_keys(&self, handle: &Handle) -> Vec<(u32, u32, u32)> {
-        self.cache
-            .borrow()
-            .entries
-            .get(&handle.id())
-            .and_then(|(_, e)| e.as_ref())
-            .map(|e| {
-                e.scaled
-                    .iter()
-                    .map(|((w, h, tag, _), ..)| (*w, *h, *tag))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
     pub fn dimensions(&self, handle: &Handle) -> Result<Size<u32>, Error> {
         Ok(self.cache.borrow_mut().entry(handle)?.size)
     }
@@ -346,12 +319,6 @@ impl Pipeline {
         }
         *frame += 1;
     }
-
-    #[cfg(test)]
-    pub fn trim_cache<'a>(&mut self, shown: impl Iterator<Item = &'a Image>, fast: bool) {
-        self.trim_offscreen(shown, fast);
-        self.trim_frame();
-    }
 }
 
 impl Cache {
@@ -368,8 +335,6 @@ impl Cache {
                 opaque: None,
                 scaled: Vec::new(),
                 keep: false,
-                #[cfg(test)]
-                decodes: 0,
             })
         };
         let entry = self.entries.entry(handle.id());
@@ -403,10 +368,6 @@ impl Cache {
                 && !entry.keep
                 && let Some((sw, sh)) = decode_jpeg_into(handle, &mut self.scratch, POOL_BYTES)
             {
-                #[cfg(test)]
-                {
-                    entry.decodes += 1;
-                }
                 entry.opaque = Some(true);
                 let next = step((sw, sh));
                 let raw = self.scratch[..sw as usize * sh as usize * 4].as_chunks::<4>().0;
@@ -462,10 +423,6 @@ impl Cache {
 impl Entry {
     fn source(&mut self, handle: &Handle) -> Option<&Pixmap> {
         if self.pixels.is_none() {
-            #[cfg(test)]
-            {
-                self.decodes += 1;
-            }
             if let Some(pixmap) = decode_jpeg(handle) {
                 self.opaque = Some(true);
                 self.pixels = Some(pixmap);
@@ -786,16 +743,6 @@ fn taps(from: u32, to: u32) -> impl Iterator<Item = (usize, usize, f32)> {
         let p = at + 0.5;
         (near(at - 0.5), near(at - 0.5 + 1.0), p - (p as u32) as f32)
     })
-}
-
-// The same bytes as `draw_pixmap` with a bilinear filter, in less time: the
-// weights of a column are the same in each row, and each source row is
-// converted to numbers one time. The vector type is explicit, because the
-// size level of the release build makes no vector code from plain loops.
-#[cfg(test)]
-pub(crate) fn shrink(from: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
-    let raw = from.data().as_chunks::<4>().0;
-    shrink_raw(raw, (from.width(), from.height()), (width, height), false, &mut Vec::new())
 }
 
 #[inline(never)]

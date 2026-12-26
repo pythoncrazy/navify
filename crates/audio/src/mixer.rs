@@ -181,30 +181,3 @@ impl Mixer {
         Ok(())
     }
 }
-
-#[doc(hidden)]
-pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) -> Res<Vec<f32>> {
-    let (at, crossfade) = (clean_secs(at), clean_secs(crossfade));
-    let _runtime = io.0.enter();
-    let mut tracks = tracks.into_iter();
-    let first = tracks.next().ok_or("no tracks")?;
-    let mut upcoming = tracks.map(|track| Preload::new(track, 0.0));
-    let mut mixer = Mixer::default();
-    (mixer.rate, mixer.next) = (rate, upcoming.next());
-    mixer.current = Some(Source::open(first, &io, at, Net::new(AHEAD))?);
-    let (mut pcm, mut chunk) = (Vec::new(), [0.0; CHUNK * 2]);
-    while mixer.current.is_some() {
-        let opening = |n: &Preload| n.opening.is_some() && !n.is_open();
-        while mixer.next.as_ref().is_some_and(opening) {
-            thread::sleep(Duration::from_millis(1));
-        }
-        let (frames, event) = mixer.step(&io, &mut chunk, crossfade)?;
-        match event {
-            Some(Event::Error(e) | Event::Failed(_, e)) => Err(e)?,
-            Some(Event::Started(_)) => mixer.next = upcoming.next(),
-            _ => {}
-        }
-        pcm.extend_from_slice(&chunk[..frames * 2]);
-    }
-    Ok(pcm)
-}

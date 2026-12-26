@@ -1,7 +1,7 @@
 # Develop Navify
 
 Install the [build dependencies](../README.md#build-from-source). Use `cargo run` for development or `cargo run --release` to test the optimized build.
-The [Cargo configuration](../.cargo/config.toml) uses `tiny-skia` for UI tests and `rust-lld` on Windows.
+The [Cargo configuration](../.cargo/config.toml) sets `rust-lld` on Windows.
 
 For faster local builds, you can install `sccache` (`cargo install --locked sccache`) and set `RUSTC_WRAPPER=sccache`.
 On Linux, you can also install `mold` and set `RUSTFLAGS="-C link-arg=-fuse-ld=mold"`.
@@ -20,20 +20,19 @@ Run the [CI checks](../.github/workflows/ci.yml) before you commit:
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+cargo clippy --locked -p iced_tiny_skia --all-targets -- -D warnings
+cargo build --locked --bin navify --example logo
 prek run --all-files
 ```
 
-## Server tests
+On Linux, run the desktop E2E suite on Xvfb and Weston:
 
-The default test run skips tests that need a server. Use a separate local library for tests that change data.
+```sh
+/usr/bin/python3 tests/desktop.py target/debug/navify
+/usr/bin/python3 tests/desktop.py target/debug/navify --wayland
+```
 
-- Read-only tests: set `NAVIDROME_HOST`, `NAVIDROME_USERNAME`, and `NAVIDROME_PASSWORD` in `.env`. See [.env.example](../.env.example).
-- Local tests: set `NAVIFY_TEST_LOCAL_URL`, `NAVIFY_TEST_LOCAL_USERNAME`, and `NAVIFY_TEST_LOCAL_PASSWORD` in the environment.
-- Linux audio tests: run `export ALSA_CONFIG_PATH="$PWD/crates/audio/tests/null.conf"` from the repository root.
-- Long seek test: install FFmpeg with libvorbis. The test generates six minutes of audio in memory.
-
-Run `cargo test --locked --workspace -- --include-ignored` with both servers available.
+The desktop suite uses the ALSA null device in [tests/null.conf](../tests/null.conf).
 
 ## Packages and releases
 

@@ -43,11 +43,6 @@ pub(super) fn clear_cache() {
     *lyrics_cache() = None;
 }
 
-#[cfg(test)]
-pub(super) fn has_cache() -> bool {
-    lyrics_cache().is_some()
-}
-
 struct PartFile(PathBuf, Option<BufWriter<File>>);
 
 impl Drop for PartFile {

@@ -16,14 +16,14 @@ const RESIZE_WINDOW: Duration = Duration::from_millis(250);
 const FAST_WINDOW: Duration = Duration::from_millis(140);
 
 #[derive(Default)]
-pub(crate) struct ResizeState {
+struct ResizeState {
     last: Option<Instant>,
     until: Option<Instant>,
     draft: bool,
 }
 
 impl ResizeState {
-    pub(crate) fn on_resize(&mut self, now: Instant) {
+    fn on_resize(&mut self, now: Instant) {
         let live = self
             .last
             .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WINDOW);
@@ -31,7 +31,7 @@ impl ResizeState {
         self.last = Some(now);
     }
 
-    pub(crate) fn begin_present(&mut self, now: Instant) -> (bool, bool) {
+    fn begin_present(&mut self, now: Instant) -> (bool, bool) {
         if self.until.is_some_and(|until| now < until) {
             return (true, false);
         }
@@ -39,7 +39,7 @@ impl ResizeState {
         (false, std::mem::take(&mut self.draft))
     }
 
-    pub(crate) fn mark_draft(&mut self) {
+    fn mark_draft(&mut self) {
         self.draft = true;
     }
 }
@@ -50,23 +50,23 @@ pub struct Compositor {
 }
 
 pub struct Surface {
-    pub(crate) window:
+    window:
         Option<softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>>,
-    pub(crate) frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
-    pub(crate) max_age: u8,
-    pub(crate) x11: bool,
-    pub(crate) wayland: bool,
-    pub(crate) size: (u32, u32),
-    pub(crate) resize: ResizeState,
+    frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
+    max_age: u8,
+    x11: bool,
+    wayland: bool,
+    size: (u32, u32),
+    resize: ResizeState,
 }
 
 impl Surface {
-    pub(crate) fn reset(&mut self) {
+    fn reset(&mut self) {
         self.size = (0, 0);
         self.frames.clear();
     }
 
-    pub(crate) fn fail(
+    fn fail(
         &mut self,
         error: compositor::SurfaceError,
     ) -> Result<(), compositor::SurfaceError> {
@@ -267,7 +267,7 @@ impl crate::graphics::Compositor for Compositor {
     }
 }
 
-pub(crate) fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<softbuffer::Rect>> {
+fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<softbuffer::Rect>> {
     let max_w = f64::from(i32::try_from(size.width).ok()?);
     let max_h = f64::from(i32::try_from(size.height).ok()?);
     let mut rects = Vec::with_capacity(shown.len());

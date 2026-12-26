@@ -77,14 +77,6 @@ pub(crate) fn genre_covers(app: &App, genres: &[Genre]) -> GenreCovers {
     }
 }
 
-#[cfg(test)]
-pub fn genre_cover<'a>(app: &'a App, name: &str) -> Option<&'a str> {
-    let ok = |a: &&Album| {
-        !a.cover.is_empty() && a.genre_names().any(|g| crate::app::same_genre(g, name))
-    };
-    all_albums(app).find(ok).map(|a| &*a.cover)
-}
-
 pub struct Found<'a> {
     pub kind: usize,
     pub cover: &'a str,
@@ -436,10 +428,4 @@ fn ranked<'a>(app: &'a App, key: &str, lists: &'a Trio, q: (&str, &[Match])) -> 
     let lists: Lists = (&lists.0, &lists.1, &lists.2);
     let hits = scored(lists, q.0, Some(q.1)).into_iter();
     hits.map(|hit| Found::new(app, key, lists, hit)).collect()
-}
-
-#[cfg(test)]
-pub fn search_hits(lists: Lists, find: &str) -> (Option<Hit>, Vec<Hit>) {
-    let mut hits = scored(lists, find, None).into_iter();
-    (hits.next(), hits.collect())
 }

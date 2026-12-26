@@ -32,8 +32,8 @@ mod output;
 mod preload;
 mod source;
 
+pub use net::net_error;
 use {decoder::*, engine::*, flac::*, mixer::*, net::*, ogg::*, output::*, preload::*, source::*};
-pub use {mixer::render, net::net_error};
 
 type Io = (Handle, Client);
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -298,6 +298,3 @@ impl Player {
         move || shared.now()
     }
 }
-
-#[cfg(test)]
-mod tests;

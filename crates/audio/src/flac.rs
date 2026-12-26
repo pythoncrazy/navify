@@ -98,13 +98,6 @@ impl WideScratch {
     }
 }
 
-#[cfg(test)]
-pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
-    let mut pcm = Vec::new();
-    WideScratch::default().decode_into(packet, &mut pcm)?;
-    Some(pcm.as_chunks::<2>().0.to_vec())
-}
-
 pub fn frame_samples(packet: &[u8]) -> Option<(usize, usize)> {
     let at = 4 + packet.get(4)?.leading_ones().max(1) as usize;
     let byte = |i: usize| packet.get(at + i).map(|&b| usize::from(b));

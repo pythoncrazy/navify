@@ -93,14 +93,6 @@ fn setup(conn: &Connection, tx: &Sender) -> anyhow::Result<bool> {
     Ok(has_host)
 }
 
-#[cfg(test)]
-fn serve(conn: Connection, tx: Sender) -> Tray {
-    let has_host = setup(&conn, &tx)?;
-    let run = move || serve_loop(conn, tx, has_host);
-    std::thread::Builder::new().name("tray".into()).spawn(run)?;
-    Ok((Box::new(()), has_host))
-}
-
 fn announce(conn: &Connection, name: &str) -> Result<u32, ()> {
     let call = Packet::new_method_call(WATCHER, ROOT, WATCHER, "RegisterStatusNotifierItem");
     conn.send(call.expect("the D-Bus names are valid").append1(name))
@@ -189,6 +181,3 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
     let out = ("updatesNeeded", "idErrors");
     b.method("AboutToShowGroup", ("ids",), out, about_g);
 }
-
-#[cfg(test)]
-mod tests;

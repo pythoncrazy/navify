@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 const TAIL: u64 = 64 << 10;
 const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
-pub(crate) const LIVE_AHEAD: u64 = 512 << 10;
+const LIVE_AHEAD: u64 = 512 << 10;
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 

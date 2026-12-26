@@ -257,26 +257,3 @@ impl App {
         batch![now, delayed]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn navigating_to_active_route_clears_scroll_and_exits_fullscreen() {
-        let mut a = App {
-            route: "home".into(),
-            history: History::new("home"),
-            full: true,
-            ..Default::default()
-        };
-        a.scrolls.insert("home".into(), (420.0, 600.0));
-        a.at.set(420.0);
-        let effect = a.nav("home".into());
-        assert!(effect.is_some());
-        assert!(!a.scrolls.contains_key("home"));
-        assert_eq!(a.at.get(), 0.0);
-        assert!(!a.full);
-        assert_eq!(a.history.routes, ["home"]);
-    }
-}
