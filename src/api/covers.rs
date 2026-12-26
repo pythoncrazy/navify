@@ -118,8 +118,18 @@ pub fn crop(key: &str) -> Option<(f32, &str)> {
 }
 
 pub(crate) fn cover_name(key: &str, size: u32) -> String {
-    let name = cover_id(key).replace([':', '/', '\\', '#'], "_");
-    format!("{name}-{size}")
+    let id = cover_id(key);
+    if id.len() > 160 {
+        return format!("h_{:x}-{size}", md5::compute(id));
+    }
+    let bad = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                ':' | '/' | '\\' | '#' | '?' | '*' | '"' | '<' | '>' | '|'
+            )
+    };
+    format!("{}-{size}", id.replace(bad, "_"))
 }
 
 fn cover_id(key: &str) -> &str {

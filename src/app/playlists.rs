@@ -135,6 +135,7 @@ impl App {
         self.edit::<Lib>("lib", |l| l.playlists.retain(|p| p.id != id));
         self.pages.cache.remove(&route);
         let (earlier, _, _, undos) = self.take_edit(&route, undo);
+        *self.edits.playlist_steps.entry(id.clone()).or_default() += 1;
         let step = undos.len() - 1;
         let leave = (self.route == route).then(|| self.nav("home".into()));
         self.history.remove(&route);
@@ -220,7 +221,7 @@ impl App {
             undo,
         };
         self.edits.playlists.insert(key.clone(), edit);
-        self.edits.playlist_steps += 1;
+        *self.edits.playlist_steps.entry(id.clone()).or_default() += 1;
         let send = |s| {
             let send = send(s);
             async move {
@@ -236,7 +237,7 @@ impl App {
             }
         };
         self.write(send, move |a, _| {
-            a.edits.playlist_steps += 1;
+            *a.edits.playlist_steps.entry(id.clone()).or_default() += 1;
             let result = a.edits.playlists.get_mut(&key)?.result.try_recv().ok()?;
             let edit = a.edits.playlists.remove(&key).expect("the edit is pending");
             if let Err((step, e)) = result {
@@ -257,7 +258,8 @@ impl App {
             && self.playlist_ids(&id).is_none()
         {
             self.menu = None;
-            let (pid, step) = (id.clone(), self.edits.playlist_steps);
+            let step = self.edits.playlist_steps.get(&id).copied().unwrap_or(0);
+            let pid = id.clone();
             let load = |s: Session| async move { s.playlist(&pid).await };
             return self.call(load, "Could not add the songs.", move |a, page| {
                 a.playlist(&id)?;
@@ -266,7 +268,7 @@ impl App {
                     if a.playlist_ids(&id).is_none() {
                         return a.change_rows(id, ids, Vec::new());
                     }
-                } else if a.edits.playlist_steps == step {
+                } else if a.edits.playlist_steps.get(&id).copied().unwrap_or(0) == step {
                     a.replace_rows(key, Arc::new(page));
                 }
                 a.handle(Message::AddToPlaylist(id, ids))
@@ -320,11 +322,11 @@ impl App {
     }
 
     pub(super) fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
-        let step = self.edits.playlist_steps;
+        let step = self.edits.playlist_steps.get(&id).copied().unwrap_or(0);
         let run = reply(self.session.as_ref()?.guard(), move |a| {
-            (a.edits.playlist_steps == step).then_some(())?;
+            (a.edits.playlist_steps.get(&id).copied().unwrap_or(0) == step).then_some(())?;
             let check = move |a: &mut App, playlists: Vec<Playlist>| {
-                let same_step = a.edits.playlist_steps == step;
+                let same_step = a.edits.playlist_steps.get(&id).copied().unwrap_or(0) == step;
                 let new = playlists.iter().find(|p| same_step && p.id == id)?;
                 let key = format!("playlist:{id}");
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));

@@ -334,7 +334,7 @@ impl App {
 
     pub fn boot() -> (Self, Task<Message>) {
         let mut app = Self::new(Config::load());
-        let open = app.open(app.cfg.settings.start_min);
+        let open = app.boot_window();
         let start = if app.session.is_some() {
             let ext = app.ask(
                 |s| async move { s.extensions().await },

@@ -10,6 +10,7 @@ const RESIZE_SETTLE_SECS: f32 = 0.18;
 pub(super) struct Window {
     pub(super) id: Option<window::Id>,
     pub(super) stays: bool,
+    pub(super) focused: bool,
     pub(super) in_tray: bool,
     #[cfg(target_os = "linux")]
     pub(super) start_min: bool,
@@ -21,6 +22,33 @@ pub(super) struct Window {
 }
 
 impl App {
+    pub(super) fn boot_window(&mut self) -> Effect {
+        #[cfg(target_os = "linux")]
+        {
+            self.spawn_tray();
+            let media = self.media_init(0);
+            let s = &self.cfg.settings;
+            if s.start_min && (s.tray || s.min_tray) && self.tray.is_some() {
+                (self.window.start_min, self.hidden) = (true, true);
+                return media;
+            }
+            batch![media, self.open(s.start_min)]
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(self.open(self.cfg.settings.start_min))
+    }
+
+    fn spawn_tray(&mut self) -> bool {
+        let spawned = self.tray.is_none();
+        if spawned {
+            match crate::tray::spawn(CH.0.clone()) {
+                Ok((tray, host)) => (self.tray, self.tray_host) = (Some(tray), host),
+                Err(e) => eprintln!("The tray icon is not available. {e}"),
+            }
+        }
+        spawned
+    }
+
     pub(super) fn open(&mut self, minimize: bool) -> Task<Message> {
         use window::raw_window_handle::RawWindowHandle;
         let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
@@ -35,11 +63,14 @@ impl App {
             dim(s.window.0, MIN_SIZE.width),
             dim(s.window.1, MIN_SIZE.height),
         );
+        let hide_start =
+            minimize && (self.tray_host || !cfg!(target_os = "linux")) && (s.tray || s.min_tray);
         let (id, open) = window::open(window::Settings {
             size: size * (1.0 / s.zoom),
             min_size: Some(MIN_SIZE),
+            maximized: !minimize && s.maximized,
             exit_on_close_request: false,
-            visible: !(minimize && (s.tray || s.min_tray)),
+            visible: !hide_start,
             icon: Some(icon.expect("the bundled icon has a valid size")),
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
@@ -48,7 +79,7 @@ impl App {
             },
             ..Default::default()
         });
-        self.window.id = Some(id);
+        (self.window.id, self.window.focused) = (Some(id), false);
         let handle = open.then(|id| {
             window::run(id, |w| match w.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => (h.hwnd.get(), true),
@@ -63,18 +94,11 @@ impl App {
     fn opened(&mut self, id: window::Id, (hwnd, stays): (isize, bool), minimize: bool) -> Effect {
         self.window.stays = stays;
         (self.window.id == Some(id)).then_some(())?;
-        let spawned = self.tray.is_none();
-        if spawned {
-            match crate::tray::spawn(CH.0.clone()) {
-                Ok((tray, host)) => (self.tray, self.tray_host) = (Some(tray), host),
-                Err(e) => eprintln!("The tray icon is not available. {e}"),
-            }
-        }
+        let spawned = self.spawn_tray();
+        let _ = spawned;
         let media = self.media.is_none().then(|| self.media_init(hwnd));
-        let s = &self.cfg.settings;
-        let max = (!minimize && s.maximized).then(|| window::maximize(id, true));
         #[cfg(target_os = "linux")]
-        let want_tray = s.tray || s.min_tray;
+        let want_tray = self.cfg.settings.tray || self.cfg.settings.min_tray;
         let min = minimize.then(|| {
             #[cfg(target_os = "linux")]
             if spawned && self.tray.is_some() && want_tray {
@@ -83,7 +107,7 @@ impl App {
             }
             self.minimize_start(id)
         });
-        batch![min.flatten(), media.flatten(), max]
+        batch![min.flatten(), media.flatten()]
     }
 
     fn minimize_start(&mut self, id: window::Id) -> Effect {
@@ -91,7 +115,7 @@ impl App {
         if self.tray_host && (s.tray || s.min_tray) {
             return self.hide();
         }
-        self.hidden = true;
+        (self.hidden, self.window.focused) = (true, false);
         Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
     }
 
@@ -104,15 +128,18 @@ impl App {
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
         use window::Event as E;
         match event {
-            E::Focused => self.hidden = false,
+            E::Focused => (self.hidden, self.window.focused) = (false, true),
             E::Unfocused => {
+                self.window.focused = false;
                 self.recording = None;
                 (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
-                let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
-                let hide = task(move |a| a.minimized(id));
-                let m = move |on| either(on == Some(true), hide.clone(), Message::Noop);
-                return Some(check.map(m));
+                if self.cfg.settings.min_tray && self.tray_host {
+                    let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
+                    let hide = task(move |a| a.minimized(id));
+                    let m = move |on| either(on == Some(true), hide.clone(), Message::Noop);
+                    return Some(check.map(m));
+                }
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } => {
@@ -183,12 +210,20 @@ impl App {
     }
 
     pub(super) fn resized(&mut self, w: f32, h: f32, max: bool) -> Effect {
-        self.set_size(w, h, Some(max)).then(|| self.load_near())
+        self.set_size(w, h, Some(max)).then(|| {
+            self.window.newest_size = Size::new(w, h);
+            self.load_near()
+        })
     }
 
     pub(super) fn hide(&mut self) -> Effect {
         let (id, full, stays) = (self.window.id?, self.full, self.window.stays);
-        (self.hidden, self.full, self.window.in_tray) = (true, false, true);
+        (
+            self.hidden,
+            self.full,
+            self.window.in_tray,
+            self.window.focused,
+        ) = (true, false, true, false);
         (self.window.resizing, self.window.resize_timer) = (false, None);
         (self.recording, self.hover) = (None, None);
         self.window.size.take_if(|_| full);
@@ -210,26 +245,36 @@ impl App {
     #[cfg(target_os = "linux")]
     pub(crate) fn tray_host_changed(&mut self, on: bool) -> Effect {
         self.tray_host = on;
-        if take(&mut self.window.start_min)
-            && let Some(id) = self.window.id
-        {
-            return self.minimize_start(id);
+        if take(&mut self.window.start_min) {
+            if let Some(id) = self.window.id {
+                return self.minimize_start(id);
+            }
+            if on && (self.cfg.settings.tray || self.cfg.settings.min_tray) {
+                (self.hidden, self.window.in_tray) = (true, true);
+                return None;
+            }
+            return Some(self.open(true));
         }
         (!on && self.window.in_tray).then(|| self.show_window())
     }
 
     pub(super) fn show_window(&mut self) -> Task<Message> {
-        (self.hidden, self.window.in_tray) = (false, false);
+        let was_hidden = replace(&mut self.hidden, false);
+        self.window.in_tray = false;
         #[cfg(target_os = "linux")]
-        {
-            self.window.start_min = false;
-        }
+        let was_start_min = take(&mut self.window.start_min);
+        #[cfg(not(target_os = "linux"))]
+        let was_start_min = false;
         let Some(id) = self.window.id else {
             return self.open(false);
         };
-        let max = self.cfg.settings.maximized;
-        let max = max.then(|| window::maximize(id, true));
-        Task::batch((self.window.stays && !self.full).then(|| set_mode(id, Mode::Windowed)))
+        if (was_hidden || !self.window.focused) && !self.window.stays && !self.full {
+            return window::close(id).chain(self.open(false));
+        }
+        let max = (self.cfg.settings.maximized && !self.full).then(|| window::maximize(id, true));
+        let show = (!self.full && (self.window.stays || was_start_min))
+            .then(|| set_mode(id, Mode::Windowed));
+        Task::batch(show)
             .chain(window::minimize(id, false))
             .chain(Task::batch(max))
             .chain(window::gain_focus(id))

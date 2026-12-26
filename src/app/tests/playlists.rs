@@ -962,3 +962,49 @@ fn playlist_view_matches_reference_order_on_ten_thousand_songs() {
         );
     }
 }
+
+#[tokio::test]
+async fn editing_another_playlist_keeps_cover_refresh_and_pending_add_load() {
+    let gets = Arc::new(AtomicU32::new(0));
+    let count = gets.clone();
+    let url = serve(move |head| {
+        if head.contains("getPlaylist?") {
+            count.fetch_add(1, Relaxed);
+            let entry = json!([{"id": "x"}]);
+            let list = json!({"status": "ok", "playlist": {"id": "p", "name": "Mix", "songCount": 1, "entry": entry}});
+            subsonic(list)
+        } else if head.contains("getPlaylists") {
+            let p = json!({"id": "p", "name": "Mix", "songCount": 1, "coverArt": "pl-p#v2"});
+            let q = json!({"id": "q", "name": "Other", "songCount": 1, "coverArt": "pl-q#v1"});
+            subsonic(json!({"status": "ok", "playlists": {"playlist": [p, q]}}))
+        } else {
+            subsonic(json!({"status": "ok"}))
+        }
+    });
+    let mut a = server_app(url, false);
+    let mut p = playlist("p", "v1");
+    (p.song_count, p.cover) = (1, "pl-p#v1".into());
+    let mut q = playlist("q", "v1");
+    (q.song_count, q.cover) = (0, "pl-q#v1".into());
+    put(&mut a, "lib", lib(vec![p, q], vec![]));
+    a.queue = songs("ab").into();
+
+    let add_p = a.update(Message::AddToPlaylist("p".into(), vec!["a".into()]));
+    let edit_q = a.change_rows("q".into(), vec!["b".into()], Vec::new());
+    drain_all(&mut a, edit_q, |a| a.edits.playlists.is_empty()).await;
+    drain_all(&mut a, add_p, |a| {
+        a.edits.playlists.is_empty() && a.pages.cache.contains_key(MIX)
+    })
+    .await;
+    assert_eq!(gets.load(Relaxed), 1, "should not refetch playlist p");
+    assert_eq!(rows(&a, MIX), "xa");
+
+    let check_p = a.check_cover("p".into(), "pl-p#v1".into(), 1);
+    let edit_q2 = a.change_rows("q".into(), vec!["a".into()], Vec::new());
+    drain_all(&mut a, edit_q2, |a| a.edits.playlists.is_empty()).await;
+    drain_all(&mut a, check_p, |a| {
+        a.playlist("p").is_some_and(|p| &*p.cover == "pl-p#v2")
+    })
+    .await;
+    assert_eq!(a.playlist("p").map(|p| &*p.cover), Some("pl-p#v2"));
+}

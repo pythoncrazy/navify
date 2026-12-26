@@ -45,8 +45,8 @@ fn load_note<'a>(app: &'a App, key: &str, loaded: bool, wait: &'static str) -> O
 }
 
 fn close_and(a: &mut App, msg: Option<Message>) -> iced::Task<Message> {
-    let close = a.update(Message::MenuClose);
-    close.chain(iced::Task::batch(msg.map(|m| a.update(m))))
+    let close = iced::Task::batch(a.handle(Message::MenuClose));
+    close.chain(iced::Task::batch(msg.and_then(|m| a.handle(m))))
 }
 
 fn quick_search(app: &App) -> El<'_> {
