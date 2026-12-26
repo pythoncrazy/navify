@@ -1,9 +1,15 @@
 use super::*;
 
 pub(super) const ORDER: &str =
-    "Custom order,Title,Artist,Album,Recently added,Release date,Duration";
+    "Custom order,Title,Artist,Album,Recently added,Release date,Duration,Plays,Rating";
 pub(crate) const SORT_KEY: u8 = 15;
 pub(crate) const SORT_DOWN: u8 = 16;
+
+pub(super) fn sort_next(saved: u8, sort: u8) -> u8 {
+    let on = (saved & SORT_KEY) == sort;
+    let base = sort | either(matches!(sort, 4 | 7 | 8), SORT_DOWN, 0);
+    either(sort == 0, 0, either(on, saved ^ SORT_DOWN, base))
+}
 const MONTHS: &str =
     "January February March April May June July August September October November December";
 pub(super) const COMPACT_ROW: f32 = 56.0;
@@ -67,7 +73,7 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
         in_album(app),
         route_kind(app),
     );
-    let is_pl = kind == "playlist";
+    let is_pl = matches!(kind, "playlist" | "liked");
     let song_sort = (kind == "songs" && app.native()).then(|| {
         let s = app.route.strip_prefix("songs:").unwrap_or("");
         either(s.is_empty(), "name", s)
@@ -76,8 +82,7 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
         let (down, click) = if is_pl && pl > 0 {
             let saved = app.playlist_sort;
             let on = (saved & SORT_KEY) == pl;
-            let base = pl | either(pl == 4, SORT_DOWN, 0);
-            let next = either(on, saved ^ SORT_DOWN, base);
+            let next = sort_next(saved, pl);
             (
                 on.then_some(saved & SORT_DOWN != 0),
                 Some(act(move |a| (a.menu, a.playlist_sort) = (None, next))),
@@ -118,9 +123,9 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
         true => container(sub("Plays", 14.0).width(100).align_x(Right)).width(sw),
         false => container(col(plain("Album"), 3, ("album", false))).width(sw),
     });
-    let star = || container(col(icon(icon::STAR, 16.0), 0, ("rating", true))).width(STARS_W);
+    let star = || container(col(icon(icon::STAR, 16.0), 8, ("rating", true))).width(STARS_W);
     let plays =
-        has_plays.then(|| container(col(plain("Plays"), 0, ("frequent", true))).align_right(pw));
+        has_plays.then(|| container(col(plain("Plays"), 7, ("frequent", true))).align_right(pw));
     let head = across![16;
         row![number, title].spacing(10), second, label("Date added", aw, 4, ("newest", true)),
         has_ratings.then(star), plays, clock.padding(padding::right(32))

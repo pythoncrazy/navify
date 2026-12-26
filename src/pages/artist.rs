@@ -213,12 +213,23 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         });
         let popular = down![18; heading(app, "Popular", None), down![0; rows, more]];
         let latest = latest.map(|album| {
+            let route = format!("album:{}", album.id);
+            let play_route = route.clone();
             let size = (app.grid().1 - 24.0).max(0.0);
             let name = ell(&*album.name, (latest_w - size - 40.0).max(0.0), 16.0, Bold);
             let lines = down![4; name, sub(year(album) + release_kind(album).0, 14.0)];
             let line = across![16; cover(app, &album.cover, size, false), lines];
-            let card = press(line, 12, theme::track(), go("album", &album.id));
-            let card = container(card.width(Fill)).padding([0.0, PAD - 12.0]);
+            let card = press(line, 12, theme::track(), Message::Nav(route.clone()));
+            let play = move |alpha| {
+                let play = container(play_btn(app, 48.0, &play_route, alpha));
+                play.align_right(Fill).align_bottom(Fill).padding(16).into()
+            };
+            let card = stack![
+                card.width(Fill),
+                rise(app.playing && app.source.page == route, play)
+            ];
+            let card = mouse_area(card).on_right_press(with(App::library_menu, route.clone()));
+            let card = container(wrap(card, Mode::Warm(route))).padding([0.0, PAD - 12.0]);
             down![8; heading(app, "Latest release", None), card].width(Fill)
         });
         row![

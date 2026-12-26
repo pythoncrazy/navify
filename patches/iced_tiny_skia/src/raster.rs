@@ -11,6 +11,7 @@ use image::{ImageDecoder, ImageReader};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::io::Cursor;
+use std::time::Instant;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint};
 use wide::{i16x8, u8x16, u16x8};
 use zune_jpeg::JpegDecoder;
@@ -23,7 +24,9 @@ const SMALL_BUDGET: usize = 1536 * 1024;
 const POOL_MAX: usize = 8;
 const POOL_MIN_BYTES: usize = 32 * 1024;
 const POOL_BYTES: usize = 512 * 1024;
-const POOL_IDLE: u64 = 30;
+const POOL_IDLE: u64 = 15;
+const POOL_IDLE_SECS: u32 = 5;
+const ENTRY_IDLE_SECS: u32 = 30;
 
 #[derive(Debug, Default)]
 pub struct Pipeline {
@@ -32,11 +35,13 @@ pub struct Pipeline {
 
 #[derive(Debug, Default)]
 struct Cache {
-    entries: FxHashMap<Id, (u64, Option<Entry>)>,
+    entries: FxHashMap<Id, (u64, u32, Option<Entry>)>,
     frame: u64,
+    started: Option<Instant>,
     scratch: Vec<u8>,
     pool: Vec<Vec<u8>>,
     pool_used: u64,
+    pool_used_sec: u32,
 }
 
 #[derive(Debug)]
@@ -144,7 +149,7 @@ impl Pipeline {
                 None => (0, (width, height, 0, [0; 4]), target, (width, height), radii, None),
             };
             if fast
-                && let Some((_, Some(entry))) = cache.entries.get(&image.handle.id())
+                && let Some((.., Some(entry))) = cache.entries.get(&image.handle.id())
                 && entry.cached(key).is_none()
                 && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == tag)
             {
@@ -168,7 +173,7 @@ impl Pipeline {
 
         let (rw, rh) = (phys.width.round() as u32, phys.height.round() as u32);
         let angle = image.rotation.0;
-        let Some((_, Some(entry))) = cache.entries.get_mut(&image.handle.id()) else {
+        let Some((.., Some(entry))) = cache.entries.get_mut(&image.handle.id()) else {
             return false;
         };
         if angle.is_finite() && angle != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
@@ -233,24 +238,35 @@ impl Pipeline {
                 _ => None,
             })
             .collect();
+        let cache = self.cache.get_mut();
+        let sec = cache.now_sec();
         let Cache {
             entries,
             frame,
+            scratch,
             pool,
+            pool_used_sec,
             ..
-        } = self.cache.get_mut();
+        } = cache;
+        if sec.saturating_sub(*pool_used_sec) >= POOL_IDLE_SECS {
+            pool.clear();
+            pool.shrink_to_fit();
+            scratch.clear();
+            scratch.shrink_to_fit();
+        }
         let mut offscreen: Vec<(u64, Id, usize)> = Vec::new();
         let mut small_bytes = 0usize;
-        for (id, (seen, entry)) in entries.iter_mut() {
+        for (id, (seen, seen_sec, entry)) in entries.iter_mut() {
             let visible = shown.contains(id);
             if visible {
                 *seen = *frame;
+                *seen_sec = sec;
                 continue;
             }
             if fast {
                 continue;
             }
-            let keep = *seen + AGE > *frame;
+            let keep = *seen + AGE > *frame && sec.saturating_sub(*seen_sec) < ENTRY_IDLE_SECS;
             if let Some(entry) = entry {
                 let mut i = 0;
                 while i < entry.scaled.len() {
@@ -258,7 +274,10 @@ impl Pipeline {
                     if keep && w.saturating_mul(h) <= SMALL_PX {
                         i += 1;
                     } else {
-                        recycle_pixmap(pool, entry.scaled.swap_remove(i).1);
+                        let pixmap = entry.scaled.swap_remove(i).1;
+                        if keep {
+                            recycle_pixmap(pool, pixmap);
+                        }
                     }
                 }
                 let bytes: usize = entry.scaled.iter().map(|(_, p, _)| p.data().len()).sum();
@@ -274,7 +293,7 @@ impl Pipeline {
                 if small_bytes <= SMALL_BUDGET {
                     break;
                 }
-                if let Some((_, Some(entry))) = entries.get_mut(&id) {
+                if let Some((.., Some(entry))) = entries.get_mut(&id) {
                     for (_, p, _) in entry.scaled.drain(..) {
                         recycle_pixmap(pool, p);
                     }
@@ -285,15 +304,19 @@ impl Pipeline {
     }
 
     pub(crate) fn trim_frame(&mut self) {
+        let cache = self.cache.get_mut();
+        let sec = cache.now_sec();
         let Cache {
             entries,
             frame,
             scratch,
             pool,
             pool_used,
-        } = self.cache.get_mut();
-        entries.retain(|_, (seen, entry)| {
-            let keep = *seen + AGE > *frame;
+            pool_used_sec,
+            ..
+        } = cache;
+        entries.retain(|_, (seen, seen_sec, entry)| {
+            let keep = *seen + AGE > *frame && sec.saturating_sub(*seen_sec) < ENTRY_IDLE_SECS;
             if let Some(entry) = entry {
                 if !std::mem::take(&mut entry.keep)
                     && let Some(pixels) = entry.pixels.take()
@@ -301,20 +324,18 @@ impl Pipeline {
                     recycle_pixmap(pool, pixels);
                 }
                 if !keep {
-                    for (_, p, _) in entry.scaled.drain(..) {
-                        recycle_pixmap(pool, p);
-                    }
+                    entry.scaled.clear();
                 }
             }
             keep
         });
-        if *frame > *pool_used + POOL_IDLE {
+        if *frame > *pool_used + POOL_IDLE || sec.saturating_sub(*pool_used_sec) >= POOL_IDLE_SECS {
             pool.clear();
             pool.shrink_to_fit();
             scratch.clear();
             scratch.shrink_to_fit();
         }
-        if entries.capacity() > 512 && entries.capacity() > entries.len() * 4 {
+        if entries.capacity() > 128 && entries.capacity() > entries.len() * 4 {
             entries.shrink_to_fit();
         }
         *frame += 1;
@@ -322,6 +343,11 @@ impl Pipeline {
 }
 
 impl Cache {
+    fn now_sec(&mut self) -> u32 {
+        let started = *self.started.get_or_insert_with(Instant::now);
+        started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32
+    }
+
     fn entry(&mut self, handle: &Handle) -> Result<&mut Entry, Error> {
         let load = || {
             let size = match handle {
@@ -337,9 +363,11 @@ impl Cache {
                 keep: false,
             })
         };
+        let sec = self.now_sec();
         let entry = self.entries.entry(handle.id());
-        let (seen, entry) = entry.or_insert_with(|| (0, load()));
+        let (seen, seen_sec, entry) = entry.or_insert_with(|| (0, sec, load()));
         *seen = self.frame;
+        *seen_sec = sec;
         entry.as_mut().ok_or(Error::Empty)
     }
     fn fit(
@@ -352,9 +380,11 @@ impl Cache {
             Some(side) => (side, side, CIRCLE, [0; 4]),
             None => (wanted.0, wanted.1, 0, [0; 4]),
         };
-        let entry = self.entries.get_mut(&handle.id())?.1.as_mut()?;
+        let sec = self.now_sec();
+        let entry = self.entries.get_mut(&handle.id())?.2.as_mut()?;
         if entry.cached(key).is_none() {
             self.pool_used = self.frame;
+            self.pool_used_sec = sec;
             let fuse_circle = circle == Some(wanted.0) && wanted.0 == wanted.1;
             let step = |(sw, sh): (u32, u32)| match (sw / 2, sh / 2) {
                 (w, h) if w < wanted.0 || h < wanted.1 => wanted,

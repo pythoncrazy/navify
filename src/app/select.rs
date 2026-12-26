@@ -190,8 +190,17 @@ impl App {
     }
 
     pub(super) fn delete_selected(&mut self) -> Effect {
-        let remove = self.remove_picked(&self.route);
-        self.handle(remove.filter(|_| self.selection.is_in(&self.route))?)
+        self.selection.is_in(&self.route).then_some(())?;
+        if self.route == "liked" {
+            let ids: Vec<Id> = self
+                .picked_songs("liked")
+                .map(|(_, s)| s.id.clone())
+                .collect();
+            return (!ids.is_empty())
+                .then(|| self.set_starred(SONG, ids, false))
+                .flatten();
+        }
+        self.handle(self.remove_picked(&self.route)?)
     }
 
     pub(crate) fn pick_row(&mut self, key: String, n: usize, mods: Modifiers) {

@@ -115,7 +115,8 @@ impl App {
 
     pub(super) fn play_index(&mut self, i: usize, position: f32) -> Effect {
         let (last, done) = (self.queue.len().checked_sub(1)?, self.listen(false));
-        (self.queue.index, self.playing) = (i.min(last), true);
+        self.queue.set_index(i.min(last));
+        self.playing = true;
         let song = self.current_song().expect("a song at the index");
         let position = either(song.url.is_empty(), position, 0.0);
         let ready = self.player.as_ref().map(|p| {
@@ -259,7 +260,8 @@ impl App {
 
     pub(super) fn stop_at(&mut self, index: usize) -> Effect {
         let done = self.halt();
-        (self.queue.index, self.position, self.os.moved) = (index, 0.0, true);
+        self.queue.set_index(index);
+        (self.position, self.os.moved) = (0.0, true);
         batch![done, self.save_later()]
     }
 
@@ -306,7 +308,7 @@ impl App {
             let Some(index) = self.next_index(false).filter(same) else {
                 return batch![done, self.handle(Message::Next(false))];
             };
-            self.queue.index = index;
+            self.queue.set_index(index);
             if error.is_none() {
                 return batch![done, self.track_started(true), self.listen(self.playing)];
             }
@@ -449,7 +451,7 @@ impl App {
                     let data = self.catalog.as_ref().expect("song index").data.clone();
                     (data, Some(order))
                 } else if let Some(lib) = page.downcast_ref::<Lib>() {
-                    (lib.songs.clone(), None)
+                    (lib.songs.clone(), self.playlist_rows(&key).cloned())
                 } else {
                     (page.clone(), self.playlist_rows(&key).cloned())
                 };

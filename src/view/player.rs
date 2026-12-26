@@ -3,12 +3,23 @@ use crate::config::Settings;
 
 pub(super) const BAR: f32 = 72.0;
 
-fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message) -> El<'a> {
+fn bar_btn<'a>(
+    glyph: Text<'a>,
+    lit: bool,
+    label: impl text::IntoFragment<'a>,
+    message: Message,
+) -> El<'a> {
     let dot = theme::block(4, 4, ACCENT, 2.0);
     let dot = lit.then(|| container(dot).center_x(Fill).align_bottom(Fill));
     let content = stack![container(glyph).center(Fill), dot];
     let style = theme::link(either(lit, ACCENT, SUB));
-    tip(square(content, 32.0, style, message), label, Top)
+    let label = txt(label, 14.0).line_height(theme::line_height(20.0));
+    let label = container(label).padding([4, 8]).style(fill(MENU, 4.0));
+    tooltip(square(content, 32.0, style, message), label, Top)
+        .gap(8)
+        .padding(0)
+        .delay(Duration::from_millis(200))
+        .into()
 }
 
 pub(crate) fn player_bar(app: &App) -> El<'_> {
@@ -159,7 +170,21 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         a.persist()
     });
     let used = 72.0 + extra + either(device.is_some(), 32.0, 0.0);
-    let width = (slot3 - used).clamp(16.0, 93.0);
+    let sleep = app.sleep.filter(|_| slot3 - used >= 48.0).map(|(_, end)| {
+        let label: Cow<'static, str> = match end {
+            Some(end) => {
+                let mins = end
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs()
+                    .div_ceil(60)
+                    .max(1);
+                format!("Turn off sleep timer ({mins} min left)").into()
+            }
+            None => "Turn off sleep timer (End of track)".into(),
+        };
+        bar_btn(glyph(icon::CLOCK), true, label, task(|a| a.sleep(None)))
+    });
+    let width = (slot3 - used - either(sleep.is_some(), 32.0, 0.0)).clamp(16.0, 93.0);
     let vol = slider(0.0..=1.0, volume, drag).step(0.01f32);
     let vol = vol.on_release(release).width(width).style(theme::seek);
     let vol = mouse_area(vol).on_scroll(|delta| match delta {
@@ -172,7 +197,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         true => bar_btn(full, false, label, task(|a| a.set_full(!a.full))),
         false => El::from(container(full.color(OFF)).center(32)),
     };
-    let tools = across![0; pages, device, mute, vol, Space::new().width(8), full];
+    let tools = across![0; sleep, pages, device, mute, vol, Space::new().width(8), full];
     let info = container(info).padding(padding::left(8)).clip(true);
     let bar = across![0;
         info.width(FillPortion(3)), container(controls).center_x(FillPortion(4)),

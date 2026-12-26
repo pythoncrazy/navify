@@ -265,7 +265,8 @@ impl App {
     pub(crate) fn songs_of(&self, key: &str) -> Option<(Rows<'_, Song>, &str, &AnyData)> {
         if key == "liked" {
             let page = self.page("lib")?;
-            let rows = Rows(&page.downcast_ref::<Lib>()?.songs, None);
+            let order = self.playlist_rows(key).map(|r| r.as_slice());
+            let rows = Rows(&page.downcast_ref::<Lib>()?.songs, order);
             return Some((rows, "Liked Songs", page));
         }
         if let Some(id) = key.strip_prefix("artist:") {
@@ -305,7 +306,12 @@ impl App {
         self.sidebar.borrow_mut().take_if(|_| key == "lib");
         let reads = |a: &Self, sel: &str| a.page_key(sel) == key;
         self.keep_picked(reads, |a| {
-            a.playlist_view.take_if(|v| v.route == key);
+            if a.playlist_view
+                .as_ref()
+                .is_some_and(|v| a.page_key(&v.route) == key)
+            {
+                a.playlist_view = None;
+            }
             if let Some(p) = a.pages.cache.get_mut(key).filter(|p| p.page.is::<T>()) {
                 edit(unique(&mut p.page));
             }
@@ -555,7 +561,17 @@ impl App {
             transient += usize::from(is_transient(k));
             expired |= !pinned(k) && now.saturating_duration_since(c.at) >= STALE;
         }
-        if !expired && self.pages.cache.len() <= KEEP && transient <= KEEP_SEARCH {
+        let off_search = !self.route.starts_with("search:")
+            && self.search.quick.is_none()
+            && self.search.songs.is_none();
+        let mut dropped = off_search && self.catalog.as_ref().is_some_and(|c| c.trim_search(now));
+        let stale_covers = self.covers.stale(now);
+        if !expired
+            && !dropped
+            && !stale_covers
+            && self.pages.cache.len() <= KEEP
+            && transient <= KEEP_SEARCH
+        {
             return;
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
@@ -574,7 +590,7 @@ impl App {
                     || now.saturating_duration_since(c.at) < STALE
             });
             if cache.len() < before {
-                crate::api::trim();
+                dropped = true;
                 transient = cache.keys().filter(|k| is_transient(k)).count();
             }
         }
@@ -594,6 +610,53 @@ impl App {
                 evict.truncate(excess);
             }
             evict.iter().for_each(|(_, _, k)| _ = cache.remove(k));
+        }
+        if cache.capacity() > 64 && cache.capacity() > cache.len() * 4 {
+            cache.shrink_to_fit();
+        }
+        if dropped || stale_covers {
+            let before = self.covers.bytes();
+            self.covers.trim(COVER_IDLE_CAP);
+            dropped |= self.covers.bytes() < before;
+        }
+        if dropped {
+            self.pages
+                .track_meta
+                .get_mut()
+                .take_if(|(w, ..)| w.strong_count() == 0);
+            self.pages
+                .lyric_layout
+                .get_mut()
+                .take_if(|(w, ..)| w.strong_count() == 0);
+            self.pages
+                .genre_covers
+                .get_mut()
+                .take_if(|(w, ..)| w.strong_count() == 0);
+            self.headers
+                .get_mut()
+                .take_if(|(w, ..)| w.strong_count() == 0);
+            self.artist
+                .order
+                .get_mut()
+                .take_if(|(w, ..)| w.strong_count() == 0);
+            self.artist
+                .shelf
+                .get_mut()
+                .take_if(|(w, ..)| w.strong_count() == 0);
+            crate::theme::trim_shaped();
+            crate::api::trim();
+            if self.trim.is_none() {
+                let _ = CH.0.send(task(|a| {
+                    a.trim.is_none().then(|| {
+                        let trim = async {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            crate::api::off(crate::api::trim).await
+                        };
+                        let done = Task::perform(trim, |()| act(|a| a.trim = None));
+                        stoppable(done, &mut a.trim)
+                    })
+                }));
+            }
         }
     }
 

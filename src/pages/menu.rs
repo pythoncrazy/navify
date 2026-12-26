@@ -105,15 +105,16 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                     let sorts = [("Release date", false), ("Name", true)].map(opt);
                     (sorts.into(), of_grid)
                 }
-                "playlist" => {
+                "playlist" | "liked" => {
+                    let liked = route_kind(app) == "liked";
                     let saved = app.playlist_sort;
                     let arrow = either(saved & SORT_DOWN != 0, icon::ARROW_DOWN, icon::ARROW_UP);
                     let opt = |(l, sort)| {
                         let on = sort == saved & SORT_KEY;
-                        let base = sort | either(sort == 4, SORT_DOWN, 0);
-                        let next = either(sort == 0, 0, either(on, saved ^ SORT_DOWN, base));
+                        let next = sort_next(saved, sort);
                         let pick = act(move |a| (a.menu, a.playlist_sort) = (None, next));
-                        choice(l, None, on, either(sort == 0, icon::CHECK, arrow), pick)
+                        let label = either(liked && sort == 0, "Default order", l);
+                        choice(label, None, on, either(sort == 0, icon::CHECK, arrow), pick)
                     };
                     (ORDER.split(',').zip(0..).map(opt).collect(), of_rows)
                 }
