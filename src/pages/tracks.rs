@@ -1,5 +1,4 @@
 use super::*;
-use std::{any::Any, cell::RefCell, sync::Weak};
 
 pub(super) const ORDER: &str =
     "Custom order,Title,Artist,Album,Recently added,Release date,Duration";
@@ -18,51 +17,18 @@ pub(super) fn in_album(app: &App) -> bool {
     matches!(route_kind(app), "album" | "discography")
 }
 
-type AnyWeak = Weak<dyn Any + Send + Sync>;
-type PlaysCache = Option<(AnyWeak, usize, usize, u32)>;
-
-fn max_plays(app: &App, songs: &[Song], cat: Option<&crate::app::Catalog>) -> u32 {
-    let scan = || songs.iter().map(|s| s.play_count).max().unwrap_or(0);
-    if songs.len() <= 64 {
-        return scan();
-    }
-    let owner: Option<AnyWeak> = match cat {
-        Some(c) => Some(Arc::downgrade(&c.data) as AnyWeak),
-        None => app
-            .page(either(app.route == "liked", "lib", &app.route))
-            .map(Arc::downgrade),
-    };
-    let Some(owner) = owner else { return scan() };
-    let (ptr, len) = (songs.as_ptr() as usize, songs.len());
-    thread_local! {
-        static CACHE: RefCell<PlaysCache> = const { RefCell::new(None) };
-    }
-    CACHE.with(|slot| {
-        let mut saved = slot.borrow_mut();
-        if let Some((old, p, l, max)) = saved.as_ref()
-            && old.ptr_eq(&owner)
-            && (*p, *l) == (ptr, len)
-        {
-            return *max;
-        }
-        let max = scan();
-        *saved = Some((owner, ptr, len, max));
-        max
-    })
-}
-
 pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usize) -> Columns {
     let (is_album, rows) = (in_album(app), count.max(songs.len()));
     let is_cat = |c: &&crate::app::Catalog| std::ptr::eq(songs, c.data.2.as_slice());
     let cat = app.catalog.as_ref().filter(is_cat);
-    let (has_numbers, top, longest) = match cat {
-        Some(c) => (false, rows, c.max_duration),
+    let (has_numbers, top, longest, max_plays) = match cat {
+        Some(c) => (false, rows, c.max_duration, c.max_plays),
         None => {
             let m = app
                 .track_meta(&app.route, songs)
                 .unwrap_or_else(|| Arc::new(crate::app::track_meta_of(songs, false)));
             let n = is_album && m.2;
-            (n, either(n, rows.max(m.1), rows), m.0)
+            (n, either(n, rows.max(m.1), rows), m.0, m.4)
         }
     };
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
@@ -75,8 +41,7 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let want_plays = s.plays && !is_album && route_kind(app) != "artist";
     let plays_w = if want_plays {
         let edited = app.edits.plays.values().copied().max().unwrap_or(0);
-        let most = max_plays(app, songs, cat).max(edited);
-        theme::width(&fmt_n(most as usize), 14.0, Normal)
+        theme::width(&fmt_n(max_plays.max(edited) as usize), 14.0, Normal)
             .ceil()
             .max(PLAYS_W)
     } else {

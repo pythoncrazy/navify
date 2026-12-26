@@ -44,18 +44,21 @@ const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
 const HINT: &str = "What do you want to play?";
 
-static CORNERS: LazyLock<[image::Handle; 4]> = LazyLock::new(|| {
-    [(0, 0), (15, 0), (0, 15), (15, 15)].map(|(corner_x, corner_y)| {
-        let pixels = (0..256).flat_map(|i: u32| {
-            let x = (i % 16).abs_diff(corner_x) as f32;
-            let y = (i / 16).abs_diff(corner_y) as f32;
-            let to_center = |edge: f32, sample: u32| 15.875 - edge - sample as f32 / 4.0;
-            let outside = |s: &u32| to_center(x, s % 4).hypot(to_center(y, s / 4)) > 16.0;
-            [0, 0, 0, ((0..16).filter(outside).count() * 255 / 16) as u8]
-        });
-        image::Handle::from_rgba(16, 16, pixels.collect::<Vec<u8>>())
-    })
-});
+fn corner_image((cx, cy): (u32, u32), [r, g, b]: [u8; 3]) -> image::Handle {
+    let pixels = (0..256).flat_map(|i: u32| {
+        let (x, y) = ((i % 16).abs_diff(cx) as f32, (i / 16).abs_diff(cy) as f32);
+        let to_center = |edge: f32, sample: u32| 15.875 - edge - sample as f32 / 4.0;
+        let outside = |s: &u32| to_center(x, s % 4).hypot(to_center(y, s / 4)) > 16.0;
+        [r, g, b, ((0..16).filter(outside).count() * 255 / 16) as u8]
+    });
+    image::Handle::from_rgba(16, 16, pixels.collect::<Vec<u8>>())
+}
+
+static CORNERS: LazyLock<[image::Handle; 4]> =
+    LazyLock::new(|| [(0, 0), (15, 0), (0, 15), (15, 15)].map(|c| corner_image(c, [0; 3])));
+
+pub(super) static PANEL_CORNER: LazyLock<image::Handle> =
+    LazyLock::new(|| corner_image((15, 15), [0x12; 3]));
 
 fn glow_image(round: bool) -> image::Handle {
     let erf = |x: f32| {
@@ -80,8 +83,16 @@ pub fn btn<'a>(content: impl Into<El<'a>>, message: impl Into<Option<Message>>) 
 }
 
 pub fn go(kind: &str, id: &str) -> Message {
-    let open = Message::Nav(format!("{kind}:{id}"));
-    either(id.is_empty(), Message::Noop, open)
+    match id.is_empty() {
+        true => Message::Noop,
+        false => Message::Nav(format!("{kind}:{id}")),
+    }
+}
+
+pub fn fit_title<'a>(title: &'a str, width: f32, height: f32, sizes: &[f32]) -> Text<'a> {
+    let fits = |&&s: &&f32| theme::width(title, s, Black) <= width && s * 1.1 <= height;
+    let size = sizes.iter().find(fits).copied().unwrap_or(32.0);
+    ell(title, width, size, Black)
 }
 
 pub fn hovered(app: &App, tag: &str) -> bool {
@@ -295,6 +306,20 @@ pub fn artist_links<'a>(
 }
 
 pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Color) -> El<'a> {
+    if let [a] = artists
+        && !a.name.is_empty()
+        && a.name.bytes().all(|b| (0x20..0x7f).contains(&b))
+        && a.name.len() as f32 * size * 1.05 <= width
+    {
+        let label = txt(&*a.name, size).font(theme::figtree(Normal));
+        let label = label.wrapping(text::Wrapping::None);
+        if a.id.is_empty() {
+            return label.color(color).into();
+        }
+        let link = link_btn(label, color, go("artist", &a.id));
+        let line = container(theme::block(Fill, 1, TEXT, 0.0));
+        return hover(link, line.padding(padding::top((size * 1.12).round())));
+    }
     let artists = artists.iter().map(|a| (&*a.id, &*a.name));
     artist_links(artists, ", ", &mut { width }, (size, Normal, color)).into()
 }
@@ -551,16 +576,11 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
     });
     let menu = app.menu.as_ref().map(|menu| menu_layer(app, menu));
     let toast = app.toast.as_ref().map(|(_, message)| {
-        let text: Cow<'_, str> = match message.contains(['\n', '\r']) {
-            true => message
-                .split(['\n', '\r'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-                .into(),
-            false => message.trim().into(),
-        };
+        let parts = message.split(['\n', '\r']).map(str::trim);
+        let text = parts
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         let msg = container(txt(text, 14.0).color(BG)).padding([12, 16]);
         let toast = container(msg.style(fill(TEXT, 8.0))).center_x(Fill);
         let pad = Padding::new(16.0).top(0).bottom(PLAYER_BAR + 16.0);
@@ -626,10 +646,8 @@ pub fn view(app: &App) -> El<'_> {
                 .min(vw * 0.35)
                 .clamp(96.0, 300.0);
             let width = (vw - 2.0 * pad - 32.0 - side).max(1.0);
-            let fits = |sz: &f32| theme::width(&s.title, *sz, Black) <= width && sz * 1.1 <= side;
-            let title_sz = [64.0, 48.0].into_iter().find(fits).unwrap_or(32.0);
-            let artists = artists_line(&s.artists, 24.0, width, TEXT);
-            let lines = down![8; ell(&*s.title, width, title_sz, Black), artists];
+            let title = fit_title(&s.title, width, side, &[64.0, 48.0]);
+            let lines = down![8; title, artists_line(&s.artists, 24.0, width, TEXT)];
             let cover = wrap(cover_r(app, &s.cover, LARGE, side, 8.0), Mode::Glow(false));
             row![cover, lines].spacing(32).align_y(iced::Bottom)
         });

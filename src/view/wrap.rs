@@ -12,7 +12,7 @@ use iced::{Border, Color, Event, Fill, Length, Point, Radians, Rectangle, Render
 use iced::{Transformation, Vector, border, color, widget::Space, window::Event::RedrawRequested};
 
 use super::glide::{Child, FRAME, Glide, Shell};
-use super::{El, GLOW, GLOW_ROUND, Message, fmt_dur};
+use super::{El, GLOW, GLOW_ROUND, Message, PANEL_CORNER, fmt_dur};
 use crate::api::PARAGRAPHS;
 use crate::app::{ANCHOR, App, DOWN, PICKED, SHIFT, bits, point, task, with};
 use crate::theme::{self, CHIP, CLEAR, TEXT, either};
@@ -127,25 +127,25 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         view: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let content = |renderer: &mut Renderer, cursor: Cursor, view: &Rectangle| {
-            let (widget, tree) = (self.0.as_widget(), &tree.children[0]);
-            widget.draw(tree, renderer, theme, style, layout, cursor, view);
+        let content = |r: &mut Renderer, c: Cursor, v: &Rectangle| {
+            self.0
+                .as_widget()
+                .draw(&tree.children[0], r, theme, style, layout, c, v);
         };
         let moved = |renderer: &mut Renderer, by: Transformation, on: bool| match on {
             true => renderer.with_transformation(by, |r| content(r, cursor, view)),
             false => content(renderer, cursor, view),
         };
-        let state = match &tree.state {
-            tree::State::Some(s) => s.downcast_ref::<State>(),
-            tree::State::None => None,
-        };
-        match (&self.1, state) {
-            (Mode::Rise(..), Some(State::Rise(risen, _))) if *risen == 0.0 => {}
-            (Mode::Rise(..), Some(State::Rise(risen, _))) => {
-                let down = RISE_PX * (1.0 - eased(*risen));
-                moved(renderer, Transformation::translate(0.0, down), down > 0.0);
+        match &self.1 {
+            Mode::Rise(..) => {
+                if let State::Rise(risen, _) = tree.state.downcast_ref()
+                    && *risen > 0.0
+                {
+                    let down = RISE_PX * (1.0 - eased(*risen));
+                    moved(renderer, Transformation::translate(0.0, down), down > 0.0);
+                }
             }
-            (Mode::Grow(shadow), _) => {
+            Mode::Grow(shadow) => {
                 for i in (0..4).filter(|_| *shadow > 0.0) {
                     let spread = bounds.expand(3.0 - 2.0 * i as f32) + Vector::new(0.0, 8.0);
                     let color = Color::BLACK.scale_alpha(0.085 * shadow);
@@ -158,7 +158,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 let grown = Transformation::translate(x, y) * back;
                 moved(renderer, grown, scale != 1.0);
             }
-            (Mode::Bands(stops, count, height), _) => {
+            Mode::Bands(stops, count, height) => {
                 let height = height.map_or(bounds.height, |h| h.min(bounds.height));
                 let area = Rectangle { height, ..bounds };
                 if area.intersects(view) {
@@ -186,13 +186,13 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
                 content(renderer, cursor, view);
             }
-            (Mode::Glow(round), _) => {
+            Mode::Glow(round) => {
                 let glow = either(*round, &*GLOW_ROUND, &*GLOW);
                 let area = bounds.expand(bounds.width * 60.0 / 232.0);
                 renderer.draw_image(Image::new(glow.clone()), area, area);
                 content(renderer, cursor, view);
             }
-            (Mode::Shadow(radius), _) => {
+            Mode::Shadow(radius) => {
                 for (spread, dy, alpha) in [(8.0, 4.0, 0.08), (5.0, 3.0, 0.11), (2.0, 2.0, 0.14)] {
                     let area = bounds.expand(spread) + Vector::new(0.0, dy);
                     let edge = border::rounded(radius + spread);
@@ -200,8 +200,9 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
                 content(renderer, cursor, view);
             }
-            (Mode::Pane, Some(State::Pane(scrolls, ..))) => {
-                let cursor = either(*scrolls, Cursor::Unavailable, cursor);
+            Mode::Pane => {
+                let scrolls = matches!(tree.state.downcast_ref::<State>(), State::Pane(true, ..));
+                let cursor = either(scrolls, Cursor::Unavailable, cursor);
                 match bounds.intersection(view) {
                     Some(mut clip) => {
                         clip.height -= (view.y * 0.618).fract() * 0.01;
@@ -210,7 +211,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     None => content(renderer, cursor, view),
                 }
             }
-            (Mode::Turned(image, size), _) => {
+            Mode::Turned(image, size) => {
                 content(renderer, cursor, view);
                 if let Some(clip) = bounds.intersection(view) {
                     let x = bounds.x + bounds.width * 0.85 - size / 2.0;
@@ -219,10 +220,18 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     let mut image = Image::new(image.clone());
                     image.rotation = Radians(25f32.to_radians());
                     (image.snap, image.border_radius) = (true, 4.0.into());
-                    renderer.with_layer(clip, |r| r.draw_image(image, area, bounds));
+                    let at = Point::new(
+                        bounds.x + bounds.width - 8.0,
+                        bounds.y + bounds.height - 8.0,
+                    );
+                    let corner = Rectangle::new(at, Size::new(8.0, 8.0));
+                    renderer.with_layer(clip, |r| {
+                        r.draw_image(image, area, bounds);
+                        r.draw_image(Image::new(PANEL_CORNER.clone()), corner, bounds);
+                    });
                 }
             }
-            (Mode::Scrub(position, length), _) => {
+            Mode::Scrub(position, length) => {
                 content(renderer, cursor, view);
                 if let Some(at) = cursor.position_over(bounds)
                     && *length > 0.0
@@ -257,11 +266,13 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     });
                 }
             }
-            (Mode::Focus(_, radius, _), Some(State::Focus(true))) => {
+            Mode::Focus(_, radius, _) => {
                 content(renderer, cursor, view);
-                let gap = radius.min(4.0);
-                let edge = border::rounded(radius + gap).color(TEXT).width(2);
-                fill(renderer, bounds.expand(gap), edge, CLEAR);
+                if matches!(tree.state.downcast_ref::<State>(), State::Focus(true)) {
+                    let gap = radius.min(4.0);
+                    let edge = border::rounded(radius + gap).color(TEXT).width(2);
+                    fill(renderer, bounds.expand(gap), edge, CLEAR);
+                }
             }
             _ => content(renderer, cursor, view),
         }
@@ -340,11 +351,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             (Mode::Live(clock, build, true, shown), _, Some(now)) => {
                 let pos = clock();
                 let rem = pos.floor() + 1.15 - pos;
-                let wait = if rem.is_finite() {
-                    rem.clamp(0.05, 1.15)
-                } else {
-                    1.0
-                };
+                let wait = either(rem.is_finite(), rem.clamp(0.05, 1.15), 1.0);
                 shell.request_redraw_at(now + Duration::from_secs_f32(wait));
                 if pos.is_finite() && pos.floor() != shown.floor() {
                     (*shown, self.0) = (pos, build(pos));

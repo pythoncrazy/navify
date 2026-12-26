@@ -50,13 +50,29 @@ pub struct Compositor {
 }
 
 pub struct Surface {
-    window: Option<softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>>,
-    frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
-    max_age: u8,
-    x11: bool,
-    wayland: bool,
-    size: (u32, u32),
-    resize: ResizeState,
+    pub(crate) window:
+        Option<softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>>,
+    pub(crate) frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
+    pub(crate) max_age: u8,
+    pub(crate) x11: bool,
+    pub(crate) wayland: bool,
+    pub(crate) size: (u32, u32),
+    pub(crate) resize: ResizeState,
+}
+
+impl Surface {
+    pub(crate) fn reset(&mut self) {
+        self.size = (0, 0);
+        self.frames.clear();
+    }
+
+    pub(crate) fn fail(
+        &mut self,
+        error: compositor::SurfaceError,
+    ) -> Result<(), compositor::SurfaceError> {
+        self.reset();
+        Err(error)
+    }
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -95,16 +111,9 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let (x11, wayland) = window
-            .window_handle()
-            .map(|handle| {
-                let raw = handle.as_raw();
-                (
-                    matches!(raw, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)),
-                    matches!(raw, RawWindowHandle::Wayland(_)),
-                )
-            })
-            .unwrap_or((false, false));
+        let raw = window.window_handle().ok().map(|h| h.as_raw());
+        let x11 = matches!(raw, Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
+        let wayland = matches!(raw, Some(RawWindowHandle::Wayland(_)));
         let window = softbuffer::Surface::new(&self.context, Box::new(window) as _).ok();
 
         let mut surface = Surface {
@@ -126,24 +135,19 @@ impl crate::graphics::Compositor for Compositor {
 
     fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
         let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-            surface.size = (0, 0);
-            surface.frames.clear();
+            surface.reset();
             return;
         };
         if surface.size == (width, height) {
             return;
         }
         surface.resize.on_resize(Instant::now());
-        surface.frames.clear();
-        let Some(window) = &mut surface.window else {
-            surface.size = (0, 0);
-            return;
-        };
-        surface.size = if window.resize(w, h).is_ok() {
-            (width, height)
-        } else {
-            (0, 0)
-        };
+        surface.reset();
+        if let Some(window) = &mut surface.window
+            && window.resize(w, h).is_ok()
+        {
+            surface.size = (width, height);
+        }
     }
 
     fn information(&self) -> Information {
@@ -172,28 +176,20 @@ impl crate::graphics::Compositor for Compositor {
         }
 
         let Some(window) = &mut surface.window else {
-            surface.size = (0, 0);
-            surface.frames.clear();
-            return Err(compositor::SurfaceError::Lost);
+            return surface.fail(compositor::SurfaceError::Lost);
         };
         if surface.size != (physical_size.width, physical_size.height) {
             surface.frames.clear();
             return Err(compositor::SurfaceError::Outdated);
         }
-        let mut buffer = match window.buffer_mut() {
-            Ok(buffer) => buffer,
-            Err(_) => {
-                surface.size = (0, 0);
-                surface.frames.clear();
-                return Err(compositor::SurfaceError::Lost);
-            }
+        let Ok(mut buffer) = window.buffer_mut() else {
+            return surface.fail(compositor::SurfaceError::Lost);
         };
         if (buffer.width().get(), buffer.height().get())
             != (physical_size.width, physical_size.height)
         {
-            surface.size = (0, 0);
-            surface.frames.clear();
-            return Err(compositor::SurfaceError::Outdated);
+            drop(buffer);
+            return surface.fail(compositor::SurfaceError::Outdated);
         }
 
         let age = buffer.age();
@@ -215,11 +211,7 @@ impl crate::graphics::Compositor for Compositor {
             });
             damage::group(damage.collect(), whole(physical_size))
         };
-        let draw_damage = if damage.is_empty() {
-            Vec::new()
-        } else {
-            physical(damage)
-        };
+        let draw_damage = physical(damage);
         let rects = if surface.x11 {
             None
         } else {
@@ -242,9 +234,8 @@ impl crate::graphics::Compositor for Compositor {
                 physical_size.width,
                 physical_size.height,
             ) else {
-                surface.size = (0, 0);
-                surface.frames.clear();
-                return Err(compositor::SurfaceError::Outdated);
+                drop(buffer);
+                return surface.fail(compositor::SurfaceError::Outdated);
             };
 
             if renderer.draw(&mut frame, viewport, &draw_damage, background_color, fast) {
@@ -261,9 +252,7 @@ impl crate::graphics::Compositor for Compositor {
             None => buffer.present(),
         };
         if shown.is_err() {
-            surface.size = (0, 0);
-            surface.frames.clear();
-            return Err(compositor::SurfaceError::Lost);
+            return surface.fail(compositor::SurfaceError::Lost);
         }
         Ok(())
     }
@@ -283,38 +272,23 @@ pub(crate) fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<s
     let max_h = f64::from(i32::try_from(size.height).ok()?);
     let mut rects = Vec::with_capacity(shown.len());
     for r in shown {
-        if !(r.x.is_finite()
-            && r.y.is_finite()
-            && r.width.is_finite()
-            && r.height.is_finite()
-            && r.width >= 0.0
-            && r.height >= 0.0)
+        if ![r.x, r.y, r.width, r.height].into_iter().all(f32::is_finite)
+            || r.width < 0.0
+            || r.height < 0.0
         {
             return None;
         }
-        let x0 = f64::from(r.x).floor().clamp(0.0, max_w) as u32;
-        let y0 = f64::from(r.y).floor().clamp(0.0, max_h) as u32;
+        let x = f64::from(r.x).floor().clamp(0.0, max_w) as u32;
+        let y = f64::from(r.y).floor().clamp(0.0, max_h) as u32;
         let x1 = (f64::from(r.x) + f64::from(r.width)).ceil().clamp(0.0, max_w) as u32;
         let y1 = (f64::from(r.y) + f64::from(r.height)).ceil().clamp(0.0, max_h) as u32;
         let (Some(width), Some(height)) = (
-            NonZeroU32::new(x1.saturating_sub(x0)),
-            NonZeroU32::new(y1.saturating_sub(y0)),
+            NonZeroU32::new(x1.saturating_sub(x)),
+            NonZeroU32::new(y1.saturating_sub(y)),
         ) else {
             continue;
         };
-        if i32::try_from(x0).is_err()
-            || i32::try_from(y0).is_err()
-            || i32::try_from(width.get()).is_err()
-            || i32::try_from(height.get()).is_err()
-        {
-            return None;
-        }
-        rects.push(softbuffer::Rect {
-            x: x0,
-            y: y0,
-            width,
-            height,
-        });
+        rects.push(softbuffer::Rect { x, y, width, height });
     }
     Some(rects)
 }

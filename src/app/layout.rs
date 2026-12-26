@@ -30,7 +30,7 @@ impl App {
         let width = self.library_width() - 16.0;
         let grid = |view, min_width: f32, text: f32| {
             let columns = ((width / min_width) as usize).max(2);
-            let side = width / columns as f32;
+            let side = (width / columns as f32).floor();
             (view, columns, side, side + text)
         };
         match either(self.library_is_narrow(), 1, self.cfg.settings.lib_view) {
@@ -93,7 +93,7 @@ impl App {
         };
         let width = self.main_w() - pad;
         let columns = ((width / 180.0) as usize).max(2);
-        (columns, width / columns as f32)
+        (columns, (width / columns as f32).floor())
     }
     pub(crate) fn scroll_to(&self, y: f32) -> Task<Message> {
         self.at.set(y);

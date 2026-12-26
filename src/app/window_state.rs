@@ -2,6 +2,7 @@ use iced::Size;
 use window::{Mode, set_mode};
 
 use super::*;
+use crate::config::Bound;
 
 const MIN_SIZE: Size = Size::new(800.0, 600.0);
 const RESIZE_SETTLE_SECS: f32 = 0.18;
@@ -23,17 +24,20 @@ pub(super) struct Window {
 }
 
 impl App {
+    fn hides_to_tray(&self) -> bool {
+        self.cfg.settings.tray || self.cfg.settings.min_tray
+    }
+
     pub(super) fn boot_window(&mut self) -> Effect {
         #[cfg(target_os = "linux")]
         {
             self.spawn_tray();
             let media = self.media_init(0);
-            let s = &self.cfg.settings;
-            if s.start_min && (s.tray || s.min_tray) && self.tray.is_some() {
+            if self.cfg.settings.start_min && self.hides_to_tray() && self.tray.is_some() {
                 (self.window.start_min, self.hidden) = (true, true);
                 return media;
             }
-            batch![media, self.open(s.start_min)]
+            batch![media, self.open(self.cfg.settings.start_min)]
         }
         #[cfg(not(target_os = "linux"))]
         Some(self.open(self.cfg.settings.start_min))
@@ -55,17 +59,13 @@ impl App {
         let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
         let (s, (w, h)) = (&self.cfg.settings, (png.width(), png.height()));
         let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), w, h);
-        let (lo, hi) = (
-            *config::Settings::WINDOW.start(),
-            *config::Settings::WINDOW.end(),
-        );
-        let dim = |v: f32, min: f32| either(v.is_finite(), v, min).clamp(min.max(lo), hi);
+        let fit = |v, min: f32| config::Settings::WINDOW.fit(v, min).max(min);
         let size = Size::new(
-            dim(s.window.0, MIN_SIZE.width),
-            dim(s.window.1, MIN_SIZE.height),
+            fit(s.window.0, MIN_SIZE.width),
+            fit(s.window.1, MIN_SIZE.height),
         );
         let hide_start =
-            minimize && (self.tray_host || !cfg!(target_os = "linux")) && (s.tray || s.min_tray);
+            minimize && (self.tray_host || !cfg!(target_os = "linux")) && self.hides_to_tray();
         let (id, open) = window::open(window::Settings {
             size: size * (1.0 / s.zoom),
             min_size: Some(MIN_SIZE),
@@ -98,11 +98,9 @@ impl App {
         let spawned = self.spawn_tray();
         let _ = spawned;
         let media = self.media.is_none().then(|| self.media_init(hwnd));
-        #[cfg(target_os = "linux")]
-        let want_tray = self.cfg.settings.tray || self.cfg.settings.min_tray;
         let min = minimize.then(|| {
             #[cfg(target_os = "linux")]
-            if spawned && self.tray.is_some() && want_tray {
+            if spawned && self.tray.is_some() && self.hides_to_tray() {
                 (self.window.start_min, self.hidden) = (true, true);
                 return None;
             }
@@ -112,8 +110,7 @@ impl App {
     }
 
     fn minimize_start(&mut self, id: window::Id) -> Effect {
-        let s = &self.cfg.settings;
-        if self.tray_host && (s.tray || s.min_tray) {
+        if self.tray_host && self.hides_to_tray() {
             return self.hide();
         }
         (self.hidden, self.window.focused) = (true, false);
@@ -135,7 +132,10 @@ impl App {
                 self.recording = None;
                 (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
                 DOWN.store(false, Relaxed);
-                if self.cfg.settings.min_tray && self.tray_host {
+                if self.cfg.settings.min_tray
+                    && self.tray_host
+                    && (self.window.stays || !cfg!(target_os = "linux"))
+                {
                     let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
                     let hide = task(move |a| a.minimized(id));
                     let m = move |on| either(on == Some(true), hide.clone(), Message::Noop);
@@ -174,11 +174,8 @@ impl App {
             return false;
         }
         let s = &mut self.cfg.settings;
-        let (lo, hi) = (
-            *config::Settings::WINDOW.start(),
-            *config::Settings::WINDOW.end(),
-        );
-        let fit = |v: f32| either(v.is_finite(), v, hi).clamp(lo, hi);
+        let hi = *config::Settings::WINDOW.end();
+        let fit = |v| config::Settings::WINDOW.fit(v, hi);
         let size = (fit(w * s.zoom), fit(h * s.zoom));
         s.maximized = either(self.full, s.maximized, max.unwrap_or(s.maximized));
         match max == Some(false) && !self.full {
@@ -241,6 +238,9 @@ impl App {
         (self.recording, self.hover) = (None, None);
         self.window.size.take_if(|_| full);
         self.window.id.take_if(|_| !stays);
+        self.covers.trim(COVER_IDLE_CAP);
+        lyrics::clear_cache();
+        crate::api::trim();
         let hide = either(stays, set_mode(id, Mode::Hidden), window::close(id));
         let keep = move |max| {
             task(move |a| {
@@ -262,7 +262,7 @@ impl App {
             if let Some(id) = self.window.id {
                 return self.minimize_start(id);
             }
-            if on && (self.cfg.settings.tray || self.cfg.settings.min_tray) {
+            if on && self.hides_to_tray() {
                 (self.hidden, self.window.in_tray) = (true, true);
                 return None;
             }

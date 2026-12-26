@@ -1594,3 +1594,54 @@ fn empty_pages_hide_song_header_and_show_empty_notes() {
     );
     assert!(window_ui(&a).find("This folder is empty.").is_ok());
 }
+
+#[test]
+fn trim_cache_evicts_expired_non_visible_keys_below_keep_cap() {
+    let mut a = test_app();
+    a.route = "home".into();
+    let old = Instant::now()
+        .checked_sub(STALE + Duration::from_secs(1))
+        .expect("old instant");
+    put(&mut a, "home", Home::default());
+    put(&mut a, "lib", Lib::default());
+    put(
+        &mut a,
+        "album:expired",
+        (Album::default(), Vec::<Song>::new()),
+    );
+    put(
+        &mut a,
+        "album:fresh",
+        (Album::default(), Vec::<Song>::new()),
+    );
+    put(&mut a, "search:old", Trio::default());
+    for k in ["home", "lib", "album:expired", "search:old"] {
+        a.pages.cache.get_mut(k).expect("cached").at = old;
+    }
+    assert!(a.pages.cache.len() <= KEEP);
+    a.trim_cache();
+    assert!(a.pages.cache.contains_key("home"));
+    assert!(a.pages.cache.contains_key("lib"));
+    assert!(a.pages.cache.contains_key("album:fresh"));
+    assert!(!a.pages.cache.contains_key("album:expired"));
+    assert!(!a.pages.cache.contains_key("search:old"));
+}
+
+#[test]
+fn catalog_refresh_prunes_caught_up_plays_and_tracks_max_plays() {
+    let mut a = test_app();
+    let rows = vec![
+        with(song("a"), |s| s.play_count = 5),
+        with(song("b"), |s| s.play_count = 12),
+    ];
+    a.edits.plays.insert("a".into(), 5);
+    a.edits.plays.insert("b".into(), 15);
+    a.edits.plays.insert("gone".into(), 3);
+    let _ = a.set_catalog(Catalog::new("s1".into(), (vec![], vec![], rows)));
+    assert!(!a.edits.plays.contains_key("a"));
+    assert_eq!(a.edits.plays.get("b"), Some(&15));
+    assert!(!a.edits.plays.contains_key("gone"));
+    assert_eq!(a.catalog.as_ref().expect("catalog").max_plays, 12);
+    let m = track_meta_of(&a.catalog.as_ref().expect("catalog").data.2, false);
+    assert_eq!(m.4, 12);
+}

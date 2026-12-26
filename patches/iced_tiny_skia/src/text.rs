@@ -1,7 +1,7 @@
 use crate::core::alignment::Vertical;
 use crate::core::text::Alignment;
 use crate::core::{Point, Rectangle, Size, Transformation};
-use crate::engine::{into_pixel, round};
+use crate::engine::{blend_lanes, blend_over, clip_rect, into_pixel, round};
 use crate::graphics::text::cosmic_text::{CacheKey, SwashCache, SwashContent};
 use crate::graphics::text::{Text, cache, font_system};
 
@@ -260,24 +260,38 @@ impl Glyphs {
 
     fn trim(&mut self) {
         self.frame += 1;
-        let age = if self.bytes > GLYPH_BYTES || self.entries.len() >= 8_192 {
-            30
-        } else {
-            300
-        };
-        if self.bytes > GLYPH_BYTES || self.frame.is_multiple_of(age) {
-            let mut bytes = 0;
-            self.entries.retain(|_, (seen, glyph)| {
-                let keep = self.frame - *seen < age;
-                if keep && let Some(glyph) = glyph {
-                    bytes += glyph.bytes();
-                }
-                keep
-            });
-            self.bytes = bytes;
-            if self.entries.capacity() > 1024 && self.entries.capacity() > self.entries.len() * 4 {
-                self.entries.shrink_to_fit();
+        let over = self.bytes > GLYPH_BYTES || self.entries.len() >= 8_192;
+        let age = if over { 30 } else { 120 };
+        if !over && !self.frame.is_multiple_of(age) {
+            return;
+        }
+        let mut bytes = 0;
+        self.entries.retain(|_, (seen, glyph)| {
+            let keep = self.frame - *seen < age;
+            if keep && let Some(glyph) = glyph {
+                bytes += glyph.bytes();
             }
+            keep
+        });
+        if bytes > GLYPH_BYTES {
+            let mut stale: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|(_, (seen, _))| *seen + 1 < self.frame)
+                .map(|(&key, (seen, g))| (*seen, key, g.as_ref().map_or(0, CachedGlyph::bytes)))
+                .collect();
+            stale.sort_unstable_by_key(|&(seen, ..)| seen);
+            for (_, key, size) in stale {
+                if bytes <= GLYPH_BYTES {
+                    break;
+                }
+                let _ = self.entries.remove(&key);
+                bytes = bytes.saturating_sub(size);
+            }
+        }
+        self.bytes = bytes;
+        if self.entries.capacity() > 1024 && self.entries.capacity() > self.entries.len() * 4 {
+            self.entries.shrink_to_fit();
         }
     }
 }
@@ -291,75 +305,45 @@ pub(crate) fn blit_mask(
     opacity: f32,
     clip: Rectangle,
 ) {
-    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
-    let (iw, ih) = (iw as i32, ih as i32);
-    let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
-    let (x0, x1) = (
-        x.max(0).max(clip.x as i32),
-        x.saturating_add(iw).min(w).min(right as i32),
-    );
-    let (y0, y1) = (
-        y.max(0).max(clip.y as i32),
-        y.saturating_add(ih).min(h).min(bottom as i32),
-    );
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
     let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let count = (x1 - x0) as usize;
+    let (iw, ih) = (iw as i32, ih as i32);
+    let Some((x0, x1, y0, y1)) = (scale > 0).then(|| clip_rect(pixels, x, y, iw, ih, clip)).flatten() else {
+        return;
+    };
+    let (w, count) = (pixels.width() as i32, (x1 - x0) as usize);
     let dst = pixels.data_mut();
-    let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
     let solid = [b, g, r, 255];
     let br = u32::from(b) | (u32::from(r) << 16);
     let ga = u32::from(g) | (255u32 << 16);
+    let premul = |lanes: u32, a: u32| {
+        let t = lanes * a + 0x0080_0080;
+        ((t + ((t >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff
+    };
     for row in y0..y1 {
         let s = ((row - y) * iw + x0 - x) as usize;
         let d = (row * w + x0) as usize * 4;
         let (from, to) = (&mask[s..s + count], &mut dst[d..d + count * 4]);
         if scale == 256 {
             for (&alpha, d) in from.iter().zip(to.as_chunks_mut::<4>().0) {
+                match alpha {
+                    0 => {}
+                    255 => *d = solid,
+                    _ => {
+                        let a = u32::from(alpha);
+                        blend_lanes(d, premul(br, a), premul(ga, a), 255 - a);
+                    }
+                }
+            }
+        } else {
+            for (&alpha, d) in from.iter().zip(to.as_chunks_mut::<4>().0) {
                 if alpha == 0 {
                     continue;
                 }
-                if alpha == 255 {
-                    *d = solid;
-                    continue;
-                }
                 let a = u32::from(alpha);
-                let t0 = br * a + 0x0080_0080;
-                let p0 = ((t0 + ((t0 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
-                let t1 = ga * a + 0x0080_0080;
-                let p1 = ((t1 + ((t1 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
-                let keep = 255 - a;
-                let old = u32::from_le_bytes(*d);
-                let s0 = p0 + lanes(lanes(old, 0) * keep + 0x00ff_00ff, 8);
-                let c0 = s0 & 0x0100_0100;
-                let r0 = (s0 | (c0 - (c0 >> 8))) & 0x00ff_00ff;
-                let s1 = p1 + lanes(lanes(old, 8) * keep + 0x00ff_00ff, 8);
-                let c1 = s1 & 0x0100_0100;
-                let r1 = (s1 | (c1 - (c1 >> 8))) & 0x00ff_00ff;
-                *d = (r0 | (r1 << 8)).to_le_bytes();
+                let s0 = ((premul(br, a) * scale) >> 8) & 0x00ff_00ff;
+                let s1 = ((premul(ga, a) * scale) >> 8) & 0x00ff_00ff;
+                blend_lanes(d, s0, s1, 255 - ((a * scale) >> 8));
             }
-            continue;
-        }
-        for (&alpha, d) in from.iter().zip(to.as_chunks_mut::<4>().0) {
-            if alpha == 0 {
-                continue;
-            }
-            let a = u32::from(alpha);
-            let t0 = br * a + 0x0080_0080;
-            let p0 = ((t0 + ((t0 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
-            let t1 = ga * a + 0x0080_0080;
-            let p1 = ((t1 + ((t1 >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
-            let keep = 255 - ((a * scale) >> 8);
-            let old = u32::from_le_bytes(*d);
-            let s0 = lanes(p0 * scale, 8) + lanes(lanes(old, 0) * keep + 0x00ff_00ff, 8);
-            let c0 = s0 & 0x0100_0100;
-            let r0 = (s0 | (c0 - (c0 >> 8))) & 0x00ff_00ff;
-            let s1 = lanes(p1 * scale, 8) + lanes(lanes(old, 8) * keep + 0x00ff_00ff, 8);
-            let c1 = s1 & 0x0100_0100;
-            let r1 = (s1 | (c1 - (c1 >> 8))) & 0x00ff_00ff;
-            *d = (r0 | (r1 << 8)).to_le_bytes();
         }
     }
 }
@@ -372,53 +356,23 @@ pub(crate) fn blit(
     opacity: f32,
     clip: Rectangle,
 ) {
-    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
-    let (iw, ih) = (image.width() as i32, image.height() as i32);
-    let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
-    let (x0, x1) = (
-        x.max(0).max(clip.x as i32),
-        x.saturating_add(iw).min(w).min(right as i32),
-    );
-    let (y0, y1) = (
-        y.max(0).max(clip.y as i32),
-        y.saturating_add(ih).min(h).min(bottom as i32),
-    );
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
     let scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let n = (x1 - x0) as usize * 4;
+    let (iw, ih) = (image.width() as i32, image.height() as i32);
+    let Some((x0, x1, y0, y1)) = (scale > 0).then(|| clip_rect(pixels, x, y, iw, ih, clip)).flatten() else {
+        return;
+    };
+    let (w, n) = (pixels.width() as i32, (x1 - x0) as usize * 4);
     let (src, dst) = (image.data(), pixels.data_mut());
-    // Two channels at a time, each in 16 bits, with the same rounding as one
-    // channel at a time.
-    let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;
     for row in y0..y1 {
         let s = ((row - y) * iw + x0 - x) as usize * 4;
         let d = (row * w + x0) as usize * 4;
         let (from, to) = (&src[s..s + n], &mut dst[d..d + n]);
         if scale == 256 && opaque {
             to.copy_from_slice(from);
-            continue;
-        }
-        for (pixel, d) in from.as_chunks::<4>().0.iter().zip(to.as_chunks_mut::<4>().0) {
-            let alpha = u32::from(pixel[3]);
-            if alpha == 0 {
-                continue;
+        } else {
+            for (&pixel, d) in from.as_chunks::<4>().0.iter().zip(to.as_chunks_mut::<4>().0) {
+                blend_over(d, pixel, scale);
             }
-            if alpha == 255 && scale == 256 {
-                *d = *pixel;
-                continue;
-            }
-            let new = u32::from_le_bytes(*pixel);
-            let keep = 255 - ((alpha * scale) >> 8);
-            let old = u32::from_le_bytes(*d);
-            let mix = |by| {
-                let over = lanes(lanes(old, by) * keep + 0x00ff_00ff, 8);
-                let sum = lanes(lanes(new, by) * scale, 8) + over;
-                let carry = sum & 0x0100_0100;
-                (sum | (carry - (carry >> 8))) & 0x00ff_00ff
-            };
-            *d = (mix(0) | mix(8) << 8).to_le_bytes();
         }
     }
 }

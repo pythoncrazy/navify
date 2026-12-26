@@ -24,6 +24,7 @@ impl RowSet {
         self.0.binary_search(row).is_ok()
     }
 
+    #[cfg(test)]
     pub fn insert(&mut self, row: usize) -> bool {
         match self.0.binary_search(&row) {
             Ok(_) => false,
@@ -35,6 +36,7 @@ impl RowSet {
     }
 }
 
+#[cfg(test)]
 impl<const N: usize> From<[usize; N]> for RowSet {
     fn from(rows: [usize; N]) -> Self {
         Self::from_vec(rows.into())
@@ -268,7 +270,7 @@ impl App {
             _ if top + h > offset + height => (top + h - height).max(0.0),
             _ => return more,
         };
-        self.scrolls.insert(self.route.clone(), (target, height));
+        self.save_scroll(self.route.clone(), (target, height));
         batch![more, self.scroll_to(target)]
     }
 }

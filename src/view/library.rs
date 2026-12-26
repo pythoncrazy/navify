@@ -70,7 +70,7 @@ fn lib_item<'a>(
     (view, size): (u8, f32),
     art: El<'a>,
     title: &'a str,
-    line: String,
+    line: Cow<'a, str>,
     route: String,
 ) -> El<'a> {
     let (width, narrow) = (app.library_width(), app.library_is_narrow());
@@ -83,23 +83,24 @@ fn lib_item<'a>(
     let (color, plays) = (either(is_current, ACCENT, TEXT), is_current && app.playing);
     let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
     let hot = playable && hovered(app, &tag);
-    let message = pages::play_message(is_current, &route);
     let art = if matches!(view, SMALL_GRID | GRID) {
         let play = hot.then(|| {
             let glyph = icon(either(plays, icon::PAUSE, icon::PLAY), 16.0);
-            let play = square(glyph.color(BG).center(), 40.0, theme::accent(1.0), message);
+            let msg = pages::play_message(is_current, &route);
+            let play = square(glyph.color(BG).center(), 40.0, theme::accent(1.0), msg);
             let play = container(grow(play, 1.0)).align_right(size);
             play.align_bottom(size).padding(8)
         });
         stack![art, play].into()
     } else {
         let round = route.starts_with("artist:");
-        cover_play(art, 48.0, round, hot.then_some((plays, message)))
+        let over = hot.then(|| (plays, pages::play_message(is_current, &route)));
+        cover_play(art, 48.0, round, over)
     };
     let speaker = plays.then(|| icon(icon::VOL2, 16.0).color(ACCENT));
     let pinned = route == "liked" || app.cfg.settings.pins.contains(&route);
     let name = |width: f32, size: f32| ell(title, width, size, Medium).color(color);
-    let lines = |width: f32, line: String| {
+    let lines = |width: f32, line: Cow<'a, str>| {
         let pin = pinned.then(|| theme::filled(theme::fill::PIN, 14.0).color(ACCENT));
         let room = width - either(pinned, 18.0, 0.0);
         down![2; name(width, 16.0), across![4; pin, ell(line, room, 14.0, Normal).color(SUB)]]
@@ -184,10 +185,10 @@ fn lib_list(app: &App) -> El<'_> {
         let Some(&&(_, glyph, name, route)) = pins.get(n) else {
             let lib = lib.expect("the order comes from the library");
             let (art, name, kind, id, owner) = lib_row(lib, order[n - pins.len()] as usize);
-            let line = match kind {
+            let line: Cow<'_, str> = match kind {
                 "artist" => "Artist".into(),
-                "album" => format!("Album{DOT}{owner}"),
-                _ => format!("Playlist{DOT}{owner}"),
+                "album" => format!("Album{DOT}{owner}").into(),
+                _ => format!("Playlist{DOT}{owner}").into(),
             };
             let art = match view {
                 COMPACT => Space::new().into(),
@@ -197,7 +198,7 @@ fn lib_list(app: &App) -> El<'_> {
         };
         if route == "liked" {
             let count = app.data::<Lib>("lib").map_or(0, |l| l.songs.len() as u32);
-            let line = format!("Playlist{DOT}{}", pages::plural(count, "song"));
+            let line = format!("Playlist{DOT}{}", pages::plural(count, "song")).into();
             let art = liked_art_r(size, radius);
             return lib_item(app, (view, size), art, name, line, route.into());
         }

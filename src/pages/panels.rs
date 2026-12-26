@@ -11,6 +11,11 @@ fn panel_head<'a>(title: impl Into<El<'a>>, panel: u8) -> El<'a> {
     head.height(64).padding([0, 16]).into()
 }
 
+fn own_source(app: &App) -> Option<&str> {
+    let page = app.source.page.as_str();
+    (!page.is_empty() && !page.starts_with("words:")).then_some(page)
+}
+
 fn elevated_card<'a>(content: impl Into<El<'a>>) -> Container<'a, Message> {
     container(content).width(Fill).style(fill(ELEVATED, 8.0))
 }
@@ -29,7 +34,7 @@ pub fn now_playing(app: &App) -> El<'_> {
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
     let heart = (!is_station).then(|| star_btn(app, SONG, &song.id, song.starred, 24.0));
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-4.0))];
-    let lyrics = lyric_place(app, song).map(|(lyrics, line, synced, _)| {
+    let lyrics = lyric_place(app, song).map(|(lyrics, line, synced, ..)| {
         let now = line.filter(|_| synced).map(|n| lyrics.lines[n].0);
         let lines = lyrics.lines[line.unwrap_or(0)..].iter();
         let lines = lines.filter(|(_, t)| !t.is_empty()).take(3);
@@ -105,21 +110,14 @@ pub fn now_playing(app: &App) -> El<'_> {
         let card = down![12; row![bold("Next in queue", 16.0).width(Fill), open], row];
         Some(elevated_card(card.padding(16)))
     });
-    let own = !app.source.page.is_empty() && !app.source.page.starts_with("words:");
-    let open_source = either(own, Message::Nav(app.source.page.clone()), album_of(song));
+    let open_source = own_source(app).map_or_else(|| album_of(song), |p| Message::Nav(p.into()));
     let art = cover_r(app, &song.cover, LARGE, width, 8.0);
     let cover = btn(art, album_of(song));
     let body =
         down![16; cover, info.padding(padding::top(2).bottom(8)), lyrics, about, credits, next];
     let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
-    let source = theme::ulink(
-        source,
-        (app.right_w() - 72.0).max(0.0),
-        16.0,
-        Bold,
-        TEXT,
-        open_source,
-    );
+    let room = (app.right_w() - 72.0).max(0.0);
+    let source = theme::ulink(source, room, 16.0, Bold, TEXT, open_source);
     down![0; panel_head(source, panel::PLAYING), side_scroll(app, body.padding(Padding::new(16.0).top(0)))].into()
 }
 
@@ -280,11 +278,11 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         });
         let next = (count > 0).then(|| {
             let room = width - 116.0;
-            let own = !app.source.page.is_empty() && !app.source.page.starts_with("words:");
-            let title: El = if !app.source.name.is_empty() && own {
+            let page = own_source(app).filter(|_| !app.source.name.is_empty());
+            let title: El = if let Some(page) = page {
                 let prefix = "Next from: ";
                 let max = (room - theme::width(prefix, 16.0, Bold)).max(0.0);
-                let open = Message::Nav(app.source.page.clone());
+                let open = Message::Nav(page.into());
                 let name = theme::ulink(&*app.source.name, max, 16.0, Bold, TEXT, open);
                 across![0; bold(prefix, 16.0), name].width(Fill).into()
             } else {

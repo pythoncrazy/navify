@@ -18,6 +18,10 @@ pub(crate) fn modal<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     }
 }
 
+fn fit(room: f32, max: f32) -> f32 {
+    (room - 32.0).clamp(1.0, max.max(1.0))
+}
+
 fn card<'a>(body: impl Into<El<'a>>, color: Color, r: f32, w: f32, h: impl Into<Length>) -> El<'a> {
     let card = container(body).width(w).height(h);
     card.style(fill(color, r)).into()
@@ -85,7 +89,8 @@ fn quick_search(app: &App) -> El<'_> {
     let text = find.trim();
     let searched = !text.is_empty() && app.pages.cache.contains_key(&format!("search:{text}"));
     let none = (searched && rows.is_empty()).then(|| pages::no_results(text));
-    let width = (app.view_size().0 - 32.0).clamp(1.0, 722.0);
+    let (vw, vh) = app.view_size();
+    let (width, height) = (fit(vw, 722.0), (vh - 64.0).clamp(1.0, 800.0));
     let (row_w, room) = ((width - 32.0).max(1.0), (width - 205.0).max(0.0));
     let rows = rows.into_iter().enumerate().map(|(n, found)| {
         let name = ell(found.name, room, 16.0, Medium).color(either(found.live, ACCENT, TEXT));
@@ -103,7 +108,6 @@ fn quick_search(app: &App) -> El<'_> {
     let list = scroll(list.padding(padding::bottom(8))).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])].padding(padding::right(16));
     let body = down![16; head, list.height(Fill)].padding(Padding::new(16.0).right(0));
-    let height = (app.view_size().1 - 64.0).clamp(1.0, 800.0);
     card(body, color!(0x181818), 8.0, width, height)
 }
 
@@ -137,18 +141,14 @@ fn shortcuts(app: &App) -> El<'_> {
     ];
     let body = stack![body, close.padding(padding::top(16).right(17))];
     let (vw, vh) = app.view_size();
-    let width = (vw - 32.0).clamp(1.0, 500.0);
-    let height = (vh - 218.0).max(300.0).min((vh - 32.0).max(1.0));
+    let (width, height) = (fit(vw, 500.0), fit(vh, (vh - 218.0).max(300.0)));
     card(body, ELEVATED, 4.0, width, height)
 }
 
 fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     const PHOTO_HEIGHT: f32 = 432.0;
     let (vw, vh) = app.view_size();
-    let (width, height) = (
-        (vw - 32.0).clamp(1.0, 768.0),
-        (vh * 0.7).min(vh - 32.0).max(1.0),
-    );
+    let (width, height) = (fit(vw, 768.0), fit(vh, vh * 0.7));
     let photo_h = (height * 0.45).clamp(1.0, PHOTO_HEIGHT);
     let key = format!("artist:{id}");
     let artist = app.data::<ArtistPage>(&key);
@@ -227,7 +227,7 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let list = Column::with_children(groups).push(note).spacing(32);
     let list = scroll(list.padding(24).width(Fill)).height(Fill);
     let (vw, vh) = app.view_size();
-    let (width, height) = ((vw - 32.0).clamp(1.0, 440.0), (vh - 32.0).clamp(1.0, 542.0));
+    let (width, height) = (fit(vw, 440.0), fit(vh, 542.0));
     let title = song.and_then(|s| s["title"].as_str()).unwrap_or_default();
     let head = across![0; bold("Song details", 24.0).width(Fill), close_btn(20.0)];
     let head = down![0; head, ell(title, (width - 48.0).max(0.0), 14.0, Medium)];
@@ -279,7 +279,7 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
         .color(BG)
         .wrapping(text::Wrapping::WordOrGlyph);
     let body = down![8; bold(title, 24.0).color(BG), message, buttons.padding(padding::top(24))];
-    let width = (app.view_size().0 - 32.0).clamp(1.0, 420.0);
+    let width = fit(app.view_size().0, 420.0);
     card(body.padding(32), TEXT, 8.0, width, Shrink)
 }
 
@@ -315,7 +315,7 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         s
     };
     let (vw, vh) = app.view_size();
-    let (width, max_h) = ((vw - 32.0).clamp(1.0, 524.0), (vh - 32.0).max(1.0));
+    let (width, max_h) = (fit(vw, 524.0), (vh - 32.0).max(1.0));
     let desc = text_editor(editor).id(LAYER).on_action(edit);
     let desc = desc.placeholder("Add an optional description");
     let desc = desc.wrapping(text::Wrapping::WordOrGlyph);

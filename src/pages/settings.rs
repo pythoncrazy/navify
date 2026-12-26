@@ -26,17 +26,16 @@ pub(super) fn choice_box<'a, T: Clone + 'a, L: ToString + PartialEq + Clone + 'a
     let shown = shown.map(|(_, l)| l.clone());
     let labels: Vec<_> = options.iter().map(|(_, l)| l.clone()).collect();
     let select = move |l| {
-        let chosen = options.iter().find(|(_, x)| *x == l);
-        change(chosen.expect("an option").0.clone())
+        let chosen = options.iter().find(|(_, x)| *x == l).expect("an option");
+        change(chosen.0.clone())
     };
     let pick = pick_list(labels, shown, select).text_size(14);
     let pick = pick.style(move |t, status| {
         let hot = status != pick_list::Status::Active;
         let color = either(hot, TEXT, SUB);
-        let [idle, hover] = either(flat, [CLEAR, tint(0.0)], [ELEVATED, theme::CHIP]);
         let mut s = pick_list::default(t, status);
         (s.text_color, s.handle_color, s.placeholder_color) = (color, color, SUB);
-        s.background = either(hot, hover, idle).into();
+        s.background = either(flat, CLEAR, either(hot, theme::CHIP, ELEVATED)).into();
         s.border = border::rounded(either(flat, 0, 4));
         s
     });

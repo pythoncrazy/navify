@@ -69,6 +69,10 @@ impl<T: DeserializeOwned + Default> Data for T {}
 
 type List<T> = Result<(Value, Vec<T>)>;
 
+pub(crate) async fn opt<T, F: Future<Output = Result<T>>>(f: Option<F>) -> Result<Option<T>> {
+    OptionFuture::from(f).await.transpose()
+}
+
 pub(crate) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await {
         Ok(v) => v,
@@ -243,10 +247,7 @@ impl Session {
         };
         let ext = (ping["openSubsonic"] == true).then(|| session.extensions());
         let native = (ping["type"] == "navidrome").then(|| session.native_login(password));
-        let (ext, native) =
-            tokio::try_join!(async { OptionFuture::from(ext).await.transpose() }, async {
-                OptionFuture::from(native).await.transpose()
-            },)?;
+        let (ext, native) = tokio::try_join!(opt(ext), opt(native))?;
         let mut server = native.flatten().unwrap_or(session.server);
         server.ext = ext.unwrap_or_default();
         Ok(Session::new(server))

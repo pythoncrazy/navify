@@ -1,6 +1,6 @@
 use std::{borrow::Cow, f32::consts::PI, sync::Arc};
 
-use iced::font::Weight::{Black, Bold, Medium, Normal};
+use iced::font::Weight::{Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
 use iced::widget::tooltip::Position::Top;
 use iced::widget::{Column, Container, MouseArea, Row, Space, Text, container, text, text_input};
@@ -95,9 +95,7 @@ fn bone<'a>(width: f32, height: f32, radius: f32) -> El<'a> {
 }
 
 fn huge(title: &str, width: f32, height: f32) -> Text<'_> {
-    let fits = |size: &f32| theme::width(title, *size, Black) <= width && size * 1.1 <= height;
-    let size = [96.0, 72.0, 48.0].into_iter().find(fits).unwrap_or(32.0);
-    ell(title, width, size, Black).line_height(1.1)
+    fit_title(title, width, height, &[96.0, 72.0, 48.0]).line_height(1.1)
 }
 
 pub fn grid_y(app: &App) -> f32 {
@@ -132,6 +130,14 @@ fn centered<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content).center_x(Fill).into()
 }
 
+fn sticky_bar<'a>(content: impl Into<El<'a>>, color: Color) -> El<'a> {
+    container(centered(content)).style(fill(color, 0.0)).into()
+}
+
+fn sticky_table<'a>(app: &App, c: Columns) -> El<'a> {
+    sticky_bar(table_head(app, c, 0.0), color!(0x181818))
+}
+
 fn note<'a>(label: impl text::IntoFragment<'a>, size: f32, around: impl Into<Padding>) -> El<'a> {
     container(sub(label, size)).padding(around).into()
 }
@@ -149,8 +155,10 @@ fn play_icon(app: &App, current: bool) -> char {
 }
 
 pub(crate) fn play_message(current: bool, route: &str) -> Message {
-    let play = Message::PlayFrom(route.into(), 0, None);
-    either(current, Message::Toggle, play)
+    match current {
+        true => Message::Toggle,
+        false => Message::PlayFrom(route.into(), 0, None),
+    }
 }
 
 fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
@@ -328,10 +336,10 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
 
 pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
     let (kind, arg) = app.route.split_once(':').unwrap_or((&app.route, ""));
-    let is_search = matches!(kind, "search" | "genres");
-    let is_plain = is_search || matches!(kind, "settings" | "lyrics" | "login");
-    let loads =
-        !is_plain || is_search && (!arg.is_empty() || app.data::<String>("genres").is_some());
+    let is_plain = matches!(kind, "search" | "genres" | "settings" | "lyrics" | "login");
+    let search_loads = !arg.is_empty() && app.search.tab != LYRICS_TAB
+        || arg.is_empty() && app.data::<String>("genres").is_some();
+    let loads = !is_plain || matches!(kind, "search" | "genres") && search_loads;
     if loads && let Some(state) = load_state(app, &app.page_key(&app.route)) {
         return (state, None);
     }
@@ -358,7 +366,7 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
 fn home_tiles(app: &App) -> (usize, Size, f32) {
     let room = app.main_w() - 80.0;
     let cols = either(room >= 720.0, 4, 2);
-    let w = |g: f32| (room - g * (cols - 1) as f32) / cols as f32;
+    let w = |g: f32| ((room - g * (cols - 1) as f32) / cols as f32).floor();
     let (h, g) = match w(12.0) {
         400.0.. => (80.0, 12.0),
         280.0.. => (64.0, 12.0),

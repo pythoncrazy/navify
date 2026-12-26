@@ -40,15 +40,36 @@ type Res<T> = Result<T, Box<dyn Error>>;
 type Events = UnboundedSender<(u64, Event)>;
 const NEVER: u64 = u64::MAX;
 
+pub(crate) fn clean(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        fallback
+    }
+}
+
 pub(crate) fn clean_secs(secs: f32) -> f32 {
-    if secs.is_finite() { secs.max(0.0) } else { 0.0 }
+    clean(secs, 0.0, f32::MAX, 0.0)
 }
 
 pub(crate) fn clean_gain(gain: f32) -> f32 {
-    if gain.is_finite() {
-        gain.clamp(0.0, 100.0)
+    clean(gain, 0.0, 100.0, 1.0)
+}
+
+#[inline(always)]
+pub(crate) fn apply_gain(buf: &mut [f32], level: &mut f32, target: f32, ramp: f32) {
+    if (target - *level).abs() < 1e-6 {
+        *level = target;
+        if target == 0.0 {
+            buf.fill(0.0);
+        } else if (target - 1.0).abs() >= 1e-6 {
+            buf.iter_mut().for_each(|v| *v *= target);
+        }
     } else {
-        1.0
+        for frame in buf.as_chunks_mut::<2>().0 {
+            *level += (target - *level) * ramp;
+            *frame = frame.map(|v| v * *level);
+        }
     }
 }
 
@@ -86,10 +107,7 @@ impl Shared {
         self.pos.lock().expect("pos").0
     }
     fn now(&self) -> f32 {
-        let (pos, base) = *self.pos.lock().expect("pos");
-        let samples = self.heard.load(Relaxed);
-        let rate = self.rate.load(Relaxed).max(1);
-        pos + samples.saturating_sub(base) as f32 / 2.0 / rate as f32
+        self.pos_at(self.heard.load(Relaxed), self.rate.load(Relaxed))
     }
     fn pos_at(&self, samples: u64, rate: u32) -> f32 {
         let (pos, base) = *self.pos.lock().expect("pos");
@@ -267,11 +285,7 @@ impl Player {
         self.send(Command::Device(id.to_string()));
     }
     pub fn set_volume(&self, volume: f32) {
-        self.shared.volume.set(if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        });
+        self.shared.volume.set(clean(volume, 0.0, 1.0, 0.0));
     }
     pub fn set_crossfade(&self, secs: f32) {
         self.shared.crossfade.set(clean_secs(secs));

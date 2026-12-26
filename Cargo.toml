@@ -196,4 +196,3 @@ zune-jpeg.opt-level = 3
 
 [patch.crates-io]
 iced_tiny_skia = { path = "patches/iced_tiny_skia" }
-winit = { path = "patches/winit" }
