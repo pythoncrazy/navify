@@ -54,6 +54,7 @@ pub struct Surface {
     frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
     x11: bool,
+    wayland: bool,
     size: (u32, u32),
     resize: ResizeState,
 }
@@ -94,9 +95,16 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let x11 = window.window_handle().is_ok_and(|handle| {
-            matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
-        });
+        let (x11, wayland) = window
+            .window_handle()
+            .map(|handle| {
+                let raw = handle.as_raw();
+                (
+                    matches!(raw, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)),
+                    matches!(raw, RawWindowHandle::Wayland(_)),
+                )
+            })
+            .unwrap_or((false, false));
         let window = softbuffer::Surface::new(&self.context, Box::new(window) as _).ok();
 
         let mut surface = Surface {
@@ -104,6 +112,7 @@ impl crate::graphics::Compositor for Compositor {
             frames: VecDeque::new(),
             max_age: 0,
             x11,
+            wayland,
             size: (0, 0),
             resize: ResizeState::default(),
         };
@@ -207,8 +216,8 @@ impl crate::graphics::Compositor for Compositor {
         } else {
             physical(damage)
         };
-        let rects: Vec<_> = if surface.x11 {
-            Vec::new()
+        let rects = if surface.x11 {
+            None
         } else {
             let shown = match surface.frames.front() {
                 _ if age == 1 => draw_damage.clone(),
@@ -217,17 +226,7 @@ impl crate::graphics::Compositor for Compositor {
                 }
                 _ => physical(vec![(bounds, current.len())]),
             };
-            shown
-                .iter()
-                .filter_map(|r| {
-                    Some(softbuffer::Rect {
-                        x: r.x as u32,
-                        y: r.y as u32,
-                        width: NonZeroU32::new(r.width as u32)?,
-                        height: NonZeroU32::new(r.height as u32)?,
-                    })
-                })
-                .collect()
+            damage_rects(&shown, physical_size)
         };
         let layers = match last.filter(|_| draw_damage.is_empty()) {
             Some(last) => last.clone(),
@@ -250,10 +249,12 @@ impl crate::graphics::Compositor for Compositor {
         }
         surface.frames.push_front((background_color, scale, layers));
 
-        on_pre_present();
-        let shown = match surface.x11 || rects.is_empty() {
-            true => buffer.present(),
-            false => buffer.present_with_damage(&rects),
+        if !surface.wayland {
+            on_pre_present();
+        }
+        let shown = match rects.as_deref() {
+            Some(rects) if !rects.is_empty() => buffer.present_with_damage(rects),
+            _ => buffer.present(),
         };
         if shown.is_err() {
             surface.size = (0, 0);
@@ -271,6 +272,47 @@ impl crate::graphics::Compositor for Compositor {
     ) -> Vec<u8> {
         screenshot(renderer, viewport, background_color)
     }
+}
+
+pub(crate) fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<softbuffer::Rect>> {
+    let max_w = f64::from(i32::try_from(size.width).ok()?);
+    let max_h = f64::from(i32::try_from(size.height).ok()?);
+    let mut rects = Vec::with_capacity(shown.len());
+    for r in shown {
+        if !(r.x.is_finite()
+            && r.y.is_finite()
+            && r.width.is_finite()
+            && r.height.is_finite()
+            && r.width >= 0.0
+            && r.height >= 0.0)
+        {
+            return None;
+        }
+        let x0 = f64::from(r.x).floor().clamp(0.0, max_w) as u32;
+        let y0 = f64::from(r.y).floor().clamp(0.0, max_h) as u32;
+        let x1 = (f64::from(r.x) + f64::from(r.width)).ceil().clamp(0.0, max_w) as u32;
+        let y1 = (f64::from(r.y) + f64::from(r.height)).ceil().clamp(0.0, max_h) as u32;
+        let (Some(width), Some(height)) = (
+            NonZeroU32::new(x1.saturating_sub(x0)),
+            NonZeroU32::new(y1.saturating_sub(y0)),
+        ) else {
+            continue;
+        };
+        if i32::try_from(x0).is_err()
+            || i32::try_from(y0).is_err()
+            || i32::try_from(width.get()).is_err()
+            || i32::try_from(height.get()).is_err()
+        {
+            return None;
+        }
+        rects.push(softbuffer::Rect {
+            x: x0,
+            y: y0,
+            width,
+            height,
+        });
+    }
+    Some(rects)
 }
 
 fn whole(size: Size<u32>) -> Rectangle {

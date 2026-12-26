@@ -111,6 +111,11 @@ class Library(BaseHTTPRequestHandler):
         self.query = {k: v[0] for k, v in self.args.items()}
         self.key = self.query.get("id", self.query.get("query", self.query.get("artist")))
         requests.append((method, self.key))
+        if self.url.path == "/auth/login":
+            body = json.dumps(dict(subsonicSalt="s", subsonicToken="t", token="jwt")).encode()
+            self.start(200, {"Content-Type": "application/json", "Content-Length": len(body)})
+            self.wfile.write(body)
+            return
         if self.url.path.startswith("/api/"):
             answer = self.native(method)
         else:
@@ -133,7 +138,7 @@ class Library(BaseHTTPRequestHandler):
             self.start(200, {**headers, "Content-Type": kind, "Content-Length": len(body)})
             self.wfile.write(body)
         except DISCONNECTED:
-            quiet = self.server.case in ("expired", "native")
+            quiet = self.server.case in ("expired", "native", "wayland")
             if not quiet and (not self.delayed or self.server.case not in ("clear", "move")):
                 raise
         finally:
@@ -160,6 +165,9 @@ class Library(BaseHTTPRequestHandler):
         if method == "album" and "starred" not in self.query:
             return [dict(id=f"recent{i}", name=f"Album {i}") for i in range(12)]
         return []
+
+    def ping(self):
+        return dict(type="navidrome", openSubsonic=True) if self.server.case == "wayland" else {}
 
     def getOpenSubsonicExtensions(self):
         return {"openSubsonicExtensions": [dict(name=k, versions=[1]) for k in extensions]}
@@ -1454,11 +1462,97 @@ def prepare(case):
     return steps
 
 
+def run_wayland(binary):
+    global app, bus
+    DBusGMainLoop(set_as_default=True)
+    ThreadingHTTPServer.request_queue_size = 128
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Library) as srv:
+        srv.case = "wayland"
+        srv.queue = dict(entry=[])
+        lists["mix"] = dict(name="Mix", public=False)
+        for gate in (refresh, complete, restore):
+            gate.set()
+        thread = threading.Thread(target=srv.serve_forever)
+        thread.start()
+        runtime = Path(tmp) / "run"
+        runtime.mkdir(mode=0o700)
+        sock = runtime / "navify-wl"
+        drop = ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WINIT_UNIX_BACKEND")
+        wenv = {k: v for k, v in os.environ.items() if k not in drop}
+        wenv["XDG_RUNTIME_DIR"] = str(runtime)
+        cmd = ["weston", "--backend=headless-backend.so", "--socket=navify-wl",
+               "--idle-time=0", "--no-config", "--width=1280", "--height=800"]
+        with tempfile.TemporaryFile() as wlog, sp.Popen(cmd, env=wenv, stdout=wlog, stderr=wlog) as weston:
+            try:
+                until = time.monotonic() + 10
+                while not sock.exists():
+                    assert weston.poll() is None and time.monotonic() < until, "weston did not create socket"
+                    time.sleep(0.05)
+                time.sleep(0.1)
+                env = {k: v for k, v in wenv.items()
+                       if not k.startswith(("NAVIFY", "NAVIDROME")) and k not in ("ICED_BACKEND", "WGPU_BACKEND")}
+                env.update(
+                    WAYLAND_DISPLAY="navify-wl",
+                    XDG_CONFIG_HOME=tmp,
+                    XDG_CACHE_HOME=tmp,
+                    XDG_DATA_HOME=tmp,
+                    ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"),
+                    NAVIFY_URL=f"http://127.0.0.1:{srv.server_port}",
+                    NAVIFY_USER="test",
+                    NAVIFY_PASS="pass",
+                )
+                bus = dbus.SessionBus()
+                with tempfile.TemporaryFile() as log, sp.Popen([binary], env=env, stderr=log) as app:
+                    try:
+                        for method in ("ping", "login", "album", "getStarred2", "getArtists", "search3"):
+                            wait(None, method)
+                        wait("recent0")
+                        wait_for(lambda: requests.count(("getCoverArt", "grid30")) >= 1,
+                                 lambda: requests[-12:], 15)
+                        time.sleep(0.5)
+                        ticks = lambda: sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
+                        start = ticks()
+                        time.sleep(1)
+                        assert ticks() - start <= 1, f"idle Wayland CPU ticks: {ticks() - start}"
+                        media_player().Quit(dbus_interface="org.mpris.MediaPlayer2")
+                        assert app.wait(timeout=10) == 0, f"exit code {app.returncode}"
+                    except BaseException:
+                        log.seek(0)
+                        print(log.read().decode(errors="replace")[-3000:], file=sys.stderr)
+                        raise
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
+                            app.wait()
+                    log.seek(0)
+                    errors = log.read().decode(errors="replace")
+                    assert not errors, f"unexpected stderr: {errors}"
+            except BaseException:
+                wlog.seek(0)
+                print(wlog.read().decode(errors="replace")[-3000:], file=sys.stderr)
+                raise
+            finally:
+                weston.terminate()
+                try:
+                    weston.wait(timeout=5)
+                except sp.TimeoutExpired:
+                    weston.kill()
+                    weston.wait()
+                srv.shutdown()
+                thread.join()
+
+
 if len(sys.argv) == 2:
     os.environ.pop("WAYLAND_DISPLAY", None)
     os.environ.pop("WAYLAND_SOCKET", None)
     os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
               "-screen 0 1440x900x24", sys.executable, __file__, sys.argv[1], "xvfb"])
+if len(sys.argv) == 3 and sys.argv[2] == "--wayland":
+    os.execvp("dbus-run-session", ["dbus-run-session", "--",
+              sys.executable, __file__, sys.argv[1], "wayland"])
+if len(sys.argv) == 3 and sys.argv[2] == "wayland":
+    run_wayland(sys.argv[1])
+    sys.exit(0)
 if len(sys.argv) != 3 or sys.argv[2] != "xvfb":
     sys.exit(__doc__)
 
