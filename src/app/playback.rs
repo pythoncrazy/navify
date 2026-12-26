@@ -1,3 +1,4 @@
+use crate::config::Bound;
 use navify_audio::{Event, Player, Track};
 
 use super::*;
@@ -20,19 +21,14 @@ impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (s, r) = (&self.cfg.settings, &song.rg);
         let pos = |v: Option<f32>| v.filter(|&v| v > 0.0);
+        let (g1, g2) = (r.track_gain(), r.album_gain());
+        let (p1, p2) = (pos(r.track_peak()), pos(r.album_peak()));
         let (db, pk) = match s.replaygain.as_str() {
-            "track" => (
-                r.track_gain().or(r.album_gain()),
-                pos(r.track_peak()).or(pos(r.album_peak())),
-            ),
-            "album" => (
-                r.album_gain().or(r.track_gain()),
-                pos(r.album_peak()).or(pos(r.track_peak())),
-            ),
+            "track" => (g1.or(g2), p1.or(p2)),
+            "album" => (g2.or(g1), p2.or(p1)),
             _ => return 1.0,
         };
-        let total = db.unwrap_or(s.fallback_db) + s.preamp_db;
-        let db = either(total.is_finite(), total, 0.0).clamp(-30.0, 30.0);
+        let db = (-30.0..=30.0).fit(db.unwrap_or(s.fallback_db) + s.preamp_db, 0.0);
         let gain = 10f32.powf(db / 20.0);
         let peak = pk.unwrap_or(1.0).max(1e-3);
         gain.min(either(s.rg_clip, 1.0 / peak, f32::MAX))
@@ -242,11 +238,7 @@ impl App {
     pub(crate) fn seek(&mut self, position: f32) -> Effect {
         let song = self.current_song()?;
         (song.url.is_empty() && song.duration > 0.0).then_some(())?;
-        let position = if position.is_finite() {
-            position.clamp(0.0, song.duration)
-        } else {
-            0.0
-        };
+        let position = (0.0..=song.duration).fit(position, 0.0);
         let restarts = position < 5.0 && self.pos() > 10.0;
         (self.position, self.lyric, self.os.moved) = (position, true, true);
         self.player.iter().for_each(|p| p.seek(position));
@@ -285,7 +277,7 @@ impl App {
         batch![note, wait.map(|s| later(s, stop))]
     }
 
-    pub(crate) fn warm_current(&self, _device: bool) {
+    pub(crate) fn warm_current(&self) {
         let Some((player, song)) = self.player.as_ref().zip(self.current_song()) else {
             return;
         };

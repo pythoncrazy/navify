@@ -65,9 +65,7 @@ mod platform {
                 true
             },
         )?;
-        if let Some(values) = settings(conn, SPACE)
-            && let Some(scheme) = values.get(KEY).and_then(|v| v.0.as_u64())
-        {
+        if let Some(scheme) = settings(conn, SPACE).and_then(|v| v.get(KEY)?.0.as_u64()) {
             apply(scheme == 1);
         }
         Ok(())
@@ -83,7 +81,7 @@ mod platform {
         ]
         .into_iter()
         .filter_map(|(name, key)| {
-            let Variant(v) = values.remove(key)?;
+            let v = values.remove(key)?.0;
             let s = v.as_str().map(String::from);
             Some((name, s.or_else(|| v.as_i64().map(|n| n.to_string()))?))
         })

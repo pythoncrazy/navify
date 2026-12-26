@@ -417,7 +417,7 @@ impl App {
                     let (at, order) = found.unwrap_or_else(|| (0, shuffle(0..n, index)));
                     (a.queue.index, a.queue.shuffle) = (at, Some(order));
                 }
-                a.warm_current(false);
+                a.warm_current();
             }
             Some(a.about())
         })

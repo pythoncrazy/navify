@@ -464,12 +464,8 @@ pub(crate) fn top_bar(app: &App) -> El<'_> {
     let width = (vw - 246.0).min(WIDTH).floor().max(0.0);
     let show_browse = width >= 140.0;
     let show_clear = !empty && width >= 96.0;
-    let right_pad = match (show_browse, show_clear) {
-        (true, false) => 64.0,
-        (true, true) => 88.0,
-        (false, false) => 12.0,
-        (false, true) => 40.0,
-    };
+    let right_pad =
+        either(show_browse, 64.0, 12.0) + either(show_clear, either(show_browse, 24.0, 28.0), 0.0);
     let pad = Padding::new(13.0).left(12.0).right(right_pad);
     let field = big_search(&app.search.text, "search", 0).style(style);
     let field = field.on_submit(task(|a| a.search(a.search.text.clone())));
@@ -577,11 +573,8 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
     let menu = app.menu.as_ref().map(|menu| menu_layer(app, menu));
     let toast = app.toast.as_ref().map(|(_, message)| {
         let parts = message.split(['\n', '\r']).map(str::trim);
-        let text = parts
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let msg = container(txt(text, 14.0).color(BG)).padding([12, 16]);
+        let text: Vec<_> = parts.filter(|s| !s.is_empty()).collect();
+        let msg = container(txt(text.join(" "), 14.0).color(BG)).padding([12, 16]);
         let toast = container(msg.style(fill(TEXT, 8.0))).center_x(Fill);
         let pad = Padding::new(16.0).top(0).bottom(PLAYER_BAR + 16.0);
         toast.align_bottom(Fill).padding(pad).into()

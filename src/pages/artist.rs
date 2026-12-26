@@ -56,7 +56,7 @@ impl<'a> Discography<'a> {
             let mut order = catalog::range(albums.len());
             order.retain(|&i| group == "all" || release_kind(&albums[i as usize]).1 == group);
             if by_name {
-                order = catalog::by_text(albums, order, |a| (&a.name, true));
+                order = catalog::by_text_at(order, |i| (&albums[i].name, true));
             }
             if reverse {
                 order.reverse();
@@ -142,7 +142,7 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let key = &format!("album:{}", album.id);
         let current = is_current(app, key);
         let play = icon(play_icon(app, current), 14.0).color(BG).center();
-        let style = theme::btn([TEXT; 3], [BG; 3], 16.0);
+        let style = theme::solid([TEXT; 3], BG);
         let play = square(play, 32.0, style, play_message(current, key));
         let heart = container(star_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
         let tools = across![16; play, heart, container(dots(key.clone())).width(24)];

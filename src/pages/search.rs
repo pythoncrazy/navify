@@ -1,5 +1,5 @@
 use super::*;
-use std::{any::Any, cell::RefCell, sync::Weak};
+use crate::app::AnyWeak;
 
 const KINDS: [&str; 4] = ["Artist", "Album", "Song", "Playlist"];
 const ROUTES: [&str; 4] = ["artist", "album", "", "playlist"];
@@ -29,34 +29,24 @@ fn all_albums(app: &App) -> impl Iterator<Item = &Album> {
     home.chain(saved).chain(all).flatten()
 }
 
-type AnyWeak = Weak<dyn Any + Send + Sync>;
-type GenreCovers = Arc<[Option<Arc<str>>]>;
+type GenreCovers = Arc<Vec<Option<Arc<str>>>>;
 
 pub(crate) fn genre_covers(app: &App, genres: &[Genre]) -> GenreCovers {
-    let key: [Option<AnyWeak>; 4] = [
-        app.page("genres").map(Arc::downgrade),
+    let key: [Option<AnyWeak>; 3] = [
         app.page("home").map(Arc::downgrade),
         app.page("lib").map(Arc::downgrade),
         app.catalog
             .as_ref()
             .map(|c| Arc::downgrade(&c.data) as AnyWeak),
     ];
-    thread_local! {
-        static CACHE: RefCell<Option<([Option<AnyWeak>; 4], GenreCovers)>> =
-            const { RefCell::new(None) };
-    }
-    CACHE.with(|slot| {
-        let mut saved = slot.borrow_mut();
-        let same = |(a, b): (&Option<AnyWeak>, &Option<AnyWeak>)| match (a, b) {
+    let same = |old: &[Option<AnyWeak>; 3]| {
+        old.iter().zip(&key).all(|(a, b)| match (a, b) {
             (Some(a), Some(b)) => a.ptr_eq(b),
             (None, None) => true,
             _ => false,
-        };
-        if let Some((old, covers)) = saved.as_ref()
-            && old.iter().zip(&key).all(same)
-        {
-            return covers.clone();
-        }
+        })
+    };
+    let build = || {
         let mut need = hashbrown::HashMap::<String, Vec<usize>>::with_capacity(genres.len());
         for (i, g) in genres.iter().enumerate() {
             need.entry(g.name.to_lowercase()).or_default().push(i);
@@ -79,10 +69,12 @@ pub(crate) fn genre_covers(app: &App, genres: &[Genre]) -> GenreCovers {
                 }
             }
         }
-        let covers: GenreCovers = covers.into();
-        *saved = Some((key, covers.clone()));
-        covers
-    })
+        (key.clone(), covers)
+    };
+    match app.page("genres") {
+        Some(page) => App::page_index(page, &app.pages.genre_covers, same, build),
+        None => Arc::new(build().1),
+    }
 }
 
 #[cfg(test)]
@@ -174,29 +166,27 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
             let width = (room / columns as f32 - 24.0).floor();
             let height = (width * 0.5625).round();
             let covers = genre_covers(app, genres);
-            grid(
-                app,
-                genres.len(),
-                Some((columns, height + 24.0, 104.0)),
-                |n| {
-                    let (name, size) = (&genres[n].name, (width * 0.45).round());
-                    let label = bold(name, 24.0).wrapping(text::Wrapping::WordOrGlyph);
-                    let label = container(label)
-                        .max_height((height - 32.0).max(0.0))
-                        .clip(true);
-                    let style = theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0);
-                    let pad = Padding::new(16.0).right(size + 8.0);
-                    let tile = press(label, pad, style, go("genre", name))
-                        .width(width)
-                        .height(height);
-                    let art = covers[n].as_deref();
-                    let tile = match art.and_then(|id| app.image(id, app.bucket(size))) {
-                        Some(art) => wrap(tile, Mode::Turned(art, size)),
-                        None => tile.into(),
-                    };
-                    container(tile).padding(12).into()
-                },
-            )
+            let layout = Some((columns, height + 24.0, 104.0));
+            grid(app, genres.len(), layout, |n| {
+                let (name, size) = (&genres[n].name, (width * 0.45).round());
+                let label = bold(name, 24.0).wrapping(text::Wrapping::WordOrGlyph);
+                let label = container(label)
+                    .max_height((height - 32.0).max(0.0))
+                    .clip(true);
+                let style = theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0);
+                let pad = Padding::new(16.0).right(size + 8.0);
+                let tile = press(label, pad, style, go("genre", name))
+                    .width(width)
+                    .height(height);
+                let art = covers[n]
+                    .as_deref()
+                    .and_then(|id| app.image(id, app.bucket(size)));
+                let tile = match art {
+                    Some(art) => wrap(tile, Mode::Turned(art, size)),
+                    None => tile.into(),
+                };
+                container(tile).padding(12).into()
+            })
         };
         let pad = Padding::new(PAD).top(67).bottom(8);
         let title = container(bold("Browse all", 24.0)).padding(pad);
@@ -257,9 +247,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
                 let at = |y: f32| tops.partition_point(|&top| top < y);
                 let mut first = at(offset).saturating_sub(4);
                 let mut end = (at(offset + view) + 3).min(count);
-                if app.selection.is_in(words)
-                    && let Some((_, row)) = &app.selection.at
-                {
+                if let Some((_, row)) = app.selection.at.as_ref().filter(|(k, _)| k == words) {
                     let row = (*row).min(count - 1);
                     (first, end) = (first.min(row), end.max(row + 1));
                 }

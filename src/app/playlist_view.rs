@@ -107,21 +107,14 @@ impl App {
             let (key, down) = (crate::pages::SORT_KEY, crate::pages::SORT_DOWN);
             let same_key = same_page && (old_sort & key) == (self.playlist_sort & key);
             let flipped = (old_sort & down) != (self.playlist_sort & down);
-            if same_key && query == old_query {
-                let mut rows = old_rows
-                    .as_deref()
-                    .map_or_else(|| range(songs.len()), Vec::clone);
-                if flipped {
-                    rows.reverse();
-                }
-                return Some(Arc::new(rows));
-            }
-            let mut rows = if !query.is_empty() {
-                let index = folded.get_or_insert_with(|| Folded::new(songs));
-                if same_key
-                    && query.contains(&old_query)
-                    && let Some(prev) = old_rows.as_deref()
-                {
+            let narrow = !query.is_empty() && query.contains(&old_query);
+            if same_key && (query == old_query || narrow && old_rows.is_some()) {
+                let mut rows = if query == old_query {
+                    old_rows
+                        .as_deref()
+                        .map_or_else(|| range(songs.len()), Vec::clone)
+                } else {
+                    let index = folded.get_or_insert_with(|| Folded::new(songs));
                     let finder = memchr::memmem::Finder::new(query.as_str());
                     let hit = |&i: &u32| {
                         let i = i as usize;
@@ -130,21 +123,25 @@ impl App {
                             .find(&index.text[start..index.ends[i] as usize])
                             .is_some()
                     };
-                    let mut rows: Vec<u32> = prev.iter().copied().filter(hit).collect();
-                    if flipped {
-                        rows.reverse();
-                    }
-                    return Some(Arc::new(rows));
+                    let prev = old_rows.as_deref().expect("checked");
+                    prev.iter().copied().filter(hit).collect()
+                };
+                if flipped {
+                    rows.reverse();
                 }
-                index.find(&query)
-            } else {
-                range(songs.len())
+                return Some(Arc::new(rows));
+            }
+            let mut rows = match query.is_empty() {
+                true => range(songs.len()),
+                false => folded
+                    .get_or_insert_with(|| Folded::new(songs))
+                    .find(&query),
             };
             let song = |i: u32| &songs[i as usize];
             match usize::from(self.playlist_sort & key) {
-                1 => rows = catalog::by_text(songs, rows, |s| (&s.title, false)),
-                2 => rows = catalog::by_text(songs, rows, |s| (&s.artist, true)),
-                3 => rows = catalog::by_text(songs, rows, |s| (&s.album, true)),
+                1 => rows = catalog::by_text_at(rows, |i| (&songs[i].title, false)),
+                2 => rows = catalog::by_text_at(rows, |i| (&songs[i].artist, true)),
+                3 => rows = catalog::by_text_at(rows, |i| (&songs[i].album, true)),
                 4 => rows.sort_by_cached_key(|&i| &*song(i).created),
                 5 => rows.sort_by_cached_key(|&i| song(i).year),
                 6 => rows.sort_by_cached_key(|&i| (song(i).duration * 1000.0) as u32),

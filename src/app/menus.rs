@@ -50,18 +50,6 @@ impl App {
         }
         Task::none()
     }
-    pub(super) fn close_layer(&mut self) -> Effect {
-        if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
-            if self.full {
-                return self.set_full(false);
-            }
-            self.selection.clear();
-            (self.search.page, self.search.library, self.search.songs) = (None, None, None);
-        }
-        (self.menu, self.modal, self.recording) = (None, None, None);
-        (self.held_message, self.search.quick) = (None, None);
-        None
-    }
     pub(crate) fn library_menu(&mut self, route: String) -> Effect {
         let kind = match route.split_once(':')? {
             ("playlist", id) => MenuKind::Playlist(self.playlist(id)?.clone()),

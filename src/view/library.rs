@@ -37,12 +37,11 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
         if !find.is_empty() {
             order.retain(|&i| crate::api::fold(row(i).1).contains(find));
         }
-        if sort > 0 {
-            let rows: Vec<_> = (0..end).map(|i| lib_row(lib, i)).collect();
-            order = catalog::by_text(&rows, order, |r| (r.1, r.2 != "playlist"));
-            if sort == 2 {
-                order = catalog::by_text(&rows, order, |r| (r.4, r.2 != "playlist"));
-            }
+        for by_creator in (0..sort).map(|s| s == 1) {
+            order = catalog::by_text_at(order, |i| {
+                let r = lib_row(lib, i);
+                (either(by_creator, r.4, r.1), r.2 != "playlist")
+            });
         }
         if !pins.is_empty() {
             order.sort_by_cached_key(|&i| {
@@ -139,7 +138,7 @@ fn lib_item<'a>(
 fn lib_head(app: &App) -> El<'_> {
     let glyph = either(app.menu_is(&MenuKind::Create), icon::X, icon::PLUS);
     let plus = icon(glyph, 16.0).color(SUB);
-    let style = theme::btn([ELEVATED, CHIP, CHIP], [TEXT; 3], 500.0);
+    let style = theme::solid([ELEVATED, CHIP, CHIP], TEXT);
     let create = with(App::open_menu, MenuKind::Create);
     let collapse = act(App::lib_collapse);
     if app.library_is_narrow() {

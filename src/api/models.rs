@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::pool::{empty_artists, empty_str, pooled, shared_list};
+use super::pool::{empty_artists, empty_str, pooled};
 
 pub type Id = Arc<str>;
 
@@ -56,19 +56,6 @@ impl Rg {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct RgWire {
-    #[serde(alias = "rgTrackGain", skip_serializing_if = "Option::is_none")]
-    track_gain: Option<f32>,
-    #[serde(alias = "rgAlbumGain", skip_serializing_if = "Option::is_none")]
-    album_gain: Option<f32>,
-    #[serde(alias = "rgTrackPeak", skip_serializing_if = "Option::is_none")]
-    track_peak: Option<f32>,
-    #[serde(alias = "rgAlbumPeak", skip_serializing_if = "Option::is_none")]
-    album_peak: Option<f32>,
-}
-
 impl From<Rg> for RgWire {
     fn from(r: Rg) -> Self {
         let [track_gain, album_gain, track_peak, album_peak] = r.get();
@@ -92,34 +79,13 @@ trait Zero {
     fn is_zero(&self) -> bool;
 }
 
-impl Zero for Arc<str> {
-    fn zero() -> Self {
-        empty_str()
-    }
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-}
-
-impl Zero for Arc<[Artist]> {
-    fn zero() -> Self {
-        empty_artists()
-    }
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-}
-
-impl<T> Zero for Vec<T> {
-    fn zero() -> Self {
-        Vec::new()
-    }
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-}
-
-macro_rules! std_zero {
+macro_rules! zero {
+    ($($t:ty $([$g:ident])? => $z:expr, $e:expr;)+) => {
+        $(impl$(<$g>)? Zero for $t {
+            fn zero() -> Self { $z }
+            fn is_zero(&self) -> bool { ($e)(self) }
+        })+
+    };
     ($($t:ty),+) => {
         $(impl Zero for $t {
             fn zero() -> Self { Self::default() }
@@ -127,20 +93,27 @@ macro_rules! std_zero {
         })+
     };
 }
-std_zero!(u8, u32, i64, f32, bool, Box<str>, String, Value, Rg);
+
+zero! {
+    Arc<str> => empty_str(), |s: &Self| s.is_empty();
+    Arc<[Artist]> => empty_artists(), |s: &Self| s.is_empty();
+    Option<f32> => None, Option::is_none;
+    Vec<T> [T] => Vec::new(), Vec::is_empty;
+}
+zero!(u8, u32, i64, f32, bool, Box<str>, String, Value, Rg);
 
 macro_rules! models {
-    ($($(#[$meta:meta])* pub struct $name:ident $(($de:ident))? {
-        $(pub $field:ident: $kind:ty $([$attr:meta])? $(=> $read:literal)?,)*
+    ($($(#[$meta:meta])* $vis:vis struct $name:ident $(($de:ident))? {
+        $($fvis:vis $field:ident: $kind:ty $([$attr:meta])? $(=> $read:literal)?,)*
     })*) => {
         $(#[derive(Clone, Debug, Serialize)]
         $(#[derive($de)] #[serde(default)])?
         $(#[$meta])*
         #[serde(rename_all = "camelCase")]
-        pub struct $name {
+        $vis struct $name {
             $($(#[serde($attr)])? $(#[serde(deserialize_with = $read)])?
             #[serde(skip_serializing_if = "Zero::is_zero")]
-            pub $field: $kind,)*
+            $fvis $field: $kind,)*
         }
         impl Default for $name {
             fn default() -> Self {
@@ -151,6 +124,12 @@ macro_rules! models {
 }
 
 models! {
+    struct RgWire(Deserialize) {
+        track_gain: Option<f32> [alias = "rgTrackGain"],
+        album_gain: Option<f32> [alias = "rgAlbumGain"],
+        track_peak: Option<f32> [alias = "rgTrackPeak"],
+        album_peak: Option<f32> [alias = "rgAlbumPeak"],
+    }
     #[derive(PartialEq)]
     pub struct Genre(Deserialize) {
         pub name: String [alias = "value"],
@@ -168,26 +147,26 @@ models! {
         pub music_brainz_id: String,
     }
 
-    pub struct Album(Deserialize) {
-        pub id: Id => "pooled",
-        pub name: Arc<str> => "pooled",
-        pub artist: Arc<str> [alias = "albumArtist"] => "pooled",
-        pub artist_id: Id [alias = "albumArtistId"] => "pooled",
-        pub year: u32 [alias = "maxYear"],
+    pub struct Album {
+        pub id: Id,
+        pub name: Arc<str>,
+        pub artist: Arc<str>,
+        pub artist_id: Id,
+        pub year: u32,
         pub song_count: u32,
         pub duration: f32,
         pub play_count: u32,
         pub starred: bool,
-        pub cover: Arc<str> => "pooled",
-        pub compilation: bool [alias = "isCompilation"],
+        pub cover: Arc<str>,
+        pub compilation: bool,
         pub release_types: Vec<String>,
-        pub release_date: Arc<str> => "pooled",
-        pub created: Arc<str> [alias = "createdAt"] => "pooled",
-        pub genre: Arc<str> => "pooled",
+        pub release_date: Arc<str>,
+        pub created: Arc<str>,
+        pub genre: Arc<str>,
         pub genres: Vec<Genre>,
         pub labels: Vec<String>,
-        pub artists: Arc<[Artist]> => "shared_list",
-        pub album_artists: Arc<[Artist]> => "shared_list",
+        pub artists: Arc<[Artist]>,
+        pub album_artists: Arc<[Artist]>,
     }
 
     pub struct Song {
@@ -220,14 +199,14 @@ models! {
 
     #[derive(PartialEq)]
     pub struct Playlist(Deserialize) {
-        pub id: Id,
+        pub id: Id => "pooled",
         pub name: String,
         pub comment: String,
         pub owner: String [alias = "ownerName"],
         pub public: bool,
         pub song_count: u32,
         pub duration: f32,
-        pub cover: Arc<str>,
+        pub cover: Arc<str> => "pooled",
         pub changed: String [alias = "updatedAt"],
         pub rules: Value,
     }

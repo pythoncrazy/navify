@@ -170,10 +170,9 @@ pub fn track<'a>(
         plays.width(width).align_x(Right)
     };
     let second = (sw > 0.0).then(|| {
-        let second = match (is_popular, is_album) {
-            (true, _) => plays(sw).color(dim).into(),
-            (_, true) => plays(100.0).color(dim).into(),
-            _ => {
+        let second = match is_popular || is_album {
+            true => plays(either(is_popular, sw, 100.0)).color(dim).into(),
+            false => {
                 let open = go("album", &song.album_id);
                 theme::ulink(&*song.album, sw, 14.0, Normal, dim, open)
             }

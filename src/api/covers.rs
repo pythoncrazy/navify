@@ -122,13 +122,7 @@ pub(crate) fn cover_name(key: &str, size: u32) -> String {
     if id.len() > 160 {
         return format!("h_{:x}-{size}", md5::compute(id));
     }
-    let bad = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                ':' | '/' | '\\' | '#' | '?' | '*' | '"' | '<' | '>' | '|'
-            )
-    };
+    let bad = |c: char| c.is_control() || ":/\\#?*\"<>|".contains(c);
     format!("{}-{size}", id.replace(bad, "_"))
 }
 
