@@ -19,16 +19,15 @@ pub(super) struct Listening {
 impl App {
     pub fn gain(&self, song: &Song) -> f32 {
         let (s, r) = (&self.cfg.settings, &song.rg);
-        let fin = |v: Option<f32>| v.filter(|v| v.is_finite());
-        let pos = |v: Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0);
+        let pos = |v: Option<f32>| v.filter(|&v| v > 0.0);
         let (db, pk) = match s.replaygain.as_str() {
             "track" => (
-                fin(r.track_gain).or(fin(r.album_gain)),
-                pos(r.track_peak).or(pos(r.album_peak)),
+                r.track_gain().or(r.album_gain()),
+                pos(r.track_peak()).or(pos(r.album_peak())),
             ),
             "album" => (
-                fin(r.album_gain).or(fin(r.track_gain)),
-                pos(r.album_peak).or(pos(r.track_peak)),
+                r.album_gain().or(r.track_gain()),
+                pos(r.album_peak()).or(pos(r.track_peak())),
             ),
             _ => return 1.0,
         };

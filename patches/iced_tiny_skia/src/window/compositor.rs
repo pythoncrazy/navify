@@ -13,6 +13,36 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RESIZE_WINDOW: Duration = Duration::from_millis(250);
+const FAST_WINDOW: Duration = Duration::from_millis(140);
+
+#[derive(Default)]
+pub(crate) struct ResizeState {
+    last: Option<Instant>,
+    until: Option<Instant>,
+    draft: bool,
+}
+
+impl ResizeState {
+    pub(crate) fn on_resize(&mut self, now: Instant) {
+        let live = self
+            .last
+            .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WINDOW);
+        self.until = live.then(|| now + FAST_WINDOW);
+        self.last = Some(now);
+    }
+
+    pub(crate) fn begin_present(&mut self, now: Instant) -> (bool, bool) {
+        if self.until.is_some_and(|until| now < until) {
+            return (true, false);
+        }
+        self.until = None;
+        (false, std::mem::take(&mut self.draft))
+    }
+
+    pub(crate) fn mark_draft(&mut self) {
+        self.draft = true;
+    }
+}
 
 pub struct Compositor {
     context: softbuffer::Context<Box<dyn compositor::Display>>,
@@ -25,9 +55,7 @@ pub struct Surface {
     max_age: u8,
     x11: bool,
     size: (u32, u32),
-    last_resize: Option<Instant>,
-    resizing: bool,
-    draft: bool,
+    resize: ResizeState,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -78,9 +106,7 @@ impl crate::graphics::Compositor for Compositor {
             max_age: 0,
             x11,
             size: (0, 0),
-            last_resize: None,
-            resizing: false,
-            draft: false,
+            resize: ResizeState::default(),
         };
 
         if width > 0 && height > 0 {
@@ -94,11 +120,7 @@ impl crate::graphics::Compositor for Compositor {
         if surface.size == (width, height) {
             return;
         }
-        let now = Instant::now();
-        surface.resizing = surface
-            .last_resize
-            .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WINDOW);
-        surface.last_resize = Some(now);
+        surface.resize.on_resize(Instant::now());
         surface.size = (width, height);
         surface
             .window
@@ -128,8 +150,8 @@ impl crate::graphics::Compositor for Compositor {
     ) -> Result<(), compositor::SurfaceError> {
         let physical_size = viewport.physical_size();
 
-        let fast = std::mem::take(&mut surface.resizing);
-        if !fast && std::mem::take(&mut surface.draft) {
+        let (fast, invalidate) = surface.resize.begin_present(Instant::now());
+        if invalidate {
             surface.frames.clear();
         }
 
@@ -199,7 +221,7 @@ impl crate::graphics::Compositor for Compositor {
             .expect("valid frame dimensions");
 
             if renderer.draw(&mut frame, viewport, &draw_damage, background_color, fast) {
-                surface.draft = true;
+                surface.resize.mark_draft();
             }
         }
 

@@ -870,3 +870,197 @@ fn a_turned_cover_rounds_its_rotated_corners_and_preserves_partial_redraws() {
     let hi_center = (center.y as usize * 2) * 280 + (center.x as usize * 2);
     assert_ne!(scaled.pixels()[hi_center], bg, "2x rotated center is cover");
 }
+
+#[test]
+fn a_partially_clipped_round_cover_decodes_once_and_matches_full_redraw() {
+    let mut rgba = vec![0u8; 96 * 96 * 4];
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 96, i / 96);
+        pixel.copy_from_slice(&[((x * 5) % 256) as u8, ((y * 3) % 256) as u8, 160, 255]);
+    }
+    let handle = crate::core::image::Handle::from_rgba(96, 96, rgba);
+    let bg_color = tiny_skia::Color::from_rgba8(18, 18, 18, 255);
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(80.0, 120.0));
+    let edge_bounds = Rectangle::new(Point::new(16.0, 50.0), Size::new(48.0, 48.0));
+    let edge_clip = Rectangle::new(Point::new(16.0, 50.0), Size::new(48.0, 20.0));
+    let full_bounds = Rectangle::new(Point::new(16.0, 16.0), Size::new(48.0, 48.0));
+    let make = |bounds, clip_bounds| crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            border_radius: 24.0.into(),
+            ..crate::core::Image::new(handle.clone())
+        },
+        bounds,
+        clip_bounds,
+    };
+
+    let mut reference = crate::raster::Pipeline::default();
+    let mut full = Pixmap::new(80, 120).expect("full");
+    full.fill(bg_color);
+    let bg = full.pixels()[0];
+    let _ = reference.draw(
+        &make(edge_bounds, edge_bounds),
+        Transformation::IDENTITY,
+        &mut full.as_mut(),
+        screen,
+        false,
+    );
+
+    for (clip_bounds, draw_clip) in [
+        (edge_clip, screen),
+        (Rectangle::INFINITE, Rectangle::new(Point::ORIGIN, Size::new(80.0, 70.0))),
+    ] {
+        let mut pipeline = crate::raster::Pipeline::default();
+        let clipped_item = make(edge_bounds, clip_bounds);
+        let mut part = Pixmap::new(80, 120).expect("part");
+        part.fill(bg_color);
+        assert!(!pipeline.draw(&clipped_item, Transformation::IDENTITY, &mut part.as_mut(), draw_clip, false));
+        assert_eq!(pipeline.decodes(&handle), 1);
+        assert_eq!(pipeline.scaled_keys(&handle), vec![(48, 48, u32::MAX)]);
+        for (i, pixel) in part.pixels().iter().enumerate() {
+            let inside = edge_clip.contains(Point::new((i % 80) as f32, (i / 80) as f32));
+            let want = if inside { full.pixels()[i] } else { bg };
+            assert_eq!(*pixel, want, "clipped circle pixel {i}");
+        }
+
+        pipeline.trim_cache(std::iter::once(&clipped_item), false);
+        let shown = make(full_bounds, full_bounds);
+        let mut whole = Pixmap::new(80, 120).expect("whole");
+        whole.fill(bg_color);
+        assert!(!pipeline.draw(&shown, Transformation::IDENTITY, &mut whole.as_mut(), screen, false));
+        assert_eq!(pipeline.decodes(&handle), 1, "scrolling into view reuses cached circle");
+        assert_eq!(pipeline.scaled_keys(&handle), vec![(48, 48, u32::MAX)]);
+    }
+
+    let frac_bounds = Rectangle::new(Point::new(12.0, 12.0), Size::new(47.6, 47.6));
+    let frac_item = crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            border_radius: 23.8.into(),
+            ..crate::core::Image::new(handle.clone())
+        },
+        bounds: frac_bounds,
+        clip_bounds: frac_bounds,
+    };
+    let mut fpipe = crate::raster::Pipeline::default();
+    let mut fframe = Pixmap::new(80, 80).expect("fframe");
+    let _ = fpipe.draw(&frac_item, Transformation::IDENTITY, &mut fframe.as_mut(), screen, false);
+    assert_eq!(fpipe.decodes(&handle), 1);
+    assert_eq!(fpipe.scaled_keys(&handle), vec![(48, 48, u32::MAX)]);
+}
+
+#[test]
+fn live_resize_fast_window_survives_followup_redraw_and_settles_crisply() {
+    use std::time::{Duration, Instant};
+
+    let ms = Duration::from_millis;
+    let t0 = Instant::now();
+    let mut state = crate::window::compositor::ResizeState::default();
+    state.on_resize(t0);
+    assert_eq!(state.begin_present(t0 + ms(1)), (false, false));
+
+    let mut rgba = vec![0u8; 96 * 96 * 4];
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 96, i / 96);
+        pixel.copy_from_slice(&[((x * 7) % 256) as u8, ((y * 11) % 256) as u8, 120, 255]);
+    }
+    let upright_handle = crate::core::image::Handle::from_rgba(96, 96, rgba.clone());
+    let rotated_handle = crate::core::image::Handle::from_rgba(96, 96, rgba);
+    let screen = Rectangle::new(Point::ORIGIN, Size::new(140.0, 140.0));
+    let upright = |side: f32| crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            border_radius: 6.0.into(),
+            ..crate::core::Image::new(upright_handle.clone())
+        },
+        bounds: Rectangle::new(Point::new(8.0, 8.0), Size::new(side, side)),
+        clip_bounds: screen,
+    };
+    let rotated = |side: f32, radius: f32| crate::graphics::Image::Raster {
+        image: crate::core::Image {
+            rotation: crate::core::Radians(25f32.to_radians()),
+            border_radius: radius.into(),
+            ..crate::core::Image::new(rotated_handle.clone())
+        },
+        bounds: Rectangle::new(Point::new(28.0, 28.0), Size::new(side, side)),
+        clip_bounds: screen,
+    };
+
+    let mut pipeline = crate::raster::Pipeline::default();
+    let mut frame = Pixmap::new(140, 140).expect("frame");
+    assert!(!pipeline.draw(&upright(64.0), Transformation::IDENTITY, &mut frame.as_mut(), screen, false));
+    assert!(!pipeline.draw(&rotated(48.0, 4.0), Transformation::IDENTITY, &mut frame.as_mut(), screen, false));
+    pipeline.trim_cache([upright(64.0), rotated(48.0, 4.0)].iter(), false);
+    assert_eq!(pipeline.decodes(&upright_handle), 1);
+    assert_eq!(pipeline.decodes(&rotated_handle), 1);
+
+    let t1 = t0 + ms(16);
+    state.on_resize(t1);
+    let (fast, invalidate) = state.begin_present(t1 + ms(1));
+    assert_eq!((fast, invalidate), (true, false));
+    let u_item = upright(80.0);
+    let r_item = rotated(60.0, 6.0);
+    assert!(pipeline.draw(&u_item, Transformation::IDENTITY, &mut frame.as_mut(), screen, fast));
+    assert!(pipeline.draw(&r_item, Transformation::IDENTITY, &mut frame.as_mut(), screen, fast));
+    state.mark_draft();
+    pipeline.trim_cache([&u_item, &r_item].into_iter(), fast);
+
+    // Follow-up redraw ~5 ms later (set_size / show_covers) must remain fast.
+    let (fast, invalidate) = state.begin_present(t1 + ms(5));
+    assert_eq!((fast, invalidate), (true, false));
+    assert!(pipeline.draw(&u_item, Transformation::IDENTITY, &mut frame.as_mut(), screen, fast));
+    assert!(pipeline.draw(&r_item, Transformation::IDENTITY, &mut frame.as_mut(), screen, fast));
+    assert_eq!(pipeline.decodes(&upright_handle), 1);
+    assert_eq!(pipeline.decodes(&rotated_handle), 1);
+    assert_eq!(state.begin_present(t1 + ms(130)), (true, false));
+
+    // After the 140 ms window (180 ms settle timer), fast turns off and draft invalidates once.
+    let (fast, invalidate) = state.begin_present(t1 + ms(180));
+    assert_eq!((fast, invalidate), (false, true));
+    let mut settled_u = Pixmap::new(140, 140).expect("settled_u");
+    let mut settled_r = Pixmap::new(140, 140).expect("settled_r");
+    assert!(!pipeline.draw(&u_item, Transformation::IDENTITY, &mut settled_u.as_mut(), screen, fast));
+    assert!(!pipeline.draw(&r_item, Transformation::IDENTITY, &mut settled_r.as_mut(), screen, fast));
+    assert_eq!(state.begin_present(t1 + ms(200)), (false, false));
+
+    let mut fresh = crate::raster::Pipeline::default();
+    let mut expected_u = Pixmap::new(140, 140).expect("expected_u");
+    let mut expected_r = Pixmap::new(140, 140).expect("expected_r");
+    assert!(!fresh.draw(&u_item, Transformation::IDENTITY, &mut expected_u.as_mut(), screen, false));
+    assert!(!fresh.draw(&r_item, Transformation::IDENTITY, &mut expected_r.as_mut(), screen, false));
+    assert!(settled_u == expected_u, "settled upright cover matches full redraw");
+    assert!(settled_r == expected_r, "settled rotated cover matches full redraw");
+}
+
+#[test]
+fn huge_finite_rounded_bounds_do_not_overflow() {
+    use crate::core::{border, renderer::Quad};
+
+    let clip = Rectangle::new(Point::ORIGIN, Size::new(64.0, 64.0));
+    let mut frame = Pixmap::new(64, 64).expect("frame");
+    let cases = [
+        (Rectangle::new(Point::new(10.0, 10.0), Size::new(2_147_483_648.0, 2_147_483_648.0)), 8.0),
+        (Rectangle::new(Point::new(10.0, 10.0), Size::new(1e38, 1e38)), 12.0),
+        (Rectangle::new(Point::new(-1e20, -1e20), Size::new(2e20, 2e20)), 16.0),
+        (Rectangle::new(Point::new(10.0, 10.0), Size::new(1e38, 1e38)), 1e38),
+    ];
+    for (bounds, radius) in cases {
+        let quad = Quad {
+            bounds,
+            border: border::rounded(radius),
+            ..Quad::default()
+        };
+        for scale in [1.0, 1.5, 2.0] {
+            frame.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
+            crate::engine::draw_quad(
+                &quad,
+                &Color::WHITE.into(),
+                Transformation::scale(scale),
+                &mut frame.as_mut(),
+                clip,
+            );
+            assert!(frame.pixels().iter().any(|p| p.red() == 255));
+        }
+        frame.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 255));
+        crate::engine::rounded(&mut frame.as_mut(), bounds, [radius; 4], clip, |pixels| {
+            crate::engine::fill(pixels, clip, tiny_skia::Color::WHITE);
+        });
+    }
+}

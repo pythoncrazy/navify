@@ -41,6 +41,8 @@ impl Source {
     }
 
     fn try_open(mut track: Track, io: &Io, mut at: f32, net: Arc<Net>) -> Res<Source> {
+        track.gain = clean_gain(track.gain);
+        at = clean_secs(at);
         if track.transcoded && track.duration <= 0.0 {
             at = 0.0;
         }
@@ -129,7 +131,7 @@ impl Source {
     }
 
     pub fn seek(&mut self, secs: f32) -> Res<()> {
-        let secs = f64::from(secs);
+        let secs = f64::from(clean_secs(secs));
         let (target, preroll) = (secs + self.delay_secs, self.codec.preroll);
         let loaded = {
             let buffer = self.net.buffer();
@@ -263,10 +265,23 @@ impl Source {
             if n == 0 {
                 break;
             }
-            let frames = out[filled..filled + n].as_chunks_mut::<2>().0;
-            for (out, frame) in frames.iter_mut().zip(buf[*at..*at + n].as_chunks::<2>().0) {
-                self.level += (self.track.gain - self.level) * ramp;
-                *out = frame.map(|s| s * self.level);
+            let target = clean_gain(self.track.gain);
+            let (dst, src) = (&mut out[filled..filled + n], &buf[*at..*at + n]);
+            if (target - self.level).abs() < 1e-6 {
+                self.level = target;
+                if (target - 1.0).abs() < 1e-6 {
+                    dst.copy_from_slice(src);
+                } else if target == 0.0 {
+                    dst.fill(0.0);
+                } else {
+                    dst.iter_mut().zip(src).for_each(|(o, &s)| *o = s * target);
+                }
+            } else {
+                let pairs = dst.as_chunks_mut::<2>().0.iter_mut();
+                for (out, frame) in pairs.zip(src.as_chunks::<2>().0) {
+                    self.level += (target - self.level) * ramp;
+                    *out = frame.map(|s| s * self.level);
+                }
             }
             *at += n;
             if *at == buf.len() {

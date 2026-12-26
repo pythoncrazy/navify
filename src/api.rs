@@ -24,7 +24,7 @@ pub(crate) mod search;
 pub(crate) use {
     covers::cover_name,
     json::{PARAGRAPHS, server_error},
-    pool::POOL,
+    pool::{POOL, empty_artists, empty_str},
     search::{fold_into, latin, top},
 };
 pub use {

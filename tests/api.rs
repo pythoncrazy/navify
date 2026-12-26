@@ -147,7 +147,10 @@ fn songs_parse_from_native_and_subsonic_json() -> Result<()> {
         assert_eq!(names, ("n1", "al1", "al1", "Ar"));
         assert_eq!(&*s.artists[0].cover, "o:ar1");
         assert_eq!((s.track, s.disc, s.starred, s.user_rating), (3, 2, true, 4));
-        assert_eq!((s.rg.track_gain, s.rg.album_peak), (Some(-7.5), Some(1.2)));
+        assert_eq!(
+            (s.rg.track_gain(), s.rg.album_peak()),
+            (Some(-7.5), Some(1.2))
+        );
     }
     for (status, explicit) in [
         ("explicit", true),
@@ -367,7 +370,7 @@ async fn live_reads_are_read_only() -> Result<()> {
     let (albums, total) = s.albums("frequent", &[], 0, 5, true).await?;
     assert!(total > 0 && !albums.is_empty());
     let songs = s.album(&albums[0].id).await?.1;
-    assert!(songs.iter().any(|x| x.rg.track_gain.is_some()));
+    assert!(songs.iter().any(|x| x.rg.track_gain().is_some()));
     Ok(())
 }
 

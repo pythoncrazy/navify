@@ -668,3 +668,297 @@ async fn an_open_dialog_does_not_skip_confirmation() {
     let _ = a.update(Message::Confirm);
     assert!(a.modal.is_none() && queue(&a) == "cd");
 }
+
+fn ref_playlist_order(songs: &[Song], find: Option<&str>, sort: u8) -> Vec<u32> {
+    let query = crate::api::fold(find.unwrap_or(""));
+    let mut rows = range(songs.len());
+    if !query.is_empty() {
+        let finder = memchr::memmem::Finder::new(query.as_str());
+        let mut buf = String::new();
+        rows.retain(|&i| {
+            let s = &songs[i as usize];
+            [&*s.title, &*s.artist, &*s.album].into_iter().any(|t| {
+                crate::api::fold_into(&mut buf, t);
+                finder.find(buf.as_bytes()).is_some()
+            })
+        });
+    }
+    match usize::from(sort & crate::pages::SORT_KEY) {
+        1 => rows = catalog::by_text(songs, rows, |s| (&s.title, false)),
+        2 => rows = catalog::by_text(songs, rows, |s| (&s.artist, true)),
+        3 => rows = catalog::by_text(songs, rows, |s| (&s.album, true)),
+        4 => rows.sort_by_key(|&i| &songs[i as usize].created),
+        5 => rows.sort_by_key(|&i| songs[i as usize].year),
+        6 => rows.sort_by_key(|&i| (songs[i as usize].duration * 1000.0) as u32),
+        _ => {}
+    }
+    if sort & crate::pages::SORT_DOWN != 0 {
+        rows.reverse();
+    }
+    rows
+}
+
+fn actual_playlist_order(a: &App, len: usize) -> Vec<u32> {
+    a.playlist_rows(MIX)
+        .map_or_else(|| range(len), |r| (**r).clone())
+}
+
+fn rich_song(
+    id: &str,
+    title: &str,
+    artist: Arc<str>,
+    album: Arc<str>,
+    created: &str,
+    year: u32,
+    duration: f32,
+) -> Song {
+    Song {
+        id: id.into(),
+        title: title.into(),
+        artist,
+        album,
+        created: created.into(),
+        year,
+        duration,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn playlist_view_matches_reference_order_across_sorts_reverses_and_filters() {
+    use crate::pages::SORT_DOWN;
+    let artists: [Arc<str>; 4] = [
+        "Night".into(),
+        "The Alpha".into(),
+        "Alpha".into(),
+        "Bj\u{f6}rk".into(),
+    ];
+    let albums: [Arc<str>; 4] = [
+        "Sky".into(),
+        "Night Sky".into(),
+        "Caf\u{e9}".into(),
+        "The Sky".into(),
+    ];
+    let edge_cases: Vec<Vec<Song>> = vec![
+        vec![],
+        vec![rich_song(
+            "s0",
+            "Night Sky",
+            artists[0].clone(),
+            albums[0].clone(),
+            "2024-01-01",
+            2024,
+            180.0,
+        )],
+        vec![
+            rich_song(
+                "a",
+                "Same",
+                artists[0].clone(),
+                albums[0].clone(),
+                "2024-01-02",
+                2020,
+                120.0,
+            ),
+            rich_song(
+                "a",
+                "Same",
+                artists[1].clone(),
+                albums[1].clone(),
+                "2024-01-02",
+                2020,
+                120.0,
+            ),
+            rich_song(
+                "b",
+                "\u{c9}clair",
+                artists[2].clone(),
+                albums[2].clone(),
+                "2024-01-01",
+                2020,
+                120.0,
+            ),
+            rich_song(
+                "c",
+                "Night Song",
+                artists[3].clone(),
+                albums[3].clone(),
+                "2024-01-03",
+                2022,
+                240.5,
+            ),
+            rich_song(
+                "a",
+                "Stra\u{df}e",
+                artists[0].clone(),
+                albums[0].clone(),
+                "2024-01-01",
+                2019,
+                90.0,
+            ),
+            rich_song(
+                "d",
+                "Night Sky",
+                artists[1].clone(),
+                albums[2].clone(),
+                "2024-01-02",
+                2021,
+                180.25,
+            ),
+            rich_song(
+                "e",
+                "Other",
+                artists[0].clone(),
+                albums[0].clone(),
+                "2024-01-02",
+                2021,
+                180.25,
+            ),
+        ],
+    ];
+    let steps: &[(Option<&str>, u8)] = &[
+        (None, 0),
+        (None, 1),
+        (None, 1 | SORT_DOWN),
+        (None, 1),
+        (None, 2),
+        (None, 2 | SORT_DOWN),
+        (None, 3 | SORT_DOWN),
+        (None, 3),
+        (None, 4 | SORT_DOWN),
+        (None, 4),
+        (None, 5),
+        (None, 5 | SORT_DOWN),
+        (None, 6),
+        (None, 6 | SORT_DOWN),
+        (None, 0),
+        (Some(""), 0),
+        (Some("n"), 0),
+        (Some("ni"), 0),
+        (Some("night"), 0),
+        (Some("night "), 0),
+        (Some("night s"), 0),
+        (Some("night sky"), 0),
+        (Some("night sky"), 1),
+        (Some("night sky"), 1 | SORT_DOWN),
+        (Some("night sky"), 2),
+        (Some("night sky"), 2 | SORT_DOWN),
+        (Some("night"), 2 | SORT_DOWN),
+        (Some("night"), 2),
+        (Some("n"), 1 | SORT_DOWN),
+        (Some("ni"), 1 | SORT_DOWN),
+        (Some("ni"), 1),
+        (Some("cafe"), 0),
+        (Some("bjork"), 3),
+        (Some("strasse"), 4 | SORT_DOWN),
+        (Some("eclair"), 5),
+        (Some("zzz"), 6),
+        (Some("zzz"), 6 | SORT_DOWN),
+        (Some(""), 0),
+        (None, 0),
+    ];
+    for list in edge_cases {
+        let mut a = test_app();
+        put_mix(&mut a, "v1");
+        put(&mut a, MIX, (playlist("p", "v1"), list.clone()));
+        let _ = a.update(Message::Nav(MIX.into()));
+        for &(find, sort) in steps {
+            let _ = a.update(act(move |a| {
+                (a.search.page, a.playlist_sort) = (find.map(str::to_string), sort);
+            }));
+            let expected = ref_playlist_order(&list, find, sort);
+            assert_eq!(
+                actual_playlist_order(&a, list.len()),
+                expected,
+                "len={} find={find:?} sort={sort}",
+                list.len()
+            );
+        }
+        let cross = list.iter().position(|s| &*s.id == "e");
+        if let Some(idx) = cross {
+            let _ = a.update(act(|a| {
+                (a.search.page, a.playlist_sort) = (Some("night sky".into()), 0)
+            }));
+            assert!(!actual_playlist_order(&a, list.len()).contains(&(idx as u32)));
+        }
+    }
+}
+
+#[test]
+fn playlist_view_rebuilds_its_search_index_after_a_playlist_reload() {
+    let mut a = mix_app("v1", "abc");
+    let _ = a.update(act(|a| a.search.page = Some("z".into())));
+    assert_eq!(rows(&a, MIX), "");
+    loaded(&mut a, MIX, (playlist("p", "v2"), songs("azb")));
+    assert_eq!(rows(&a, MIX), "z");
+    let _ = a.update(act(|a| a.search.page = Some("a".into())));
+    assert_eq!(rows(&a, MIX), "a");
+}
+
+#[test]
+fn playlist_view_matches_reference_order_on_ten_thousand_songs() {
+    use crate::pages::SORT_DOWN;
+    let artists: Vec<Arc<str>> = (0..120)
+        .map(|i| Arc::from(format!("{}Artist {i:03}", either(i % 4 == 0, "The ", ""))))
+        .collect();
+    let albums: Vec<Arc<str>> = (0..300)
+        .map(|i| {
+            Arc::from(format!(
+                "Album {:03}{}",
+                i,
+                either(i % 17 == 0, " Caf\u{e9}", "")
+            ))
+        })
+        .collect();
+    let list: Vec<Song> = (0..10_000)
+        .map(|i| {
+            let tag = match i % 25 {
+                0 => "Night Sky",
+                1 => "Night Song",
+                2 => "Sky Line",
+                _ => "Track",
+            };
+            rich_song(
+                &format!("s{}", i % 8_000),
+                &format!("{tag} {:05}", i % 2_000),
+                artists[i % artists.len()].clone(),
+                albums[i % albums.len()].clone(),
+                &format!("2024-{:02}-{:02}", (i % 12) + 1, (i % 28) + 1),
+                1990 + (i % 35) as u32,
+                60.0 + (i % 300) as f32,
+            )
+        })
+        .collect();
+    let mut a = test_app();
+    put_mix(&mut a, "v1");
+    put(&mut a, MIX, (playlist("p", "v1"), list.clone()));
+    let _ = a.update(Message::Nav(MIX.into()));
+    for (find, sort) in [
+        (Some("n"), 0),
+        (Some("ni"), 0),
+        (Some("night"), 0),
+        (Some("night "), 0),
+        (Some("night s"), 0),
+        (Some("night sky"), 0),
+        (Some("night sky"), 1),
+        (Some("night sky"), 1 | SORT_DOWN),
+        (None, 1),
+        (None, 1 | SORT_DOWN),
+        (None, 2),
+        (None, 2 | SORT_DOWN),
+        (None, 6),
+        (None, 6 | SORT_DOWN),
+        (Some("cafe"), 3),
+        (Some("cafe"), 3 | SORT_DOWN),
+        (None, 0),
+    ] {
+        let _ = a.update(act(move |a| {
+            (a.search.page, a.playlist_sort) = (find.map(str::to_string), sort);
+        }));
+        assert_eq!(
+            actual_playlist_order(&a, list.len()),
+            ref_playlist_order(&list, find, sort),
+            "find={find:?} sort={sort}"
+        );
+    }
+}

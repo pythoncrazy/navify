@@ -1228,3 +1228,120 @@ async fn a_failed_or_replaced_play_does_not_report_started() {
     assert!(matches!(event, Some((_, Event::Error(_)))));
     player.shutdown().await;
 }
+
+#[test]
+fn crossfade_phasor_matches_exact_trig_over_long_fade() {
+    let old = flat_wav(48_000 * 10, 0x4000);
+    let new = flat_wav(48_000 * 10, 0x2000);
+    let url = common::proxy(move |req| {
+        if req.contains("/new") {
+            common::part(&new, req)
+        } else {
+            common::part(&old, req)
+        }
+    });
+    let tracks = ["old", "new"].map(|name| Track {
+        url: format!("{url}{name}"),
+        gain: 1.0,
+        duration: 10.0,
+        ..Default::default()
+    });
+    let (_rt, io) = network();
+    let pcm = render(io, tracks.into(), 48_000, 0.0, 4.0).expect("render");
+    let fade_start = (6 * 48_000usize).next_multiple_of(CHUNK);
+    let fade_len = 10 * 48_000 - fade_start;
+    let (a, b) = (0x4000 as f32 / 32768.0, 0x2000 as f32 / 32768.0);
+    let mut max_err = 0.0f32;
+    for i in 0..fade_len {
+        let part = (i as f32 / fade_len as f32).min(1.0);
+        let (rise, fall) = (part * std::f32::consts::FRAC_PI_2).sin_cos();
+        let want = a * fall + b * rise;
+        let got = pcm[(fade_start + i) * 2];
+        max_err = max_err.max((got - want).abs());
+    }
+    assert!(max_err < 1e-5, "max crossfade error {max_err}");
+}
+
+#[test]
+fn non_finite_gain_volume_and_positions_stay_safe() {
+    let wav = flat_wav(4_096, 0x4000);
+    let url = common::proxy(move |req| common::part(&wav, req));
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    for (bad_gain, expected) in [
+        (f32::NAN, 0.5),
+        (f32::INFINITY, 0.5),
+        (f32::NEG_INFINITY, 0.5),
+        (-3.0, 0.0),
+        (0.0, 0.0),
+        (0.5, 0.25),
+        (1.0, 0.5),
+    ] {
+        let mut track = song(url.clone());
+        track.gain = bad_gain;
+        let mut source = Source::open(track, &io, f32::NAN, Net::new(AHEAD)).expect("open");
+        let mut out = vec![0.0; CHUNK * 2];
+        assert!(source.fill(&mut out, 48_000).expect("fill") > 0);
+        assert!(out.iter().all(|s| s.is_finite()), "gain {bad_gain}");
+        assert!(
+            (out[0] - expected).abs() < 1e-4,
+            "gain {bad_gain}: {}",
+            out[0]
+        );
+        source.track.gain = f32::NAN;
+        assert!(source.fill(&mut out, 48_000).expect("fill") > 0);
+        assert!(out.iter().all(|s| s.is_finite()));
+    }
+    let (player, _events) = Player::new(rt.handle().clone(), common::client());
+    player.set_volume(f32::NAN);
+    assert_eq!(player.1.volume.get(), 0.0);
+    player.set_volume(f32::INFINITY);
+    assert_eq!(player.1.volume.get(), 0.0);
+    player.set_volume(0.5);
+    assert_eq!(player.1.volume.get(), 0.5);
+    player.set_crossfade(f32::INFINITY);
+    assert_eq!(player.1.crossfade.get(), 0.0);
+    player.play(song(url), f32::INFINITY);
+    assert_eq!(player.position(), 0.0);
+    player.seek(f32::INFINITY);
+    assert_eq!(player.position(), 0.0);
+    player.seek(f32::NAN);
+    assert_eq!(player.position(), 0.0);
+    player.set_gain(f32::NAN);
+    drop(_runtime);
+    rt.block_on(player.shutdown());
+}
+
+#[test]
+fn wide_flac_reuses_scratch_buffers_without_allocating() {
+    let (a, b) = (0x2000_0000i32, 0x1000_0000i32);
+    let bits = format!("00000000{a:032b}00000000{b:032b}");
+    let packet = flac_packet(&[0xff, 0xf8, 0x10, 0x10, 0, 0], &bits);
+    let mut scratch = WideScratch::default();
+    let mut pcm = Vec::with_capacity(512);
+    scratch.decode_into(&packet, &mut pcm).expect("decode 1");
+    assert_eq!(pcm.len(), 192 * 2);
+    assert!((pcm[0] - 0.25).abs() < 1e-6 && (pcm[1] - 0.125).abs() < 1e-6);
+    let snap = (
+        scratch.first.as_ptr(),
+        scratch.first.capacity(),
+        scratch.second.as_ptr(),
+        scratch.second.capacity(),
+        pcm.as_ptr(),
+        pcm.capacity(),
+    );
+    pcm.clear();
+    scratch.decode_into(&packet, &mut pcm).expect("decode 2");
+    assert_eq!(pcm.len(), 192 * 2);
+    assert_eq!(
+        (
+            scratch.first.as_ptr(),
+            scratch.first.capacity(),
+            scratch.second.as_ptr(),
+            scratch.second.capacity(),
+            pcm.as_ptr(),
+            pcm.capacity(),
+        ),
+        snap
+    );
+}

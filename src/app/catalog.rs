@@ -4,7 +4,7 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use super::*;
 
-const INDEX_VERSION: u32 = 6;
+const INDEX_VERSION: u32 = 7;
 const ARTICLES: [&[u8]; 11] = [
     b"the", b"el", b"la", b"los", b"las", b"le", b"les", b"os", b"as", b"o", b"a",
 ];
@@ -163,12 +163,17 @@ pub(crate) fn by_text<'a, T>(
     let mut text = Vec::with_capacity(order.len().saturating_mul(16).min(1 << 20));
     let mut keyed = Vec::with_capacity(order.len());
     let mut prev: Option<(*const u8, usize, bool, u32, u32)> = None;
+    let mut seen: hashbrown::HashMap<(*const u8, usize), (u32, u32)> = hashbrown::HashMap::new();
     let is_art = |w: &[u8]| ARTICLES.iter().any(|a| a.eq_ignore_ascii_case(w));
     for &i in &order {
         let (field, articles) = field(&rows[i as usize]);
-        if let Some((p, l, a, s, e)) = prev
-            && (p, l, a) == (field.as_ptr(), field.len(), articles)
-        {
+        let key = (field.as_ptr(), field.len());
+        let hit = prev
+            .filter(|&(p, l, a, ..)| (p, l, a) == (key.0, key.1, articles))
+            .map(|(.., s, e)| (s, e))
+            .or_else(|| articles.then(|| seen.get(&key).copied()).flatten());
+        if let Some((s, e)) = hit {
+            prev = Some((key.0, key.1, articles, s, e));
             keyed.push((i, s, e));
             continue;
         }
@@ -199,10 +204,16 @@ pub(crate) fn by_text<'a, T>(
             }
         }
         let (s, e) = (row32(start), row32(text.len()));
-        prev = Some((field.as_ptr(), field.len(), articles, s, e));
+        prev = Some((key.0, key.1, articles, s, e));
+        if articles {
+            seen.insert(key, (s, e));
+        }
         keyed.push((i, s, e));
     }
-    keyed.sort_by(|a, b| text[a.1 as usize..a.2 as usize].cmp(&text[b.1 as usize..b.2 as usize]));
+    keyed.sort_by(|a, b| match (a.1, a.2) == (b.1, b.2) {
+        true => std::cmp::Ordering::Equal,
+        false => text[a.1 as usize..a.2 as usize].cmp(&text[b.1 as usize..b.2 as usize]),
+    });
     order.clear();
     order.extend(keyed.into_iter().map(|(i, _, _)| i));
     order

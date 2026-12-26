@@ -419,12 +419,7 @@ fn binary_index_round_trips_all_fields_and_shares_tables() {
         explicit: true,
         artists: shared_artists.clone(),
         url: "".into(),
-        rg: crate::api::Rg {
-            track_gain: Some(-6.5),
-            album_gain: Some(-5.2),
-            track_peak: Some(0.98),
-            album_peak: None,
-        },
+        rg: crate::api::Rg::new([Some(-6.5), Some(-5.2), Some(0.98), None]),
     };
     let song2 = Song {
         id: "s2".into(),
@@ -434,8 +429,8 @@ fn binary_index_round_trips_all_fields_and_shares_tables() {
         ..song1.clone()
     };
     let data: Trio = (vec![artist], vec![album], vec![song1, song2]);
-    let raw = encode_index("srv1", 6, "scan\np\nr", &data);
-    let (scan, back) = decode_index(&raw, "srv1", 6).expect("decoded index");
+    let raw = encode_index("srv1", 7, "scan\np\nr", &data);
+    let (scan, back) = decode_index(&raw, "srv1", 7).expect("decoded index");
     assert_eq!(scan, "scan\np\nr");
     assert_eq!(back.0, data.0);
     assert_eq!(back.1.len(), 1);
@@ -446,32 +441,93 @@ fn binary_index_round_trips_all_fields_and_shares_tables() {
     assert_eq!(back.2[0].rg, data.2[0].rg);
     assert_eq!(back.2[1].rg, data.2[1].rg);
     assert!(Arc::ptr_eq(&back.2[0].album, &back.2[1].album));
+    assert!(Arc::ptr_eq(&back.2[0].created, &back.2[1].created));
     assert!(Arc::ptr_eq(&back.2[0].artists, &back.2[1].artists));
-    assert!(decode_index(&raw, "other", 6).is_none());
-    assert!(decode_index(&raw, "srv1", 5).is_none());
-    assert!(decode_index(&[], "srv1", 6).is_none());
+    assert!(decode_index(&raw, "other", 7).is_none());
+    assert!(decode_index(&raw, "srv1", 6).is_none());
+    assert!(decode_index(&[], "srv1", 7).is_none());
     for cut in 0..raw.len() {
-        assert!(decode_index(&raw[..cut], "srv1", 6).is_none(), "cut={cut}");
+        assert!(decode_index(&raw[..cut], "srv1", 7).is_none(), "cut={cut}");
     }
     let mut trailing = raw.clone();
     trailing.push(0);
-    assert!(decode_index(&trailing, "srv1", 6).is_none());
-    let bad_utf8 = [6, 4, b's', b'r', b'v', b'1', 0, 1, 1, 0xff, 0, 0, 0, 0];
-    assert!(decode_index(&bad_utf8, "srv1", 6).is_none());
+    assert!(decode_index(&trailing, "srv1", 7).is_none());
+    let bad_utf8 = [7, 4, b's', b'r', b'v', b'1', 0, 1, 1, 0xff, 0, 0, 0, 0];
+    assert!(decode_index(&bad_utf8, "srv1", 7).is_none());
     let bad_str_idx = [
-        6, 4, b's', b'r', b'v', b'1', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        7, 4, b's', b'r', b'v', b'1', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    assert!(decode_index(&bad_str_idx, "srv1", 6).is_none());
+    assert!(decode_index(&bad_str_idx, "srv1", 7).is_none());
     let bad_list_idx = [
-        6, 4, b's', b'r', b'v', b'1', 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        7, 4, b's', b'r', b'v', b'1', 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    assert!(decode_index(&bad_list_idx, "srv1", 6).is_none());
-    let overlong = [0x86, 0x80, 0x80, 0x80, 0x80, 0x00];
-    assert!(decode_index(&overlong, "srv1", 6).is_none());
-    let mut huge = vec![6, 4, b's', b'r', b'v', b'1', 0];
+    assert!(decode_index(&bad_list_idx, "srv1", 7).is_none());
+    let overlong = [0x87, 0x80, 0x80, 0x80, 0x80, 0x00];
+    assert!(decode_index(&overlong, "srv1", 7).is_none());
+    let mut huge = vec![7, 4, b's', b'r', b'v', b'1', 0];
     huge.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
-    assert!(decode_index(&huge, "srv1", 6).is_none());
+    assert!(decode_index(&huge, "srv1", 7).is_none());
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut s = data.2[0].clone();
+        s.duration = bad;
+        let bad_dur = encode_index("srv1", 7, "scan", &(vec![], vec![], vec![s]));
+        assert!(decode_index(&bad_dur, "srv1", 7).is_none());
+    }
+    let one = encode_index(
+        "srv1",
+        7,
+        "scan",
+        &(vec![], vec![], vec![data.2[0].clone()]),
+    );
+    let tail = one.len();
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut bad_rg = one.clone();
+        bad_rg[tail - 4..tail].copy_from_slice(&bad.to_le_bytes());
+        assert!(decode_index(&bad_rg, "srv1", 7).is_none());
+    }
+
+    let mut oom = vec![7, 4, b's', b'r', b'v', b'1', 0, 0, 0, 0, 0];
+    oom.extend([0xc0, 0x84, 0x3d]);
+    oom.resize(oom.len() + 1_000_000, 0);
+    assert!(decode_index(&oom, "srv1", 7).is_none());
+}
+
+#[test]
+fn inflate_bytes_checks_nvx2_header_and_rejects_oversized_streams() {
+    use std::io::Write;
+    let payload = b"hello world".repeat(100);
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&payload).expect("write");
+    let compressed = enc.finish().expect("finish");
+
+    let mut valid = Vec::from(*b"NVX2");
+    valid.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    valid.extend_from_slice(&compressed);
+    assert_eq!(
+        inflate_bytes(&valid, b"NVX2").as_deref(),
+        Some(payload.as_slice())
+    );
+    assert!(inflate_bytes(&valid, b"NVX1").is_none());
+    assert!(inflate_bytes(&valid[..6], b"NVX2").is_none());
+
+    let mut wrong_len = valid.clone();
+    wrong_len[4..8].copy_from_slice(&((payload.len() + 1) as u32).to_le_bytes());
+    assert!(inflate_bytes(&wrong_len, b"NVX2").is_none());
+
+    let mut forged = Vec::from(*b"NVX2");
+    forged.extend_from_slice(&u32::MAX.to_le_bytes());
+    forged.extend_from_slice(&compressed);
+    assert!(inflate_bytes(&forged, b"NVX2").is_none());
+
+    let mut bomb = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    let zeros = vec![0u8; 1 << 20];
+    for _ in 0..65 {
+        bomb.write_all(&zeros).expect("write bomb");
+    }
+    let bomb = bomb.finish().expect("finish bomb");
+    assert!(inflate_bytes(&bomb, &[]).is_none());
 }
 
 #[test]
@@ -568,6 +624,17 @@ fn index_sorts_read_curly_quotes_and_dashes_as_plain_ones_as_the_server() {
         (title, false)
     });
     assert_eq!(order, [4, 3, 5, 6, 2, 1, 0]);
+
+    let (the_band, bjork): (Arc<str>, Arc<str>) = ("The Band".into(), "Björk".into());
+    let rows = [
+        (the_band.clone(), true),
+        (bjork.clone(), true),
+        (the_band.clone(), false),
+        (bjork.clone(), true),
+        (the_band.clone(), true),
+    ];
+    let order = catalog::by_text(&rows, catalog::range(rows.len()), |(s, a)| (&**s, *a));
+    assert_eq!(order, [0, 4, 1, 3, 2]);
 }
 
 #[test]
