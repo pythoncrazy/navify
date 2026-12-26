@@ -90,11 +90,9 @@ fn net_err(e: reqwest::Error) -> anyhow::Error {
 }
 
 fn query_pairs(query: &Value) -> impl Iterator<Item = (&str, Cow<'_, str>)> {
-    let set = query.as_object().into_iter().flatten();
-    set.flat_map(|(k, v)| {
+    query.as_object().into_iter().flatten().flat_map(|(k, v)| {
         let all = v.as_array().map_or(slice::from_ref(v), Vec::as_slice);
-        let known = all.iter().filter(|v| !v.is_null());
-        known.map(move |v| {
+        all.iter().filter(|v| !v.is_null()).map(move |v| {
             let text = v
                 .as_str()
                 .map_or_else(|| v.to_string().into(), Cow::Borrowed);
@@ -377,11 +375,10 @@ impl Session {
         let query = json!({"id": song.id, "format": format, "maxBitRate": limit});
         let same = format.is_none_or(|f| f == "raw" || f == &*song.suffix);
         let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
-        (
-            self.api_url("stream", &query)
-                .map(String::from)
-                .unwrap_or_default(),
-            !same || lower,
-        )
+        let url = self
+            .api_url("stream", &query)
+            .map(String::from)
+            .unwrap_or_default();
+        (url, !same || lower)
     }
 }

@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -55,16 +57,15 @@ impl Session {
             for part in &all {
                 let off = i128::from(part["offset"].as_i64().unwrap_or(0));
                 for line in part["line"].as_array().into_iter().flatten() {
-                    let ms = line["start"]
-                        .as_i64()
-                        .map(|m| (i128::from(m) - off).max(0).to_string());
-                    let ms = ms.as_deref().unwrap_or("");
+                    let ms = line["start"].as_i64().map(|m| (i128::from(m) - off).max(0));
                     for text in line["value"].as_str().unwrap_or_default().lines() {
                         let text = text.replace(mark, " ");
-                        if !text.trim().is_empty() {
-                            let sep = ["\x1f", ""][usize::from(out.is_empty())];
-                            out.extend([sep, ms, "\x1e", text.trim()]);
-                            raw.extend([text.trim(), " "]);
+                        let text = text.trim();
+                        if !text.is_empty() {
+                            out.push_str(["\x1f", ""][usize::from(out.is_empty())]);
+                            let _ = ms.map(|m| write!(out, "{m}"));
+                            out.extend(["\x1e", text]);
+                            raw.extend([text, " "]);
                         }
                     }
                 }
