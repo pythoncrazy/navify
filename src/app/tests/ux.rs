@@ -388,18 +388,19 @@ fn fmt_n_formats_edge_values() {
 
 #[test]
 fn replaygain_sanitizes_nan_inf_and_extreme_values() {
+    use crate::api::Rg;
     let mut a = test_app();
     let mut s = song("s1");
 
     a.cfg.settings.rg_clip = false;
-    s.rg.track_gain = Some(1000.0);
+    s.rg = Rg::new([Some(1000.0), None, None, None]);
     let g_hi = a.gain(&s);
     assert!(
         g_hi.is_finite() && (g_hi - 10f32.powf(30.0 / 20.0)).abs() < 1e-3,
         "{g_hi}"
     );
 
-    s.rg.track_gain = Some(-1000.0);
+    s.rg = Rg::new([Some(-1000.0), None, None, None]);
     let g_lo = a.gain(&s);
     assert!(
         g_lo.is_finite() && (g_lo - 10f32.powf(-30.0 / 20.0)).abs() < 1e-4,
@@ -407,26 +408,20 @@ fn replaygain_sanitizes_nan_inf_and_extreme_values() {
     );
 
     a.cfg.settings.rg_clip = true;
-    s.rg.track_gain = Some(1000.0);
-    s.rg.track_peak = Some(0.0);
-    assert_eq!(a.gain(&s), 1.0);
-
-    for bad_peak in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        s.rg.track_peak = Some(bad_peak);
+    for bad_peak in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        s.rg = Rg::new([Some(1000.0), None, Some(bad_peak), None]);
         assert_eq!(a.gain(&s), 1.0, "peak={bad_peak}");
     }
 
-    s.rg.track_peak = Some(1.0);
-    s.rg.album_gain = Some(-6.0);
     for bad_gain in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        s.rg.track_gain = Some(bad_gain);
+        s.rg = Rg::new([Some(bad_gain), Some(-6.0), Some(1.0), None]);
         let g = a.gain(&s);
         assert!(
             g.is_finite() && (g - 10f32.powf(-6.0 / 20.0)).abs() < 1e-4,
             "{bad_gain} -> {g}"
         );
     }
-    s.rg.album_gain = Some(f32::NAN);
+    s.rg = Rg::new([Some(f32::NEG_INFINITY), Some(f32::NAN), Some(1.0), None]);
     assert_eq!(a.gain(&s), 1.0);
 }
 

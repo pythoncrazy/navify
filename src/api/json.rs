@@ -5,7 +5,7 @@ use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visito
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
-use super::pool::{Text, intern, intern_list, intern_round};
+use super::pool::{Text, empty_str, intern, intern_list, intern_round};
 use super::{Album, Artist, Data, Playlist, Rg, Song};
 
 pub const PARAGRAPHS: fn(char) -> bool =
@@ -270,7 +270,7 @@ impl<'de> Visitor<'de> for Song {
                 "userRating" | "rating" => read(&mut map, &mut s.user_rating)?,
                 "starred" => star_str = read_star(&mut map, &mut s.starred)?.or(star_str),
                 "starredAt" => put_str(&mut map, &mut starred_at)?,
-                "created" | "createdAt" => put_str(&mut map, &mut s.created)?,
+                "created" | "createdAt" => put_pool(&mut map, &mut s.created)?,
                 "isDir" => read(&mut map, &mut s.is_dir)?,
                 "explicit" => read(&mut map, &mut s.explicit)?,
                 "explicitStatus" => put_str(&mut map, &mut explicit_status)?,
@@ -279,17 +279,22 @@ impl<'de> Visitor<'de> for Song {
                 "streamUrl" => put_str(&mut map, &mut stream_url)?,
                 "url" => put_str(&mut map, &mut s.url)?,
                 "replayGain" => read(&mut map, &mut rg_nested)?,
-                "trackGain" | "rgTrackGain" => read(&mut map, &mut s.rg.track_gain)?,
-                "albumGain" | "rgAlbumGain" => read(&mut map, &mut s.rg.album_gain)?,
-                "trackPeak" | "rgTrackPeak" => read(&mut map, &mut s.rg.track_peak)?,
-                "albumPeak" | "rgAlbumPeak" => read(&mut map, &mut s.rg.album_peak)?,
+                "trackGain" | "rgTrackGain" => s.rg.set(0, map.next_value()?),
+                "albumGain" | "rgAlbumGain" => s.rg.set(1, map.next_value()?),
+                "trackPeak" | "rgTrackPeak" => s.rg.set(2, map.next_value()?),
+                "albumPeak" | "rgAlbumPeak" => s.rg.set(3, map.next_value()?),
                 _ => _ = map.next_value::<IgnoredAny>()?,
             }
         }
         let parts = parts.artist.filter(|a| !s.is_dir && !a.is_empty());
         let mut artists = parts.unwrap_or(artists);
-        let at = starred_at.or(star_str.filter(|_| !s.is_dir));
-        s.starred_at = at.map_or(s.starred_at, Into::into);
+        if let Some(at) = starred_at.or(star_str.filter(|_| !s.is_dir)) {
+            s.starred_at = if at.is_empty() {
+                empty_str()
+            } else {
+                at.into()
+            };
+        }
         if let Some(u) = stream_url {
             s.url = u.into();
             if let Some(name) = radio_name.filter(|_| !s.is_dir) {
@@ -313,10 +318,7 @@ impl<'de> Visitor<'de> for Song {
             }
             s.explicit = explicit_status.map_or(s.explicit, |e| e.starts_with('e'));
             if let Some(n) = rg_nested {
-                s.rg.track_gain = n.track_gain.or(s.rg.track_gain);
-                s.rg.album_gain = n.album_gain.or(s.rg.album_gain);
-                s.rg.track_peak = n.track_peak.or(s.rg.track_peak);
-                s.rg.album_peak = n.album_peak.or(s.rg.album_peak);
+                s.rg = n.or(s.rg);
             }
         }
         s.artists = intern_list(artists);

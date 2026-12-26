@@ -211,3 +211,124 @@ fn glyphs_cache_hits_previous_generation_across_rollover() {
     let after = glyphs("rollover-sentinel", 14.0, Weight::Normal);
     assert!(Rc::ptr_eq(&first, &after));
 }
+
+#[test]
+fn compact_rg_and_song_layout_guard_non_finite_values() {
+    use crate::api::{Album, Rg};
+    use std::sync::Arc;
+
+    assert_eq!(std::mem::size_of::<Rg>(), 16);
+    assert_eq!(std::mem::size_of::<Song>(), 256);
+
+    let empty = Rg::default();
+    assert_eq!(empty, Rg::new([None, None, None, None]));
+    assert_eq!(
+        empty,
+        Rg::new([
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+            Some(f32::NEG_INFINITY),
+            None
+        ])
+    );
+    assert_eq!(
+        (
+            empty.track_gain(),
+            empty.album_gain(),
+            empty.track_peak(),
+            empty.album_peak()
+        ),
+        (None, None, None, None)
+    );
+
+    let rg = Rg::new([Some(-6.5), None, Some(0.98), Some(f32::INFINITY)]);
+    assert_eq!(rg.track_gain(), Some(-6.5));
+    assert_eq!(rg.album_gain(), None);
+    assert_eq!(rg.track_peak(), Some(0.98));
+    assert_eq!(rg.album_peak(), None);
+    let json = serde_json::to_value(rg).expect("serialize rg");
+    assert_eq!(
+        json,
+        serde_json::json!({"trackGain": -6.5f32, "trackPeak": 0.98f32})
+    );
+    assert_eq!(
+        serde_json::from_value::<Rg>(json).expect("deserialize rg"),
+        rg
+    );
+
+    let (s1, s2) = (Song::default(), Song::default());
+    assert!(Arc::ptr_eq(&s1.album, &s2.album));
+    assert!(Arc::ptr_eq(&s1.created, &s2.created));
+    assert!(Arc::ptr_eq(&s1.artists, &s2.artists));
+    let (a1, a2) = (Artist::default(), Artist::default());
+    assert!(Arc::ptr_eq(&a1.id, &a2.id));
+    let (al1, al2) = (Album::default(), Album::default());
+    assert!(Arc::ptr_eq(&al1.artists, &al2.artists));
+
+    let raw = br#"[
+        {"id": "1", "title": "A", "artist": "Band", "artistId": "ar1", "created": "2026-01-01", "artists": [{"id": "ar1", "name": "Band"}]},
+        {"id": "2", "title": "B", "artist": "Band", "artistId": "ar1", "created": "2026-01-01", "artists": [{"id": "ar1", "name": "Band"}]}
+    ]"#;
+    let (_, songs) = crate::api::POOL
+        .sync_scope(Default::default(), || rows::<Song>(raw, &[]))
+        .expect("pooled songs");
+    assert!(Arc::ptr_eq(&songs[0].created, &songs[1].created));
+    assert!(Arc::ptr_eq(&songs[0].artists, &songs[1].artists));
+    assert!(Arc::ptr_eq(
+        &songs[0].artists[0].cover,
+        &songs[1].artists[0].cover
+    ));
+}
+
+#[test]
+fn ascii_and_unicode_folding_match_reference_and_dedup_index() {
+    let reference = |s: &str| {
+        let mut out = String::new();
+        let put = |c: char| match c {
+            _ if let Some(plain) = crate::api::latin(c) => out.push_str(plain),
+            _ if c.is_alphanumeric() || matches!(c, '\u{3099}' | '\u{309a}') => out.push(c),
+            _ if c.is_whitespace() && !out.is_empty() && !out.ends_with(' ') => out.push(' '),
+            _ => {}
+        };
+        let chars =
+            icu_normalizer::DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(s.chars());
+        chars.flat_map(char::to_lowercase).for_each(put);
+        if out.is_empty() {
+            out.extend(s.split_whitespace().flat_map(|w| [w, " "]));
+        }
+        if out.ends_with(' ') {
+            out.pop();
+        }
+        out
+    };
+    let all_ascii: String = (0u8..128).map(char::from).collect();
+    for sample in [
+        "",
+        "   ",
+        "!!! ---",
+        "  Hello,   World!  ",
+        "a-b",
+        "a - b",
+        "a\x0bb\tc\nd\x0ce\rf",
+        "AC/DC (Live 1991)",
+        &all_ascii,
+        "Café Björk Straße Œuvre Æther Øresund Łódź İstanbul ς",
+        "がぎぐげご パピプペポ",
+        "   \u{2014}   ",
+    ] {
+        assert_eq!(fold(sample), reference(sample), "sample={sample:?}");
+    }
+
+    let artist: std::sync::Arc<str> = "Björk".into();
+    let album: std::sync::Arc<str> = "Homogenic (1997)".into();
+    let rows = [
+        ["Hunter", &*artist, &*album],
+        ["Jóga", &*artist, &*album],
+        ["Bachelorette", &*artist, ""],
+    ];
+    let idx = Index::new(rows.into_iter());
+    assert_eq!(
+        idx.0,
+        "hunter\nbjork homogenic 1997joga\nbjork homogenic 1997bachelorette\nbjork "
+    );
+}

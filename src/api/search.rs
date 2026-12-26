@@ -39,16 +39,38 @@ pub type Hay = [Index; 3];
 
 impl Index {
     pub(crate) fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
-        let (mut ends, mut text) = (Vec::with_capacity(rows.size_hint().0), String::new());
+        let cap = rows.size_hint().0.saturating_mul(64);
+        Self::with_cap(rows, cap)
+    }
+
+    fn with_cap<'a>(rows: impl Iterator<Item = [&'a str; 3]>, bytes: usize) -> Self {
+        let mut ends = Vec::with_capacity(rows.size_hint().0);
+        let mut text = String::with_capacity(bytes);
+        let (mut cache, mut seen) = (String::new(), hashbrown::HashMap::new());
         for [name, artist, album] in rows {
             append_folded(&mut text, name);
             text.push('\n');
-            append_folded(&mut text, artist);
-            text.push(' ');
-            append_folded(&mut text, album);
+            for (i, field) in [artist, album].into_iter().enumerate() {
+                if i == 1 {
+                    text.push(' ');
+                }
+                if field.is_empty() {
+                    continue;
+                }
+                let (s, e) = *seen
+                    .entry((field.as_ptr(), field.len()))
+                    .or_insert_with(|| {
+                        let s = cache.len();
+                        append_folded(&mut cache, field);
+                        (s, cache.len())
+                    });
+                text.push_str(&cache[s..e]);
+            }
             ends.push(text.len() as u32);
         }
-        text.shrink_to_fit();
+        if text.capacity() - text.len() > 64 << 10 {
+            text.shrink_to_fit();
+        }
         Self(text, ends)
     }
 
@@ -134,15 +156,26 @@ pub(crate) fn latin(c: char) -> Option<&'static str> {
 
 fn append_folded(out: &mut String, s: &str) {
     let start = out.len();
-    let mut put = |c: char| match c {
-        _ if let Some(plain) = latin(c) => out.push_str(plain),
-        _ if c.is_alphanumeric() || matches!(c, '\u{3099}' | '\u{309a}') => out.push(c),
-        _ if c.is_whitespace() && out.len() > start && !out.ends_with(' ') => out.push(' '),
-        _ => {}
-    };
     if s.is_ascii() {
-        s.chars().for_each(|c| put(c.to_ascii_lowercase()));
+        let mut space = false;
+        for &b in s.as_bytes() {
+            if b.is_ascii_alphanumeric() {
+                if space {
+                    out.push(' ');
+                    space = false;
+                }
+                out.push(b.to_ascii_lowercase() as char);
+            } else if matches!(b, b' ' | 0x09..=0x0d) && out.len() > start {
+                space = true;
+            }
+        }
     } else {
+        let put = |c: char| match c {
+            _ if let Some(plain) = latin(c) => out.push_str(plain),
+            _ if c.is_alphanumeric() || matches!(c, '\u{3099}' | '\u{309a}') => out.push(c),
+            _ if c.is_whitespace() && out.len() > start && !out.ends_with(' ') => out.push(' '),
+            _ => {}
+        };
         let chars = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(s.chars());
         chars.flat_map(char::to_lowercase).for_each(put);
     }
@@ -166,10 +199,21 @@ pub fn fold(s: &str) -> String {
 }
 
 pub fn hay((artists, albums, songs): &Trio) -> Hay {
+    let b_cap = albums
+        .iter()
+        .map(|a| a.name.len() + a.artist.len() + 2)
+        .sum();
+    let s_cap = songs
+        .iter()
+        .map(|s| s.title.len() + s.artist.len() + s.album.len() + 2)
+        .sum();
     [
-        Index::new(artists.iter().map(|a| [&a.name, "", ""])),
-        Index::new(albums.iter().map(|a| [&*a.name, &a.artist, ""])),
-        Index::new(songs.iter().map(|s| [&*s.title, &s.artist, &s.album])),
+        Index::new(artists.iter().map(|a| [&*a.name, "", ""])),
+        Index::with_cap(albums.iter().map(|a| [&*a.name, &*a.artist, ""]), b_cap),
+        Index::with_cap(
+            songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]),
+            s_cap,
+        ),
     ]
 }
 
