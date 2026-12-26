@@ -119,8 +119,8 @@ impl App {
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
         let (window, near) = (self.set_full(false), self.load_near());
-        let sys = || Task::batch([scan_devices(), self.cache_size(None)]);
-        let sys = (route == "settings").then(sys);
+        let sys =
+            (route == "settings").then(|| Task::batch([scan_devices(), self.cache_size(None)]));
         batch![pages, window, near, scroll, sys, self.trim_later()]
     }
 
@@ -129,18 +129,16 @@ impl App {
         if self.scrolls.len() <= MAX_SCROLLS {
             return;
         }
-        let active: HashSet<&str> = self
-            .history
-            .routes
+        let routes = &self.history.routes;
+        let active: HashSet<&str> = routes
             .iter()
             .map(String::as_str)
-            .chain([self.route.as_str()])
+            .chain([&*self.route])
             .collect();
         self.scrolls.retain(|k, _| active.contains(k.as_str()));
         let mut extra = self.scrolls.len().saturating_sub(MAX_SCROLLS);
-        let cur = self.route.as_str();
         self.scrolls.retain(|k, _| {
-            let drop = extra > 0 && k != cur;
+            let drop = extra > 0 && *k != self.route;
             extra -= usize::from(drop);
             !drop
         });

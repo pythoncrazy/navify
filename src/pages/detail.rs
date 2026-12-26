@@ -290,7 +290,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         let in_panel = app.side() == panel::ADD;
         if !is_new && (in_panel || app.search.songs.is_none()) {
             let open = (!in_panel).then_some(Message::Panel(panel::ADD));
-            let more = press(bold("Find more", 14.0), 0, theme::link(TEXT), open);
+            let more = btn(bold("Find more", 14.0), open);
             return container(more).padding([16.0, PAD]).into();
         }
         let title = bold("Find songs for your playlist", 24.0).width(Fill);

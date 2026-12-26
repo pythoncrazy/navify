@@ -90,10 +90,8 @@ impl App {
             .iter()
             .find(|k| allowed(k) && binding(k) == combo)
             .or_else(|| {
-                let want = |k: &&KeyAction| {
-                    (open || help) && k.0 == "shortcuts" && binding(k) == "C+/" && alt_help
-                };
-                KEYS.iter().find(want)
+                (alt_help && (open || help) && self.binding("shortcuts") == "C+/")
+                    .then(|| KEYS.iter().find(|k| k.0 == "shortcuts"))?
             });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);

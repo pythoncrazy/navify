@@ -6,7 +6,7 @@ use super::*;
 use crate::api::{Data, Genre, Rg, empty_artists, empty_str};
 
 const SAVED_PAGES: usize = 40;
-const INDEX_MAGIC: &[u8; 4] = b"NVX2";
+pub(super) const INDEX_MAGIC: &[u8; 4] = b"NVX2";
 const MAX_INFLATE: usize = 256 << 20;
 
 macro_rules! stored {
@@ -50,7 +50,7 @@ pub(super) fn inflate_bytes(raw: &[u8], magic: &[u8]) -> Option<Vec<u8>> {
     (out.len() <= MAX_INFLATE && exact.is_none_or(|n| n == out.len())).then_some(out)
 }
 
-fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
     let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
     inflate_bytes(&raw, magic)
 }
@@ -262,10 +262,7 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, 
     };
     let lists: Vec<Arc<[Artist]>> = r.list(|r| {
         let v = r.list(artist)?;
-        Some(match v.is_empty() {
-            true => empty_artists(),
-            false => v.into(),
-        })
+        Some(either(v.is_empty(), empty_artists(), v.into()))
     })?;
     let artists = r.list(artist)?;
     let albums = r.list(|r| {
@@ -332,10 +329,6 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, 
         })
     })?;
     r.0.is_empty().then_some((scan, (artists, albums, songs)))
-}
-
-pub(super) fn read_index(server: &str, v: u32) -> Option<(String, Trio)> {
-    decode_index(&inflate("index", INDEX_MAGIC)?, server, v)
 }
 
 pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {

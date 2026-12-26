@@ -226,8 +226,7 @@ pub fn add_panel(app: &App) -> El<'_> {
     let rows = picks.into_iter().map(|song| {
         let is_added = !unseen.contains(&*song.id);
         let add = || Message::AddToPlaylist(playlist.id.clone(), vec![song.id.clone()]);
-        let glyph = theme::saved(is_added, 16.0).center();
-        let add = square(glyph, 32.0, theme::link(SUB), (!is_added).then(add));
+        let add = tool_btn(theme::saved(is_added, 16.0), (!is_added).then(add));
         let row = add_song_row(app, song, width, false, add.into());
         container(row).padding([0, 8]).into()
     });

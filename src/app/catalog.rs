@@ -103,21 +103,21 @@ impl Catalog {
         let (artists, albums, songs) = &*self.data;
         let by = |key| Vec::clone(&self.order(key).expect("catalog order"));
         let order = Arc::new(match key {
-            "songs:name" => by_text(songs, range(songs.len()), |s| (&s.title, false)),
-            "songs:album" => by_text(songs, self.songs_by_album.clone(), |s| (&s.album, true)),
-            "songs:artist" => by_text(songs, by("songs:album"), |s| (&s.artist, true)),
+            "songs:name" => by_text_at(range(songs.len()), |i| (&songs[i].title, false)),
+            "songs:album" => by_text_at(self.songs_by_album.clone(), |i| (&songs[i].album, true)),
+            "songs:artist" => by_text_at(by("songs:album"), |i| (&songs[i].artist, true)),
             "songs:year" => by_key(songs, by("songs:album"), |s| s.year),
             "songs:newest" => by_key(songs, range(songs.len()), |s| Reverse(&s.created)),
             "songs:random" => by_key(songs, range(songs.len()), |s| SEED.hash_one(&s.id)),
             "albums:newest" => by_key(albums, range(albums.len()), |a| Reverse(&a.created)),
-            "albums:name" => by_text(albums, range(albums.len()), |a| (&a.name, true)),
+            "albums:name" => by_text_at(range(albums.len()), |i| (&albums[i].name, true)),
             "albums:artist" => {
-                let by_artist = by_text(albums, by("albums:name"), |a| (&a.artist, true));
+                let by_artist = by_text_at(by("albums:name"), |i| (&albums[i].artist, true));
                 by_key(albums, by_artist, |a| a.compilation)
             }
             "albums:year" => by_key(albums, by("albums:name"), |a| a.year),
             "albums:random" => by_key(albums, range(albums.len()), |a| SEED.hash_one(&a.id)),
-            "artists" => by_text(artists, range(artists.len()), |a| (&a.name, true)),
+            "artists" => by_text_at(range(artists.len()), |i| (&artists[i].name, true)),
             _ => return None,
         });
         self.orders.borrow_mut().insert(key.into(), order.clone());
@@ -161,10 +161,18 @@ fn by_key<'a, T, K: Ord>(rows: &'a [T], mut order: Vec<u32>, key: impl Fn(&'a T)
     order
 }
 
+#[cfg(test)]
 pub(crate) fn by_text<'a, T>(
     rows: &'a [T],
-    mut order: Vec<u32>,
+    order: Vec<u32>,
     field: impl Fn(&'a T) -> (&'a str, bool),
+) -> Vec<u32> {
+    by_text_at(order, |i| field(&rows[i]))
+}
+
+pub(crate) fn by_text_at<'a>(
+    mut order: Vec<u32>,
+    field: impl Fn(usize) -> (&'a str, bool),
 ) -> Vec<u32> {
     let mut text = Vec::with_capacity(order.len().saturating_mul(16).min(1 << 20));
     let mut keyed = Vec::with_capacity(order.len());
@@ -172,7 +180,7 @@ pub(crate) fn by_text<'a, T>(
     let mut seen: hashbrown::HashMap<(*const u8, usize), (u32, u32)> = hashbrown::HashMap::new();
     let is_art = |w: &[u8]| ARTICLES.iter().any(|a| a.eq_ignore_ascii_case(w));
     for &i in &order {
-        let (field, articles) = field(&rows[i as usize]);
+        let (field, articles) = field(i as usize);
         let key = (field.as_ptr(), field.len());
         let hit = prev
             .filter(|&(p, l, a, ..)| (p, l, a) == (key.0, key.1, articles))
@@ -230,6 +238,7 @@ fn find_at<T>(rows: &[T], order: &[u32], id: &str, key: impl Fn(&T) -> &str) -> 
     Some(order[at.ok()?] as usize)
 }
 
+#[cfg(test)]
 pub(super) fn song_at(songs: &[Song], by_id: &[u32], id: &str) -> Option<usize> {
     find_at(songs, by_id, id, |s| &s.id)
 }
@@ -365,7 +374,8 @@ impl App {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
         let server = s.server.id.clone();
         let read = move || {
-            let (scan, data) = read_index(&server, INDEX_VERSION)?;
+            let (scan, data) =
+                decode_index(&inflate("index", INDEX_MAGIC)?, &server, INDEX_VERSION)?;
             crate::api::trim();
             Some(Catalog::new(scan, data))
         };
@@ -407,7 +417,7 @@ impl App {
                         for row in played.iter().chain(&rated) {
                             let hit = row["id"]
                                 .as_str()
-                                .and_then(|id| song_at(&data.2, &by_id, id));
+                                .and_then(|id| find_at(&data.2, &by_id, id, |s| &s.id));
                             if let Some(i) = hit {
                                 let s = &mut data.2[i];
                                 s.play_count = row["playCount"].as_u64().unwrap_or(0) as u32;

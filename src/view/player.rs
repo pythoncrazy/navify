@@ -36,7 +36,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let play = icon(either(app.playing, icon::PAUSE, icon::PLAY), 16.0);
     let style = theme::solid([either(song.is_some(), TEXT, tint(0.3)); 3], BG);
     let play = square(play.color(BG).center(), 32.0, style, Message::Toggle);
-    let play = mouse_area(grow(play, 0.0)).on_enter(act(|a| a.warm_current(true)));
+    let play = mouse_area(grow(play, 0.0)).on_enter(act(|a| a.warm_current()));
     let shuffles = app.queue.shuffled();
     let shuffle = either(shuffles, "Disable shuffle", "Enable shuffle");
     let (repeat, repeat_label) = match app.cfg.settings.repeat {
@@ -45,33 +45,18 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         _ => (icon::REPEAT1, "Disable repeat"),
     };
     let show_extra = slot4 >= 164.0;
-    let (btn_gap, play_pad) = match () {
-        _ if slot4 < 176.0 => (0, 2),
-        _ if slot4 < 212.0 => (2, 2),
+    let (btn_gap, play_pad) = match slot4 {
+        ..176.0 => (0, 2),
+        ..212.0 => (2, 2),
         _ => (8, 8),
     };
-    let shuffle_btn = show_extra.then(|| {
-        bar_btn(
-            glyph(icon::SHUFFLE),
-            shuffles,
-            shuffle,
-            task(App::toggle_shuffle),
-        )
-    });
-    let repeat_btn = show_extra.then(|| {
-        bar_btn(
-            glyph(repeat),
-            app.cfg.settings.repeat > 0,
-            repeat_label,
-            act(App::repeat),
-        )
-    });
+    let extra_btn = |g, lit, label, m| show_extra.then(|| bar_btn(glyph(g), lit, label, m));
     let buttons = across![btn_gap;
-        shuffle_btn,
+        extra_btn(icon::SHUFFLE, shuffles, shuffle, task(App::toggle_shuffle)),
         bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
         container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, play_pad]),
         bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),
-        repeat_btn
+        extra_btn(repeat, app.cfg.settings.repeat > 0, repeat_label, act(App::repeat))
     ];
     let show_times = slot4 >= 140.0;
     let time_w = either(slot4 < 212.0, 36, 50);
@@ -153,8 +138,8 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let mute = bar_btn(glyph(speaker), false, label, mute);
     let drag = |v| act(move |a| (a.cfg.settings.volume, a.muted) = (v, false));
     let release = task(|a| {
-        let vol = a.handle(Message::Volume(a.cfg.settings.volume));
-        iced::Task::batch(vol.into_iter().chain([a.persist()]))
+        a.handle(Message::Volume(a.cfg.settings.volume));
+        a.persist()
     });
     let used = 72.0 + extra + either(device.is_some(), 32.0, 0.0);
     let width = (slot3 - used).clamp(16.0, 93.0);

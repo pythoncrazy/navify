@@ -32,10 +32,11 @@ pub(crate) trait Bound<T> {
 
 impl Bound<f32> for Range {
     fn fit(&self, value: f32, default: f32) -> f32 {
-        match value.is_finite() {
-            true => value.clamp(*self.start(), *self.end()),
-            false => default,
-        }
+        crate::theme::either(
+            value.is_finite(),
+            value.clamp(*self.start(), *self.end()),
+            default,
+        )
     }
 }
 
@@ -59,11 +60,7 @@ impl<const N: usize> Bound<f32> for [f32; N] {
 
 impl<const N: usize> Bound<u32> for [u32; N] {
     fn fit(&self, value: u32, default: u32) -> u32 {
-        if self.contains(&value) {
-            value
-        } else {
-            default
-        }
+        crate::theme::either(self.contains(&value), value, default)
     }
 }
 
@@ -280,13 +277,9 @@ impl Config {
             }
         };
         config.servers.retain(|s| crate::api::valid_url(&s.url));
-        if !config
+        config
             .active
-            .as_ref()
-            .is_some_and(|id| config.servers.iter().any(|s| s.id == *id))
-        {
-            config.active = None;
-        }
+            .take_if(|id| config.servers.iter().all(|s| s.id != *id));
         config
     }
 

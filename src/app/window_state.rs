@@ -165,10 +165,7 @@ impl App {
     }
 
     fn set_size(&mut self, w: f32, h: f32, max: Option<bool>) -> bool {
-        if !w.is_finite()
-            || !h.is_finite()
-            || w <= 100.0
-            || h <= 100.0
+        if !(w.is_finite() && h.is_finite() && w > 100.0 && h > 100.0)
             || max.is_none() && self.hidden
         {
             return false;

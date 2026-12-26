@@ -597,7 +597,18 @@ impl App {
             Step(false, n) => self.seek(self.pos() + n * self.cfg.settings.seek_secs),
 
             AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
-            MenuClose => self.close_layer(),
+            MenuClose => {
+                if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
+                    if self.full {
+                        return self.set_full(false);
+                    }
+                    self.selection.clear();
+                    (self.search.page, self.search.library, self.search.songs) = (None, None, None);
+                }
+                (self.menu, self.modal, self.recording) = (None, None, None);
+                (self.held_message, self.search.quick) = (None, None);
+                None
+            }
             Key(combo, repeat) => self.key_pressed(combo, repeat),
 
             Window(id, e) => (self.window.id == Some(id)).then(|| self.window_event(id, e))?,

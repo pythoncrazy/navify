@@ -19,7 +19,8 @@ pub(crate) type ArtistPage = (Artist, Vec<Album>);
 pub(crate) type PlaylistPage = (Playlist, Vec<Song>);
 pub(super) type Cache = HashMap<String, CachedPage>;
 pub(crate) type DiscHeaders = Vec<(usize, usize)>;
-pub(crate) type PageIndex<K, T> = RefCell<Option<(Weak<dyn Any + Send + Sync>, K, Arc<T>)>>;
+pub(crate) type AnyWeak = Weak<dyn Any + Send + Sync>;
+pub(crate) type PageIndex<K, T> = RefCell<Option<(AnyWeak, K, Arc<T>)>>;
 
 pub(crate) type TrackMeta = (f32, usize, bool, Vec<u32>, u32);
 
@@ -68,6 +69,7 @@ pub struct Pages {
     pub(super) last_warning: Option<String>,
     pub(crate) track_meta: PageIndex<(usize, usize), TrackMeta>,
     pub(crate) lyric_layout: PageIndex<(u32, bool), LyricLayout>,
+    pub(crate) genre_covers: PageIndex<[Option<AnyWeak>; 3], Vec<Option<Arc<str>>>>,
 }
 
 impl Pages {
@@ -530,13 +532,9 @@ impl App {
     }
 
     pub(super) fn trim_cache(&mut self) {
+        const PINNED: [&str; 5] = ["lists", "devices", "disk", "songs:recent", "folders"];
         let is_transient = |k: &String| k.starts_with("search:") || k.starts_with("words:");
-        let pinned = |k: &String| {
-            matches!(
-                k.as_str(),
-                "lib" | "lists" | "devices" | "disk" | "songs:recent" | "folders"
-            ) || *k == self.route
-        };
+        let pinned = |k: &String| k == "lib" || *k == self.route || PINNED.contains(&k.as_str());
         let now = Instant::now();
         let (mut transient, mut expired) = (0usize, false);
         for (k, c) in &self.pages.cache {
@@ -547,7 +545,7 @@ impl App {
             return;
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
-        keep.extend(["lists", "devices", "disk", "songs:recent", "folders"].map(String::from));
+        keep.extend(PINNED.map(String::from));
         keep.extend(crate::pages::disc_keys(self));
         keep.extend(self.finder_keys());
         keep.extend(self.lead_artist().map(|id| format!("info:{id}")));
