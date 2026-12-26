@@ -1197,4 +1197,10 @@ fn damage_rects_clamp_to_bounds_and_reject_invalid_inputs() {
     let valid = [Rectangle::new(Point::ORIGIN, Size::new(10.0, 10.0))];
     assert!(damage_rects(&valid, Size::new(u32::MAX, 80)).is_none());
     assert!(damage_rects(&valid, Size::new(100, u32::MAX)).is_none());
+    assert!(damage_rects(&[], size).is_some_and(|r| r.is_empty()));
+    let offscreen = [
+        Rectangle::new(Point::new(-20.0, 10.0), Size::new(5.0, 10.0)),
+        Rectangle::new(Point::new(10.0, 10.0), Size::new(0.0, 10.0)),
+    ];
+    assert!(damage_rects(&offscreen, size).is_some_and(|r| r.is_empty()));
 }

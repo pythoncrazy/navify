@@ -176,6 +176,10 @@ impl crate::graphics::Compositor for Compositor {
             surface.frames.clear();
             return Err(compositor::SurfaceError::Lost);
         };
+        if surface.size != (physical_size.width, physical_size.height) {
+            surface.frames.clear();
+            return Err(compositor::SurfaceError::Outdated);
+        }
         let mut buffer = match window.buffer_mut() {
             Ok(buffer) => buffer,
             Err(_) => {
@@ -253,8 +257,8 @@ impl crate::graphics::Compositor for Compositor {
             on_pre_present();
         }
         let shown = match rects.as_deref() {
-            Some(rects) if !rects.is_empty() => buffer.present_with_damage(rects),
-            _ => buffer.present(),
+            Some(rects) => buffer.present_with_damage(rects),
+            None => buffer.present(),
         };
         if shown.is_err() {
             surface.size = (0, 0);
