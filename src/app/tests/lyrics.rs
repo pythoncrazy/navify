@@ -827,3 +827,120 @@ async fn revealing_the_first_lyric_search_row_clamps_scroll_offset_to_zero() {
         scrolled.0
     );
 }
+
+#[tokio::test]
+async fn lyrics_search_matches_naive_scan_across_progressive_queries_and_chunks() {
+    use std::cmp::Reverse;
+    let _disk = DISK.lock().await;
+    let vocab = [
+        "night sky glows bright",
+        "under the night stars",
+        "sky turns dark at night",
+        "café lights shine",
+        "silver rain falls on the night sky",
+        "lonely road through the night",
+        "bright morning sun",
+    ];
+    let mut text = String::from("diff-head\n");
+    let mut all_songs = Vec::new();
+    for i in 0..1_200usize {
+        let id = format!("s{i:04}");
+        let base = vocab[i % vocab.len()];
+        let pad = "la ".repeat(20 + (i % 17));
+        let folded = format!("{base} {pad}word{i}");
+        let raw = format!("1000\x1e{base}\x1f2000\x1e{pad}word{i}");
+        text.push_str(&format!("{id}\t{folded}\t{raw}\n"));
+        all_songs.push(with(song(&id), |s| s.play_count = ((i * 37) % 113) as u32));
+    }
+    text.push_str("missing-id\tnight sky ghost\t500\x1eNight sky ghost\n");
+    text.push_str("s0000\tnight sky duplicate\t900\x1eNight sky duplicate");
+    assert!(text.len() > 140_000, "spans multiple 64 KiB chunks");
+    config::write(&crate::api::cache_dir("lyrics"), text.as_bytes(), false).expect("lyrics");
+
+    let naive = |songs: &[Song], by_id: &[u32], query: &str| {
+        let words: Vec<&str> = query.split(' ').collect();
+        let mut by_song: HashMap<usize, (u8, &str)> = HashMap::new();
+        for line in text.split('\n').skip(1) {
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.splitn(3, '\t');
+            let (id, folded) = (parts.next().expect("id"), parts.next().expect("folded"));
+            let lines = parts.next().expect("lines");
+            if words.iter().all(|w| folded.contains(w))
+                && let Some(i) = song_at(songs, by_id, id)
+            {
+                let rank = u8::from(words.len() > 1 && !folded.contains(query));
+                by_song
+                    .entry(i)
+                    .and_modify(|old| {
+                        if rank <= old.0 {
+                            *old = (rank, lines);
+                        }
+                    })
+                    .or_insert((rank, lines));
+            }
+        }
+        let mut ranked: Vec<_> = by_song
+            .into_iter()
+            .map(|(i, (rank, _))| (rank, Reverse(songs[i].play_count), i))
+            .collect();
+        ranked.sort_unstable();
+        ranked.truncate(50);
+        ranked
+            .into_iter()
+            .map(|(_, _, i)| songs[i].id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let c = Catalog::new("diff-head".into(), (vec![], vec![], all_songs));
+    let queries = [
+        "a",
+        "sky",
+        "n",
+        "ni",
+        "nig",
+        "nigh",
+        "night",
+        "night s",
+        "night sk",
+        "night sky",
+        "sky night",
+        "night",
+        "café",
+        "zzz",
+        "zzzx",
+        "word1199",
+    ];
+    for q in queries {
+        let q = crate::api::fold(q);
+        let (found, shown) =
+            search_lyrics(&c.data, &c.songs_by_id, "diff-head", &q, || true).expect("search");
+        let got_ids: Vec<_> = found.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(got_ids, naive(&c.data.2, &c.songs_by_id, &q), "query {q}");
+        assert_eq!(found.len(), shown.len());
+    }
+    let checks = std::cell::Cell::new(0usize);
+    let cancelled = search_lyrics(&c.data, &c.songs_by_id, "diff-head", "night", || {
+        let n = checks.get() + 1;
+        checks.set(n);
+        n <= 3
+    })
+    .expect("cancelled");
+    assert!(cancelled.0.is_empty());
+    let (after, _) =
+        search_lyrics(&c.data, &c.songs_by_id, "diff-head", "night sky", || true).expect("after");
+    assert_eq!(
+        after.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        naive(&c.data.2, &c.songs_by_id, "night sky")
+    );
+    let mut updated = (*c.data).clone();
+    updated.2[2].play_count = 99_999;
+    let c2 = Catalog::new("diff-head".into(), updated);
+    let (reranked, _) = search_lyrics(&c2.data, &c2.songs_by_id, "diff-head", "night sky", || true)
+        .expect("reranked");
+    assert_eq!(
+        reranked.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        naive(&c2.data.2, &c2.songs_by_id, "night sky")
+    );
+}

@@ -90,10 +90,26 @@ impl Output {
                 }
                 let played = samples.pop_partial_slice(&mut out[..len]).0.len();
                 out[played..].fill(0.0);
-                let target = if paused { 0.0 } else { s.volume.get().powi(3) };
-                for frame in out[..played].as_chunks_mut::<2>().0 {
-                    volume += (target - volume) * ramp;
-                    *frame = frame.map(|v| v * volume);
+                let vol = s.volume.get();
+                let target = if paused || !vol.is_finite() {
+                    0.0
+                } else {
+                    vol.clamp(0.0, 1.0).powi(3)
+                };
+                if (target - volume).abs() < 1e-6 {
+                    volume = target;
+                    if volume == 0.0 {
+                        out[..played].fill(0.0);
+                    } else if (volume - 1.0).abs() >= 1e-6 {
+                        for v in &mut out[..played] {
+                            *v *= volume;
+                        }
+                    }
+                } else {
+                    for frame in out[..played].as_chunks_mut::<2>().0 {
+                        volume += (target - volume) * ramp;
+                        *frame = frame.map(|v| v * volume);
+                    }
                 }
                 let silent = (out.len() - played) / 2;
                 if silent > 0 && (target - volume).abs() >= 1e-6 {

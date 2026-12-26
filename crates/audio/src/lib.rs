@@ -32,6 +32,18 @@ type Res<T> = Result<T, Box<dyn Error>>;
 type Events = UnboundedSender<(u64, Event)>;
 const NEVER: u64 = u64::MAX;
 
+pub(crate) fn clean_secs(secs: f32) -> f32 {
+    if secs.is_finite() { secs.max(0.0) } else { 0.0 }
+}
+
+pub(crate) fn clean_gain(gain: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(0.0, 100.0)
+    } else {
+        1.0
+    }
+}
+
 #[derive(Default)]
 struct AtomicF32(AtomicU32);
 
@@ -175,8 +187,9 @@ impl Player {
         self.0.send(command).expect("the audio engine runs");
         self.2.unpark();
     }
-    pub fn play(&self, track: Track, at: f32) {
-        let (at, turn) = (at.max(0.0), self.next_play());
+    pub fn play(&self, mut track: Track, at: f32) {
+        track.gain = clean_gain(track.gain);
+        let (at, turn) = (clean_secs(at), self.next_play());
         self.1.hold_pos(at);
         self.1.paused.store(false, Relaxed);
         self.send(Command::Play { track, at, turn });
@@ -187,7 +200,7 @@ impl Player {
         turns.closed().await;
     }
     pub fn seek(&self, secs: f32) {
-        let secs = secs.max(0.0);
+        let secs = clean_secs(secs);
         self.3.send_modify(|turn| turn.seek += 1);
         self.1.hold_pos(secs);
         self.send(Command::Seek(secs, *self.3.borrow()));
@@ -209,10 +222,15 @@ impl Player {
             }
         }
     }
-    pub fn warm(&self, track: Track, at: f32) {
-        self.send(Command::Warm(track, at.max(0.0)));
+    pub fn warm(&self, mut track: Track, at: f32) {
+        track.gain = clean_gain(track.gain);
+        self.send(Command::Warm(track, clean_secs(at)));
     }
     pub fn queue_next(&self, track: Option<Track>) {
+        let track = track.map(|mut t| {
+            t.gain = clean_gain(t.gain);
+            t
+        });
         self.send(Command::Next(track));
     }
     pub fn set_paused(&self, paused: bool) {
@@ -224,16 +242,21 @@ impl Player {
         self.send(Command::Stop);
     }
     pub fn set_gain(&self, gain: f32) {
-        self.send(Command::Gain(gain));
+        self.send(Command::Gain(clean_gain(gain)));
     }
     pub fn set_device(&self, id: &str) {
         self.send(Command::Device(id.to_string()));
     }
     pub fn set_volume(&self, volume: f32) {
-        self.1.volume.set(volume.clamp(0.0, 1.0));
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.1.volume.set(volume);
     }
     pub fn set_crossfade(&self, secs: f32) {
-        self.1.crossfade.set(secs.max(0.0));
+        self.1.crossfade.set(clean_secs(secs));
     }
     pub fn position(&self) -> f32 {
         self.1.now()

@@ -1,5 +1,5 @@
 use super::*;
-use std::f32::consts::FRAC_PI_2;
+use std::f64::consts::FRAC_PI_2;
 
 #[derive(Default)]
 pub struct Mixer {
@@ -135,12 +135,26 @@ impl Mixer {
         };
         self.incoming_samples[filled * 2..].fill(0.0);
         let count = current_filled.max(filled);
-        let frames = out[..count * 2].as_chunks_mut::<2>().0;
-        let samples = self.incoming_samples[..count * 2].as_chunks::<2>().0;
-        for (i, (out, new)) in frames.iter_mut().zip(samples).enumerate() {
-            let part = ((self.fade_pos + i) as f32 / self.fade_len as f32).min(1.0);
-            let (rise, fall) = (part * FRAC_PI_2).sin_cos();
-            *out = [out[0] * fall + new[0] * rise, out[1] * fall + new[1] * rise];
+        let fade_end = self.fade_len.saturating_sub(self.fade_pos).min(count);
+        let step = FRAC_PI_2 / self.fade_len as f64;
+        let (ds, dc) = step.sin_cos();
+        let frames = out[..fade_end * 2].as_chunks_mut::<2>().0;
+        let samples = self.incoming_samples[..fade_end * 2].as_chunks::<2>().0;
+        for (block, (dst, src)) in frames
+            .chunks_mut(CHUNK)
+            .zip(samples.chunks(CHUNK))
+            .enumerate()
+        {
+            let (mut sin, mut cos) = ((self.fade_pos + block * CHUNK) as f64 * step).sin_cos();
+            for (out, new) in dst.iter_mut().zip(src) {
+                let (rise, fall) = ((sin as f32).clamp(0.0, 1.0), (cos as f32).clamp(0.0, 1.0));
+                *out = [out[0] * fall + new[0] * rise, out[1] * fall + new[1] * rise];
+                (sin, cos) = (sin * dc + cos * ds, cos * dc - sin * ds);
+            }
+        }
+        if fade_end < count {
+            out[fade_end * 2..count * 2]
+                .copy_from_slice(&self.incoming_samples[fade_end * 2..count * 2]);
         }
         self.fade_pos += count;
         if count == 0 || self.fade_pos >= self.fade_len {
@@ -170,6 +184,7 @@ impl Mixer {
 
 #[doc(hidden)]
 pub fn render(io: Io, tracks: Vec<Track>, rate: u32, at: f32, crossfade: f32) -> Res<Vec<f32>> {
+    let (at, crossfade) = (clean_secs(at), clean_secs(crossfade));
     let _runtime = io.0.enter();
     let mut tracks = tracks.into_iter();
     let first = tracks.next().ok_or("no tracks")?;

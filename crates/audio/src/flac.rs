@@ -64,26 +64,45 @@ impl Flac {
     }
 }
 
-pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
-    let layout = packet.get(3)? >> 4;
-    let (frames, mut head) = frame_samples(packet)?;
-    if matches!(packet[2] & 15, 12..=14) {
-        head += 1 + usize::from(packet[2] & 15 > 12);
+#[derive(Default)]
+pub struct WideScratch {
+    pub(crate) first: Vec<i64>,
+    pub(crate) second: Vec<i64>,
+}
+
+impl WideScratch {
+    pub fn decode_into(&mut self, packet: &[u8], pcm: &mut Vec<f32>) -> Option<()> {
+        let layout = packet.get(3)? >> 4;
+        let (frames, mut head) = frame_samples(packet)?;
+        if matches!(packet[2] & 15, 12..=14) {
+            head += 1 + usize::from(packet[2] & 15 > 12);
+        }
+        let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
+        let first_width = 32 + u32::from(layout == SIDE_RIGHT);
+        let second_width = 32 + u32::from(matches!(layout, LEFT_SIDE | MID_SIDE));
+        wide_channel(&mut bits, first_width, frames, &mut self.first).ok()?;
+        wide_channel(&mut bits, second_width, frames, &mut self.second).ok()?;
+        pcm.reserve(frames * 2);
+        let scale = 1.0 / f64::from(1u32 << 31);
+        for (&a, &b) in self.first.iter().zip(&self.second) {
+            let [l, r] = match layout {
+                LEFT_SIDE => [a, a - b],
+                SIDE_RIGHT => [a + b, b],
+                MID_SIDE => [a - (b >> 1) + b, a - (b >> 1)],
+                _ => [a, b],
+            };
+            pcm.push((l as f64 * scale) as f32);
+            pcm.push((r as f64 * scale) as f32);
+        }
+        Some(())
     }
-    let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
-    let mut channel = |is_side| wide_channel(&mut bits, 32 + u32::from(is_side), frames).ok();
-    let first = channel(layout == SIDE_RIGHT)?;
-    let second = channel(matches!(layout, LEFT_SIDE | MID_SIDE))?;
-    let stereo = first.into_iter().zip(second).map(|(a, b)| {
-        let pair = match layout {
-            LEFT_SIDE => [a, a - b],
-            SIDE_RIGHT => [a + b, b],
-            MID_SIDE => [a - (b >> 1) + b, a - (b >> 1)],
-            _ => [a, b],
-        };
-        pair.map(|v| (v as f64 / f64::from(1u32 << 31)) as f32)
-    });
-    Some(stereo.collect())
+}
+
+#[cfg(test)]
+pub fn decode_wide(packet: &[u8]) -> Option<Vec<[f32; 2]>> {
+    let mut pcm = Vec::new();
+    WideScratch::default().decode_into(packet, &mut pcm)?;
+    Some(pcm.as_chunks::<2>().0.to_vec())
 }
 
 pub fn frame_samples(packet: &[u8]) -> Option<(usize, usize)> {
@@ -98,7 +117,13 @@ pub fn frame_samples(packet: &[u8]) -> Option<(usize, usize)> {
     })
 }
 
-fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoResult<Vec<i64>> {
+fn wide_channel(
+    bits: &mut BitReaderLtr<'_>,
+    width: u32,
+    frames: usize,
+    out: &mut Vec<i64>,
+) -> IoResult<()> {
+    out.clear();
     let check = |ok: bool| ok.then_some(()).ok_or(ErrorKind::InvalidData);
     let kind = bits.read_bits_leq32(7)?;
     let wasted = match bits.read_bool()? {
@@ -107,29 +132,49 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
     };
     let width = width.checked_sub(wasted).filter(|&w| w > 0);
     let width = width.ok_or(ErrorKind::InvalidData)?;
-    let read = |b: &mut BitReaderLtr<'_>, n, w| -> IoResult<Vec<i64>> {
-        (0..n).map(|_| b.read_bits_leq64_signed(w)).collect()
-    };
-    let (mut out, pred) = match kind {
-        0 => (vec![bits.read_bits_leq64_signed(width)?; frames], None),
-        1 => (read(bits, frames, width)?, None),
+    let mut weights = [0i64; 32];
+    let pred = match kind {
+        0 => {
+            out.resize(frames, bits.read_bits_leq64_signed(width)?);
+            None
+        }
+        1 => {
+            out.reserve(frames);
+            for _ in 0..frames {
+                out.push(bits.read_bits_leq64_signed(width)?);
+            }
+            None
+        }
         8..=12 => {
             let order = (kind - 8) as usize;
             check(order <= frames)?;
+            out.reserve(frames);
+            for _ in 0..order {
+                out.push(bits.read_bits_leq64_signed(width)?);
+            }
             let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
-            (read(bits, order, width)?, Some((fixed[order].to_vec(), 0)))
+            weights[..order].copy_from_slice(fixed[order]);
+            Some((order, 0u32))
         }
         32..=63 => {
             let order = (kind - 31) as usize;
             check(order <= frames)?;
-            let (out, prec) = (read(bits, order, width)?, bits.read_bits_leq32(4)? + 1);
+            out.reserve(frames);
+            for _ in 0..order {
+                out.push(bits.read_bits_leq64_signed(width)?);
+            }
+            let prec = bits.read_bits_leq32(4)? + 1;
             let shift = bits.read_bits_leq32_signed(5)?;
             check(prec <= 15 && shift >= 0)?;
-            (out, Some((read(bits, order, prec)?, shift as u32)))
+            for w in &mut weights[..order] {
+                *w = bits.read_bits_leq64_signed(prec)?;
+            }
+            Some((order, shift as u32))
         }
         _ => return Err(ErrorKind::InvalidData.into()),
     };
-    if let Some((weights, shift)) = pred {
+    if let Some((order, shift)) = pred {
+        let weights = &weights[..order];
         let (method, parts) = (bits.read_bits_leq32(2)?, 1usize << bits.read_bits_leq32(4)?);
         check(method <= 1 && frames.is_multiple_of(parts) && frames / parts >= out.len())?;
         let param = 4 + method;
@@ -148,7 +193,7 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
                         (word >> 1) as i64 ^ -((word & 1) as i64)
                     }
                 };
-                let mut pairs = out.iter().rev().zip(&weights);
+                let mut pairs = out.iter().rev().zip(weights);
                 let guess =
                     pairs.try_fold(0i64, |acc, (&s, &w)| s.checked_mul(w)?.checked_add(acc));
                 let sample = guess.and_then(|g| (g >> shift).checked_add(rest));
@@ -159,5 +204,5 @@ fn wide_channel(bits: &mut BitReaderLtr<'_>, width: u32, frames: usize) -> IoRes
         }
     }
     out.iter_mut().for_each(|sample| *sample <<= wasted);
-    Ok(out)
+    Ok(())
 }

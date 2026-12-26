@@ -12,7 +12,7 @@ const MPEG_PREROLL: f64 = 4608.0;
 
 pub enum Decoder {
     Opus(Box<OpusDecoder>, f32),
-    WideFlac,
+    WideFlac(WideScratch),
     Other(Box<dyn AudioDecoder>),
 }
 
@@ -60,7 +60,7 @@ impl Codec {
             && let Some([a, b, ..]) = params.extra_data.as_deref().and_then(|info| info.get(12..))
             && (a & 15, b >> 4) == (3, 15)
         {
-            Decoder::WideFlac
+            Decoder::WideFlac(WideScratch::default())
         } else {
             let codecs = symphonia::default::get_codecs();
             Decoder::Other(codecs.make_audio_decoder(params, &Default::default())?)
@@ -83,7 +83,7 @@ impl Codec {
         match &mut self.decoder {
             Decoder::Opus(d, _) => **d = OpusDecoder::new(OPUS_RATE, 2).expect("valid Opus"),
             Decoder::Other(d) => d.reset(),
-            Decoder::WideFlac => {}
+            Decoder::WideFlac(_) => {}
         }
     }
 
@@ -101,9 +101,10 @@ impl Codec {
                 let start = end.min(packet.trim_start.get() as usize);
                 pcm.extend(self.samples[start * 2..end * 2].iter().map(|s| s * *gain));
             }
-            Decoder::WideFlac => {
-                let frames = decode_wide(&packet.data).ok_or(Error::DecodeError("flac"))?;
-                pcm.extend(frames.as_flattened());
+            Decoder::WideFlac(scratch) => {
+                scratch
+                    .decode_into(&packet.data, pcm)
+                    .ok_or(Error::DecodeError("flac"))?;
             }
             Decoder::Other(decoder) => {
                 if packet.trim_end.get() > self.max_trim_end {
