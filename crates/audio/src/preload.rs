@@ -1,6 +1,6 @@
 use super::*;
 
-pub const STALE_ERROR: Duration = Duration::from_secs(2);
+const STALE_ERROR: Duration = Duration::from_secs(2);
 
 pub struct Opening {
     worker: JoinHandle<Option<(Result<Source, String>, Instant)>>,

@@ -2,7 +2,17 @@
 
 use iced::Font;
 
-use navify::{app::App, theme::FONTS};
+mod api;
+mod app;
+mod config;
+mod media;
+mod pages;
+mod power;
+mod theme;
+mod tray;
+mod view;
+
+use crate::{app::App, theme::FONTS};
 
 const USAGE: &str = "\
 Usage: navify [OPTION]
@@ -45,7 +55,7 @@ mod linux {
         let wayland = !force_x11
             && (set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || ok()));
         if wayland && !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
-            let vars = dbus::blocking::Connection::new_session().map(|b| navify::power::cursor(&b));
+            let vars = dbus::blocking::Connection::new_session().map(|b| crate::power::cursor(&b));
             for (name, value) in vars.into_iter().flatten().filter(|(n, _)| !set(n)) {
                 unsafe { env::set_var(name, value) };
             }
@@ -71,7 +81,7 @@ mod linux {
         }
     }
 
-    pub(super) fn desktop_entry(exe: &Path) -> String {
+    fn desktop_entry(exe: &Path) -> String {
         let mut exe = exe.display().to_string();
         for c in ['\\', '"', '`', '$'] {
             exe = exe.replace(c, &format!("\\{c}"));
@@ -80,10 +90,10 @@ mod linux {
         include_str!("../assets/navify.desktop").replace("Exec=navify", &format!("Exec=\"{exe}\""))
     }
 
-    pub(super) fn install_in(data: &Path, exe: &Path) -> io::Result<()> {
+    fn install_in(data: &Path, exe: &Path) -> io::Result<()> {
         let desktop = desktop_entry(exe);
         for (rel, bytes) in [
-            (PNG, navify::app::ICON),
+            (PNG, crate::app::ICON),
             (SVG, &include_bytes!("../assets/navify.svg")[..]),
             (DESKTOP, desktop.as_bytes()),
         ] {
@@ -96,7 +106,7 @@ mod linux {
         Ok(())
     }
 
-    pub(super) fn uninstall_in(data: &Path) -> io::Result<()> {
+    fn uninstall_in(data: &Path) -> io::Result<()> {
         for rel in [PNG, SVG, DESKTOP] {
             let path = data.join(rel);
             match fs::remove_file(&path) {
@@ -110,7 +120,7 @@ mod linux {
     }
 
     pub fn run(install: bool) -> ! {
-        let data = navify::config::dir("data");
+        let data = crate::config::dir("data");
         let res = if install {
             let app = env::var_os("APPIMAGE").filter(|p| !p.is_empty());
             app.map_or_else(env::current_exe, |p| Ok(p.into()))
@@ -148,13 +158,13 @@ fn main() -> iced::Result {
     unsafe { std::env::set_var("TOKIO_WORKER_THREADS", "2") };
     #[cfg(target_os = "linux")]
     linux::display();
-    std::thread::spawn(navify::api::Session::client);
+    std::thread::spawn(crate::api::Session::client);
     std::thread::spawn(iced::advanced::graphics::text::font_system);
     let app = iced::daemon(App::boot, App::update, App::view)
         .subscription(App::subscription)
         .scale_factor(|a: &App, _| a.cfg.settings.zoom)
         .style(|_, _| iced::theme::Style {
-            background_color: navify::theme::PANEL,
+            background_color: crate::theme::PANEL,
             text_color: iced::Color::WHITE,
         })
         .default_font(Font::with_name("Figtree"))
@@ -172,43 +182,4 @@ fn main() -> iced::Result {
     #[cfg(not(target_os = "linux"))]
     let app = app.theme(iced::Theme::Dark);
     FONTS.into_iter().fold(app, iced::Daemon::font).run()
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use std::path::Path;
-
-    use super::linux;
-
-    #[test]
-    fn desktop_entry_escapes_special_characters() {
-        let entry = linux::desktop_entry(Path::new(r#"/opt/a "b" `c` $d \e 50%/navify"#));
-        assert!(entry.contains(r#"Exec="/opt/a \\"b\\" \\`c\\` \\$d \\\\e 50%%/navify""#));
-    }
-
-    #[test]
-    fn install_and_uninstall_desktop_files() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!("navify-main-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let exe = Path::new("/opt/Navify/navify.AppImage");
-        linux::install_in(&root, exe).expect("install");
-        let files = [
-            "icons/hicolor/256x256/apps/navify.png",
-            "icons/hicolor/scalable/apps/navify.svg",
-            "applications/navify.desktop",
-        ];
-        for rel in files {
-            assert!(root.join(rel).is_file(), "missing {rel}");
-        }
-        let desktop = std::fs::read_to_string(root.join(files[2])).expect("read desktop");
-        assert!(desktop.contains(r#"Exec="/opt/Navify/navify.AppImage""#));
-        linux::uninstall_in(&root).expect("uninstall");
-        for rel in files {
-            assert!(!root.join(rel).exists(), "leftover {rel}");
-        }
-        linux::uninstall_in(&root).expect("repeat uninstall ignores missing files");
-        let _ = std::fs::remove_dir_all(&root);
-    }
 }

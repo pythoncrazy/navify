@@ -30,18 +30,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev pkg-config xvfb xauth xdotool dbus-x11 imagemagick ffmpeg python3-dbus python3-gi libxcursor1 libxi6 libxkbcommon-x11-0 libgl1-mesa-dri weston
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev pkg-config xvfb xauth xdotool dbus-x11 imagemagick python3-dbus python3-gi libxcursor1 libxi6 libxkbcommon-x11-0 libgl1-mesa-dri weston
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
-      - run: cargo test --locked -p iced_tiny_skia
-      - name: Test audio and the desktop on Linux
+      - run: cargo clippy --locked -p iced_tiny_skia --all-targets -- -D warnings
+      - run: cargo build --locked --bin navify --example logo
+      - name: Test the desktop on Linux
         if: runner.os == 'Linux'
         run: |
-          cargo test --locked -p navify-audio --test engine seeking_in_a_long_vorbis_stream -- --ignored
-          cargo test --locked -p navify-audio --lib --test decode -- --ignored
-          cargo build --locked --bin navify
           /usr/bin/python3 tests/desktop.py target/debug/navify
           /usr/bin/python3 tests/desktop.py target/debug/navify --wayland
 

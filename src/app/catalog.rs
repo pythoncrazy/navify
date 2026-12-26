@@ -161,15 +161,6 @@ fn by_key<'a, T, K: Ord>(rows: &'a [T], mut order: Vec<u32>, key: impl Fn(&'a T)
     order
 }
 
-#[cfg(test)]
-pub(crate) fn by_text<'a, T>(
-    rows: &'a [T],
-    order: Vec<u32>,
-    field: impl Fn(&'a T) -> (&'a str, bool),
-) -> Vec<u32> {
-    by_text_at(order, |i| field(&rows[i]))
-}
-
 pub(crate) fn by_text_at<'a>(
     mut order: Vec<u32>,
     field: impl Fn(usize) -> (&'a str, bool),
@@ -236,11 +227,6 @@ pub(crate) fn by_text_at<'a>(
 fn find_at<T>(rows: &[T], order: &[u32], id: &str, key: impl Fn(&T) -> &str) -> Option<usize> {
     let at = order.binary_search_by(|&i| key(&rows[i as usize]).cmp(id));
     Some(order[at.ok()?] as usize)
-}
-
-#[cfg(test)]
-pub(super) fn song_at(songs: &[Song], by_id: &[u32], id: &str) -> Option<usize> {
-    find_at(songs, by_id, id, |s| &s.id)
 }
 
 fn find_id<'a, T>(

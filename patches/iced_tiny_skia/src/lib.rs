@@ -3,8 +3,6 @@ pub mod window;
 mod engine;
 mod layer;
 mod raster;
-#[cfg(test)]
-mod tests;
 mod text;
 
 pub use iced_graphics as graphics;

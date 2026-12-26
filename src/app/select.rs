@@ -23,24 +23,6 @@ impl RowSet {
     pub fn contains(&self, row: &usize) -> bool {
         self.0.binary_search(row).is_ok()
     }
-
-    #[cfg(test)]
-    pub fn insert(&mut self, row: usize) -> bool {
-        match self.0.binary_search(&row) {
-            Ok(_) => false,
-            Err(pos) => {
-                self.0.insert(pos, row);
-                true
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-impl<const N: usize> From<[usize; N]> for RowSet {
-    fn from(rows: [usize; N]) -> Self {
-        Self::from_vec(rows.into())
-    }
 }
 
 #[derive(Default)]

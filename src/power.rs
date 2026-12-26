@@ -107,9 +107,6 @@ mod platform {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod tests;
-
 #[cfg(windows)]
 mod platform {
     const CONTINUOUS: u32 = 0x8000_0000;

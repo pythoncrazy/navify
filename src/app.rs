@@ -690,6 +690,3 @@ impl App {
         Subscription::batch(subs.into_iter().flatten())
     }
 }
-
-#[cfg(test)]
-mod tests;

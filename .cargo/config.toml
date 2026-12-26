@@ -1,5 +1,2 @@
-[env]
-ICED_TEST_BACKEND = "tiny-skia"
-
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"

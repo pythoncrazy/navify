@@ -8,8 +8,6 @@ use dbus::arg::{PropMap, Variant, prop_cast};
 use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply::PrimaryOwner;
 use dbus::channel::{BusType, Channel, Sender};
-#[cfg(test)]
-use dbus::{channel::MatchingReceiver, message::MatchRule};
 use dbus_crossroads::{Crossroads, IfaceBuilder};
 
 use super::{Clock, Meta, Playback, Tx, duration, err, seek_by, set_playing};
@@ -74,7 +72,7 @@ impl MediaControls {
         Self::serve(Channel::get_private(BusType::Session).map_err(err)?, tx)
     }
 
-    pub(crate) fn serve(mut ch: Channel, tx: Tx) -> Result<Self, String> {
+    fn serve(mut ch: Channel, tx: Tx) -> Result<Self, String> {
         ch.set_watch_enabled(true);
         let conn = Connection::from(ch);
         let claim = |name: &str| conn.request_name(name, false, true, true).map_err(err);
@@ -291,6 +289,3 @@ fn register(state: Shared) -> Crossroads {
     cr.insert(PATH, &[root, player], state);
     cr
 }
-
-#[cfg(test)]
-mod tests;

@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import struct
@@ -54,6 +55,7 @@ DISCONNECTED = (BrokenPipeError, ConnectionResetError)
 
 PARK = ("mousemove", 5, 5)
 SONGS = (140, 308)
+FOLDERS = (140, 372)
 PLAYLIST = (140, 500)
 FIRST_ROW = (488, 549)
 SECOND_ROW = (488, 605)
@@ -78,6 +80,14 @@ lists, faults, sounds = {}, {}, {}
 favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="2025-01-01")
              for i in range(3)]
 mix = favorites.copy()
+BROWSE_SONGS = [
+    dict(id="b0", title="Moonlight Intro", artist="Luna", album="Album 0", albumId="recent0",
+         duration=120, lyrics=json.dumps([dict(line=[dict(start=1000, value="Dancing in the moonlight shadow")])])),
+    dict(id="b1", title="Solar Flare", artist="Luna", album="Album 0", albumId="recent0",
+         duration=150, lyrics=json.dumps([dict(line=[dict(start=2000, value="Bright sun rises")])])),
+    dict(id="b2", title="Midnight Echo", artist="Luna", album="Album 1", albumId="recent1",
+         duration=180, lyrics=json.dumps([dict(line=[dict(start=3000, value="Quiet midnight rain")])])),
+]
 
 reject, refresh, complete, loading, audio, restore, accept, replied = (threading.Event() for _ in range(8))
 
@@ -189,6 +199,9 @@ class Library(BaseHTTPRequestHandler):
         self.query = {k: v[0] for k, v in self.args.items()}
         self.key = self.query.get("id", self.query.get("query", self.query.get("artist")))
         requests.append((method, self.key))
+        if faults.get("http500") == (method, self.key):
+            self.send_error(500)
+            return
         if self.url.path == "/auth/login":
             body = json.dumps(dict(subsonicSalt="s", subsonicToken="t", token="jwt")).encode()
             self.start(200, {"Content-Type": "application/json", "Content-Length": len(body)})
@@ -238,6 +251,21 @@ class Library(BaseHTTPRequestHandler):
             with suppress(*DISCONNECTED):
                 self.send_error(401)
             return None
+        if self.server.case in ("browse", "snapshot"):
+            if method == "playlist":
+                return [dict(id="mix", name="Mix", songCount=3)]
+            if method == "album" and "starred" not in self.query:
+                if genre := self.query.get("genre"):
+                    return [dict(id="gen0", name=f"{genre} LP", genre=genre, coverArt="gen0")]
+                return [dict(id=f"recent{i}", name=f"Album {i}",
+                             genre="Electronic" if i == 0 else "Jazz", coverArt=f"recent{i}")
+                        for i in range(6)]
+            if method == "artist" and "starred" not in self.query:
+                return [dict(id="ar0", name="Luna")]
+            if method == "song" and "starred" not in self.query:
+                start, end = int(self.query.get("_start", 0)), int(self.query.get("_end", 500))
+                return BROWSE_SONGS[start:end]
+            return []
         if method == "playlist":
             return [dict(id="mix", name="Mix", songCount=3, rules=SMART_RULES)]
         if method == "album" and "starred" not in self.query:
@@ -293,6 +321,13 @@ class Library(BaseHTTPRequestHandler):
         return self.hold()
 
     def search3(self):
+        if self.server.case in ("browse", "snapshot"):
+            if "songOffset" in self.query and not self.query.get("query"):
+                rows = BROWSE_SONGS if int(self.query["songOffset"]) == 0 else []
+            else:
+                q = self.query.get("query", "").lower()
+                rows = [s for s in BROWSE_SONGS if q in s["title"].lower() or q in s["artist"].lower()]
+            return {"searchResult3": {"song": rows}}
         if "songOffset" in self.query and not self.query.get("query"):
             start, size = int(self.query["songOffset"]), int(self.query["songCount"])
             if size > 100:
@@ -314,8 +349,12 @@ class Library(BaseHTTPRequestHandler):
         return {"playlists": {"playlist": rows}}
 
     def getPlaylist(self):
-        entry = mix[1:] if self.server.case == "stale" else mix.copy()
-        playlist = dict(id=self.key, name=lists[self.key]["name"], songCount=3, duration=180, entry=entry)
+        if self.server.case == "dialogs":
+            entry = [dict(id=f"d{i}", title=t, artist=a, duration=60 + i * 30)
+                     for i, (t, a) in enumerate([("Charlie", "Band C"), ("Alpha", "Band A"), ("Bravo", "Band B")])]
+        else:
+            entry = mix[1:] if self.server.case == "stale" else mix.copy()
+        playlist = dict(id=self.key, name=lists[self.key]["name"], songCount=len(entry), duration=180, entry=entry)
         if self.server.case in ("native", "stale"):
             refresh.wait(15)
         return {"playlist": playlist}
@@ -344,10 +383,47 @@ class Library(BaseHTTPRequestHandler):
         if self.server.case == "expired":
             refresh.wait(10)
         start, size = int(self.query["offset"]), int(self.query["size"])
+        if self.server.case in ("browse", "snapshot"):
+            if start:
+                return {"albumList2": {"album": []}}
+            return {"albumList2": {"album": [
+                dict(id=f"recent{i}", name=f"Album {i}",
+                     genre="Electronic" if i == 0 else "Jazz", coverArt=f"recent{i}")
+                for i in range(6)
+            ]}}
         shelf = size == 12 and not start
         tag = self.query["type"] if shelf else "grid"
         end = 12 if shelf else min(31, start + min(7, size))
         return {"albumList2": {"album": [dict(id=f"{tag}{i}", name=f"Album {i}") for i in range(start, end)]}}
+
+    def getGenres(self):
+        if self.server.case not in ("browse", "snapshot"):
+            return {}
+        return {"genres": {"genre": [
+            dict(value="Electronic", songCount=5, albumCount=2),
+            dict(value="Indie Rock", songCount=4, albumCount=1),
+            dict(value="Jazz", songCount=3, albumCount=1),
+        ]}}
+
+    def getIndexes(self):
+        folders = [dict(id="dir1", name="Rock Vault"), dict(id="dir2", name="Jazz Archive")]
+        return {"indexes": {"index": [dict(name="A", artist=folders)]}}
+
+    def getMusicDirectory(self):
+        tree = {
+            "dir1": ("Rock Vault", [
+                dict(id="sub1", title="Live Sets", isDir=True),
+                dict(id="b0", title="Moonlight Intro", artist="Luna", duration=120, isDir=False),
+            ]),
+            "sub1": ("Live Sets", [
+                dict(id="b1", title="Solar Flare", artist="Luna", duration=150, isDir=False),
+            ]),
+            "dir2": ("Jazz Archive", [
+                dict(id="b2", title="Midnight Echo", artist="Luna", duration=180, isDir=False),
+            ]),
+        }
+        name, child = tree.get(self.key, ("Folder", []))
+        return {"directory": dict(id=self.key, name=name, child=child)}
 
     def getLyricsBySongId(self):
         if self.server.case != "lyrics":
@@ -356,6 +432,8 @@ class Library(BaseHTTPRequestHandler):
         return {"lyricsList": {"structuredLyrics": [dict(synced=False, lang="he", line=lines)]}}
 
     def getArtists(self):
+        if self.server.case in ("browse", "snapshot"):
+            return {"artists": {"index": [{"artist": [dict(id="ar0", name="Luna")]}]}}
         rows = [dict(id=f"a{i}", name=f"Artist {i}") for i in range(130)]
         return {"artists": {"index": [{"artist": rows}]}}
 
@@ -366,7 +444,7 @@ class Library(BaseHTTPRequestHandler):
         return {"album": dict(id=self.key, name="Record", coverArt="detail")}
 
     def getStarred2(self):
-        rows = favorites.copy()
+        rows = mix.copy() if self.server.case == "resize" else favorites.copy()
         if self.server.case == "hover":
             rows = [dict(id="recent0", title="Same song ID", starred="2025-01-01")]
         refresh.wait(10)
@@ -496,6 +574,58 @@ def one_color(area):
 
 def is_gap(left):
     return pixels(f"8x100+{left}+130") == bytes(8 * 100 * 3)
+
+
+def cpu_ticks():
+    return sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
+
+
+def font_codepoints(data):
+    """Returns every Unicode code point mapped to a non-zero glyph in a TTF font."""
+    tables = struct.unpack_from(">H", data, 4)[0]
+    cmap = next(off for i in range(tables)
+                for tag, _, off, _ in [struct.unpack_from(">4sIII", data, 12 + i * 16)] if tag == b"cmap")
+    _, count = struct.unpack_from(">HH", data, cmap)
+    points = set()
+    for i in range(count):
+        _, _, sub = struct.unpack_from(">HHI", data, cmap + 4 + i * 8)
+        off = cmap + sub
+        fmt = struct.unpack_from(">H", data, off)[0]
+        if fmt == 4:
+            seg2 = struct.unpack_from(">H", data, off + 6)[0]
+            segs = seg2 // 2
+            ends = struct.unpack_from(f">{segs}H", data, off + 14)
+            starts = struct.unpack_from(f">{segs}H", data, off + 16 + seg2)
+            deltas = struct.unpack_from(f">{segs}h", data, off + 16 + 2 * seg2)
+            base = off + 16 + 3 * seg2
+            offsets = struct.unpack_from(f">{segs}H", data, base)
+            for idx, (s, e, d, ro) in enumerate(zip(starts, ends, deltas, offsets)):
+                if s == 0xFFFF:
+                    continue
+                for cp in range(s, e + 1):
+                    gid = (cp + d) & 0xFFFF if ro == 0 else struct.unpack_from(
+                        ">H", data, base + idx * 2 + ro + (cp - s) * 2)[0]
+                    if ro and gid:
+                        gid = (gid + d) & 0xFFFF
+                    if gid:
+                        points.add(cp)
+        elif fmt == 12:
+            groups = struct.unpack_from(">I", data, off + 12)[0]
+            for j in range(groups):
+                s, e, g = struct.unpack_from(">III", data, off + 16 + j * 12)
+                points.update(cp for cp in range(s, e + 1) if g + (cp - s))
+    return points
+
+
+def check_icon_fonts():
+    theme = (root / "src/theme.rs").read_text()
+    for module, font in (("icon", "assets/fonts/lucide.ttf"), ("fill", "assets/fonts/phosphor-fill.ttf")):
+        body = theme.split(f"pub mod {module} {{", 1)[1].split("\n}", 1)[0]
+        codes = [int(c, 16) for c in re.findall(r"\\u\{([0-9a-fA-F]+)\}", body)]
+        assert codes, f"The {module} module has no icons."
+        points = font_codepoints((root / font).read_bytes())
+        missing = [hex(c) for c in codes if c not in points]
+        assert not missing, f"{font} has no glyph for {missing}."
 
 
 def quit_app():
@@ -1192,9 +1322,6 @@ def case_redraw():
 
     card = "950x550+320+110"
 
-    def cpu_ticks():
-        return sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
-
     xdo("key", "alt+shift+h", *PARK, "sleep", 0.6)
     idle = pixels(card)
     xdo("mousemove", 400, 400, "sleep", 1)
@@ -1249,6 +1376,236 @@ def case_expired():
     assert ("getCoverArt", "recent0") in requests, "The app did not replace a damaged cover."
     complete.set()
     assert not loading.is_set() or replied.wait(5)
+
+
+def case_resize():
+    lists["long"] = dict(name="Very Long Playlist Name " * 6, public=False)
+    yield
+    wait(None, "getStarred2")
+    wait("recent0")
+    for name, area in [("home", "24x24+390+20"), ("search", "24x24+446+20"), ("settings", "24x24+1198+20")]:
+        assert not one_color(area), f"The {name} icon did not render."
+
+    xdo("key", "ctrl+l")
+    wait(None, "getGenres")
+    type_text("test", pause=0.35)
+    xdo(*PARK, "sleep", 0.35)
+    for width, height in ((1401, 900), (1400, 900)):
+        xdo("windowsize", "--sync", win, width, height, "sleep", 0.45)
+        bar = pixels(f"{width}x64+0+0")
+        px = lambda x, y: bar[(y * width + x) * 3:(y * width + x) * 3 + 3]
+        dividers = [x for x in range(width) if px(x, 21) == b"\x7c\x7c\x7c"]
+        assert len(dividers) == 1, f"The Search divider at {width}x{height} is not 1 px: {dividers}"
+        div = dividers[0]
+        x_right = max(x for x in range(max(0, div - 45), div) if any(px(x, y)[0] > 0x30 for y in range(20, 44)))
+        gap = div - x_right - 1
+        assert gap == 15, f"The Search clear gap at {width}x{height} is {gap} px, not 15 px."
+
+    xdo("key", "alt+shift+h", *PARK, "sleep", 0.4)
+    assert is_gap(1352), "The collapsed right rail gap is absent at 1400x900."
+    xdo("windowsize", "--sync", win, 740, 600, "sleep", 0.45)
+    assert is_gap(732), "The right window border is absent at 740x600."
+    assert not is_gap(692), "A dead right rail appeared at 740x600."
+    assert pixels("1x1+720+480") == b"\x12\x12\x12", "The main panel did not reach the right edge at 740x600."
+
+    xdo("windowsize", "--sync", win, 500, 480, "sleep", 0.45)
+    assert is_gap(492), "The right window border is absent at 500x480."
+    assert not one_color("40x40+86+12"), "The Home button did not render at 500x480."
+    assert not one_color("92x48+400+8"), "The top bar right controls did not render at 500x480."
+    assert pixels("4x64+496+0") == bytes(4 * 64 * 3), "The top bar spilled past the right edge at 500x480."
+    bar500 = pixels("500x64+0+0")
+    px500 = lambda x, y: bar500[(y * 500 + x) * 3:(y * 500 + x) * 3 + 3]
+    div500 = [x for x in range(500) if px500(x, 21) == b"\x7c\x7c\x7c"]
+    assert len(div500) == 1, f"The Search divider at 500x480 is not 1 px: {div500}"
+    assert not one_color("120x48+190+400"), "The player bar controls did not render at 500x480."
+    assert not one_color("140x48+352+412"), "The player bar tools did not render at 500x480."
+    assert pixels("4x88+496+392") == bytes(4 * 88 * 3), "The player bar spilled past the right edge at 500x480."
+
+    xdo("key", "alt+shift+s", "key", "alt+shift+l", "windowsize", "--sync", win, 800, 600, "sleep", 0.45)
+    wait("fav2")
+    click(400, 120)
+    xdo("key", "Escape", *PARK, "sleep", 0.35)
+    clean = pixels("800x600+0+0")
+    for click_x, main_area, sub_area in (
+        (260, "210x220+270+220", "200x100+520+140"),
+        (340, "210x220+370+220", "240x100+20+140"),
+    ):
+        right_click(click_x, 490)
+        main_only = pixels(main_area)
+        sub_closed = pixels(sub_area)
+        xdo(*PARK, "key", "Down", "Return", "sleep", 0.35)
+        assert pixels(sub_area) != sub_closed, f"The submenu at x={click_x} did not open on the wider side."
+        assert pixels(main_area) == main_only, f"The submenu at x={click_x} overlapped the main menu."
+        assert max(pixels("4x440+796+70")) <= 0x12, "The submenu spilled past the right border."
+        assert pixels("4x440+0+70") == bytes(4 * 440 * 3), "The submenu spilled past the left border."
+        xdo("key", "Escape", "sleep", 0.15, "key", "Escape", *PARK, "sleep", 0.35)
+        wait_pixels("800x600+0+0", clean)
+
+    right_click(260, 490)
+    xdo(*PARK, "key", "Down", "Return", "sleep", 0.25)
+    xdo("key", "Escape", "sleep", 0.15, "key", "Escape", "sleep", 0.2)
+    for width, height in ((1401, 900), (1100, 760), (800, 600), (1400, 900), (1280, 800)):
+        xdo("windowsize", "--sync", win, width, height, "sleep", 0.08)
+    time.sleep(0.55)
+    xdo("windowsize", "--sync", win, 800, 600, "sleep", 0.45)
+    assert pixels("800x600+0+0") == clean, "Menu shadow pixels remained after close and resize."
+    xdo("windowsize", "--sync", win, 1280, 800, *PARK, "sleep", 0.55)
+    start = cpu_ticks()
+    time.sleep(1.0)
+    assert cpu_ticks() - start == 0, f"The app used {cpu_ticks() - start} CPU ticks while idle after resize."
+
+
+def case_dialogs():
+    lists["zebra"] = dict(name="Zebra Mix", public=False)
+    yield
+    wait(None, "getStarred2")
+    wait("recent0")
+    modal_area = "600x500+340+150"
+    clean = pixels(modal_area)
+
+    xdo("key", "question", "sleep", 0.35)
+    assert pixels(modal_area) != clean, "The ? key did not open the shortcuts dialog."
+    xdo("key", "ctrl+n", "sleep", 0.25)
+    assert not keys_of("createPlaylist"), "A background shortcut ran while the shortcuts dialog was open."
+    xdo("key", "question", "sleep", 0.35)
+    wait_pixels(modal_area, clean)
+    xdo("key", "question", "sleep", 0.3, "key", "Escape", "sleep", 0.35)
+    wait_pixels(modal_area, clean)
+
+    xdo("key", "ctrl+k", "sleep", 0.35)
+    assert pixels(modal_area) != clean, "Ctrl+K did not open Quick Search."
+    xdo("key", "Escape", "sleep", 0.35)
+    wait_pixels(modal_area, clean)
+    xdo("key", "ctrl+k", "sleep", 0.35)
+    unfiltered_q = pixels("600x400+340+200")
+    type_text("zebra", 20, 0.4)
+    assert pixels("600x400+340+200") != unfiltered_q, "Quick Search did not filter the list."
+    xdo("key", "Return")
+    wait("zebra", "getPlaylist")
+
+    rows = "420x168+350+568"
+    wait_for(lambda: not one_color(rows), "The playlist rows did not render.")
+    custom = pixels(rows)
+    xdo("key", "ctrl+f", "sleep", 0.3)
+    type_text("bravo", 20, 0.4)
+    filtered = pixels(rows)
+    assert filtered != custom, "Ctrl+F did not filter the playlist."
+    xdo("key", "ctrl+a", "BackSpace", "Escape", *PARK, "sleep", 0.35)
+    wait_pixels(rows, custom)
+
+    picker_btn = (1175, 418)
+    click(*picker_btn)
+    xdo("key", "Down", "Down", "Return", "sleep", 0.35)
+    asc = pixels(rows)
+    assert asc != custom, "The Title sort did not reorder the playlist."
+    click(*picker_btn)
+    xdo("key", "Down", "Down", "Return", "sleep", 0.35)
+    desc = pixels(rows)
+    assert desc != asc and desc != custom, "The second Title sort did not reverse the playlist."
+    click(*picker_btn)
+    xdo("key", "Down", "Down", "Return")
+    wait_pixels(rows, asc)
+
+    xdo("key", "ctrl+a", "sleep", 0.3)
+    selected = pixels(rows)
+    assert selected != asc, "Ctrl+A did not select the playlist rows."
+    xdo("key", "Escape", "sleep", 0.3)
+    wait_pixels(rows, asc)
+
+    right_panel = "340x640+932+64"
+    closed = pixels(right_panel)
+    xdo("key", "alt+shift+j", *PARK, "sleep", 0.4)
+    assert pixels(right_panel) != closed, "The empty Now playing panel did not open."
+    click(1240, 96)
+    wait_pixels(right_panel, closed)
+
+
+def case_browse():
+    server_config["native"] = True
+    settings["lyrics_search"] = True
+    yield
+    wait(None, "getScanStatus")
+    wait("recent0")
+    wait_for(lambda: (Path(env["XDG_CACHE_HOME"]) / "navify/lyrics").exists(), "The lyrics index did not finish.", 10)
+
+    click(*FOLDERS)
+    wait(None, "getIndexes")
+    assert not one_color("400x120+340+202"), "The Folders page did not render."
+    click(480, 230)
+    wait("dir1", "getMusicDirectory")
+    click(480, 230)
+    wait("sub1", "getMusicDirectory")
+
+    faults["http500"] = ("createPlaylist", None)
+    toast = "760x44+260+653"
+    no_toast = pixels(toast)
+    xdo("key", "ctrl+n")
+    wait(None, "createPlaylist")
+    wait_for(lambda: pixels(toast) != no_toast and b"\xff\xff\xff" in pixels(toast),
+             "The HTTP 500 error did not show a toast.")
+    faults.pop("http500", None)
+    xdo("key", "ctrl+n")
+    wait(None, "createPlaylist", 2)
+
+    faults["http500"] = ("getMusicDirectory", "dir2")
+    click(*FOLDERS)
+    wait(None, "getIndexes")
+    click(480, 286)
+    wait("dir2", "getMusicDirectory")
+    failed = pixels(PAGE)
+    faults.pop("http500", None)
+    xdo("key", "alt+Left", "sleep", 0.35)
+    click(480, 286)
+    wait("dir2", "getMusicDirectory", 2)
+    wait_for(lambda: pixels(PAGE) != failed, "The folder did not recover after HTTP 500.")
+
+    xdo("key", "ctrl+l", "sleep", 0.35)
+    wait_for(lambda: b"\xdc\x14\x8c" in pixels("120x80+370+210"), "The Browse genre tile did not render.")
+    browse_view = pixels(PAGE)
+    click(430, 240)
+    wait_for(lambda: pixels(PAGE) != browse_view, "The Genre page did not open.")
+    hero = pixels("400x40+360+68")
+    assert any(hero[i] > 180 and hero[i + 1] < 40 and hero[i + 2] > 100 for i in range(0, len(hero), 3)), \
+        "The Genre page header did not render."
+
+    xdo("key", "ctrl+l")
+    type_text("moonlight", 20, 0.45)
+    all_view = pixels(PAGE)
+    assert not one_color(PAGE), "The main Search page did not render."
+    click(720, 96)
+    wait_for(lambda: pixels(PAGE) != all_view, "The Lyrics search tab did not open.")
+    lyrics_hit = pixels(PAGE)
+    xdo("key", "ctrl+l", "sleep", 0.2)
+    type_text("zzznotfound", 20, 0.45)
+    wait_for(lambda: pixels(PAGE) != lyrics_hit, "The Lyrics search did not show a matching hit.")
+
+    quit_app()
+    cache = Path(env["XDG_CACHE_HOME"]) / "navify"
+    index_raw = (cache / "index").read_bytes()
+    assert index_raw[:4] == b"NVX2", "The catalog index does not use the NVX2 header."
+    raw_len = struct.unpack_from("<I", index_raw, 4)[0]
+    assert len(zlib.decompress(index_raw[8:], -15)) == raw_len, "The NVX2 length header does not match."
+    snap = json.loads(zlib.decompress((cache / "data").read_bytes(), -15))
+    assert isinstance(snap, list) and len(snap) == 2 and snap[0] == "local" and "home" in snap[1], \
+        f"The data snapshot is not a valid tuple snapshot: {type(snap)}"
+
+
+def case_snapshot():
+    server_config["native"] = True
+    src = Path(tmp) / "browse/navify"
+    dst = Path(env["XDG_CACHE_HOME"]) / "navify"
+    shutil.copytree(src, dst)
+    yield
+    wait(None, "getScanStatus")
+    time.sleep(0.5)
+    assert not any(m == "search3" for m, _ in requests), f"Warm NVX2 reload rebuilt the catalog: {requests}"
+    xdo("key", "ctrl+l")
+    type_text("moonlight", 20, 0.45)
+    assert ("search3", "moonlight") not in requests, "Warm NVX2 catalog did not answer local search."
+    found_view = pixels(PAGE)
+    xdo("key", "ctrl+l", "sleep", 0.2)
+    type_text("zzznotfound", 20, 0.45)
+    wait_for(lambda: pixels(PAGE) != found_view, "Warm NVX2 local search did not return a match.")
 
 
 def case_tray():
@@ -1563,6 +1920,72 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
         assert all(n >= 45 for n in starts), f"The sound stops immediately after its start: {runs}"
 
 
+def check_config_recovery(binary):
+    global app, win
+    corrupt_dir = Path(tmp) / "corrupt"
+    corrupt_cfg = corrupt_dir / "navify/config.json"
+    corrupt_cfg.parent.mkdir(parents=True)
+    corrupt_cfg.write_text("{corrupt")
+    local_env = {**env, "XDG_CONFIG_HOME": str(corrupt_dir), "XDG_CACHE_HOME": str(corrupt_dir),
+                 "XDG_DATA_HOME": str(corrupt_dir), "ALSA_CONFIG_PATH": str(root / "tests/null.conf")}
+    with tempfile.TemporaryFile() as log, sp.Popen([binary], env=local_env, stderr=log) as app:
+        try:
+            win = find_window(app)
+            xdo("windowfocus", "--sync", win)
+            bak = corrupt_dir / "navify/config.json.bak"
+            wait_for(bak.exists, "Corrupt config.json was not moved to .bak.")
+            assert bak.read_text() == "{corrupt"
+            quit_app()
+        finally:
+            if app.poll() is None:
+                app.kill()
+        log.seek(0)
+        errors = log.read().decode(errors="replace")
+        assert "panicked at" not in errors, errors
+
+    bad_dir = Path(tmp) / "sanitized"
+    bad_cfg = bad_dir / "navify/config.json"
+    bad_cfg.parent.mkdir(parents=True)
+    local_server = dict(id="local", url=f"http://127.0.0.1:{server.server_port}", ext=["songLyrics"])
+    bad_server = dict(id="bad", name="Bad", url="ftp://bad", user="x")
+    bad_settings = dict(
+        queue_sync=False, scrobble=False, banners=False, smooth=False,
+        volume=9.0, preamp_db=99.0, seek_secs=0.0, repeat=9,
+        transcode_max_bitrate=777, replaygain="bogus",
+        panels=[10.0, 9999.0], window=[50.0, 50.0],
+    )
+    bad_cfg.write_text(json.dumps(dict(servers=[local_server, bad_server], active="local", settings=bad_settings)))
+    server.case = "sanitized"
+    server.queue = dict(entry=[])
+    refresh.set()
+    restore.set()
+    requests.clear()
+    faults.clear()
+    local_env = {**env, "XDG_CONFIG_HOME": str(bad_dir), "XDG_CACHE_HOME": str(bad_dir),
+                 "XDG_DATA_HOME": str(bad_dir), "ALSA_CONFIG_PATH": str(root / "tests/null.conf")}
+    with tempfile.TemporaryFile() as log, sp.Popen([binary], env=local_env, stderr=log) as app:
+        try:
+            win = find_window(app)
+            xdo("windowfocus", "--sync", win)
+            wait(None, "getStarred2")
+            quit_app()
+        finally:
+            for gate in (refresh, complete, audio, restore, accept):
+                gate.set()
+            if app.poll() is None:
+                app.kill()
+        log.seek(0)
+        errors = log.read().decode(errors="replace")
+        assert "panicked at" not in errors, errors
+    saved = json.loads(bad_cfg.read_text())
+    assert [s["id"] for s in saved["servers"]] == ["local"], saved["servers"]
+    s = saved["settings"]
+    assert s["volume"] == 1.0 and s["preamp_db"] == 15.0 and s["seek_secs"] == 1.0, s
+    assert s["repeat"] == 2 and s["transcode_max_bitrate"] == 0 and s["replaygain"] == "track", s
+    assert s["panels"] == [280.0, 420.0], s["panels"]
+    assert s["window"][0] >= 400.0 and s["window"][1] >= 400.0, s["window"]
+
+
 def save_config(servers):
     config.write_text(json.dumps(dict(servers=servers, active="local", settings=settings)))
 
@@ -1573,7 +1996,7 @@ def prepare(case):
     for gate in (refresh, complete, loading, audio, accept, replied):
         gate.clear()
     restore.set()
-    for seen in (requests, saves, writes, edits, removals, covers, pages, lists):
+    for seen in (requests, saves, writes, edits, removals, covers, pages, lists, faults):
         seen.clear()
     lists["mix"] = dict(name="Mix", public=False)
     extensions[:] = ["songLyrics"]
@@ -1583,9 +2006,9 @@ def prepare(case):
         favorites.clear()
         folder = str(Path(tmp) / case)
         env.update(XDG_CACHE_HOME=folder, XDG_DATA_HOME=folder,
-                   ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"),
+                   ALSA_CONFIG_PATH=str(root / "tests/null.conf"),
                    DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
-        settings.update(lyrics_align=0, smooth=False, zoom=1.0, tray=False, notify=False)
+        settings.update(lyrics_align=0, lyrics_search=False, smooth=False, zoom=1.0, tray=False, notify=False)
         server_config.update(user="test user", ext=extensions, native=False, jwt="old")
     steps = globals()[f"case_{case.split()[0]}"]()
     next(steps)
@@ -1607,7 +2030,7 @@ def run_decorations(binary):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("NAVIFY", "NAVIDROME", "WAYLAND_", "WINIT_", "ICED_", "WGPU_"))}
         env.update(XDG_RUNTIME_DIR=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
-                   LIBGL_ALWAYS_SOFTWARE="1", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
+                   LIBGL_ALWAYS_SOFTWARE="1", ALSA_CONFIG_PATH=str(root / "tests/null.conf"))
         cmd = ["weston", "--backend=x11-backend.so", "--socket=frame", "--idle-time=0",
                "--no-config", "--width=1360", "--height=860"]
         with sp.Popen(cmd, env=env, stderr=sp.DEVNULL) as weston:
@@ -1675,7 +2098,7 @@ def run_wayland(binary):
                     XDG_CONFIG_HOME=tmp,
                     XDG_CACHE_HOME=tmp,
                     XDG_DATA_HOME=tmp,
-                    ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"),
+                    ALSA_CONFIG_PATH=str(root / "tests/null.conf"),
                     NAVIFY_URL=f"http://127.0.0.1:{srv.server_port}",
                     NAVIFY_USER="test",
                     NAVIFY_PASS="pass",
@@ -1722,10 +2145,10 @@ def run_wayland(binary):
 
 
 SHARDS = (
-    ("cold", "warm", "stale", "late", "expired"),
-    ("tray", "quick", "show", "library", "lyrics", "keys", "hover"),
-    ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index"),
-    ("redraw 1.1", "native", "sound"),
+    ("cold", "warm", "stale", "late", "expired", "native"),
+    ("tray", "quick", "show", "library", "lyrics", "keys", "hover", "dialogs"),
+    ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index", "resize", "recovery"),
+    ("redraw 1.1", "browse", "snapshot", "sound"),
 )
 ALL_CASES = tuple(case for shard in SHARDS for case in shard)
 
@@ -1815,6 +2238,7 @@ if not rest or rest[0] != "xvfb":
         else:
             cases.append(arg)
             i += 1
+    check_icon_fonts()
     shards = (tuple(cases),) if cases else SHARDS
     run_shards(binary, shards, min(jobs, len(shards)))
     sys.exit(0)
@@ -1833,11 +2257,15 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         save_config([server_config])
         env = {k: v for k, v in os.environ.items() if not k.startswith(("NAVIFY", "NAVIDROME"))}
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
-                   ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
+                   ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "tests/null.conf"))
         bus = dbus.SessionBus()
         watcher = None
         for case in selected:
             case_start = time.monotonic()
+            if case == "recovery":
+                check_config_recovery(binary)
+                print(f"  {case}: {time.monotonic() - case_start:.1f}s")
+                continue
             steps = prepare(case)
             with tempfile.TemporaryFile() as log, sp.Popen([binary], env=env, stderr=log) as app:
                 try:

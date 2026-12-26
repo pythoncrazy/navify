@@ -8,7 +8,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
 
-pub(crate) fn clamp_range(value: u32, min: u32, max: u32) -> u32 {
+fn clamp_range(value: u32, min: u32, max: u32) -> u32 {
     value.clamp(min, max.max(min))
 }
 

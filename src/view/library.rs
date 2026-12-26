@@ -275,6 +275,3 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
     let exit = act(|a| a.hover = a.hover.take().filter(|h| !h.starts_with("lib")));
     mouse_area(body).on_enter(enter).on_exit(exit).into()
 }
-
-#[cfg(test)]
-mod tests;

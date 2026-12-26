@@ -296,7 +296,7 @@ impl Glyphs {
     }
 }
 
-pub(crate) fn blit_mask(
+fn blit_mask(
     pixels: &mut PixmapMut<'_>,
     x: i32,
     y: i32,
