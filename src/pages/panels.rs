@@ -5,9 +5,9 @@ use std::sync::atomic::Ordering::Relaxed;
 
 const QUEUE_ROW: f32 = 64.0;
 
-fn panel_head<'a>(title: impl Into<El<'a>>, panel: u8) -> El<'a> {
+fn panel_head<'a>(title: impl Into<El<'a>>, extra: Option<El<'a>>, panel: u8) -> El<'a> {
     let close = tool_btn(icon(icon::X, 20.0), Message::Panel(panel));
-    let head = across![8; container(title).width(Fill), close];
+    let head = across![8; container(title).width(Fill), extra, close];
     head.height(64).padding([0, 16]).into()
 }
 
@@ -26,11 +26,15 @@ pub fn now_playing(app: &App) -> El<'_> {
         let open = Message::Nav("search".into());
         let search = press(bold("Search", 14.0), [7, 16], theme::accent(1.0), open);
         let body = down![24; bold("Find something to play", 24.0), search];
-        let head = panel_head(bold("Now playing", 16.0), panel::PLAYING);
+        let head = panel_head(bold("Now playing", 16.0), None, panel::PLAYING);
         return down![0; head, centered_state(body, 0, true)].into();
     };
     let is_station = !song.url.is_empty();
+    let menu =
+        (!is_station).then(|| with(App::open_menu, MenuKind::Song(vec![song.clone()], None)));
+    let right = menu.clone().unwrap_or(Message::Noop);
     let title = theme::ulink(&*song.title, width - 40.0, 24.0, Bold, TEXT, album_of(song));
+    let title = mouse_area(title).on_right_press(right.clone());
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
     let heart = (!is_station).then(|| star_btn(app, SONG, &song.id, song.starred, 24.0));
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-4.0))];
@@ -112,13 +116,23 @@ pub fn now_playing(app: &App) -> El<'_> {
     });
     let open_source = own_source(app).map_or_else(|| album_of(song), |p| Message::Nav(p.into()));
     let art = cover_r(app, &song.cover, LARGE, width, 8.0);
-    let cover = btn(art, album_of(song));
+    let cover = mouse_area(btn(art, album_of(song))).on_right_press(right);
     let body =
         down![16; cover, info.padding(padding::top(2).bottom(8)), lyrics, about, credits, next];
+    let more = menu.map(|open| {
+        let open = menu_below(open, 4.0, 8.0);
+        let dots = focus_btn(tool_btn(icon(icon::DOTS, 20.0), None), open, 16.0, false);
+        tip(
+            dots,
+            "More options",
+            iced::widget::tooltip::Position::Bottom,
+        )
+    });
     let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
-    let room = (app.right_w() - 72.0).max(0.0);
+    let room = (app.right_w() - either(is_station, 72.0, 112.0)).max(0.0);
     let source = theme::ulink(source, room, 16.0, Bold, TEXT, open_source);
-    down![0; panel_head(source, panel::PLAYING), side_scroll(app, body.padding(Padding::new(16.0).top(0)))].into()
+    let head = panel_head(source, more, panel::PLAYING);
+    down![0; head, side_scroll(app, body.padding(Padding::new(16.0).top(0)))].into()
 }
 
 pub fn recent(app: &App) -> impl Iterator<Item = &Song> {
@@ -150,7 +164,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     let [top, bot] = [above, below].map(|on| either(on, 6.0, 8.0));
     let line = line.padding(Padding::new(8.0).top(top).bottom(bot));
     let row = down![0; mark(above), line, mark(below)];
-    let menu = if !song.url.is_empty() {
+    let menu = if !song.url.is_empty() && (place.is_none() || current) {
         Message::Noop
     } else if let Some(place) = place {
         let id = song.id.clone();
@@ -162,6 +176,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
                 a.remove_from_queue(at.find(|&n| a.queue.song(n).is_some_and(|s| s.id == id))?)
             });
             let drop = (place != a.queue.index).then_some(("Remove from queue", remove));
+            (song.url.is_empty() || drop.is_some()).then_some(())?;
             a.open_menu(MenuKind::Song(vec![song], drop))
         })
     } else {
@@ -200,12 +215,12 @@ pub fn device_panel(app: &App) -> El<'_> {
     });
     let rows = Column::with_children(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
-    let head = panel_head(bold("Connect", 16.0), panel::DEVICES);
+    let head = panel_head(bold("Connect", 16.0), None, panel::DEVICES);
     down![0; head, side_scroll(app, body.padding(padding::bottom(16)))].into()
 }
 
 pub fn add_panel(app: &App) -> El<'_> {
-    let head = panel_head(bold("Add to playlist", 16.0), panel::ADD);
+    let head = panel_head(bold("Add to playlist", 16.0), None, panel::ADD);
     let Some((playlist, songs)) = own_playlist(app) else {
         return head;
     };
@@ -245,7 +260,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         });
         link_btn(tab.padding(padding::top(8)).width(Shrink), color, show).into()
     });
-    let head = panel_head(Row::with_children(tabs).spacing(24), panel::QUEUE);
+    let head = panel_head(Row::with_children(tabs).spacing(24), None, panel::QUEUE);
     if !app.recent_tab && app.queue.is_empty() {
         let hint = "Click \"Add to queue\" in the menu of a song to show it here.";
         let (title, hint) = (bold("Add to your queue", 24.0), sub(hint, 16.0));
@@ -259,9 +274,13 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     };
     let list = if app.recent_tab {
         let songs: Vec<_> = recent(app).collect();
-        let none = || note("You did not play a track.", 14.0, 8);
-        let empty = songs.is_empty() && !app.pages.is_loading("songs:recent");
-        down![0; rows(0.0, songs.len(), &|n| queue_row(app, songs[n], Err(n), width)), empty.then(none)]
+        if songs.is_empty() && !app.pages.is_loading("songs:recent") {
+            let title = bold("You did not play a track.", 24.0).align_x(Center);
+            let hint = sub("Tracks that you play show here.", 16.0);
+            let none = empty_state(Some(icon::CLOCK), title, hint, "Find something to play");
+            return down![0; head, none].into();
+        }
+        down![0; rows(0.0, songs.len(), &|n| queue_row(app, songs[n], Err(n), width))]
     } else {
         let first = app.queue.index + 1;
         let left = app.queue.len().saturating_sub(first);
@@ -289,7 +308,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
                 let title = either(app.source.name.is_empty(), "Next in queue".into(), from);
                 ell(title, room, 16.0, Bold).width(Fill).into()
             };
-            across![0; title, more_link("Clear queue", task(App::clear_queue))].padding(above)
+            across![0; title, more_link("Clear queue", task(App::clear_upcoming))].padding(above)
         });
         let more = || note(plural((left - count) as u32, "more song"), 14.0, 8);
         down![0; current, next, list, (left > count).then(more)]
@@ -300,4 +319,144 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
 
 fn side_scroll<'a>(app: &'a App, content: impl Into<El<'a>>) -> Scrollable<'a, Message> {
     stepped(content, SIDE, app.side_at(), f32::INFINITY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sim<'a>(size: (f32, f32), view: El<'a>) -> iced_test::Simulator<'a, Message> {
+        let settings = iced::Settings {
+            fonts: theme::FONTS.map(Into::into).into(),
+            default_font: theme::figtree(Normal),
+            ..Default::default()
+        };
+        iced_test::Simulator::with_size(settings, size, view)
+    }
+
+    fn right_click(ui: &mut iced_test::Simulator<'_, Message>, at: iced::Point) {
+        use iced::mouse::{Button::Right, Event::*};
+        ui.point_at(at);
+        ui.simulate([
+            iced::Event::Mouse(CursorMoved { position: at }),
+            iced::Event::Mouse(ButtonPressed(Right)),
+            iced::Event::Mouse(ButtonReleased(Right)),
+        ]);
+    }
+
+    fn item(id: &str, url: &str) -> Song {
+        Song {
+            id: id.into(),
+            title: id.into(),
+            album: "Alb".into(),
+            url: url.into(),
+            duration: 60.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn now_playing_menu_opens_for_songs_only() {
+        let mut a = App::default();
+        a.panel = panel::PLAYING;
+        a.queue = vec![item("SongA", "")].into();
+        let mut ui = sim((a.right_w(), 700.0), now_playing(&a));
+        let dots = ui
+            .find(icon::DOTS.to_string())
+            .expect("header dots")
+            .bounds();
+        let _ = ui.click(icon::DOTS.to_string()).expect("click dots");
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert!(matches!(
+            a.menu.as_ref().map(|m| &m.kind),
+            Some(MenuKind::Song(s, None)) if &*s[0].id == "SongA"
+        ));
+        assert!(dots.y < 64.0);
+
+        a.menu = None;
+        let mut ui = sim((a.right_w(), 700.0), now_playing(&a));
+        let title = ui.find("SongA").expect("title").bounds();
+        right_click(&mut ui, title.center());
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert!(matches!(
+            a.menu.as_ref().map(|m| &m.kind),
+            Some(MenuKind::Song(s, None)) if &*s[0].id == "SongA"
+        ));
+
+        a.menu = None;
+        let mut ui = sim((a.right_w(), 700.0), now_playing(&a));
+        right_click(&mut ui, iced::Point::new(a.right_w() / 2.0, 120.0));
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert!(matches!(
+            a.menu.as_ref().map(|m| &m.kind),
+            Some(MenuKind::Song(s, None)) if &*s[0].id == "SongA"
+        ));
+
+        a.menu = None;
+        a.queue = vec![item("LiveFM", "http://stream")].into();
+        let mut ui = sim((a.right_w(), 700.0), now_playing(&a));
+        assert!(ui.find(icon::DOTS.to_string()).is_err());
+        let title = ui.find("LiveFM").expect("station title").bounds();
+        right_click(&mut ui, title.center());
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert!(a.menu.is_none());
+    }
+
+    #[test]
+    fn queue_panel_clear_upcoming_radio_menu_and_recent_empty_state() {
+        let mut a = App::default();
+        a.panel = panel::QUEUE;
+        a.playing = true;
+        a.queue = vec![
+            item("Radio1", "http://stream1"),
+            item("Radio2", "http://stream2"),
+        ]
+        .into();
+
+        let mut ui = sim((a.right_w(), 700.0), queue_panel(&a));
+        let current = ui.find("Radio1").expect("current radio").bounds();
+        right_click(&mut ui, current.center());
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert!(a.menu.is_none());
+
+        let mut ui = sim((a.right_w(), 700.0), queue_panel(&a));
+        let upcoming = ui.find("Radio2").expect("upcoming radio").bounds();
+        right_click(&mut ui, upcoming.center());
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert!(matches!(
+            a.menu.as_ref().map(|m| &m.kind),
+            Some(MenuKind::Song(s, Some(("Remove from queue", _)))) if &*s[0].id == "Radio2"
+        ));
+
+        a.menu = None;
+        let mut ui = sim((a.right_w(), 700.0), queue_panel(&a));
+        let _ = ui.click("Clear queue").expect("clear queue");
+        for m in ui.into_messages() {
+            let _ = a.update(m);
+        }
+        assert_eq!(a.queue.len(), 1);
+        assert_eq!(a.current_song().map(|s| &*s.id), Some("Radio1"));
+        assert!(a.playing);
+
+        a.recent_tab = true;
+        let mut ui = sim((a.right_w(), 700.0), queue_panel(&a));
+        let title = ui
+            .find("You did not play a track.")
+            .expect("empty title")
+            .bounds();
+        assert!(ui.find("Find something to play").is_ok());
+        assert!(title.y > 150.0, "expected centered empty state: {title:?}");
+    }
 }

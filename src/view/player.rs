@@ -30,7 +30,14 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         let title = theme::ulink(&*song.title, width, 14.0, Medium, TEXT, album_of(song));
         let lines =
             across![12; down![2; title, artists_line(&song.artists, 12.0, width, SUB)], like];
-        across![gap; art, lines]
+        let row = across![gap; art, lines];
+        match song.url.is_empty() {
+            true => {
+                let open = with(App::open_menu, MenuKind::Song(vec![song.clone()], None));
+                El::from(mouse_area(row).on_right_press(open))
+            }
+            false => row.into(),
+        }
     });
     let glyph = |g| icon(g, 16.0).color_maybe(song.is_none().then_some(OFF));
     let play = icon(either(app.playing, icon::PAUSE, icon::PLAY), 16.0);
@@ -70,9 +77,15 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
                 let (sign, total) =
                     either(remaining && known, ("-", length - position), ("", duration));
                 let flip = set(|s, v| s.remaining = v, !remaining);
-                let total = txt(format!("{sign}{}", fmt_dur(total)), 12.0);
-                let total = show_times
-                    .then(|| link_btn(total.font(theme::figtree(Normal)), SUB, flip).width(time_w));
+                let total = match known {
+                    true => format!("{sign}{}", fmt_dur(total)),
+                    false => "-:--".into(),
+                };
+                let total = txt(total, 12.0).font(theme::figtree(Normal));
+                let total = show_times.then(|| match known {
+                    true => El::from(link_btn(total, SUB, flip).width(time_w)),
+                    false => total.color(SUB).width(time_w).into(),
+                });
                 let drag = move |to| {
                     task(move |a| {
                         let seeks = a.seek_preview.is_none() && !DOWN.load(Relaxed);
@@ -83,7 +96,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
                 let release = task(|a| a.seek_preview.take().and_then(|to| a.seek(to)));
                 let seek = slider(0.0..=length, position, drag).step(0.01f32);
                 let seek = seek.on_release(release).style(theme::seek);
-                let seek = wrap(seek, Mode::Scrub(position, length));
+                let seek = wrap(seek, Mode::Scrub(position, either(known, length, 0.0)));
                 let now =
                     show_times.then(|| sub(fmt_dur(now), 12.0).width(time_w).align_x(iced::Right));
                 across![8; now, seek, total].into()
@@ -115,12 +128,16 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let queue = mouse_area(panel_btn(queue, panel::QUEUE, "Queue"));
     let show_queue = !app.full && slot3 >= 120.0;
     let show_lyrics = show_queue && song.is_some() && slot3 >= 152.0;
+    let show_playing = show_lyrics && app.side_room() && slot3 >= 184.0;
     let pages = show_queue.then(|| {
+        let playing = show_playing
+            .then(|| panel_btn(glyph(icon::NOW_PLAYING), panel::PLAYING, "Now Playing view"));
         let lyrics =
             show_lyrics.then(|| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
-        row![lyrics, track_hover(queue, "queue".into())]
+        row![playing, lyrics, track_hover(queue, "queue".into())]
     });
-    let extra = 32.0 * (u8::from(show_queue) + u8::from(show_lyrics)) as f32;
+    let extra =
+        32.0 * (u8::from(show_queue) + u8::from(show_lyrics) + u8::from(show_playing)) as f32;
     let fixed_tools = either(app.full, 108.0, 120.0 + extra);
     let device = (room - fixed_tools >= 56.0)
         .then(|| panel_btn(glyph(icon::DEVICE), panel::DEVICES, "Connect to a device"));

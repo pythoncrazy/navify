@@ -926,7 +926,7 @@ def case_clear():
     open_partial_queue()
     xdo("key", "alt+shift+q", "sleep", 0.45)
     click(1211, 257)
-    check_late_songs((None, ["0"], []))
+    check_late_songs((["s1"], writes[0][6], ["s1"]))
 
 
 def case_move():

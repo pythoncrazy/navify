@@ -16,26 +16,32 @@ pub fn public(app: &App) -> impl Iterator<Item = &Playlist> {
 pub(super) fn profile(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let (artists, songs) = app.data::<(Vec<Artist>, Vec<Song>)>("profile")?;
     let head = |title, all| down![4; heading(app, title, all), note("Only visible to you", 14.0, [0.0, PAD])];
-    let count = app.grid().0;
-    let cards = artists.iter().take(count).map(|a| artist_card(app, a));
-    let top_artists =
-        down![8; head("Top artists", None), Row::with_children(cards).padding([0, 12])];
-    let rows = song_rows(app, songs, columns(app, true, false, songs, 0)).padding([0.0, PAD]);
-    let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
-    let cards = public(app).take(count).map(|p| playlist_card(app, p));
-    let body = down![40;
-        (!artists.is_empty()).then_some(top_artists), (!songs.is_empty()).then_some(top_tracks),
-        shelf(app, "Public Playlists", None, cards)
-    ];
+    let (count, public_count) = (app.grid().0, public(app).count());
+    let body: El<'_> = if artists.is_empty() && songs.is_empty() && public_count == 0 {
+        let title = bold("Your profile is empty", 32.0);
+        let hint = txt("Play songs or make a playlist public.", 16.0);
+        empty_state(None, title, hint, "Find songs")
+    } else {
+        let cards = artists.iter().take(count).map(|a| artist_card(app, a));
+        let top_artists =
+            down![8; head("Top artists", None), Row::with_children(cards).padding([0, 12])];
+        let rows = song_rows(app, songs, columns(app, true, false, songs, 0)).padding([0.0, PAD]);
+        let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
+        let cards = public(app).take(count).map(|p| playlist_card(app, p));
+        let body = down![40;
+            (!artists.is_empty()).then_some(top_artists), (!songs.is_empty()).then_some(top_tracks),
+            shelf(app, "Public Playlists", None, cards)
+        ];
+        body.padding(padding::top(17).bottom(PAD * 2.0)).into()
+    };
     let user = user(app);
     let color = theme::hue(user.chars().next().map_or('?', |c| c.to_ascii_uppercase()) as usize);
-    let count = plural(public(app).count() as u32, "Public Playlist");
+    let count = plural(public_count as u32, "Public Playlist");
     let settings = tool_btn(icon(icon::SETTINGS, 28.0), Message::Nav("settings".into()));
     let art = avatar(user, art_px(app)).into();
     let meta = sub(count, 14.0).color(TEXT).into();
     let tools = vec![tip(settings, "Go to settings", Top)];
     let head = (art, "Profile", user, meta);
-    let body = body.padding(padding::top(17).bottom(PAD * 2.0)).into();
     Some(super::page(app, head, (color, tools, false), body, None))
 }
 

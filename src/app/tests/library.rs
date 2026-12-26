@@ -1075,12 +1075,15 @@ fn parse_deduplicates_alias_pairs_across_models() {
         ("alice", "2026-03-03")
     );
 
-    let rg: crate::api::Rg = item(json!({
+    let s: Song = item(json!({
         "trackGain": -5.0,
         "rgTrackGain": -2.0,
         "rgAlbumGain": -4.0
     }));
-    assert_eq!((rg.track_gain(), rg.album_gain()), (Some(-5.0), Some(-4.0)));
+    assert_eq!(
+        (s.rg.track_gain(), s.rg.album_gain()),
+        (Some(-5.0), Some(-4.0))
+    );
 }
 
 #[tokio::test]
@@ -1111,7 +1114,7 @@ async fn index_check_skips_full_download_and_retries_soon_while_scanning() {
 }
 
 #[test]
-fn read_snapshot_accepts_tuple_and_legacy_object_formats() {
+fn read_snapshot_accepts_tuple_format_only() {
     use std::io::Write;
     let write_snap = |name: &str, payload: &str| {
         let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1126,8 +1129,8 @@ fn read_snapshot_accepts_tuple_and_legacy_object_formats() {
     );
     type RawMap = HashMap<String, Box<serde_json::value::RawValue>>;
     assert!(read_snapshot::<RawMap>("snap-tuple", "srv1").is_some());
-    assert!(read_snapshot::<RawMap>("snap-legacy", "srv1").is_some());
-    assert!(read_snapshot::<RawMap>("snap-legacy", "other").is_none());
+    assert!(read_snapshot::<RawMap>("snap-tuple", "other").is_none());
+    assert!(read_snapshot::<RawMap>("snap-legacy", "srv1").is_none());
     for name in ["snap-tuple", "snap-legacy"] {
         let _ = std::fs::remove_file(crate::api::cache_dir(name));
     }
@@ -1279,6 +1282,7 @@ async fn streaming_folder_indexes_and_directories_match_normalized_models() {
     let s = Session::new(crate::api::Server {
         id: "x".into(),
         url,
+        native: true,
         ..Default::default()
     });
     let artists = s.indexes().await.expect("indexes");
@@ -1644,4 +1648,176 @@ fn catalog_refresh_prunes_caught_up_plays_and_tracks_max_plays() {
     assert_eq!(a.catalog.as_ref().expect("catalog").max_plays, 12);
     let m = track_meta_of(&a.catalog.as_ref().expect("catalog").data.2, false);
     assert_eq!(m.4, 12);
+}
+
+#[tokio::test]
+async fn non_native_cover_resolve_preserves_exact_server_cover_ids() {
+    let url = serve(|head| {
+        if head.contains("getAlbum?") {
+            subsonic(json!({
+                "status": "ok",
+                "album": {
+                    "id": "al-42",
+                    "name": "Rec",
+                    "coverArt": "al-42_rev1",
+                    "song": [{
+                        "id": "s1",
+                        "title": "Track",
+                        "albumId": "al-42",
+                        "coverArt": "mf-99_v1"
+                    }]
+                }
+            }))
+        } else if head.contains("getArtists?") {
+            subsonic(json!({
+                "status": "ok",
+                "artists": {"index": [{"artist": [{"id": "ar-7", "name": "Band", "coverArt": "ar-7_xyz"}]}]}
+            }))
+        } else if head.contains("getPlaylists?") {
+            subsonic(json!({
+                "status": "ok",
+                "playlists": {"playlist": [{"id": "pl-3", "name": "Mix", "coverArt": "pl-3_abc"}]}
+            }))
+        } else {
+            subsonic(json!({
+                "status": "ok",
+                "searchResult3": {
+                    "artist": [{"id": "ar-7", "name": "Band", "coverArt": "ar-7_xyz"}],
+                    "album": [{"id": "al-42", "name": "Rec", "coverArt": "dc-1:2"}],
+                    "song": [{"id": "s1", "title": "Track", "albumId": "al-42", "coverArt": "mf-99_v1"}]
+                }
+            }))
+        }
+    });
+    let s = Session::new(Server {
+        id: "gonic".into(),
+        url,
+        native: false,
+        ..Default::default()
+    });
+    let (album, songs) = s.album("al-42").await.expect("album");
+    assert_eq!(&*album.cover, "al-42_rev1");
+    assert_eq!(&*songs[0].cover, "mf-99_v1");
+    let (artists, _) = s.artists(0, 10).await.expect("artists");
+    assert_eq!(&*artists[0].cover, "o:ar-7_xyz");
+    let pls = s.playlists().await.expect("playlists");
+    assert_eq!(&*pls[0].cover, "pl-3_abc");
+    let (ar, al, so) = s.search("x", 5).await.expect("search");
+    assert_eq!(
+        (&*ar[0].cover, &*al[0].cover, &*so[0].cover),
+        ("o:ar-7_xyz", "dc-1:2", "mf-99_v1")
+    );
+}
+
+#[tokio::test]
+async fn artist_info_keeps_similar_artists_without_album_count_on_non_native_servers() {
+    let url = serve(|head| {
+        let similar = if head.contains("id=mixed") {
+            json!([{"id": "a1", "name": "In Lib", "albumCount": 2}, {"id": "a2", "name": "Missing"}])
+        } else {
+            json!([{"id": "a1", "name": "One"}, {"id": "a2", "name": "Two"}])
+        };
+        subsonic(
+            json!({"status": "ok", "artistInfo2": {"biography": "Bio", "similarArtist": similar}}),
+        )
+    });
+    let sub = Session::new(Server {
+        id: "sub".into(),
+        url: url.clone(),
+        native: false,
+        ..Default::default()
+    });
+    let info = sub.artist_info("plain").await.expect("plain info");
+    let names: Vec<_> = info.similar.iter().map(|a| &*a.name).collect();
+    assert_eq!(names, ["One", "Two"]);
+    let mixed = sub.artist_info("mixed").await.expect("mixed info");
+    let names: Vec<_> = mixed.similar.iter().map(|a| &*a.name).collect();
+    assert_eq!(names, ["In Lib"]);
+
+    let nd = Session::new(Server {
+        id: "nd".into(),
+        url,
+        native: true,
+        ..Default::default()
+    });
+    assert!(
+        nd.artist_info("plain")
+            .await
+            .expect("nd info")
+            .similar
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn scan_status_includes_count_alongside_last_scan() {
+    let step = Arc::new(AtomicU32::new(0));
+    let n = step.clone();
+    let url = serve(move |_| {
+        let status = match n.fetch_add(1, Relaxed) {
+            0 => json!({"scanning": false, "count": 42}),
+            1 => json!({"scanning": false, "count": 43}),
+            2 => json!({"scanning": false, "lastScan": "2026", "count": 43}),
+            3 => json!({"scanning": false, "lastScan": "2026"}),
+            _ => json!({"scanning": true, "lastScan": "2026", "count": 43}),
+        };
+        subsonic(json!({"status": "ok", "scanStatus": status}))
+    });
+    let s = Session::new(Server {
+        id: "scan".into(),
+        url,
+        ..Default::default()
+    });
+    assert_eq!(
+        s.scanned().await.expect("count only").as_deref(),
+        Some("#42")
+    );
+    assert_eq!(
+        s.scanned().await.expect("count bump").as_deref(),
+        Some("#43")
+    );
+    assert_eq!(s.scanned().await.expect("both").as_deref(), Some("2026#43"));
+    assert_eq!(
+        s.scanned().await.expect("last only").as_deref(),
+        Some("2026")
+    );
+    assert_eq!(s.scanned().await.expect("scanning"), None);
+}
+
+#[test]
+fn non_native_settings_hides_lyrics_search_toggle() {
+    let mut a = app_at("settings");
+    a.cfg.settings.lyrics_search = true;
+    assert!(
+        window_ui(&a)
+            .find("Search the lyrics (loads the lyrics of all songs)")
+            .is_err()
+    );
+    server_mut(&mut a).native = true;
+    assert!(
+        window_ui(&a)
+            .find("Search the lyrics (loads the lyrics of all songs)")
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn non_native_search3_empty_query_stops_cleanly_on_repeated_pages() {
+    let url = serve(|head| {
+        assert!(head.contains("v=1.16.1"), "{head}");
+        let rows: Vec<_> = (0..20)
+            .map(|i| json!({"id": format!("s{i}"), "title": format!("Song {i}")}))
+            .collect();
+        subsonic(json!({"status": "ok", "searchResult3": {"song": rows}}))
+    });
+    let s = Session::new(Server {
+        id: "rep".into(),
+        url,
+        native: false,
+        ext: vec!["formPost".into()],
+        ..Default::default()
+    });
+    let (page, total) = s.songs("name", 0, Some(100)).await.expect("bounded");
+    assert_eq!((page.len(), total), (20, 20));
+    assert!(s.all_songs("name").await.is_err());
 }

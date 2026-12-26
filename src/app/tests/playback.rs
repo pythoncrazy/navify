@@ -766,3 +766,149 @@ async fn rapid_next_skips_do_not_scrobble_skipped_tracks() {
     assert!(asked.lock().expect("a log").is_empty());
     assert!(a.recent.is_empty());
 }
+
+#[tokio::test]
+async fn non_native_lyrics_falls_back_to_plain_get_lyrics() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        log.lock().expect("log").push(line.clone());
+        if line.contains("getSong?") {
+            subsonic(
+                json!({"status": "ok", "song": {"id": "s1", "artist": "Muse", "title": "Hysteria"}}),
+            )
+        } else if line.contains("getLyrics?") {
+            assert!(
+                line.contains("artist=Muse") && line.contains("title=Hysteria"),
+                "{line}"
+            );
+            subsonic(
+                json!({"status": "ok", "lyrics": {"artist": "Muse", "title": "Hysteria", "value": "Line 1\n\nLine 2\r\n"}}),
+            )
+        } else {
+            subsonic(json!({"status": "ok"}))
+        }
+    });
+    let mut a = server_app(url.clone(), false);
+    let track = Song {
+        id: "s1".into(),
+        title: "Hysteria".into(),
+        artist: "Muse".into(),
+        duration: 180.0,
+        ..Default::default()
+    };
+    a.queue = vec![track].into();
+    load(&mut a, "lyrics:s1").await;
+    let lyrics = a
+        .data::<Vec<crate::api::Lyrics>>("lyrics:s1")
+        .expect("lyrics");
+    assert_eq!(lyrics.len(), 1);
+    assert!(!lyrics[0].synced);
+    assert_eq!(
+        lyrics[0].lines,
+        [
+            (None, "Line 1".into()),
+            (None, String::new()),
+            (None, "Line 2".into())
+        ]
+    );
+    {
+        let mut log = asked.lock().expect("log");
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].contains("getLyrics?"));
+        log.clear();
+    }
+    let direct = a
+        .session
+        .as_ref()
+        .expect("session")
+        .lyrics("s1")
+        .await
+        .expect("direct");
+    assert_eq!(direct.len(), 1);
+    let log = asked.lock().expect("log");
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].contains("getSong?") && log[1].contains("getLyrics?"));
+}
+
+#[tokio::test]
+async fn non_native_artist_play_falls_back_to_album_tracks_when_top_songs_empty() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        log.lock().expect("log").push(line.clone());
+        if line.contains("getTopSongs?") {
+            subsonic(json!({"status": "ok", "topSongs": {}}))
+        } else if line.contains("getArtist?") {
+            subsonic(json!({
+                "status": "ok",
+                "artist": {
+                    "id": "ar1",
+                    "name": "Miles",
+                    "album": [
+                        {"id": "al1", "name": "Old", "year": 1959},
+                        {"id": "al2", "name": "New", "year": 1970}
+                    ]
+                }
+            }))
+        } else if line.contains("getAlbum?") && line.contains("id=al2") {
+            subsonic(
+                json!({"status": "ok", "album": {"id": "al2", "name": "New", "song": [{"id": "s2", "title": "Two"}]}}),
+            )
+        } else if line.contains("getAlbum?") && line.contains("id=al1") {
+            subsonic(
+                json!({"status": "ok", "album": {"id": "al1", "name": "Old", "song": [{"id": "s1", "title": "One"}]}}),
+            )
+        } else {
+            subsonic(json!({"status": "ok"}))
+        }
+    });
+    let mut a = server_app(url.clone(), false);
+    let t = a.load_songs(
+        "artist:ar1".into(),
+        true,
+        false,
+        "fail",
+        |a, songs, name| {
+            a.queue = songs.into();
+            a.source.name = name;
+            None
+        },
+    );
+    drain_all(&mut a, t, |a| !a.queue.is_empty()).await;
+    assert_eq!(ids(a.queue.iter()), "s2s1");
+    assert_eq!(a.source.name, "Miles");
+    assert!(a.toast.is_none());
+    assert_eq!(
+        asked
+            .lock()
+            .expect("log")
+            .iter()
+            .filter(|l| l.contains("getArtist?"))
+            .count(),
+        1
+    );
+
+    asked.lock().expect("log").clear();
+    let mut b = server_app(url, false);
+    let ar: Artist = item(json!({"id": "ar1", "name": "Miles"}));
+    let al: Vec<Album> = item(json!([{"id": "al2", "name": "New", "year": 1970}]));
+    put(&mut b, "artist:ar1", (ar, al));
+    let t = b.load_songs("artist:ar1".into(), true, false, "fail", |a, songs, _| {
+        a.queue = songs.into();
+        None
+    });
+    drain_all(&mut b, t, |a| !a.queue.is_empty()).await;
+    assert_eq!(ids(b.queue.iter()), "s2");
+    assert_eq!(
+        asked
+            .lock()
+            .expect("log")
+            .iter()
+            .filter(|l| l.contains("getArtist?"))
+            .count(),
+        0
+    );
+}

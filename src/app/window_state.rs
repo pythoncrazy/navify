@@ -96,12 +96,13 @@ impl App {
         (self.window.id == Some(id)).then_some(())?;
         self.window.stays = stays;
         let spawned = self.spawn_tray();
-        let _ = spawned;
         let media = self.media.is_none().then(|| self.media_init(hwnd));
         let min = minimize.then(|| {
-            #[cfg(target_os = "linux")]
-            if spawned && self.tray.is_some() && self.hides_to_tray() {
-                (self.window.start_min, self.hidden) = (true, true);
+            if cfg!(target_os = "linux") && spawned && self.tray.is_some() && self.hides_to_tray() {
+                #[cfg(target_os = "linux")]
+                {
+                    (self.window.start_min, self.hidden) = (true, true);
+                }
                 return None;
             }
             self.minimize_start(id)

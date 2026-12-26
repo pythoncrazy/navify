@@ -62,10 +62,7 @@ impl App {
         let (id, size) = (key.clone(), self.bucket(MEDIA_ART));
         let find = move || {
             let file = disk_cover(&s, &id, size)?;
-            match cfg!(target_os = "linux") {
-                true => reqwest::Url::from_file_path(file).ok().map(String::from),
-                false => Some(format!("file://{}", file.display())),
-            }
+            reqwest::Url::from_file_path(file).ok().map(String::from)
         };
         self.perform(off(find), move |a, url| {
             let song = a.current_song();
@@ -80,7 +77,7 @@ impl App {
         static LATEST: AtomicU32 = AtomicU32::new(0);
         static SHOWN: Mutex<String> = Mutex::new(String::new());
         let seq = LATEST.fetch_add(1, Relaxed) + 1;
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(target_os = "linux")]
         let cover = self
             .session
             .clone()
@@ -92,26 +89,52 @@ impl App {
             let mut lines = vec![&*song.artist, &*song.album];
             lines.retain(|text| !text.is_empty());
             let body = lines.join(crate::pages::DOT);
-            let mut note = notify_rust::Notification::new();
-            note.appname("Navify").icon("navify");
-            note.summary(&song.title).body(&body);
-            #[cfg(all(unix, not(target_os = "macos")))]
+            #[cfg(target_os = "linux")]
             {
+                use dbus::{arg::PropMap, blocking::Connection};
                 static ID: AtomicU32 = AtomicU32::new(0);
+                const NAME: &str = "org.freedesktop.Notifications";
+                const PATH: &str = "/org/freedesktop/Notifications";
+                let conn = Connection::new_session().map_err(|e| e.to_string())?;
+                let p = conn.with_proxy(NAME, PATH, Duration::from_secs(5));
+                let (abilities,): (Vec<String>,) = p
+                    .method_call(NAME, "GetCapabilities", ())
+                    .map_err(|e| e.to_string())?;
+                let body = match abilities.iter().any(|name| name == "body-markup") {
+                    true => body
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;"),
+                    false => body,
+                };
+                let mut hints = PropMap::new();
                 if let Some(file) = cover.and_then(|(s, id)| disk_cover(&s, &id, SIZES[0])) {
-                    note.image_path(&file.to_string_lossy());
+                    let path = file.to_string_lossy().into_owned();
+                    hints.insert("image-path".into(), crate::power::val(path));
                 }
-                let abilities = notify_rust::get_capabilities().map_err(|e| e.to_string())?;
-                if abilities.iter().any(|name| name == "body-markup") {
-                    let body = body.replace('&', "&amp;").replace('<', "&lt;");
-                    note.body(&body.replace('>', "&gt;"));
-                }
-                let shown = note.id(ID.load(Relaxed)).show();
-                ID.store(shown.map_err(|e| e.to_string())?.id(), Relaxed);
+                let args = (
+                    "Navify",
+                    ID.load(Relaxed),
+                    "navify",
+                    &*song.title,
+                    &*body,
+                    &[] as &[&str],
+                    hints,
+                    -1i32,
+                );
+                let (id,): (u32,) = p
+                    .method_call(NAME, "Notify", args)
+                    .map_err(|e| e.to_string())?;
+                ID.store(id, Relaxed);
                 Ok::<_, String>(())
             }
-            #[cfg(not(all(unix, not(target_os = "macos"))))]
-            note.show().map(drop).map_err(|e| e.to_string())
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                let mut note = notify_rust::Notification::new();
+                note.appname("Navify").icon("navify");
+                note.summary(&song.title).body(&body);
+                note.show().map(drop).map_err(|e| e.to_string())
+            }
         };
         blocking("Could not show a notification. ", move || {
             let mut shown = SHOWN.lock().expect("the notification lock");

@@ -64,8 +64,8 @@ pub struct Session {
     http: reqwest::Client,
 }
 
-pub trait Data: DeserializeOwned + Default {}
-impl<T: DeserializeOwned + Default> Data for T {}
+pub trait Data: DeserializeOwned + Default + 'static {}
+impl<T: DeserializeOwned + Default + 'static> Data for T {}
 
 type List<T> = Result<(Value, Vec<T>)>;
 
@@ -279,7 +279,12 @@ impl Session {
 
     fn api_url(&self, method: &str, query: &Value) -> Result<Url> {
         let s = &self.server;
-        let url = format!("{}/rest/{method}?c=navify&f=json&v=1.13.0", s.url);
+        let v = if s.native || !s.ext.is_empty() {
+            "1.16.1"
+        } else {
+            "1.13.0"
+        };
+        let url = format!("{}/rest/{method}?c=navify&f=json&v={v}", s.url);
         let auth = [("u", &s.user), ("t", &s.token), ("s", &s.salt)];
         let mut url = Url::parse_with_params(&url, auth)
             .map_err(|_| anyhow!("The server address is not valid."))?;
@@ -304,7 +309,8 @@ impl Session {
     async fn get<T: Data>(&self, method: &str, query: impl Into<Value>, ptr: &str) -> Result<T> {
         let url = self.api_url(method, &query.into())?;
         let mut body = self.call(method, url).await?;
-        parse(body.pointer_mut(ptr).map(Value::take).unwrap_or_default())
+        let val = body.pointer_mut(ptr).map(Value::take).unwrap_or_default();
+        json::with_native(self.server.native, || parse(val))
     }
 
     async fn act(&self, method: &str, query: Value) -> Result<()> {
@@ -318,7 +324,11 @@ impl Session {
             let error = read_response(res).await;
             return Err(error.expect_err("a failed status is an error"));
         }
-        read_body(res, |body| rows(body, &["subsonic-response", k, f])).await
+        let native = self.server.native;
+        read_body(res, |body| {
+            json::with_native(native, || rows(body, &["subsonic-response", k, f]))
+        })
+        .await
     }
 
     async fn vec<T: StreamRow>(&self, m: &str, q: impl Into<Value>, p: &str) -> Result<Vec<T>> {
@@ -333,7 +343,7 @@ impl Session {
 
     async fn pair<T: Data, U: StreamRow>(&self, m: &str, id: &str, p: &str) -> Result<(T, Vec<U>)> {
         let (meta, list) = self.list(m, json!({"id": id}), p).await?;
-        Ok((parse(meta)?, list))
+        Ok((json::with_native(self.server.native, || parse(meta))?, list))
     }
 
     async fn nd<T: StreamRow>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {

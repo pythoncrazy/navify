@@ -9,7 +9,13 @@ use super::{Album, Session, Song, Trio, pooled};
 impl Session {
     pub async fn scanned(&self) -> Result<Option<String>> {
         let s: Value = self.get("getScanStatus", (), "/scanStatus").await?;
-        Ok((s["scanning"] != true).then(|| s["lastScan"].as_str().unwrap_or_default().into()))
+        Ok((s["scanning"] != true).then(|| {
+            let last = s["lastScan"].as_str().unwrap_or_default();
+            match s["count"].as_u64() {
+                Some(n) => format!("{last}#{n}"),
+                None => last.into(),
+            }
+        }))
     }
 
     pub async fn newer(

@@ -175,6 +175,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
     let (songs, title, data) = app.songs_of(key)?;
     let size = art_px(app);
     let mut tools = Vec::with_capacity(3);
+    let tail = |d: f32| either(d > 0.0, format!(", {}", fmt_long(d)), String::new());
     let (kind, art, meta, color, playable, count) = match route {
         "album" => {
             let (a, _) = data.downcast_ref::<AlbumPage>()?;
@@ -189,7 +190,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let face = face.filter(|id| !id.is_empty()).unwrap_or(&a.artist_id);
             let face = (names.len() == 1).then(|| cover(app, face, FACE, true));
             let count = plural(a.song_count, "song");
-            let rest = format!("{DOT}{}{count}, {}", year(a), fmt_long(a.duration));
+            let rest = format!("{DOT}{}{count}{}", year(a), tail(a.duration));
             let info_w = app.main_w() - 3.0 * PAD - size;
             let meta_w = info_w - 2.0 - either(face.is_some(), FACE + 8.0, 0.0);
             let first = theme::width(names[0].1, 14.0, Bold).min(meta_w / 2.0);
@@ -207,8 +208,11 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let playable = !list.is_empty() || p.song_count > 0;
             let kind = either(p.public, "Public Playlist", "Private Playlist");
             let count = plural(p.song_count, "song");
-            let rest = format!("{DOT}{count}, {}", fmt_long(p.duration));
-            let rest = either(p.song_count > 0, rest, String::new());
+            let rest = either(
+                p.song_count > 0,
+                format!("{DOT}{count}{}", tail(p.duration)),
+                String::new(),
+            );
             let find = playable.then(|| {
                 let open = |m| tool_btn(icon(icon::SEARCH, 20.0), m).into();
                 let narrow = app.main_w() < 500.0;
@@ -226,7 +230,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let mut rest = format!("{DOT}{}", plural(songs.len() as u32, "song"));
             if !songs.is_empty() {
                 let sum = || lib.songs.iter().map(|s| s.duration).sum();
-                rest = format!("{rest}, {}", fmt_long(*lib.duration.get_or_init(sum)));
+                rest.push_str(&tail(*lib.duration.get_or_init(sum)));
             }
             tools.push(horizontal().into());
             let (meta, on) = (owner_line(app, user(app), rest), !songs.is_empty());

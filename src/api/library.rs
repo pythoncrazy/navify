@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use iced::futures::future::try_join_all;
 use serde_json::{Value, json};
 
-use super::json::{StreamRow, parse};
+use super::json::{StreamRow, parse, with_native};
 use super::{Album, Artist, Genre, Info, Lyrics, POPULAR, Playlist, Session, Song, Trio, pooled};
 
 type Paged<T> = Result<(Vec<T>, usize)>;
@@ -61,7 +61,12 @@ pub(super) async fn collect<T, F: Future<Output = Paged<T>>>(
             let done = counted && (bounded || at + count >= total) || bounded && count >= wanted;
             if !rows.is_empty() || !done {
                 let new = seen.insert(id(first).to_owned());
-                ensure!(new, "The server repeated a page.");
+                if !new {
+                    if bounded && !counted {
+                        break 'done at;
+                    }
+                    anyhow::bail!("The server repeated a page.");
+                }
             }
             if bounded {
                 page.truncate(wanted);
@@ -115,11 +120,13 @@ impl Session {
 
     async fn trio(&self, method: &str, query: impl Into<Value>, p: &str) -> Result<Trio> {
         let (mut meta, songs) = self.list(method, query, p).await?;
-        Ok((
-            parse(meta["artist"].take())?,
-            parse(meta["album"].take())?,
-            songs,
-        ))
+        with_native(self.server.native, || {
+            Ok((
+                parse(meta["artist"].take())?,
+                parse(meta["album"].take())?,
+                songs,
+            ))
+        })
     }
 
     pub async fn albums(
@@ -198,7 +205,9 @@ impl Session {
     pub async fn artist_info(&self, id: &str) -> Result<Info> {
         let q = json!({"id": id, "count": 20});
         let mut info: Info = self.get("getArtistInfo2", q, "/artistInfo2").await?;
-        info.similar.retain(|a| a.album_count > 0);
+        if self.server.native || info.similar.iter().any(|a| a.album_count > 0) {
+            info.similar.retain(|a| a.album_count > 0);
+        }
         Ok(info)
     }
 
@@ -294,11 +303,49 @@ impl Session {
     }
 
     pub async fn lyrics(&self, id: &str) -> Result<Vec<Lyrics>> {
-        if !self.server.supports("songLyrics") {
+        self.lyrics_of(id, None, None).await
+    }
+
+    pub async fn lyrics_of(
+        &self,
+        id: &str,
+        artist: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<Vec<Lyrics>> {
+        if self.server.supports("songLyrics") {
+            let path = "/lyricsList/structuredLyrics";
+            return self.get("getLyricsBySongId", json!({"id": id}), path).await;
+        }
+        let (artist, title) = match (artist, title) {
+            (Some(a), Some(t)) if !t.is_empty() => (a.to_owned(), t.to_owned()),
+            _ => {
+                let s = self.song(id).await?;
+                (
+                    s["artist"].as_str().unwrap_or_default().to_owned(),
+                    s["title"].as_str().unwrap_or_default().to_owned(),
+                )
+            }
+        };
+        if artist.is_empty() && title.is_empty() {
             return Ok(Vec::new());
         }
-        let path = "/lyricsList/structuredLyrics";
-        self.get("getLyricsBySongId", json!({"id": id}), path).await
+        let q = json!({
+            "artist": (!artist.is_empty()).then_some(artist),
+            "title": (!title.is_empty()).then_some(title),
+        });
+        let text: String = self.get("getLyrics", q, "/lyrics/value").await?;
+        let lines: Vec<_> = text
+            .lines()
+            .map(|l| (None, l.trim_end().to_owned()))
+            .collect();
+        if lines.iter().all(|(_, l)| l.is_empty()) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Lyrics {
+            synced: false,
+            offset: 0,
+            lines,
+        }])
     }
 
     pub async fn radios(&self) -> Result<Vec<Song>> {

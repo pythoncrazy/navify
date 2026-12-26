@@ -349,6 +349,10 @@ impl App {
         }
         let id = route.strip_prefix("artist:");
         let artist = id.and_then(|id| self.artist_name(id));
+        let cached_albums: Option<Vec<Id>> = id
+            .filter(|_| !self.native())
+            .and_then(|_| self.data::<ArtistPage>(&route))
+            .map(|(_, al)| al.iter().map(|a| a.id.clone()).collect());
         let seq = replace.then(|| self.replace_play());
         let done = move |a: &mut App, (songs, name): (Vec<Song>, String)| {
             if let Some(seq) = seq {
@@ -364,16 +368,46 @@ impl App {
             anyhow::Ok(match kind {
                 "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
                 "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
-                "artist" if artist.is_none() && by_id => {
-                    let (page, top) = tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
-                    (top, page.0.name.to_string())
-                }
                 "artist" => {
-                    let name = match artist {
-                        Some(name) => name,
-                        None => s.artist(id).await?.0.name,
+                    let (name, mut albums, mut songs) = match artist {
+                        None if by_id => {
+                            let ((a, al), top) =
+                                tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
+                            (a.name, Some(al), top)
+                        }
+                        Some(name) => {
+                            let top = s.top_songs(id, Some(&name)).await?;
+                            (name, None, top)
+                        }
+                        None => {
+                            let (a, al) = s.artist(id).await?;
+                            let top = s.top_songs(id, Some(&a.name)).await?;
+                            (a.name, Some(al), top)
+                        }
                     };
-                    (s.top_songs(id, Some(&name)).await?, name.to_string())
+                    if songs.is_empty() && !s.server.native {
+                        let ids = match cached_albums {
+                            Some(ids) => ids,
+                            None => {
+                                let mut al = match albums.take() {
+                                    Some(al) => al,
+                                    None => s.artist(id).await?.1,
+                                };
+                                sort_releases(&mut al);
+                                al.into_iter().map(|a| a.id).collect()
+                            }
+                        };
+                        let mut tracks = Vec::new();
+                        for chunk in ids.chunks(6) {
+                            let pages = iced::futures::future::try_join_all(
+                                chunk.iter().map(|aid| s.album(aid)),
+                            )
+                            .await?;
+                            tracks.extend(pages.into_iter().flat_map(|(_, v)| v));
+                        }
+                        songs = tracks;
+                    }
+                    (songs, name.to_string())
                 }
                 "liked" => (s.all_songs("starred").await?, "Liked Songs".into()),
                 "songs" => (s.all_songs(sort).await?, "Songs".into()),

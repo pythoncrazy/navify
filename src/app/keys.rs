@@ -86,19 +86,26 @@ impl App {
         let allowed =
             |k: &KeyAction| open || matches!(k.0, "close" | "quit") || help && k.0 == "shortcuts";
         let alt_help = matches!(combo.as_str(), "?" | "Shift+?" | "Shift+/");
+        let alt_zoom = matches!(combo.as_str(), "C+Shift+=" | "C+Shift++" | "C++");
         let action = KEYS
             .iter()
             .find(|k| allowed(k) && binding(k) == combo)
             .or_else(|| {
-                (alt_help && (open || help) && self.binding("shortcuts") == "C+/")
-                    .then(|| KEYS.iter().find(|k| k.0 == "shortcuts"))?
+                let id = if alt_help && (open || help) && self.binding("shortcuts") == "C+/" {
+                    "shortcuts"
+                } else if alt_zoom && open && self.binding("zoom_in") == "C+=" {
+                    "zoom_in"
+                } else {
+                    return None;
+                };
+                KEYS.iter().find(|k| k.0 == id)
             });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
         match (action, key) {
             (Some(action), _) => {
                 self.menu = None;
-                let r = "close prev next seek_back seek_fwd vol_up vol_down back forward";
+                let r = "close prev next seek_back seek_fwd vol_up vol_down back forward zoom_in zoom_out";
                 (r.split(' ').any(|id| id == action.0) || !repeat).then(|| (action.3)(self))?
             }
             (_, "ArrowUp" | "ArrowDown") if self.search.quick.is_some() => {
@@ -139,12 +146,34 @@ impl KeyAction {
     }
 }
 
+fn set_zoom(a: &mut App, step: Option<isize>) -> Effect {
+    let zooms = config::Settings::ZOOMS;
+    let next = match step {
+        Some(delta) => {
+            let cur = a.cfg.settings.zoom;
+            let at = zooms
+                .iter()
+                .enumerate()
+                .min_by(|x, y| (x.1 - cur).abs().total_cmp(&(y.1 - cur).abs()))
+                .map_or(2, |(i, _)| i);
+            zooms[at.saturating_add_signed(delta).min(zooms.len() - 1)]
+        }
+        None => 1.0,
+    };
+    if a.cfg.settings.zoom == next {
+        return None;
+    }
+    let old = a.cfg.settings.clone();
+    a.cfg.settings.zoom = next;
+    Some(a.settings(old))
+}
+
 pub const KEY_GROUPS: [(&str, usize); 4] =
-    crate::theme::pairs! { "Basic" => 11, "Playback" => 10, "Navigation" => 4, "Layout" => 4 };
+    crate::theme::pairs! { "Basic" => 11, "Playback" => 11, "Navigation" => 4, "Layout" => 8 };
 
 macro_rules! keys {
     ($($id:literal, $label:literal, $combo:literal => |$a:ident| $run:expr;)+) => {
-        pub const KEYS: [KeyAction; 29] = [$(KeyAction($id, $label, $combo, |$a| $run)),+];
+        pub const KEYS: [KeyAction; 34] = [$(KeyAction($id, $label, $combo, |$a| $run)),+];
     };
 }
 
@@ -202,6 +231,15 @@ keys! {
     "seek_fwd", "Seek forward", "Shift+ArrowRight" => |a| a.handle(Message::Step(false, 1.0));
     "vol_up", "Volume up", "C+ArrowUp" => |a| a.handle(Message::Step(true, 1.0));
     "vol_down", "Volume down", "C+ArrowDown" => |a| a.handle(Message::Step(true, -1.0));
+    "mute", "Mute or unmute", "C+Shift+ArrowDown" => |a| {
+        let saved = a.cfg.settings.volume;
+        if !a.muted && saved > 0.0 {
+            a.muted = true;
+            return None;
+        }
+        let loud = either(a.loud > 0.0, a.loud, config::Settings::VOLUME);
+        a.handle(Message::Volume(either(saved > 0.0, saved, loud)))
+    };
     "home", "Home", "Alt+Shift+H" => |a| a.nav("home".into());
     "back", "Go back", "Alt+ArrowLeft" => |a| a.handle(Message::Back);
     "forward", "Go forward", "Alt+ArrowRight" => |a| a.handle(Message::Forward);
@@ -209,9 +247,17 @@ keys! {
     "library", "Collapse Your Library", "Alt+Shift+L" => |a| { a.lib_collapse(); None };
     "now_playing", "Now playing view", "Alt+Shift+J" => |a| a.handle(Message::Panel(panel::PLAYING));
     "queue", "Queue", "Alt+Shift+Q" => |a| a.handle(Message::Panel(panel::QUEUE));
+    "lyrics", "Lyrics", "Alt+Shift+Y" => |a| match a.route == "lyrics" && !a.full {
+        false => a.nav("lyrics".into()),
+        true if a.history.step(-1).is_some() => a.handle(Message::Back),
+        true => a.nav("home".into()),
+    };
     "full", "Full screen", "F11" => |a| {
         (a.full || a.current_song().is_some()).then(|| a.set_full(!a.full))?
     };
+    "zoom_in", "Zoom in", "C+=" => |a| set_zoom(a, Some(1));
+    "zoom_out", "Zoom out", "C+-" => |a| set_zoom(a, Some(-1));
+    "zoom_reset", "Reset zoom", "C+0" => |a| set_zoom(a, None);
 }
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);

@@ -40,10 +40,15 @@ pub type Hay = [Index; 3];
 impl Index {
     pub(crate) fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
         let cap = rows.size_hint().0.saturating_mul(64);
-        Self::with_cap(rows, cap)
+        Self::with_cap(rows, cap, ' ')
     }
 
-    fn with_cap<'a>(rows: impl Iterator<Item = [&'a str; 3]>, bytes: usize) -> Self {
+    pub(crate) fn separated<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
+        let cap = rows.size_hint().0.saturating_mul(64);
+        Self::with_cap(rows, cap, '\n')
+    }
+
+    fn with_cap<'a>(rows: impl Iterator<Item = [&'a str; 3]>, bytes: usize, sep: char) -> Self {
         let mut ends = Vec::with_capacity(rows.size_hint().0);
         let mut text = String::with_capacity(bytes);
         let (mut cache, mut seen) = (String::new(), hashbrown::HashMap::new());
@@ -52,7 +57,7 @@ impl Index {
             text.push('\n');
             for (i, field) in [artist, album].into_iter().enumerate() {
                 if i == 1 {
-                    text.push(' ');
+                    text.push(sep);
                 }
                 if field.is_empty() {
                     continue;
@@ -72,6 +77,33 @@ impl Index {
             text.shrink_to_fit();
         }
         Self(text, ends)
+    }
+
+    pub(crate) fn find_rows(&self, query: &str) -> Vec<u32> {
+        let finder = Finder::new(query);
+        let (bytes, len) = (self.0.as_bytes(), query.len());
+        let (mut rows, mut at, mut next) = (Vec::new(), 0usize, 0usize);
+        while let Some(pos) = finder.find(&bytes[at..]) {
+            let found = at + pos;
+            let row = match (self.1[next] as usize) > found {
+                true => next,
+                false => next + self.1[next..].partition_point(|&e| e as usize <= found),
+            };
+            next = row + 1;
+            at = self.1[row] as usize;
+            if found + len <= at {
+                rows.push(row as u32);
+            }
+        }
+        rows
+    }
+
+    pub(crate) fn row_has(&self, row: u32, finder: &Finder<'_>) -> bool {
+        let row = row as usize;
+        let start = row.checked_sub(1).map_or(0, |p| self.1[p] as usize);
+        finder
+            .find(&self.0.as_bytes()[start..self.1[row] as usize])
+            .is_some()
     }
 
     pub(crate) fn best<T: Clone>(
@@ -206,6 +238,7 @@ pub fn hay((artists, albums, songs): &Trio) -> Hay {
                 .iter()
                 .map(|a| a.name.len() + a.artist.len() + 2)
                 .sum(),
+            ' ',
         ),
         Index::with_cap(
             songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]),
@@ -213,6 +246,7 @@ pub fn hay((artists, albums, songs): &Trio) -> Hay {
                 .iter()
                 .map(|s| s.title.len() + s.artist.len() + s.album.len() + 2)
                 .sum(),
+            ' ',
         ),
     ]
 }

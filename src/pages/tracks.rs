@@ -62,25 +62,67 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
 
 pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
     let ([cw, sw, aw, nw, lw, pw], [_, has_ratings, has_plays]) = (c.0, c.1);
-    let (hidden, is_album) = (app.cfg.settings.hide_duration, in_album(app));
-    let label = |l, w: f32| (w > 0.0).then(|| sub(l, 14.0).width(w));
+    let (hidden, is_album, kind) = (
+        app.cfg.settings.hide_duration,
+        in_album(app),
+        route_kind(app),
+    );
+    let is_pl = kind == "playlist";
+    let song_sort = (kind == "songs" && app.native()).then(|| {
+        let s = app.route.strip_prefix("songs:").unwrap_or("");
+        either(s.is_empty(), "name", s)
+    });
+    let col = |body: Text<'a>, pl: u8, nd: (&'static str, bool)| -> El<'a> {
+        let (down, click) = if is_pl && pl > 0 {
+            let saved = app.playlist_sort;
+            let on = (saved & SORT_KEY) == pl;
+            let base = pl | either(pl == 4, SORT_DOWN, 0);
+            let next = either(on, saved ^ SORT_DOWN, base);
+            (
+                on.then_some(saved & SORT_DOWN != 0),
+                Some(act(move |a| (a.menu, a.playlist_sort) = (None, next))),
+            )
+        } else if let Some(cur) = song_sort
+            && !nd.0.is_empty()
+        {
+            ((cur == nd.0).then_some(nd.1), Some(go("songs", nd.0)))
+        } else {
+            (None, None)
+        };
+        match click {
+            Some(msg) => {
+                let caret = down.map(|d| {
+                    let g = either(d, theme::fill::CARET, theme::fill::CARET_UP);
+                    theme::filled(g, 12.0).color(ACCENT)
+                });
+                link_btn(across![4; body, caret], SUB, msg).into()
+            }
+            None => body.color(SUB).into(),
+        }
+    };
+    let plain = |l| txt(l, 14.0).font(theme::figtree(Normal));
+    let label = |l, w: f32, pl, nd| (w > 0.0).then(|| container(col(plain(l), pl, nd)).width(w));
     let half = (cw / 2.0 - 8.0).max(0.0);
     let title = match app.row_h() < COMPACT_ROW {
-        true => row![label("Title", half), label("Artist", half)].spacing(16),
-        false => row![label("Title", cw)],
+        true => row![
+            label("Title", half, 1, ("name", false)),
+            label("Artist", half, 2, ("artist", false)),
+        ]
+        .spacing(16),
+        false => row![label("Title", cw, 1, ("name", false))],
     };
-    let clock = (!hidden).then(|| icon(icon::CLOCK, 16.0).color(SUB));
+    let clock = (!hidden).then(|| col(icon(icon::CLOCK, 16.0), 6, ("", false)));
     let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + lw));
     let number = container(sub("#", 16.0)).center_x(nw + 6.0);
-    let second = label(either(is_album, "Plays", "Album"), sw);
-    let second = second.map(|l| match is_album {
-        true => container(l.width(100).align_x(Right)).width(sw),
-        false => container(l),
+    let second = (sw > 0.0).then(|| match is_album {
+        true => container(sub("Plays", 14.0).width(100).align_x(Right)).width(sw),
+        false => container(col(plain("Album"), 3, ("album", false))).width(sw),
     });
-    let star = || container(icon(icon::STAR, 16.0).color(SUB)).width(STARS_W);
-    let plays = has_plays.then(|| sub("Plays", 14.0).width(pw).align_x(Right));
+    let star = || container(col(icon(icon::STAR, 16.0), 0, ("rating", true))).width(STARS_W);
+    let plays =
+        has_plays.then(|| container(col(plain("Plays"), 0, ("frequent", true))).align_right(pw));
     let head = across![16;
-        row![number, title].spacing(10), second, label("Date added", aw),
+        row![number, title].spacing(10), second, label("Date added", aw, 4, ("newest", true)),
         has_ratings.then(star), plays, clock.padding(padding::right(32))
     ];
     let head = head.padding(padding::left(16).right(18).top(2)).height(37);
@@ -189,7 +231,10 @@ pub fn track<'a>(
     });
     let count = has_plays.then(|| plays(pw));
     let heart = (hot || starred).then(|| star_btn(app, SONG, &song.id, song.starred, 16.0));
-    let length = (!app.cfg.settings.hide_duration).then(|| sub(fmt_dur(song.duration), 14.0));
+    let length = (!app.cfg.settings.hide_duration).then(|| {
+        let dur = either(song.duration > 0.0, fmt_dur(song.duration), "-:--".into());
+        sub(dur, 14.0)
+    });
     let length = length.map(|l| l.width(lw).align_x(Right));
     let row_open = with(App::open_row_menu, (key.into(), row));
     let more = hot.then(|| {

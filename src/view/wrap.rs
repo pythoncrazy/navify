@@ -245,10 +245,13 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                         fill(renderer, bar, Border::default(), color!(0xcacaca));
                     }
                     let content = fmt_dur(x / bounds.width * length);
-                    let width = theme::width(&content, 12.0, Medium) + 12.0;
+                    let width = (theme::width(&content, 12.0, Medium) + 12.0).ceil();
                     let top = (y + 5.0).min(view.y + view.height - 18.0);
-                    let at = Point::new((bounds.x + x - width / 2.0).round(), top);
-                    let area = Rectangle::new(at, Size::new(width.ceil(), 18.0));
+                    let min = bounds.x.ceil();
+                    let max = (bounds.x + bounds.width - width).floor().max(min);
+                    let left = (bounds.x + x - width / 2.0).round().clamp(min, max);
+                    let at = Point::new(left, top);
+                    let area = Rectangle::new(at, Size::new(width, 18.0));
                     let label = text::Text {
                         content,
                         bounds: area.size(),

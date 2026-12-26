@@ -151,7 +151,8 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
 }
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
-    let count = either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB);
+    let lyrics = app.native() && app.cfg.settings.lyrics_search;
+    let count = either(lyrics, TABS.len(), LYRICS_TAB);
     (&TABS[..count], PAD)
 }
 
@@ -286,7 +287,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
         false => Vec::new(),
     };
     let nothing = only_playlists && playlists.is_empty();
-    if nothing && !app.cfg.settings.lyrics_search {
+    if nothing && !(app.native() && app.cfg.settings.lyrics_search) {
         return Some((centered(no_results(find)), None));
     }
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {

@@ -326,6 +326,36 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
         let rows = Column::with_children((0..8).map(row)).padding(Padding::new(PAD).top(0));
         return centered(down![0; title.width(Fill).height(DIR_Y), rows]);
     }
+    if key.starts_with("lyrics:") {
+        let color = app
+            .current_song()
+            .map_or(GREY, |s| head_color(app, &s.cover));
+        let w = app.pane_w();
+        let scale = either(w <= 800.0, 1.0, either(w <= 1600.0, 1.5, 2.0));
+        let (size, width) = (
+            app.cfg.settings.lyrics_size * scale,
+            (w - 128.0).clamp(0.0, 1024.0),
+        );
+        let aligns = [
+            iced::alignment::Horizontal::Left,
+            iced::alignment::Horizontal::Center,
+            iced::alignment::Horizontal::Right,
+        ];
+        let align = aligns[usize::from(app.cfg.settings.lyrics_align.min(2))];
+        let lines = [0.68, 0.52, 0.78, 0.44, 0.62, 0.74, 0.48, 0.58]
+            .map(|f| theme::block(width * f, size * 0.8, tint(0.12), 6.0).into());
+        let body = Column::with_children(lines)
+            .spacing(size * 0.6)
+            .width(width)
+            .align_x(align);
+        let page = container(body).padding(64).center_x(Fill);
+        let height = app.scroll().1.max(0.0);
+        return page
+            .height(height)
+            .clip(true)
+            .style(fill(theme::deep(color), 0.0))
+            .into();
+    }
     let size = art_px(app);
     let title = down![12; bar(80.0, 14.0), bar(360.0, 56.0), bar(220.0, 14.0)];
     let hero = row![bone(size, size, 6.0), title].spacing(PAD);
@@ -459,4 +489,45 @@ pub fn avatar<'a>(name: &str, size: f32) -> Container<'a, Message> {
     let first = name.chars().next().map_or('?', |c| c.to_ascii_uppercase());
     let avatar = container(bold(first, size * 0.42).color(BG).center()).center(size);
     avatar.style(fill(theme::hue(first as usize), size / 2.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::renderer::{Headless, Style};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+    #[test]
+    fn lyrics_skeleton_draws_on_deep_background() {
+        let mut a = App::default();
+        a.route = "lyrics".into();
+        a.queue = vec![Song {
+            id: "s1".into(),
+            title: "Track".into(),
+            ..Default::default()
+        }]
+        .into();
+        let mut r = iced::futures::executor::block_on(iced::Renderer::new(
+            theme::figtree(Normal),
+            16.into(),
+            Some("tiny-skia"),
+        ))
+        .expect("tiny-skia");
+        let mut ui = UserInterface::build(
+            route(&a).0,
+            Size::new(800.0, 600.0),
+            Cache::default(),
+            &mut r,
+        );
+        ui.draw(
+            &mut r,
+            &iced::Theme::Dark,
+            &Style::default(),
+            iced::mouse::Cursor::Unavailable,
+        );
+        let rgba = r.screenshot(Size::new(800, 600), 1.0, theme::PANEL);
+        let deep = theme::deep(GREY).into_rgba8();
+        assert_eq!(&rgba[(10 * 800 + 10) * 4..][..3], &deep[..3]);
+        assert_ne!(&rgba[(10 * 800 + 10) * 4..][..3], &[0x12, 0x12, 0x12]);
+    }
 }
