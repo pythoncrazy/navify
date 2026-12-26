@@ -196,7 +196,10 @@ fn fill_rounded(
 ) {
     let (pw, ph) = (pixels.width() as i32, pixels.height() as i32);
     let (left, top) = (bounds.x as i32, bounds.y as i32);
-    let (right, bottom) = (left + bounds.width as i32, top + bounds.height as i32);
+    let (right, bottom) = (
+        (bounds.x + bounds.width) as i32,
+        (bounds.y + bounds.height) as i32,
+    );
     let cx0 = (clip.x.floor() as i32).max(left).max(0);
     let cx1 = ((clip.x + clip.width).ceil() as i32).min(right).min(pw);
     let cy0 = (clip.y.floor() as i32).max(top).max(0);
@@ -217,8 +220,8 @@ fn fill_rounded(
         }
     };
     let [tl_n, tr_n, br_n, bl_n] = [tl, tr, br, bl].map(|r| (r - 0.5).ceil().max(0.0) as i32);
-    let mid_top = top + tl_n.max(tr_n);
-    let mid_bot = bottom - bl_n.max(br_n);
+    let mid_top = top.saturating_add(tl_n.max(tr_n));
+    let mid_bot = bottom.saturating_sub(bl_n.max(br_n));
     let width = pw as usize;
     let data = pixels.data_mut();
     let corner_px = |dst: &mut [u8; 4], dx: f32, dy: f32, r: f32| {
@@ -250,26 +253,22 @@ fn fill_rounded(
             continue;
         }
         let (lr, lr_n, rr, rr_n, dy_l, dy_r) = if y < mid_top {
-            (
-                tl,
-                tl_n,
-                tr,
-                tr_n,
-                tl - (y - top) as f32 - 0.5,
-                tr - (y - top) as f32 - 0.5,
-            )
+            let dy = y.saturating_sub(top) as f32;
+            (tl, tl_n, tr, tr_n, tl - dy - 0.5, tr - dy - 0.5)
         } else {
-            (
-                bl,
-                bl_n,
-                br,
-                br_n,
-                bl - (bottom - 1 - y) as f32 - 0.5,
-                br - (bottom - 1 - y) as f32 - 0.5,
-            )
+            let dy = bottom.saturating_sub(1).saturating_sub(y) as f32;
+            (bl, bl_n, br, br_n, bl - dy - 0.5, br - dy - 0.5)
         };
-        let l_end = if dy_l > 0.0 { left + lr_n } else { left };
-        let r_start = if dy_r > 0.0 { right - rr_n } else { right };
+        let l_end = if dy_l > 0.0 {
+            left.saturating_add(lr_n)
+        } else {
+            left
+        };
+        let r_start = if dy_r > 0.0 {
+            right.saturating_sub(rr_n)
+        } else {
+            right
+        };
         let mid_x0 = cx0.max(l_end);
         let mid_x1 = cx1.min(r_start);
         if mid_x0 < mid_x1 {
@@ -277,7 +276,7 @@ fn fill_rounded(
         }
         if dy_l > 0.0 {
             for x in cx0..cx1.min(l_end) {
-                let dx = lr - (x - left) as f32 - 0.5;
+                let dx = lr - x.saturating_sub(left) as f32 - 0.5;
                 let at = row + x as usize * 4;
                 let dst: &mut [u8; 4] = (&mut data[at..at + 4]).try_into().expect("pixel");
                 corner_px(dst, dx, dy_l, lr);
@@ -285,7 +284,7 @@ fn fill_rounded(
         }
         if dy_r > 0.0 {
             for x in cx0.max(r_start)..cx1 {
-                let dx = rr - (right - 1 - x) as f32 - 0.5;
+                let dx = rr - right.saturating_sub(1).saturating_sub(x) as f32 - 0.5;
                 let at = row + x as usize * 4;
                 let dst: &mut [u8; 4] = (&mut data[at..at + 4]).try_into().expect("pixel");
                 corner_px(dst, dx, dy_r, rr);
@@ -310,9 +309,12 @@ pub(crate) fn rounded(
     let cy0 = (clip.y.floor() as i32).clamp(0, height);
     let cx1 = ((clip.x + clip.width).ceil() as i32).clamp(cx0, width);
     let cy1 = ((clip.y + clip.height).ceil() as i32).clamp(cy0, height);
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return draw(pixels);
+    }
     let (left, top) = (bounds.x as i32, bounds.y as i32);
-    let right = left + bounds.width as i32 - 1;
-    let bottom = top + bounds.height as i32 - 1;
+    let right = ((bounds.x + bounds.width) as i32).saturating_sub(1);
+    let bottom = ((bounds.y + bounds.height) as i32).saturating_sub(1);
     thread_local! {
         static SAVED: RefCell<Vec<(usize, f32, [u8; 4])>> = const { RefCell::new(Vec::new()) };
     }
@@ -329,11 +331,42 @@ pub(crate) fn rounded(
             continue;
         }
         let side = radius.ceil() as i32;
-        let (x_min, x_max) = if dx > 0 { (ox, ox + side - 1) } else { (ox - side + 1, ox) };
-        let (y_min, y_max) = if dy > 0 { (oy, oy + side - 1) } else { (oy - side + 1, oy) };
+        let span = side.saturating_sub(1);
+        let (x_min, x_max) = if dx > 0 {
+            (ox, ox.saturating_add(span))
+        } else {
+            (ox.saturating_sub(span), ox)
+        };
+        let (y_min, y_max) = if dy > 0 {
+            (oy, oy.saturating_add(span))
+        } else {
+            (oy.saturating_sub(span), oy)
+        };
         if x_max < cx0 || x_min >= cx1 || y_max < cy0 || y_min >= cy1 {
             continue;
         }
+        let (j0, j1) = if dy > 0 {
+            (
+                cy0.saturating_sub(oy).max(0),
+                cy1.saturating_sub(oy).clamp(0, side),
+            )
+        } else {
+            (
+                oy.saturating_sub(cy1 - 1).max(0),
+                oy.saturating_sub(cy0).saturating_add(1).clamp(0, side),
+            )
+        };
+        let (i0, i1) = if dx > 0 {
+            (
+                cx0.saturating_sub(ox).max(0),
+                cx1.saturating_sub(ox).clamp(0, side),
+            )
+        } else {
+            (
+                ox.saturating_sub(cx1 - 1).max(0),
+                ox.saturating_sub(cx0).saturating_add(1).clamp(0, side),
+            )
+        };
         let inner_sq = if radius > 0.5 {
             let inner = radius - 0.5;
             inner * inner
@@ -342,15 +375,19 @@ pub(crate) fn rounded(
         };
         let outer = radius + 0.5;
         let outer_sq = outer * outer;
-        for j in 0..side {
-            let y = oy + dy * j;
+        for j in j0..j1 {
+            let y = if dy > 0 {
+                oy.saturating_add(j)
+            } else {
+                oy.saturating_sub(j)
+            };
             if y < cy0 || y >= cy1 {
                 continue;
             }
             let b = radius - j as f32 - 0.5;
             let b2 = b * b;
             let row = y * width;
-            for i in 0..side {
+            for i in i0..i1 {
                 let a = radius - i as f32 - 0.5;
                 let d2 = a * a + b2;
                 if d2 <= inner_sq {
@@ -359,7 +396,11 @@ pub(crate) fn rounded(
                     }
                     continue;
                 }
-                let x = ox + dx * i;
+                let x = if dx > 0 {
+                    ox.saturating_add(i)
+                } else {
+                    ox.saturating_sub(i)
+                };
                 if x < cx0 || x >= cx1 {
                     continue;
                 }

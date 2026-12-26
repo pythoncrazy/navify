@@ -41,9 +41,36 @@ struct Entry {
     pixels: Option<Pixmap>,
     scaled: Vec<((u32, u32, u32, [u32; 4]), Pixmap, bool)>,
     keep: bool,
+    #[cfg(test)]
+    decodes: usize,
 }
 
 impl Pipeline {
+    #[cfg(test)]
+    pub(crate) fn decodes(&self, handle: &Handle) -> usize {
+        self.cache
+            .borrow()
+            .entries
+            .get(&handle.id())
+            .and_then(|(_, e)| e.as_ref())
+            .map_or(0, |e| e.decodes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scaled_keys(&self, handle: &Handle) -> Vec<(u32, u32, u32)> {
+        self.cache
+            .borrow()
+            .entries
+            .get(&handle.id())
+            .and_then(|(_, e)| e.as_ref())
+            .map(|e| {
+                e.scaled
+                    .iter()
+                    .map(|((w, h, tag, _), ..)| (*w, *h, *tag))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     pub fn dimensions(&self, handle: &Handle) -> Result<Size<u32>, Error> {
         Ok(self.cache.borrow_mut().entry(handle)?.size)
     }
@@ -72,12 +99,9 @@ impl Pipeline {
             unreachable!("only raster images enter the layer")
         };
         let physical = item.bounds() * scale;
-        let frame = if clip_bounds.width.is_finite() && clip_bounds.height.is_finite() {
-            round(*clip_bounds * scale)
-        } else {
-            clip
-        };
-        let Some(clip) = clip.intersection(&frame) else {
+        let frame = (clip_bounds.width.is_finite() && clip_bounds.height.is_finite())
+            .then(|| round(*clip_bounds * scale));
+        let Some(clip) = frame.map_or(Some(clip), |frame| clip.intersection(&frame)) else {
             return false;
         };
         if !physical.intersects(&clip) {
@@ -88,35 +112,45 @@ impl Pipeline {
             return false;
         };
 
-        let target = round(*bounds * scale);
-        let visible = target.intersection(&frame).unwrap_or(target);
+        let phys = *bounds * scale;
+        let target = round(phys);
+        let visible = frame
+            .and_then(|frame| target.intersection(&frame))
+            .unwrap_or(target);
         let side = visible.width.min(visible.height);
         let half = side / 2.0;
-        let radii =
-            <[f32; 4]>::from(image.border_radius * scale.scale_factor()).map(|r| r.min(half));
+        let raw_radii = <[f32; 4]>::from(image.border_radius * scale.scale_factor());
+        let radii = raw_radii.map(|r| r.min(half));
         let (width, height) = (target.width as u32, target.height as u32);
         let (vw, vh) = (visible.width as u32, visible.height as u32);
+        let is_round = |limit: f32| limit > 0.0 && raw_radii.iter().all(|&r| r > 0.0 && r + 1e-3 >= limit);
+        let target_half = (phys.width.min(phys.height) / 2.0).min(target.width.min(target.height) / 2.0);
         let centered = visible.x >= target.x
             && visible.y >= target.y
             && ((visible.x - target.x) as u32).abs_diff(width.saturating_sub(vw) / 2) <= 1
             && ((visible.y - target.y) as u32).abs_diff(height.saturating_sub(vh) / 2) <= 1;
-        let circle = radii == [half; 4]
-            && half > 0.0
-            && vw >= 1
-            && visible.width == visible.height
-            && centered;
+        let clip_half = frame.map_or(half, |_| {
+            let c = *clip_bounds * scale;
+            (c.width.min(c.height) / 2.0).min(half)
+        });
+        let circle = if width >= 1 && width == height && is_round(target_half) {
+            Some((width, target))
+        } else if vw >= 1 && vw == vh && centered && is_round(clip_half) {
+            Some((vw, visible))
+        } else {
+            None
+        };
 
         // An upright image is scaled one time to its display size and
         // then copied to whole pixels. During a live resize, reuse an existing
         // scaled copy directly instead of decoding and shrinking on every step.
-        let upright = image.rotation.0 == 0.0 && side >= 1.0;
+        let upright = image.rotation.0 == 0.0 && side >= 1.0 && width >= 1 && height >= 1;
         let in_range = width <= entry.size.width.saturating_mul(2)
             && height <= entry.size.height.saturating_mul(2);
         if upright && in_range {
-            let (tag, key, dest, radii) = if circle {
-                (CIRCLE, (vw, vh, CIRCLE, [0; 4]), visible, [0.0; 4])
-            } else {
-                (0, (width, height, 0, [0; 4]), target, radii)
+            let (tag, key, dest, radii, crop) = match circle {
+                Some((s, dest)) => (CIRCLE, (s, s, CIRCLE, [0; 4]), dest, [0.0; 4], Some(s)),
+                None => (0, (width, height, 0, [0; 4]), target, radii, None),
             };
             if let Some(scaled) = entry.cached(key) {
                 rounded(pixels, visible, radii, clip, |pixels| {
@@ -133,7 +167,6 @@ impl Pipeline {
                 });
                 return true;
             }
-            let crop = circle.then_some(vw);
             let Some(scaled) = entry.fit(&image.handle, (width, height), crop) else {
                 return false;
             };
@@ -144,22 +177,17 @@ impl Pipeline {
             return false;
         }
 
-        let phys = *bounds * scale;
         let (rw, rh) = (phys.width.round() as u32, phys.height.round() as u32);
         let angle = image.rotation.0;
         if angle.is_finite() && angle != 0.0 && rw >= 1 && rh >= 1 && rw <= 1024 && rh <= 1024 {
             let rot_tag = angle.to_bits();
             let rot_half = rw.min(rh) as f32 / 2.0;
-            let rot_radii = <[f32; 4]>::from(image.border_radius * scale.scale_factor())
-                .map(|r| if r > 0.0 { r.min(rot_half) } else { 0.0 });
+            let rot_radii = raw_radii.map(|r| if r > 0.0 { r.min(rot_half) } else { 0.0 });
             let radii_key = rot_radii.map(f32::to_bits);
             let center = physical.center();
             if entry.cached((rw, rh, rot_tag, radii_key)).is_none()
                 && fast
-                && let Some((_, copy, opaque)) = entry
-                    .scaled
-                    .iter()
-                    .find(|(k, ..)| k.2 == rot_tag && k.3 == radii_key)
+                && let Some((_, copy, opaque)) = entry.scaled.iter().find(|(k, ..)| k.2 == rot_tag)
             {
                 let (sin, cos) = angle.sin_cos();
                 let (wf, hf) = (rw as f32, rh as f32);
@@ -272,6 +300,8 @@ impl Cache {
                 pixels: None,
                 scaled: Vec::new(),
                 keep: false,
+                #[cfg(test)]
+                decodes: 0,
             })
         };
         let entry = self.entries.entry(handle.id());
@@ -284,6 +314,10 @@ impl Cache {
 impl Entry {
     fn source(&mut self, handle: &Handle) -> Option<&Pixmap> {
         if self.pixels.is_none() {
+            #[cfg(test)]
+            {
+                self.decodes += 1;
+            }
             self.pixels = decode_jpeg(handle).or_else(|| decode(handle));
         }
         self.pixels.as_ref()
