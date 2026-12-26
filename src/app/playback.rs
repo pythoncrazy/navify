@@ -201,12 +201,15 @@ impl App {
         let (id, count) = (song.id.clone(), song.play_count);
         self.listening.sent = true;
         let plays = self.edits.plays.entry(id.clone()).or_default();
-        *plays = count.max(*plays) + 1;
+        let old = count.max(*plays);
+        *plays = old.saturating_add(1);
         let played = id.clone();
         let send = |s: Session| async move { s.scrobble(&played, true).await };
         self.ask(send, move |a, result| {
             if let Err(e) = result {
-                a.edits.plays.entry(id).and_modify(|n| *n -= 1);
+                if old < u32::MAX {
+                    a.edits.plays.entry(id).and_modify(|n| *n -= 1);
+                }
                 let note = format!("Could not send the played track to the server. {e}");
                 return Some(a.toast(&note));
             }

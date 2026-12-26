@@ -207,7 +207,14 @@ fn path() -> PathBuf {
 }
 
 pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
-    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+    let same = path.symlink_metadata().is_ok_and(|m| {
+        #[cfg(unix)]
+        if private && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777 != 0o600 {
+            return false;
+        }
+        m.is_file() && m.len() == bytes.len() as u64
+    });
+    if same && std::fs::read(path).ok().as_deref() == Some(bytes) {
         return Ok(());
     }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -254,14 +261,21 @@ impl Config {
         let mut config: Self = match serde_json::from_str(&text) {
             Ok(config) => config,
             Err(e) => {
-                let mut bak = path.as_os_str().to_os_string();
-                bak.push(".bak");
-                let _ = std::fs::rename(path, &bak);
-                eprintln!(
-                    "Could not read {}: {e}. Moved the file to {}.",
-                    path.display(),
-                    Path::new(&bak).display()
-                );
+                eprintln!("Could not read {}: {e}.", path.display());
+                let backup = || {
+                    let bak = path.with_added_extension("bak");
+                    let mut to = bak.clone();
+                    let mut i = 0;
+                    while to.try_exists()? {
+                        i += 1;
+                        to = bak.with_added_extension(i.to_string());
+                    }
+                    std::fs::rename(path, &to).map(|()| to)
+                };
+                match backup() {
+                    Ok(to) => eprintln!("Moved the file to {}.", to.display()),
+                    Err(e) => eprintln!("Could not back up the file. {e}"),
+                }
                 return Self::default();
             }
         };

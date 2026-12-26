@@ -96,6 +96,19 @@ class Notes(dbus.service.Object):
         return ["body", self.markup]
 
 
+class Portal(dbus.service.Object):
+    interface = "org.freedesktop.portal.Settings"
+    space = "org.freedesktop.appearance"
+
+    @dbus.service.method(interface, in_signature="as", out_signature="a{sa{sv}}")
+    def ReadAll(self, names):
+        return {self.space: {"color-scheme": dbus.UInt32(1)}} if self.space in names else {}
+
+    @dbus.service.signal(interface, signature="ssv")
+    def SettingChanged(self, space, key, value):
+        pass
+
+
 class Watcher:
     def __init__(self):
         self.ready = threading.Event()
@@ -460,6 +473,20 @@ def pixels(area):
 
 def wait_pixels(area, expected):
     wait_for(lambda: pixels(area) == expected, f"The view did not return to its previous state: {area}", step=0.1)
+
+
+def stable_pixels(area):
+    seen = [pixels(area)]
+
+    def steady():
+        time.sleep(0.25)
+        current = pixels(area)
+        same = current == seen[0]
+        seen[0] = current
+        return same
+
+    wait_for(steady, f"The view did not settle: {area}", step=0)
+    return seen[0]
 
 
 def one_color(area):
@@ -847,6 +874,37 @@ def case_keys():
     rules = saved_pages()["lib"]["playlists"][0]["rules"]
     assert rules == SMART_RULES, rules
     assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
+
+
+def case_quit():
+    yield
+    wait(None, "getStarred2")
+    xdo("key", "ctrl+comma")
+    wait(None, "getGenres")
+    find_setting("zoom")
+    area = "200x120+940+256"
+    closed = pixels(area)
+    click(1056, 221)
+    assert pixels(area) != closed, "The Zoom list did not open."
+    xdo("key", "ctrl+q")
+    assert app.wait(timeout=1) == 0
+    assert saved_pages()["lib"]["playlists"]
+
+
+def case_quick():
+    server.queue = dict(entry=[dict(id="s1", title="Song", duration=120)], current="s1", position=0)
+    settings.update(tray=True, notify=False)
+    yield
+    wait("s1", "stream")
+    player = media_player()
+    xdo("key", "space")
+    wait_for(lambda: media_property(player, "PlaybackStatus") == "Playing", "Playback did not start.")
+    xdo("key", "ctrl+k")
+    type_text("track", pause=0)
+    wait("track", "search3")
+    xdo("key", "ctrl+q")
+    assert app.wait(timeout=1) == 0
+    assert ("savePlayQueue", "s1") in requests, requests[-10:]
 
 
 def find_setting(text):
@@ -1343,11 +1401,17 @@ def case_show():
     for left, steps in [(140, 1), (700, 14), (1100, 16)]:
         xdo("mousemove", left, 540, "click", "--repeat", steps, "--delay", 55, 5)
     xdo(*PARK)
-    wait("random0")
-    wait("s20")
-    shown = pixels(page)
+    needed = ("mix", *(f"random{i}" for i in range(3)), *(f"p{i}" for i in range(6)), *(f"s{i}" for i in range(51, 60)))
+    wait_for(lambda: all(("getCoverArt", k) in requests for k in needed), lambda: requests[-12:], 10)
+    shown = stable_pixels(page)
     click(1252, 756)
-    assert pixels(page) != shown, "The full screen view did not open."
+    wait_for(lambda: pixels(page) != shown, "The full screen view did not open.", step=0.1)
+    full = stable_pixels(page)
+    xdo("key", "95")
+    wait_for(lambda: pixels(page) != full, "F11 did not close the full screen view.", step=0.1)
+    wait_pixels(page, shown)
+    xdo("key", "95")
+    wait_for(lambda: pixels(page) != shown, "F11 did not open the full screen view.", step=0.1)
     xdo("key", "Escape")
     wait_pixels(page, shown)
     x11 = ctypes.CDLL("libX11.so.6")
@@ -1528,6 +1592,51 @@ def prepare(case):
     return steps
 
 
+def run_decorations(binary):
+    global app, win
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    name = dbus.service.BusName("org.freedesktop.portal.Desktop", bus)
+    portal = Portal(name, "/org/freedesktop/portal/desktop")
+    loop = GLib.MainLoop()
+    thread = threading.Thread(target=loop.run)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("NAVIFY", "NAVIDROME", "WAYLAND_", "WINIT_", "ICED_", "WGPU_"))}
+        env.update(XDG_RUNTIME_DIR=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
+                   LIBGL_ALWAYS_SOFTWARE="1", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
+        cmd = ["weston", "--backend=x11-backend.so", "--socket=frame", "--idle-time=0",
+               "--no-config", "--width=1360", "--height=860"]
+        with sp.Popen(cmd, env=env, stderr=sp.DEVNULL) as weston:
+            thread.start()
+            try:
+                win = xdo("search", "--sync", "--onlyvisible", "--class", "Weston").splitlines()[0]
+                xdo("windowfocus", "--sync", win, *PARK, "sleep", 0.5)
+                env["WAYLAND_DISPLAY"] = "frame"
+                with sp.Popen([binary], env=env) as app:
+                    try:
+                        def header(value):
+                            offset = pixels("1360x860+0+0").find(bytes([value]) * 1200)
+                            return divmod(offset // 3, 1360)
+
+                        wait_for(lambda: header(48)[0] >= 0, "The title bar is not dark.")
+                        portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(2))
+                        bus.flush()
+                        wait_for(lambda: header(235)[0] >= 0, "The title bar did not change to light.")
+                        y, x = header(235)
+                        double_click(x + 120, y + 16)
+                        wait_for(lambda: header(235)[1] < x, "The title bar did not maximize the window.")
+                        xdo("key", "ctrl+q")
+                        assert app.wait(timeout=1) == 0
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
+            finally:
+                weston.terminate()
+                loop.quit()
+                thread.join()
+
+
 def run_wayland(binary):
     global app, bus
     DBusGMainLoop(set_as_default=True)
@@ -1614,10 +1723,12 @@ if len(sys.argv) == 2:
     os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
               "-screen 0 1440x900x24", sys.executable, __file__, sys.argv[1], "xvfb"])
 if len(sys.argv) == 3 and sys.argv[2] == "--wayland":
-    os.execvp("dbus-run-session", ["dbus-run-session", "--",
+    os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+              "-screen 0 1440x900x24",
               sys.executable, __file__, sys.argv[1], "wayland"])
 if len(sys.argv) == 3 and sys.argv[2] == "wayland":
     run_wayland(sys.argv[1])
+    run_decorations(sys.argv[1])
     sys.exit(0)
 if len(sys.argv) != 3 or sys.argv[2] != "xvfb":
     sys.exit(__doc__)
@@ -1638,9 +1749,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         bus = dbus.SessionBus()
         watcher = None
-        for case in ("cold", "warm", "restore GET", "restore POST", "index", "keys", "clear", "move", "shuffle",
+        for case in ("cold", "warm", "restore GET", "restore POST", "index", "keys", "quit", "clear", "move", "shuffle",
                      "stale", "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native",
-                     "expired", "tray", "show", "sound"):
+                     "expired", "tray", "quick", "show", "sound"):
             steps = prepare(case)
             with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
                 try:

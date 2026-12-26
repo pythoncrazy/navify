@@ -19,6 +19,7 @@ pub(super) struct Window {
     pub(super) scale: Option<f32>,
     pub(super) resizing: bool,
     resize_timer: Timer,
+    full_seq: u64,
 }
 
 impl App {
@@ -92,8 +93,8 @@ impl App {
     }
 
     fn opened(&mut self, id: window::Id, (hwnd, stays): (isize, bool), minimize: bool) -> Effect {
-        self.window.stays = stays;
         (self.window.id == Some(id)).then_some(())?;
+        self.window.stays = stays;
         let spawned = self.spawn_tray();
         let _ = spawned;
         let media = self.media.is_none().then(|| self.media_init(hwnd));
@@ -143,7 +144,13 @@ impl App {
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } => {
-                let set = |s| act(move |a| a.window.scale = Some(s));
+                let set = move |s| {
+                    act(move |a| {
+                        if a.window.id == Some(id) {
+                            a.window.scale = Some(s);
+                        }
+                    })
+                };
                 let scale = window::scale_factor(id).map(set);
                 return batch![scale, self.apply_resize(id, size, false)];
             }
@@ -186,11 +193,12 @@ impl App {
     fn apply_resize(&mut self, id: window::Id, size: Size, debounce: bool) -> Effect {
         self.window.newest_size = size;
         self.set_size(size.width, size.height, None);
-        let full = self.full;
+        let (full, full_seq) = (self.full, self.window.full_seq);
+        let current = move |a: &App| a.window.id == Some(id) && a.window.newest_size == size;
         let query = move || {
             let max = window::is_maximized(id).map(move |max| {
                 task(move |a| {
-                    (a.window.newest_size == size).then_some(())?;
+                    current(a).then_some(())?;
                     a.window.resizing = false;
                     a.resized(size.width, size.height, max)
                 })
@@ -198,7 +206,12 @@ impl App {
             if !full {
                 return max;
             }
-            let left = |m| task(move |a| (m != Mode::Fullscreen).then(|| a.set_full(false))?);
+            let left = move |m| {
+                task(move |a| {
+                    (current(a) && a.window.full_seq == full_seq && m != Mode::Fullscreen)
+                        .then(|| a.set_full(false))?
+                })
+            };
             window::mode(id).map(left).chain(max)
         };
         (self.window.resizing, self.window.resize_timer) = (debounce, None);
@@ -314,7 +327,9 @@ impl App {
         (self.full != on).then_some(())?;
         self.full = on;
         if on {
+            self.window.full_seq += 1;
             self.selection.clear();
+            self.hover = None;
         }
         self.window.size.take_if(|_| !on);
         let mode = either(on, Mode::Fullscreen, Mode::Windowed);

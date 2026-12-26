@@ -11,15 +11,18 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
     let mut filled = all.iter().filter(|l| !l.lines.is_empty());
     let synced = filled.clone().find(|l| l.synced);
     let l = synced.or_else(|| filled.next())?;
-    let (now, end) = ((app.pos() * 1000.0) as i64, (song.duration * 1000.0) as i64);
-    let shift = (app.cfg.settings.lyrics_offset * 1000.0) as i64 - l.offset;
-    let at = |t: u64| t as i64 + shift;
+    let ms = |secs: f32| i128::from((secs * 1000.0) as i64);
+    let (now, end) = (ms(app.pos()), ms(song.duration));
+    let start = |t: u64| i128::from(t) - i128::from(l.offset);
+    let at = |t| start(t) + ms(app.cfg.settings.lyrics_offset);
     let mut times = l.lines.iter().filter_map(|x| x.0);
-    let synced = l.synced && (end <= 0 || times.all(|t| t as i64 - l.offset <= end + 1000));
+    let synced = l.synced && (end <= 0 || times.all(|t| start(t) <= end + 1000));
     let past = |x: &(Option<u64>, String)| x.0.is_some_and(|t| at(t) <= now);
     let last = l.lines.iter().rposition(past).filter(|_| synced);
     let mut rest = l.lines[last.map_or(0, |n| n + 1)..].iter();
-    let wait = rest.find_map(|x| x.0).map(|t| at(t) - now);
+    let wait = rest
+        .find_map(|x| x.0)
+        .and_then(|t| i64::try_from(at(t) - now).ok());
     let line = last.and_then(|n| l.lines.iter().position(|x| x.0 == l.lines[n].0));
     Some((l, line, synced, wait))
 }
@@ -50,7 +53,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
     let is_gap = |n: usize| !synced && lyrics.lines.get(n).is_some_and(|l| l.1.is_empty());
     let lines = lyrics.lines.iter().enumerate().filter(|(n, _)| !is_gap(*n));
     let now = line.map(|n| lyrics.lines[n].0);
-    let shift = (s.lyrics_offset * 1000.0) as i64 - lyrics.offset;
+    let shift = (s.lyrics_offset * 1000.0) as i128 - i128::from(lyrics.offset);
     let lines = lines.map(|(n, (time, text))| {
         let color = match line {
             _ if !synced || now == Some(*time) => TEXT,
@@ -66,7 +69,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
         let words = words.align_x(either(rtl, text::Alignment::Default, align.into()));
         let words: El = match time.filter(|_| synced) {
             Some(t) => {
-                let at = Some((t as i64 + shift).max(0) as f32 / 1000.0);
+                let at = Some((i128::from(t) + shift).max(0) as f32 / 1000.0);
                 link_btn(words, color, task(move |a| a.play_here(at))).into()
             }
             None => words.color(color).into(),
@@ -103,6 +106,6 @@ pub fn lyric_line(app: &App) -> usize {
 
 pub fn lyric_wait(app: &App) -> Option<u64> {
     let (_, line, synced, wait) = lyric_place(app, app.current_song()?)?;
-    let wait = (wait.filter(|_| synced)? + 8).max(250) as u64;
+    let wait = wait.filter(|_| synced)?.saturating_add(8).max(250) as u64;
     Some(wait & !1 | line.map_or(0, |n| n + 1) as u64 & 1)
 }

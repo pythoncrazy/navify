@@ -53,9 +53,11 @@ impl Session {
             raw.clear();
             out.clear();
             for part in &all {
-                let off = part["offset"].as_i64().unwrap_or(0);
+                let off = i128::from(part["offset"].as_i64().unwrap_or(0));
                 for line in part["line"].as_array().into_iter().flatten() {
-                    let ms = line["start"].as_i64().map(|m| (m - off).max(0).to_string());
+                    let ms = line["start"]
+                        .as_i64()
+                        .map(|m| (i128::from(m) - off).max(0).to_string());
                     let ms = ms.as_deref().unwrap_or("");
                     for text in line["value"].as_str().unwrap_or_default().lines() {
                         let text = text.replace(mark, " ");

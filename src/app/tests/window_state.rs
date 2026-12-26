@@ -1,6 +1,51 @@
 use super::*;
 
 #[tokio::test]
+async fn quit_stops_audio_and_exits_without_the_timeout() {
+    use iced::keyboard::key::Code;
+    let _input = INPUT.lock().await;
+    let _disk = DISK.lock().await;
+    for login in [true, false] {
+        let mut a = App::new(Config::default());
+        if !login {
+            a.session = test_app().session;
+            let _ = a.update(key("C+K"));
+            assert!(a.modal.is_some());
+        }
+        a.window.id = Some(window::Id::unique());
+        (a.cfg.settings.tray, a.tray_host) = (true, true);
+        let msg = key_event(
+            &Key::Character("q".into()),
+            Physical::Code(Code::KeyQ),
+            Modifiers::COMMAND,
+            false,
+            iced::event::Status::Ignored,
+        );
+        assert!(a.player.is_some());
+        let actions = into_stream(a.update(msg.expect("a shortcut"))).expect("quit");
+        assert!(a.player.is_none() && !a.window.in_tray);
+        let exit = actions.any(|action| async move { matches!(action, Action::Exit) });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), exit)
+                .await
+                .expect("prompt exit")
+        );
+    }
+}
+
+#[test]
+fn full_screen_needs_a_song_and_ignores_key_repeat() {
+    let mut a = test_app();
+    let _ = a.update(key("F11"));
+    assert!(!a.full);
+    a.queue = songs("a").into();
+    send(&mut a, [key("F11"), Message::Key("F11".into(), true)]);
+    assert!(a.full);
+    let _ = a.update(key("F11"));
+    assert!(!a.full);
+}
+
+#[tokio::test]
 async fn navigation_clears_page_controls_and_keeps_sidebar_hover() {
     let mut a = player_app();
     let nav = |route: &str| Message::Nav(route.into());
@@ -235,6 +280,51 @@ async fn full_screen_ends_when_the_window_manager_ends_it() {
         assert_eq!(a.full, mode == window::Mode::Fullscreen);
     }
     assert_eq!(a.cfg.settings.window, (900.0, 600.0));
+}
+
+#[tokio::test]
+async fn a_resize_reply_from_a_closed_window_cannot_end_full_screen() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let _ = a.set_full(true);
+    let resize = window::Event::Resized(iced::Size::new(1600.0, 900.0));
+    let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("resize");
+    a.window.id = Some(window::Id::unique());
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMode(_, reply)) => drop(reply.send(window::Mode::Windowed)),
+            Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert!(a.full);
+    assert_eq!(a.cfg.settings.window, (1280.0, 800.0));
+}
+
+#[tokio::test]
+async fn a_late_mode_reply_cannot_end_a_new_full_screen_and_full_screen_clears_hover() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    (a.window.id, a.hover) = (Some(id), Some("q1".into()));
+    let _ = a.set_full(true);
+    assert!(a.hover.is_none());
+    let resize = window::Event::Resized(iced::Size::new(1280.0, 800.0));
+    let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("resize");
+    let _ = a.set_full(false);
+    let _ = a.set_full(true);
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMode(_, reply)) => drop(reply.send(window::Mode::Windowed)),
+            Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert!(a.full);
 }
 
 #[tokio::test]
