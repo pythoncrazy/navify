@@ -98,20 +98,11 @@ impl App {
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 static ID: AtomicU32 = AtomicU32::new(0);
-                static MARKUP: OnceLock<bool> = OnceLock::new();
                 if let Some(file) = cover.and_then(|(s, id)| disk_cover(&s, &id, SIZES[0])) {
                     note.image_path(&file.to_string_lossy());
                 }
-                let markup = match MARKUP.get().copied() {
-                    Some(v) => v,
-                    None => {
-                        let abilities =
-                            notify_rust::get_capabilities().map_err(|e| e.to_string())?;
-                        let has = abilities.iter().any(|name| name == "body-markup");
-                        *MARKUP.get_or_init(|| has)
-                    }
-                };
-                if markup {
+                let abilities = notify_rust::get_capabilities().map_err(|e| e.to_string())?;
+                if abilities.iter().any(|name| name == "body-markup") {
                     let body = body.replace('&', "&amp;").replace('<', "&lt;");
                     note.body(&body.replace('>', "&gt;"));
                 }
