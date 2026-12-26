@@ -41,8 +41,7 @@ impl Source {
     }
 
     fn try_open(mut track: Track, io: &Io, mut at: f32, net: Arc<Net>) -> Res<Source> {
-        track.gain = clean_gain(track.gain);
-        at = clean_secs(at);
+        (track.gain, at) = (clean_gain(track.gain), clean_secs(at));
         if track.transcoded && track.duration <= 0.0 {
             at = 0.0;
         }
@@ -268,15 +267,9 @@ impl Source {
             if n == 0 {
                 break;
             }
-            let target = clean_gain(self.track.gain);
-            let (dst, src) = (&mut out[filled..filled + n], &buf[*at..*at + n]);
-            if target == 0.0 && self.level < 1e-6 {
-                self.level = 0.0;
-                dst.fill(0.0);
-            } else {
-                dst.copy_from_slice(src);
-                apply_gain(dst, &mut self.level, target, ramp);
-            }
+            let dst = &mut out[filled..filled + n];
+            dst.copy_from_slice(&buf[*at..*at + n]);
+            apply_gain(dst, &mut self.level, clean_gain(self.track.gain), ramp);
             *at += n;
             if *at == buf.len() {
                 buf.clear();

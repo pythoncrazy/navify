@@ -47,8 +47,8 @@ impl Codec {
             _ => (0.0, u64::MAX),
         };
         let mut delay = 0;
+        let head = params.extra_data.as_deref().unwrap_or_default();
         let decoder = if params.codec == CODEC_ID_OPUS {
-            let head = params.extra_data.as_deref().unwrap_or_default();
             if head.len() < 19 || head[9] > 2 {
                 Err("The Opus stream has more than two channels or a bad header.")?
             }
@@ -60,7 +60,7 @@ impl Codec {
             let gain = 10f32.powf(f32::from(field(16) as i16) / 5120.0);
             Decoder::Opus(Box::new(OpusDecoder::new(OPUS_RATE, 2)?), gain)
         } else if params.codec == CODEC_ID_FLAC
-            && let Some([a, b, ..]) = params.extra_data.as_deref().and_then(|info| info.get(12..))
+            && let Some([a, b, ..]) = head.get(12..)
             && (a & 15, b >> 4) == (3, 15)
         {
             Decoder::WideFlac(WideScratch::default())
@@ -122,22 +122,26 @@ impl Codec {
                 }
                 let channels = audio.spec().channels();
                 let count = channels.count().max(1);
+                audio.copy_to_vec_interleaved(&mut self.samples);
+                if count <= 2 {
+                    match count {
+                        2 => pcm.extend_from_slice(&self.samples),
+                        _ => pcm.extend(self.samples.iter().flat_map(|&s| [s, s])),
+                    }
+                    return Ok(0);
+                }
                 if self.weights.len() != count {
-                    let weights: Vec<_> = match (channels, count) {
-                        (_, 0 | 1) => vec![[1.0; 2]],
-                        (Channels::Positioned(positions), 3..) => positions
-                            .iter_names()
-                            .map(|(name, position)| {
-                                let weight = match position {
-                                    Position::LFE1 | Position::LFE2 => 0.0,
-                                    Position::FRONT_LEFT | Position::FRONT_RIGHT => 1.0,
-                                    _ => FRAC_1_SQRT_2,
-                                };
-                                ["RIGHT", "LEFT"]
-                                    .map(|other| if name.contains(other) { 0.0 } else { weight })
-                            })
-                            .collect(),
-                        (_, count) => (0..count)
+                    let gain = |(name, pos): (&str, Position)| {
+                        let w = match pos {
+                            Position::LFE1 | Position::LFE2 => 0.0,
+                            Position::FRONT_LEFT | Position::FRONT_RIGHT => 1.0,
+                            _ => FRAC_1_SQRT_2,
+                        };
+                        ["RIGHT", "LEFT"].map(|o| if name.contains(o) { 0.0 } else { w })
+                    };
+                    let weights: Vec<_> = match channels {
+                        Channels::Positioned(p) => p.iter_names().map(gain).collect(),
+                        _ => (0..count)
                             .map(|i| [f32::from(i == 0), f32::from(i == 1)])
                             .collect(),
                     };
@@ -145,15 +149,10 @@ impl Codec {
                     let scale = 1.0 / sum(0).max(sum(1)).max(1.0);
                     self.weights = weights.iter().map(|w| w.map(|v| v * scale)).collect();
                 }
-                audio.copy_to_vec_interleaved(&mut self.samples);
-                if self.weights == [[1.0, 0.0], [0.0, 1.0]] {
-                    pcm.extend_from_slice(&self.samples);
-                } else {
-                    for frame in self.samples.chunks_exact(count) {
-                        let pair = frame.iter().zip(&self.weights);
-                        let lr = pair.fold([0.0; 2], |[l, r], (s, w)| [l + s * w[0], r + s * w[1]]);
-                        pcm.extend(lr);
-                    }
+                for frame in self.samples.chunks_exact(count) {
+                    let pair = frame.iter().zip(&self.weights);
+                    let lr = pair.fold([0.0; 2], |[l, r], (s, w)| [l + s * w[0], r + s * w[1]]);
+                    pcm.extend(lr);
                 }
             }
         }
