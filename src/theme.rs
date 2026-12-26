@@ -225,6 +225,15 @@ pub(crate) const MEMO: usize = 1024;
 type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
+pub(crate) fn trim_shaped() {
+    SHAPED.with_borrow_mut(|(_, maps)| {
+        for map in maps {
+            map.clear();
+            map.shrink_to_fit();
+        }
+    });
+}
+
 pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     if content.is_empty() {
         thread_local!(static EMPTY: Rc<[Glyph]> = Rc::from([]));

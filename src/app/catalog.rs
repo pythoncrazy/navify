@@ -36,7 +36,7 @@ impl Lib {
 pub(crate) struct Catalog {
     pub(crate) data: Arc<Trio>,
     pub(super) marks: String,
-    search_text: OnceLock<crate::api::Hay>,
+    search_text: RefCell<Option<(Instant, crate::api::Hay)>>,
     artists_by_id: Vec<u32>,
     albums_by_id: Vec<u32>,
     pub(super) songs_by_id: Arc<Vec<u32>>,
@@ -149,6 +149,17 @@ impl Catalog {
         let mut albums: Vec<_> = albums.cloned().collect();
         sort_releases(&mut albums);
         albums
+    }
+
+    pub(super) fn trim_search(&self, now: Instant) -> bool {
+        let mut slot = self.search_text.borrow_mut();
+        let stale = slot
+            .as_ref()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= STALE);
+        if stale {
+            *slot = None;
+        }
+        stale
     }
 }
 
@@ -562,8 +573,10 @@ impl App {
             |s: &&Song| *s.artist_id == *arg || s.artists.iter().any(|a| *a.id == *arg);
         Some(match kind {
             "search" => {
-                let hay = || crate::api::hay(&catalog.data);
-                let text = catalog.search_text.get_or_init(hay);
+                let mut slot = catalog.search_text.borrow_mut();
+                let (at, text) =
+                    slot.get_or_insert_with(|| (Instant::now(), crate::api::hay(&catalog.data)));
+                *at = Instant::now();
                 Arc::new(crate::api::find(&catalog.data, text, arg, SEARCH_HITS))
             }
             "playlist" => {

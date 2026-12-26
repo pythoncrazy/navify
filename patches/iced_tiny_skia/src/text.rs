@@ -6,6 +6,7 @@ use crate::graphics::text::cosmic_text::{CacheKey, SwashCache, SwashContent};
 use crate::graphics::text::{Text, cache, font_system};
 
 use rustc_hash::FxHashMap;
+use std::time::Instant;
 use tiny_skia::{IntSize, Pixmap, PixmapMut};
 
 #[derive(Debug, Default)]
@@ -145,6 +146,7 @@ impl Pipeline {
         };
         let (position, scale) = (position * scale, scale.scale_factor());
         let [cr, cg, cb, _] = color.into_rgba8();
+        let sec = self.glyphs.now_sec();
         for run in buffer.layout_runs() {
             let line = (run.line_y * scale).round() as i32;
             for glyph in run.glyphs {
@@ -152,7 +154,7 @@ impl Pipeline {
                 let [r, g, b, a] = glyph
                     .color_opt
                     .map_or([cr, cg, cb, 255], |color| color.as_rgba());
-                let drawn = self.glyphs.allocate(at.cache_key, |swash| {
+                let drawn = self.glyphs.allocate(at.cache_key, sec, |swash| {
                     let lock = fonts
                         .get_or_insert_with(|| font_system().write().expect("Write font system"));
                     swash.get_image_uncached(lock.raw(), at.cache_key)
@@ -183,6 +185,7 @@ impl Pipeline {
 }
 
 const GLYPH_BYTES: usize = 2 * 1024 * 1024;
+const GLYPH_TTL_SECS: u32 = 30;
 
 #[derive(Debug)]
 enum GlyphImage {
@@ -210,23 +213,32 @@ impl CachedGlyph {
 
 #[derive(Debug, Default)]
 struct Glyphs {
-    entries: FxHashMap<CacheKey, (usize, Option<CachedGlyph>)>,
+    entries: FxHashMap<CacheKey, (usize, u32, Option<CachedGlyph>)>,
     swash: Option<SwashCache>,
     bytes: usize,
     frame: usize,
+    started: Option<Instant>,
+    trimmed_sec: u32,
 }
 
 impl Glyphs {
+    fn now_sec(&mut self) -> u32 {
+        let started = *self.started.get_or_insert_with(Instant::now);
+        started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32
+    }
+
     fn allocate(
         &mut self,
         key: CacheKey,
+        sec: u32,
         raster: impl FnOnce(&mut SwashCache) -> Option<crate::graphics::text::cosmic_text::SwashImage>,
     ) -> Option<&CachedGlyph> {
         use std::collections::hash_map::Entry;
         match self.entries.entry(key) {
             Entry::Occupied(entry) => {
-                let (seen, glyph) = entry.into_mut();
+                let (seen, seen_sec, glyph) = entry.into_mut();
                 *seen = self.frame;
+                *seen_sec = sec;
                 glyph.as_ref()
             }
             Entry::Vacant(entry) => {
@@ -253,21 +265,23 @@ impl Glyphs {
                 if let Some(glyph) = &glyph {
                     self.bytes += glyph.bytes();
                 }
-                entry.insert((self.frame, glyph)).1.as_ref()
+                entry.insert((self.frame, sec, glyph)).2.as_ref()
             }
         }
     }
 
     fn trim(&mut self) {
+        let sec = self.now_sec();
         self.frame += 1;
         let over = self.bytes > GLYPH_BYTES || self.entries.len() >= 8_192;
+        let idle = sec.saturating_sub(self.trimmed_sec) >= GLYPH_TTL_SECS;
         let age = if over { 30 } else { 120 };
-        if !over && !self.frame.is_multiple_of(age) {
+        if !over && !idle && !self.frame.is_multiple_of(age) {
             return;
         }
         let mut bytes = 0;
-        self.entries.retain(|_, (seen, glyph)| {
-            let keep = self.frame - *seen < age;
+        self.entries.retain(|_, (seen, seen_sec, glyph)| {
+            let keep = self.frame - *seen < age && sec.saturating_sub(*seen_sec) < GLYPH_TTL_SECS;
             if keep && let Some(glyph) = glyph {
                 bytes += glyph.bytes();
             }
@@ -277,8 +291,8 @@ impl Glyphs {
             let mut stale: Vec<_> = self
                 .entries
                 .iter()
-                .filter(|(_, (seen, _))| *seen + 1 < self.frame)
-                .map(|(&key, (seen, g))| (*seen, key, g.as_ref().map_or(0, CachedGlyph::bytes)))
+                .filter(|(_, (seen, ..))| *seen + 1 < self.frame)
+                .map(|(&key, (seen, _, g))| (*seen, key, g.as_ref().map_or(0, CachedGlyph::bytes)))
                 .collect();
             stale.sort_unstable_by_key(|&(seen, ..)| seen);
             for (_, key, size) in stale {
@@ -290,7 +304,11 @@ impl Glyphs {
             }
         }
         self.bytes = bytes;
-        if self.entries.capacity() > 1024 && self.entries.capacity() > self.entries.len() * 4 {
+        self.trimmed_sec = sec;
+        if idle {
+            self.swash = None;
+        }
+        if self.entries.capacity() > 256 && self.entries.capacity() > self.entries.len() * 4 {
             self.entries.shrink_to_fit();
         }
     }

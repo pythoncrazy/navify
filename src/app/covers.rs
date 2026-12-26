@@ -28,6 +28,7 @@ pub struct Covers {
     map: HashMap<String, Entry>,
     bytes: usize,
     tick: u64,
+    touched: Option<Instant>,
     pub(super) want: HashSet<CoverId>,
     pub(super) failed: HashSet<String>,
     pub wait: bool,
@@ -105,6 +106,7 @@ impl Covers {
             });
         }
         self.tick += 1;
+        self.touched = Some(Instant::now());
         let entry = self.map.entry(id.to_string()).or_default();
         if hash.is_empty() && !entry.0.is_empty() {
             return;
@@ -119,12 +121,28 @@ impl Covers {
         self.trim(COVER_CAP);
     }
 
+    pub(super) fn stale(&self, now: Instant) -> bool {
+        self.bytes > COVER_IDLE_CAP
+            && self
+                .touched
+                .is_some_and(|at| now.saturating_duration_since(at) >= STALE)
+    }
+
     pub(super) fn trim(&mut self, cap: usize) {
+        if cap <= COVER_IDLE_CAP {
+            self.touched = None;
+        }
         if self.bytes <= cap {
             return;
         }
+        let frame = self.frame.borrow();
         let shared = |id| crop_of(id).unwrap_or(id);
-        let kept: HashSet<&str> = self.shown.iter().map(|(id, _)| shared(bare(id))).collect();
+        let kept: HashSet<&str> = self
+            .shown
+            .iter()
+            .chain(frame.iter())
+            .map(|(id, _)| shared(bare(id)))
+            .collect();
         let entries = self.map.iter_mut().filter(|e| !kept.contains(shared(e.0)));
         let slots = entries.flat_map(|(_, entry)| &mut entry.1);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
@@ -136,6 +154,9 @@ impl Covers {
             self.bytes -= slot.take().map_or(0, |s| s.2);
         }
         self.map.retain(|_, e| e.1.iter().any(Option::is_some));
+        if self.map.capacity() > 64 && self.map.capacity() > self.map.len() * 4 {
+            self.map.shrink_to_fit();
+        }
     }
 }
 
