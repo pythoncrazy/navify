@@ -340,7 +340,7 @@ pub fn route(app: &App) -> (El<'_>, Option<El<'_>>) {
         "album" | "playlist" | "liked" | "songs" => detail(app, kind),
         "artist" => artist(app),
         "discography" => discography(app),
-        "search" | "genres" => search(app, arg).map(|p| (centered(p), None)),
+        "search" | "genres" => search(app, arg),
         "albums" | "artists" => Some((centered(library(app, kind, arg)), None)),
         "genre" => Some((genre(app, arg), None)),
         "folders" | "folder" | "radio" => Some((centered(folders(app)), None)),

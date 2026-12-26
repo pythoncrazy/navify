@@ -231,16 +231,18 @@ pub(super) fn lib_panel<'a>(app: &'a App) -> El<'a> {
         });
         theme::chip_btn(name, app.lib_filter == filter, flip)
     });
-    let chips = full(Row::with_children(chips).spacing(8).into());
+    let chips = full(theme::chips(chips).into());
     let open = |m| {
         let b = tool_btn(icon(icon::SEARCH, 17.5), m);
         tip(b, "Search in Your Library", Bottom)
     };
+    let searching = app.search.library.is_some();
     let find = find_box(app, "Search in Your Library", "libfind", 188.0, open);
     let glyph = pages::LIB_VIEWS[usize::from(app.lib_layout().0)];
     let label = pages::LIB_SORTS[usize::from(app.cfg.settings.lib_sort)];
+    let label = either(searching && app.library_width() < 360.0, "", label);
     let order = picker(app, MenuKind::LibSort, label, glyph).padding([4, 8]);
-    let gap = app.search.library.is_none().then(horizontal);
+    let gap = (!searching).then(horizontal);
     let tools = across![8; find, gap, tip(order, "Change the sort order", Bottom)].width(Fill);
     let head = container(lib_head(app)).padding(Padding::new(8.0).bottom(either(mini, 7, 4)));
     let body = down![8; down![12; head, chips, full(tools.into())], lib_list(app)].padding(8);

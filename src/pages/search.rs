@@ -160,11 +160,10 @@ pub fn no_results<'a>(find: &str) -> El<'a> {
 
 pub(super) fn search_tabs(app: &App) -> (&'static [&'static str], f32) {
     let count = either(app.cfg.settings.lyrics_search, TABS.len(), LYRICS_TAB);
-    let mid = ((app.main_w() - WIDTH) / 2.0).floor().max(PAD);
-    (&TABS[..count], either(app.search.tab == 0, mid, PAD))
+    (&TABS[..count], PAD)
 }
 
-pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
+pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<'a>>)> {
     if find.is_empty() {
         let genres = app.data::<Vec<Genre>>("genres")?;
         let room = (app.main_w() - 24.0).min(WIDTH + 24.0);
@@ -205,19 +204,23 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         let pad = Padding::new(PAD).top(67).bottom(8);
         let title = container(bold("Browse all", 24.0)).padding(pad);
         let body = container(down![0; title, content].width(room + 24.0));
-        return Some(body.center_x(Fill).into());
+        return Some((centered(body.center_x(Fill)), None));
     }
     let lists @ (artists, albums, songs) = app.data::<Trio>(&app.route)?;
     let playlists = matching_playlists(app, find);
     let only_playlists = artists.is_empty() && albums.is_empty() && songs.is_empty();
     let nothing = only_playlists && playlists.is_empty();
     if nothing && !app.cfg.settings.lyrics_search {
-        return Some(no_results(find));
+        return Some((centered(no_results(find)), None));
     }
     let (tabs, left) = search_tabs(app);
-    let chip = |(n, &l)| theme::chip_btn(l, app.search.tab == n, with(App::show_tab, n));
-    let chips = theme::chips(tabs.iter().enumerate().map(chip));
-    let chips = chips.padding(Padding::new(16.0).left(left).right(PAD));
+    let make_chips = || {
+        let chip = |(n, &l)| theme::chip_btn(l, app.search.tab == n, with(App::show_tab, n));
+        let chips = theme::chips(tabs.iter().enumerate().map(chip));
+        chips.padding(Padding::new(16.0).left(left).right(PAD))
+    };
+    let chips = make_chips();
+    let mut sticky_cols = None;
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
         let cards = container(grid(app, count, None, card));
         cards.padding(Padding::from([0, 12]).top(CARDS_TOP)).into()
@@ -230,6 +233,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             match page.and_then(|p| Some((p, p.downcast_ref::<LyricHits>()?))) {
                 Some((page, (found, shown))) if !found.is_empty() => {
                     let cols = columns(app, true, false, found, 0);
+                    sticky_cols = Some(cols);
                     let compact = app.row_h() < COMPACT_ROW;
                     let left = 32.0 + cols.0[3] + either(compact, 0.0, 52.0);
                     let text_w = (app.main_w() - 2.0 * PAD - left - 18.0).max(1.0);
@@ -300,6 +304,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         tab if counts[tab] == 0 => note("There are no results to show.", 16.0, [0.0, PAD]),
         SONGS_TAB => {
             let cols = columns(app, true, false, songs, 0);
+            sticky_cols = Some(cols);
             let rows = song_rows(app, songs, cols).padding([0.0, PAD]);
             down![0; table_head(app, cols, 16.0), rows].into()
         }
@@ -313,6 +318,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
         _ => {
             let width = (app.main_w() - 2.0 * PAD).min(WIDTH);
             let follow_w = theme::width("Following", 14.0, Bold) + 2.0 * theme::PILL_X;
+            let narrow = width < 360.0;
+            let (art_sz, gap) = either(narrow, (56.0, 12.0), (72.0, 24.0));
             let mut found = ranked(app, &app.route, lists, (find, &playlists)).into_iter();
             let top = found.next().map(|f| {
                 let heart_w = match f.kind {
@@ -320,13 +327,14 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
                     PLAYLIST => 0.0,
                     _ => 48.0,
                 };
-                let room = width - 200.0 - heart_w;
-                let (heart, lines) = (f.heart(app, true), f.lines(room, 24.0, Bold));
+                let room = (width - 80.0 - art_sz - 2.0 * gap - heart_w).max(0.0);
+                let size = either(narrow, 20.0, 24.0);
+                let (heart, lines) = (f.heart(app, true), f.lines(room, size, Bold));
                 let glyph = icon(play_icon(app, f.live), 19.0).color(BG).center();
                 let play = square(glyph, 48.0, theme::accent(1.0), f.play);
                 let tools = across![16; heart, grow(play, 1.0)];
-                let art = cover(app, f.cover, 72.0, f.kind == ARTIST);
-                let line = across![24; art, lines.width(Fill), tools];
+                let art = cover(app, f.cover, art_sz, f.kind == ARTIST);
+                let line = across![gap; art, lines.width(Fill), tools];
                 let bg = [color!(0x181818), theme::MENU, theme::MENU];
                 let style = theme::btn(bg, [TEXT; 3], 8.0);
                 mouse_area(press(line, 16, style, f.open)).on_right_press(f.meta.2)
@@ -334,21 +342,33 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             let tools_w = 40.0 + follow_w;
             let min_kind = theme::width("Playlist", 12.0, Bold) + 16.0;
             let kind_w = ((width - 48.0 - tools_w) * 7.0 / 37.0).max(min_kind);
-            let text_w = width - 48.0 - tools_w - kind_w - 76.0;
+            let tight = width < 440.0;
+            let row_art = either(tight, 48.0, 64.0);
             let sel = app.menu.is_some() && app.selection.is_in(&app.route);
             let rows = found.enumerate().map(|(n, f)| {
                 let tag_id = format!("{}#m{n}", app.route);
                 let (hot, is_artist) = (hovered(app, &tag_id), f.kind == ARTIST);
                 let over = hot.then(|| (f.live && app.playing, f.play.clone()));
-                let art = cover_play(cover(app, f.cover, 64.0, is_artist), 64.0, is_artist, over);
+                let art = cover_play(
+                    cover(app, f.cover, row_art, is_artist),
+                    row_art,
+                    is_artist,
+                    over,
+                );
                 let dots = hot.then(|| {
                     let open = menu_below(f.meta.2.clone(), 9.0, 8.0);
                     focus_btn(icon_btn(icon::DOTS, 16.0, None), open, 16.0, false)
                 });
-                let tools = container(across![8; dots, f.heart(app, hot)]).align_right(tools_w);
+                let row_tools_w = match (tight, f.kind) {
+                    (true, PLAYLIST) => 32.0,
+                    (true, k) if k != ARTIST => 72.0,
+                    _ => tools_w,
+                };
+                let text_w = (width - 48.0 - row_tools_w - kind_w - (row_art + 12.0)).max(0.0);
+                let tools = container(across![8; dots, f.heart(app, hot)]).align_right(row_tools_w);
                 let kind = container(tag(bold(KINDS[f.kind], 12.0), [5, 8])).width(kind_w);
                 let lead = across![12; art, f.lines(text_w, 16.0, Medium)].width(Fill);
-                let line = across![16; lead, kind, tools].height(80);
+                let line = across![16; lead, kind, tools].height(either(tight, 64, 80));
                 let pad = Padding::new(8.0).left(12).right(4);
                 let has_menu = match f.kind {
                     SONG => sel && app.selection.rows.contains(&f.meta.1),
@@ -366,7 +386,15 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
             container(list).padding(pad).into()
         }
     };
-    Some(down![0; chips, body].width(Fill).into())
+    let sticky = (app.scroll().0 > 0.0).then(|| {
+        let bar = container(centered(make_chips().width(Fill))).style(fill(theme::PANEL, 0.0));
+        let head = sticky_cols.map(|c| {
+            let head = centered(table_head(app, c, 0.0));
+            container(head).style(fill(color!(0x181818), 0.0))
+        });
+        down![0; bar, head].into()
+    });
+    Some((centered(down![0; chips, body].width(Fill)), sticky))
 }
 
 pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {

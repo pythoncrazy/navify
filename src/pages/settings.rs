@@ -257,8 +257,9 @@ pub(super) fn settings(app: &App) -> El<'_> {
     form.1 = Some("About");
     form.line("Version", sub(env!("CARGO_PKG_VERSION"), 14.0));
     let search = |o| tip(icon_btn(icon::SEARCH, 16.0, o), "Search settings", Bottom);
-    let search = find_box(app, "Search settings", "setfind", 240.0, search);
-    let title = row![bold("Settings", 32.0), horizontal(), search].spacing(8);
+    let search_w = (app.pane_w() - 2.0 * MARGIN - 140.0).clamp(100.0, 240.0);
+    let search = find_box(app, "Search settings", "setfind", search_w, search);
+    let title = across![8; bold("Settings", 32.0), horizontal(), search];
     let none = format!("No settings match \"{find}\"");
     let empty = form.2.is_empty();
     let none = empty.then(|| note(none, 16.0, padding::top(PAD)));
