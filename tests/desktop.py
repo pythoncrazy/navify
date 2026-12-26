@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import queue
 import shutil
 import signal
 import struct
@@ -1370,7 +1371,7 @@ def case_show():
     artists = [dict(id="ar1", name="Artist")]
     server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120, artists=artists) for i in range(60)]
     lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40)})
-    settings.update(notify=False, smooth=True)
+    settings.update(tray=True, notify=False, smooth=True)
     yield
     page, queue = "1272x640+8+64", "300x560+952+140"
     wait("newest0")
@@ -1579,10 +1580,12 @@ def prepare(case):
     first_run = case in ("cold", "warm")
     if not first_run:
         refresh.set()
+        favorites.clear()
         folder = str(Path(tmp) / case)
         env.update(XDG_CACHE_HOME=folder, XDG_DATA_HOME=folder,
+                   ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"),
                    DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
-        settings.update(lyrics_align=0, smooth=False, zoom=1.0)
+        settings.update(lyrics_align=0, smooth=False, zoom=1.0, tray=False, notify=False)
         server_config.update(user="test user", ext=extensions, native=False, jwt="old")
     steps = globals()[f"case_{case.split()[0]}"]()
     next(steps)
@@ -1717,21 +1720,104 @@ def run_wayland(binary):
                 thread.join()
 
 
-if len(sys.argv) == 2:
-    os.environ.pop("WAYLAND_DISPLAY", None)
-    os.environ.pop("WAYLAND_SOCKET", None)
-    os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
-              "-screen 0 1440x900x24", sys.executable, __file__, sys.argv[1], "xvfb"])
-if len(sys.argv) == 3 and sys.argv[2] == "--wayland":
-    os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
-              "-screen 0 1440x900x24",
-              sys.executable, __file__, sys.argv[1], "wayland"])
-if len(sys.argv) == 3 and sys.argv[2] == "wayland":
-    run_wayland(sys.argv[1])
-    run_decorations(sys.argv[1])
-    sys.exit(0)
-if len(sys.argv) != 3 or sys.argv[2] != "xvfb":
+SHARDS = (
+    ("cold", "warm", "stale", "late", "expired"),
+    ("tray", "quick", "show", "library", "lyrics", "keys", "hover"),
+    ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index"),
+    ("redraw 1.1", "native", "sound"),
+)
+ALL_CASES = tuple(case for shard in SHARDS for case in shard)
+
+
+def run_shards(binary, shards, jobs):
+    child_env = {k: v for k, v in os.environ.items()
+                 if k not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET")}
+    started = time.monotonic()
+    pending = list(enumerate(shards, 1))
+    active = {}
+    done = queue.Queue()
+
+    def launch(index, cases):
+        cmd = ["dbus-run-session", "--", "xvfb-run", "-n", str(100 + index * 20), "-a", "-s",
+               "-screen 0 1440x900x24", sys.executable, __file__, binary, "xvfb", *cases]
+        t0 = time.monotonic()
+        proc = sp.Popen(cmd, env=child_env, stdout=sp.PIPE, stderr=sp.STDOUT,
+                        text=True, start_new_session=True)
+        active[index] = proc
+
+        def wait_proc():
+            out, _ = proc.communicate()
+            done.put((index, cases, proc.returncode, time.monotonic() - t0, out))
+
+        threading.Thread(target=wait_proc, daemon=True).start()
+
+    def stop_all():
+        for proc in list(active.values()):
+            if proc.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+        for proc in list(active.values()):
+            try:
+                proc.wait(timeout=3)
+            except sp.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+    try:
+        while pending or active:
+            while pending and len(active) < jobs:
+                launch(*pending.pop(0))
+            index, cases, rc, elapsed, out = done.get()
+            active.pop(index, None)
+            status = "ok" if rc == 0 else f"failed (exit {rc})"
+            print(f"[shard {index}/{len(shards)}] {status} in {elapsed:.1f}s: {', '.join(cases)}",
+                  flush=True)
+            if out.strip():
+                print(out.rstrip(), file=sys.stderr if rc else sys.stdout, flush=True)
+            if rc != 0:
+                stop_all()
+                sys.exit(rc)
+    except KeyboardInterrupt:
+        stop_all()
+        sys.exit(130)
+    total = sum(len(s) for s in shards)
+    noun = "shard" if len(shards) == 1 else "shards"
+    print(f"All {total} desktop cases passed in {time.monotonic() - started:.1f}s ({len(shards)} {noun}).",
+          flush=True)
+
+
+if len(sys.argv) < 2:
     sys.exit(__doc__)
+binary, rest = sys.argv[1], sys.argv[2:]
+if rest == ["--wayland"]:
+    os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+              "-screen 0 1440x900x24", sys.executable, __file__, binary, "wayland"])
+if rest == ["wayland"]:
+    run_wayland(binary)
+    run_decorations(binary)
+    sys.exit(0)
+if not rest or rest[0] != "xvfb":
+    jobs = min(len(SHARDS), os.cpu_count() or 1)
+    cases = []
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--jobs" and i + 1 < len(rest):
+            jobs = max(1, int(rest[i + 1]))
+            i += 2
+        elif arg.startswith("--jobs="):
+            jobs = max(1, int(arg.split("=", 1)[1]))
+            i += 1
+        elif arg.startswith("-"):
+            sys.exit(__doc__)
+        else:
+            cases.append(arg)
+            i += 1
+    shards = (tuple(cases),) if cases else SHARDS
+    run_shards(binary, shards, min(jobs, len(shards)))
+    sys.exit(0)
+selected = tuple(rest[1:]) if len(rest) > 1 else ALL_CASES
 
 DBusGMainLoop(set_as_default=True)
 ThreadingHTTPServer.request_queue_size = 128
@@ -1749,11 +1835,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         bus = dbus.SessionBus()
         watcher = None
-        for case in ("cold", "warm", "restore GET", "restore POST", "index", "keys", "quit", "clear", "move", "shuffle",
-                     "stale", "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native",
-                     "expired", "tray", "quick", "show", "sound"):
+        for case in selected:
+            case_start = time.monotonic()
             steps = prepare(case)
-            with tempfile.TemporaryFile() as log, sp.Popen([sys.argv[1]], env=env, stderr=log) as app:
+            with tempfile.TemporaryFile() as log, sp.Popen([binary], env=env, stderr=log) as app:
                 try:
                     win = find_window(app)
                     xdo("windowfocus", "--sync", win)
@@ -1763,6 +1848,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                     assert app.returncode == 0
                 except BaseException:
                     log.seek(0)
+                    print(f"Case '{case}' failed.", file=sys.stderr)
                     print(log.read().decode(errors="replace")[-3000:], file=sys.stderr)
                     raise
                 finally:
@@ -1773,6 +1859,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 log.seek(0)
                 errors = log.read().decode(errors="replace")
                 assert "panicked at" not in errors, errors
+            print(f"  {case}: {time.monotonic() - case_start:.1f}s")
     finally:
         if watcher:
             watcher.stop()

@@ -80,16 +80,6 @@ impl Engine {
         self.emit(Event::Error(error.to_string()));
     }
 
-    fn start_output(&mut self) {
-        let Some(output) = self.device.output.as_mut().filter(|o| !o.running) else {
-            return;
-        };
-        match output.stream.play() {
-            Ok(()) => output.running = true,
-            Err(e) => self.fail_output(e),
-        }
-    }
-
     fn stop_output(&mut self, now: Instant) {
         use cpal::ErrorKind::{BackendError, UnsupportedOperation};
         let Some(output) = self.device.output.as_mut().filter(|o| o.running) else {
@@ -413,7 +403,12 @@ impl Engine {
         let needed_for = needed_until.and_then(|at| at.checked_duration_since(now));
         let needed = playing || needed_for.is_some();
         if needed {
-            self.start_output();
+            if let Some(output) = self.device.output.as_mut().filter(|o| !o.running) {
+                match output.stream.play() {
+                    Ok(()) => output.running = true,
+                    Err(e) => self.fail_output(e),
+                }
+            }
         } else {
             self.stop_output(now);
         }

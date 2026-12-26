@@ -9,11 +9,7 @@ const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
 
 pub(crate) fn clamp_range(value: u32, min: u32, max: u32) -> u32 {
-    if min <= max {
-        value.clamp(min, max)
-    } else {
-        min
-    }
+    value.clamp(min, max.max(min))
 }
 
 fn format_rank(format: SampleFormat) -> Option<u8> {
@@ -138,32 +134,15 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             }
             let played = samples.pop_partial_slice(&mut rest[..len]).0.len();
             rest[played..].fill(0.0);
-            let vol = s.volume.get();
-            let target = if !paused && vol.is_finite() {
-                vol.clamp(0.0, 1.0).powi(3)
-            } else {
+            let target = if paused {
                 0.0
-            };
-            if (target - volume).abs() < 1e-6 {
-                volume = target;
-                if volume == 0.0 {
-                    rest[..played].fill(0.0);
-                } else if (volume - 1.0).abs() >= 1e-6 {
-                    rest[..played].iter_mut().for_each(|v| *v *= volume);
-                }
             } else {
-                for frame in rest[..played].as_chunks_mut::<2>().0 {
-                    volume += (target - volume) * ramp;
-                    *frame = frame.map(|v| v * volume);
-                }
-            }
-            let silent = (rest.len() - played) / 2;
-            if silent > 0 {
-                volume = if (target - volume).abs() >= 1e-6 {
-                    target + (volume - target) * (1.0 - ramp).powi(silent as i32)
-                } else {
-                    target
-                };
+                clean(s.volume.get(), 0.0, 1.0, 0.0).powi(3)
+            };
+            apply_gain(&mut rest[..played], &mut volume, target, ramp);
+            if played < rest.len() && (target - volume).abs() >= 1e-6 {
+                let silent = ((rest.len() - played) / 2) as i32;
+                volume = target + (volume - target) * (1.0 - ramp).powi(silent);
             }
             read += played as u64;
             if cut + played > 0 {

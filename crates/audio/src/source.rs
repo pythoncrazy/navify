@@ -94,9 +94,12 @@ impl Source {
             base.trunc() + n.saturating_sub(delay) as f64 / rate
         });
         let toc = (format == "mp3" && duration > 0.0).then(|| {
-            let data = &net.buffer().data;
-            let tag = data.windows(116).find(|w| w.starts_with(b"Xing\0\0\0"))?;
-            (tag[7] & 7 == 7).then(|| tag[16..].to_vec())
+            net.buffer()
+                .bytes()
+                .windows(116)
+                .find(|w| w.starts_with(b"Xing\0\0\0"))
+                .filter(|t| t[7] & 7 == 7)
+                .map(|t| t[16..].to_vec())
         });
         let mut flac = None;
         if format == "flac" && !no_ranges {
@@ -267,21 +270,12 @@ impl Source {
             }
             let target = clean_gain(self.track.gain);
             let (dst, src) = (&mut out[filled..filled + n], &buf[*at..*at + n]);
-            if (target - self.level).abs() < 1e-6 {
-                self.level = target;
-                if (target - 1.0).abs() < 1e-6 {
-                    dst.copy_from_slice(src);
-                } else if target == 0.0 {
-                    dst.fill(0.0);
-                } else {
-                    dst.iter_mut().zip(src).for_each(|(o, &s)| *o = s * target);
-                }
+            if target == 0.0 && self.level < 1e-6 {
+                self.level = 0.0;
+                dst.fill(0.0);
             } else {
-                let pairs = dst.as_chunks_mut::<2>().0.iter_mut();
-                for (out, frame) in pairs.zip(src.as_chunks::<2>().0) {
-                    self.level += (target - self.level) * ramp;
-                    *out = frame.map(|s| s * self.level);
-                }
+                dst.copy_from_slice(src);
+                apply_gain(dst, &mut self.level, target, ramp);
             }
             *at += n;
             if *at == buf.len() {
@@ -381,7 +375,7 @@ pub fn seek_range(
 }
 
 pub fn mp4_edit(buffer: &Buffer, rate: f64, frames: u64) -> Option<(u64, u64)> {
-    let parts = [buffer.tail.as_deref().unwrap_or(&[]), &buffer.data];
+    let parts = [buffer.tail.as_deref().unwrap_or(&[]), buffer.bytes()];
     let find = |tag: &[u8], len| {
         parts
             .into_iter()

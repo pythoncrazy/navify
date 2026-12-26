@@ -1610,3 +1610,64 @@ fn select_config_prefers_stereo_f32_and_falls_back_cleanly() {
     ];
     assert!(select_config(unsupported, 48_000).is_none());
 }
+
+#[test]
+fn net_head_offset_compacts_during_long_reads_and_seeks() {
+    let total = 10usize << 20;
+    let body: Vec<u8> = (0..total)
+        .map(|i| ((i.wrapping_mul(31)) ^ (i >> 8)) as u8)
+        .collect();
+    let served = body.clone();
+    let url = common::proxy(move |req| common::part(&served, req));
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let net = Net::new(AHEAD);
+    let remote = Remote {
+        net: net.clone(),
+        http: io.1,
+        url: url.parse().expect("url"),
+    };
+    let first = rt.block_on(remote.connect(true)).expect("connect");
+    let task = rt.spawn(remote.fetch(first));
+    let mut http = reader(net.clone(), 0);
+    let mut chunk = vec![0u8; 64 << 10];
+    let (mut pos, mut saw_head, mut max_cap) = (0usize, false, 0usize);
+    while pos < (9 << 20) {
+        let n = http.read(&mut chunk).expect("sequential read");
+        assert!(n > 0);
+        assert_eq!(&chunk[..n], &body[pos..pos + n], "mismatch at {pos}");
+        pos += n;
+        let b = net.buffer();
+        saw_head |= b.head > 0;
+        max_cap = max_cap.max(b.data.capacity());
+    }
+    let (start, end) = {
+        let b = net.buffer();
+        (b.start, b.end())
+    };
+    assert!(start > AHEAD, "start did not advance: {start}");
+    assert!(saw_head, "head offset never advanced");
+    assert!(max_cap <= (12 << 20), "buffer capacity grew to {max_cap}");
+
+    let in_window = start as usize + 4096;
+    assert!(in_window + chunk.len() <= end as usize);
+    http.seek(SeekFrom::Start(in_window as u64))
+        .expect("seek in window");
+    http.read_exact(&mut chunk).expect("read in window");
+    assert_eq!(&chunk[..], &body[in_window..in_window + chunk.len()]);
+
+    let early = 12_345usize;
+    assert!((early as u64) < start);
+    http.seek(SeekFrom::Start(early as u64))
+        .expect("seek before start");
+    http.read_exact(&mut chunk).expect("read after jump");
+    assert_eq!(&chunk[..], &body[early..early + chunk.len()]);
+    assert_eq!(net.buffer().head, 0);
+
+    let tail = total - 1024;
+    http.seek(SeekFrom::Start(tail as u64)).expect("seek tail");
+    let mut rest = Vec::new();
+    http.read_to_end(&mut rest).expect("read tail");
+    assert_eq!(&rest[..], &body[tail..]);
+    task.abort();
+}

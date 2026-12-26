@@ -45,6 +45,7 @@ pub fn wait<T>(work: impl Future<Output = T>) -> std::io::Result<T> {
 pub struct Buffer {
     pub start: u64,
     pub data: Vec<u8>,
+    pub(crate) head: usize,
     pub len: Option<u64>,
     pub error: Option<String>,
     pub eof: bool,
@@ -59,8 +60,11 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    pub fn bytes(&self) -> &[u8] {
+        &self.data[self.head..]
+    }
     pub fn end(&self) -> u64 {
-        self.start + self.data.len() as u64
+        self.start + self.bytes().len() as u64
     }
 }
 
@@ -237,7 +241,8 @@ impl Remote {
         let next_range = |b: &mut Buffer| {
             let jumped = take(&mut b.jump);
             if jumped {
-                (b.start, b.data, b.refill_below) = (b.wanted, Vec::new(), AHEAD);
+                b.data.clear();
+                (b.start, b.head, b.refill_below) = (b.wanted, 0, AHEAD);
             }
             let (from, wanted) = (b.end(), b.wanted);
             let full = wanted >= from && !jumped;
@@ -286,15 +291,18 @@ impl Remote {
                 if size.is_some_and(|size| received > size) {
                     return Err(("The server sent too many audio bytes.".into(), false));
                 }
+                let old = (b.bytes().len() as u64).min(b.wanted.saturating_sub(BEHIND + b.start));
+                (b.head, b.start) = (b.head + old as usize, b.start + old);
+                let (head, cap) = (b.head, b.data.capacity());
+                let full = head >= cap / 4 && b.data.len() + chunk.len() > cap;
+                if head > 0 && (head == b.data.len() || head >= cap / 2 || full) {
+                    b.data.drain(..head);
+                    b.head = 0;
+                }
                 b.data.extend_from_slice(&chunk);
                 b.byte_rate = received as f64 / (started.elapsed().as_secs_f64() + b.latency);
                 if received >= RETRY {
                     b.retries = 0;
-                }
-                let old = (b.data.len() as u64).min(b.wanted.saturating_sub(BEHIND + b.start));
-                if old > BEHIND {
-                    b.data.drain(..old as usize);
-                    b.start += old;
                 }
                 b.refill_below = AHEAD;
                 self.net.reader.notify_one();
@@ -346,8 +354,8 @@ impl Read for Http {
             let b = &mut *buffer;
             let at_tail = self.pos >= tail_start && !(b.start..b.end()).contains(&self.pos);
             let (start, data, in_tail) = match &b.tail {
-                Some(tail) if at_tail => (tail_start, tail, true),
-                _ => (b.start, &b.data, false),
+                Some(tail) if at_tail => (tail_start, tail.as_slice(), true),
+                _ => (b.start, &b.data[b.head..], false),
             };
             b.wanted = if in_tail { b.wanted } else { self.pos };
             let ready = data.get(self.pos.wrapping_sub(start) as usize..);
