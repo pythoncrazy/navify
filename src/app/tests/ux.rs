@@ -434,8 +434,10 @@ fn settings_check_and_window_resize_enforce_finite_window_bounds() {
         json!({"settings": {"window": [-500.0, 800.0]}}),
     ];
     for raw in bad {
-        let err = serde_json::from_value::<Config>(raw).expect_err("invalid window");
-        assert!(err.to_string().contains("out of range"), "{err}");
+        let cfg = serde_json::from_value::<Config>(raw).expect("sanitized window");
+        assert!(cfg.settings.check().is_ok());
+        assert!(config::Settings::WINDOW.contains(&cfg.settings.window.0));
+        assert!(config::Settings::WINDOW.contains(&cfg.settings.window.1));
     }
     for bad_pair in [
         (f32::NAN, 800.0),

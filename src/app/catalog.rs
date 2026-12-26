@@ -5,6 +5,7 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 use super::*;
 
 const INDEX_VERSION: u32 = 7;
+pub(super) const SCAN_RETRY: Duration = Duration::from_secs(15);
 const ARTICLES: [&[u8]; 11] = [
     b"the", b"el", b"la", b"los", b"las", b"le", b"les", b"os", b"as", b"o", b"a",
 ];
@@ -354,7 +355,6 @@ impl App {
 
     pub(super) fn load_index(&mut self) -> Effect {
         let s = self.session.as_ref().filter(|s| s.server.native)?;
-        self.pages.home_wait = Some(false);
         let server = s.server.id.clone();
         let read = move || {
             let (scan, data) = read_index(&server, INDEX_VERSION)?;
@@ -362,11 +362,8 @@ impl App {
             Some(Catalog::new(scan, data))
         };
         self.perform(off(read), |a, loaded| {
-            let need_rest = a.pages.home_wait.take() == Some(true);
             let pages = loaded.map(|c| a.set_catalog(c));
-            let need = pages.is_none() && need_rest && a.catalog.is_none() && a.native();
-            let rest = need.then(|| a.load_home_rest()).flatten();
-            batch![pages, rest, a.check_index()]
+            batch![pages, a.check_index()]
         })
     }
 
@@ -379,6 +376,9 @@ impl App {
         let had_rating = self.edits.items.keys().any(|(k, _)| *k == RATINGS);
         let rating_seq = self.edits.rating_seq;
         let check = move |s: Session| async move {
+            let Some(scan) = s.scanned().await? else {
+                return Ok((true, None));
+            };
             let old_marks = old.as_ref().map_or("", |(m, ..)| m.as_str());
             let mut parts = old_marks.split('\n').skip(1);
             let (old_play, old_rating) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -386,15 +386,13 @@ impl App {
             let data = async { data.await.transpose() };
             let played = s.newer("play_date", "playDate", old_play, fresh);
             let rated = s.newer("rated_at", "ratedAt", old_rating, fresh);
-            let (scan, data, (play, played), (rating, rated)) =
-                tokio::try_join!(s.scanned(), data, played, rated)?;
-            let Some(scan) = scan else { return Ok(None) };
+            let (data, (play, played), (rating, rated)) = tokio::try_join!(data, played, rated)?;
             let marks = format!("{scan}\n{play}\n{rating}");
             if data.is_none()
                 && let Some((old_marks, orig, by_id)) = old
             {
                 if old_marks == marks {
-                    return Ok(None);
+                    return Ok((false, None));
                 }
                 if old_marks.split('\n').next() == Some(scan.as_str()) {
                     let patch = move || {
@@ -412,18 +410,30 @@ impl App {
                         }
                         (marks, data, orig, patched)
                     };
-                    return Ok(Some(Err(off(patch).await)));
+                    return Ok((false, Some(Err(off(patch).await))));
                 }
             }
             let data = match data {
                 Some(data) => data,
                 None => s.everything().await?,
             };
-            Ok(Some(Ok(off(move || Catalog::new(marks, data)).await)))
+            Ok((
+                false,
+                Some(Ok(off(move || Catalog::new(marks, data)).await)),
+            ))
         };
         let sent = Instant::now();
         self.ask(check, move |a, result| match result {
-            Ok(update) => {
+            Ok((true, _)) => {
+                let due = Instant::now() + SCAN_RETRY;
+                a.index_due = Some(due);
+                a.perform(tokio::time::sleep(SCAN_RETRY), move |a, ()| {
+                    (a.index_due == Some(due))
+                        .then(|| a.check_index())
+                        .flatten()
+                })
+            }
+            Ok((false, update)) => {
                 let pages = update.and_then(|update| {
                     let sync = !had_rating && a.edits.rating_seq == rating_seq;
                     let swap = match update {
@@ -470,7 +480,6 @@ impl App {
         self.keep_picked(
             |_, _| true,
             |a| {
-                a.pages.home_rest = None;
                 a.catalog = Some(build(a.catalog.take()));
                 a.refresh_pages(true)
             },

@@ -7,7 +7,7 @@ use crate::api::{Data, Genre, Rg, empty_artists, empty_str};
 
 const SAVED_PAGES: usize = 40;
 const INDEX_MAGIC: &[u8; 4] = b"NVX2";
-const MAX_INFLATE: usize = 64 << 20;
+const MAX_INFLATE: usize = 256 << 20;
 
 macro_rules! stored {
     ($key:expr, $m:ident) => {
@@ -56,7 +56,18 @@ fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<T> {
-    let (saved, data): (String, T) = serde_json::from_slice(&inflate(name, &[])?).ok()?;
+    #[derive(serde::Deserialize)]
+    struct Legacy<T> {
+        server: String,
+        data: T,
+    }
+    let raw = inflate(name, &[])?;
+    let (saved, data) = match raw.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{') => serde_json::from_slice::<Legacy<T>>(&raw)
+            .map(|s| (s.server, s.data))
+            .ok()?,
+        _ => serde_json::from_slice(&raw).ok()?,
+    };
     (saved == server).then_some(data)
 }
 
@@ -339,7 +350,7 @@ pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
                 Some(to_raw_value(cached.page.downcast_ref::<$t>()?))
             };
         }
-        let raw = stored!(key, write)?.expect("a page has a JSON form");
+        let raw = stored!(key, write)?.ok()?;
         Some((key, raw))
     });
     pages.take(SAVED_PAGES).collect()
@@ -381,6 +392,9 @@ impl App {
             let mut enc = Enc::new(header, level);
             body(server, &mut enc)?;
             let (raw_len, mut bytes) = (enc.total_in(), enc.finish()?);
+            if raw_len > MAX_INFLATE as u64 {
+                return Ok(());
+            }
             if sized {
                 let len = u32::try_from(raw_len)?.to_le_bytes();
                 bytes[prefix.len()..prefix.len() + 4].copy_from_slice(&len);

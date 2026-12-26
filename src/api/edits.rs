@@ -71,7 +71,7 @@ impl Session {
             true => ("savePlayQueueByIndex", "currentIndex", &*index.to_string()),
             false => ("savePlayQueue", "current", current_id.unwrap_or_default()),
         };
-        let mut url = self.api_url(method, &Value::Null);
+        let mut url = self.api_url(method, &Value::Null)?;
         url.query_pairs_mut()
             .extend_pairs(ids.map(|id| ("id", id)))
             .extend_pairs(current_id.map(|_| (key, current)))

@@ -407,3 +407,15 @@ async fn log_out_clears_server_view_state() {
             && !a.recent_tab
     );
 }
+
+#[tokio::test]
+async fn an_invalid_server_url_returns_an_error_without_panicking() {
+    let s = Session::new(Server {
+        id: "bad-url".into(),
+        url: String::new(),
+        ..Default::default()
+    });
+    assert!(s.playlists().await.is_err());
+    assert!(s.cover("al1", 128).await.is_err());
+    assert_eq!(s.stream_url(&song("s1"), None, 0).0, "");
+}

@@ -92,6 +92,29 @@ fn normalize(value: &mut Value) {
             lines.iter_mut().filter(|l| l.is_object()).for_each(pair);
         }
     }
+    const ALIASES: [(&str, &str); 12] = [
+        ("artist", "albumArtist"),
+        ("artistId", "albumArtistId"),
+        ("year", "maxYear"),
+        ("compilation", "isCompilation"),
+        ("created", "createdAt"),
+        ("owner", "ownerName"),
+        ("changed", "updatedAt"),
+        ("name", "value"),
+        ("trackGain", "rgTrackGain"),
+        ("albumGain", "rgAlbumGain"),
+        ("trackPeak", "rgTrackPeak"),
+        ("albumPeak", "rgAlbumPeak"),
+    ];
+    for (primary, alias) in ALIASES {
+        if let Some(alt) = map.remove(alias)
+            && map
+                .get(primary)
+                .is_none_or(|v| v.as_str().is_some_and(str::is_empty))
+        {
+            map.insert(primary.into(), alt);
+        }
+    }
     let (art, hash) = (map.remove("coverArt"), map.remove("imageHash"));
     let [a, h] = [&art, &hash].map(|v| v.as_ref().and_then(Value::as_str).map(Cow::Borrowed));
     let no = map.get("hasCoverArt") == Some(&Value::Bool(false));

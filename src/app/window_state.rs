@@ -140,18 +140,19 @@ impl App {
             return false;
         }
         let s = &mut self.cfg.settings;
-        let size = (w * s.zoom, h * s.zoom);
         let (lo, hi) = (
             *config::Settings::WINDOW.start(),
             *config::Settings::WINDOW.end(),
         );
-        let saved = (size.0.clamp(lo, hi), size.1.clamp(lo, hi));
+        let fit = |v: f32| either(v.is_finite(), v, hi).clamp(lo, hi);
+        let size = (fit(w * s.zoom), fit(h * s.zoom));
         s.maximized = either(self.full, s.maximized, max.unwrap_or(s.maximized));
         match max == Some(false) && !self.full {
-            true => (self.window.size, s.window) = ((saved != size).then_some(size), saved),
+            true => (self.window.size, s.window) = (None, size),
             false => self.window.size = Some(size),
         }
-        self.scrolls.values_mut().for_each(|(_, v)| *v = h - BARS);
+        let view_h = (size.1 / s.zoom - BARS).max(0.0);
+        self.scrolls.values_mut().for_each(|(_, v)| *v = view_h);
         true
     }
 

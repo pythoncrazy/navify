@@ -523,7 +523,7 @@ fn inflate_bytes_checks_nvx2_header_and_rejects_oversized_streams() {
 
     let mut bomb = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
     let zeros = vec![0u8; 1 << 20];
-    for _ in 0..65 {
+    for _ in 0..257 {
         bomb.write_all(&zeros).expect("write bomb");
     }
     let bomb = bomb.finish().expect("finish bomb");
@@ -988,7 +988,7 @@ fn a_new_index_keeps_the_selection_in_a_sorted_playlist() {
 }
 
 #[tokio::test]
-async fn home_loads_recent_and_frequent_while_the_disk_index_loads() {
+async fn home_loads_all_shelves_without_index_and_refreshes_from_index() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
     let url = serve(move |head| {
@@ -1004,48 +1004,10 @@ async fn home_loads_recent_and_frequent_while_the_disk_index_loads() {
         ("200 OK", json!([{"id": id}]).to_string())
     });
     let mut a = server_app(url.clone(), true);
-    a.pages.home_wait = Some(false);
-    put(
-        &mut a,
-        "home",
-        [albums(0..1), albums(5..6), albums(1..2), albums(6..7)],
-    );
-    a.pages.mark_stale("home");
     let home_task = a.request("home", 0);
-    assert_eq!(a.pages.home_wait, Some(true));
     drain(&mut a, home_task, |_| false).await;
-    {
-        let log = asked.lock().expect("log");
-        assert_eq!(log.len(), 2, "{log:?}");
-        assert!(log.iter().any(|l| l.contains("_sort=play_date")));
-        assert!(log.iter().any(|l| l.contains("_sort=play_count")));
-    }
+    assert_eq!(asked.lock().expect("log").len(), 4);
     let home = a.data::<Home>("home").expect("home");
-    assert_eq!(
-        [
-            &*home[0][0].id,
-            &*home[1][0].id,
-            &*home[2][0].id,
-            &*home[3][0].id
-        ],
-        ["rec", "5", "freq", "6"]
-    );
-    let _ = a.set_catalog(catalog(albums(10..15), vec![]).expect("index"));
-    let home = a.data::<Home>("home").expect("home");
-    assert_eq!(&*home[0][0].id, "rec");
-    assert_eq!(home[1].len(), 5);
-    assert_eq!(&*home[2][0].id, "freq");
-    assert_eq!(home[3].len(), 5);
-
-    asked.lock().expect("log").clear();
-    let mut b = server_app(url, true);
-    b.pages.home_wait = Some(false);
-    let partial = b.request("home", 0);
-    let rest = b.load_home_rest();
-    drain(&mut b, rest, |_| false).await;
-    assert!(b.pages.home_rest.is_some());
-    drain(&mut b, partial, |_| false).await;
-    let home = b.data::<Home>("home").expect("home");
     assert_eq!(
         [
             &*home[0][0].id,
@@ -1055,7 +1017,120 @@ async fn home_loads_recent_and_frequent_while_the_disk_index_loads() {
         ],
         ["rec", "new", "freq", "rnd"]
     );
-    assert_eq!(asked.lock().expect("log").len(), 4);
+    let _ = a.set_catalog(catalog(albums(10..15), vec![]).expect("index"));
+    let home = a.data::<Home>("home").expect("home");
+    assert_eq!(&*home[0][0].id, "rec");
+    assert_eq!(home[1].len(), 5);
+    assert_eq!(&*home[2][0].id, "freq");
+    assert_eq!(home[3].len(), 5);
+
+    asked.lock().expect("log").clear();
+    let home_task = a.refetch("home");
+    drain(&mut a, home_task, |_| false).await;
+    let log = asked.lock().expect("log");
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log.iter().any(|l| l.contains("_sort=play_date")));
+    assert!(log.iter().any(|l| l.contains("_sort=play_count")));
+}
+
+#[test]
+fn parse_deduplicates_alias_pairs_across_models() {
+    let album: Album = item(json!({
+        "id": "al1",
+        "name": "Rec",
+        "artist": "Primary",
+        "albumArtist": "Alias",
+        "artistId": "",
+        "albumArtistId": "ar1",
+        "year": 2024,
+        "maxYear": 2025,
+        "compilation": false,
+        "isCompilation": true,
+        "created": "2026-01-01",
+        "createdAt": "2026-02-02",
+        "genres": [{"name": "Rock", "value": "AltRock"}]
+    }));
+    assert_eq!(
+        (
+            &*album.artist,
+            &*album.artist_id,
+            album.year,
+            album.compilation,
+            &*album.created
+        ),
+        ("Primary", "ar1", 2024, false, "2026-01-01")
+    );
+    assert_eq!(album.genres[0].name, "Rock");
+
+    let pl: Playlist = item(json!({
+        "id": "p1",
+        "name": "Mix",
+        "owner": "alice",
+        "ownerName": "Alice",
+        "changed": "",
+        "updatedAt": "2026-03-03"
+    }));
+    assert_eq!(
+        (pl.owner.as_str(), pl.changed.as_str()),
+        ("alice", "2026-03-03")
+    );
+
+    let rg: crate::api::Rg = item(json!({
+        "trackGain": -5.0,
+        "rgTrackGain": -2.0,
+        "rgAlbumGain": -4.0
+    }));
+    assert_eq!((rg.track_gain(), rg.album_gain()), (Some(-5.0), Some(-4.0)));
+}
+
+#[tokio::test]
+async fn index_check_skips_full_download_and_retries_soon_while_scanning() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let url = serve(move |head| {
+        let line = head.lines().next().unwrap_or_default().to_string();
+        log.lock().expect("log").push(line);
+        let status = json!({"scanning": true, "lastScan": "S"});
+        subsonic(json!({"status": "ok", "scanStatus": status}))
+    });
+    let mut a = server_app(url, true);
+    let t = a.check_index();
+    let mut s = into_stream(t.expect("check task")).expect("stream");
+    let retry = loop {
+        if let Some(Action::Output(m)) = s.next().await {
+            break a.handle(m);
+        }
+    };
+    assert!(retry.is_some());
+    assert!(a.catalog.is_none());
+    let due = a.index_due.expect("index_due");
+    assert!(due <= Instant::now() + catalog::SCAN_RETRY + Duration::from_secs(1));
+    let log = asked.lock().expect("log");
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains("getScanStatus"), "{log:?}");
+}
+
+#[test]
+fn read_snapshot_accepts_tuple_and_legacy_object_formats() {
+    use std::io::Write;
+    let write_snap = |name: &str, payload: &str| {
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(payload.as_bytes()).expect("write");
+        let bytes = enc.finish().expect("finish");
+        config::write(&crate::api::cache_dir(name), &bytes, false).expect("save");
+    };
+    write_snap("snap-tuple", r#"["srv1",{"home":[[],[],[],[]]}]"#);
+    write_snap(
+        "snap-legacy",
+        r#"{"server":"srv1","v":1,"scan":"s","data":{"home":[[],[],[],[]]}}"#,
+    );
+    type RawMap = HashMap<String, Box<serde_json::value::RawValue>>;
+    assert!(read_snapshot::<RawMap>("snap-tuple", "srv1").is_some());
+    assert!(read_snapshot::<RawMap>("snap-legacy", "srv1").is_some());
+    assert!(read_snapshot::<RawMap>("snap-legacy", "other").is_none());
+    for name in ["snap-tuple", "snap-legacy"] {
+        let _ = std::fs::remove_file(crate::api::cache_dir(name));
+    }
 }
 
 #[test]
