@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use iced::widget::text::{Rich, Span};
+use iced::widget::text::{Rich, Span, Wrapping};
 
 pub const QUICK_ROW: f32 = 64.0;
 pub const QUICK_LIST: &str = "quick list";
@@ -79,8 +79,8 @@ fn quick_search(app: &App) -> El<'_> {
     });
     let field = stack![field, clear];
     let hint = |keys: &[&str], label: &'static str| {
-        let keys = keys.iter().map(|k| keycaps(k, 12.0, SUB).into());
-        across![4; Row::with_children(keys).spacing(4), txt(label, 12.0).color(SUB)]
+        let keys = row(keys.iter().map(|k| keycaps(k, 12.0, SUB).into())).spacing(4);
+        across![4; keys, txt(label, 12.0).color(SUB)]
     };
     let hints = row![
         hint(&["\u{2191}", "\u{2193}"], "Navigate"),
@@ -97,14 +97,14 @@ fn quick_search(app: &App) -> El<'_> {
     let (row_w, room) = ((width - 32.0).max(1.0), (width - 205.0).max(0.0));
     let bones = loading.then(|| {
         let row = |f: f32| {
+            let b = |w, h| theme::block(w, h, CHIP, 4.0);
             let w1 = (room * f).clamp(0.0, 220.0);
-            let art = theme::block(40.0, 40.0, CHIP, 4.0);
-            let lines = down![8; theme::block(w1, 14.0, CHIP, 4.0), theme::block(w1 * 0.65, 12.0, CHIP, 4.0)];
-            let kind = theme::block(52.0_f32.min(row_w), 24.0, CHIP, 4.0);
-            let line = across![16; art, lines.width(Fill), kind];
-            container(line).padding([0, 17]).width(row_w).height(QUICK_ROW).into()
+            let lines = down![8; b(w1, 14.0), b(w1 * 0.65, 12.0)];
+            let line = across![16; b(40.0, 40.0), lines.width(Fill), b(52.0_f32.min(row_w), 24.0)];
+            let line = container(line).padding([0, 17]);
+            line.width(row_w).height(QUICK_ROW).into()
         };
-        Column::with_children([0.55, 0.42, 0.62, 0.48, 0.52].map(row)).into()
+        column([0.55, 0.42, 0.62, 0.48, 0.52].map(row)).into()
     });
     let rows = rows.into_iter().enumerate().map(|(n, found)| {
         let tag_id = format!("quick:{n}");
@@ -116,29 +116,16 @@ fn quick_search(app: &App) -> El<'_> {
             let play = task(move |a| close_and(a, Some(found.play.clone())));
             (found.live && app.playing, play)
         });
-        let art = cover_play(
-            cover(app, found.cover, 40.0, is_artist),
-            40.0,
-            is_artist,
-            over,
-        );
+        let art = cover(app, found.cover, 40.0, is_artist);
+        let art = cover_play(art, 40.0, is_artist, over);
         let line = across![16; art, down![0; name, by].width(Fill), tag(txt(kind, 14.0), [4, 8])];
-        let alpha = either(n == at || hot, 0.1, 0.0);
+        let row = container(line.height(Fill)).padding([0, 17]);
+        let row = row.width(row_w).height(QUICK_ROW);
         let open = task(move |a| close_and(a, Some(found.open.clone())));
-        let row = container(line.height(Fill))
-            .padding([0, 17])
-            .width(row_w)
-            .height(QUICK_ROW)
-            .style(fill(tint(alpha), 4.0));
-        track_hover(
-            mouse_area(row)
-                .on_press(open)
-                .interaction(Interaction::Pointer),
-            tag_id,
-        )
-        .into()
+        let row = hot_row(tag_id, either(n == at || hot, 0.1, 0.0), row);
+        row.on_press(open).interaction(Interaction::Pointer).into()
     });
-    let list = Column::with_children(rows.chain(bones).chain(none)).width((width - 16.0).max(1.0));
+    let list = column(rows.chain(bones).chain(none)).width((width - 16.0).max(1.0));
     let list = scroll(list.padding(padding::bottom(8))).id(QUICK_LIST);
     let head = down![16; field, container(hints).padding([0, 16])].padding(padding::right(16));
     let body = down![16; head, list.height(Fill)].padding(Padding::new(16.0).right(0));
@@ -157,11 +144,10 @@ fn shortcuts(app: &App) -> El<'_> {
     };
     let mut actions = crate::app::KEYS.iter();
     let groups = crate::app::KEY_GROUPS.iter().map(|&(name, count)| {
-        let lines = Column::with_children(actions.by_ref().take(count).map(line));
-        down![16; bold(name, 24.0), lines.spacing(16)].into()
+        let lines = column(actions.by_ref().take(count).map(line)).spacing(16);
+        down![16; bold(name, 24.0), lines].into()
     });
-    let list = Column::with_children(groups).spacing(24);
-    let list = list.padding(padding::right(16));
+    let list = column(groups).spacing(24).padding(padding::right(16));
     let bind = app.binding("shortcuts");
     let alt = (bind == "C+/").then(|| across![6; txt("or", 14.0), keycaps("?", 14.0, TEXT)]);
     let end = txt("to open or close this dialog.", 14.0);
@@ -188,13 +174,11 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let artist = app.data::<ArtistPage>(&key);
     let info = app.data::<Info>(&info_key);
     let empty_bio = artist.is_some() && !app.pages.is_loading(&info_key);
-    let biography = match info
+    let bio = info
         .map(|i| pages::plain(&i.biography))
-        .filter(|b| !b.is_empty())
-    {
-        Some(bio) => Cow::Owned(bio),
-        None => Cow::Borrowed(either(empty_bio, "No artist biography is available.", "")),
-    };
+        .filter(|b| !b.is_empty());
+    let empty = either(empty_bio, "No artist biography is available.", "");
+    let biography = bio.map_or(Cow::Borrowed(empty), Cow::Owned);
     let pad = either(width < 560.0, 24.0, 40.0);
     let top: El<'a> = if let Some(h) = app.image(&format!("b18:{}", app.artist_cover(id)), LARGE) {
         let photo = wide_photo(h, photo_h, border::top(8)).content_fit(ContentFit::Cover);
@@ -203,25 +187,25 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
         let x = container(focus_btn(x, Message::MenuClose, 16.0, true)).align_right(Fill);
         stack![container(photo).width(Fill).height(photo_h), x.padding(16)].into()
     } else {
-        let name = artist
-            .map(|(a, _)| &*a.name)
-            .or_else(|| app.find_artist(id).map(|a| &*a.name))
-            .filter(|n| !n.is_empty())
-            .unwrap_or("About the artist");
+        let name = artist.map(|(a, _)| &*a.name);
+        let name = name.or_else(|| app.find_artist(id).map(|a| &*a.name));
+        let name = name.filter(|n| !n.is_empty()).unwrap_or("About the artist");
         let room = (width - 2.0 * pad - 40.0).max(0.0);
         let head = across![8; ell(name, room, 24.0, Bold).width(Fill), close_btn(20.0)];
         let head = container(head).height(64).padding([0.0, pad]);
         down![0; head, pages::rule()].into()
     };
     let counts = artist.map_or([0; 3], |(a, _)| [a.album_count, a.song_count, a.play_count]);
-    let counts = counts.into_iter().zip(["Albums", "Songs", "Plays"]);
-    let counts = counts.filter(|(n, _)| *n > 0);
+    let counts = counts
+        .into_iter()
+        .zip(["Albums", "Songs", "Plays"])
+        .filter(|(n, _)| *n > 0);
     let counts = counts.map(|(n, l)| down![0; bold(fmt_n(n as usize), 32.0), sub(l, 14.0)].into());
     let note = load_note(app, &key, artist.is_some(), "Loading the artist details.");
-    let counts = Column::with_children(counts).push(note).spacing(40);
+    let counts = column(counts).push(note).spacing(40);
     let bio = sub(biography, 16.0)
         .width(Fill)
-        .wrapping(text::Wrapping::WordOrGlyph);
+        .wrapping(Wrapping::WordOrGlyph);
     let body = row![counts.width(180), bio].padding(pad);
     let page = scroll(down![0; top, body]).id(LAYER_SCROLL);
     card(page, theme::PANEL, 8.0, width, height)
@@ -256,7 +240,7 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
                 _ => value.as_str().map_or_else(|| value.to_string(), Into::into),
             };
             let content = (!content.is_empty() && content != "0").then(|| content + unit)?;
-            let content = txt(content, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+            let content = txt(content, 16.0).wrapping(Wrapping::WordOrGlyph);
             let row = down![2; content, sub(label, 14.0)];
             let get = |v: &'a serde_json::Value| v.as_str().filter(|s| !s.is_empty());
             if key == "artist"
@@ -270,11 +254,11 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
             }
             Some(row.into())
         });
-        let fields = Column::with_children([fields.next()?]).extend(fields);
+        let fields = column([fields.next()?]).extend(fields);
         Some(down![24; bold(name, 20.0), fields.spacing(16)].into())
     });
     let note = load_note(app, &key, song.is_some(), "Loading the song details.");
-    let list = Column::with_children(groups).push(note).spacing(32);
+    let list = column(groups).push(note).spacing(32);
     let list = scroll(list.padding(24).width(Fill)).height(Fill);
     let (vw, vh) = app.view_size();
     let (width, height) = (fit(vw, 440.0), fit(vh, 542.0));
@@ -324,10 +308,8 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     };
     let cancel = answer(cancel, [CLEAR; 3], BG, [13, 0]);
     let buttons = across![16; horizontal(), cancel, answer(accept, shades, color, [13, 32])];
-    let message = Rich::<(), Message>::with_spans(message)
-        .size(14)
-        .color(BG)
-        .wrapping(text::Wrapping::WordOrGlyph);
+    let message = Rich::<(), Message>::with_spans(message).size(14).color(BG);
+    let message = message.wrapping(Wrapping::WordOrGlyph);
     let body = down![8; bold(title, 24.0).color(BG), message, buttons.padding(padding::top(24))];
     let width = fit(app.view_size().0, 420.0);
     card(body.padding(32), TEXT, 8.0, width, Shrink)
@@ -349,10 +331,10 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let name = name.line_height(theme::line_height(18.0));
     let name = name.on_input(|name| act(move |a| a.form.name.clone_from(&name)));
     let name = name.on_submit_maybe(save.clone()).style(style).padding(11);
-    let edit = |action: text_editor::Action| {
+    let edit = |op: text_editor::Action| {
         act(move |a| {
-            if let Some(editor) = a.form.description.as_mut() {
-                editor.perform(action.clone());
+            if let Some(e) = &mut a.form.description {
+                e.perform(op.clone());
             }
         })
     };
@@ -368,7 +350,7 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
     let (width, max_h) = (fit(vw, 524.0), (vh - 32.0).max(1.0));
     let desc = text_editor(editor).id(LAYER).on_action(edit);
     let desc = desc.placeholder("Add an optional description");
-    let desc = desc.wrapping(text::Wrapping::WordOrGlyph);
+    let desc = desc.wrapping(Wrapping::WordOrGlyph);
     let desc = desc.height(124).padding(11).size(14).style(style);
     let fields = down![16; down![6; name, error], desc];
     let art_sz = (width - 240.0).clamp(96.0, 180.0);

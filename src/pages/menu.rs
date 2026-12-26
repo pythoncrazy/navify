@@ -13,8 +13,7 @@ type Entry = Option<(Option<char>, Cow<'static, str>, Message, u8)>;
 fn panel<'a>(content: impl Into<El<'a>>, radius: f32, w: f32, h: f32) -> MenuPanel<'a> {
     let c = container(content).padding(4).width(w).height(h);
     let c = wrap(c.style(fill(theme::MENU, radius)), Mode::Shadow(radius));
-    let body = either(w > 0.0 && h > 0.0, c, Space::new().into());
-    (body, Size::new(w, h))
+    (c, Size::new(w, h))
 }
 
 fn entry<'a>(content: Row<'a, Message>, msg: Message, h: f32) -> El<'a> {
@@ -111,10 +110,9 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                     let arrow = either(saved & SORT_DOWN != 0, icon::ARROW_DOWN, icon::ARROW_UP);
                     let opt = |(l, sort)| {
                         let on = sort == saved & SORT_KEY;
-                        let next = sort_next(saved, sort);
-                        let pick = act(move |a| (a.menu, a.playlist_sort) = (None, next));
                         let label = either(liked && sort == 0, "Default order", l);
-                        choice(label, None, on, either(sort == 0, icon::CHECK, arrow), pick)
+                        let mark = either(sort == 0, icon::CHECK, arrow);
+                        choice(label, None, on, mark, pick_sort(saved, sort))
                     };
                     (ORDER.split(',').zip(0..).map(opt).collect(), of_rows)
                 }
@@ -136,13 +134,13 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 focus_btn(btn.width(48), set(|s, v| s.lib_view = v, v), 4.0, true)
             };
             let sorts = LIB_SORTS.iter().zip(0..).map(sopt).collect();
-            let views = Row::with_children(LIB_VIEWS.iter().zip(0..).map(vopt)).padding(4);
+            let views = row(LIB_VIEWS.iter().zip(0..).map(vopt)).padding(4);
             let views = container(views).style(fill(ELEVATED, 4.0)).into();
             return choices([("Sort by", sorts), ("View as", vec![views])], 208.0, ROW);
         }
         MenuKind::Disc => {
             let Some(Discography(id, group, _, albums)) = Discography::of(app) else {
-                return panel(Space::new(), 4.0, 0.0, 0.0);
+                return (Space::new().into(), Size::ZERO);
             };
             let opt = |&(g, l): &(&str, &'static str)| {
                 let label = either(g == "all", "All", l);
@@ -210,8 +208,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         }
         if let Some((_, end)) = app.sleep {
             let label: Cow<'static, str> = end.map_or("Turn off timer".into(), |end| {
-                let left = end.saturating_duration_since(std::time::Instant::now());
-                format!("Turn off timer ({} min left)", left.as_secs().div_ceil(60)).into()
+                format!("Turn off timer ({} min left)", sleep_mins(end)).into()
             });
             items.extend([None, item(None, label, after(None))]);
         }
@@ -244,8 +241,8 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         match &menu.kind {
             MenuKind::User => {
                 items.push(item(icon::EXTERNAL, "Account", task(App::open_account)));
-                let nav = pairs! { "Profile" => "profile", "Recents" => "albums:recent", "Settings" => "settings" };
-                items.extend(nav.map(|(l, r)| item(None, l, Message::Nav(r.into()))));
+                let navs = pairs! { "Profile" => "profile", "Recents" => "albums:recent", "Settings" => "settings" };
+                items.extend(navs.map(|(l, r)| item(None, l, nav(r))));
                 let servers = app.cfg.servers.iter();
                 for s in servers.filter(|s| app.cfg.active.as_ref() != Some(&s.id)) {
                     let l = format!("Switch to {} on {}", s.user, s.name);

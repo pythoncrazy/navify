@@ -1,5 +1,4 @@
 use super::*;
-use iced::widget::tooltip::Position::Bottom;
 use std::ops::RangeInclusive;
 
 const CONTROL: f32 = 271.0;
@@ -96,7 +95,7 @@ impl<'a> Form<'a> {
     }
 }
 
-pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
+fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     use serde_json::{Map, Value, from_str, from_value, to_value};
     let Value::Object(mut known) = to_value(old).expect("settings are JSON") else {
         unreachable!("settings are a JSON object")
@@ -122,17 +121,14 @@ pub fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     Ok(new)
 }
 
-pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
+fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
     match parse_settings(&text.unwrap_or_default(), &app.cfg.settings) {
         Ok(new) => {
             let volume = Message::Volume(new.volume);
             let old = std::mem::replace(&mut app.cfg.settings, new);
             let toast = app.toast("Applied the settings from the clipboard.");
-            let tasks = app
-                .handle(volume)
-                .into_iter()
-                .chain([app.settings(old), toast]);
-            iced::Task::batch(tasks)
+            let tasks = app.handle(volume).into_iter();
+            iced::Task::batch(tasks.chain([app.settings(old), toast]))
         }
         Err(e) => app.toast(&format!(
             "The clipboard does not contain Navify settings. {e}"

@@ -13,19 +13,12 @@ fn bar_btn<'a>(
     let dot = lit.then(|| container(dot).center_x(Fill).align_bottom(Fill));
     let content = stack![container(glyph).center(Fill), dot];
     let style = theme::link(either(lit, ACCENT, SUB));
-    let label = txt(label, 14.0).line_height(theme::line_height(20.0));
-    let label = container(label).padding([4, 8]).style(fill(MENU, 4.0));
-    tooltip(square(content, 32.0, style, message), label, Top)
-        .gap(8)
-        .padding(0)
-        .delay(Duration::from_millis(200))
-        .into()
+    tip(square(content, 32.0, style, message), label, Top)
 }
 
 pub(crate) fn player_bar(app: &App) -> El<'_> {
     let vw = app.view_size().0 - 16.0;
-    let (slot3, slot4) = (vw * 0.3, vw * 0.4);
-    let room = slot3 - 8.0;
+    let (slot3, slot4, room) = (vw * 0.3, vw * 0.4, vw * 0.3 - 8.0);
     let song = app.current_song();
     let info = song.filter(|_| !app.full).map(|song| {
         let compact = room < 172.0;
@@ -42,13 +35,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         let lines =
             across![12; down![2; title, artists_line(&song.artists, 12.0, width, SUB)], like];
         let row = across![gap; art, lines];
-        match song.url.is_empty() {
-            true => {
-                let open = with(App::open_menu, MenuKind::Song(vec![song.clone()], None));
-                El::from(mouse_area(row).on_right_press(open))
-            }
-            false => row.into(),
-        }
+        on_right(row, song.url.is_empty().then(|| song_menu(song)))
     });
     let glyph = |g| icon(g, 16.0).color_maybe(song.is_none().then_some(OFF));
     let play = icon(either(app.playing, icon::PAUSE, icon::PLAY), 16.0);
@@ -76,8 +63,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),
         extra_btn(repeat, app.cfg.settings.repeat > 0, repeat_label, act(App::repeat))
     ];
-    let show_times = slot4 >= 140.0;
-    let time_w = either(slot4 < 212.0, 36, 50);
+    let (show_times, time_w) = (slot4 >= 140.0, either(slot4 < 212.0, 36, 50));
     let progress = match song.filter(|s| s.url.is_empty()) {
         Some(song) => {
             let (duration, remaining) = (song.duration, app.cfg.settings.remaining);
@@ -88,10 +74,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
                 let (sign, total) =
                     either(remaining && known, ("-", length - position), ("", duration));
                 let flip = set(|s, v| s.remaining = v, !remaining);
-                let total = match known {
-                    true => format!("{sign}{}", fmt_dur(total)),
-                    false => "-:--".into(),
-                };
+                let total = either(known, format!("{sign}{}", fmt_dur(total)), "-:--".into());
                 let total = txt(total, 12.0).font(theme::figtree(Normal));
                 let total = show_times.then(|| match known {
                     true => El::from(link_btn(total, SUB, flip).width(time_w)),
@@ -112,11 +95,15 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
                     show_times.then(|| sub(fmt_dur(now), 12.0).width(time_w).align_x(iced::Right));
                 across![8; now, seek, total].into()
             };
-            let running = app.playing && !app.hidden && app.seek_preview.is_none();
-            let clock = app.clock(app.seek_preview);
+            let (clock, running) = (
+                app.clock(app.seek_preview),
+                app.playing && !app.hidden && app.seek_preview.is_none(),
+            );
             let shown = clock();
-            let content = build(shown);
-            wrap(content, Mode::Live(clock, Box::new(build), running, shown))
+            wrap(
+                build(shown),
+                Mode::Live(clock, Box::new(build), running, shown),
+            )
         }
         None => {
             let rail = theme::block(Fill, 4, theme::TRACK, 2.0);
@@ -130,9 +117,9 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let panel_btn = |g: Text<'static>, p, l| bar_btn(g, app.side() == p, l, Message::Panel(p));
     let on_lyrics = app.route == "lyrics";
     let flip_lyrics = match on_lyrics {
-        false => Message::Nav("lyrics".into()),
+        false => nav("lyrics"),
         true if app.history.step(-1).is_some() => Message::Back,
-        true => Message::Nav("home".into()),
+        true => nav("home"),
     };
     let idle = either(hovered(app, "queue"), TEXT, SUB);
     let queue = glyph(icon::LINES).color(either(app.side() == panel::QUEUE, ACCENT, idle));
@@ -172,14 +159,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let used = 72.0 + extra + either(device.is_some(), 32.0, 0.0);
     let sleep = app.sleep.filter(|_| slot3 - used >= 48.0).map(|(_, end)| {
         let label: Cow<'static, str> = match end {
-            Some(end) => {
-                let mins = end
-                    .saturating_duration_since(std::time::Instant::now())
-                    .as_secs()
-                    .div_ceil(60)
-                    .max(1);
-                format!("Turn off sleep timer ({mins} min left)").into()
-            }
+            Some(end) => format!("Turn off sleep timer ({} min left)", sleep_mins(end)).into(),
             None => "Turn off sleep timer (End of track)".into(),
         };
         bar_btn(glyph(icon::CLOCK), true, label, task(|a| a.sleep(None)))
