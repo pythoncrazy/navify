@@ -4,7 +4,7 @@ use iced::alignment::Horizontal;
 pub const LYRIC_OFF: usize = usize::MAX;
 pub const LYRIC_FREE: usize = usize::MAX - 1;
 
-pub(super) type LyricPlace<'a> = (&'a Lyrics, Option<usize>, bool, Option<i64>);
+pub(super) type LyricPlace<'a> = (&'a Lyrics, Option<usize>, bool, Option<i64>, i128);
 
 pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a>> {
     let all = app.data::<Vec<Lyrics>>(&format!("lyrics:{}", song.id))?;
@@ -12,11 +12,11 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
     let synced = filled.clone().find(|l| l.synced);
     let l = synced.or_else(|| filled.next())?;
     let ms = |secs: f32| i128::from((secs * 1000.0) as i64);
-    let (now, end) = (ms(app.pos()), ms(song.duration));
-    let start = |t: u64| i128::from(t) - i128::from(l.offset);
-    let at = |t| start(t) + ms(app.cfg.settings.lyrics_offset);
+    let (now, end, off) = (ms(app.pos()), ms(song.duration), i128::from(l.offset));
+    let shift = ms(app.cfg.settings.lyrics_offset) - off;
+    let at = |t: u64| i128::from(t) + shift;
     let mut times = l.lines.iter().filter_map(|x| x.0);
-    let synced = l.synced && (end <= 0 || times.all(|t| start(t) <= end + 1000));
+    let synced = l.synced && (end <= 0 || times.all(|t| i128::from(t) - off <= end + 1000));
     let past = |x: &(Option<u64>, String)| x.0.is_some_and(|t| at(t) <= now);
     let last = l.lines.iter().rposition(past).filter(|_| synced);
     let mut rest = l.lines[last.map_or(0, |n| n + 1)..].iter();
@@ -24,7 +24,7 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
         .find_map(|x| x.0)
         .and_then(|t| i64::try_from(at(t) - now).ok());
     let line = last.and_then(|n| l.lines.iter().position(|x| x.0 == l.lines[n].0));
-    Some((l, line, synced, wait))
+    Some((l, line, synced, wait, shift))
 }
 
 pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
@@ -39,7 +39,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
     }
     let color = head_color(app, &song.cover);
     let background = fill(theme::deep(color), 0.0);
-    let Some((lyrics, line, synced, _)) = lyric_place(app, song) else {
+    let Some((lyrics, line, synced, _, shift)) = lyric_place(app, song) else {
         let none = bold("No lyrics are available for this song.", 24.0);
         let none = container(none).center_x(Fill).padding(80);
         return (none.height(app.scroll().1).style(background).into(), None);
@@ -53,7 +53,6 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
     let is_gap = |n: usize| !synced && lyrics.lines.get(n).is_some_and(|l| l.1.is_empty());
     let lines = lyrics.lines.iter().enumerate().filter(|(n, _)| !is_gap(*n));
     let now = line.map(|n| lyrics.lines[n].0);
-    let shift = (s.lyrics_offset * 1000.0) as i128 - i128::from(lyrics.offset);
     let lines = lines.map(|(n, (time, text))| {
         let color = match line {
             _ if !synced || now == Some(*time) => TEXT,
@@ -98,14 +97,14 @@ pub fn lyric_line(app: &App) -> usize {
     let follows = app.route == "lyrics" && !app.full && app.cfg.settings.lyrics_follow;
     let song = app.current_song().filter(|_| follows);
     match song.and_then(|song| lyric_place(app, song)) {
-        Some((_, _, false, _)) | None => LYRIC_OFF,
+        Some((_, _, false, ..)) | None => LYRIC_OFF,
         Some((_, line, ..)) if app.lyric => line.unwrap_or(0),
         Some(_) => LYRIC_FREE,
     }
 }
 
 pub fn lyric_wait(app: &App) -> Option<u64> {
-    let (_, line, synced, wait) = lyric_place(app, app.current_song()?)?;
+    let (_, line, synced, wait, _) = lyric_place(app, app.current_song()?)?;
     let wait = wait.filter(|_| synced)?.saturating_add(8).max(250) as u64;
     Some(wait & !1 | line.map_or(0, |n| n + 1) as u64 & 1)
 }

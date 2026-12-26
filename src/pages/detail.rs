@@ -3,7 +3,8 @@ use super::*;
 const FACE: f32 = 24.0;
 
 pub(crate) fn art_px(app: &App) -> f32 {
-    (128.0 + (app.main_w() - 600.0) * 104.0 / 424.0).clamp(128.0, 232.0)
+    let raw = 128.0 + (app.main_w() - 600.0) * 104.0 / 424.0;
+    raw.round().clamp(128.0, 232.0)
 }
 
 pub(super) fn banner_h(app: &App) -> f32 {
@@ -74,8 +75,7 @@ pub(super) fn title_bar<'a>(app: &App, route: Option<&str>, title: &'a str, c: C
     let pad = either(play.is_some(), 120.0, 2.0 * PAD);
     let content = across![16; play, ell(title, (app.main_w() - pad).max(0.0), 24.0, Bold)];
     let content = container(content).padding([0.0, PAD]).center_y(TITLE_BAR);
-    let bar = container(centered(content.width(Fill)));
-    bar.style(fill(theme::deep(c), 0.0)).into()
+    sticky_bar(content.width(Fill), theme::deep(c))
 }
 
 pub(super) fn page<'a>(
@@ -154,10 +154,8 @@ pub(super) fn page<'a>(
     let sticky = (offset > either(has_banner, banner_end, hero_end)).then(|| {
         let plays = playable && (columns.is_some() || route_kind(app) == "artist");
         let bar = title_bar(app, plays.then_some(app.route.as_str()), title, color);
-        let head = columns.filter(|_| offset > list).map(|c| {
-            let head = centered(table_head(app, c, 0.0));
-            container(head).style(fill(color!(0x181818), 0.0))
-        });
+        let head = columns.filter(|_| offset > list);
+        let head = head.map(|c| sticky_table(app, c));
         down![0; bar, head].into()
     });
     let content = down![0; hero, fade(Color::from_rgb(r, g, b), 173.0, down![0; bar, body])];

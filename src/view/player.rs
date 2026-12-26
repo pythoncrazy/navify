@@ -135,13 +135,9 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
             show_lyrics.then(|| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
         row![lyrics, track_hover(queue, "queue".into())]
     });
-    let fixed_tools = either(
-        app.full,
-        108.0,
-        either(show_lyrics, 184.0, either(show_queue, 152.0, 120.0)),
-    );
-    let free = room - fixed_tools;
-    let device = (free >= 56.0)
+    let extra = 32.0 * (u8::from(show_queue) + u8::from(show_lyrics)) as f32;
+    let fixed_tools = either(app.full, 108.0, 120.0 + extra);
+    let device = (room - fixed_tools >= 56.0)
         .then(|| panel_btn(glyph(icon::DEVICE), panel::DEVICES, "Connect to a device"));
     let saved = app.cfg.settings.volume;
     let volume = either(app.muted, 0.0, saved);
@@ -160,10 +156,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         let vol = a.handle(Message::Volume(a.cfg.settings.volume));
         iced::Task::batch(vol.into_iter().chain([a.persist()]))
     });
-    let used = 72.0
-        + either(show_queue, 32.0, 0.0)
-        + either(show_lyrics, 32.0, 0.0)
-        + either(device.is_some(), 32.0, 0.0);
+    let used = 72.0 + extra + either(device.is_some(), 32.0, 0.0);
     let width = (slot3 - used).clamp(16.0, 93.0);
     let vol = slider(0.0..=1.0, volume, drag).step(0.01f32);
     let vol = vol.on_release(release).width(width).style(theme::seek);

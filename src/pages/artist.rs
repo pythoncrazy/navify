@@ -118,9 +118,8 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let head = container(disc.tools(app)).padding(Padding::new(PAD).top(68).bottom(0));
     let head = head.height(grid_top);
     let tools_bar = || {
-        let tools = container(disc.tools(app)).padding([0.0, PAD]);
-        let tools = container(centered(tools.center_y(56).width(Fill)));
-        tools.style(fill(theme::PANEL, 0.0))
+        let tools = container(disc.tools(app)).padding([0.0, PAD]).center_y(56);
+        sticky_bar(tools.width(Fill), theme::PANEL)
     };
     if app.cfg.settings.disc_grid {
         let order = disc.order(app);
@@ -128,7 +127,7 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
             let album = &disc.3[order[n] as usize];
             album_card(app, album, year(album) + release_kind(album).0)
         });
-        let sticky = (offset > grid_top - 120.0).then(|| tools_bar().into());
+        let sticky = (offset > grid_top - 120.0).then(tools_bar);
         return Some((centered(down![0; head, cards]), sticky));
     }
     let (mut gap, mut list, mut top_album) = (0.0, down![0; head], None);
@@ -269,7 +268,9 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let appears = appears.map(|a| album_card(app, a, year(a) + release_kind(a).0));
     let bio = info.map(|i| &*i.biography).filter(|b| !b.is_empty());
     let about = bio.map(|bio| {
-        let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0).max(372.0);
+        let width = ((2.0 * (app.main_w() - 2.0 * PAD) - 24.0) / 3.0)
+            .floor()
+            .max(372.0);
         let aspect = (width / (ABOUT_HEIGHT / 10.0)).round();
         let photo = app.image(&format!("b{aspect}:{}", artist.cover), LARGE);
         let photo = photo.map(|h| wide_photo(h, ABOUT_HEIGHT, 8.0));
@@ -277,12 +278,11 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
         let bio = txt(plain(bio), 16.0).wrapping(text::Wrapping::WordOrGlyph);
         let lines = down![8; plays, container(bio).max_height(63.0).clip(true)];
-        let over = container(container(lines).padding(40).max_width(672));
-        let over = over.align_bottom(Fill).width(Fill);
+        let over = container(container(lines).padding(40).max_width(672)).align_bottom(Fill);
         let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);
         let shade = fill(theme::gradient(PI, CLEAR, BG.scale_alpha(0.7)), 8.0);
         let open = with(App::open_modal, (artist.id.clone(), modal::ARTIST));
-        let card = btn(stack![back, photo, over.style(shade)], open);
+        let card = btn(stack![back, photo, over.width(Fill).style(shade)], open);
         down![8; heading(app, "About", None), container(card).padding([0.0, PAD])]
     });
     let body = down![40;

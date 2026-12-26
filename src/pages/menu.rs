@@ -154,17 +154,18 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
         MenuKind::Columns => {
             let is_al = in_album(app);
             let dates = matches!(route_kind(app), "playlist" | "liked" | "songs");
-            let col = |show: bool, label, on, f: fn(&mut Settings) -> &mut bool| {
-                let toggle = set(|s, f: fn(&mut Settings) -> &mut bool| *f(s) ^= true, f);
-                show.then(|| choice(label, None, on, '\0', toggle))
-            };
+            macro_rules! col {
+                ($s:expr, $l:expr, $i:expr, $f:ident) => {
+                    $s.then(|| choice($l, None, s.$f ^ $i, '\0', set(|s, v| s.$f = v, !s.$f)))
+                };
+            }
             let rows = [
-                col(!is_al, "Album", !s.hide_album, |s| &mut s.hide_album),
-                col(dates, "Date added", !s.hide_added, |s| &mut s.hide_added),
-                col(is_al, "Plays", !s.hide_plays, |s| &mut s.hide_plays),
-                col(true, "Rating", s.ratings, |s| &mut s.ratings),
-                col(!is_al, "Plays", s.plays, |s| &mut s.plays),
-                col(true, "Duration", !s.hide_duration, |s| &mut s.hide_duration),
+                col!(!is_al, "Album", true, hide_album),
+                col!(dates, "Date added", true, hide_added),
+                col!(is_al, "Plays", true, hide_plays),
+                col!(true, "Rating", false, ratings),
+                col!(!is_al, "Plays", false, plays),
+                col!(true, "Duration", true, hide_duration),
             ];
             let rows = rows.into_iter().flatten().collect();
             return choices([("Columns", rows)], 160.0, 48.0);
