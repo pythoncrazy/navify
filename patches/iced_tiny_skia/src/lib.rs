@@ -61,6 +61,8 @@ impl Renderer {
             true => around.as_slice(),
             false => damage,
         };
+        let images = self.layers.iter().flat_map(|layer| &layer.images);
+        self.raster_pipeline.trim_offscreen(images, fast);
         let mut draft = false;
         for &damage in damage {
             // The top opaque quad that covers the area hides all that is below it.
@@ -91,8 +93,7 @@ impl Renderer {
             }
         }
         self.text_pipeline.trim_cache();
-        let images = self.layers.iter().flat_map(|layer| &layer.images);
-        self.raster_pipeline.trim_cache(images, fast);
+        self.raster_pipeline.trim_frame();
         draft
     }
 }
