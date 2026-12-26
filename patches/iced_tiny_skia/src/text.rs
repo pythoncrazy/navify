@@ -158,7 +158,10 @@ impl Pipeline {
                     swash.get_image_uncached(lock.raw(), at.cache_key)
                 });
                 if let Some(glyph) = drawn {
-                    let (x, y) = (at.x + glyph.left, at.y - glyph.top + line);
+                    let (x, y) = (
+                        at.x.saturating_add(glyph.left),
+                        at.y.saturating_sub(glyph.top).saturating_add(line),
+                    );
                     let opacity = color.a * f32::from(a) / 255.0;
                     match &glyph.image {
                         GlyphImage::Mask(data) => {
@@ -293,11 +296,11 @@ pub(crate) fn blit_mask(
     let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
     let (x0, x1) = (
         x.max(0).max(clip.x as i32),
-        (x + iw).min(w).min(right as i32),
+        x.saturating_add(iw).min(w).min(right as i32),
     );
     let (y0, y1) = (
         y.max(0).max(clip.y as i32),
-        (y + ih).min(h).min(bottom as i32),
+        y.saturating_add(ih).min(h).min(bottom as i32),
     );
     if x0 >= x1 || y0 >= y1 {
         return;
@@ -374,11 +377,11 @@ pub(crate) fn blit(
     let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
     let (x0, x1) = (
         x.max(0).max(clip.x as i32),
-        (x + iw).min(w).min(right as i32),
+        x.saturating_add(iw).min(w).min(right as i32),
     );
     let (y0, y1) = (
         y.max(0).max(clip.y as i32),
-        (y + ih).min(h).min(bottom as i32),
+        y.saturating_add(ih).min(h).min(bottom as i32),
     );
     if x0 >= x1 || y0 >= y1 {
         return;

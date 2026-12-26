@@ -46,7 +46,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
     let align = aligns[usize::from(s.lyrics_align.min(2))];
     let (w, pale) = (app.pane_w(), theme::pale(color));
     let scale = either(w <= 800.0, 1.0, either(w <= 1600.0, 1.5, 2.0));
-    let (size, width) = (s.lyrics_size * scale, (w - 128.0).min(1024.0));
+    let (size, width) = (s.lyrics_size * scale, (w - 128.0).clamp(0.0, 1024.0));
     let is_gap = |n: usize| !synced && lyrics.lines.get(n).is_some_and(|l| l.1.is_empty());
     let lines = lyrics.lines.iter().enumerate().filter(|(n, _)| !is_gap(*n));
     let now = line.map(|n| lyrics.lines[n].0);

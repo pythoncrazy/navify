@@ -5,16 +5,27 @@ use rtrb::{Producer, RingBuffer};
 const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
 
-pub struct Output(
-    pub cpal::Stream,
-    pub Producer<f32>,
-    pub bool,
-    Vec<(u32, u32)>,
-);
+pub(crate) fn clamp_range(value: u32, min: u32, max: u32) -> u32 {
+    if min <= max {
+        value.clamp(min, max)
+    } else {
+        min
+    }
+}
+
+pub struct Output {
+    pub stream: cpal::Stream,
+    pub ring: Producer<f32>,
+    pub running: bool,
+    rates: Vec<(u32, u32)>,
+}
 
 impl Output {
     pub fn nearest_rate(&self, wanted: u32) -> u32 {
-        let rates = self.3.iter().map(|&(min, max)| wanted.clamp(min, max));
+        let rates = self
+            .rates
+            .iter()
+            .map(|&(min, max)| clamp_range(wanted, min, max));
         rates.min_by_key(|r| r.abs_diff(wanted)).expect("rates")
     }
 
@@ -25,8 +36,9 @@ impl Output {
             id => host.device_by_id(&id.parse()?),
         }
         .ok_or("The audio output device is not available. Select a device in Settings.")?;
-        let nearest =
-            |c: &SupportedStreamConfigRange| wanted.clamp(c.min_sample_rate(), c.max_sample_rate());
+        let nearest = |c: &SupportedStreamConfigRange| {
+            clamp_range(wanted, c.min_sample_rate(), c.max_sample_rate())
+        };
         let all = device.supported_output_configs().into_iter().flatten();
         let mut rates = Vec::new();
         let f32s = all.filter(|c| c.channels() == 2 && c.sample_format() == SampleFormat::F32);
@@ -38,7 +50,7 @@ impl Output {
         let (rate, mut config) = (supported.sample_rate(), supported.config());
         shared.rate.store(rate, Relaxed);
         if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
-            config.buffer_size = BufferSize::Fixed((rate / 20).clamp(min, max));
+            config.buffer_size = BufferSize::Fixed(clamp_range(rate / 20, min, max));
         }
         let (ring, mut samples) = RingBuffer::new(rate as usize * 2);
         let (s, eng) = (shared.clone(), thread::current());
@@ -48,9 +60,14 @@ impl Output {
             config,
             move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let time = info.timestamp();
-                let delay = time.playback.saturating_duration_since(time.callback);
+                let delay = time
+                    .playback
+                    .saturating_duration_since(time.callback)
+                    .min(Duration::from_secs(5));
                 let (period, before, quarter) = (out.len() as u64, read, rate as usize / 2);
-                let lag = (delay.as_secs_f64() * f64::from(rate)) as u64 * 2 + period;
+                let lag = ((delay.as_secs_f64() * f64::from(rate)) as u64)
+                    .saturating_mul(2)
+                    .saturating_add(period);
                 let flush_to = s.flush_to.load(Relaxed);
                 let (mut cut, stale) = (0, flush_to.saturating_sub(read) as usize);
                 if stale > 0 {
@@ -143,6 +160,11 @@ impl Output {
             },
             None,
         )?;
-        Ok(Output(stream, ring, false, rates))
+        Ok(Output {
+            stream,
+            ring,
+            running: false,
+            rates,
+        })
     }
 }

@@ -12,20 +12,25 @@ fn bar_btn<'a>(glyph: Text<'a>, lit: bool, label: &'static str, message: Message
 }
 
 pub(crate) fn player_bar(app: &App) -> El<'_> {
-    let room = (app.view_size().0 - 16.0) * 0.3 - 8.0;
+    let vw = app.view_size().0 - 16.0;
+    let (slot3, slot4) = (vw * 0.3, vw * 0.4);
+    let room = slot3 - 8.0;
     let song = app.current_song();
     let info = song.filter(|_| !app.full).map(|song| {
-        let width = (room - 112.0).max(80.0);
-        let ok = song.url.is_empty();
+        let compact = room < 172.0;
+        let art_sz = either(room < 140.0, 40.0, 56.0);
+        let gap = either(room < 100.0, 4.0, either(compact, 8.0, 16.0));
+        let ok = song.url.is_empty() && !compact;
         let like = ok.then(|| star_btn(app, SONG, &song.id, song.starred, 16.0));
-        let art = cover(app, &song.cover, 56.0, false);
+        let width = (room - art_sz - gap - either(ok, 44.0, 0.0)).max(0.0);
+        let art = cover(app, &song.cover, art_sz, false);
         let open = app.side() == panel::PLAYING;
         let cover_tip = either(open, "Hide Now Playing view", "Show Now Playing view");
         let art = tip(btn(art, Message::Panel(panel::PLAYING)), cover_tip, Top);
         let title = theme::ulink(&*song.title, width, 14.0, Medium, TEXT, album_of(song));
         let lines =
             across![12; down![2; title, artists_line(&song.artists, 12.0, width, SUB)], like];
-        across![16; art, lines]
+        across![gap; art, lines]
     });
     let glyph = |g| icon(g, 16.0).color_maybe(song.is_none().then_some(OFF));
     let play = icon(either(app.playing, icon::PAUSE, icon::PLAY), 16.0);
@@ -39,13 +44,37 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         1 => (icon::REPEAT, "Enable repeat one"),
         _ => (icon::REPEAT1, "Disable repeat"),
     };
-    let buttons = across![8;
-        bar_btn(glyph(icon::SHUFFLE), shuffles, shuffle, task(App::toggle_shuffle)),
+    let show_extra = slot4 >= 164.0;
+    let (btn_gap, play_pad) = match () {
+        _ if slot4 < 176.0 => (0, 2),
+        _ if slot4 < 212.0 => (2, 2),
+        _ => (8, 8),
+    };
+    let shuffle_btn = show_extra.then(|| {
+        bar_btn(
+            glyph(icon::SHUFFLE),
+            shuffles,
+            shuffle,
+            task(App::toggle_shuffle),
+        )
+    });
+    let repeat_btn = show_extra.then(|| {
+        bar_btn(
+            glyph(repeat),
+            app.cfg.settings.repeat > 0,
+            repeat_label,
+            act(App::repeat),
+        )
+    });
+    let buttons = across![btn_gap;
+        shuffle_btn,
         bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
-        container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, 8]),
+        container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, play_pad]),
         bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),
-        bar_btn(glyph(repeat), app.cfg.settings.repeat > 0, repeat_label, act(App::repeat))
+        repeat_btn
     ];
+    let show_times = slot4 >= 140.0;
+    let time_w = either(slot4 < 212.0, 36, 50);
     let progress = match song.filter(|s| s.url.is_empty()) {
         Some(song) => {
             let (duration, remaining) = (song.duration, app.cfg.settings.remaining);
@@ -57,7 +86,8 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
                     either(remaining && known, ("-", length - position), ("", duration));
                 let flip = set(|s, v| s.remaining = v, !remaining);
                 let total = txt(format!("{sign}{}", fmt_dur(total)), 12.0);
-                let total = link_btn(total.font(theme::figtree(Normal)), SUB, flip);
+                let total = show_times
+                    .then(|| link_btn(total.font(theme::figtree(Normal)), SUB, flip).width(time_w));
                 let drag = move |to| {
                     task(move |a| {
                         let seeks = a.seek_preview.is_none() && !DOWN.load(Relaxed);
@@ -69,8 +99,9 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
                 let seek = slider(0.0..=length, position, drag).step(0.01f32);
                 let seek = seek.on_release(release).style(theme::seek);
                 let seek = wrap(seek, Mode::Scrub(position, length));
-                let now = sub(fmt_dur(now), 12.0).width(50);
-                across![8; now.align_x(iced::Right), seek, total.width(50)].into()
+                let now =
+                    show_times.then(|| sub(fmt_dur(now), 12.0).width(time_w).align_x(iced::Right));
+                across![8; now, seek, total].into()
             };
             let running = app.playing && !app.hidden && app.seek_preview.is_none();
             let clock = app.clock(app.seek_preview);
@@ -80,8 +111,8 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         }
         None => {
             let rail = theme::block(Fill, 4, theme::TRACK, 2.0);
-            let none = || sub("-:--", 12.0).width(50);
-            let rail = across![8; none().align_x(iced::Right), rail, none()];
+            let none = || show_times.then(|| sub("-:--", 12.0).width(time_w));
+            let rail = across![8; none().map(|t| t.align_x(iced::Right)), rail, none()];
             container(rail).center_y(16).into()
         }
     };
@@ -97,11 +128,19 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let idle = either(hovered(app, "queue"), TEXT, SUB);
     let queue = glyph(icon::LINES).color(either(app.side() == panel::QUEUE, ACCENT, idle));
     let queue = mouse_area(panel_btn(queue, panel::QUEUE, "Queue"));
-    let pages = (!app.full).then(|| {
-        let lyrics = song.map(|_| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
+    let show_queue = !app.full && slot3 >= 120.0;
+    let show_lyrics = show_queue && song.is_some() && slot3 >= 152.0;
+    let pages = show_queue.then(|| {
+        let lyrics =
+            show_lyrics.then(|| bar_btn(glyph(icon::LYRICS), on_lyrics, "Lyrics", flip_lyrics));
         row![lyrics, track_hover(queue, "queue".into())]
     });
-    let free = room - either(app.full, 108.0, 184.0);
+    let fixed_tools = either(
+        app.full,
+        108.0,
+        either(show_lyrics, 184.0, either(show_queue, 152.0, 120.0)),
+    );
+    let free = room - fixed_tools;
     let device = (free >= 56.0)
         .then(|| panel_btn(glyph(icon::DEVICE), panel::DEVICES, "Connect to a device"));
     let saved = app.cfg.settings.volume;
@@ -118,7 +157,11 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let mute = bar_btn(glyph(speaker), false, label, mute);
     let drag = |v| act(move |a| (a.cfg.settings.volume, a.muted) = (v, false));
     let release = task(|a| a.update(Message::Volume(a.cfg.settings.volume)));
-    let width = either(device.is_some(), free, free + 36.0).clamp(16.0, 93.0);
+    let used = 72.0
+        + either(show_queue, 32.0, 0.0)
+        + either(show_lyrics, 32.0, 0.0)
+        + either(device.is_some(), 32.0, 0.0);
+    let width = (slot3 - used).clamp(16.0, 93.0);
     let vol = slider(0.0..=1.0, volume, drag).step(0.01f32);
     let vol = vol.on_release(release).width(width).style(theme::seek);
     let vol = mouse_area(vol).on_scroll(|delta| match delta {
@@ -132,10 +175,10 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         false => El::from(container(full.color(OFF)).center(32)),
     };
     let tools = across![0; pages, device, mute, vol, Space::new().width(8), full];
-    let info = container(info).padding(padding::left(8));
+    let info = container(info).padding(padding::left(8)).clip(true);
     let bar = across![0;
         info.width(FillPortion(3)), container(controls).center_x(FillPortion(4)),
-        container(tools).align_right(FillPortion(3))
+        container(tools).align_right(FillPortion(3)).clip(true)
     ];
     bar.padding([0, 8]).height(BAR).into()
 }

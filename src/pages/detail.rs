@@ -25,6 +25,9 @@ pub fn hero_h(app: &App) -> f32 {
 }
 
 pub fn sticky_steps(app: &App) -> [f32; 4] {
+    if app.route.starts_with("search:") {
+        return [0.0, f32::INFINITY, f32::INFINITY, f32::INFINITY];
+    }
     if !matches!(
         route_kind(app),
         "album" | "playlist" | "liked" | "songs" | "artist" | "discography" | "profile"
@@ -69,7 +72,7 @@ pub(super) fn add_song_row<'a>(app: &'a App, s: &'a Song, w: f32, wide: bool, a:
 pub(super) fn title_bar<'a>(app: &App, route: Option<&str>, title: &'a str, c: Color) -> El<'a> {
     let play = route.map(|r| play_btn(app, 48.0, r, 1.0));
     let pad = either(play.is_some(), 120.0, 2.0 * PAD);
-    let content = across![16; play, ell(title, app.main_w() - pad, 24.0, Bold)];
+    let content = across![16; play, ell(title, (app.main_w() - pad).max(0.0), 24.0, Bold)];
     let content = container(content).padding([0.0, PAD]).center_y(TITLE_BAR);
     let bar = container(centered(content.width(Fill)));
     bar.style(fill(theme::deep(c), 0.0)).into()
@@ -143,7 +146,8 @@ pub(super) fn page<'a>(
         let msg = Message::PlayFrom(app.route.clone(), 1, None);
         tip(tool_btn(icon(icon::SHUFFLE_BIG, 32.0), msg), "Shuffle", Top)
     });
-    let bar = across![PAD; play, shuffle].extend(tools).push(view);
+    let bar_gap = either(app.main_w() < 500.0, 12.0, PAD);
+    let bar = across![bar_gap; play, shuffle].extend(tools).push(view);
     let bar = bar.padding([0.0, PAD]).height(BAR);
     let [r, g, b] = [low.r, low.g, low.b].map(|part| part * 0.7 + 0.3 * theme::PANEL.r);
     let ([_, hero_end, banner_end, list], offset) = (sticky_steps(app), app.scroll().0);
@@ -209,7 +213,10 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let rest = either(p.song_count > 0, rest, String::new());
             let find = playable.then(|| {
                 let open = |m| tool_btn(icon(icon::SEARCH, 20.0), m).into();
-                find_box(app, "Search in playlist", "plfind", 220.0, open)
+                let narrow = app.main_w() < 500.0;
+                let fixed = either(narrow, 260.0, either(app.main_w() < 600.0, 320.0, 432.0));
+                let width = (app.main_w() - fixed).clamp(96.0, 220.0);
+                find_box(app, "Search in playlist", "plfind", width, open)
             });
             tools.extend([dots(key.into()), horizontal().into(), find.into()]);
             let art = cover_r(app, &p.cover, LARGE, size, 4.0);

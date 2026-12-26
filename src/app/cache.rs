@@ -64,8 +64,6 @@ pub struct Pages {
     pub(super) words: Option<Arc<str>>,
     pub(super) asked: HashMap<String, String>,
     pub(super) outdated: HashSet<String>,
-    pub(super) home_wait: Option<bool>,
-    pub(super) home_rest: Option<HomeHalf>,
     pub(super) last_warning: Option<String>,
     pub(crate) track_meta: PageIndex<(usize, usize), TrackMeta>,
     pub(crate) lyric_layout: PageIndex<(u32, bool), LyricLayout>,
@@ -354,10 +352,6 @@ impl App {
         }
         let pending = format!("{key}#{offset}");
         self.pages.pending.insert(pending).then_some(())?;
-        let partial = key == "home" && self.catalog.is_none() && self.pages.home_wait.is_some();
-        if partial {
-            self.pages.home_wait = Some(true);
-        }
         if let Some(query) = key.strip_prefix("words:") {
             self.pages.stop_words();
             let active = Arc::downgrade(self.pages.words.insert(format!("{key}#{offset}").into()));
@@ -381,8 +375,9 @@ impl App {
         if let Some(p) = pl.and_then(|id| self.playlist(id)) {
             self.pages.asked.insert(key.into(), p.changed.clone());
         }
-        let home = (key == "home").then(|| self.catalog.as_ref().map(Catalog::home));
-        let rest = home.and_then(|h| h.or_else(|| partial.then(Default::default)));
+        let rest = (key == "home")
+            .then(|| self.catalog.as_ref().map(Catalog::home))
+            .flatten();
         let lib = (key == "lib").then(|| self.pages.get(key)?.clone().downcast::<Lib>().ok());
         let lib = lib.flatten();
         let (s, full, key, sent) = (s.clone(), key.to_owned(), key.to_owned(), Instant::now());
@@ -432,35 +427,16 @@ impl App {
         };
         self.perform(load, move |a, page| match page {
             Err(e) if is_expired(&e) => a.renew_session(key, sent),
-            Ok(mut page) if partial => {
-                let rest = a.catalog.as_ref().map(Catalog::home);
-                let rest = rest.or_else(|| a.pages.home_rest.take());
-                let old = || a.data::<Home>("home").map(|h| [h[1].clone(), h[3].clone()]);
-                if let Some(rest) = rest.or_else(old) {
+            Ok(mut page) => {
+                if key == "home"
+                    && let Some(c) = &a.catalog
+                {
                     let h = unique::<Home>(&mut page);
-                    [h[1], h[3]] = rest;
+                    [h[1], h[3]] = c.home();
                 }
                 a.page_loaded(key, offset, Ok(page))
             }
-            page => a.page_loaded(key, offset, page.map_err(|e| e.to_string())),
-        })
-    }
-
-    pub(super) fn load_home_rest(&mut self) -> Effect {
-        let sent = Instant::now();
-        let load = |s: Session| async move { home_pair(&s, "newest", "random", None).await };
-        self.ask(load, move |a, result| match result {
-            Ok(_) if a.catalog.is_some() => None,
-            Ok(rest) if a.data::<Home>("home").is_some() => {
-                a.edit::<Home>("home", |h| [h[1], h[3]] = rest);
-                None
-            }
-            Ok(rest) => {
-                a.pages.home_rest = a.pages.is_loading("home").then_some(rest);
-                None
-            }
-            Err(e) if is_expired(&e) => a.renew_session("home".into(), sent),
-            Err(e) => a.warn(e.to_string(), ""),
+            Err(e) => a.page_loaded(key, offset, Err(e.to_string())),
         })
     }
 

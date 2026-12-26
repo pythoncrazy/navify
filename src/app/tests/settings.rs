@@ -28,10 +28,60 @@ fn settings_check_rejects_values_out_of_range() {
 }
 
 #[test]
-fn a_saved_library_sort_out_of_range_is_an_error_at_load() {
-    let saved = json!({"settings": {"lib_sort": 3}});
-    let error = serde_json::from_value::<Config>(saved).expect_err("a load error");
-    assert!(error.to_string().contains("out of range"), "{error}");
+fn saved_settings_out_of_range_are_sanitized_at_load() {
+    let saved = json!({
+        "settings": {
+            "lib_sort": 3,
+            "window": [350.0, 700.0],
+            "panels": [250.0, 500.0],
+            "volume": 2.5,
+            "zoom": 3.0,
+            "replaygain": "bad",
+            "transcode_max_bitrate": 7,
+            "crossfade_secs": -5.0,
+        }
+    });
+    let cfg: Config = serde_json::from_value(saved).expect("sanitized config");
+    let s = &cfg.settings;
+    assert!(s.check().is_ok());
+    assert_eq!(s.lib_sort, 2);
+    assert_eq!(s.window, (400.0, 700.0));
+    assert_eq!(s.panels, (280.0, 420.0));
+    assert_eq!(s.volume, 1.0);
+    assert_eq!(s.zoom, 1.5);
+    assert_eq!(s.replaygain, "track");
+    assert_eq!(s.transcode_max_bitrate, 0);
+    assert_eq!(s.crossfade_secs, 0.0);
+}
+
+#[test]
+fn config_load_backs_up_corrupt_json_and_drops_invalid_server_urls() {
+    let dir = config::dir("config").join("load-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("config dir");
+    let file = dir.join("config.json");
+    std::fs::write(&file, "{not valid json").expect("write corrupt");
+    let loaded = Config::load_from(&file);
+    assert!(loaded.servers.is_empty() && loaded.active.is_none());
+    assert!(!file.exists() && dir.join("config.json.bak").exists());
+
+    let mixed = json!({
+        "active": "bad",
+        "servers": [
+            {"id": "bad", "url": ""},
+            {"id": "file", "url": "file:///etc/passwd"},
+            {"id": "ok", "url": "http://127.0.0.1:4533"}
+        ],
+        "settings": {"window": [350.0, 700.0], "panels": [250.0, 320.0]}
+    });
+    std::fs::write(&file, mixed.to_string()).expect("write mixed");
+    let loaded = Config::load_from(&file);
+    assert_eq!(loaded.servers.len(), 1);
+    assert_eq!(loaded.servers[0].id, "ok");
+    assert!(loaded.active.is_none());
+    assert_eq!(loaded.settings.window, (400.0, 700.0));
+    assert_eq!(loaded.settings.panels, (280.0, 320.0));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

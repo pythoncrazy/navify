@@ -83,7 +83,7 @@ impl<'a> Discography<'a> {
         let open = with(App::open_menu, MenuKind::Disc);
         let group = link_btn(group, either(is_open, TEXT, SUB), open);
         let view = either(app.cfg.settings.disc_grid, icon::GRID, icon::LIST);
-        let width = app.main_w() - 2.0 * PAD - 280.0;
+        let width = (app.main_w() - 2.0 * PAD - 280.0).max(0.0);
         let artist = theme::ulink(&*self.2.name, width, 24.0, Bold, TEXT, go("artist", self.0));
         let order = either(app.artist.by_name, "Name", "Release date");
         across![16; artist, horizontal(), group, picker(app, MenuKind::View, order, view)].into()
@@ -148,7 +148,7 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let heart = container(star_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
         let tools = across![16; play, heart, container(dots(key.clone())).width(24)];
         let open = Message::Nav(key.clone());
-        let width = app.main_w() - 3.0 * PAD - (COVER + INDENT);
+        let width = (app.main_w() - 3.0 * PAD - (COVER + INDENT)).max(0.0);
         let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
         let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
         let meta = format!("{kind}{DOT}{}{count}", year(album));
@@ -197,13 +197,13 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let popular = (!songs.is_empty()).then(|| {
         let latest = albums.first().filter(|_| cols >= 6.0);
         let all = app.artist.popular_all;
-        let width = app.main_w() - 2.0 * PAD;
+        let width = (app.main_w() - 2.0 * PAD).max(0.0);
         let latest_w = latest.map_or(0.0, |_| 3.0 * (width + PAD) / cols);
-        let room = width - latest_w;
+        let room = (width - latest_w).max(0.0);
         let plays_end = (0.664 * room + 21.5).min(0.577 * room + 102.0);
         let shown = &songs[..songs.len().min(either(all, crate::api::POPULAR, 5))];
         let mut columns = super::columns(app, false, false, shown, 0);
-        (columns.0[0], columns.0[1]) = (plays_end - 186.0, 120.0);
+        (columns.0[0], columns.0[1]) = ((plays_end - 186.0).max(0.0), 120.0);
         let right = either(latest.is_some(), 0.0, PAD);
         let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
         let more = (songs.len() > 5).then(|| {
@@ -214,15 +214,19 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         });
         let popular = down![18; heading(app, "Popular", None), down![0; rows, more]];
         let latest = latest.map(|album| {
-            let size = app.grid().1 - 24.0;
-            let name = ell(&*album.name, latest_w - size - 40.0, 16.0, Bold);
+            let size = (app.grid().1 - 24.0).max(0.0);
+            let name = ell(&*album.name, (latest_w - size - 40.0).max(0.0), 16.0, Bold);
             let lines = down![4; name, sub(year(album) + release_kind(album).0, 14.0)];
             let line = across![16; cover(app, &album.cover, size, false), lines];
             let card = press(line, 12, theme::track(), go("album", &album.id));
             let card = container(card.width(Fill)).padding([0.0, PAD - 12.0]);
             down![8; heading(app, "Latest release", None), card].width(Fill)
         });
-        row![popular.width(width + PAD + right - latest_w), latest].padding(padding::top(5))
+        row![
+            popular.width((width + PAD + right - latest_w).max(0.0)),
+            latest
+        ]
+        .padding(padding::top(5))
     });
     let releases = (!albums.is_empty()).then(|| {
         let data = app.page(&app.route).expect("artist page");

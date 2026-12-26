@@ -23,11 +23,15 @@ fn duration(song: Option<&Song>) -> Option<Duration> {
 }
 
 fn set_playing(on: bool) -> Message {
-    task(move |a| (a.playing != on).then(|| a.update(Message::Toggle)))
+    task(move |a| {
+        (a.playing != on)
+            .then(|| a.handle(Message::Toggle))
+            .flatten()
+    })
 }
 
 fn seek_by(delta: f32) -> Message {
-    task(move |a| a.update(Message::Seek(a.pos() + delta)))
+    task(move |a| a.handle(Message::Seek(a.pos() + delta)))
 }
 
 #[cfg(not(target_os = "linux"))]

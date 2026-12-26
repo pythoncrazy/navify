@@ -405,9 +405,11 @@ fn make_engine(io: Io) -> EngineRig {
 async fn old_audio_does_not_undo_a_new_seek() {
     let (_commands, _events, turns, shared, mut engine) =
         make_engine((Handle::current(), common::client()));
-    engine
-        .marks
-        .push_back(engine::Mark(4_000, Some(2.997), None));
+    engine.marks.push_back(engine::Mark {
+        at: 4_000,
+        pos: Some(2.997),
+        event: None,
+    });
     shared.rate.store(48_000, Relaxed);
     shared.heard.store(4_000, Relaxed);
     shared.hold_pos(7.997);
@@ -426,9 +428,11 @@ fn a_new_next_song_keeps_the_audio_that_the_device_did_not_read() {
     let track = song(url);
     let source = Source::open(track.clone(), &io, 0.0, Net::new(AHEAD)).expect("open");
     (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
-    engine
-        .marks
-        .push_back(engine::Mark(120_000, None, Some(Event::Ended)));
+    engine.marks.push_back(engine::Mark {
+        at: 120_000,
+        pos: None,
+        event: Some(Event::Ended),
+    });
     shared.rate.store(48_000, Relaxed);
     shared.set_pos(59.4, 0);
     shared.lag.store(24_000, Relaxed);
@@ -461,20 +465,32 @@ fn an_interrupted_open_keeps_the_next_track() {
 #[test]
 fn a_play_opens_the_track_again_after_a_failed_warm_open() {
     let wav = wav(&[0; 192_000]);
-    let mut failed = false;
-    let url = common::proxy(move |req| match std::mem::replace(&mut failed, true) {
-        false => (
-            "503 Service Unavailable\r\nConnection: close".into(),
-            Vec::new(),
-        ),
-        true => common::part(&wav, req),
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    let url = common::proxy(move |req| {
+        if count.fetch_add(1, Relaxed) == 0 {
+            (
+                "503 Service Unavailable\r\nConnection: close".into(),
+                Vec::new(),
+            )
+        } else {
+            common::part(&wav, req)
+        }
     });
     let (rt, io) = network();
     let _runtime = rt.enter();
-    let track = song(url);
-    let warm = warm_open(track, &io);
-    let source = Preload::take(&mut Some(warm), &io).expect("a preload");
+    let track = song(url.clone());
+    let fresh = warm_open(track.clone(), &io);
+    let err = Preload::take(&mut Some(fresh), &io).expect("a preload");
+    assert!(err.is_err(), "a fresh failure does not open twice");
+    assert_eq!(hits.load(Relaxed), 1);
+
+    hits.store(0, Relaxed);
+    let stale = warm_open(track, &io);
+    thread::sleep(STALE_ERROR + Duration::from_millis(50));
+    let source = Preload::take(&mut Some(stale), &io).expect("a preload");
     assert!(source.is_ok(), "{:?}", source.err());
+    assert_eq!(hits.load(Relaxed), 2);
 }
 
 #[test]
@@ -870,9 +886,11 @@ fn a_seek_before_the_failed_next_song_keeps_the_old_song() {
     let source = Source::open(track, &io, 0.0, Net::new(AHEAD)).expect("open");
     (engine.mixer.previous, engine.mixer.rate) = (Some(source), 48_000);
     let fail = Event::Failed("bad".into(), "down".into());
-    engine
-        .marks
-        .push_back(engine::Mark(120_000, None, Some(fail)));
+    engine.marks.push_back(engine::Mark {
+        at: 120_000,
+        pos: None,
+        event: Some(fail),
+    });
     shared.rate.store(48_000, Relaxed);
     let seek = engine::Command::Seek(0.5, Turn { play: 0, seek: 1 });
     commands.send(seek).expect("send");
@@ -1132,9 +1150,11 @@ fn report_drops_previous_after_the_transition_mark() {
     let source = Source::open(song(url), &io, 0.0, Net::new(AHEAD)).expect("open");
     engine.mixer.previous = Some(source);
     let next = Event::Started("next".into());
-    engine
-        .marks
-        .push_back(engine::Mark(10_000, None, Some(next)));
+    engine.marks.push_back(engine::Mark {
+        at: 10_000,
+        pos: None,
+        event: Some(next),
+    });
     shared.heard.store(5_000, Relaxed);
     engine.report();
     assert!(engine.mixer.previous.is_some());
@@ -1294,13 +1314,13 @@ fn non_finite_gain_volume_and_positions_stay_safe() {
     }
     let (player, _events) = Player::new(rt.handle().clone(), common::client());
     player.set_volume(f32::NAN);
-    assert_eq!(player.1.volume.get(), 0.0);
+    assert_eq!(player.shared.volume.get(), 0.0);
     player.set_volume(f32::INFINITY);
-    assert_eq!(player.1.volume.get(), 0.0);
+    assert_eq!(player.shared.volume.get(), 0.0);
     player.set_volume(0.5);
-    assert_eq!(player.1.volume.get(), 0.5);
+    assert_eq!(player.shared.volume.get(), 0.5);
     player.set_crossfade(f32::INFINITY);
-    assert_eq!(player.1.crossfade.get(), 0.0);
+    assert_eq!(player.shared.crossfade.get(), 0.0);
     player.play(song(url), f32::INFINITY);
     assert_eq!(player.position(), 0.0);
     player.seek(f32::INFINITY);
@@ -1344,4 +1364,119 @@ fn wide_flac_reuses_scratch_buffers_without_allocating() {
         ),
         snap
     );
+}
+
+#[test]
+fn ranged_stream_retries_after_stale_error_with_empty_buffer() {
+    let wav = flat_wav(48_000 * 2, 0x2000);
+    let len = wav.len();
+    let fails = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = fails.clone();
+    let url = common::proxy(move |req| {
+        if !req.contains("bytes=0-") && count.fetch_add(1, Relaxed) < 2 {
+            return ("502 Bad Gateway\r\nConnection: close".into(), Vec::new());
+        }
+        common::part(&wav, req)
+    });
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let mut source = Source::open(song(url), &io, 0.0, Net::new(64 << 10)).expect("open");
+    assert!(len > (128 << 10));
+    source
+        .seek(1.5)
+        .expect("seek recovers after transient errors");
+    let mut out = vec![0.0; CHUNK * 2];
+    assert_eq!(source.fill(&mut out, 48_000).expect("fill"), CHUNK);
+    assert_eq!(fails.load(Relaxed), 3);
+}
+
+#[test]
+fn transcoded_stream_limits_read_ahead() {
+    let total = (LIVE_AHEAD as usize) * 3;
+    let body = vec![0x55u8; total];
+    let url = common::proxy(move |_| (whole(body.len()), body.clone()));
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let net = Net::new(AHEAD);
+    let remote = Remote {
+        net: net.clone(),
+        http: io.1,
+        url: url.parse().expect("url"),
+    };
+    let first = rt.block_on(remote.connect(false)).expect("connect");
+    let task = rt.spawn(remote.fetch(first));
+    thread::sleep(Duration::from_millis(100));
+    let buffered = net.buffer().end();
+    assert!(
+        (LIVE_AHEAD..AHEAD).contains(&buffered),
+        "buffered {buffered} bytes"
+    );
+    let mut http = reader(net.clone(), 0);
+    let mut got = vec![0u8; total];
+    http.read_exact(&mut got).expect("read full live stream");
+    task.abort();
+}
+
+#[test]
+fn output_clamp_and_zero_rate_and_overflow_tail_stay_safe() {
+    assert_eq!(clamp_range(48_000, 44_100, 96_000), 48_000);
+    assert_eq!(clamp_range(48_000, 96_000, 44_100), 96_000);
+
+    use symphonia::core::codecs::{CodecParameters, audio::AudioCodecParameters};
+    use symphonia::core::formats::*;
+    use symphonia::core::{meta::Metadata, packet::Packet};
+    struct Dummy(FormatInfo, MediaInfo, Vec<symphonia::core::formats::Track>);
+    impl FormatReader for Dummy {
+        fn format_info(&self) -> &FormatInfo {
+            &self.0
+        }
+        fn media_info(&self) -> &MediaInfo {
+            &self.1
+        }
+        fn metadata(&mut self) -> Metadata<'_> {
+            unreachable!()
+        }
+        fn seek(&mut self, _: SeekMode, _: SeekTo) -> symphonia::core::errors::Result<SeekedTo> {
+            unreachable!()
+        }
+        fn tracks(&self) -> &[symphonia::core::formats::Track] {
+            &self.2
+        }
+        fn next_packet(&mut self) -> symphonia::core::errors::Result<Option<Packet>> {
+            Ok(None)
+        }
+        fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+        where
+            Self: 's,
+        {
+            unreachable!()
+        }
+    }
+    let params = AudioCodecParameters {
+        sample_rate: Some(0),
+        ..Default::default()
+    };
+    let mut track = symphonia::core::formats::Track::new(1);
+    track.with_codec_params(CodecParameters::Audio(params));
+    let info = FormatInfo {
+        format: symphonia::core::formats::well_known::FORMAT_ID_WAVE,
+        short_name: "wav",
+        long_name: "WAV",
+    };
+    assert!(Codec::new(&Dummy(info, MediaInfo::default(), vec![track])).is_err());
+
+    let (rt, io) = network();
+    let _runtime = rt.enter();
+    let net = Net::new(AHEAD);
+    net.buffer().len = Some(1 << 20);
+    let remote = Remote {
+        net,
+        http: io.1,
+        url: "http://127.0.0.1:1/".parse().expect("url"),
+    };
+    let mut tasks = JoinSet::new();
+    let mut ftyp = u32::MAX.to_be_bytes().to_vec();
+    ftyp.extend_from_slice(b"ftypisom");
+    remote.fetch_tail(&ftyp, &mut tasks);
+    tasks.abort_all();
 }

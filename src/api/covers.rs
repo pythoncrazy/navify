@@ -37,7 +37,7 @@ impl Session {
         let query = json!({"id": id.split('#').next(), "size": size});
         let url = match id.starts_with("https://") {
             true => id.to_string(),
-            false => self.api_url("getCoverArt", &query).into(),
+            false => self.api_url("getCoverArt", &query)?.into(),
         };
         let response = send(self.http.get(url)).await?;
         let status = response.status().as_u16();
@@ -97,7 +97,9 @@ pub fn prune(mut files: Vec<(PathBuf, SystemTime, u64)>, max_bytes: u64) -> u64 
     let tmp = |path: &Path| path.extension() == Some("tmp".as_ref());
     files.retain(|(path, ..)| tmp(path) || pixels(path).is_some());
     files.sort_by_cached_key(|f| (pixels(&f.0) == Some(THUMB), f.1));
-    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let hour_ago = SystemTime::now()
+        .checked_sub(Duration::from_secs(3600))
+        .unwrap_or(UNIX_EPOCH);
     let all: u64 = files.iter().map(|(_, _, size)| size).sum();
     let mut total = all;
     for (path, modified, size) in files {

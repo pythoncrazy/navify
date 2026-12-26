@@ -350,9 +350,11 @@ impl App {
                     let (mut offline, mut silent, mut cover) =
                         (false, false, (key.clone(), Err(String::new())));
                     if !gone() {
-                        let _net = NET.acquire().await.expect("the cover semaphore is open");
+                        let net = NET.acquire().await.expect("the cover semaphore is open");
                         if !gone() {
-                            cover = match s.cover(&key.0, key.1).await {
+                            let res = s.cover(&key.0, key.1).await;
+                            drop(net);
+                            cover = match res {
                                 Ok(_) if gone() => cover,
                                 Ok(raw) => {
                                     let decoded = decode_one(s, (key, raw)).await;

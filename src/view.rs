@@ -432,26 +432,42 @@ pub(crate) fn top_bar(app: &App) -> El<'_> {
     let (empty, is_open) = (app.search.text.is_empty(), app.route.starts_with("search"));
     let hot = color!(0x242424);
     let idle = either(hovered(app, "search"), hot, ELEVATED);
-    let style = theme::input([idle, hot], [BG, TEXT], [0.0, 2.0], 500.0);
-    let width = (app.view_size().0 - 272.0).min(WIDTH).floor().max(0.0);
-    let pad = Padding::new(13.0).left(12.0).right(100.0);
+    let edge = either(is_open, [BG, TEXT], [BG, BG]);
+    let border_w = either(is_open, [0.0, 2.0], [0.0, 0.0]);
+    let style = theme::input([idle, hot], edge, border_w, 500.0);
+    let vw = app.view_size().0;
+    let width = (vw - 246.0).min(WIDTH).floor().max(0.0);
+    let show_browse = width >= 140.0;
+    let show_clear = !empty && width >= 96.0;
+    let right_pad = match (show_browse, show_clear) {
+        (true, false) => 64.0,
+        (true, true) => 88.0,
+        (false, false) => 12.0,
+        (false, true) => 40.0,
+    };
+    let pad = Padding::new(13.0).left(12.0).right(right_pad);
     let field = big_search(&app.search.text, "search", 0).style(style);
     let field = field.on_submit(task(|a| a.search(a.search.text.clone())));
     let field = field.padding(pad).width(width);
     let open = Message::Nav("search".into());
     let clear = task(|a| a.search(String::new()));
     let click = either(empty && !is_open, open.clone(), Message::Noop);
-    let clear_btn = (!empty).then(|| {
+    let clear_btn = show_clear.then(|| {
         let x = container(icon(icon::X, 26.0).center()).width(20);
         tip(link_btn(x, SUB, clear.clone()), "Clear", Bottom)
     });
     let on = app.route == "search" && empty;
     let (glyph, color) = either(on, (icon::BROWSE_ON, TEXT), (icon::BROWSE, SUB));
-    let browse = link_btn(icon(glyph, 24.0), color, either(is_open, clear, open));
-    let line = theme::block(1, 25, theme::DIM, 0.0);
-    let tools = across![12; across![7; clear_btn, line], tip(browse, "Browse", Bottom)];
-    let tools = right_center(tools.padding(padding::right(16)));
-    let field = stack![mouse_area(field).on_release(click), tools].clip(true);
+    let browse = show_browse.then(|| {
+        let btn = link_btn(icon(glyph, 24.0), color, either(is_open, clear, open));
+        tip(btn, "Browse", Bottom)
+    });
+    let line = show_browse.then(|| theme::block(1, 25, theme::DIM, 0.0));
+    let tools = across![12; across![7; clear_btn, line], browse];
+    let tools = right_center(tools.padding(padding::right(either(show_browse, 16, 12))));
+    let field = container(stack![mouse_area(field).on_release(click), tools])
+        .width(width)
+        .clip(true);
     let keys = app.binding("search");
     let shown = empty && width == WIDTH && !keys.is_empty();
     let keys = shown.then(|| keycaps(&key_label(keys), 14.0, SUB));
@@ -476,7 +492,8 @@ pub(crate) fn top_bar(app: &App) -> El<'_> {
     let avatar = press(pages::avatar(user, 32.0), 8, style(), open);
     let settings = icon_btn(icon::SETTINGS, 18.0, Message::Nav("settings".into()));
     let account = across![8; tip(settings, "Settings", Bottom), tip(avatar, user, Bottom)];
-    let left_w = ((app.view_size().0 - 88.0 - width) / 2.0).max(66.0).floor();
+    let max_left = (vw - 180.0 - width).max(66.0);
+    let left_w = ((vw - 88.0 - width) / 2.0).min(max_left).max(66.0).floor();
     let bar = across![8;
         row![back, fwd].spacing(2).width(left_w), tip(home, "Home", Bottom), search,
         container(account).align_right(Fill)

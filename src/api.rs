@@ -108,6 +108,10 @@ fn is_bulk(method: &str) -> bool {
     edits.contains(&method) || method.starts_with("savePlayQueue")
 }
 
+pub(crate) fn valid_url(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+}
+
 pub(crate) fn server_address(input: &str) -> Result<(String, String)> {
     let input = input.trim();
     let prefix = ["https://", ""][usize::from(input.contains("://"))];
@@ -221,7 +225,7 @@ impl Session {
             token,
             ..Server::default()
         });
-        let ping_url = session.api_url("ping", &Value::Null);
+        let ping_url = session.api_url("ping", &Value::Null)?;
         let http = " If the server uses HTTP, start the address with http://.";
         let hint = if address.contains("://") { "" } else { http };
         let probe = send(session.http.get(ping_url.clone())).await;
@@ -271,13 +275,14 @@ impl Session {
         }))
     }
 
-    fn api_url(&self, method: &str, query: &Value) -> Url {
+    fn api_url(&self, method: &str, query: &Value) -> Result<Url> {
         let s = &self.server;
         let url = format!("{}/rest/{method}?c=navify&f=json&v=1.13.0", s.url);
         let auth = [("u", &s.user), ("t", &s.token), ("s", &s.salt)];
-        let mut url = Url::parse_with_params(&url, auth).expect("the server URL is valid");
+        let mut url = Url::parse_with_params(&url, auth)
+            .map_err(|_| anyhow!("The server address is not valid."))?;
         url.query_pairs_mut().extend_pairs(query_pairs(query));
-        url
+        Ok(url)
     }
 
     async fn call(&self, method: &str, url: Url) -> Result<Value> {
@@ -295,7 +300,7 @@ impl Session {
     }
 
     async fn get<T: Data>(&self, method: &str, query: impl Into<Value>, ptr: &str) -> Result<T> {
-        let url = self.api_url(method, &query.into());
+        let url = self.api_url(method, &query.into())?;
         let mut body = self.call(method, url).await?;
         parse(body.pointer_mut(ptr).map(Value::take).unwrap_or_default())
     }
@@ -306,7 +311,7 @@ impl Session {
 
     async fn list<T: StreamRow>(&self, m: &str, q: impl Into<Value>, p: &str) -> List<T> {
         let (k, f) = p.split_once('/').expect("list path");
-        let res = send(self.http.get(self.api_url(m, &q.into()))).await?;
+        let res = send(self.http.get(self.api_url(m, &q.into())?)).await?;
         if !res.status().is_success() {
             let error = read_response(res).await;
             return Err(error.expect_err("a failed status is an error"));
@@ -368,6 +373,11 @@ impl Session {
         let query = json!({"id": song.id, "format": format, "maxBitRate": limit});
         let same = format.is_none_or(|f| f == "raw" || f == &*song.suffix);
         let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
-        (self.api_url("stream", &query).into(), !same || lower)
+        (
+            self.api_url("stream", &query)
+                .map(String::from)
+                .unwrap_or_default(),
+            !same || lower,
+        )
     }
 }

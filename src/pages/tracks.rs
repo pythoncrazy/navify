@@ -68,7 +68,8 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let s = &app.cfg.settings;
-    let base = app.main_w() - 2.0 * PAD - 122.0 - number - either(s.hide_duration, -12.0, length);
+    let base = (app.main_w() - 2.0 * PAD - 122.0 - number - either(s.hide_duration, -12.0, length))
+        .max(0.0);
     let ratings = s.ratings && base - (STARS_W + 16.0) >= 120.0;
     let room = base - (STARS_W + 16.0) * f32::from(ratings);
     let want_plays = s.plays && !is_album && route_kind(app) != "artist";
@@ -86,7 +87,7 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let hide = either(is_album, s.hide_plays, s.hide_album);
     let shows_second = f32::from(second && !hide && room > 480.0);
     let shows_added = f32::from(added && !s.hide_added && room > 640.0);
-    let room = room - 16.0 * (shows_second + shows_added);
+    let room = (room - 16.0 * (shows_second + shows_added)).max(0.0);
     let part = room / (6.0 + 4.0 * shows_second + 3.0 * shows_added);
     let (second, added) = (part * 4.0 * shows_second, part * 3.0 * shows_added);
     let title = (room - second - added).max(0.0);
@@ -98,7 +99,7 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
     let ([cw, sw, aw, nw, lw, pw], [_, has_ratings, has_plays]) = (c.0, c.1);
     let (hidden, is_album) = (app.cfg.settings.hide_duration, in_album(app));
     let label = |l, w: f32| (w > 0.0).then(|| sub(l, 14.0).width(w));
-    let half = cw / 2.0 - 8.0;
+    let half = (cw / 2.0 - 8.0).max(0.0);
     let title = match app.row_h() < COMPACT_ROW {
         true => row![label("Title", half), label("Artist", half)].spacing(16),
         false => row![label("Title", cw)],
@@ -186,8 +187,8 @@ pub fn track<'a>(
         glyph.width(nw).center().into()
     };
     let art = (!is_album && !is_compact).then(|| cover(app, &song.cover, 40.0, false));
-    let room = cw - either(art.is_some(), 52.0, 0.0);
-    let room = either(is_compact, room / 2.0 - 8.0, room);
+    let room = (cw - either(art.is_some(), 52.0, 0.0)).max(0.0);
+    let room = either(is_compact, (room / 2.0 - 8.0).max(0.0), room);
     let name = ell(&*song.title, room, 16.0, Medium).color(either(current, ACCENT, TEXT));
     let artists = match is_popular {
         false => Some(byline(song, room, dim)),

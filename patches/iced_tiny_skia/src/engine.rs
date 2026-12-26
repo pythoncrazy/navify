@@ -428,7 +428,10 @@ pub(crate) fn covers(
     scale: Transformation,
     area: Rectangle,
 ) -> bool {
-    let radius = <[f32; 4]>::from(quad.border.radius).into_iter().fold(0.0, f32::max);
+    let radius = <[f32; 4]>::from(quad.border.radius)
+        .into_iter()
+        .map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 })
+        .fold(0.0, f32::max);
     let (bounds, corner) = (quad.bounds * scale, radius * scale.scale_factor());
     let inner = |x: f32, y: f32| Rectangle {
         x: bounds.x + x + 1.0,
@@ -436,7 +439,7 @@ pub(crate) fn covers(
         width: bounds.width - 2.0 * x - 2.0,
         height: bounds.height - 2.0 * y - 2.0,
     };
-    matches!(background, Background::Color(color) if color.a == 1.0)
+    matches!(background, Background::Color(color) if color.a >= 1.0 && color.a.is_finite())
         && (area.is_within(&inner(corner, 0.0)) || area.is_within(&inner(0.0, corner)))
 }
 
@@ -447,22 +450,35 @@ pub(crate) fn draw_quad(
     pixels: &mut PixmapMut<'_>,
     clip: Rectangle,
 ) {
-    if !(quad.bounds.width > 0.0 && quad.bounds.height > 0.0) {
+    let b = quad.bounds;
+    if !(b.x.is_finite() && b.y.is_finite() && b.width.is_finite() && b.height.is_finite())
+        || !(b.width > 0.0 && b.height > 0.0)
+    {
         return;
     }
-    let physical = quad.bounds * scale;
-    if !physical.expand(1.0).intersects(&clip) {
+    let physical = b * scale;
+    if !(physical.x.is_finite()
+        && physical.y.is_finite()
+        && physical.width.is_finite()
+        && physical.height.is_finite())
+        || !physical.expand(1.0).intersects(&clip)
+    {
         return;
     }
     debug_assert_eq!(quad.shadow.color.a, 0.0, "Navify draws no widget shadows");
     let transform = into_transform(scale);
-    let limit = quad.bounds.width.min(quad.bounds.height) / 2.0;
-    let border = quad.border.width.min(limit);
+    let limit = b.width.min(b.height) / 2.0;
+    let border = if quad.border.width.is_finite() {
+        quad.border.width.clamp(0.0, limit)
+    } else {
+        0.0
+    };
     let clear = matches!(background, Background::Color(color) if color.a == 0.0);
     if clear && border <= 0.0 {
         return;
     }
-    let radii = <[f32; 4]>::from(quad.border.radius);
+    let radii = <[f32; 4]>::from(quad.border.radius)
+        .map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
     let corners = radii.map(|r| r.min(limit));
     let solid = matches!(background, Background::Color(_)) && corners == [0.0; 4];
     let flat = matches!(background, Background::Color(_)) && border <= 0.0;
@@ -488,162 +504,93 @@ pub(crate) fn draw_quad(
             return;
         }
     }
+    let flat_clip = if clip == round(clip) {
+        clip
+    } else {
+        clip.expand(2.0)
+    };
+    let area = if solid && flat {
+        let Some(area) = physical.intersection(&flat_clip) else {
+            return;
+        };
+        area
+    } else {
+        physical
+    };
+    let near = if solid && flat {
+        area
+    } else {
+        physical.expand(1.0)
+    };
     let paint = |shader| Paint {
         shader,
         ..Default::default()
     };
-    let [tl, tr, br, bl] = corners;
-    let (y, end) = (physical.y, physical.y + physical.height);
-    let [top, bottom] = [(y + tl.max(tr) * s).ceil(), (end - br.max(bl) * s).floor()];
-    let high = Rectangle {
-        height: top / s - quad.bounds.y,
-        ..quad.bounds
-    };
-    let low = Rectangle {
-        y: bottom / s,
-        height: quad.bounds.y + quad.bounds.height - bottom / s,
-        ..quad.bounds
-    };
-    let sides = [physical.x, physical.x + physical.width];
-    let cut = flat
-        && sides.iter().all(|x| x.fract() == 0.0)
-        && top < bottom
-        && low.y + low.height == quad.bounds.y + quad.bounds.height;
-    let band = |from: f32, to: f32| Rectangle {
-        y: from,
-        height: to - from,
-        ..physical
-    };
-    let raw = match () {
-        _ if solid => [Some((physical, None)), None, None],
-        _ if cut => [
-            Some((band(y, top), Some((high, [tl, tr, 0.0, 0.0])))),
-            Some((band(top, bottom), None)),
-            Some((band(bottom, end), Some((low, [0.0, 0.0, br, bl])))),
-        ],
-        _ => [Some((physical, Some((quad.bounds, corners)))), None, None],
-    };
-    // A flat part with no border is drawn only inside an integer clip area, or
-    // near a fractional clip area.
-    let int_clip = clip == round(clip);
-    let flat_clip = if int_clip { clip } else { clip.expand(2.0) };
-    let mut parts = [(Rectangle::default(), None); 3];
-    let mut count = 0;
-    for (area, path) in raw.into_iter().flatten() {
-        let kept = match path {
-            None if flat => area.intersection(&flat_clip).map(|area| (area, path)),
-            _ => area.expand(1.0).intersects(&clip).then_some((area, path)),
-        };
-        if let Some(part) = kept {
-            parts[count] = part;
-            count += 1;
-        }
-    }
-    let parts = &parts[..count];
-    let areas = parts.iter().map(|(area, _)| *area);
-    let Some(near) = areas.reduce(|a, b| a.union(&b)) else {
-        return;
-    };
-    // One flat path is drawn only in the rows of the clip area, or in all its
-    // rows when the clip area starts or ends in a round corner. tiny-skia then
-    // cuts only straight sides, so these rows get the same pixels. When a
-    // round corner crosses the frame edge, its cut gives other pixels in the
-    // rows, so such a path is drawn in full.
-    let height = pixels.height() as f32;
-    let straight = top + 1.0..=bottom - 1.0;
-    let curved = |row: f32| row > y - 1.0 && row < end + 1.0 && !straight.contains(&row);
-    let edges = [(clip.y, (y - 1.0).floor()), (clip.y + clip.height, (end + 1.0).ceil())];
-    let [from, to] = edges.map(|(row, all)| if curved(row) { all } else { row });
-    let [from, to] = [from, to].map(|row| row.clamp(0.0, height) as usize);
-    let inside = !curved(0.0) && !curved(height);
-    let rows = matches!(parts[..], [(_, Some(_))] if flat && inside).then_some(from..to);
-    // The smooth edge of a path can go past the bounds by a fraction of a
-    // pixel; flat integer-clipped rectangles and whole-pixel cuts stay inside.
-    let has_path = border > 0.0 || parts.iter().any(|(_, path)| path.is_some());
-    let near = if has_path && !cut {
-        near.expand(1.0)
-    } else {
-        near
-    };
-    let near = match rows.clone() {
-        Some(rows) => near.intersection(&Rectangle {
-            y: rows.start as f32,
-            height: rows.len() as f32,
-            ..near
-        }),
-        None => Some(near),
-    };
-    let Some(near) = near else {
-        return;
-    };
     clipped(pixels, near, clip, |pixels| {
-        let shader = match background {
-            Background::Color(color) => Shader::SolidColor(into_color(*color)),
-            Background::Gradient(Gradient::Linear(gradient)) => {
-                let (from, to) = gradient.angle.to_distance(&quad.bounds);
-                let [from, to] = [from, to].map(|p| Point::from_xy(p.x, p.y));
-                let stops = gradient.stops.iter().flatten();
-                let stops = stops.map(|s| GradientStop::new(s.offset, into_color(s.color)));
-                let (mode, identity) = (SpreadMode::Pad, Transform::identity());
-                LinearGradient::new(from, to, stops.collect(), mode, identity)
-                    .expect("Create linear gradient")
-            }
-        };
-        let opaque = match background {
-            Background::Color(color) if color.a == 1.0 => Some(into_color(*color)),
-            _ => None,
-        };
-        for (area, path) in parts.iter().filter(|_| !clear) {
-            let paint = paint(shader.clone());
-            match (path, opaque.filter(|_| *area == round(*area))) {
-                (Some((bounds, corners)), _) => {
-                    let path = rounded_rectangle(*bounds, *corners);
-                    let Some(rows) = rows.clone() else {
-                        pixels.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
-                        continue;
-                    };
-                    let width = pixels.width() as usize;
-                    let data = &mut pixels.data_mut()[rows.start * width * 4..rows.end * width * 4];
-                    let Some(mut part) = PixmapMut::from_bytes(data, width as u32, rows.len() as u32) else {
-                        continue;
-                    };
-                    let transform = transform.post_translate(0.0, -(rows.start as f32));
-                    part.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
+        if !clear {
+            let shader = match background {
+                Background::Color(color) => Some(Shader::SolidColor(into_color(*color))),
+                Background::Gradient(Gradient::Linear(gradient)) => {
+                    let (from, to) = gradient.angle.to_distance(&b);
+                    let [from, to] = [from, to].map(|p| Point::from_xy(p.x, p.y));
+                    let stops = gradient
+                        .stops
+                        .iter()
+                        .flatten()
+                        .map(|s| {
+                            let offset = if s.offset.is_finite() {
+                                s.offset.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            GradientStop::new(offset, into_color(s.color))
+                        })
+                        .collect();
+                    LinearGradient::new(from, to, stops, SpreadMode::Pad, Transform::identity())
                 }
-                (None, Some(color)) => fill(pixels, *area, color),
-                (None, None) => {
+            };
+            if let Some(shader) = shader {
+                if solid {
                     if let Background::Color(color) = background
-                        && *area == round(*area)
+                        && area == round(area)
                     {
-                        blend_fill(pixels, *area, into_color(*color));
-                        continue;
+                        let color = into_color(*color);
+                        if color.alpha() == 1.0 {
+                            fill(pixels, area, color);
+                        } else {
+                            blend_fill(pixels, area, color);
+                        }
+                    } else if let Some(rect) =
+                        Rect::from_xywh(area.x, area.y, area.width, area.height)
+                    {
+                        pixels.fill_rect(rect, &paint(shader), Transform::identity(), None);
                     }
-                    let rect = Rect::from_xywh(area.x, area.y, area.width, area.height);
-                    if let Some(rect) = rect {
-                        pixels.fill_rect(rect, &paint, Transform::identity(), None);
-                    }
+                } else if let Some(path) = rounded_rectangle(b, corners) {
+                    pixels.fill_path(&path, &paint(shader), FillRule::EvenOdd, transform, None);
                 }
             }
         }
         if border > 0.0 {
-            let bounds = quad.bounds.shrink(border / 2.0);
-            let limit = bounds.width.min(bounds.height) / 2.0;
+            let bounds = b.shrink(border / 2.0);
+            let limit = (bounds.width.min(bounds.height) / 2.0).max(0.0);
             let corners = radii.map(|r| (r - border / 2.0).clamp(0.0, limit));
-            let stroke = Stroke {
-                width: border,
-                ..Default::default()
-            };
-            let path = rounded_rectangle(bounds, corners);
-            let paint = paint(Shader::SolidColor(into_color(quad.border.color)));
-            pixels.stroke_path(&path, &paint, &stroke, transform, None);
+            if let Some(path) = rounded_rectangle(bounds, corners) {
+                let stroke = Stroke {
+                    width: border,
+                    ..Default::default()
+                };
+                let paint = paint(Shader::SolidColor(into_color(quad.border.color)));
+                pixels.stroke_path(&path, &paint, &stroke, transform, None);
+            }
         }
     });
 }
 
 // The frame has blue in the first byte and red in the third byte.
 pub(crate) fn into_color(color: Color) -> tiny_skia::Color {
-    tiny_skia::Color::from_rgba(color.b, color.g, color.r, color.a)
-        .expect("Convert color from iced to tiny_skia")
+    let c = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    tiny_skia::Color::from_rgba(c(color.b), c(color.g), c(color.r), c(color.a))
+        .unwrap_or(tiny_skia::Color::TRANSPARENT)
 }
 
 pub(crate) fn into_pixel([r, g, b, a]: [u8; 4]) -> [u8; 4] {
@@ -659,14 +606,16 @@ pub(crate) fn into_transform(transformation: Transformation) -> Transform {
     Transform::from_row(scale, 0.0, 0.0, scale, shift.x, shift.y)
 }
 
-fn rounded_rectangle(bounds: Rectangle, [tl, tr, br, bl]: [f32; 4]) -> Path {
+fn rounded_rectangle(bounds: Rectangle, [tl, tr, br, bl]: [f32; 4]) -> Option<Path> {
     let (x, y) = (bounds.x, bounds.y);
+    if !(bounds.width > 0.0 && bounds.height > 0.0) {
+        return None;
+    }
     if [tl, tr, br, bl] == [0.0; 4] {
-        let rect = Rect::from_xywh(x, y, bounds.width, bounds.height);
-        return PathBuilder::from_rect(rect.expect("Build quad rectangle"));
+        return Rect::from_xywh(x, y, bounds.width, bounds.height).map(PathBuilder::from_rect);
     }
     if [tr, br, bl] == [tl; 3] && tl == bounds.width / 2.0 && tl == bounds.height / 2.0 {
-        return PathBuilder::from_circle(x + tl, y + tl, tl).expect("Build circle path");
+        return PathBuilder::from_circle(x + tl, y + tl, tl);
     }
     let (right, bottom) = (x + bounds.width, y + bounds.height);
     let mut path = PathBuilder::new();
@@ -690,5 +639,5 @@ fn rounded_rectangle(bounds: Rectangle, [tl, tr, br, bl]: [f32; 4]) -> Path {
         );
     }
     path.close();
-    path.finish().expect("Build rounded rectangle path")
+    path.finish()
 }

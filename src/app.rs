@@ -181,7 +181,8 @@ fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> R
 }
 
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
-    let wait = async move { tokio::time::sleep(Duration::from_secs_f32(secs)).await };
+    let dur = Duration::try_from_secs_f32(secs.max(0.0)).unwrap_or(Duration::MAX);
+    let wait = async move { tokio::time::sleep(dur).await };
     Task::perform(wait, move |()| m)
 }
 
@@ -457,9 +458,12 @@ impl App {
         self.update_playlist_view();
         let (warm, awake) = (self.warm_track(), self.playing && self.cfg.settings.awake);
         if awake != self.awake {
-            let spawn = || crate::power::spawn(CH.0.clone());
-            let power = self.power.get_or_insert_with(spawn);
-            power.send(awake).expect("the power thread runs");
+            let power = self
+                .power
+                .get_or_insert_with(|| crate::power::spawn(CH.0.clone()));
+            if power.send(awake).is_err() {
+                self.power = None;
+            }
             self.awake = awake;
         }
         if let Some(player) = &self.player {

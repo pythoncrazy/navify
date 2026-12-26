@@ -112,7 +112,14 @@ pub fn now_playing(app: &App) -> El<'_> {
     let body =
         down![16; cover, info.padding(padding::top(2).bottom(8)), lyrics, about, credits, next];
     let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
-    let source = theme::ulink(source, app.right_w() - 64.0, 16.0, Bold, TEXT, open_source);
+    let source = theme::ulink(
+        source,
+        (app.right_w() - 72.0).max(0.0),
+        16.0,
+        Bold,
+        TEXT,
+        open_source,
+    );
     down![0; panel_head(source, panel::PLAYING), side_scroll(app, body.padding(Padding::new(16.0).top(0)))].into()
 }
 

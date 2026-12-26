@@ -73,7 +73,7 @@ impl Mixer {
                 next.start(io, Duration::ZERO);
             }
             if near_end && let Some(opening) = &next.opening {
-                opening.2.load_full();
+                opening.net.load_full();
             }
             if next.track.duration > 0.0 {
                 fade = fade.min(f64::from(next.track.duration) / 2.0);

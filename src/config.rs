@@ -20,10 +20,52 @@ fn saved_settings<'de, D: Deserializer<'de>>(data: D) -> Result<Settings, D::Err
     let keys = s.keys.values_mut();
     keys.filter(|c| crate::app::fixed(c))
         .for_each(String::clear);
-    s.check().map(|()| s).map_err(serde::de::Error::custom)
+    s.sanitize();
+    Ok(s)
 }
 
 type Range = std::ops::RangeInclusive<f32>;
+
+trait Bound<T> {
+    fn fit(&self, value: T, default: T) -> T;
+}
+
+impl Bound<f32> for Range {
+    fn fit(&self, value: f32, default: f32) -> f32 {
+        match value.is_finite() {
+            true => value.clamp(*self.start(), *self.end()),
+            false => default,
+        }
+    }
+}
+
+impl Bound<u8> for std::ops::RangeInclusive<u8> {
+    fn fit(&self, value: u8, _: u8) -> u8 {
+        value.clamp(*self.start(), *self.end())
+    }
+}
+
+impl<const N: usize> Bound<f32> for [f32; N] {
+    fn fit(&self, value: f32, default: f32) -> f32 {
+        if !value.is_finite() {
+            return default;
+        }
+        self.iter()
+            .copied()
+            .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
+            .unwrap_or(default)
+    }
+}
+
+impl<const N: usize> Bound<u32> for [u32; N] {
+    fn fit(&self, value: u32, default: u32) -> u32 {
+        if self.contains(&value) {
+            value
+        } else {
+            default
+        }
+    }
+}
 
 macro_rules! settings {
     ($($field:ident: $ty:ty = $value:expr
@@ -40,17 +82,33 @@ macro_rules! settings {
         impl Settings {
             pub(crate) const VOLUME: f32 = 0.8;
             pub(crate) const WINDOW: Range = 400.0..=16384.0;
+            pub(crate) const PANELS: (Range, Range) = (280.0..=480.0, 280.0..=420.0);
             $($($(pub(crate) const $name: $cty = $allowed;)?)?)+
             $($(pub(crate) const $oname: $octy = $opts;)?)+
 
             pub fn check(&self) -> Result<(), &'static str> {
-                let ok = (280.0..=480.0).contains(&self.panels.0)
-                    && (280.0..=420.0).contains(&self.panels.1)
+                let ok = Self::PANELS.0.contains(&self.panels.0)
+                    && Self::PANELS.1.contains(&self.panels.1)
                     && Self::WINDOW.contains(&self.window.0)
                     && Self::WINDOW.contains(&self.window.1)
                     $($(&& ($allowed).contains(&self.$field))?)+
                     $($(&& Self::$oname.iter().any(|(k, _)| *k == self.$field))?)+;
                 ok.then_some(()).ok_or("A value in the settings is out of range.")
+            }
+
+            pub fn sanitize(&mut self) {
+                self.panels = (
+                    Self::PANELS.0.fit(self.panels.0, 300.0),
+                    Self::PANELS.1.fit(self.panels.1, 320.0),
+                );
+                self.window = (
+                    Self::WINDOW.fit(self.window.0, 1280.0),
+                    Self::WINDOW.fit(self.window.1, 800.0),
+                );
+                $($(self.$field = ($allowed).fit(self.$field, $value);)?)+
+                $($(if !Self::$oname.iter().any(|(k, _)| *k == self.$field) {
+                    self.$field = $value;
+                })?)+
             }
         }
     };
@@ -179,15 +237,43 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
 
 impl Config {
     pub fn load() -> Self {
-        let path = path();
+        Self::load_from(&path())
+    }
+
+    pub(crate) fn load_from(path: &Path) -> Self {
         let dir = path.parent().expect("a config folder");
         crate::api::prune(crate::api::cache_files(dir), u64::MAX);
-        let config = match std::fs::read_to_string(&path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),
-            text => text.and_then(|text| Ok(serde_json::from_str(&text)?)),
+            Err(e) => {
+                eprintln!("Could not read {}: {e}.", path.display());
+                return Self::default();
+            }
         };
-        let path = path.display();
-        config.unwrap_or_else(|e| panic!("Cannot read the configuration file {path}: {e}"))
+        let mut config: Self = match serde_json::from_str(&text) {
+            Ok(config) => config,
+            Err(e) => {
+                let mut bak = path.as_os_str().to_os_string();
+                bak.push(".bak");
+                let _ = std::fs::rename(path, &bak);
+                eprintln!(
+                    "Could not read {}: {e}. Moved the file to {}.",
+                    path.display(),
+                    Path::new(&bak).display()
+                );
+                return Self::default();
+            }
+        };
+        config.servers.retain(|s| crate::api::valid_url(&s.url));
+        if !config
+            .active
+            .as_ref()
+            .is_some_and(|id| config.servers.iter().any(|s| s.id == *id))
+        {
+            config.active = None;
+        }
+        config
     }
 
     pub fn save(&self) -> Result<()> {

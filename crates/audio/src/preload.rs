@@ -1,10 +1,12 @@
 use super::*;
 
-pub struct Opening(
-    JoinHandle<Option<Source>>,
-    watch::Sender<Turn>,
-    pub Arc<Net>,
-);
+pub const STALE_ERROR: Duration = Duration::from_secs(2);
+
+pub struct Opening {
+    worker: JoinHandle<Option<(Result<Source, String>, Instant)>>,
+    stop: watch::Sender<Turn>,
+    pub net: Arc<Net>,
+}
 
 impl Opening {
     fn new(
@@ -22,18 +24,18 @@ impl Opening {
             }
             (*turns.borrow() == turn).then_some(())?;
             INTERRUPT.set(Some((turns, turn)));
-            let opened = open(&worker_io).ok();
+            let opened = open(&worker_io);
             INTERRUPT.set(None);
-            opened
+            Some((opened, Instant::now()))
         });
-        Opening(worker, stop, net)
+        Opening { worker, stop, net }
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        self.1.send_replace(Turn { play: 1, seek: 0 });
-        self.0.abort();
+        self.stop.send_replace(Turn { play: 1, seek: 0 });
+        self.worker.abort();
     }
 }
 
@@ -72,24 +74,28 @@ impl Preload {
     }
 
     pub fn is_open(&self) -> bool {
-        self.opening.iter().any(|o| o.0.is_finished())
+        self.opening.iter().any(|o| o.worker.is_finished())
     }
 
     pub fn take(slot: &mut Option<Preload>, io: &Io) -> Option<Result<Source, String>> {
         let mut preload = slot.take()?;
         let mut opened = None;
         if let Some(opening) = &mut preload.opening {
-            opening.2.load_full();
-            opening.1.send_modify(|_| {});
-            match wait(&mut opening.0) {
-                Ok(result) => opened = result.ok().flatten(),
+            opening.net.load_full();
+            opening.stop.send_modify(|_| {});
+            match wait(&mut opening.worker) {
+                Ok(result) => match result.ok().flatten() {
+                    Some((Ok(source), _)) => opened = Some(Ok(source)),
+                    Some((Err(e), at)) if at.elapsed() <= STALE_ERROR => opened = Some(Err(e)),
+                    _ => {}
+                },
                 Err(e) => {
                     *slot = Some(preload);
                     return Some(Err(e.to_string()));
                 }
             }
         }
-        let mut source = opened.map(Ok).unwrap_or_else(|| {
+        let mut source = opened.unwrap_or_else(|| {
             Source::open(preload.track.clone(), io, preload.at, Net::new(AHEAD))
         });
         if let Ok(s) = &mut source {
