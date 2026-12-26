@@ -283,6 +283,7 @@ pub struct App {
     pub panel: u8,
     pub(crate) drag: Option<u8>,
     pub queue_drag: Option<(usize, usize)>,
+    pub track_drag: Option<TrackDrag>,
     queue_y: [Cell<f32>; 2],
     pub recent_tab: bool,
     pub lyric: bool,
@@ -535,6 +536,10 @@ impl App {
             Hover(tag, on) => {
                 if on {
                     self.hover = Some(tag.to_string());
+                    if self.track_drag.is_some() {
+                        let (x, y) = cursor();
+                        self.move_track_drag(x, y);
+                    }
                 } else if self.hover.as_deref() == Some(&*tag) || self.hover.is_none() {
                     self.hover = tag.starts_with("lib:").then(|| "lib".into());
                 }
@@ -598,6 +603,9 @@ impl App {
 
             AddToPlaylist(id, ids) => self.add_to_playlist(id, ids),
             MenuClose => {
+                if self.track_drag.take().is_some() {
+                    return None;
+                }
                 if self.menu.is_none() && self.modal.is_none() && self.recording.is_none() {
                     if self.full {
                         return self.set_full(false);
@@ -667,13 +675,25 @@ impl App {
             let mut rx = CH.1.lock().expect("ch").take().expect("one");
             iced::futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
         });
-        let drag = (self.drag.is_some() || self.queue_drag.is_some()).then(|| {
+        let track_move = self.drag.is_some() || self.track_drag.as_ref().is_some_and(|d| !d.active);
+        let moves = track_move.then(|| {
             listen_with(|e, _, _| match e {
-                Event::Mouse(CursorMoved { position: p }) => {
-                    Some(act(move |a| a.drag_divider(p.x)))
-                }
-                Event::Mouse(ButtonReleased(_)) => Some(task(|a| {
-                    batch![a.drag.take().map(|_| a.persist()), a.drop_queue_row()]
+                Event::Mouse(CursorMoved { position: p }) => Some(act(move |a| {
+                    a.drag_divider(p.x);
+                    a.move_track_drag(p.x, p.y);
+                })),
+                _ => None,
+            })
+        });
+        let dragging = track_move || self.queue_drag.is_some() || self.track_drag.is_some();
+        let drops = dragging.then(|| {
+            listen_with(|e, _, _| match e {
+                Event::Mouse(ButtonReleased(Button::Left)) => Some(task(|a| {
+                    batch![
+                        a.drag.take().map(|_| a.persist()),
+                        a.drop_queue_row(),
+                        a.drop_track()
+                    ]
                 })),
                 _ => None,
             })
@@ -686,7 +706,7 @@ impl App {
             let every = iced::time::every(Duration::from_millis(step));
             every.map(|_| act(|a| a.position = a.pos()))
         });
-        let subs = [Some(input), Some(messages), drag, tick];
+        let subs = [Some(input), Some(messages), drops, moves, tick];
         Subscription::batch(subs.into_iter().flatten())
     }
 }

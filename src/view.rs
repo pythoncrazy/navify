@@ -698,9 +698,13 @@ pub fn view(app: &App) -> El<'_> {
     let tag = app.hover.as_deref().unwrap_or_default();
     let window = iced::widget::sensor(window).key_ref(tag);
     let target = tag.strip_prefix("tile:").or(tag.strip_prefix("lib:"));
-    let Some(route) =
-        target.filter(|r| !r.is_empty() && *r != "liked" && *r != app.route && !app.hidden)
-    else {
+    let Some(route) = target.filter(|r| {
+        !r.is_empty()
+            && *r != "liked"
+            && *r != app.route
+            && !app.hidden
+            && !app.is_dragging_tracks()
+    }) else {
         return window.into();
     };
     let window = window.delay(Duration::from_millis(150));

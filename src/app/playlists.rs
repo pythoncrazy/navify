@@ -4,6 +4,17 @@ use super::*;
 
 const COVER_CHECKS: u8 = 3;
 const COVER_WAIT: f32 = 2.0;
+const DRAG_PX: f32 = 6.0;
+
+pub struct TrackDrag {
+    pub key: String,
+    pub row: usize,
+    pub rows: Vec<usize>,
+    pub ids: Vec<Id>,
+    pub origin: (f32, f32),
+    pub active: bool,
+    defer_pick: bool,
+}
 
 pub(super) type Lists = HashMap<Id, (String, Vec<Id>)>;
 type Snap = (Option<AnyData>, Option<String>, Option<(usize, Playlist)>);
@@ -55,6 +66,170 @@ impl App {
     pub(crate) fn owns_playlist(&self, key: &str) -> bool {
         let id = key.strip_prefix("playlist:");
         id.is_some_and(|id| self.playlist(id).is_some_and(|p| self.edits(p)))
+    }
+
+    pub(crate) fn is_dragging_tracks(&self) -> bool {
+        self.track_drag.as_ref().is_some_and(|d| d.active)
+    }
+
+    pub(crate) fn can_reorder_playlist(&self, key: &str) -> bool {
+        key == self.route
+            && self.owns_playlist(key)
+            && self.playlist_sort == 0
+            && self
+                .search
+                .page
+                .as_deref()
+                .is_none_or(|q| q.trim().is_empty())
+            && self.playlist_rows(key).is_none()
+            && self.pages.cache.contains_key(key)
+    }
+
+    pub(crate) fn press_row(&mut self, key: String, row: usize, mods: Modifiers) {
+        self.track_drag = None;
+        let down = DOWN.load(Relaxed);
+        let in_multi = mods.is_empty()
+            && self.selection.is_in(&key)
+            && self.selection.rows.contains(&row)
+            && self.selection.rows.len() > 1;
+        if !(down && in_multi) {
+            self.pick_row(key.clone(), row, mods);
+        }
+        if !down || !mods.is_empty() {
+            return;
+        }
+        let Some((songs, ..)) = self.songs_of(&key) else {
+            return;
+        };
+        let rows: Vec<usize> = match in_multi {
+            true => self.selection.rows.to_vec(),
+            false => vec![row],
+        };
+        let ids: Vec<Id> = rows
+            .iter()
+            .filter_map(|&r| songs.get(r))
+            .filter(|s| !s.is_dir && s.url.is_empty())
+            .map(|s| s.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            self.track_drag = Some(TrackDrag {
+                key,
+                row,
+                rows,
+                ids,
+                origin: cursor(),
+                active: false,
+                defer_pick: in_multi,
+            });
+        }
+    }
+
+    pub(super) fn move_track_drag(&mut self, x: f32, y: f32) {
+        if !DOWN.load(Relaxed) {
+            return;
+        }
+        if let Some(drag) = &mut self.track_drag
+            && !drag.active
+            && (x - drag.origin.0).hypot(y - drag.origin.1) >= DRAG_PX
+        {
+            drag.active = true;
+        }
+    }
+
+    pub(super) fn drop_track(&mut self) -> Effect {
+        let drag = self.track_drag.take()?;
+        if !drag.active {
+            if drag.defer_pick {
+                self.pick_row(drag.key, drag.row, Modifiers::empty());
+            }
+            return None;
+        }
+        if let Some(id) = self
+            .hover
+            .as_deref()
+            .and_then(|h| h.strip_prefix("lib:playlist:"))
+            && self.owns_playlist(&format!("playlist:{id}"))
+        {
+            let id: Id = id.into();
+            return self.handle(Message::AddToPlaylist(id, drag.ids));
+        }
+        if self.can_reorder_playlist(&drag.key)
+            && let Some(target) = self
+                .hover
+                .as_deref()
+                .and_then(|h| h.strip_prefix(&drag.key))
+                .and_then(|rest| rest.strip_prefix('#'))
+                .and_then(|n| n.parse::<usize>().ok())
+            && !drag.rows.contains(&target)
+        {
+            let id: Id = drag.key.strip_prefix("playlist:")?.into();
+            return self.reorder_playlist(id, drag.rows, target, target > drag.row);
+        }
+        None
+    }
+
+    fn reorder_playlist(&mut self, id: Id, rows: Vec<usize>, target: usize, after: bool) -> Effect {
+        let (key, undo) = self.snap(&id);
+        let (p, songs) = self.data::<PlaylistPage>(&key)?;
+        let len = songs.len();
+        let complete = len > 1 && (p.song_count == 0 || p.song_count as usize == len);
+        let valid = complete
+            && !rows.is_empty()
+            && rows.iter().all(|&r| r < len)
+            && target < len
+            && !rows.contains(&target);
+        valid.then_some(())?;
+        let before = rows.partition_point(|&r| r < target);
+        let insert_at = target - before + usize::from(after);
+        let contiguous = rows[rows.len() - 1] - rows[0] + 1 == rows.len();
+        if contiguous && insert_at == rows[0] {
+            return None;
+        }
+        let fresh = self.pages.cache.get(&key).is_some_and(CachedPage::is_fresh);
+        let old = !fresh || self.pages.is_loading(&key);
+        let expected: Option<Vec<Id>> = old.then(|| songs.iter().map(|s| s.id.clone()).collect());
+        let anchor_pos = self
+            .selection
+            .at
+            .as_ref()
+            .and_then(|(_, r)| rows.iter().position(|x| x == r))
+            .unwrap_or(0);
+        self.edit::<PlaylistPage>(&key, |(_, list)| {
+            let mut i = 0;
+            let moved: Vec<Song> = list
+                .extract_if(.., |_| {
+                    let picked = rows.binary_search(&i).is_ok();
+                    i += 1;
+                    picked
+                })
+                .collect();
+            list.splice(insert_at..insert_at, moved);
+        });
+        if self.selection.is_in(&key) {
+            let next: Vec<usize> = (insert_at..insert_at + rows.len()).collect();
+            let anchor = insert_at + anchor_pos;
+            self.move_picked(
+                key.clone(),
+                select::RowSet::from_vec(next),
+                [Some(anchor), Some(anchor), None],
+            );
+        }
+        let new_ids: Vec<Id> = self
+            .data::<PlaylistPage>(&key)?
+            .1
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let pid = id.clone();
+        let send = |s: Session| async move {
+            if let Some(expected) = expected {
+                let (_, songs) = s.playlist(&pid).await?;
+                let same = songs.iter().map(|s| &s.id).eq(&expected);
+                anyhow::ensure!(same, "The playlist changed on the server.");
+            }
+            s.playlist_reorder(&pid, &new_ids).await
+        };
+        self.change_playlist(id, key, undo, false, COVER_CHECKS, send)
     }
 
     fn edit_playlist(&mut self, id: &str, edit: impl Fn(&mut Playlist)) {

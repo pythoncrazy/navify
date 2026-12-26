@@ -24,6 +24,11 @@ impl Session {
         self.get("createPlaylist", q, "/playlist").await
     }
 
+    pub async fn playlist_reorder(&self, id: &str, ids: &[Id]) -> Result<()> {
+        let q = json!({"playlistId": id, "songId": ids});
+        self.act("createPlaylist", q).await
+    }
+
     pub async fn playlist_update(
         &self,
         id: &str,

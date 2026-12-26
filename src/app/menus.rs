@@ -14,6 +14,7 @@ pub(crate) fn account_url(raw: &str) -> Option<String> {
 
 impl App {
     pub(crate) fn open_menu(&mut self, kind: MenuKind) -> Effect {
+        self.track_drag = None;
         let ((cx, cy), lib) = (cursor(), self.library_width());
         let (x, y) = match kind {
             MenuKind::Create if self.library_is_narrow() => (64.0, 128.0),
@@ -60,7 +61,7 @@ impl App {
         self.open_menu(kind)
     }
     pub(crate) fn open_modal(&mut self, (id, kind): (Id, u8)) -> Effect {
-        self.menu = None;
+        (self.menu, self.track_drag) = (None, None);
         let task = match kind {
             modal::SONG => self.request(&format!("song:{id}"), 0),
             modal::ARTIST => self.request(&format!("artist:{id}"), 0),

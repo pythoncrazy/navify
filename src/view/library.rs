@@ -81,7 +81,10 @@ fn lib_item<'a>(
     let is_current = app.current_song().is_some() && within(&app.source.page);
     let (color, plays) = (either(is_current, ACCENT, TEXT), is_current && app.playing);
     let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
-    let hot = playable && hovered(app, &tag);
+    let dragging = app.is_dragging_tracks();
+    let over = hovered(app, &tag);
+    let drop_target = dragging && over && app.owns_playlist(&route);
+    let hot = !dragging && playable && over;
     let art = if matches!(view, SMALL_GRID | GRID) {
         let play = hot.then(|| {
             let glyph = icon(either(plays, icon::PAUSE, icon::PLAY), 16.0);
@@ -122,18 +125,41 @@ fn lib_item<'a>(
             (line.spacing(12), 8.into(), None)
         }
     };
-    let shades = match within(&app.route) {
-        true => [0.1, 0.22, 0.3],
-        false if app.menu_on(&route) => [0.1, 0.1, 0.3],
-        false => [0.0, 0.05, 0.3],
+    let item: El = if drop_target {
+        let style = theme::bordered(ACCENT.scale_alpha(0.18), 6.0, ACCENT, 1.5);
+        container(body.align_y(Center))
+            .padding(padding)
+            .width(Fill)
+            .style(style)
+            .into()
+    } else {
+        let shades = match within(&app.route) {
+            true => [0.1, 0.22, 0.3],
+            false if app.menu_on(&route) => [0.1, 0.1, 0.3],
+            false => [0.0, 0.05, 0.3],
+        };
+        let style = theme::btn(shades.map(tint), [TEXT; 3], 6.0);
+        press(
+            body.align_y(Center),
+            padding,
+            style,
+            Message::Nav(route.clone()),
+        )
+        .width(Fill)
+        .into()
     };
-    let style = theme::btn(shades.map(tint), [TEXT; 3], 6.0);
-    let open = Message::Nav(route.clone());
-    let item = press(body.align_y(Center), padding, style, open);
     let menu = with(App::library_menu, route);
-    let item = mouse_area(item.width(Fill)).on_right_press(menu);
+    let item = mouse_area(item).on_right_press(menu);
+    let item = match dragging {
+        true => item.interaction(either(
+            drop_target,
+            Interaction::Grabbing,
+            Interaction::NotAllowed,
+        )),
+        false => item,
+    };
     let item = track_hover(item, tag);
-    match tip_line {
+    match tip_line.filter(|_| !dragging) {
         Some(line) => {
             let head = ell(title, 280.0, 14.0, Bold)
                 .color(color)

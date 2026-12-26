@@ -131,7 +131,12 @@ impl App {
             E::Unfocused => {
                 self.window.focused = false;
                 self.recording = None;
-                (self.drag, self.queue_drag, self.seek_preview) = (None, None, None);
+                (
+                    self.drag,
+                    self.queue_drag,
+                    self.track_drag,
+                    self.seek_preview,
+                ) = (None, None, None, None);
                 DOWN.store(false, Relaxed);
                 if self.cfg.settings.min_tray
                     && self.tray_host
@@ -327,7 +332,7 @@ impl App {
         if on {
             self.window.full_seq += 1;
             self.selection.clear();
-            self.hover = None;
+            (self.hover, self.track_drag) = (None, None);
         }
         self.window.size.take_if(|_| !on);
         let mode = either(on, Mode::Fullscreen, Mode::Windowed);

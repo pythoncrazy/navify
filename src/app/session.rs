@@ -216,7 +216,7 @@ impl App {
             recent, sleep, listening, edits, pages, warm, covers, catalog, index_due, prefetch,
             renewal, route, history, scrolls, panel, full, search, selection, hover, menu, modal,
             held_message, recording, form, artist, lib_filter, playlist_sort, playlist_view,
-            recent_tab
+            recent_tab, track_drag
         };
         self.saving.cancel();
         self.replace_play();

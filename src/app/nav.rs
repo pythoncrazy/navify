@@ -105,6 +105,7 @@ impl App {
         }
         self.panel = either(self.panel == panel::ADD, 0, self.panel);
         self.selection.clear();
+        self.track_drag = None;
         self.hover
             .take_if(|h| !h.starts_with("lib") && h != "queue" && h != "search");
         (self.artist.popular_all, self.artist.chip) = (false, 0);

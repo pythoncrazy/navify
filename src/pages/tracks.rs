@@ -178,7 +178,9 @@ pub fn track<'a>(
     let tag = format!("{key}#{row}");
     let (is_popular, is_album) = (key.starts_with("artist:"), key.starts_with("album:"));
     let is_compact = app.row_h() < COMPACT_ROW;
-    let hot = hovered(app, &tag) || app.menu.as_ref().is_some_and(|menu| menu.row == tag);
+    let dragging = app.is_dragging_tracks();
+    let over = hovered(app, &tag);
+    let hot = !dragging && (over || app.menu.as_ref().is_some_and(|menu| menu.row == tag));
     let selected = app.selection.is_in(key) && app.selection.rows.contains(&row);
     let is_row = |(songs, ..): (Rows<Song>, _, _)| app.queue.is_row(&songs, row);
     let current = app.current_song().is_some_and(|cur| cur.id == song.id)
@@ -253,10 +255,24 @@ pub fn track<'a>(
         across![16; number, across![12; art, title].width(cw), second, added, ratings, count, tail];
     let line = line.padding(padding::left(16).right(18));
     let alpha = either(selected, 0.3, either(hot, 0.1, 0.0));
-    let line = hot_row(tag, alpha, line.height(app.row_h()));
+    let drop_at = app.track_drag.as_ref().filter(|d| {
+        d.active && over && d.key == key && app.can_reorder_playlist(key) && !d.rows.contains(&row)
+    });
+    let (above, below) = drop_at.map_or((false, false), |d| (row < d.row, row > d.row));
+    let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
+    let row_h = app.row_h() - either(above || below, 2.0, 0.0);
+    let body: El = match above || below {
+        true => down![0; mark(above), line.height(row_h), mark(below)].into(),
+        false => line.height(row_h).into(),
+    };
+    let line = hot_row(tag, alpha, body);
+    let line = match dragging {
+        true => line.interaction(iced::mouse::Interaction::Grabbing),
+        false => line,
+    };
     let line = line.on_right_press(row_open);
     let list = key.to_string();
-    let pick = act(move |a| a.pick_row(list.clone(), row, pressed_mods()));
+    let pick = act(move |a| a.press_row(list.clone(), row, pressed_mods()));
     line.on_press(pick).on_double_click(play).into()
 }
 
