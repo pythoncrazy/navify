@@ -1168,3 +1168,39 @@ fn blit_extreme_coordinates_do_not_overflow() {
         );
     }
 }
+
+#[test]
+fn damage_rects_clamp_to_bounds_and_reject_invalid_inputs() {
+    use crate::window::compositor::damage_rects;
+
+    let size = Size::new(100, 80);
+    let areas = [
+        Rectangle::new(Point::new(-5.0, -2.5), Size::new(15.2, 10.0)),
+        Rectangle::new(Point::new(90.0, 70.0), Size::new(50.0, 50.0)),
+        Rectangle::new(Point::new(-20.0, 10.0), Size::new(5.0, 10.0)),
+        Rectangle::new(Point::new(10.0, 10.0), Size::new(0.0, 10.0)),
+    ];
+    let got: Vec<_> = damage_rects(&areas, size)
+        .expect("clamped rects")
+        .into_iter()
+        .map(|r| (r.x, r.y, r.width.get(), r.height.get()))
+        .collect();
+    assert_eq!(got, [(0, 0, 11, 8), (90, 70, 10, 10)]);
+    for invalid in [
+        Rectangle::new(Point::new(f32::NAN, 0.0), Size::new(10.0, 10.0)),
+        Rectangle::new(Point::new(0.0, f32::INFINITY), Size::new(10.0, 10.0)),
+        Rectangle::new(Point::new(0.0, 0.0), Size::new(-1.0, 10.0)),
+        Rectangle::new(Point::new(0.0, 0.0), Size::new(10.0, f32::NAN)),
+    ] {
+        assert!(damage_rects(&[invalid], size).is_none());
+    }
+    let valid = [Rectangle::new(Point::ORIGIN, Size::new(10.0, 10.0))];
+    assert!(damage_rects(&valid, Size::new(u32::MAX, 80)).is_none());
+    assert!(damage_rects(&valid, Size::new(100, u32::MAX)).is_none());
+    assert!(damage_rects(&[], size).is_some_and(|r| r.is_empty()));
+    let offscreen = [
+        Rectangle::new(Point::new(-20.0, 10.0), Size::new(5.0, 10.0)),
+        Rectangle::new(Point::new(10.0, 10.0), Size::new(0.0, 10.0)),
+    ];
+    assert!(damage_rects(&offscreen, size).is_some_and(|r| r.is_empty()));
+}

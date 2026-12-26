@@ -510,3 +510,28 @@ fn history_remove_and_missing_editor_and_tiny_widths_do_not_panic() {
     assert!(a.power.is_none());
     assert!(a.awake);
 }
+
+#[tokio::test]
+async fn volume_release_persists_settings_without_reentrant_update() {
+    let _disk = DISK.lock().await;
+    let mut a = test_app();
+    a.cfg.settings.volume = 0.42;
+    let mut ui = window_ui(&a);
+    let bar = ui
+        .find(theme::icon::VOL1.to_string())
+        .expect("speaker")
+        .bounds();
+    let slider_pt = iced::Point::new(bar.x + bar.width + 40.0, bar.center_y());
+    click_at(&mut ui, slider_pt);
+    let msgs: Vec<_> = ui.into_messages().collect();
+    assert!(!msgs.is_empty());
+    let mut tasks = Vec::new();
+    for m in msgs {
+        tasks.push(a.update(m));
+    }
+    let combined = Task::batch(tasks);
+    assert!(
+        into_stream(combined).is_some(),
+        "volume release must return a persist task"
+    );
+}

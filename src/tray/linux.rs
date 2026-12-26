@@ -16,7 +16,7 @@ use crate::power::{serve_crossroads, str_props, val};
 const BUS: &str = "org.freedesktop.DBus";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const ROOT: &str = "/StatusNotifierWatcher";
-const NO_OWNER: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+const UNKNOWN_PROP: &str = "org.freedesktop.DBus.Error.UnknownProperty";
 const WAIT: Duration = Duration::from_secs(2);
 
 type Value = Variant<Box<dyn RefArg>>;
@@ -27,6 +27,7 @@ type Sender = UnboundedSender<Message>;
 fn serve_loop(conn: Connection, tx: Sender, has_host: bool) {
     drop(tx.send(task(move |app| app.tray_host_changed(has_host))));
     while conn.process(Duration::from_millis(i32::MAX as u64)).is_ok() {}
+    drop(tx.send(task(|app| app.tray_host_changed(false))));
 }
 
 pub fn spawn(tx: Sender) -> Tray {
@@ -61,8 +62,10 @@ fn setup(conn: &Connection, tx: &Sender) -> anyhow::Result<bool> {
     for rule in hosts.iter().map(MatchRule::match_str).chain([owner]) {
         conn.add_match_no_cb(&rule)?;
     }
+    serve_crossroads(conn, cr);
     let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", WAIT);
     let (has_watcher,): (bool,) = bus.method_call(BUS, "NameHasOwner", (WATCHER,))?;
+    let has_host = has_watcher && hosted(conn);
     if has_watcher {
         announce(conn, &name).map_err(|()| anyhow!("Cannot register the tray icon."))?;
     }
@@ -70,10 +73,10 @@ fn setup(conn: &Connection, tx: &Sender) -> anyhow::Result<bool> {
     let host_changed = move |signal: Packet, conn: &Connection| {
         let owner = signal.read3::<&str, &str, &str>().ok();
         let started = owner.map(|(_, _, n)| !n.is_empty());
+        let has_host = started != Some(false) && hosted(conn);
         if started == Some(true) {
             let _ = announce(conn, &name);
         }
-        let has_host = started != Some(false) && hosted(conn);
         host.send(task(move |app| app.tray_host_changed(has_host)))
             .is_ok()
     };
@@ -81,8 +84,7 @@ fn setup(conn: &Connection, tx: &Sender) -> anyhow::Result<bool> {
     for rule in hosts.into_iter().chain([owner_changed]) {
         conn.start_receive(rule, Box::new(host_changed.clone()));
     }
-    serve_crossroads(conn, cr);
-    Ok(has_watcher && hosted(conn))
+    Ok(has_host)
 }
 
 #[cfg(test)]
@@ -100,8 +102,10 @@ fn announce(conn: &Connection, name: &str) -> Result<u32, ()> {
 
 fn hosted(conn: &Connection) -> bool {
     let watcher = conn.with_proxy(WATCHER, ROOT, WAIT);
-    let hosted = watcher.get(WATCHER, "IsStatusNotifierHostRegistered");
-    hosted.unwrap_or_else(|e: dbus::Error| e.name() != Some(NO_OWNER))
+    match watcher.get(WATCHER, "IsStatusNotifierHostRegistered") {
+        Ok(on) => on,
+        Err(e) => e.name() == Some(UNKNOWN_PROP),
+    }
 }
 
 fn add_icon(b: &mut IfaceBuilder<Sender>) {
@@ -142,11 +146,19 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
     };
     b.property("Version").get(|_, _| Ok(3u32));
     str_props(b, &[("Status", "normal"), ("TextDirection", "ltr")]);
-    let layout = move |_: &mut _, _: &mut _, _: (i32, i32, Vec<String>)| {
-        let items = (1..).map_while(props);
-        let items = items.map(|(id, p)| val((id, p, Vec::<Value>::new())));
-        let (root, kind) = props(0).expect("the root has properties");
-        Ok((1u32, (root, kind, items.collect::<Vec<_>>())))
+    let layout = move |_: &mut _, _: &mut _, (parent, depth, _): (i32, i32, Vec<String>)| {
+        let (id, kind) =
+            props(parent).ok_or_else(|| dbus_crossroads::MethodErr::invalid_arg(&parent))?;
+        let items = (id == 0 && depth != 0)
+            .then(|| {
+                (1..)
+                    .map_while(props)
+                    .map(|(id, p)| val((id, p, Vec::<Value>::new())))
+            })
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        Ok((1u32, (id, kind, items)))
     };
     let args = ("parentId", "recursionDepth", "propertyNames");
     b.method("GetLayout", args, ("revision", "layout"), layout);

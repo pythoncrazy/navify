@@ -38,7 +38,10 @@ pub(crate) fn channel(address: &str) -> Channel {
     channel
 }
 
-fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
+#[test]
+fn cursor_comes_from_the_desktop_settings() {
+    use std::collections::HashMap;
+
     let bus = bus();
     let client = Connection::from(channel(&bus.1));
     assert!(super::cursor(&client).is_empty());
@@ -52,20 +55,22 @@ fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
         let mut crossroads = Crossroads::new();
         let settings = crossroads.register("org.freedesktop.portal.Settings", |b| {
             b.method(
-                method,
-                ("namespace", "key"),
+                "ReadAll",
+                ("namespaces",),
                 ("value",),
-                move |_, _, (space, key): (String, String)| {
-                    assert_eq!(space, "org.gnome.desktop.interface");
-                    let value: Box<dyn RefArg> = match key.as_str() {
-                        "cursor-theme" => Box::new("Yaru".to_string()),
-                        _ => Box::new(48),
-                    };
-                    let value = match method {
-                        "Read" => Box::new(Variant(value)),
-                        _ => value,
-                    };
-                    Ok((Variant(value),))
+                move |_, _, (spaces,): (Vec<String>,)| {
+                    assert_eq!(spaces, ["org.gnome.desktop.interface"]);
+                    let props = dbus::arg::PropMap::from([
+                        (
+                            "cursor-theme".into(),
+                            Variant(Box::new("Yaru".to_string()) as Box<dyn RefArg>),
+                        ),
+                        (
+                            "cursor-size".into(),
+                            Variant(Box::new(48i32) as Box<dyn RefArg>),
+                        ),
+                    ]);
+                    Ok((HashMap::from([(spaces[0].clone(), props)]),))
                 },
             );
         });
@@ -74,17 +79,25 @@ fn cursor_from(method: &'static str) -> Vec<(&'static str, String)> {
         crossroads.serve(&server)
     });
     started.recv().unwrap();
-    super::cursor(&client)
-}
-
-#[test]
-fn cursor_comes_from_the_desktop_settings() {
     let wanted = [
         ("XCURSOR_THEME", "Yaru".to_string()),
         ("XCURSOR_SIZE", "48".to_string()),
     ];
-    assert_eq!(cursor_from("ReadOne"), wanted);
-    assert_eq!(cursor_from("Read"), wanted);
+    assert_eq!(super::cursor(&client), wanted);
+}
+
+#[test]
+fn cursor_does_not_stall_on_a_silent_portal() {
+    let bus = bus();
+    let silent = Connection::from(channel(&bus.1));
+    silent
+        .request_name("org.freedesktop.portal.Desktop", false, false, false)
+        .unwrap();
+    let client = Connection::from(channel(&bus.1));
+    let start = std::time::Instant::now();
+    assert!(super::cursor(&client).is_empty());
+    assert!(start.elapsed() < std::time::Duration::from_millis(800));
+    drop(silent);
 }
 
 #[test]

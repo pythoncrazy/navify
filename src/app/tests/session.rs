@@ -419,3 +419,71 @@ async fn an_invalid_server_url_returns_an_error_without_panicking() {
     assert!(s.cover("al1", 128).await.is_err());
     assert_eq!(s.stream_url(&song("s1"), None, 0).0, "");
 }
+
+#[tokio::test]
+async fn login_captures_redirect_base_url_for_ping_view() {
+    let target = serve(|head| {
+        assert!(head.starts_with("GET /sub/rest/ping.view?"), "{head}");
+        subsonic(json!({"status": "ok"}))
+    });
+    let dest = target.clone();
+    let origin = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let origin_url = format!("http://{}", origin.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for client in origin.incoming() {
+            let (mut client, dest) = (client.expect("client"), dest.clone());
+            std::thread::spawn(move || {
+                let mut head = [0; 4096];
+                let n = client.read(&mut head).expect("request");
+                let req = String::from_utf8_lossy(&head[..n]);
+                let line = req.lines().next().unwrap_or_default();
+                let path = line.split_whitespace().nth(1).unwrap_or_default();
+                let query = path.split_once('?').map_or("", |(_, q)| q);
+                let loc = format!("{dest}/sub/rest/ping.view?{query}");
+                let reply =
+                    format!("HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\n\r\n");
+                client.write_all(reply.as_bytes()).expect("reply");
+            });
+        }
+    });
+    let session = Session::login(&origin_url, "me", "pw")
+        .await
+        .expect("a login");
+    assert_eq!(session.server.url, format!("{target}/sub"));
+}
+
+#[tokio::test]
+async fn fresh_login_without_remember_skips_keyring_forget() {
+    let url = serve(|_| subsonic(json!({"status": "ok"})));
+    let run = |existing: Option<Server>| {
+        let url = url.clone();
+        async move {
+            let mut a = App::default();
+            if let Some(s) = existing {
+                a.cfg.servers.push(s);
+            }
+            (a.login.url, a.login.user, a.login.pass, a.login.remember) =
+                (url, "me".into(), "pw".into(), false);
+            let task = a.submit_login().expect("login task");
+            let mut stream = into_stream(task).expect("stream");
+            let msg = loop {
+                if let Some(Action::Output(m)) = stream.next().await {
+                    break m;
+                }
+            };
+            let units = a.handle(msg).map_or(0, |t| t.units());
+            (a.cfg.active, units)
+        }
+    };
+    let (fresh_id, fresh_units) = run(None).await;
+    assert!(fresh_id.is_some());
+    let saved = Server {
+        id: "saved-id".into(),
+        url: url.clone(),
+        user: "me".into(),
+        ..Default::default()
+    };
+    let (relogin_id, relogin_units) = run(Some(saved)).await;
+    assert_eq!(relogin_id.as_deref(), Some("saved-id"));
+    assert_eq!(relogin_units, fresh_units + 1);
+}

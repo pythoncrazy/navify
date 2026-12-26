@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 TOTAL_SONGS = 5003
 RESTORED = ["a+b", "c &d", "a+b"]
@@ -45,6 +45,10 @@ PLAYER = "org.mpris.MediaPlayer2.Player"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 TRAY_ICON = "org.kde.StatusNotifierItem"
 TRAY_WATCHER = "org.kde.StatusNotifierWatcher"
+WATCHER_XML = """<node><interface name="org.kde.StatusNotifierWatcher">
+<method name="RegisterStatusNotifierItem"><arg name="service" type="s" direction="in"/></method>
+<property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+</interface></node>"""
 DISCONNECTED = (BrokenPipeError, ConnectionResetError)
 
 PARK = ("mousemove", 5, 5)
@@ -92,6 +96,66 @@ class Notes(dbus.service.Object):
         return ["body", self.markup]
 
 
+class Watcher:
+    def __init__(self):
+        self.ready = threading.Event()
+        self.error = None
+        self.loop = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        assert self.ready.wait(5), "The tray watcher did not start."
+        if self.error:
+            raise self.error
+
+    def _run(self):
+        ctx = GLib.MainContext.new()
+        ctx.push_thread_default()
+        conn, reg, owned = None, 0, False
+        dbus_bus = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+        try:
+            flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+                     | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+            conn = Gio.DBusConnection.new_for_address_sync(
+                os.environ["DBUS_SESSION_BUS_ADDRESS"], flags, None, None)
+            iface = Gio.DBusNodeInfo.new_for_xml(WATCHER_XML).interfaces[0]
+            reg = conn.register_object(
+                "/StatusNotifierWatcher", iface,
+                lambda _c, _s, _p, _i, _m, _params, inv: inv.return_value(None),
+                lambda _c, _s, _p, _i, _prop: GLib.Variant("b", True),
+                None)
+            reply = conn.call_sync(
+                *dbus_bus, "RequestName", GLib.Variant("(su)", (TRAY_WATCHER, 0)),
+                GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 5000, None)
+            assert reply.unpack() == (1,), reply.unpack()
+            owned = True
+            self.loop = GLib.MainLoop(ctx)
+            idle = GLib.Idle()
+            idle.set_callback(lambda *_: (self.ready.set(), False)[1])
+            idle.attach(ctx)
+            self.loop.run()
+        except BaseException as err:
+            self.error = err
+            self.ready.set()
+        finally:
+            if conn:
+                if owned:
+                    with suppress(GLib.Error):
+                        conn.call_sync(
+                            *dbus_bus, "ReleaseName", GLib.Variant("(s)", (TRAY_WATCHER,)),
+                            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 5000, None)
+                if reg:
+                    conn.unregister_object(reg)
+                with suppress(GLib.Error):
+                    conn.close_sync(None)
+            ctx.pop_thread_default()
+
+    def stop(self):
+        if self.loop:
+            self.loop.quit()
+        self.thread.join(5)
+        assert not self.thread.is_alive(), "The tray watcher did not stop."
+
+
 class Library(BaseHTTPRequestHandler):
     """Answers each Subsonic request with the method of the same name."""
 
@@ -111,6 +175,11 @@ class Library(BaseHTTPRequestHandler):
         self.query = {k: v[0] for k, v in self.args.items()}
         self.key = self.query.get("id", self.query.get("query", self.query.get("artist")))
         requests.append((method, self.key))
+        if self.url.path == "/auth/login":
+            body = json.dumps(dict(subsonicSalt="s", subsonicToken="t", token="jwt")).encode()
+            self.start(200, {"Content-Type": "application/json", "Content-Length": len(body)})
+            self.wfile.write(body)
+            return
         if self.url.path.startswith("/api/"):
             answer = self.native(method)
         else:
@@ -133,7 +202,7 @@ class Library(BaseHTTPRequestHandler):
             self.start(200, {**headers, "Content-Type": kind, "Content-Length": len(body)})
             self.wfile.write(body)
         except DISCONNECTED:
-            quiet = self.server.case in ("expired", "native")
+            quiet = self.server.case in ("expired", "native", "wayland")
             if not quiet and (not self.delayed or self.server.case not in ("clear", "move")):
                 raise
         finally:
@@ -160,6 +229,9 @@ class Library(BaseHTTPRequestHandler):
         if method == "album" and "starred" not in self.query:
             return [dict(id=f"recent{i}", name=f"Album {i}") for i in range(12)]
         return []
+
+    def ping(self):
+        return dict(type="navidrome", openSubsonic=True) if self.server.case == "wayland" else {}
 
     def getOpenSubsonicExtensions(self):
         return {"openSubsonicExtensions": [dict(name=k, versions=[1]) for k in extensions]}
@@ -1121,6 +1193,7 @@ def case_expired():
 
 
 def case_tray():
+    global watcher
     bus.request_name("org.freedesktop.Notifications")
     notes = Notes(bus, "/org/freedesktop/Notifications")
     songs = [dict(id=f"s{i}", title=f"Song {i}", duration=120, artist="<A> & B") for i in range(1, 5)]
@@ -1133,7 +1206,7 @@ def case_tray():
     settings.update(tray=True, notify=True)
     yield
     wait("s1", "stream")
-    assert bus.request_name(TRAY_WATCHER) == 1
+    watcher = Watcher()
     player = media_player()
 
     def metadata():
@@ -1235,7 +1308,7 @@ def case_tray():
 
 
 def case_show():
-    global win
+    global watcher, win
     artists = [dict(id="ar1", name="Artist")]
     server.queue["entry"] = [dict(id=f"s{i}", title=f"Song {i}", duration=120, artists=artists) for i in range(60)]
     lists.update({f"p{i}": dict(name=f"List {i}", public=False) for i in range(40)})
@@ -1310,7 +1383,8 @@ def case_show():
         wait_pixels(page, shown)
     xdo("mousemove", 312, 400, "sleep", 0.2, "mousedown", 1, "sleep", 0.2, "mousemove", 330, 400,
         "sleep", 0.2, "mouseup", 1, "mousemove", 360, 400, "mousemove", 370, 400, "sleep", 0.3)
-    bus.release_name(TRAY_WATCHER)
+    watcher.stop()
+    watcher = None
     xdo("key", "ctrl+s", "key", "ctrl+r", "sleep", 0.3)
     quit_app()
     saved = json.loads(config.read_text())["settings"]
@@ -1454,11 +1528,97 @@ def prepare(case):
     return steps
 
 
+def run_wayland(binary):
+    global app, bus
+    DBusGMainLoop(set_as_default=True)
+    ThreadingHTTPServer.request_queue_size = 128
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Library) as srv:
+        srv.case = "wayland"
+        srv.queue = dict(entry=[])
+        lists["mix"] = dict(name="Mix", public=False)
+        for gate in (refresh, complete, restore):
+            gate.set()
+        thread = threading.Thread(target=srv.serve_forever)
+        thread.start()
+        runtime = Path(tmp) / "run"
+        runtime.mkdir(mode=0o700)
+        sock = runtime / "navify-wl"
+        drop = ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WINIT_UNIX_BACKEND")
+        wenv = {k: v for k, v in os.environ.items() if k not in drop}
+        wenv["XDG_RUNTIME_DIR"] = str(runtime)
+        cmd = ["weston", "--backend=headless-backend.so", "--socket=navify-wl",
+               "--idle-time=0", "--no-config", "--width=1280", "--height=800"]
+        with tempfile.TemporaryFile() as wlog, sp.Popen(cmd, env=wenv, stdout=wlog, stderr=wlog) as weston:
+            try:
+                until = time.monotonic() + 10
+                while not sock.exists():
+                    assert weston.poll() is None and time.monotonic() < until, "weston did not create socket"
+                    time.sleep(0.05)
+                time.sleep(0.1)
+                env = {k: v for k, v in wenv.items()
+                       if not k.startswith(("NAVIFY", "NAVIDROME")) and k not in ("ICED_BACKEND", "WGPU_BACKEND")}
+                env.update(
+                    WAYLAND_DISPLAY="navify-wl",
+                    XDG_CONFIG_HOME=tmp,
+                    XDG_CACHE_HOME=tmp,
+                    XDG_DATA_HOME=tmp,
+                    ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"),
+                    NAVIFY_URL=f"http://127.0.0.1:{srv.server_port}",
+                    NAVIFY_USER="test",
+                    NAVIFY_PASS="pass",
+                )
+                bus = dbus.SessionBus()
+                with tempfile.TemporaryFile() as log, sp.Popen([binary], env=env, stderr=log) as app:
+                    try:
+                        for method in ("ping", "login", "album", "getStarred2", "getArtists", "search3"):
+                            wait(None, method)
+                        wait("recent0")
+                        wait_for(lambda: requests.count(("getCoverArt", "grid30")) >= 1,
+                                 lambda: requests[-12:], 15)
+                        time.sleep(0.5)
+                        ticks = lambda: sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().split()[13:15]))
+                        start = ticks()
+                        time.sleep(1)
+                        assert ticks() - start <= 1, f"idle Wayland CPU ticks: {ticks() - start}"
+                        media_player().Quit(dbus_interface="org.mpris.MediaPlayer2")
+                        assert app.wait(timeout=10) == 0, f"exit code {app.returncode}"
+                    except BaseException:
+                        log.seek(0)
+                        print(log.read().decode(errors="replace")[-3000:], file=sys.stderr)
+                        raise
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
+                            app.wait()
+                    log.seek(0)
+                    errors = log.read().decode(errors="replace")
+                    assert not errors, f"unexpected stderr: {errors}"
+            except BaseException:
+                wlog.seek(0)
+                print(wlog.read().decode(errors="replace")[-3000:], file=sys.stderr)
+                raise
+            finally:
+                weston.terminate()
+                try:
+                    weston.wait(timeout=5)
+                except sp.TimeoutExpired:
+                    weston.kill()
+                    weston.wait()
+                srv.shutdown()
+                thread.join()
+
+
 if len(sys.argv) == 2:
     os.environ.pop("WAYLAND_DISPLAY", None)
     os.environ.pop("WAYLAND_SOCKET", None)
     os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
               "-screen 0 1440x900x24", sys.executable, __file__, sys.argv[1], "xvfb"])
+if len(sys.argv) == 3 and sys.argv[2] == "--wayland":
+    os.execvp("dbus-run-session", ["dbus-run-session", "--",
+              sys.executable, __file__, sys.argv[1], "wayland"])
+if len(sys.argv) == 3 and sys.argv[2] == "wayland":
+    run_wayland(sys.argv[1])
+    sys.exit(0)
 if len(sys.argv) != 3 or sys.argv[2] != "xvfb":
     sys.exit(__doc__)
 
@@ -1477,6 +1637,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         env.update(XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    ICED_BACKEND="tiny-skia", ALSA_CONFIG_PATH=str(root / "crates/audio/tests/null.conf"))
         bus = dbus.SessionBus()
+        watcher = None
         for case in ("cold", "warm", "restore GET", "restore POST", "index", "keys", "clear", "move", "shuffle",
                      "stale", "late", "hover", "library", "lyrics", "redraw 1.0", "redraw 1.1", "native",
                      "expired", "tray", "show", "sound"):
@@ -1502,6 +1663,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 errors = log.read().decode(errors="replace")
                 assert "panicked at" not in errors, errors
     finally:
+        if watcher:
+            watcher.stop()
         reject.set()
         server.shutdown()
         thread.join()

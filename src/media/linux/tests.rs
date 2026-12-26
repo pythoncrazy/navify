@@ -69,3 +69,55 @@ fn a_song_with_no_id_is_no_track() {
     let no_track = Some("/org/mpris/MediaPlayer2/TrackList/NoTrack");
     assert_eq!(track.expect("track").0.as_str(), no_track);
 }
+
+#[test]
+fn stop_sets_stopped_status_and_resets_position() {
+    use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+    let (_bus, mut controls, client, mut rx) = service();
+    let player = client.with_proxy(BUS_NAME, PATH, WAIT);
+    let status = || -> String { player.get(PLAYER, "PlaybackStatus").expect("status") };
+    let pos = || -> i64 { player.get(PLAYER, "Position").expect("position") };
+    controls
+        .update(
+            None,
+            Some((Some(true), Box::new(|| 42.0), false)),
+            (1.0, [true; 4]),
+        )
+        .expect("playing");
+    assert_eq!(status(), "Playing");
+    let () = player.method_call(PLAYER, "Stop", ()).expect("stop");
+    assert_eq!(status(), "Stopped");
+    assert_eq!(pos(), 0);
+    let mut app = crate::app::App::default();
+    let song: Song = serde_json::from_value(serde_json::json!({
+        "id": "s1",
+        "title": "Song",
+        "duration": 120.0
+    }))
+    .expect("song");
+    drop(app.handle(Message::Play(vec![song], 0, String::new(), 42.0)));
+    assert!(app.playing);
+    assert_eq!(app.position, 42.0);
+    let Some(Message::Do(action)) = rx.try_recv().ok() else {
+        panic!("Stop did not send an app message");
+    };
+    drop(action(&mut app));
+    assert!(!app.playing);
+    assert_eq!(app.position, 0.0);
+    controls
+        .update(
+            None,
+            Some((Some(false), Box::new(|| 0.0), true)),
+            (1.0, [true; 4]),
+        )
+        .expect("paused update after stop");
+    assert_eq!(status(), "Stopped");
+    controls
+        .update(
+            None,
+            Some((Some(true), Box::new(|| 0.0), false)),
+            (1.0, [true; 4]),
+        )
+        .expect("playing again");
+    assert_eq!(status(), "Playing");
+}

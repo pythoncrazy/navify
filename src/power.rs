@@ -35,20 +35,23 @@ mod platform {
     }
 
     pub fn cursor(conn: &Connection) -> Vec<(&'static str, String)> {
-        let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_millis(500));
+        let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_millis(200));
+        let space = "org.gnome.desktop.interface";
+        let reply: Result<(std::collections::HashMap<String, PropMap>,), _> = p.method_call(
+            "org.freedesktop.portal.Settings",
+            "ReadAll",
+            (&[space][..],),
+        );
+        let Some(mut values) = reply.ok().and_then(|(mut all,)| all.remove(space)) else {
+            return Vec::new();
+        };
         [
             ("XCURSOR_THEME", "cursor-theme"),
             ("XCURSOR_SIZE", "cursor-size"),
         ]
         .into_iter()
         .filter_map(|(name, key)| {
-            let args = ("org.gnome.desktop.interface", key);
-            let call = |m| p.method_call("org.freedesktop.portal.Settings", m, args);
-            let reply = call("ReadOne").or_else(|e| match e.name() {
-                Some("org.freedesktop.DBus.Error.UnknownMethod") => call("Read"),
-                _ => Err(e),
-            });
-            let (Variant(v),): (Variant<Box<dyn RefArg>>,) = reply.ok()?;
+            let Variant(v) = values.remove(key)?;
             let s = v.as_str().map(String::from);
             Some((name, s.or_else(|| v.as_i64().map(|n| n.to_string()))?))
         })

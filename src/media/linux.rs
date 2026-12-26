@@ -13,8 +13,9 @@ use dbus::{channel::MatchingReceiver, message::MatchRule};
 use dbus_crossroads::{Crossroads, IfaceBuilder};
 
 use super::{Clock, Meta, Playback, Tx, duration, err, seek_by, set_playing};
+use crate::api::Song;
+use crate::app::{Message, task};
 use crate::power::{serve_crossroads, str_props, val};
-use crate::{api::Song, app::Message, theme::either};
 
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.navify";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -35,6 +36,7 @@ struct State {
     controls: (f64, [bool; 4]),
     changed: PropMap,
     seeked: bool,
+    stopped: bool,
     stop: bool,
 }
 
@@ -91,6 +93,7 @@ impl MediaControls {
             controls: (1.0, [false; 4]),
             changed: PropMap::new(),
             seeked: false,
+            stopped: false,
             stop: false,
         }));
         let shared = state.clone();
@@ -131,11 +134,18 @@ impl MediaControls {
             put("Metadata", val(clone_map(&s.metadata)));
         }
         if let Some((playing, clock, moved)) = playback {
-            let status = playing.map_or("Stopped", |on| either(on, "Playing", "Paused"));
+            if playing != Some(false) {
+                s.stopped = false;
+            }
+            let status = match playing {
+                Some(true) => "Playing",
+                Some(false) if !s.stopped => "Paused",
+                _ => "Stopped",
+            };
             if std::mem::replace(&mut s.status, status) != status {
                 put("PlaybackStatus", val(status.to_owned()));
             }
-            (s.clock, s.seeked) = (clock, s.seeked | moved);
+            (s.clock, s.seeked) = (clock, s.seeked | (moved && status != "Stopped"));
         }
         drop(guard);
         match self.0.write(&[1]) {
@@ -217,9 +227,28 @@ fn register(state: Shared) -> Crossroads {
     let player = cr.register(PLAYER, |b| {
         let cmds = crate::theme::pairs! {
             "Next" => Next(true), "Previous" => Prev, "Pause" => set_playing(false),
-            "PlayPause" => Toggle, "Stop" => set_playing(false), "Play" => set_playing(true)
+            "PlayPause" => Toggle, "Play" => set_playing(true)
         };
         add(b, cmds);
+        b.method("Stop", (), (), |_, s, _: ()| {
+            let mut s = lock(s);
+            s.stopped = true;
+            s.clock = Box::new(|| 0.0);
+            if std::mem::replace(&mut s.status, "Stopped") != "Stopped" {
+                s.changed
+                    .insert("PlaybackStatus".into(), val("Stopped".to_owned()));
+            }
+            let stop = task(|a| {
+                let pause = a.playing.then(|| a.handle(Toggle)).flatten();
+                let zero = (a.pos() > 0.0).then(|| a.handle(Seek(0.0))).flatten();
+                match (pause, zero) {
+                    (Some(p), Some(z)) => Some(iced::Task::batch([p, z])),
+                    (a, b) => a.or(b),
+                }
+            });
+            drop(s.tx.send(stop));
+            Ok(())
+        });
         b.signal::<(i64,), _>("Seeked", ("Position",));
         b.method("Seek", ("Offset",), (), |_, s, (off,): (i64,)| {
             if off != 0 {

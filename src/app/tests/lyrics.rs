@@ -944,3 +944,79 @@ async fn lyrics_search_matches_naive_scan_across_progressive_queries_and_chunks(
         naive(&c2.data.2, &c2.songs_by_id, "night sky")
     );
 }
+
+#[tokio::test]
+async fn reset_clears_lyrics_cache_and_cancelled_lyrics_load_removes_part_file() {
+    let _disk = DISK.lock().await;
+    let file = crate::api::cache_dir("lyrics");
+    config::write(&file, b"head\na\thello\t1000\x1eHello\n", false).expect("lyrics");
+    let c = Catalog::new("head".into(), (vec![], vec![], songs("a")));
+    let _ = search_lyrics(&c.data, &c.songs_by_id, "head", "hello", || true).expect("hits");
+    assert!(super::lyrics::has_cache());
+    let mut a = test_app();
+    let _ = a.reset();
+    assert!(!super::lyrics::has_cache());
+
+    let gate = Arc::new(AtomicBool::new(false));
+    let seen_second = Arc::new(AtomicBool::new(false));
+    let (g, s2) = (gate.clone(), seen_second.clone());
+    let url = serve_bytes(move |head| {
+        let start: usize = head
+            .split("_start=")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        if start > 0 {
+            s2.store(true, Relaxed);
+            while !g.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let end = (start + 500).min(600);
+        let rows: Vec<Value> = (start..end)
+            .map(|i| {
+                let lyr = json!([{"line": [{"value": format!("word{i}")}]}]).to_string();
+                json!({"id": format!("s{i}"), "lyrics": lyr})
+            })
+            .collect();
+        (
+            "200 OK\r\nX-Total-Count: 600",
+            "application/json",
+            serde_json::to_vec(&rows).expect("json"),
+        )
+    });
+    let _ = std::fs::remove_file(&file);
+    let all: Vec<Song> = (0..600).map(|i| song(&format!("s{i}"))).collect();
+    let mut a = lyrics_app(url, "C\n\n", all);
+    let has_parts = || {
+        std::fs::read_dir(crate::api::cache_dir(""))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| f.file_name().to_string_lossy().starts_with("lyrics.part"))
+    };
+    let mut actions = iced::futures::stream::SelectAll::new();
+    actions.extend(a.load_lyrics().and_then(into_stream));
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !seen_second.load(Relaxed) && Instant::now() < limit {
+        if let Ok(Some(Action::Output(m))) =
+            tokio::time::timeout(Duration::from_millis(20), actions.next()).await
+        {
+            actions.extend(a.handle(m).and_then(into_stream));
+        }
+    }
+    assert!(seen_second.load(Relaxed) && has_parts());
+    let _ = a.update(Message::LogOut);
+    gate.store(true, Relaxed);
+    while let Ok(Some(Action::Output(m))) =
+        tokio::time::timeout(Duration::from_millis(200), actions.next()).await
+    {
+        let _ = a.handle(m);
+    }
+    drop(actions);
+    assert!(
+        !has_parts(),
+        "orphan lyrics.part* file remained after logout"
+    );
+}

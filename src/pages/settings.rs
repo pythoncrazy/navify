@@ -129,7 +129,11 @@ pub fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message
             let volume = Message::Volume(new.volume);
             let old = std::mem::replace(&mut app.cfg.settings, new);
             let toast = app.toast("Applied the settings from the clipboard.");
-            iced::Task::batch([app.update(volume), app.settings(old), toast])
+            let tasks = app
+                .handle(volume)
+                .into_iter()
+                .chain([app.settings(old), toast]);
+            iced::Task::batch(tasks)
         }
         Err(e) => app.toast(&format!(
             "The clipboard does not contain Navify settings. {e}"

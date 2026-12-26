@@ -37,6 +37,29 @@ fn lyrics_cache() -> std::sync::MutexGuard<'static, Option<LyricsCache>> {
     LYRICS_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(super) fn clear_cache() {
+    *lyrics_cache() = None;
+}
+
+#[cfg(test)]
+pub(super) fn has_cache() -> bool {
+    lyrics_cache().is_some()
+}
+
+struct PartFile {
+    path: PathBuf,
+    out: Option<BufWriter<File>>,
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        self.out = None;
+        if !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 fn push_lyric_hit(hits: &mut BinaryHeap<TopHit>, hit: TopHit) {
     if hits.len() == LYRIC_HITS
         && hits
@@ -451,7 +474,7 @@ impl App {
             return None;
         }
         self.pages.stop_words();
-        *lyrics_cache() = None;
+        clear_cache();
         self.lyrics.turn += 1;
         (self.lyrics.head, self.lyrics.done) = (head.clone().unwrap_or_default(), String::new());
         let (path, turn) = (crate::api::cache_dir("lyrics"), self.lyrics.turn);
@@ -486,7 +509,7 @@ impl App {
 
     pub(super) fn lyrics_ready(&mut self, songs: usize) -> Effect {
         self.pages.stop_words();
-        *lyrics_cache() = None;
+        clear_cache();
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = take(&mut self.lyrics.head);
         for (k, c) in &mut self.pages.cache {
@@ -498,7 +521,7 @@ impl App {
     fn lyrics_step(
         &mut self,
         turn: u64,
-        out: Option<BufWriter<File>>,
+        part: Option<PartFile>,
         start: usize,
         songs: usize,
         total: usize,
@@ -507,21 +530,23 @@ impl App {
             self.lyrics.head.clear();
             return None;
         };
-        let part = crate::api::cache_dir("lyrics").with_extension(format!("part{turn}"));
-        let file = part.clone();
+        let mut part = part.unwrap_or_else(|| PartFile {
+            path: crate::api::cache_dir("lyrics").with_extension(format!("part{turn}")),
+            out: None,
+        });
         let rem = total.saturating_sub(start);
         let batch = either(start > 0, rem.div_ceil(LYRICS_PAGE).clamp(1, 4), 1);
         let load = move |s: Session| async move {
             let pages = (0..batch).map(|i| s.lyrics_page(start + i * LYRICS_PAGE, LYRICS_PAGE));
             let pages = iced::futures::future::try_join_all(pages).await?;
             let write = move || {
-                let mut out = match out {
+                let out = match &mut part.out {
                     Some(out) => out,
-                    None => {
-                        std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
-                        let mut out = BufWriter::new(File::create(file)?);
+                    slot => {
+                        std::fs::create_dir_all(part.path.parent().expect("a cache folder"))?;
+                        let mut out = BufWriter::new(File::create(&part.path)?);
                         writeln!(out, "{head}")?;
-                        out
+                        slot.insert(out)
                     }
                 };
                 let (mut rows, mut total, mut found, mut more) = (0, total, 0, true);
@@ -533,15 +558,14 @@ impl App {
                         break;
                     }
                 }
-                std::io::Result::Ok((out, rows, total, found, more))
+                std::io::Result::Ok((part, rows, total, found, more))
             };
             anyhow::Ok(off(write).await?)
         };
         let sent = Instant::now();
         self.ask(load, move |a, result| {
-            let remove = |part| Task::future(off(move || std::fs::remove_file(part))).discard();
-            let (out, rows, total, found, more) = match result {
-                _ if turn != a.lyrics.turn => return Some(remove(part)),
+            let (mut part, rows, total, found, more) = match result {
+                _ if turn != a.lyrics.turn => return None,
                 Ok(step) => step,
                 Err(e) => {
                     a.lyrics_fail("load", &e);
@@ -549,21 +573,24 @@ impl App {
                         a.index_due = Some(Instant::now());
                         a.renew_session("lib".into(), sent)
                     });
-                    return batch![remove(part), renew.flatten()];
+                    return renew.flatten();
                 }
             };
             let (start, songs) = (start + rows, songs + found);
             if more && (total == 0 || start < total) {
                 a.lyrics.status = format!("Loading the lyrics: {start} of {total} songs.");
-                return a.lyrics_step(turn, Some(out), start, songs, total);
+                return a.lyrics_step(turn, Some(part), start, songs, total);
             }
             let finish = move || {
-                let save = || {
-                    out.into_inner()?.sync_all()?;
-                    crate::api::trim();
-                    std::fs::rename(&part, crate::api::cache_dir("lyrics"))
-                };
-                save().inspect_err(|_| drop(std::fs::remove_file(&part)))
+                part.out
+                    .take()
+                    .expect("lyrics part file")
+                    .into_inner()?
+                    .sync_all()?;
+                crate::api::trim();
+                std::fs::rename(&part.path, crate::api::cache_dir("lyrics"))?;
+                part.path.clear();
+                std::io::Result::Ok(())
             };
             a.perform(off(finish), move |a, done| match done {
                 _ if turn != a.lyrics.turn => None,
@@ -607,7 +634,7 @@ impl App {
             self.handle(Message::Play(songs.clone(), row, "Lyrics".into(), at))
         };
         if no_dialog && let Some(held) = self.held_message.take_if(|_| self.modal.is_some()) {
-            let open = task(move |a| batch![a.update(held.clone()), a.nav("lyrics".into())]);
+            let open = task(move |a| batch![a.handle(held.clone()), a.nav("lyrics".into())]);
             self.held_message = Some(open);
         }
         let nav = self.modal.is_none().then(|| self.nav("lyrics".into()));

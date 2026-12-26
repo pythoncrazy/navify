@@ -133,7 +133,6 @@ dbus = "0.9.12"
 dbus-crossroads = "0.5.3"
 libc.workspace = true
 wayland-client = "0.31.15"
-x11rb = { version = "0.13.2", default-features = false }
 wgpu = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

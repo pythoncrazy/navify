@@ -156,7 +156,10 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
     let (label, mute) = either(volume == 0.0, ("Unmute", unmute), ("Mute", mute));
     let mute = bar_btn(glyph(speaker), false, label, mute);
     let drag = |v| act(move |a| (a.cfg.settings.volume, a.muted) = (v, false));
-    let release = task(|a| a.update(Message::Volume(a.cfg.settings.volume)));
+    let release = task(|a| {
+        let vol = a.handle(Message::Volume(a.cfg.settings.volume));
+        iced::Task::batch(vol.into_iter().chain([a.persist()]))
+    });
     let used = 72.0
         + either(show_queue, 32.0, 0.0)
         + either(show_lyrics, 32.0, 0.0)

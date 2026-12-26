@@ -318,3 +318,135 @@ async fn rapid_resize_events_debounce_window_queries_and_settle_cleanly() {
     assert!(!a.window.resizing);
     assert_eq!(a.cfg.settings.window, (1200.0, 720.0));
 }
+
+#[tokio::test]
+async fn open_passes_maximized_setting_and_show_window_guards_fullscreen() {
+    use iced_test::runtime::window::Action as W;
+    for minimize in [false, true] {
+        let mut a = App::default();
+        a.cfg.settings.maximized = true;
+        let mut actions = into_stream(a.open(minimize)).expect("an open task");
+        let mut opened_max = None;
+        while let Some(action) = actions.next().await {
+            if let Action::Window(W::Open(_, settings, reply)) = action {
+                opened_max = Some(settings.maximized);
+                let _ = reply.send(window::Id::unique());
+                break;
+            }
+        }
+        assert_eq!(opened_max, Some(!minimize), "minimize={minimize}");
+    }
+
+    let mut a = App::default();
+    let id = window::Id::unique();
+    (
+        a.window.id,
+        a.window.stays,
+        a.full,
+        a.cfg.settings.maximized,
+    ) = (Some(id), true, true, true);
+    let mut actions = into_stream(a.show_window()).expect("show task");
+    while let Some(action) = actions.next().await {
+        assert!(
+            !matches!(
+                action,
+                Action::Window(W::Maximize(_, true) | W::SetMode(_, window::Mode::Windowed))
+            ),
+            "fullscreen show_window must not maximize or leave fullscreen"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut b = App::default();
+        let id = window::Id::unique();
+        (
+            b.window.id,
+            b.window.stays,
+            b.window.focused,
+            b.window.start_min,
+        ) = (Some(id), false, true, true);
+        let mut actions = into_stream(b.show_window()).expect("show task");
+        let mut windowed = false;
+        while let Some(action) = actions.next().await {
+            if matches!(
+                action,
+                Action::Window(W::SetMode(_, window::Mode::Windowed))
+            ) {
+                windowed = true;
+            }
+        }
+        assert!(windowed && !b.window.start_min);
+
+        let mut c = App::default();
+        let old_id = window::Id::unique();
+        (c.window.id, c.window.stays, c.hidden) = (Some(old_id), false, true);
+        let mut actions = into_stream(c.show_window()).expect("recreate task");
+        let (mut closed, mut opened) = (false, false);
+        while let Some(action) = actions.next().await {
+            match action {
+                Action::Window(W::Close(closed_id)) if closed_id == old_id => closed = true,
+                Action::Window(W::Open(_, _, reply)) => {
+                    opened = true;
+                    let _ = reply.send(window::Id::unique());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(closed && opened && c.window.id != Some(old_id) && !c.hidden);
+
+        let mut d = App::default();
+        (d.cfg.settings.tray, d.window.start_min, d.hidden) = (true, true, true);
+        assert!(d.tray_host_changed(true).is_none());
+        assert!(d.window.id.is_none() && d.hidden && d.window.in_tray && !d.window.start_min);
+        let _ = d.show_window();
+        assert!(d.window.id.is_some() && !d.hidden && !d.window.in_tray);
+
+        let mut e = App::default();
+        (e.cfg.settings.tray, e.window.start_min, e.hidden) = (true, true, true);
+        assert!(e.tray_host_changed(false).is_some());
+        assert!(e.window.id.is_some() && !e.window.in_tray && !e.window.start_min);
+    }
+}
+
+#[tokio::test]
+async fn zoom_change_updates_newest_size_for_future_resizes() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    a.window.id = Some(id);
+    let resize = window::Event::Resized(iced::Size::new(1280.0, 800.0));
+    let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("resize task");
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert_eq!(a.view_size(), (1280.0, 800.0));
+    let _ = a.update(set(|s, z| s.zoom = z, 1.25));
+    assert_eq!(a.view_size(), (1024.0, 640.0));
+    let _ = a.update(Message::Window(
+        id,
+        window::Event::Resized(iced::Size::new(1280.0, 800.0)),
+    ));
+    assert_eq!(a.view_size(), (1280.0, 800.0));
+}
+
+#[test]
+fn unfocused_only_schedules_minimize_check_when_min_tray_and_host_are_active() {
+    let id = window::Id::unique();
+    for (min_tray, tray_host, expected) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let mut a = App::default();
+        (a.window.id, a.cfg.settings.min_tray, a.tray_host) = (Some(id), min_tray, tray_host);
+        let eff = a.window_event(id, window::Event::Unfocused);
+        assert_eq!(eff.is_some(), expected, "{min_tray} {tray_host}");
+    }
+}

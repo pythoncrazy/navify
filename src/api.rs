@@ -231,7 +231,10 @@ impl Session {
         let probe = send(session.http.get(ping_url.clone())).await;
         let probe = probe.map_err(|e| anyhow!("{e}{hint}"))?;
         let reached = probe.url().as_str().split(['?', '#']).next();
-        if let Some(base) = reached.and_then(|u| u.strip_suffix("/rest/ping")) {
+        if let Some(base) = reached.and_then(|u| {
+            u.strip_suffix("/rest/ping.view")
+                .or_else(|| u.strip_suffix("/rest/ping"))
+        }) {
             session.server.url = base.into();
         }
         let ping = match probe.url().query() == ping_url.query() {

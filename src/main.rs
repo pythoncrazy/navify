@@ -25,8 +25,6 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::{env, fs};
 
-    use x11rb::connection::RequestConnection;
-
     const DESKTOP: &str = "applications/navify.desktop";
     const PNG: &str = "icons/hicolor/256x256/apps/navify.png";
     const SVG: &str = "icons/hicolor/scalable/apps/navify.svg";
@@ -36,8 +34,16 @@ mod linux {
     }
 
     pub fn display() {
+        let force_x11 = env::var("WINIT_UNIX_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("x11"));
+        if force_x11 {
+            unsafe {
+                env::remove_var("WAYLAND_DISPLAY");
+                env::remove_var("WAYLAND_SOCKET");
+            }
+        }
         let ok = || wayland_client::Connection::connect_to_env().is_ok();
-        let wayland = set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || ok());
+        let wayland = !force_x11
+            && (set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || ok()));
         if wayland && !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
             let vars = dbus::blocking::Connection::new_session().map(|b| navify::power::cursor(&b));
             for (name, value) in vars.into_iter().flatten().filter(|(n, _)| !set(n)) {
@@ -46,13 +52,9 @@ mod linux {
         }
         if !wayland && set("DISPLAY") {
             unsafe { env::remove_var("WAYLAND_DISPLAY") };
-            if !set("ICED_BACKEND")
-                && !set("WGPU_BACKEND")
-                && let Ok((conn, _)) = x11rb::connect(None)
-                && let Ok(None) = conn.extension_information("DRI3")
-            {
-                unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
-            }
+        }
+        if !set("ICED_BACKEND") && !set("WGPU_BACKEND") {
+            unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
         }
     }
 

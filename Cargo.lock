@@ -2238,7 +2238,6 @@ dependencies = [
  "wgpu",
  "windows-native-keyring-store",
  "winresource",
- "x11rb",
 ]
 
 [[package]]

@@ -287,9 +287,12 @@ fn entry(server_id: &str) -> Result<keyring_core::Entry> {
     #[cfg(target_os = "windows")]
     let store = windows_native_keyring_store::Store::new();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let store = dbus_secret_service_keyring_store::Store::new();
-    keyring_core::set_default_store(store.context("The credential store is not available.")?);
-    keyring_core::Entry::new("navify", server_id).context("Could not access the credential store.")
+    let store = dbus_secret_service_keyring_store::Store::new_with_configuration(
+        &std::collections::HashMap::from([("connect-timeout", "5")]),
+    );
+    let store = store.context("The credential store is not available.")?;
+    keyring_core::api::CredentialStoreApi::build(&*store, "navify", server_id, None)
+        .context("Could not access the credential store.")
 }
 
 pub fn remember(server_id: &str, password: &str) -> Result<()> {

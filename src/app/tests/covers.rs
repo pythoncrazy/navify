@@ -691,3 +691,35 @@ fn crop_of_an_extreme_aspect_image_keeps_non_zero_dimensions() {
         }
     }
 }
+
+#[test]
+fn cover_name_sanitizes_windows_characters_and_hashes_long_keys() {
+    use crate::api::cover_name;
+    let dirty = "https://img.example.com/a:b\\c#d?e=1*f\"g<h>i|j\x01k";
+    let clean = cover_name(dirty, 192);
+    assert!(clean.ends_with("-192"), "{clean}");
+    assert!(
+        !clean.chars().any(|c| c.is_control()
+            || matches!(
+                c,
+                ':' | '/' | '\\' | '#' | '?' | '*' | '"' | '<' | '>' | '|'
+            )),
+        "{clean}"
+    );
+
+    let prefix = "https://cdn.example.com/covers/".to_string() + &"a".repeat(160);
+    let long_a = format!("{prefix}?v=1");
+    let long_b = format!("{prefix}?v=2");
+    let name_a = cover_name(&long_a, 640);
+    let name_b = cover_name(&long_b, 640);
+    assert!(
+        name_a.len() <= 64 && name_b.len() <= 64,
+        "{name_a} {name_b}"
+    );
+    assert!(name_a.ends_with("-640") && name_b.ends_with("-640"));
+    assert_ne!(name_a, name_b);
+    assert_eq!(cover_name(&format!("o:{long_a}"), 640), name_a);
+    assert_eq!(cover_name(&format!("w:{long_a}"), 640), name_a);
+    assert_eq!(cover_name(&format!("b18:{long_a}"), 640), name_a);
+    assert_eq!(pruned("prune-hash", 500, [(&name_a, 0)]), [false]);
+}
