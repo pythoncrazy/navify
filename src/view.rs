@@ -323,11 +323,21 @@ pub fn fmt_dur(seconds: f32) -> String {
     }
 }
 
-pub fn fmt_n(n: usize) -> String {
-    let digits = n.to_string();
-    let groups = digits.as_bytes().rchunks(3).rev();
-    let groups = groups.map(|g| str::from_utf8(g).expect("digits"));
-    groups.collect::<Vec<_>>().join(",")
+pub fn fmt_n(mut n: usize) -> String {
+    let (mut buf, mut i, mut d) = ([0u8; 26], 26, 0);
+    loop {
+        if d > 0 && d % 3 == 0 {
+            i -= 1;
+            buf[i] = b',';
+        }
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        (n, d) = (n / 10, d + 1);
+        if n == 0 {
+            break;
+        }
+    }
+    str::from_utf8(&buf[i..]).expect("digits").into()
 }
 
 pub fn fmt_long(seconds: f32) -> String {
@@ -439,7 +449,7 @@ pub(crate) fn top_bar(app: &App) -> El<'_> {
     let (glyph, color) = either(on, (icon::BROWSE_ON, TEXT), (icon::BROWSE, SUB));
     let browse = link_btn(icon(glyph, 24.0), color, either(is_open, clear, open));
     let line = theme::block(1, 25, theme::DIM, 0.0);
-    let tools = across![12; clear_btn, line, tip(browse, "Browse", Bottom)];
+    let tools = across![12; across![7; clear_btn, line], tip(browse, "Browse", Bottom)];
     let tools = right_center(tools.padding(padding::right(16)));
     let field = stack![mouse_area(field).on_release(click), tools].clip(true);
     let keys = app.binding("search");
@@ -499,9 +509,16 @@ fn menu_layer<'a>(app: &'a App, menu: &'a Menu) -> El<'a> {
     let place = |el, x, y| container(shield(el, Message::Noop)).padding(padding::top(y).left(x));
     let submenu = (menu.sub > 0).then(|| {
         let (sub, size) = fit(pages::menu(app, menu, menu.sub, room));
-        let fits = x + width + size.width + 4.0 <= vw;
-        let left = (x + either(fits, width - 4.0, 4.0 - size.width)).max(GAP);
+        let right_room = (max_x - (x + width - 4.0)).max(0.0);
+        let left_room = (x + 4.0 - GAP).max(0.0);
+        let on_right = size.width <= right_room || right_room >= left_room;
+        let sub_w = size.width.min(either(on_right, right_room, left_room));
+        let left = either(on_right, x + width - 4.0, (x + 4.0 - sub_w).max(GAP));
         let top = (y + menu.sub_y).min(max_y - size.height).max(GAP);
+        let sub = match sub_w < size.width {
+            true => container(sub).max_width(sub_w).into(),
+            false => sub,
+        };
         place(sub, left, top)
     });
     let back = shield(theme::block(Fill, Fill, CLEAR, 0.0), Message::MenuClose);
@@ -517,7 +534,17 @@ fn overlays(app: &App) -> impl Iterator<Item = El<'_>> {
     });
     let menu = app.menu.as_ref().map(|menu| menu_layer(app, menu));
     let toast = app.toast.as_ref().map(|(_, message)| {
-        let msg = container(txt(message, 14.0).color(BG)).padding([12, 16]);
+        let text: Cow<'_, str> = match message.contains(['\n', '\r']) {
+            true => message
+                .split(['\n', '\r'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into(),
+            false => message.trim().into(),
+        };
+        let msg = container(txt(text, 14.0).color(BG)).padding([12, 16]);
         let toast = container(msg.style(fill(TEXT, 8.0))).center_x(Fill);
         let pad = Padding::new(16.0).top(0).bottom(PLAYER_BAR + 16.0);
         toast.align_bottom(Fill).padding(pad).into()
@@ -553,10 +580,10 @@ fn panels(app: &App) -> Row<'_, Message> {
         panel::QUEUE => pages::queue_panel(app),
         panel::DEVICES => pages::device_panel(app),
         panel::ADD => pages::add_panel(app),
+        _ if !app.side_room() => return panels.push(gap()),
         _ => {
             let show = tool_btn(icon(icon::LEFT, 20.0), Message::Panel(panel::PLAYING));
-            let show = tip(show, "Show Now Playing view", Left);
-            let rail = container(app.side_room().then_some(show));
+            let rail = container(tip(show, "Show Now Playing view", Left));
             return panels.push(gap()).push(rail.center_x(40).center_y(Fill));
         }
     };
@@ -572,19 +599,24 @@ pub fn view(app: &App) -> El<'_> {
         let song = app.current_song();
         let color = song.and_then(|s| app.covers.color(&s.cover));
         let (vw, vh) = app.view_size();
+        let pad = either(vh < 450.0, 24.0, 48.0);
         let source = song.map(|s| {
             let name = either(app.source.name.is_empty(), &*s.album, &*app.source.name);
-            down![4; txt("Playing from", 12.0), ell(name, vw - 96.0, 14.0, Bold)]
+            down![4; txt("Playing from", 12.0), ell(name, vw - 2.0 * pad, 14.0, Bold)]
         });
         let info = song.map(|s| {
-            let side = (vh - 100.0 - theme::LINE * 26.0 - player::BAR).min(300.0);
-            let width = vw - 128.0 - side;
+            let side = (vh - 2.0 * pad - 48.0 - theme::LINE * 26.0 - player::BAR)
+                .min(vw * 0.35)
+                .clamp(96.0, 300.0);
+            let width = (vw - 2.0 * pad - 32.0 - side).max(1.0);
+            let fits = |sz: &f32| theme::width(&s.title, *sz, Black) <= width && sz * 1.1 <= side;
+            let title_sz = [64.0, 48.0].into_iter().find(fits).unwrap_or(32.0);
             let artists = artists_line(&s.artists, 24.0, width, TEXT);
-            let lines = down![8; ell(&*s.title, width, 64.0, Black), artists];
+            let lines = down![8; ell(&*s.title, width, title_sz, Black), artists];
             let cover = wrap(cover_r(app, &s.cover, LARGE, side, 8.0), Mode::Glow(false));
             row![cover, lines].spacing(32).align_y(iced::Bottom)
         });
-        let body = down![0; source, vertical(), info].padding(48).height(Fill);
+        let body = down![0; source, vertical(), info].padding(pad).height(Fill);
         let body = down![0; body, player::player_bar(app)];
         let full = back(&[(0.0, color.unwrap_or(ELEVATED)), (1.0, BG)], None, body);
         return stack![full].extend(overlays(app)).into();
@@ -598,12 +630,15 @@ pub fn view(app: &App) -> El<'_> {
         down![0; pair(0, 1), vertical(), pair(2, 3)].width(width)
     };
     let gap = || Space::new().width(GAP);
-    let right = match app.side() {
-        0 => container(corners(48.0)).width(40).clip(true),
-        _ => container(corners(app.right_w())),
+    let right = match (app.side(), app.side_room()) {
+        (0, false) => None,
+        (0, true) => Some(container(corners(48.0)).width(40).clip(true)),
+        _ => Some(container(corners(app.right_w()))),
     };
     let (lib_c, page_c) = (corners(app.library_width()), corners(app.pane_w()));
-    let frame = row![gap(), lib_c, gap(), page_c, gap(), right].height(Fill);
+    let frame = row![gap(), lib_c, gap(), page_c, gap()]
+        .push(right)
+        .height(Fill);
     let mask = down![0; Space::new().height(TOP_BAR), frame, Space::new().height(PLAYER_BAR)];
     let window = stack![window, mask].extend(overlays(app));
     let tag = app.hover.as_deref().unwrap_or_default();

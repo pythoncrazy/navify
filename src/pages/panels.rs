@@ -21,7 +21,8 @@ pub fn now_playing(app: &App) -> El<'_> {
         let open = Message::Nav("search".into());
         let search = press(bold("Search", 14.0), [7, 16], theme::accent(1.0), open);
         let body = down![24; bold("Find something to play", 24.0), search];
-        return centered_state(body, 0, true);
+        let head = panel_head(bold("Now playing", 16.0), panel::PLAYING);
+        return down![0; head, centered_state(body, 0, true)].into();
     };
     let is_station = !song.url.is_empty();
     let title = theme::ulink(&*song.title, width - 40.0, 24.0, Bold, TEXT, album_of(song));
@@ -72,8 +73,10 @@ pub fn now_playing(app: &App) -> El<'_> {
         let info = app.data::<Info>(&format!("info:{id}"));
         let bio = info.map(|i| plain(&i.biography)).filter(|b| !b.is_empty());
         let bio = bio.map(|b| {
-            let lines = container(sub(b, 14.0).line_height(1.4));
-            lines.max_height(62.0).clip(true)
+            let lines = sub(b, 14.0)
+                .line_height(1.4)
+                .wrapping(text::Wrapping::WordOrGlyph);
+            container(lines).max_height(62.0).clip(true)
         });
         let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
         let body = down![8; face, btn(name, go("artist", id)), counts, bio].width(Fill);

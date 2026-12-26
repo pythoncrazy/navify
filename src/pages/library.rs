@@ -41,6 +41,9 @@ pub(super) fn profile(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
 
 fn album_grid(app: &App) -> Option<El<'_>> {
     let albums = app.listed(&app.route, |(_, a, _): &Trio| a)?;
+    if albums.is_empty() {
+        return Some(note("No albums found.", 16.0, [0.0, PAD]));
+    }
     let cell = |n| album_card(app, albums.at(n), &*albums.at(n).artist);
     Some(grid(app, albums.len(), None, cell))
 }
@@ -53,7 +56,10 @@ pub(super) const ALBUM_SORTS: [(&str, &str); 7] = pairs! {
 pub(super) fn library<'a>(app: &'a App, kind: &str, sort: &str) -> El<'a> {
     let (head, cards) = if kind == "artists" {
         let artists = app.listed(&app.route, |(artists, _, _): &Trio| artists);
-        let cards = artists.map(|a| grid(app, a.len(), None, |n| artist_card(app, a.at(n))));
+        let cards = artists.map(|a| match a.is_empty() {
+            true => note("No artists found.", 16.0, [0.0, PAD]),
+            false => grid(app, a.len(), None, |n| artist_card(app, a.at(n))),
+        });
         (down![0; bold("Artists", 32.0)], cards)
     } else {
         let sort = either(sort.is_empty(), "newest", sort);
@@ -129,7 +135,11 @@ pub(super) fn folders(app: &App) -> El<'_> {
         line(icon::RADIO, &song.title, &song.url, play, String::new())
     });
     let title = container(ell(name, width, 32.0, Bold)).padding(Padding::new(PAD).top(HEADER_TOP));
-    let none =
-        (count == 0 && key == "radio").then(|| sub("The server has no radio stations.", 16.0));
+    let empty = match key {
+        "radio" => "The server has no radio stations.",
+        "folders" => "No folders found.",
+        _ => "This folder is empty.",
+    };
+    let none = (count == 0).then(|| sub(empty, 16.0));
     down![0; title.width(Fill).height(DIR_Y), container(down![0; list, none]).padding(Padding::new(PAD).top(0))].into()
 }

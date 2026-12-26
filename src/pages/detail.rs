@@ -272,7 +272,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         let edit = tool(icon::PENCIL, "Name & details", false, edit);
         row![add, edit].spacing(8).padding([6.0, PAD])
     });
-    let table = (!is_new && !(liked && songs.is_empty())).then(|| table_head(app, columns, 16.0));
+    let table = (!songs.is_empty()).then(|| table_head(app, columns, 16.0));
     let none = (loaded && songs.is_empty() && !is_new).then(|| {
         if !liked {
             return note("There are no songs to show.", 16.0, PAD);

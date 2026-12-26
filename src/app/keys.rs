@@ -82,10 +82,18 @@ impl App {
         let open = self.session.is_some() && self.modal.is_none();
         let no_layer = open && self.menu.is_none();
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
-        let action = KEYS.iter().find(|k| {
-            (open || matches!(k.0, "close" | "quit") || help && k.0 == "shortcuts")
-                && binding(k) == combo
-        });
+        let allowed =
+            |k: &KeyAction| open || matches!(k.0, "close" | "quit") || help && k.0 == "shortcuts";
+        let alt_help = matches!(combo.as_str(), "?" | "Shift+?" | "Shift+/");
+        let action = KEYS
+            .iter()
+            .find(|k| allowed(k) && binding(k) == combo)
+            .or_else(|| {
+                let want = |k: &&KeyAction| {
+                    (open || help) && k.0 == "shortcuts" && binding(k) == "C+/" && alt_help
+                };
+                KEYS.iter().find(want)
+            });
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
         match (action, key) {

@@ -1,4 +1,5 @@
 use super::*;
+use std::{any::Any, cell::RefCell, sync::Weak};
 
 const KINDS: [&str; 4] = ["Artist", "Album", "Song", "Playlist"];
 const ROUTES: [&str; 4] = ["artist", "album", "", "playlist"];
@@ -26,6 +27,62 @@ fn all_albums(app: &App) -> impl Iterator<Item = &Album> {
     let saved = app.data::<Lib>("lib").map(|lib| &lib.albums);
     let all = app.catalog.as_ref().map(|c| &c.data.1);
     home.chain(saved).chain(all).flatten()
+}
+
+type AnyWeak = Weak<dyn Any + Send + Sync>;
+type GenreCovers = Arc<[Option<Arc<str>>]>;
+
+pub(crate) fn genre_covers(app: &App, genres: &[Genre]) -> GenreCovers {
+    let key: [Option<AnyWeak>; 4] = [
+        app.page("genres").map(Arc::downgrade),
+        app.page("home").map(Arc::downgrade),
+        app.page("lib").map(Arc::downgrade),
+        app.catalog
+            .as_ref()
+            .map(|c| Arc::downgrade(&c.data) as AnyWeak),
+    ];
+    thread_local! {
+        static CACHE: RefCell<Option<([Option<AnyWeak>; 4], GenreCovers)>> =
+            const { RefCell::new(None) };
+    }
+    CACHE.with(|slot| {
+        let mut saved = slot.borrow_mut();
+        let same = |(a, b): (&Option<AnyWeak>, &Option<AnyWeak>)| match (a, b) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Some((old, covers)) = saved.as_ref()
+            && old.iter().zip(&key).all(same)
+        {
+            return covers.clone();
+        }
+        let mut need = hashbrown::HashMap::<String, Vec<usize>>::with_capacity(genres.len());
+        for (i, g) in genres.iter().enumerate() {
+            need.entry(g.name.to_lowercase()).or_default().push(i);
+        }
+        let (mut covers, mut buf) = (vec![None; genres.len()], String::new());
+        for album in all_albums(app).filter(|a| !a.cover.is_empty()) {
+            if need.is_empty() {
+                break;
+            }
+            for g in album.genre_names() {
+                let hit = if g.is_ascii() {
+                    buf.replace_range(.., g);
+                    buf.make_ascii_lowercase();
+                    need.remove(&buf)
+                } else {
+                    need.remove(&g.to_lowercase())
+                };
+                for i in hit.into_iter().flatten() {
+                    covers[i] = Some(album.cover.clone());
+                }
+            }
+        }
+        let covers: GenreCovers = covers.into();
+        *saved = Some((key, covers.clone()));
+        covers
+    })
 }
 
 #[cfg(test)]
@@ -111,54 +168,43 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<El<'a>> {
     if find.is_empty() {
         let genres = app.data::<Vec<Genre>>("genres")?;
         let room = (app.main_w() - 24.0).min(WIDTH + 24.0);
-        let columns = (room / 280.0).max(2.0) as usize;
-        let width = room / columns as f32 - 24.0;
-        let (height, (top, view_h)) = ((width * 0.5625).round(), app.list_window(104.0));
-        let step = height + 24.0;
-        let at = |y: f32| (y / step).max(0.0) as usize * columns;
-        let last = (at(top + view_h) + columns).min(genres.len());
-        let first = at(top).min(last);
-        let mut need = hashbrown::HashMap::<String, Vec<usize>>::with_capacity(last - first);
-        for (i, g) in genres[first..last].iter().enumerate() {
-            need.entry(g.name.to_lowercase()).or_default().push(i);
-        }
-        let (mut covers, mut buf) = (vec![None; last - first], String::new());
-        for album in all_albums(app).filter(|a| !a.cover.is_empty()) {
-            if need.is_empty() {
-                break;
-            }
-            for g in album.genre_names() {
-                let hit = if g.is_ascii() {
-                    buf.replace_range(.., g);
-                    buf.make_ascii_lowercase();
-                    need.remove(&buf)
-                } else {
-                    need.remove(&g.to_lowercase())
-                };
-                for i in hit.into_iter().flatten() {
-                    covers[i] = Some(&*album.cover);
-                }
-            }
-        }
-        let tiles = grid(app, genres.len(), Some((columns, step, 104.0)), |n| {
-            let name = &genres[n].name;
-            let label = bold(name, 24.0).wrapping(text::Wrapping::WordOrGlyph);
-            let style = theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0);
-            let pad = Padding::new(16.0).right(76);
-            let tile = press(label, pad, style, go("genre", name));
-            let (tile, size) = (tile.width(width).height(height), width * 0.45);
-            let art = covers.get(n.wrapping_sub(first)).copied().flatten();
-            let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round()))) else {
-                return stack![container(tile).padding(12)].into();
-            };
-            let edge = Space::new().width(width + 8.0).height(height + 8.0);
-            let edge = container(edge).style(theme::bordered(CLEAR, 12, theme::PANEL, 4.0));
-            let turned = container(wrap(tile, Mode::Turned(art, size))).padding(12);
-            stack![turned, container(edge).padding(8)].into()
-        });
+        let content: El = if genres.is_empty() {
+            note("No genres found.", 16.0, [0.0, PAD])
+        } else {
+            let columns = (room / 280.0).max(2.0) as usize;
+            let width = room / columns as f32 - 24.0;
+            let height = (width * 0.5625).round();
+            let covers = genre_covers(app, genres);
+            grid(
+                app,
+                genres.len(),
+                Some((columns, height + 24.0, 104.0)),
+                |n| {
+                    let (name, size) = (&genres[n].name, width * 0.45);
+                    let label = bold(name, 24.0).wrapping(text::Wrapping::WordOrGlyph);
+                    let label = container(label)
+                        .max_height((height - 32.0).max(0.0))
+                        .clip(true);
+                    let style = theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0);
+                    let pad = Padding::new(16.0).right((size + 8.0).round());
+                    let tile = press(label, pad, style, go("genre", name))
+                        .width(width)
+                        .height(height);
+                    let art = covers[n].as_deref();
+                    let Some(art) = art.and_then(|id| app.image(id, app.bucket(size.round())))
+                    else {
+                        return stack![container(tile).padding(12)].into();
+                    };
+                    let edge = Space::new().width(width + 8.0).height(height + 8.0);
+                    let edge = container(edge).style(theme::bordered(CLEAR, 12, theme::PANEL, 4.0));
+                    let turned = container(wrap(tile, Mode::Turned(art, size))).padding(12);
+                    stack![turned, container(edge).padding(8)].into()
+                },
+            )
+        };
         let pad = Padding::new(PAD).top(67).bottom(8);
         let title = container(bold("Browse all", 24.0)).padding(pad);
-        let body = container(down![0; title, tiles].width(room + 24.0));
+        let body = container(down![0; title, content].width(room + 24.0));
         return Some(body.center_x(Fill).into());
     }
     let lists @ (artists, albums, songs) = app.data::<Trio>(&app.route)?;

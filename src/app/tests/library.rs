@@ -1265,3 +1265,190 @@ async fn failed_folder_warm_does_not_retry_while_hovered() {
     let retry = tick(&mut a, t1 + Duration::from_millis(120));
     assert!(retry.is_empty(), "failed warm retried while still hovered");
 }
+
+#[test]
+fn empty_now_playing_panel_shows_close_button() {
+    let mut a = test_app();
+    a.panel = panel::PLAYING;
+    let mut ui = window_ui(&a);
+    assert!(ui.find("Now playing").is_ok());
+    assert!(ui.find("Find something to play").is_ok());
+    let right_x = a.view_size().0 - a.right_w() - 8.0;
+    let xs = texts(&mut ui, |t| t == crate::theme::icon::X.to_string());
+    let close = xs
+        .iter()
+        .find(|(_, at)| at.x > right_x)
+        .expect("close button in Now playing panel");
+    click_at(&mut ui, close.1.center());
+    for m in ui.into_messages() {
+        let _ = a.update(m);
+    }
+    assert_eq!(a.panel, 0);
+}
+
+#[test]
+fn empty_library_pages_stay_left_aligned() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![], vec![]));
+    let x_of = |a: &App, label: &str| {
+        let pane = 16.0 + a.library_width();
+        let mut ui = window_ui(a);
+        let hits = texts(&mut ui, |t| t == label);
+        hits.into_iter()
+            .find(|(_, at)| at.x > pane)
+            .expect("page label")
+            .1
+            .x
+            .round()
+    };
+
+    a.route = "home".into();
+    put(&mut a, "home", Home::default());
+    let empty_home = x_of(&a, "Liked Songs");
+    put(&mut a, "home", [albums(0..8), vec![], vec![], vec![]]);
+    assert_eq!(empty_home, x_of(&a, "Liked Songs"));
+
+    a.route = "albums".into();
+    put(&mut a, "albums", (Vec::<Album>::new(), 0usize));
+    let empty_albums = x_of(&a, "Albums");
+    put(&mut a, "albums", (albums(0..4), 4usize));
+    assert_eq!(empty_albums, x_of(&a, "Albums"));
+
+    a.route = "artists".into();
+    put(&mut a, "artists", (Vec::<Artist>::new(), 0usize));
+    let empty_artists = x_of(&a, "Artists");
+    let one = vec![item::<Artist>(json!({"id": "ar1", "name": "Band"}))];
+    put(&mut a, "artists", (one, 1usize));
+    assert_eq!(empty_artists, x_of(&a, "Artists"));
+
+    a.route = "profile".into();
+    put(
+        &mut a,
+        "profile",
+        (Vec::<Artist>::new(), Vec::<Song>::new()),
+    );
+    let gear = crate::theme::icon::SETTINGS.to_string();
+    let gear_y = 64.0 + crate::pages::hero_h(&a);
+    let profile_gear = |a: &App| {
+        let mut ui = window_ui(a);
+        texts(&mut ui, |t| t == gear)
+            .into_iter()
+            .find(|(_, at)| at.y > gear_y)
+            .expect("profile settings gear")
+            .1
+            .x
+            .round()
+    };
+    let empty_profile = profile_gear(&a);
+    put(&mut a, "profile", (Vec::<Artist>::new(), songs("abc")));
+    assert_eq!(empty_profile, profile_gear(&a));
+}
+
+#[test]
+fn large_play_count_clears_stars_and_skips_invisible_star_buttons() {
+    let mut a = test_app();
+    a.cfg.settings.ratings = true;
+    a.cfg.settings.plays = true;
+    let track = with(song("s1"), |s| {
+        s.title = "Mega Hit".into();
+        s.play_count = 1_234_567_890;
+    });
+    let mut pl = playlist("p", "v1");
+    pl.song_count = 1;
+    put(&mut a, "playlist:p", (pl, vec![track]));
+    a.route = "playlist:p".into();
+    let star = crate::theme::icon::STAR.to_string();
+
+    {
+        let mut ui = window_ui(&a);
+        let stars = texts(&mut ui, |t| t == star);
+        assert_eq!(stars.len(), 1, "only table header star when unhovered");
+    }
+
+    a.hover = Some("playlist:p#0".into());
+    {
+        let mut ui = window_ui(&a);
+        let stars = texts(&mut ui, |t| t == star);
+        assert_eq!(stars.len(), 6, "header star plus 5 row stars when hovered");
+        let star_right = stars
+            .iter()
+            .map(|(_, at)| at.x + at.width)
+            .fold(0.0f32, f32::max);
+        let plays = ui.find("1,234,567,890").expect("play count").bounds();
+        assert!(
+            star_right < plays.x,
+            "5th star {star_right} overlapped plays {plays:?}"
+        );
+    }
+
+    a.hover = None;
+    a.edits.ratings.insert("s1".into(), 3);
+    {
+        let mut ui = window_ui(&a);
+        let stars = texts(&mut ui, |t| t == star);
+        assert_eq!(stars.len(), 6, "rated row shows stars even when unhovered");
+    }
+}
+
+#[test]
+fn artist_about_card_wraps_unbroken_biography() {
+    let mut a = test_app();
+    a.cfg.settings.window = (1280.0, 1400.0);
+    a.cfg.settings.banners = false;
+    let bio = "W".repeat(200);
+    let artist = item::<Artist>(json!({"id": "ar", "name": "Band"}));
+    put(&mut a, "artist:ar", (artist, Vec::<Album>::new()));
+    put(
+        &mut a,
+        "info:ar",
+        Info {
+            biography: bio.clone(),
+            similar: vec![],
+        },
+    );
+    a.route = "artist:ar".into();
+    let mut ui = window_ui(&a);
+    let (_, at) = text_with(&mut ui, "WWWW");
+    assert!(
+        at.height >= 2.0 * 16.0 && at.x + at.width <= pane_right(&a),
+        "{at:?} pane_right={}",
+        pane_right(&a)
+    );
+}
+
+#[test]
+fn empty_pages_hide_song_header_and_show_empty_notes() {
+    let mut a = test_app();
+    put(&mut a, "lib", lib(vec![], vec![]));
+
+    a.route = "songs".into();
+    put(&mut a, "songs", (Vec::<Song>::new(), 0usize));
+    {
+        let mut ui = window_ui(&a);
+        assert!(ui.find("There are no songs to show.").is_ok());
+        assert!(
+            ui.find("Title").is_err(),
+            "table header hidden on empty songs"
+        );
+    }
+
+    a.route = "albums".into();
+    put(&mut a, "albums", (Vec::<Album>::new(), 0usize));
+    assert!(window_ui(&a).find("No albums found.").is_ok());
+
+    a.route = "artists".into();
+    put(&mut a, "artists", (Vec::<Artist>::new(), 0usize));
+    assert!(window_ui(&a).find("No artists found.").is_ok());
+
+    a.route = "folders".into();
+    put(&mut a, "folders", Vec::<Artist>::new());
+    assert!(window_ui(&a).find("No folders found.").is_ok());
+
+    a.route = "folder:d0".into();
+    put(
+        &mut a,
+        "folder:d0",
+        (String::from("Empty"), Vec::<Song>::new()),
+    );
+    assert!(window_ui(&a).find("This folder is empty.").is_ok());
+}

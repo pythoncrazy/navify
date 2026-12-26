@@ -33,6 +33,7 @@ mod selection;
 mod session;
 mod settings;
 mod unit;
+mod ux;
 mod window_state;
 
 const MIX: &str = "playlist:p";
