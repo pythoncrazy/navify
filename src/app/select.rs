@@ -1,11 +1,51 @@
 use super::*;
 const LOAD_AHEAD: usize = 20;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowSet(Vec<usize>);
+
+impl std::ops::Deref for RowSet {
+    type Target = [usize];
+    fn deref(&self) -> &[usize] {
+        &self.0
+    }
+}
+
+impl RowSet {
+    pub(super) fn from_vec(mut rows: Vec<usize>) -> Self {
+        if !rows.windows(2).all(|w| w[0] < w[1]) {
+            rows.sort_unstable();
+            rows.dedup();
+        }
+        Self(rows)
+    }
+
+    pub fn contains(&self, row: &usize) -> bool {
+        self.0.binary_search(row).is_ok()
+    }
+
+    pub fn insert(&mut self, row: usize) -> bool {
+        match self.0.binary_search(&row) {
+            Ok(_) => false,
+            Err(pos) => {
+                self.0.insert(pos, row);
+                true
+            }
+        }
+    }
+}
+
+impl<const N: usize> From<[usize; N]> for RowSet {
+    fn from(rows: [usize; N]) -> Self {
+        Self::from_vec(rows.into())
+    }
+}
+
 #[derive(Default)]
 pub struct Selection {
     pub at: Option<(String, usize)>,
-    pub rows: BTreeSet<usize>,
-    anchor: usize,
+    pub rows: RowSet,
+    pub(super) anchor: usize,
 }
 
 impl Selection {
@@ -20,17 +60,21 @@ impl Selection {
     pub(crate) fn pick(&mut self, key: String, mut n: usize, mods: Modifiers) {
         let same = self.is_in(&key);
         if same && mods.shift() {
-            self.rows = (self.anchor.min(n)..=self.anchor.max(n)).collect();
+            self.rows = RowSet((self.anchor.min(n)..=self.anchor.max(n)).collect());
         } else {
             if !(same && mods.command()) {
-                self.rows = [n].into();
-            } else if self.rows.remove(&n) {
-                let r = &self.rows;
-                let near = [r.range(..n).next_back(), r.range(n..).next()];
-                let near = near.into_iter().flatten().min_by_key(|i| i.abs_diff(n));
-                n = near.copied().unwrap_or(n);
+                self.rows = RowSet(vec![n]);
             } else {
-                self.rows.insert(n);
+                match self.rows.0.binary_search(&n) {
+                    Ok(pos) => {
+                        self.rows.0.remove(pos);
+                        let prev = pos.checked_sub(1).map(|i| self.rows.0[i]);
+                        let next = self.rows.0.get(pos).copied();
+                        let near = [prev, next].into_iter().flatten();
+                        n = near.min_by_key(|i| i.abs_diff(n)).unwrap_or(n);
+                    }
+                    Err(pos) => self.rows.0.insert(pos, n),
+                }
             }
             self.anchor = n;
         }
@@ -87,28 +131,41 @@ impl App {
                     }
                 }
             }
-            let moved = kept.into_iter().filter_map(|(old, id, copy)| {
+            let want = [Some(row), Some(self.selection.anchor), self.menu_row(&sel)];
+            let (mut next, mut moved) = (Vec::with_capacity(kept.len()), [None; 3]);
+            for (old, id, copy) in kept {
                 let places = &ids[&id].1;
-                Some((old, *places.get(copy).or_else(|| places.last())?))
-            });
-            self.move_picked(sel, row, moved.collect());
+                let Some(&to) = places.get(copy).or_else(|| places.last()) else {
+                    continue;
+                };
+                next.push(to);
+                for (w, m) in want.iter().zip(&mut moved) {
+                    if *w == Some(old) {
+                        *m = Some(to);
+                    }
+                }
+            }
+            self.move_picked(sel, RowSet::from_vec(next), moved);
         }
         result
     }
 
-    pub(super) fn move_picked(&mut self, sel: String, row: usize, moved: HashMap<usize, usize>) {
-        if let Some(menu) = &mut self.menu
-            && let Some((key, n)) = menu.row.rsplit_once('#')
-            && key == sel
+    pub(super) fn menu_row(&self, sel: &str) -> Option<usize> {
+        let (key, n) = self.menu.as_ref()?.row.rsplit_once('#')?;
+        (key == sel).then(|| n.parse().ok()).flatten()
+    }
+
+    pub(super) fn move_picked(&mut self, sel: String, rows: RowSet, moved: [Option<usize>; 3]) {
+        if let Some(m) = &mut self.menu
+            && m.row.rsplit_once('#').is_some_and(|(key, _)| key == sel)
         {
-            let n = n.parse().ok().and_then(|n| moved.get(&n));
-            menu.row = n.map_or_else(String::new, |n| format!("{sel}#{n}"));
+            m.row = moved[2].map_or_else(String::new, |n| format!("{sel}#{n}"));
         }
-        self.selection.rows = moved.values().copied().collect();
-        let Some(row) = moved.get(&row).or(self.selection.rows.first()).copied() else {
+        self.selection.rows = rows;
+        let Some(row) = moved[0].or_else(|| self.selection.rows.first().copied()) else {
             return self.selection.clear();
         };
-        self.selection.anchor = moved.get(&self.selection.anchor).copied().unwrap_or(row);
+        self.selection.anchor = moved[1].unwrap_or(row);
         self.selection.at = Some((sel, row));
     }
 
@@ -123,9 +180,14 @@ impl App {
             _ => self.route.clone(),
         };
         let (songs, ..) = self.songs_of(&key)?;
-        let rows = songs.iter().take(self.shown_rows(&key)).enumerate();
-        let tracks = rows.filter(|(_, s)| !s.is_dir && s.url.is_empty());
-        self.selection.rows = tracks.map(|(i, _)| i).collect();
+        let count = songs.len().min(self.shown_rows(&key));
+        let mut picked = Vec::with_capacity(count);
+        for (i, s) in songs.iter().take(count).enumerate() {
+            if !s.is_dir && s.url.is_empty() {
+                picked.push(i);
+            }
+        }
+        self.selection.rows = RowSet(picked);
         let first = self.selection.rows.first().copied();
         (self.selection.anchor, self.selection.at) = (first.unwrap_or(0), first.map(|i| (key, i)));
         self.set_full(false)
@@ -157,7 +219,7 @@ impl App {
             && let Some(p) = self.pages.get(&key)
             && let Some((_, songs)) = p.downcast_ref::<(String, Vec<Song>)>()
         {
-            let rows = &mut self.selection.rows;
+            let rows = &mut self.selection.rows.0;
             rows.retain(|&i| songs.get(i).is_some_and(|s| !s.is_dir));
             if rows.is_empty() {
                 self.selection.clear();
