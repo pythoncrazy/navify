@@ -73,7 +73,11 @@ impl App {
         either(self.side_room(), self.panel, 0)
     }
     fn panel_space(&self) -> f32 {
-        either(self.side() > 0, self.right_w() + 8.0, 40.0)
+        match (self.side() > 0, self.side_room()) {
+            (true, _) => self.right_w() + 8.0,
+            (_, true) => 40.0,
+            _ => 0.0,
+        }
     }
     pub fn main_w(&self) -> f32 {
         self.pane_w().min(crate::pages::PAGE)

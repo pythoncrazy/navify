@@ -163,8 +163,10 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 let area = Rectangle { height, ..bounds };
                 if area.intersects(view) {
                     let stops = &stops[..usize::from(*count)];
+                    let opaque = stops.iter().all(|s| s.1.a >= 1.0);
                     let count = (area.height / 4.0).ceil().max(1.0);
                     let edge = |n: f32| (area.y + area.height * n / count).round();
+                    let bottom = edge(count);
                     for n in (0..count as usize).map(|n| n as f32) {
                         let at = (n + 0.5) / count;
                         let end = stops.partition_point(|s| s.0 < at).min(stops.len() - 1);
@@ -172,7 +174,9 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                         let p = either(to > from, ((at - from) / (to - from)).clamp(0.0, 1.0), 1.0);
                         let [r, g, b, a] = [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
                             .map(|(x, y)| x + (y - x) * p);
-                        let (y, h) = (edge(n), edge(n + 1.0) - edge(n));
+                        let y = edge(n);
+                        let pad = either(opaque && n + 1.0 < count, 1.0, 0.0);
+                        let h = (edge(n + 1.0) - y + pad).min(bottom - y);
                         let rect = Rectangle::new(Point::new(area.x, y), Size::new(area.width, h));
                         let c = Color::from_rgba(r, g, b, a);
                         if a > 0.0 && rect.intersects(view) {

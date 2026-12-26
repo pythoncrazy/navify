@@ -135,22 +135,28 @@ fn shortcuts(app: &App) -> El<'_> {
         pages::rule(), container(scroll(list).height(Fill)).padding(Padding::new(24.0).top(22))
     ];
     let body = stack![body, close.padding(padding::top(16).right(17))];
-    let height = (app.view_size().1 - 218.0).max(300.0);
-    card(body, ELEVATED, 4.0, 500.0, height)
+    let (vw, vh) = app.view_size();
+    let width = (vw - 32.0).min(500.0);
+    let height = (vh - 218.0).max(300.0).min(vh - 32.0);
+    card(body, ELEVATED, 4.0, width, height)
 }
 
 fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     const PHOTO_HEIGHT: f32 = 432.0;
+    let (vw, vh) = app.view_size();
+    let (width, height) = ((vw - 32.0).min(768.0), (vh * 0.7).min(vh - 32.0));
+    let photo_h = (height * 0.45).min(PHOTO_HEIGHT);
     let key = format!("artist:{id}");
     let artist = app.data::<ArtistPage>(&key);
     let info = app.data::<Info>(&format!("info:{id}"));
     let biography = info.map_or(String::new(), |i| pages::plain(&i.biography));
     let photo = app.image(&format!("b18:{}", app.artist_cover(id)), LARGE);
-    let photo = photo.map(|handle| wide_photo(handle, PHOTO_HEIGHT, border::top(8)));
+    let photo =
+        photo.map(|h| wide_photo(h, photo_h, border::top(8)).content_fit(ContentFit::Cover));
     let style = theme::solid([0.7, 0.8, 0.7].map(|alpha| BG.scale_alpha(alpha)), TEXT);
     let x = square(icon(icon::X, 16.0).center(), 32.0, style, None);
     let x = container(focus_btn(x, Message::MenuClose, 16.0, true)).align_right(Fill);
-    let photo = container(photo).width(Fill).height(PHOTO_HEIGHT);
+    let photo = container(photo).width(Fill).height(photo_h);
     let top = stack![photo, x.padding(16)];
     let counts = artist.map_or([0; 3], |(a, _)| [a.album_count, a.song_count, a.play_count]);
     let counts = counts.into_iter().zip(["Albums", "Songs", "Plays"]);
@@ -158,9 +164,13 @@ fn artist_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let counts = counts.map(|(n, l)| down![0; bold(fmt_n(n as usize), 32.0), sub(l, 14.0)].into());
     let note = load_note(app, &key, artist.is_some(), "Loading the artist details.");
     let counts = Column::with_children(counts).push(note).spacing(40);
-    let body = row![counts.width(180), sub(biography, 16.0).width(Fill)].padding(40);
+    let bio = sub(biography, 16.0)
+        .width(Fill)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    let pad = either(width < 560.0, 24.0, 40.0);
+    let body = row![counts.width(180), bio].padding(pad);
     let page = scroll(down![0; top, body]).id(LAYER_SCROLL);
-    card(page, theme::PANEL, 8.0, 768.0, app.view_size().1 * 0.7)
+    card(page, theme::PANEL, 8.0, width, height)
 }
 
 fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
@@ -212,11 +222,13 @@ fn song_details<'a>(app: &'a App, id: &str) -> El<'a> {
     let note = load_note(app, &key, song.is_some(), "Loading the song details.");
     let list = Column::with_children(groups).push(note).spacing(32);
     let list = scroll(list.padding(24).width(Fill)).height(Fill);
+    let (vw, vh) = app.view_size();
+    let (width, height) = ((vw - 32.0).min(440.0), (vh - 32.0).min(542.0));
     let title = song.and_then(|s| s["title"].as_str()).unwrap_or_default();
     let head = across![0; bold("Song details", 24.0).width(Fill), close_btn(20.0)];
-    let head = down![0; head, ell(title, 392.0, 14.0, Medium)];
+    let head = down![0; head, ell(title, width - 48.0, 14.0, Medium)];
     let body = down![0; container(head).padding(24), pages::rule(), list];
-    card(body, theme::PANEL, 8.0, 440.0, 542.0)
+    card(body, theme::PANEL, 8.0, width, height)
 }
 
 fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
@@ -258,9 +270,13 @@ fn confirm<'a>(app: &'a App, id: &str, kind: u8) -> El<'a> {
     };
     let cancel = answer(cancel, [CLEAR; 3], BG, [13, 0]);
     let buttons = across![16; horizontal(), cancel, answer(accept, shades, color, [13, 32])];
-    let message = Rich::<(), Message>::with_spans(message).size(14).color(BG);
+    let message = Rich::<(), Message>::with_spans(message)
+        .size(14)
+        .color(BG)
+        .wrapping(text::Wrapping::WordOrGlyph);
     let body = down![8; bold(title, 24.0).color(BG), message, buttons.padding(padding::top(24))];
-    card(body.padding(32), TEXT, 8.0, 420.0, Shrink)
+    let width = (app.view_size().0 - 32.0).min(420.0);
+    card(body.padding(32), TEXT, 8.0, width, Shrink)
 }
 
 fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
@@ -291,12 +307,16 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         (s.placeholder, s.value) = (SUB, TEXT);
         s
     };
+    let (vw, vh) = app.view_size();
+    let (width, max_h) = ((vw - 32.0).min(524.0), vh - 32.0);
     let desc = text_editor(editor).id(LAYER).on_action(edit);
     let desc = desc.placeholder("Add an optional description");
+    let desc = desc.wrapping(text::Wrapping::WordOrGlyph);
     let desc = desc.height(124).padding(11).size(14).style(style);
     let fields = down![16; down![6; name, error], desc];
+    let art_sz = (width - 240.0).clamp(96.0, 180.0);
     let art = app.playlist(id).map_or("", |p| &*p.cover);
-    let art = cover_r(app, art, app.bucket(180.0), 180.0, 4.0);
+    let art = cover_r(app, art, app.bucket(art_sz), art_sz, 4.0);
     let art = wrap(art, Mode::Shadow(4.0));
     let head = across![0; bold("Edit details", 24.0).width(Fill), close_btn(20.0)];
     let top = down![24; head, row![art, fields].spacing(16).padding(padding::right(9))];
@@ -310,5 +330,9 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         across![0; grow(flip, 0.0), horizontal(), answer(("Save", save), white, BG, [14, 32])];
     let body = down![8; top, buttons.padding(padding::right(9))];
     let body = body.padding(Padding::new(24.0).top(22).right(15));
-    card(body, MENU, 8.0, 524.0, Shrink)
+    let (body, height): (El<'_>, Length) = match max_h < 350.0 {
+        true => (scroll(body).id(LAYER_SCROLL).into(), max_h.into()),
+        false => (body.into(), Shrink),
+    };
+    card(body, MENU, 8.0, width, height)
 }

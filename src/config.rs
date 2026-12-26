@@ -39,12 +39,15 @@ macro_rules! settings {
 
         impl Settings {
             pub(crate) const VOLUME: f32 = 0.8;
+            pub(crate) const WINDOW: Range = 400.0..=16384.0;
             $($($(pub(crate) const $name: $cty = $allowed;)?)?)+
             $($(pub(crate) const $oname: $octy = $opts;)?)+
 
             pub fn check(&self) -> Result<(), &'static str> {
                 let ok = (280.0..=480.0).contains(&self.panels.0)
                     && (280.0..=420.0).contains(&self.panels.1)
+                    && Self::WINDOW.contains(&self.window.0)
+                    && Self::WINDOW.contains(&self.window.1)
                     $($(&& ($allowed).contains(&self.$field))?)+
                     $($(&& Self::$oname.iter().any(|(k, _)| *k == self.$field))?)+;
                 ok.then_some(()).ok_or("A value in the settings is out of range.")

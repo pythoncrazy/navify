@@ -336,7 +336,7 @@ impl App {
         self.ask(read, move |a, (covers, missing)| {
             a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
             a.covers.wait &= a.covers.disk_reads > 0;
-            let shown = a.add_covers((covers, false));
+            let shown = a.add_covers((covers, false, true));
             let load = missing.into_iter().filter_map(|(key, was_visible)| {
                 if was_visible && is_gone(&visible, &key.0) {
                     a.covers.want.remove(&key);
@@ -347,22 +347,31 @@ impl App {
                 let dl = move |s: Session| async move {
                     static NET: Semaphore = Semaphore::const_new(16);
                     let gone = || was_visible && is_gone(&vis, &key.0);
-                    let (mut offline, mut cover) = (false, (key.clone(), Err(String::new())));
+                    let (mut offline, mut silent, mut cover) =
+                        (false, false, (key.clone(), Err(String::new())));
                     if !gone() {
                         let _net = NET.acquire().await.expect("the cover semaphore is open");
                         if !gone() {
                             cover = match s.cover(&key.0, key.1).await {
                                 Ok(_) if gone() => cover,
-                                Ok(raw) => decode_one(s, (key, raw)).await,
+                                Ok(raw) => {
+                                    let decoded = decode_one(s, (key, raw)).await;
+                                    silent = decoded.1.is_err();
+                                    decoded
+                                }
                                 Err(e) => {
                                     offline =
                                         error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
-                                    (key, Err(e.to_string()))
+                                    let msg = e.to_string();
+                                    silent = msg.contains("HTTP 404")
+                                        || msg.contains("did not return a cover")
+                                        || msg.contains("empty cover");
+                                    (key, Err(msg))
                                 }
                             };
                         }
                     }
-                    (vec![cover], offline)
+                    (vec![cover], offline, silent)
                 };
                 a.ask(dl, App::add_covers)
             });
@@ -370,7 +379,7 @@ impl App {
         })
     }
 
-    fn add_covers(&mut self, (covers, offline): (Images, bool)) -> Effect {
+    fn add_covers(&mut self, (covers, offline, silent): (Images, bool, bool)) -> Effect {
         let song = self.current_song().map(|s| self.cover_key(&s.cover));
         let playing = |(key, cover): &Cover| Some(&*key.0) == song && cover.is_ok();
         let art = self.media.is_some() && self.os.art.is_none() && covers.iter().any(playing);
@@ -390,7 +399,9 @@ impl App {
                 Err(e) if e.is_empty() => self.covers.shown.retain(|s| *s != key),
                 Err(e) => {
                     (!offline).then(|| self.covers.failed.insert(key.0));
-                    error = Some(e);
+                    if !silent {
+                        error = Some(e);
+                    }
                 }
             }
         }

@@ -26,8 +26,17 @@ impl App {
         let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
         let (s, (w, h)) = (&self.cfg.settings, (png.width(), png.height()));
         let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), w, h);
+        let (lo, hi) = (
+            *config::Settings::WINDOW.start(),
+            *config::Settings::WINDOW.end(),
+        );
+        let dim = |v: f32, min: f32| either(v.is_finite(), v, min).clamp(min.max(lo), hi);
+        let size = Size::new(
+            dim(s.window.0, MIN_SIZE.width),
+            dim(s.window.1, MIN_SIZE.height),
+        );
         let (id, open) = window::open(window::Settings {
-            size: Size::new(s.window.0, s.window.1).max(MIN_SIZE) * (1.0 / s.zoom),
+            size: size * (1.0 / s.zoom),
             min_size: Some(MIN_SIZE),
             exit_on_close_request: false,
             visible: !(minimize && (s.tray || s.min_tray)),
@@ -122,14 +131,24 @@ impl App {
     }
 
     fn set_size(&mut self, w: f32, h: f32, max: Option<bool>) -> bool {
-        if w <= 100.0 || h <= 100.0 || max.is_none() && self.hidden {
+        if !w.is_finite()
+            || !h.is_finite()
+            || w <= 100.0
+            || h <= 100.0
+            || max.is_none() && self.hidden
+        {
             return false;
         }
         let s = &mut self.cfg.settings;
         let size = (w * s.zoom, h * s.zoom);
+        let (lo, hi) = (
+            *config::Settings::WINDOW.start(),
+            *config::Settings::WINDOW.end(),
+        );
+        let saved = (size.0.clamp(lo, hi), size.1.clamp(lo, hi));
         s.maximized = either(self.full, s.maximized, max.unwrap_or(s.maximized));
         match max == Some(false) && !self.full {
-            true => (self.window.size, s.window) = (None, size),
+            true => (self.window.size, s.window) = ((saved != size).then_some(size), saved),
             false => self.window.size = Some(size),
         }
         self.scrolls.values_mut().for_each(|(_, v)| *v = h - BARS);
