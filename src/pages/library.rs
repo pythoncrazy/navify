@@ -1,5 +1,4 @@
 use super::*;
-use iced::widget::tooltip::Position::Top;
 
 pub fn plain(html: &str) -> String {
     let mut parts = html.split('<');
@@ -18,13 +17,11 @@ pub(super) fn profile(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let head = |title, all| down![4; heading(app, title, all), note("Only visible to you", 14.0, [0.0, PAD])];
     let (count, public_count) = (app.grid().0, public(app).count());
     let body: El<'_> = if artists.is_empty() && songs.is_empty() && public_count == 0 {
-        let title = bold("Your profile is empty", 32.0);
-        let hint = txt("Play songs or make a playlist public.", 16.0);
-        empty_state(None, title, hint, "Find songs")
+        let hint = "Play songs or make a playlist public.";
+        empty_state(None, "Your profile is empty", hint)
     } else {
         let cards = artists.iter().take(count).map(|a| artist_card(app, a));
-        let top_artists =
-            down![8; head("Top artists", None), Row::with_children(cards).padding([0, 12])];
+        let top_artists = down![8; head("Top artists", None), row(cards).padding([0, 12])];
         let rows = song_rows(app, songs, columns(app, true, false, songs, 0)).padding([0.0, PAD]);
         let top_tracks = down![17; head("Top tracks", Some("songs:frequent".into())), rows];
         let cards = public(app).take(count).map(|p| playlist_card(app, p));
@@ -37,7 +34,7 @@ pub(super) fn profile(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let user = user(app);
     let color = theme::hue(user.chars().next().map_or('?', |c| c.to_ascii_uppercase()) as usize);
     let count = plural(public_count as u32, "Public Playlist");
-    let settings = tool_btn(icon(icon::SETTINGS, 28.0), Message::Nav("settings".into()));
+    let settings = tool_btn(icon(icon::SETTINGS, 28.0), nav("settings"));
     let art = avatar(user, art_px(app)).into();
     let meta = sub(count, 14.0).color(TEXT).into();
     let tools = vec![tip(settings, "Go to settings", Top)];
@@ -103,10 +100,8 @@ pub(super) fn folders(app: &App) -> El<'_> {
     let folder_line = |name, id: &str| {
         let route = either(id.is_empty(), String::new(), format!("folder:{id}"));
         let fresh = app.pages.cache.get(&route).is_some_and(|c| c.is_fresh());
-        let skip = route.is_empty() || fresh;
-        let open = either(route.is_empty(), Message::Noop, Message::Nav(route.clone()));
-        let warm = either(skip, String::new(), route);
-        line(icon::FOLDER, name, "", open, warm)
+        let warm = either(fresh, String::new(), route);
+        line(icon::FOLDER, name, "", go("folder", id), warm)
     };
     let key = app.route.as_str();
     let artists = app.data::<Vec<Artist>>(key).map_or(&[][..], |a| a);

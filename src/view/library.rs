@@ -22,12 +22,12 @@ fn lib_order<'a>(app: &'a App, find: &str) -> Option<(&'a Lib, std::sync::Arc<Ve
     let data = app.pages.get("lib")?;
     let lib = data.downcast_ref::<Lib>()?;
     (!app.pages.is_loading("home") || app.pages.cache.contains_key("home")).then_some(())?;
-    let settings = &app.cfg.settings;
-    let (filter, sort, pins) = (app.lib_filter, settings.lib_sort, &settings.pins);
+    let s = &app.cfg.settings;
+    let (filter, sort, pins) = (app.lib_filter, s.lib_sort, &s.pins);
     let (albums, artists) = (lib.playlists.len(), lib.playlists.len() + lib.albums.len());
     let end = artists + lib.artists.len();
-    let same = |(f, s, q, saved): &(u8, u8, String, Vec<String>)| {
-        (*f, *s, q.as_str(), saved) == (filter, sort, find, pins)
+    let same = |(f, s, q, p): &(u8, u8, String, Vec<String>)| {
+        (*f, *s, &**q, p) == (filter, sort, find, pins)
     };
     let order = App::page_index(data, &app.sidebar, same, || {
         let ranges = [0..end, 0..albums, albums..artists, artists..end];
@@ -75,14 +75,13 @@ fn lib_item<'a>(
     let (width, narrow) = (app.library_width(), app.library_is_narrow());
     let tag = format!("lib:{route}");
     let within = |r: &str| {
-        let rest = r.strip_prefix(&route);
-        rest.is_some_and(|s| s.is_empty() || s.starts_with(':'))
+        r.strip_prefix(&route)
+            .is_some_and(|s| s.is_empty() || s.starts_with(':'))
     };
     let is_current = app.current_song().is_some() && within(&app.source.page);
     let (color, plays) = (either(is_current, ACCENT, TEXT), is_current && app.playing);
     let playable = !matches!(route.as_str(), "albums" | "artists" | "folders" | "radio");
-    let dragging = app.is_dragging_tracks();
-    let over = hovered(app, &tag);
+    let (dragging, over) = (app.is_dragging_tracks(), hovered(app, &tag));
     let drop_target = dragging && over && app.owns_playlist(&route);
     let hot = !dragging && playable && over;
     let art = if matches!(view, SMALL_GRID | GRID) {
@@ -95,9 +94,8 @@ fn lib_item<'a>(
         });
         stack![art, play].into()
     } else {
-        let round = route.starts_with("artist:");
         let over = hot.then(|| (plays, pages::play_message(is_current, &route)));
-        cover_play(art, 48.0, round, over)
+        cover_play(art, 48.0, route.starts_with("artist:"), over)
     };
     let speaker = plays.then(|| icon(icon::VOL2, 16.0).color(ACCENT));
     let pinned = route == "liked" || app.cfg.settings.pins.contains(&route);
@@ -113,11 +111,8 @@ fn lib_item<'a>(
         COMPACT => {
             let kind = line.split(DOT).next().unwrap_or_default();
             let kind = sub(format!("{DOT}{kind}"), 14.0).width(Fill);
-            (
-                row![name(width - 160.0, 14.0), kind, speaker],
-                8.into(),
-                None,
-            )
+            let compact = row![name(width - 160.0, 14.0), kind, speaker];
+            (compact, 8.into(), None)
         }
         GRID => (row![down![8; art, lines(size, line)]], 12.into(), None),
         _ => {
@@ -125,9 +120,10 @@ fn lib_item<'a>(
             (line.spacing(12), 8.into(), None)
         }
     };
+    let body = body.align_y(Center);
     let item: El = if drop_target {
         let style = theme::bordered(ACCENT.scale_alpha(0.18), 6.0, ACCENT, 1.5);
-        container(body.align_y(Center))
+        container(body)
             .padding(padding)
             .width(Fill)
             .style(style)
@@ -139,42 +135,27 @@ fn lib_item<'a>(
             false => [0.0, 0.05, 0.3],
         };
         let style = theme::btn(shades.map(tint), [TEXT; 3], 6.0);
-        press(
-            body.align_y(Center),
-            padding,
-            style,
-            Message::Nav(route.clone()),
-        )
-        .width(Fill)
-        .into()
+        press(body, padding, style, nav(route.clone()))
+            .width(Fill)
+            .into()
     };
-    let menu = with(App::library_menu, route);
-    let item = mouse_area(item).on_right_press(menu);
+    let item = mouse_area(item).on_right_press(with(App::library_menu, route));
     let item = match dragging {
-        true => item.interaction(either(
-            drop_target,
-            Interaction::Grabbing,
-            Interaction::NotAllowed,
-        )),
+        true => {
+            let cursor = either(drop_target, Interaction::Grabbing, Interaction::NotAllowed);
+            item.interaction(cursor)
+        }
         false => item,
     };
     let item = track_hover(item, tag);
     match tip_line.filter(|_| !dragging) {
         Some(line) => {
-            let head = ell(title, 280.0, 14.0, Bold)
-                .color(color)
-                .line_height(theme::line_height(20.0));
-            let sub = ell(line, 280.0, 12.0, Normal)
-                .color(SUB)
-                .line_height(theme::line_height(16.0));
-            let card = container(down![2; head, sub])
-                .padding([6, 10])
-                .style(fill(MENU, 4.0));
-            tooltip(item, card, Right)
-                .gap(8)
-                .padding(0)
-                .delay(Duration::from_millis(200))
-                .into()
+            let head = ell(title, 280.0, 14.0, Bold).color(color);
+            let head = head.line_height(theme::line_height(20.0));
+            let sub = ell(line, 280.0, 12.0, Normal).color(SUB);
+            let sub = sub.line_height(theme::line_height(16.0));
+            let card = container(down![2; head, sub]).padding([6, 10]);
+            tip_card(item, card.style(fill(MENU, 4.0)), Right)
         }
         None => item.into(),
     }
@@ -261,7 +242,7 @@ fn lib_list(app: &App) -> El<'_> {
     let row = |line| {
         let range = line * columns..(line + 1) * columns;
         let cells = range.map(|n| container((n < total).then(|| item(n))).width(Fill).into());
-        Row::with_children(cells).into()
+        row(cells).into()
     };
     let list = pages::long_list(shown, height, total.div_ceil(columns), 4, narrow, row);
     let list = stepped(list, "library", &app.lib_scroll, height);

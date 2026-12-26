@@ -5,10 +5,11 @@ pub(super) const ORDER: &str =
 pub(crate) const SORT_KEY: u8 = 15;
 pub(crate) const SORT_DOWN: u8 = 16;
 
-pub(super) fn sort_next(saved: u8, sort: u8) -> u8 {
+pub(super) fn pick_sort(saved: u8, sort: u8) -> Message {
     let on = (saved & SORT_KEY) == sort;
     let base = sort | either(matches!(sort, 4 | 7 | 8), SORT_DOWN, 0);
-    either(sort == 0, 0, either(on, saved ^ SORT_DOWN, base))
+    let next = either(sort == 0, 0, either(on, saved ^ SORT_DOWN, base));
+    act(move |a| (a.menu, a.playlist_sort) = (None, next))
 }
 const MONTHS: &str =
     "January February March April May June July August September October November December";
@@ -26,13 +27,11 @@ pub(super) fn in_album(app: &App) -> bool {
 pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usize) -> Columns {
     let (is_album, rows) = (in_album(app), count.max(songs.len()));
     let is_cat = |c: &&crate::app::Catalog| std::ptr::eq(songs, c.data.2.as_slice());
-    let cat = app.catalog.as_ref().filter(is_cat);
-    let (has_numbers, top, longest, max_plays) = match cat {
+    let (has_numbers, top, longest, max_plays) = match app.catalog.as_ref().filter(is_cat) {
         Some(c) => (false, rows, c.max_duration, c.max_plays),
         None => {
-            let m = app
-                .track_meta(&app.route, songs)
-                .unwrap_or_else(|| Arc::new(crate::app::track_meta_of(songs, false)));
+            let fallback = || Arc::new(crate::app::track_meta_of(songs, false));
+            let m = app.track_meta(&app.route, songs).unwrap_or_else(fallback);
             let n = is_album && m.2;
             (n, either(n, rows.max(m.1), rows), m.0, m.4)
         }
@@ -40,21 +39,23 @@ pub fn columns(app: &App, second: bool, added: bool, songs: &[Song], count: usiz
     let number = 18.0 + 8.0 * top.max(1).ilog10().saturating_sub(1) as f32;
     let length = theme::width(&fmt_dur(longest), 14.0, Normal).max(46.0);
     let s = &app.cfg.settings;
-    let base = (app.main_w() - 2.0 * PAD - 122.0 - number - either(s.hide_duration, -12.0, length))
-        .max(0.0);
-    let ratings = s.ratings && base - (STARS_W + 16.0) >= 120.0;
-    let room = base - (STARS_W + 16.0) * f32::from(ratings);
+    let dur = either(s.hide_duration, -12.0, length);
+    let mut room = (app.main_w() - 2.0 * PAD - 122.0 - number - dur).max(0.0);
+    let mut take = |on: bool, w: f32| {
+        let fit = on && room >= w + 136.0;
+        room -= (w + 16.0) * f32::from(fit);
+        fit
+    };
+    let ratings = take(s.ratings, STARS_W);
     let want_plays = s.plays && !is_album && route_kind(app) != "artist";
     let plays_w = if want_plays {
         let edited = app.edits.plays.values().copied().max().unwrap_or(0);
-        theme::width(&fmt_n(max_plays.max(edited) as usize), 14.0, Normal)
-            .ceil()
-            .max(PLAYS_W)
+        let text = fmt_n(max_plays.max(edited) as usize);
+        theme::width(&text, 14.0, Normal).ceil().max(PLAYS_W)
     } else {
         PLAYS_W
     };
-    let plays = want_plays && room - (plays_w + 16.0) >= 120.0;
-    let room = room - (plays_w + 16.0) * f32::from(plays);
+    let plays = take(want_plays, plays_w);
     let hide = either(is_album, s.hide_plays, s.hide_album);
     let shows_second = f32::from(second && !hide && room > 480.0);
     let shows_added = f32::from(added && !s.hide_added && room > 640.0);
@@ -78,32 +79,19 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
         let s = app.route.strip_prefix("songs:").unwrap_or("");
         either(s.is_empty(), "name", s)
     });
-    let col = |body: Text<'a>, pl: u8, nd: (&'static str, bool)| -> El<'a> {
-        let (down, click) = if is_pl && pl > 0 {
+    let col = |body: Text<'a>, pl: u8, (nd, down): (&'static str, bool)| -> El<'a> {
+        let (down, msg) = if is_pl && pl > 0 {
             let saved = app.playlist_sort;
-            let on = (saved & SORT_KEY) == pl;
-            let next = sort_next(saved, pl);
-            (
-                on.then_some(saved & SORT_DOWN != 0),
-                Some(act(move |a| (a.menu, a.playlist_sort) = (None, next))),
-            )
-        } else if let Some(cur) = song_sort
-            && !nd.0.is_empty()
-        {
-            ((cur == nd.0).then_some(nd.1), Some(go("songs", nd.0)))
+            let on = ((saved & SORT_KEY) == pl).then_some(saved & SORT_DOWN != 0);
+            (on, pick_sort(saved, pl))
+        } else if let Some(cur) = song_sort.filter(|_| !nd.is_empty()) {
+            ((cur == nd).then_some(down), go("songs", nd))
         } else {
-            (None, None)
+            return body.color(SUB).into();
         };
-        match click {
-            Some(msg) => {
-                let caret = down.map(|d| {
-                    let g = either(d, theme::fill::CARET, theme::fill::CARET_UP);
-                    theme::filled(g, 12.0).color(ACCENT)
-                });
-                link_btn(across![4; body, caret], SUB, msg).into()
-            }
-            None => body.color(SUB).into(),
-        }
+        let g = |d| either(d, theme::fill::CARET, theme::fill::CARET_UP);
+        let caret = down.map(|d| theme::filled(g(d), 12.0).color(ACCENT));
+        link_btn(across![4; body, caret], SUB, msg).into()
     };
     let plain = |l| txt(l, 14.0).font(theme::figtree(Normal));
     let label = |l, w: f32, pl, nd| (w > 0.0).then(|| container(col(plain(l), pl, nd)).width(w));
@@ -155,7 +143,7 @@ pub fn date(day: &str, full: bool) -> String {
 pub(super) fn stars<'a>(app: &App, song: &Song, off: Color, menu: bool) -> Row<'a, Message> {
     let rating = app.rating_of(song);
     let (size, width) = either(menu, (20.0, 36.0), (14.0, 18.0));
-    Row::with_children((1..=5).map(|n| {
+    row((1..=5).map(|n| {
         let args = (song.id.clone(), either(n == rating, 0, n));
         let rate = with(App::set_rating, args);
         let style = theme::link(either(n <= rating, ACCENT, off));
@@ -240,9 +228,8 @@ pub fn track<'a>(
     let heart = (hot || starred).then(|| star_btn(app, SONG, &song.id, song.starred, 16.0));
     let length = (!app.cfg.settings.hide_duration).then(|| {
         let dur = either(song.duration > 0.0, fmt_dur(song.duration), "-:--".into());
-        sub(dur, 14.0)
+        sub(dur, 14.0).width(lw).align_x(Right)
     });
-    let length = length.map(|l| l.width(lw).align_x(Right));
     let row_open = with(App::open_row_menu, (key.into(), row));
     let more = hot.then(|| {
         let open = menu_below(row_open.clone(), 0.0, 8.0);
@@ -259,18 +246,13 @@ pub fn track<'a>(
         d.active && over && d.key == key && app.can_reorder_playlist(key) && !d.rows.contains(&row)
     });
     let (above, below) = drop_at.map_or((false, false), |d| (row < d.row, row > d.row));
-    let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
     let row_h = app.row_h() - either(above || below, 2.0, 0.0);
-    let body: El = match above || below {
-        true => down![0; mark(above), line.height(row_h), mark(below)].into(),
-        false => line.height(row_h).into(),
-    };
-    let line = hot_row(tag, alpha, body);
+    let body = drop_wrap(above, below, line.height(row_h));
+    let line = hot_row(tag, alpha, body).on_right_press(row_open);
     let line = match dragging {
         true => line.interaction(iced::mouse::Interaction::Grabbing),
         false => line,
     };
-    let line = line.on_right_press(row_open);
     let list = key.to_string();
     let pick = act(move |a| a.press_row(list.clone(), row, pressed_mods()));
     line.on_press(pick).on_double_click(play).into()
@@ -293,15 +275,9 @@ pub(crate) fn long_list<'a>(
     wrap(rows, Mode::Rows(first, overlays))
 }
 
-pub(super) fn hot_row<'a>(tag: String, alpha: f32, l: impl Into<El<'a>>) -> MouseArea<'a, Message> {
-    let mut style = container::Style::default().border(border::rounded(4));
-    style.background = (alpha > 0.0).then(|| tint(alpha).into());
-    track_hover(mouse_area(container(l).style(move |_| style)), tag)
-}
-
 pub fn song_rows<'a>(app: &'a App, songs: &'a [Song], columns: Columns) -> Column<'a, Message> {
     let rows = songs.iter().enumerate();
-    Column::with_children(rows.map(|(n, song)| track(app, song, (n, n + 1), &app.route, columns)))
+    column(rows.map(|(n, song)| track(app, song, (n, n + 1), &app.route, columns)))
 }
 
 pub(super) fn track_rows<'a>(app: &'a App, songs: &Rows<'a, Song>, columns: Columns) -> El<'a> {

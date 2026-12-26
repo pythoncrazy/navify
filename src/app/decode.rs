@@ -40,8 +40,6 @@ pub(super) fn decode(
     color: Option<Color>,
     file: &Path,
 ) -> Result<Decoded, String> {
-    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-    static SCALED: Mutex<Vec<(u64, image::Handle, usize)>> = Mutex::new(Vec::new());
     let paint = color.is_none() && size >= LARGE;
     let (size, aspect) = match crate::api::crop(id) {
         Some((tenths, _)) => (BANNER, Some(tenths / 10.0)),
@@ -57,19 +55,6 @@ pub(super) fn decode(
         && dims().is_some_and(|(w, h)| w > 0 && h > 0 && w <= fit && h <= fit)
     {
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
-    }
-    let shape = (size, aspect.map(f32::to_bits));
-    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((&raw[..], shape));
-    let map = SCALED.lock().expect("cover lock");
-    let cached = map.iter().find(|e| e.0 == hash).cloned();
-    drop(map);
-    if let Some((_, image, bytes)) = cached {
-        if let image::Handle::Bytes(_, scaled) = &image
-            && !file.exists()
-        {
-            let _ = config::write(file, scaled, false);
-        }
-        return Ok((color, image, bytes));
     }
     let decoded = reader().map_err(ImageError::IoError).and_then(|reader| {
         let mut decoder = reader.into_decoder()?;
@@ -100,8 +85,7 @@ pub(super) fn decode(
         img = imageops::crop_imm(&img, x, y, w, h).to_image();
     }
     let (mut w, mut h) = img.dimensions();
-    let large = w > size || h > size;
-    if large {
+    if w > size || h > size {
         (w, h) = fit_size(w, h, size);
         img = imageops::thumbnail(&img, w, h);
     }
@@ -109,11 +93,9 @@ pub(super) fn decode(
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
     let rgba = || image::Handle::from_rgba(w, h, img.into_raw());
-    let image = small.map_or_else(rgba, image::Handle::from_bytes);
-    if large && plain && size <= 300 {
-        let mut scaled = SCALED.lock().expect("cover lock");
-        scaled.truncate(3);
-        scaled.insert(0, (hash, image.clone(), bytes));
-    }
-    Ok((color, image, bytes))
+    Ok((
+        color,
+        small.map_or_else(rgba, image::Handle::from_bytes),
+        bytes,
+    ))
 }

@@ -10,7 +10,7 @@ use reqwest::{RequestBuilder, Response, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use json::{Group, StreamRow, check_status, rows};
+use json::{Group, check_status, rows};
 
 mod covers;
 mod edits;
@@ -152,9 +152,9 @@ async fn read_response(response: Response) -> Result<Value> {
     Ok(body)
 }
 
-async fn read_body<T>(res: Response, parse: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+async fn read_rows<T: Data>(res: Response, native: bool, path: &[&str]) -> List<T> {
     let body = res.bytes().await.map_err(net_err)?;
-    let result = parse(&body);
+    let result = json::with_native(native, || rows(&body, path));
     if body.len() > TRIM_AFTER_BYTES {
         drop(body);
         trim();
@@ -314,24 +314,20 @@ impl Session {
     }
 
     async fn act(&self, method: &str, query: Value) -> Result<()> {
-        self.get::<Value>(method, query, "").await.map(drop)
+        let url = self.api_url(method, &query)?;
+        self.call(method, url).await.map(drop)
     }
 
-    async fn list<T: StreamRow>(&self, m: &str, q: impl Into<Value>, p: &str) -> List<T> {
+    async fn list<T: Data>(&self, m: &str, q: impl Into<Value>, p: &str) -> List<T> {
         let (k, f) = p.split_once('/').expect("list path");
         let res = send(self.http.get(self.api_url(m, &q.into())?)).await?;
         if !res.status().is_success() {
-            let error = read_response(res).await;
-            return Err(error.expect_err("a failed status is an error"));
+            return Err(read_response(res).await.expect_err("failed status"));
         }
-        let native = self.server.native;
-        read_body(res, |body| {
-            json::with_native(native, || rows(body, &["subsonic-response", k, f]))
-        })
-        .await
+        read_rows(res, self.server.native, &["subsonic-response", k, f]).await
     }
 
-    async fn vec<T: StreamRow>(&self, m: &str, q: impl Into<Value>, p: &str) -> Result<Vec<T>> {
+    async fn vec<T: Data>(&self, m: &str, q: impl Into<Value>, p: &str) -> Result<Vec<T>> {
         Ok(self.list(m, q, p).await?.1)
     }
 
@@ -341,12 +337,12 @@ impl Session {
         Ok(flat.flatten().collect())
     }
 
-    async fn pair<T: Data, U: StreamRow>(&self, m: &str, id: &str, p: &str) -> Result<(T, Vec<U>)> {
+    async fn pair<T: Data, U: Data>(&self, m: &str, id: &str, p: &str) -> Result<(T, Vec<U>)> {
         let (meta, list) = self.list(m, json!({"id": id}), p).await?;
         Ok((json::with_native(self.server.native, || parse(meta))?, list))
     }
 
-    async fn nd<T: StreamRow>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {
+    async fn nd<T: Data>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {
         if matches!(path, "album" | "song" | "artist") {
             query["missing"] = false.into();
         }
@@ -372,7 +368,7 @@ impl Session {
         }
         ensure!(status.is_success(), http_err(status));
         Ok((
-            read_body(res, |body| rows(body, &[])).await?.1,
+            read_rows(res, true, &[]).await?.1,
             total.unwrap_or_default(),
         ))
     }

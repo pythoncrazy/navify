@@ -72,20 +72,19 @@ mod platform {
     }
 
     pub fn cursor(conn: &Connection) -> Vec<(&'static str, String)> {
-        let Some(mut values) = settings(conn, "org.gnome.desktop.interface") else {
+        let Some(mut vals) = settings(conn, "org.gnome.desktop.interface") else {
             return Vec::new();
         };
-        [
+        let keys = [
             ("XCURSOR_THEME", "cursor-theme"),
             ("XCURSOR_SIZE", "cursor-size"),
-        ]
-        .into_iter()
-        .filter_map(|(name, key)| {
-            let v = values.remove(key)?.0;
+        ];
+        let one = |(name, key)| {
+            let v = vals.remove(key)?.0;
             let s = v.as_str().map(String::from);
             Some((name, s.or_else(|| v.as_i64().map(|n| n.to_string()))?))
-        })
-        .collect()
+        };
+        keys.into_iter().filter_map(one).collect()
     }
 
     pub struct Hold(Connection, Path<'static>);

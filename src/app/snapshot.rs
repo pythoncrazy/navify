@@ -28,7 +28,8 @@ macro_rules! stored {
     };
 }
 
-pub(super) fn inflate_bytes(raw: &[u8], magic: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
+    let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
     let data = raw.strip_prefix(magic)?;
     let (exact, body) = match magic.is_empty() {
         true => (None, data),
@@ -43,16 +44,9 @@ pub(super) fn inflate_bytes(raw: &[u8], magic: &[u8]) -> Option<Vec<u8>> {
         .min(data.len().saturating_mul(16).max(4096))
         .min(MAX_INFLATE);
     let mut out = Vec::with_capacity(cap.saturating_add(1));
-    flate2::read::DeflateDecoder::new(body)
-        .take(MAX_INFLATE as u64 + 1)
-        .read_to_end(&mut out)
-        .ok()?;
+    let mut dec = flate2::read::DeflateDecoder::new(body).take(MAX_INFLATE as u64 + 1);
+    dec.read_to_end(&mut out).ok()?;
     (out.len() <= MAX_INFLATE && exact.is_none_or(|n| n == out.len())).then_some(out)
-}
-
-pub(super) fn inflate(name: &str, magic: &[u8]) -> Option<Vec<u8>> {
-    let raw = std::fs::read(crate::api::cache_dir(name)).ok()?;
-    inflate_bytes(&raw, magic)
 }
 
 pub(super) fn read_snapshot<T: Data>(name: &str, server: &str) -> Option<T> {
@@ -67,7 +61,7 @@ struct Table<K>(hashbrown::HashMap<K, u32>, Vec<K>);
 impl<K: Eq + std::hash::Hash + Copy> Table<K> {
     fn id(&mut self, key: K) -> u32 {
         *self.0.entry(key).or_insert_with(|| {
-            let id = u32::try_from(self.1.len()).expect("table fits in u32");
+            let id = row32(self.1.len());
             self.1.push(key);
             id
         })
@@ -96,7 +90,7 @@ impl BinOut {
     }
     fn str(&mut self, s: impl AsRef<str>) {
         let s = s.as_ref();
-        self.u32(u32::try_from(s.len()).expect("length fits in u32"));
+        self.u32(row32(s.len()));
         self.0.extend_from_slice(s.as_bytes());
     }
     fn strs(&mut self, items: &[&str]) {
@@ -106,7 +100,7 @@ impl BinOut {
         items.iter().for_each(|&s| self.u32(st.id(s)));
     }
     fn list<'a, T>(&mut self, items: &'a [T], mut write: impl FnMut(&mut Self, &'a T)) {
-        self.u32(u32::try_from(items.len()).expect("length fits in u32"));
+        self.u32(row32(items.len()));
         items.iter().for_each(|item| write(self, item));
     }
     fn artist<'a>(&mut self, st: &mut Table<&'a str>, a: &'a Artist) {
@@ -177,13 +171,6 @@ fn write_index<'a>(
     let mut body = BinOut(Vec::with_capacity((songs.len() + albums.len()) * 64));
     {
         let (mut st, mut lt) = (Table::default(), Table::<&'a [Artist]>::default());
-        let mut last = (std::ptr::null(), 0, 0);
-        let mut lid = |k: &'a [Artist]| {
-            if (k.as_ptr(), k.len()) != (last.0, last.1) {
-                last = (k.as_ptr(), k.len(), lt.id(k));
-            }
-            last.2
-        };
         body.list(artists, |b, a| b.artist(&mut st, a));
         body.list(albums, |b, a| {
             b.0.push(bits(&[a.starred, a.compilation]));
@@ -194,7 +181,7 @@ fn write_index<'a>(
             b.list(&a.release_types, BinOut::str);
             b.list(&a.genres, |b, g| b.str(&g.name));
             b.list(&a.labels, BinOut::str);
-            b.u32s(&[lid(&a.artists), lid(&a.album_artists)]);
+            b.u32s(&[lt.id(&a.artists), lt.id(&a.album_artists)]);
         });
         body.list(songs, |b, s| {
             let rgs = s.rg.get();
@@ -208,7 +195,7 @@ fn write_index<'a>(
             b.f32(s.duration);
             b.0.push(s.user_rating);
             b.strs(&[&s.starred_at, &s.url]);
-            b.u32(lid(&s.artists));
+            b.u32(lt.id(&s.artists));
             rgs.into_iter().flatten().for_each(|v| b.f32(v));
         });
         let mut lists = BinOut(Vec::new());

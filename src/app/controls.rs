@@ -91,42 +91,33 @@ impl App {
             let body = lines.join(crate::pages::DOT);
             #[cfg(target_os = "linux")]
             {
-                use dbus::{arg::PropMap, blocking::Connection};
-                static ID: AtomicU32 = AtomicU32::new(0);
-                const NAME: &str = "org.freedesktop.Notifications";
-                const PATH: &str = "/org/freedesktop/Notifications";
-                let conn = Connection::new_session().map_err(|e| e.to_string())?;
-                let p = conn.with_proxy(NAME, PATH, Duration::from_secs(5));
-                let (abilities,): (Vec<String>,) = p
-                    .method_call(NAME, "GetCapabilities", ())
-                    .map_err(|e| e.to_string())?;
-                let body = match abilities.iter().any(|name| name == "body-markup") {
-                    true => body
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;"),
-                    false => body,
+                let send = || -> Result<(), dbus::Error> {
+                    use dbus::{arg::PropMap, blocking::Connection};
+                    static ID: AtomicU32 = AtomicU32::new(0);
+                    const NAME: &str = "org.freedesktop.Notifications";
+                    const PATH: &str = "/org/freedesktop/Notifications";
+                    let conn = Connection::new_session()?;
+                    let p = conn.with_proxy(NAME, PATH, Duration::from_secs(5));
+                    let (caps,): (Vec<String>,) = p.method_call(NAME, "GetCapabilities", ())?;
+                    let body = match caps.iter().any(|name| name == "body-markup") {
+                        true => body
+                            .replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;"),
+                        false => body,
+                    };
+                    let mut hints = PropMap::new();
+                    if let Some(file) = cover.and_then(|(s, id)| disk_cover(&s, &id, SIZES[0])) {
+                        let path = file.to_string_lossy().into_owned();
+                        hints.insert("image-path".into(), crate::power::val(path));
+                    }
+                    let (t, b, e): (&str, &str, &[&str]) = (&song.title, &body, &[]);
+                    let args = ("Navify", ID.load(Relaxed), "navify", t, b, e, hints, -1i32);
+                    let (id,): (u32,) = p.method_call(NAME, "Notify", args)?;
+                    ID.store(id, Relaxed);
+                    Ok(())
                 };
-                let mut hints = PropMap::new();
-                if let Some(file) = cover.and_then(|(s, id)| disk_cover(&s, &id, SIZES[0])) {
-                    let path = file.to_string_lossy().into_owned();
-                    hints.insert("image-path".into(), crate::power::val(path));
-                }
-                let args = (
-                    "Navify",
-                    ID.load(Relaxed),
-                    "navify",
-                    &*song.title,
-                    &*body,
-                    &[] as &[&str],
-                    hints,
-                    -1i32,
-                );
-                let (id,): (u32,) = p
-                    .method_call(NAME, "Notify", args)
-                    .map_err(|e| e.to_string())?;
-                ID.store(id, Relaxed);
-                Ok::<_, String>(())
+                send().map_err(|e| e.to_string())
             }
             #[cfg(any(windows, target_os = "macos"))]
             {

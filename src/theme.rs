@@ -4,16 +4,14 @@ use hashbrown::{DefaultHashBuilder, HashMap};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
-use iced::widget::{Button, Container, Row, Space, Text, button, container, slider, text};
+use iced::widget::{Button, Container, Space, Text, button, container, row, slider, text};
 use iced::widget::{button::Status, text_input};
 use iced::{Background, Color, Element, Font, Length, Padding, Theme, border, color};
 
 use crate::app::Message;
 
 macro_rules! across {
-    ($gap:expr; $($child:expr),*) => {
-        iced::widget::row![$($child),*].spacing($gap).align_y(iced::Center)
-    };
+    ($gap:expr; $($c:expr),*) => { iced::widget::row![$($c),*].spacing($gap).align_y(iced::Center) };
 }
 macro_rules! down {
     ($gap:expr; $($child:expr),*) => { iced::widget::column![$($child),*].spacing($gap) };
@@ -133,10 +131,7 @@ fn level(color: Color, max_luma: f32, chroma: f32) -> Color {
         };
         with_lightness(bisect(16, (0.0, 1.0), |l| luma(with_lightness(l)) <= max_luma).0)
     };
-    LEVELS.with_borrow_mut(|(r, i)| {
-        r[*i] = (key, out);
-        *i = (*i + 1) % 16;
-    });
+    LEVELS.with_borrow_mut(|(r, i)| (r[*i], *i) = ((key, out), (*i + 1) % 16));
     out
 }
 
@@ -226,18 +221,12 @@ type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
 pub(crate) fn trim_shaped() {
-    SHAPED.with_borrow_mut(|(_, maps)| {
-        for map in maps {
-            map.clear();
-            map.shrink_to_fit();
-        }
-    });
+    SHAPED.with_borrow_mut(|(_, maps)| *maps = Default::default());
 }
 
 pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     if content.is_empty() {
-        thread_local!(static EMPTY: Rc<[Glyph]> = Rc::from([]));
-        return EMPTY.with(Rc::clone);
+        return Rc::default();
     }
     fn merge(iter: impl ExactSizeIterator<Item = (usize, f32)>) -> Rc<[Glyph]> {
         let (mut out, mut right) = (Vec::<Glyph>::with_capacity(iter.len()), 0.0);
@@ -399,10 +388,10 @@ pub fn accent(alpha: f32) -> impl Fn(&Theme, Status) -> button::Style {
 pub fn block<'a>(
     w: impl Into<Length>,
     h: impl Into<Length>,
-    color: Color,
-    radius: f32,
+    c: Color,
+    r: f32,
 ) -> Container<'a, Message> {
-    container(Space::new().width(w).height(h)).style(fill(color, radius))
+    container(Space::new().width(w).height(h)).style(fill(c, r))
 }
 
 pub fn press<'a>(
@@ -416,20 +405,20 @@ pub fn press<'a>(
 
 pub fn square<'a>(
     c: impl Into<El<'a>>,
-    size: f32,
+    sz: f32,
     s: impl Fn(&Theme, Status) -> button::Style + 'a,
     m: impl Into<Option<Message>>,
 ) -> Btn<'a> {
-    press(c, 0, s, m).width(size).height(size)
+    press(c, 0, s, m).width(sz).height(sz)
 }
 
 pub fn link_btn<'a>(content: impl Into<El<'a>>, color: Color, message: Message) -> Btn<'a> {
     press(content, 0, link(color), message)
 }
 
-pub fn underline<'a>(content: impl Into<El<'a>>, left: f32, width: f32, size: f32) -> El<'a> {
+pub fn underline<'a>(c: impl Into<El<'a>>, left: f32, w: impl Into<Length>, size: f32) -> El<'a> {
     let at = iced::padding::top((size * 1.12).round()).left(left);
-    iced::widget::hover(content, container(block(width, 1, TEXT, 0.0)).padding(at))
+    iced::widget::hover(c, container(block(w, 1, TEXT, 0.0)).padding(at))
 }
 
 pub fn ulink<'a>(
@@ -448,8 +437,8 @@ pub const PILL_X: f32 = 15.0;
 
 pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: impl Into<Option<Message>>) -> Btn<'a> {
     let style = |theme: &Theme, status| {
-        let edge = either(status == Status::Active, FIELD, TEXT);
         let mut style = link(TEXT)(theme, status);
+        let edge = either(status == Status::Active, FIELD, TEXT);
         style.border = border::rounded(500).color(edge).width(1);
         style
     };
@@ -469,7 +458,7 @@ pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
 }
 
 pub fn chips<'a>(chips: impl IntoIterator<Item = El<'a>>) -> Container<'a, Message> {
-    let chips = Row::with_children(chips).spacing(CHIP_GAP).wrap();
+    let chips = row(chips).spacing(CHIP_GAP).wrap();
     container(chips.vertical_spacing(CHIP_GAP))
 }
 

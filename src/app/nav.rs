@@ -68,10 +68,8 @@ impl App {
         }
         self.history.routes.truncate(self.history.at + 1);
         self.history.routes.push(route);
-        if self.history.routes.len() > MAX_HISTORY {
-            let extra = self.history.routes.len() - MAX_HISTORY;
-            self.history.routes.drain(..extra);
-        }
+        let extra = self.history.routes.len().saturating_sub(MAX_HISTORY);
+        self.history.routes.drain(..extra);
         self.history.at = self.history.routes.len() - 1;
         self.show()
     }
@@ -88,29 +86,26 @@ impl App {
         }
         let (offset, height) = self.scroll();
         if offset != self.at.get() && self.route != "lyrics" {
-            let scroll = (self.at.get(), height);
-            self.save_scroll(self.route.clone(), scroll);
+            self.save_scroll(self.route.clone(), (self.at.get(), height));
         }
-        if self.route.starts_with("search:") && !route.starts_with("search:") {
-            lyrics::clear_cache();
-        }
-        if !route.starts_with("search") && std::mem::take(&mut self.search.tab) != 0 {
+        if !route.starts_with("search") && take(&mut self.search.tab) != 0 {
             self.scrolls.remove(&self.route);
         }
         (self.route, self.search.page, self.search.songs) = (route.clone(), None, None);
-        (self.covers.wait, self.pages.seed) = (false, None);
+        (self.covers.wait, self.pages.seed, self.track_drag) = (false, None, None);
         if !self.covers.failed.is_empty() {
             self.covers.failed.clear();
             self.covers.shown.clear();
         }
         self.panel = either(self.panel == panel::ADD, 0, self.panel);
         self.selection.clear();
-        self.track_drag = None;
         self.hover
             .take_if(|h| !h.starts_with("lib") && h != "queue" && h != "search");
         (self.artist.popular_all, self.artist.chip) = (false, 0);
-        let disc = route.starts_with("discography:");
-        self.artist.order.get_mut().take_if(|_| !disc);
+        self.artist
+            .order
+            .get_mut()
+            .take_if(|_| !route.starts_with("discography:"));
         let query = route.strip_prefix("search:").unwrap_or("");
         if self.search.text.trim() != query {
             self.search.text = query.into();
@@ -119,7 +114,7 @@ impl App {
         let key = self.key_of(&route);
         self.pages.seed = self.seed(&key).map(|page| (key, page));
         self.lyric |= route == "lyrics";
-        let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |scroll| scroll.0));
+        let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |s| s.0));
         let (window, near) = (self.set_full(false), self.load_near());
         let sys =
             (route == "settings").then(|| Task::batch([scan_devices(), self.cache_size(None)]));
@@ -131,12 +126,8 @@ impl App {
         if self.scrolls.len() <= MAX_SCROLLS {
             return;
         }
-        let routes = &self.history.routes;
-        let active: HashSet<&str> = routes
-            .iter()
-            .map(String::as_str)
-            .chain([&*self.route])
-            .collect();
+        let routes = self.history.routes.iter().map(String::as_str);
+        let active: HashSet<&str> = routes.chain([&*self.route]).collect();
         self.scrolls.retain(|k, _| active.contains(k.as_str()));
         let mut extra = self.scrolls.len().saturating_sub(MAX_SCROLLS);
         self.scrolls.retain(|k, _| {
@@ -151,7 +142,7 @@ impl App {
         batch![self.load_near(), self.trim_later()]
     }
 
-    fn trim_later(&mut self) -> Effect {
+    pub(super) fn trim_later(&mut self) -> Effect {
         self.trim.is_none().then(|| {
             let trim = async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -165,9 +156,6 @@ impl App {
     pub(crate) fn show_tab(&mut self, n: usize) -> Task<Message> {
         if n != self.search.tab {
             self.pages.stop_words();
-            if self.search.tab == LYRICS_TAB {
-                lyrics::clear_cache();
-            }
         }
         (self.search.tab, self.selection) = (n, Selection::default());
         self.scrolls.remove(&self.route);

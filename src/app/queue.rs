@@ -41,8 +41,10 @@ pub struct Source {
 
 impl Source {
     pub(super) fn new(name: impl Into<String>, page: &str) -> Self {
-        let (name, page) = (name.into(), page.into());
-        Self { name, page }
+        Self {
+            name: name.into(),
+            page: page.into(),
+        }
     }
 }
 
@@ -149,27 +151,19 @@ impl Queue {
         at..at + added
     }
     pub(super) fn add(&mut self, songs: Vec<Song>, next: bool) {
-        let count = songs.len();
-        if self.is_empty() {
-            let new = self.insert(0, songs);
-            if let Some(order) = &mut self.shuffle {
-                order.splice(0..0, new.map(row32));
-            }
-            self.manual = count.saturating_sub(1);
-            return;
-        }
-        let manual = self.manual_count();
-        let place = self.index + 1 + either(next, 0, manual);
-        let at = match self.shuffle.is_some() {
-            true => either(next, self.real_at(self.index) + 1, self.len()),
-            false => place.min(self.len()),
+        let (count, empty, manual) = (songs.len(), self.is_empty(), self.manual_count());
+        let place = either(empty, 0, self.index + 1 + either(next, 0, manual));
+        let at = match (empty, self.shuffle.is_some()) {
+            (true, _) => 0,
+            (false, true) => either(next, self.real_at(self.index) + 1, self.len()),
+            (false, false) => place.min(self.len()),
         };
         let new = self.insert(at, songs);
         if let Some(order) = &mut self.shuffle {
             let place = place.min(order.len());
             order.splice(place..place, new.map(row32));
         }
-        self.manual = manual + count;
+        self.manual = either(empty, count.saturating_sub(1), manual + count);
     }
     pub(super) fn complete(&mut self, rest: Vec<Song>) {
         let (loaded, manual) = (self.base().len(), self.manual_count());
@@ -213,34 +207,26 @@ impl Queue {
     }
     pub(super) fn toggle_shuffle(&mut self) {
         let (current, manual) = (self.real_at(self.index), self.manual_count());
+        let start = self.index + 1;
         if let Some(order) = self.shuffle.take() {
             if manual == 0 {
                 self.index = current;
                 return;
             }
-            let start = self.index + 1;
-            let picked: Vec<usize> = order[start..start + manual]
-                .iter()
-                .map(|&r| r as usize)
-                .collect();
-            let before = picked.iter().filter(|&&p| p < current).count();
+            let picked = &order[start..start + manual];
+            let before = picked.iter().filter(|&&p| (p as usize) < current).count();
             let rows = self.order();
-            let saved: Vec<u32> = picked.iter().map(|&p| rows[p]).collect();
+            let saved: Vec<u32> = picked.iter().map(|&p| rows[p as usize]).collect();
             let mut mask = vec![false; rows.len()];
-            picked.iter().for_each(|&p| mask[p] = true);
-            let mut i = 0;
-            rows.retain(|_| {
-                let keep = !mask[i];
-                i += 1;
-                keep
-            });
+            picked.iter().for_each(|&p| mask[p as usize] = true);
+            let mut i = 0..;
+            rows.retain(|_| !mask[i.next().unwrap()]);
             let at = current - before;
             rows.splice(at + 1..at + 1, saved);
             self.index = at;
         } else if self.is_empty() {
             (self.shuffle, self.index) = (Some(Vec::new()), 0);
         } else {
-            let start = self.index + 1;
             let mut order = Vec::with_capacity(self.len());
             order.push(row32(current));
             order.extend((start..start + manual).map(row32));
@@ -248,24 +234,6 @@ impl Queue {
             order.extend((0..self.index).chain(start + manual..self.len()).map(row32));
             fastrand::shuffle(&mut order[tail..]);
             (self.shuffle, self.index) = (Some(order), 0);
-        }
-    }
-    pub(super) fn move_song(&mut self, from: usize, to: usize) {
-        let manual = self.manual_count();
-        let split = self.index + 1 + manual;
-        match (from < split, to < split) {
-            (true, false) => self.manual = manual - 1,
-            (false, true) => self.manual = manual + 1,
-            _ => {}
-        }
-        let order = match &mut self.shuffle {
-            Some(order) => order,
-            None => self.order(),
-        };
-        let rows = &mut order[from.min(to)..=from.max(to)];
-        match from < to {
-            true => rows.rotate_left(1),
-            false => rows.rotate_right(1),
         }
     }
     pub(crate) fn is_row(&self, rows: &Rows<'_, Song>, n: usize) -> bool {
@@ -382,24 +350,36 @@ impl App {
         let (from, to) = self.queue_drag.take()?;
         let ok = from != to && from.min(to) > self.queue.index && from.max(to) < self.queue.len();
         ok.then_some(())?;
-        self.queue.move_song(from, to);
+        let manual = self.queue.manual_count();
+        let split = self.queue.index + 1 + manual;
+        match (from < split, to < split) {
+            (true, false) => self.queue.manual = manual - 1,
+            (false, true) => self.queue.manual = manual + 1,
+            _ => {}
+        }
+        let order = match &mut self.queue.shuffle {
+            Some(order) => order,
+            None => self.queue.order(),
+        };
+        let rows = &mut order[from.min(to)..=from.max(to)];
+        match from < to {
+            true => rows.rotate_left(1),
+            false => rows.rotate_right(1),
+        }
         self.queue_edited()
     }
 
     pub fn clear_upcoming(&mut self) -> Effect {
         let manual = self.queue.manual_count();
         if manual > 0 {
-            for _ in 0..manual {
-                self.queue.remove(self.queue.index + 1);
-            }
-            self.queue_drag = None;
-            return self.queue_edited();
+            (0..manual).for_each(|_| self.queue.remove(self.queue.index + 1));
+        } else {
+            let song = self.current_song()?.clone();
+            let shuffle = self.queue.shuffle.as_ref().map(|_| vec![0]);
+            (self.queue, self.queue_rest) = (Queue::from(vec![song]), None);
+            self.queue.shuffle = shuffle;
         }
-        let song = self.current_song()?.clone();
-        let shuffle = self.queue.shuffle.as_ref().map(|_| vec![0]);
-        self.queue = Queue::from(vec![song]);
-        self.queue.shuffle = shuffle;
-        (self.queue_rest, self.queue_drag) = (None, None);
+        self.queue_drag = None;
         self.queue_edited()
     }
 
@@ -433,9 +413,11 @@ impl App {
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
-        let id = self.session.as_ref().map(|s| s.server.id.clone());
-        let lock = self.saving.locks.entry(id.unwrap_or_default()).or_default();
-        lock.clone()
+        let id = self
+            .session
+            .as_ref()
+            .map_or_else(String::new, |s| s.server.id.clone());
+        self.saving.locks.entry(id).or_default().clone()
     }
 
     pub(super) fn save_queue(&mut self) -> Effect {

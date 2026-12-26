@@ -1,9 +1,7 @@
 use crate::core::renderer::Quad;
 use crate::core::{Background, Rectangle};
-use crate::graphics::damage;
-use crate::graphics::layer;
 use crate::graphics::text::Text;
-use crate::graphics::{self, Image};
+use crate::graphics::{self, Image, damage, layer};
 
 pub type Stack = layer::Stack<Layer>;
 
@@ -16,97 +14,94 @@ pub struct Layer {
 }
 
 impl Layer {
-    pub fn damage(previous: &Self, current: &Self) -> Vec<Rectangle> {
-        if previous.bounds != current.bounds {
-            return vec![previous.bounds, current.bounds];
+    pub fn damage(old: &Self, new: &Self) -> Vec<Rectangle> {
+        if old.bounds != new.bounds {
+            return vec![old.bounds, new.bounds];
         }
-
-        let quads = damage::list(
-            &previous.quads,
-            &current.quads,
-            |(quad, _)| {
-                quad.bounds
-                    .expand(1.0)
-                    .intersection(&current.bounds)
-                    .into_iter()
-                    .collect()
-            },
-            PartialEq::eq,
-        );
-
-        let text = damage::list(
-            &previous.text,
-            &current.text,
-            |text| crate::text::ink(text).into_iter().collect(),
-            Text::eq,
-        );
-
-        let images = damage::list(
-            &previous.images,
-            &current.images,
-            |image| {
-                image
-                    .bounds()
-                    .expand(1.0)
-                    .intersection(&current.bounds)
-                    .into_iter()
-                    .collect()
-            },
-            Image::eq,
-        );
-
-        [quads, text, images].concat()
+        let clip = |b: Rectangle| {
+            b.expand(1.0)
+                .intersection(&new.bounds)
+                .into_iter()
+                .collect()
+        };
+        [
+            damage::list(
+                &old.quads,
+                &new.quads,
+                |(q, _)| clip(q.bounds),
+                PartialEq::eq,
+            ),
+            damage::list(
+                &old.text,
+                &new.text,
+                |t| crate::text::ink(t).into_iter().collect(),
+                Text::eq,
+            ),
+            damage::list(&old.images, &new.images, |i| clip(i.bounds()), Image::eq),
+        ]
+        .concat()
     }
 
-    // Each damage area has the index of the first new layer that is drawn
-    // over it.
-    pub fn changes(previous: &[Self], current: &[Self]) -> Vec<(Rectangle, usize)> {
-        let pairs = previous.iter().zip(current);
-        let head = pairs.take_while(|(old, new)| old.bounds == new.bounds).count();
-        let tail = previous.len().min(current.len()) - head;
-        let [(old, old_end), (new, new_end)] =
-            [previous, current].map(|layers| layers.split_at(layers.len() - tail));
-        let ends = old_end.iter().zip(new_end).zip(new.len() + 1..);
-        let pairs = old.iter().zip(new).take(head).zip(1..).chain(ends);
-        let damage = pairs.flat_map(|((old, new), above)| {
-            Self::damage(old, new).into_iter().map(move |area| (area, above))
-        });
-        let gone = old[head..].iter().map(|layer| (layer.bounds, current.len()));
-        let added = new[head..].iter().zip(head + 1..);
-        let added = added.map(|(layer, above)| (layer.bounds, above));
-        damage.chain(gone).chain(added).collect()
+    pub fn changes(old: &[Self], new: &[Self]) -> Vec<(Rectangle, usize)> {
+        let head = old
+            .iter()
+            .zip(new)
+            .take_while(|(a, b)| a.bounds == b.bounds)
+            .count();
+        let tail = old.len().min(new.len()) - head;
+        let [(o, o_end), (n, n_end)] = [old, new].map(|ls| ls.split_at(ls.len() - tail));
+        let ends = o_end.iter().zip(n_end).zip(n.len() + 1..);
+        let dmg = o
+            .iter()
+            .zip(n)
+            .take(head)
+            .zip(1..)
+            .chain(ends)
+            .flat_map(|((a, b), above)| {
+                Self::damage(a, b)
+                    .into_iter()
+                    .map(move |area| (area, above))
+            });
+        let gone = o[head..].iter().map(|l| (l.bounds, new.len()));
+        let added = n[head..]
+            .iter()
+            .zip(head + 1..)
+            .map(|(l, above)| (l.bounds, above));
+        dmg.chain(gone).chain(added).collect()
     }
 
-    // An opaque flat quad of a layer above hides the pixels under it, and
-    // these pixels did not change when the quad and the layers above it did
-    // not change. The area is cut where such a quad goes across it.
     pub fn hidden(mut area: Rectangle, above: &[Self], scale: f32) -> Option<Rectangle> {
+        let cut = |from: f32, to: f32, s: f32, e: f32| match () {
+            _ if s <= from && e > from => (e.min(to), to),
+            _ if s < to && e >= to => (from, s.max(from)),
+            _ => (from, to),
+        };
         for layer in above {
             let bounds = crate::engine::round(layer.bounds * scale);
-            let covers = layer.quads.iter().filter_map(|(quad, background)| {
-                let opaque = matches!(background, Background::Color(color) if color.a == 1.0);
-                let flat = quad.border.width == 0.0 && quad.border.radius == 0.0.into();
-                let full = quad.bounds * scale;
-                let [x, y] = [full.x, full.y].map(f32::ceil);
-                let [right, bottom] = [full.x + full.width, full.y + full.height].map(f32::floor);
-                let whole = Rectangle::new((x, y).into(), (right - x, bottom - y).into());
-                (opaque && flat).then_some(whole)?.intersection(&bounds)
-            });
-            for cover in covers {
-                let [(x, right), (y, bottom)] = [(area.x, area.x + area.width), (area.y, area.y + area.height)];
-                let wide = cover.x <= x && cover.x + cover.width >= right;
-                let tall = cover.y <= y && cover.y + cover.height >= bottom;
-                let cut = |from: f32, to: f32, start: f32, end: f32| match () {
-                    _ if start <= from && end > from => (end.min(to), to),
-                    _ if start < to && end >= to => (from, start.max(from)),
-                    _ => (from, to),
+            for (q, bg) in &layer.quads {
+                let opaque = matches!(bg, Background::Color(c) if c.a == 1.0);
+                let flat = q.border.width == 0.0 && q.border.radius == 0.0.into();
+                let Some(c) = (opaque && flat)
+                    .then(|| crate::engine::edges(q.bounds * scale, f32::ceil, f32::floor))
+                    .and_then(|r| r.intersection(&bounds))
+                else {
+                    continue;
                 };
-                let (y, bottom) = if wide { cut(y, bottom, cover.y, cover.y + cover.height) } else { (y, bottom) };
-                let (x, right) = if tall { cut(x, right, cover.x, cover.x + cover.width) } else { (x, right) };
-                area = Rectangle::new((x, y).into(), (right - x, bottom - y).into());
-                if area.width <= 0.0 || area.height <= 0.0 {
+                let (x, r, y, b) = (area.x, area.x + area.width, area.y, area.y + area.height);
+                let (ny, nb) = if c.x <= x && c.x + c.width >= r {
+                    cut(y, b, c.y, c.y + c.height)
+                } else {
+                    (y, b)
+                };
+                let (nx, nr) = if c.y <= y && c.y + c.height >= b {
+                    cut(x, r, c.x, c.x + c.width)
+                } else {
+                    (x, r)
+                };
+                if nr <= nx || nb <= ny {
                     return None;
                 }
+                area = Rectangle::new((nx, ny).into(), (nr - nx, nb - ny).into());
             }
         }
         Some(area)
@@ -114,12 +109,11 @@ impl Layer {
 
     fn order(&self) -> impl DoubleEndedIterator<Item = usize> {
         [
-            !self.quads.is_empty(),
-            !self.images.is_empty(),
-            !self.text.is_empty(),
+            (!self.quads.is_empty(), 1),
+            (!self.images.is_empty(), 3),
+            (!self.text.is_empty(), 4),
         ]
         .into_iter()
-        .zip([1, 3, 4])
         .filter_map(|(used, k)| used.then_some(k))
     }
 }
@@ -155,7 +149,6 @@ impl graphics::Layer for Layer {
 
     fn reset(&mut self) {
         self.bounds = Rectangle::INFINITE;
-
         self.quads.clear();
         self.text.clear();
         self.images.clear();

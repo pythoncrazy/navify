@@ -18,21 +18,21 @@ use crate::graphics::{Text, Viewport, compositor};
 
 #[derive(Debug)]
 pub struct Renderer {
-    default_font: Font,
-    default_text_size: Pixels,
+    font: Font,
+    text_size: Pixels,
     layers: layer::Stack,
-    text_pipeline: crate::text::Pipeline,
-    raster_pipeline: crate::raster::Pipeline,
+    text: crate::text::Pipeline,
+    raster: crate::raster::Pipeline,
 }
 
 impl Renderer {
-    pub fn new(default_font: Font, default_text_size: Pixels) -> Self {
+    pub fn new(font: Font, text_size: Pixels) -> Self {
         Self {
-            default_font,
-            default_text_size,
+            font,
+            text_size,
             layers: layer::Stack::new(),
-            text_pipeline: crate::text::Pipeline::default(),
-            raster_pipeline: crate::raster::Pipeline::default(),
+            text: crate::text::Pipeline::default(),
+            raster: crate::raster::Pipeline::default(),
         }
     }
 
@@ -46,53 +46,75 @@ impl Renderer {
         pixels: &mut tiny_skia::PixmapMut<'_>,
         viewport: &Viewport,
         damage: &[Rectangle],
-        background_color: Color,
+        bg: Color,
         fast: bool,
     ) -> bool {
-        let scale_factor = viewport.scale_factor();
-        let scale = Transformation::scale(scale_factor);
+        let sf = viewport.scale_factor();
+        let scale = Transformation::scale(sf);
         self.layers.flush();
 
         let half = (pixels.width() * pixels.height()) as f32 / 2.0;
         let around = damage.iter().copied().reduce(|a, b| a.union(&b));
-        let damage = match damage.iter().map(Rectangle::area).sum::<f32>() > half {
-            true => around.as_slice(),
-            false => damage,
+        let damage = if damage.iter().map(Rectangle::area).sum::<f32>() > half {
+            around.as_slice()
+        } else {
+            damage
         };
-        let images = self.layers.iter().flat_map(|layer| &layer.images);
-        self.raster_pipeline.trim_offscreen(images, fast);
+        self.raster
+            .trim_offscreen(self.layers.iter().flat_map(|l| &l.images), fast);
         let mut draft = false;
-        for &damage in damage {
-            // The top opaque quad that covers the area hides all that is below it.
-            let hidden = self.layers.as_slice().iter().enumerate().rev().find_map(|(n, layer)| {
-                let inside = damage.is_within(&engine::round(layer.bounds * scale_factor));
-                let covers = |(quad, color): &_| engine::covers(quad, color, scale, damage);
-                inside.then(|| layer.quads.iter().rposition(covers)).flatten().map(|q| (n, q))
-            });
+        for &dmg in damage {
+            let hidden = self
+                .layers
+                .as_slice()
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(n, l)| {
+                    let ok = dmg.is_within(&engine::round(l.bounds * sf));
+                    ok.then(|| {
+                        l.quads
+                            .iter()
+                            .rposition(|(q, c)| engine::covers(q, c, scale, dmg))
+                    })
+                    .flatten()
+                    .map(|q| (n, q))
+                });
             if hidden.is_none() {
-                engine::fill(pixels, damage, engine::into_color(background_color));
+                engine::paint_rect(pixels, dmg, engine::into_color(bg), false);
             }
             let (first_layer, first_quad) = hidden.unwrap_or_default();
             for (n, layer) in self.layers.iter().enumerate().skip(first_layer) {
-                let bounds = engine::round(layer.bounds * scale_factor);
-                let Some(clip) = bounds.intersection(&damage) else {
+                let Some(clip) = engine::round(layer.bounds * sf).intersection(&dmg) else {
                     continue;
                 };
                 let first = if n == first_layer { first_quad } else { 0 };
-                for (quad, background) in &layer.quads[first..] {
-                    engine::draw_quad(quad, background, scale, pixels, clip);
+                for (q, c) in &layer.quads[first..] {
+                    engine::draw_quad(q, c, scale, pixels, clip);
                 }
-                for image in &layer.images {
-                    draft |= self.raster_pipeline.draw(image, scale, pixels, clip, fast);
+                for img in &layer.images {
+                    draft |= self.raster.draw(img, scale, pixels, clip, fast);
                 }
-                for text in &layer.text {
-                    self.text_pipeline.draw(text, scale, pixels, clip);
+                for txt in &layer.text {
+                    self.text.draw(txt, scale, pixels, clip);
                 }
             }
         }
-        self.text_pipeline.trim_cache();
-        self.raster_pipeline.trim_frame();
+        self.text.trim_cache();
+        self.raster.trim_frame();
         draft
+    }
+
+    pub(crate) fn screenshot(&mut self, viewport: &Viewport, bg: Color) -> Vec<u8> {
+        let s = viewport.physical_size();
+        let Some(mut pixels) = tiny_skia::Pixmap::new(s.width, s.height) else {
+            return Vec::new();
+        };
+        let whole = Rectangle::with_size(Size::new(s.width as f32, s.height as f32));
+        let _ = self.draw(&mut pixels.as_mut(), viewport, &[whole], bg, false);
+        let mut rgba = pixels.take();
+        rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        rgba
     }
 }
 
@@ -114,8 +136,8 @@ impl core::Renderer for Renderer {
     }
 
     fn fill_quad(&mut self, mut quad: renderer::Quad, background: impl Into<Background>) {
-        let (layer, transformation) = self.layers.current_mut();
-        quad.bounds = quad.bounds * transformation;
+        let (layer, tf) = self.layers.current_mut();
+        quad.bounds = quad.bounds * tf;
         layer.quads.push((quad, background.into()));
     }
 
@@ -128,7 +150,7 @@ impl core::Renderer for Renderer {
         handle: &core::image::Handle,
         callback: impl FnOnce(Result<core::image::Allocation, core::image::Error>) + Send + 'static,
     ) {
-        callback(self.raster_pipeline.load(handle));
+        callback(self.raster.load(handle));
     }
 }
 
@@ -147,23 +169,23 @@ impl core::text::Renderer for Renderer {
     const SCROLL_RIGHT_ICON: char = '\u{e805}';
 
     fn default_font(&self) -> Self::Font {
-        self.default_font
+        self.font
     }
 
     fn default_size(&self) -> Pixels {
-        self.default_text_size
+        self.text_size
     }
 
     fn fill_paragraph(
         &mut self,
-        text: &Self::Paragraph,
+        p: &Paragraph,
         position: Point,
         color: Color,
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
         layer.text.push(Text::Paragraph {
-            paragraph: text.downgrade(),
+            paragraph: p.downgrade(),
             position,
             color,
             clip_bounds,
@@ -171,16 +193,10 @@ impl core::text::Renderer for Renderer {
         });
     }
 
-    fn fill_editor(
-        &mut self,
-        editor: &Self::Editor,
-        position: Point,
-        color: Color,
-        clip_bounds: Rectangle,
-    ) {
+    fn fill_editor(&mut self, e: &Editor, position: Point, color: Color, clip_bounds: Rectangle) {
         let (layer, transformation) = self.layers.current_mut();
         layer.text.push(Text::Editor {
-            editor: editor.downgrade(),
+            editor: e.downgrade(),
             position,
             color,
             clip_bounds,
@@ -188,25 +204,20 @@ impl core::text::Renderer for Renderer {
         });
     }
 
-    fn fill_text(
-        &mut self,
-        text: core::Text,
-        position: Point,
-        color: Color,
-        clip_bounds: Rectangle,
-    ) {
-        let (layer, transformation) = self.layers.current_mut();
+    fn fill_text(&mut self, t: core::Text, pos: Point, color: Color, clip: Rectangle) {
+        let (layer, tf) = self.layers.current_mut();
+        let s = tf.scale_factor();
         layer.text.push(Text::Cached {
-            content: text.content,
-            bounds: Rectangle::new(position, text.bounds) * transformation,
+            content: t.content,
+            bounds: Rectangle::new(pos, t.bounds) * tf,
             color,
-            size: text.size * transformation.scale_factor(),
-            line_height: text.line_height.to_absolute(text.size) * transformation.scale_factor(),
-            font: text.font,
-            align_x: text.align_x,
-            align_y: text.align_y,
-            shaping: text.shaping,
-            clip_bounds: clip_bounds * transformation,
+            size: t.size * s,
+            line_height: t.line_height.to_absolute(t.size) * s,
+            font: t.font,
+            align_x: t.align_x,
+            align_y: t.align_y,
+            shaping: t.shaping,
+            clip_bounds: clip * tf,
         });
     }
 }
@@ -218,22 +229,22 @@ impl core::image::Renderer for Renderer {
         &self,
         handle: &Self::Handle,
     ) -> Result<core::image::Allocation, core::image::Error> {
-        self.raster_pipeline.load(handle)
+        self.raster.load(handle)
     }
 
-    fn measure_image(&self, handle: &Self::Handle) -> Option<crate::core::Size<u32>> {
-        self.raster_pipeline.dimensions(handle).ok()
+    fn measure_image(&self, handle: &Self::Handle) -> Option<Size<u32>> {
+        self.raster.dimensions(handle).ok()
     }
 
     fn draw_image(&mut self, image: core::Image, bounds: Rectangle, clip_bounds: Rectangle) {
-        let (layer, transformation) = self.layers.current_mut();
+        let (layer, tf) = self.layers.current_mut();
         layer.images.push(graphics::Image::Raster {
             image: core::Image {
-                border_radius: image.border_radius * transformation.scale_factor(),
+                border_radius: image.border_radius * tf.scale_factor(),
                 ..image
             },
-            bounds: bounds * transformation,
-            clip_bounds: clip_bounds * transformation,
+            bounds: bounds * tf,
+            clip_bounds: clip_bounds * tf,
         });
     }
 }
@@ -243,27 +254,17 @@ impl compositor::Default for Renderer {
 }
 
 impl renderer::Headless for Renderer {
-    async fn new(
-        default_font: Font,
-        default_text_size: Pixels,
-        backend: Option<&str>,
-    ) -> Option<Self> {
+    async fn new(font: Font, size: Pixels, backend: Option<&str>) -> Option<Self> {
         backend
-            .is_none_or(|backend| ["tiny-skia", "tiny_skia"].contains(&backend))
-            .then(|| Self::new(default_font, default_text_size))
+            .is_none_or(|b| matches!(b, "tiny-skia" | "tiny_skia"))
+            .then(|| Self::new(font, size))
     }
 
     fn name(&self) -> String {
         "tiny-skia".to_owned()
     }
 
-    fn screenshot(
-        &mut self,
-        size: Size<u32>,
-        scale_factor: f32,
-        background_color: Color,
-    ) -> Vec<u8> {
-        let viewport = Viewport::with_physical_size(size, scale_factor);
-        window::compositor::screenshot(self, &viewport, background_color)
+    fn screenshot(&mut self, size: Size<u32>, sf: f32, bg: Color) -> Vec<u8> {
+        self.screenshot(&Viewport::with_physical_size(size, sf), bg)
     }
 }
