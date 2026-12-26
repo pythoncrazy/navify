@@ -31,9 +31,13 @@ impl History {
     }
 
     pub(super) fn remove(&mut self, route: &str) {
-        let forward = self.routes.split_off(self.at + 1);
+        let split = self.at.saturating_add(1).min(self.routes.len());
+        let forward = self.routes.split_off(split);
         self.routes.retain(|shown| shown != route);
         self.routes.dedup();
+        if self.routes.is_empty() {
+            self.routes.push("home".into());
+        }
         self.at = self.routes.len() - 1;
         self.routes
             .extend(forward.into_iter().filter(|r| r != route));

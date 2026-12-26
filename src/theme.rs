@@ -300,6 +300,7 @@ fn wrap_count(words: impl Iterator<Item = (f32, f32)>, width: f32) -> usize {
 }
 
 pub fn balance(content: &str, max_width: f32, size: f32, weight: Weight) -> f32 {
+    let max_width = max_width.max(0.0);
     let glyphs = glyphs(content, size, weight);
     let total = glyphs.last().map_or(0.0, |g| g.0);
     if total <= max_width && !content.ends_with(char::is_whitespace) {
@@ -323,6 +324,7 @@ pub fn wrapped_lines(content: &str, max_width: f32, size: f32, weight: Weight) -
 
 pub fn ell_fit<'a>(s: impl Into<Cow<'a, str>>, max: f32, size: f32, w: Weight) -> (Text<'a>, f32) {
     const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+    let max = max.max(0.0);
     let mut content = s.into();
     if content.contains(BREAKS) {
         content = content.replace(BREAKS, " ").into();

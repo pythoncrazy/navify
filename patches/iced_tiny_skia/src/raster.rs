@@ -486,11 +486,11 @@ fn blit_scaled(
     let (right, bottom) = (clip.x + clip.width, clip.y + clip.height);
     let (x0, x1) = (
         tx.max(0).max(clip.x as i32),
-        (tx + tw).min(w).min(right as i32),
+        tx.saturating_add(tw).min(w).min(right as i32),
     );
     let (y0, y1) = (
         ty.max(0).max(clip.y as i32),
-        (ty + th).min(h).min(bottom as i32),
+        ty.saturating_add(th).min(h).min(bottom as i32),
     );
     if x0 >= x1 || y0 >= y1 {
         return;
@@ -500,8 +500,8 @@ fn blit_scaled(
     let dst = pixels.data_mut().as_chunks_mut::<4>().0;
     let step_x = ((sw as u64) << 16) / tw as u64;
     let step_y = ((sh as u64) << 16) / th as u64;
-    let start_x = ((x0 - tx) as u64) * step_x + (step_x >> 1);
-    let mut sy_acc = ((y0 - ty) as u64) * step_y + (step_y >> 1);
+    let start_x = u64::from(x0.abs_diff(tx)) * step_x + (step_x >> 1);
+    let mut sy_acc = u64::from(y0.abs_diff(ty)) * step_y + (step_y >> 1);
     let max_x = sw - 1;
     let max_y = sh - 1;
     let lanes = |value: u32, by: u32| (value >> by) & 0x00ff_00ff;

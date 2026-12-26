@@ -455,3 +455,56 @@ fn settings_check_and_window_resize_enforce_finite_window_bounds() {
     assert!(a.cfg.settings.check().is_ok());
     assert!(a.cfg.settings.window.0 <= 16384.0);
 }
+
+#[test]
+fn history_remove_and_missing_editor_and_tiny_widths_do_not_panic() {
+    let mut h = History::default();
+    h.remove("playlist:1");
+    assert_eq!(h.routes, ["home"]);
+    assert_eq!(h.at, 0);
+
+    let mut h = History::new("playlist:1");
+    h.remove("playlist:1");
+    assert_eq!(h.routes, ["home"]);
+    assert_eq!(h.at, 0);
+
+    let mut h = History {
+        routes: vec!["playlist:1".into(), "album:2".into()],
+        at: 0,
+    };
+    h.remove("playlist:1");
+    assert_eq!(h.routes, ["home", "album:2"]);
+    assert_eq!(h.at, 0);
+
+    let (_, w) = theme::ell_fit("Hello world", -50.0, 14.0, Medium);
+    assert!(w >= 0.0, "negative ell_fit width: {w}");
+
+    let mut a = test_app();
+    a.cfg.settings.window = (20.0, 20.0);
+    a.form.description = None;
+    for kind in [
+        modal::EDIT,
+        modal::QUICK,
+        modal::SHORTCUTS,
+        modal::ARTIST,
+        modal::SONG,
+        modal::DELETE,
+        99,
+    ] {
+        let _ = ui((20.0, 20.0), dialog::modal(&a, "p1", kind));
+    }
+
+    let _ = later(f32::NAN, Message::Noop);
+    let _ = later(f32::INFINITY, Message::Noop);
+    let _ = later(-5.0, Message::Noop);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(rx);
+    a.power = Some(tx);
+    a.playing = true;
+    a.cfg.settings.awake = true;
+    a.awake = false;
+    let _ = a.update(Message::Noop);
+    assert!(a.power.is_none());
+    assert!(a.awake);
+}

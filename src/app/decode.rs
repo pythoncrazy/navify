@@ -51,7 +51,11 @@ pub(super) fn decode(
     let reader = || ImageReader::new(Cursor::new(&raw[..])).with_guessed_format();
     let (png, fit) = (raw.starts_with(b"\x89PNG"), size.max(crate::api::THUMB));
     let dims = || reader().ok()?.into_dimensions().ok();
-    if plain && !paint && !png && dims().is_some_and(|(w, h)| w <= fit && h <= fit) {
+    if plain
+        && !paint
+        && !png
+        && dims().is_some_and(|(w, h)| w > 0 && h > 0 && w <= fit && h <= fit)
+    {
         return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
     }
     let shape = (size, aspect.map(f32::to_bits));
@@ -75,6 +79,9 @@ pub(super) fn decode(
         Ok(img)
     });
     let img = decoded.map_err(|e| e.to_string())?;
+    if img.width() == 0 || img.height() == 0 {
+        return Err("The image is empty.".into());
+    }
     if plain && img.width() <= size && img.height() <= size {
         let acc = || {
             let rgb = img.as_rgb8();
@@ -87,8 +94,8 @@ pub(super) fn decode(
     }
     let mut img = img.into_rgba8();
     if let Some(aspect) = aspect {
-        let h = ((img.width() as f32 / aspect) as u32).clamp(1, img.height().max(1));
-        let w = ((h as f32 * aspect) as u32).clamp(1, img.width().max(1));
+        let h = ((img.width() as f32 / aspect) as u32).clamp(1, img.height());
+        let w = ((h as f32 * aspect) as u32).clamp(1, img.width());
         let (x, y) = ((img.width() - w) / 2, (img.height() - h) * 3 / 10);
         img = imageops::crop_imm(&img, x, y, w, h).to_image();
     }

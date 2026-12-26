@@ -138,6 +138,6 @@ pub fn spawn(tx: tokio::sync::mpsc::UnboundedSender<Message>) -> mpsc::Sender<bo
         }
     };
     let thread = std::thread::Builder::new().name("power".into());
-    thread.spawn(run).expect("the system starts a thread");
+    let _ = thread.spawn(run);
     switch
 }

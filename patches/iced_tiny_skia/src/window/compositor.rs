@@ -50,7 +50,7 @@ pub struct Compositor {
 }
 
 pub struct Surface {
-    window: softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>,
+    window: Option<softbuffer::Surface<Box<dyn compositor::Display>, Box<dyn compositor::Window>>>,
     frames: VecDeque<(Color, f32, Arc<[Layer]>)>,
     max_age: u8,
     x11: bool,
@@ -72,7 +72,7 @@ impl crate::graphics::Compositor for Compositor {
         match backend {
             None | Some("tiny-skia") | Some("tiny_skia") => {
                 let context = softbuffer::Context::new(Box::new(display) as _)
-                    .expect("Create softbuffer context");
+                    .map_err(|e| Error::BackendError(e.to_string()))?;
                 Ok(Self { context, settings })
             }
             Some(backend) => Err(Error::GraphicsAdapterNotFound {
@@ -97,8 +97,7 @@ impl crate::graphics::Compositor for Compositor {
         let x11 = window.window_handle().is_ok_and(|handle| {
             matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
         });
-        let window = softbuffer::Surface::new(&self.context, Box::new(window) as _)
-            .expect("Create softbuffer surface for window");
+        let window = softbuffer::Surface::new(&self.context, Box::new(window) as _).ok();
 
         let mut surface = Surface {
             window,
@@ -117,20 +116,25 @@ impl crate::graphics::Compositor for Compositor {
     }
 
     fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
+        let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+            surface.size = (0, 0);
+            surface.frames.clear();
+            return;
+        };
         if surface.size == (width, height) {
             return;
         }
         surface.resize.on_resize(Instant::now());
-        surface.size = (width, height);
-        surface
-            .window
-            .resize(
-                NonZeroU32::new(width).expect("Non-zero width"),
-                NonZeroU32::new(height).expect("Non-zero height"),
-            )
-            .expect("Resize surface");
-
         surface.frames.clear();
+        let Some(window) = &mut surface.window else {
+            surface.size = (0, 0);
+            return;
+        };
+        surface.size = if window.resize(w, h).is_ok() {
+            (width, height)
+        } else {
+            (0, 0)
+        };
     }
 
     fn information(&self) -> Information {
@@ -149,16 +153,35 @@ impl crate::graphics::Compositor for Compositor {
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
         let physical_size = viewport.physical_size();
+        if physical_size.width == 0 || physical_size.height == 0 {
+            return Ok(());
+        }
 
         let (fast, invalidate) = surface.resize.begin_present(Instant::now());
         if invalidate {
             surface.frames.clear();
         }
 
-        let mut buffer = surface
-            .window
-            .buffer_mut()
-            .map_err(|_| compositor::SurfaceError::Lost)?;
+        let Some(window) = &mut surface.window else {
+            surface.size = (0, 0);
+            surface.frames.clear();
+            return Err(compositor::SurfaceError::Lost);
+        };
+        let mut buffer = match window.buffer_mut() {
+            Ok(buffer) => buffer,
+            Err(_) => {
+                surface.size = (0, 0);
+                surface.frames.clear();
+                return Err(compositor::SurfaceError::Lost);
+            }
+        };
+        if (buffer.width().get(), buffer.height().get())
+            != (physical_size.width, physical_size.height)
+        {
+            surface.size = (0, 0);
+            surface.frames.clear();
+            return Err(compositor::SurfaceError::Outdated);
+        }
 
         let age = buffer.age();
         surface.max_age = surface.max_age.max(age);
@@ -206,31 +229,38 @@ impl crate::graphics::Compositor for Compositor {
                 })
                 .collect()
         };
-        let layers = if draw_damage.is_empty() && last.is_some() {
-            last.expect("previous frame").clone()
-        } else {
-            Arc::from(current)
+        let layers = match last.filter(|_| draw_damage.is_empty()) {
+            Some(last) => last.clone(),
+            None => Arc::from(current),
         };
-        surface.frames.push_front((background_color, scale, layers));
         if !draw_damage.is_empty() {
-            let mut frame = tiny_skia::PixmapMut::from_bytes(
+            let Some(mut frame) = tiny_skia::PixmapMut::from_bytes(
                 bytemuck::cast_slice_mut(&mut buffer),
                 physical_size.width,
                 physical_size.height,
-            )
-            .expect("valid frame dimensions");
+            ) else {
+                surface.size = (0, 0);
+                surface.frames.clear();
+                return Err(compositor::SurfaceError::Outdated);
+            };
 
             if renderer.draw(&mut frame, viewport, &draw_damage, background_color, fast) {
                 surface.resize.mark_draft();
             }
         }
+        surface.frames.push_front((background_color, scale, layers));
 
         on_pre_present();
         let shown = match surface.x11 || rects.is_empty() {
             true => buffer.present(),
             false => buffer.present_with_damage(&rects),
         };
-        shown.map_err(|_| compositor::SurfaceError::Lost)
+        if shown.is_err() {
+            surface.size = (0, 0);
+            surface.frames.clear();
+            return Err(compositor::SurfaceError::Lost);
+        }
+        Ok(())
     }
 
     fn screenshot(
@@ -253,8 +283,9 @@ pub fn screenshot(
     background_color: Color,
 ) -> Vec<u8> {
     let size = viewport.physical_size();
-    let mut pixels =
-        tiny_skia::Pixmap::new(size.width, size.height).expect("Create offscreen pixel map");
+    let Some(mut pixels) = tiny_skia::Pixmap::new(size.width, size.height) else {
+        return Vec::new();
+    };
     let _ = renderer.draw(
         &mut pixels.as_mut(),
         viewport,

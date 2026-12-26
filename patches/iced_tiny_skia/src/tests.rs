@@ -1064,3 +1064,107 @@ fn huge_finite_rounded_bounds_do_not_overflow() {
         });
     }
 }
+
+#[test]
+fn one_sided_rounded_quad_fractional_clip_and_bad_inputs_do_not_panic() {
+    use crate::core::gradient::{ColorStop, Linear};
+    use crate::core::{Background, Border, Gradient, Radians, border, renderer::Quad};
+
+    let mut frame = Pixmap::new(64, 64).expect("frame");
+    let frac_clip = Rectangle::new(Point::new(0.0, 0.0), Size::new(64.0, 63.994));
+    for radii in [[8.0, 8.0, 0.0, 0.0], [0.0, 0.0, 8.0, 8.0]] {
+        let quad = Quad {
+            bounds: Rectangle::new(Point::new(8.0, 8.0), Size::new(40.0, 40.0)),
+            border: Border::default().rounded(border::Radius {
+                top_left: radii[0],
+                top_right: radii[1],
+                bottom_right: radii[2],
+                bottom_left: radii[3],
+            }),
+            ..Quad::default()
+        };
+        crate::engine::draw_quad(
+            &quad,
+            &Color::WHITE.into(),
+            Transformation::IDENTITY,
+            &mut frame.as_mut(),
+            frac_clip,
+        );
+    }
+
+    let bad_color = Color {
+        r: f32::NAN,
+        g: -0.5,
+        b: 1.5,
+        a: f32::INFINITY,
+    };
+    let converted = crate::engine::into_color(bad_color);
+    assert_eq!(converted.alpha(), 0.0);
+
+    let bad_grad = Background::Gradient(Gradient::Linear(
+        Linear::new(Radians(f32::NAN)).add_stops([ColorStop {
+            offset: f32::NAN,
+            color: bad_color,
+        }]),
+    ));
+    let empty_grad = Background::Gradient(Gradient::Linear(Linear::new(Radians(0.0))));
+
+    let bad_bounds = [
+        Rectangle::new(Point::new(f32::NAN, 0.0), Size::new(10.0, 10.0)),
+        Rectangle::new(Point::new(0.0, f32::INFINITY), Size::new(10.0, 10.0)),
+        Rectangle::new(Point::new(0.0, 0.0), Size::new(f32::INFINITY, 10.0)),
+        Rectangle::new(Point::new(0.0, 0.0), Size::new(10.0, f32::NAN)),
+        Rectangle::new(Point::new(1e20, 1e20), Size::new(1.0, 1.0)),
+    ];
+    let clip = Rectangle::new(Point::ORIGIN, Size::new(64.0, 64.0));
+    for bounds in bad_bounds {
+        for bg in [Background::Color(bad_color), bad_grad, empty_grad] {
+            let quad = Quad {
+                bounds,
+                border: border::rounded(4.0).width(2.0),
+                ..Quad::default()
+            };
+            crate::engine::draw_quad(
+                &quad,
+                &bg,
+                Transformation::IDENTITY,
+                &mut frame.as_mut(),
+                clip,
+            );
+        }
+    }
+    let valid_quad = Quad {
+        bounds: Rectangle::new(Point::new(4.0, 4.0), Size::new(20.0, 20.0)),
+        border: border::rounded(4.0).width(2.0),
+        ..Quad::default()
+    };
+    for bg in [Background::Color(bad_color), bad_grad, empty_grad] {
+        crate::engine::draw_quad(
+            &valid_quad,
+            &bg,
+            Transformation::IDENTITY,
+            &mut frame.as_mut(),
+            clip,
+        );
+    }
+}
+
+#[test]
+fn blit_extreme_coordinates_do_not_overflow() {
+    let mut frame = Pixmap::new(16, 16).expect("frame");
+    let src = Pixmap::new(4, 4).expect("src");
+    let mask = [255u8; 16];
+    let clip = Rectangle::new(Point::ORIGIN, Size::new(16.0, 16.0));
+    for (x, y) in [(i32::MAX, 0), (0, i32::MAX), (i32::MIN, 0), (0, i32::MIN)] {
+        super::text::blit(&mut frame.as_mut(), x, y, (&src, false), 1.0, clip);
+        super::text::blit_mask(
+            &mut frame.as_mut(),
+            x,
+            y,
+            (4, 4, &mask),
+            [255, 255, 255],
+            1.0,
+            clip,
+        );
+    }
+}

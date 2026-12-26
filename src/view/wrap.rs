@@ -224,7 +224,10 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
             }
             (Mode::Scrub(position, length), _) => {
                 content(renderer, cursor, view);
-                if let Some(at) = cursor.position_over(bounds) {
+                if let Some(at) = cursor.position_over(bounds)
+                    && *length > 0.0
+                    && bounds.width > 0.0
+                {
                     let (x, y) = (at.x - bounds.x, bounds.center_y().round());
                     let from = 12.0 + (bounds.width - 12.0) * position / length;
                     if x > from {
@@ -336,8 +339,14 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
         match (&mut self.1, state, frame) {
             (Mode::Live(clock, build, true, shown), _, Some(now)) => {
                 let pos = clock();
-                shell.request_redraw_at(now + Duration::from_secs_f32(pos.floor() + 1.15 - pos));
-                if pos.floor() != shown.floor() {
+                let rem = pos.floor() + 1.15 - pos;
+                let wait = if rem.is_finite() {
+                    rem.clamp(0.05, 1.15)
+                } else {
+                    1.0
+                };
+                shell.request_redraw_at(now + Duration::from_secs_f32(wait));
+                if pos.is_finite() && pos.floor() != shown.floor() {
                     (*shown, self.0) = (pos, build(pos));
                     tree.diff_children(std::slice::from_ref(&self.0));
                     self.layout(tree, renderer, &limits);
@@ -370,7 +379,10 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                     _ if next == goal => *last = None,
                     None => shell.request_redraw(),
                     Some(now) => {
-                        let dt = last.map_or(FRAME, |t| now - t).as_secs_f32() / RISE_SECS;
+                        let dt = last
+                            .map_or(FRAME, |t| now.saturating_duration_since(t))
+                            .as_secs_f32()
+                            / RISE_SECS;
                         next += (goal - next).clamp(-dt, dt);
                         *risen = next;
                         *last = (next != goal).then(|| {
