@@ -285,17 +285,27 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         let first = app.queue.index + 1;
         let left = app.queue.len().saturating_sub(first);
         let count = left.min(100);
-        let list = rows(154.0, count, &|n| {
-            let song = app.queue.song(first + n).expect("a song in view");
-            queue_row(app, song, Ok(first + n), width)
-        });
+        let manual = app.queue.manual_count();
+        let manual_shown = manual.min(count);
+        let source_shown = count - manual_shown;
         let above = Padding::new(8.0).top(16);
         let current = app.current_song().map(|song| {
             let title = ell("Now playing", width - 16.0, 16.0, Bold);
             down![0; container(title).padding(above), queue_row(app, song, Ok(app.queue.index), width)]
         });
-        let next = (count > 0).then(|| {
-            let room = width - 116.0;
+        let clear = || more_link("Clear queue", task(App::clear_upcoming));
+        let manual_list = (manual_shown > 0).then(|| {
+            let title = ell("Next in queue", width - 116.0, 16.0, Bold).width(Fill);
+            let head = across![0; title, clear()].padding(above);
+            let items = rows(154.0, manual_shown, &|n| {
+                let song = app.queue.song(first + n).expect("a song in view");
+                queue_row(app, song, Ok(first + n), width)
+            });
+            down![0; head, items]
+        });
+        let source_list = (source_shown > 0).then(|| {
+            let has_manual = manual_shown > 0;
+            let room = width - either(has_manual, 16.0, 116.0);
             let page = own_source(app).filter(|_| !app.source.name.is_empty());
             let title: El = if let Some(page) = page {
                 let prefix = "Next from: ";
@@ -304,14 +314,21 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
                 let name = theme::ulink(&*app.source.name, max, 16.0, Bold, TEXT, open);
                 across![0; bold(prefix, 16.0), name].width(Fill).into()
             } else {
+                let fallback = either(has_manual, "Next up", "Next in queue");
                 let from = format!("Next from: {}", app.source.name);
-                let title = either(app.source.name.is_empty(), "Next in queue".into(), from);
+                let title = either(app.source.name.is_empty(), fallback.into(), from);
                 ell(title, room, 16.0, Bold).width(Fill).into()
             };
-            across![0; title, more_link("Clear queue", task(App::clear_upcoming))].padding(above)
+            let head = across![0; title, (!has_manual).then(clear)].padding(above);
+            let top = 154.0 + either(has_manual, manual_shown as f32 * QUEUE_ROW + 45.0, 0.0);
+            let items = rows(top, source_shown, &|n| {
+                let song = app.queue.song(first + manual + n).expect("a song in view");
+                queue_row(app, song, Ok(first + manual + n), width)
+            });
+            down![0; head, items]
         });
         let more = || note(plural((left - count) as u32, "more song"), 14.0, 8);
-        down![0; current, next, list, (left > count).then(more)]
+        down![0; current, manual_list, source_list, (left > count).then(more)]
     };
     down![0; head, stepped(list.padding(Padding::new(8.0).top(0)), SIDE, app.side_at(), QUEUE_ROW)]
         .into()
