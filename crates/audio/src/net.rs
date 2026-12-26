@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 const TAIL: u64 = 64 << 10;
 const BEHIND: u64 = 1 << 20;
 const RETRY: u64 = 64 << 10;
+pub(crate) const LIVE_AHEAD: u64 = 512 << 10;
 pub const AHEAD: u64 = 4 << 20;
 pub const WARM_AHEAD: u64 = 256 << 10;
 
@@ -64,22 +65,30 @@ impl Buffer {
 }
 
 #[derive(Default)]
-pub struct Net(Mutex<Buffer>, Notify, Notify);
+pub struct Net {
+    buffer: Mutex<Buffer>,
+    reader: Notify,
+    writer: Notify,
+}
 
 impl Net {
     pub fn new(ahead: u64) -> Arc<Net> {
         let mut b = Buffer::default();
         (b.ahead, b.refill_below) = (ahead, AHEAD);
-        Arc::new(Net(Mutex::new(b), Notify::new(), Notify::new()))
+        Arc::new(Net {
+            buffer: Mutex::new(b),
+            reader: Notify::new(),
+            writer: Notify::new(),
+        })
     }
 
     pub fn buffer(&self) -> MutexGuard<'_, Buffer> {
-        self.0.lock().expect("net lock")
+        self.buffer.lock().expect("net lock")
     }
 
     pub fn load_full(&self) {
         if replace(&mut self.buffer().ahead, AHEAD) != AHEAD {
-            self.2.notify_one();
+            self.writer.notify_one();
         }
     }
 
@@ -88,7 +97,7 @@ impl Net {
             if let Some(value) = ready(&mut self.buffer()) {
                 return value;
             }
-            self.2.notified().await;
+            self.writer.notified().await;
         }
     }
 }
@@ -134,18 +143,22 @@ pub fn net_error(e: &reqwest::Error) -> String {
 }
 
 impl Remote {
-    async fn get(&self, range: Option<String>) -> Result<Response, String> {
+    async fn get(&self, range: Option<String>) -> Result<Response, (String, bool)> {
         let mut request = self.http.get(self.url.clone());
         if let Some(range) = range {
             request = request.header(RANGE, format!("bytes={range}"));
         }
         let response = request.send().await.and_then(Response::error_for_status);
-        response.map_err(|e| net_error(&e))
+        response.map_err(|e| {
+            let retryable = e.status().is_none_or(|s| s.is_server_error());
+            (net_error(&e), retryable)
+        })
     }
 
     pub async fn connect(&self, ranged: bool) -> Res<Response> {
         let (started, ahead) = (Instant::now(), self.net.buffer().ahead);
-        let response = self.get(ranged.then(|| format!("0-{}", ahead - 1))).await?;
+        let range = ranged.then(|| format!("0-{}", ahead - 1));
+        let response = self.get(range).await.map_err(|(e, _)| e)?;
         let kind = response.headers().get(CONTENT_TYPE);
         if kind.is_some_and(|k| k.as_bytes().starts_with(b"application/json")) {
             return Err(response.text().await.map_err(|e| net_error(&e))?.into());
@@ -160,7 +173,7 @@ impl Remote {
     }
 
     pub fn fetch_tail(&self, head: &[u8], tasks: &mut JoinSet<()>) {
-        let atom = |at: usize| head.get(at..at + 8).map(|a| a.split_at(4));
+        let atom = |at: usize| head.get(at..at.checked_add(8)?).map(|a| a.split_at(4));
         let late_moov = |(size, kind): (&[u8], _)| {
             let next = u32::from_be_bytes(size.try_into().expect("4 bytes")) as usize;
             kind == b"ftyp" && atom(next).is_none_or(|(_, kind)| kind != b"moov")
@@ -184,27 +197,37 @@ impl Remote {
                 tail = Some(body.to_vec());
             }
             remote.net.buffer().tail = tail;
-            remote.net.1.notify_one();
+            remote.net.reader.notify_one();
         });
     }
 
     pub async fn fetch(self, first: Response) {
         let mut first = Some(first);
-        while let Err(e) = self.download(first.take()).await {
-            let mut b = self.net.buffer();
-            let left = b.end().saturating_sub(b.wanted);
-            let thin = left < RETRY && b.byte_rate == 0.0;
-            b.retries = if b.jump { 0 } else { b.retries + 1 };
-            if !b.jump && (b.len.is_none() || thin || b.retries > 8) {
-                b.error = Some(e);
-                break;
+        while let Err((e, retryable)) = self.download(first.take()).await {
+            let wait = {
+                let mut b = self.net.buffer();
+                let left = b.end().saturating_sub(b.wanted);
+                let thin = left < RETRY && b.byte_rate == 0.0;
+                b.retries = if b.jump { 0 } else { b.retries + 1 };
+                let limit = if thin { 3 } else { 8 };
+                if !b.jump && (!retryable || b.len.is_none() || b.retries > limit) {
+                    b.error = Some(e);
+                    break;
+                }
+                (b.refill_below, b.byte_rate) = ((left / 2).max(RETRY), 0.0);
+                (!b.jump && thin).then(|| Duration::from_millis(50 * u64::from(b.retries)))
+            };
+            if let Some(delay) = wait {
+                tokio::select! {
+                    () = tokio::time::sleep(delay) => {}
+                    () = self.net.wait_until(|b| b.jump.then_some(())) => {}
+                }
             }
-            (b.refill_below, b.byte_rate) = ((left / 2).max(RETRY), 0.0);
         }
-        self.net.1.notify_one();
+        self.net.reader.notify_one();
     }
 
-    async fn download(&self, first: Option<Response>) -> Result<(), String> {
+    async fn download(&self, first: Option<Response>) -> Result<(), (String, bool)> {
         if let Some(response) = first {
             self.receive(response).await?;
         }
@@ -234,23 +257,23 @@ impl Remote {
             let valid = content_range(&response)
                 .is_some_and(|(b, total)| b.start == from && b.end <= to + 1 && total == len);
             if !valid {
-                return Err("The server does not support range requests.".into());
+                return Err(("The server does not support range requests.".into(), false));
             }
             self.receive(response).await?;
         }
     }
 
-    async fn receive(&self, mut response: Response) -> Result<(), String> {
+    async fn receive(&self, mut response: Response) -> Result<(), (String, bool)> {
         let size = content_range(&response).map(|(bytes, _)| bytes.end - bytes.start);
         let (started, mut received) = (Instant::now(), 0);
         loop {
             let chunk = tokio::select! {
-                chunk = response.chunk() => chunk.map_err(|e| net_error(&e))?,
+                chunk = response.chunk() => chunk.map_err(|e| (net_error(&e), true))?,
                 () = self.net.wait_until(|b| b.jump.then_some(())) => break,
             };
             let Some(chunk) = chunk else {
                 if size.is_some_and(|size| received < size) {
-                    return Err("The audio range is incomplete.".into());
+                    return Err(("The audio range is incomplete.".into(), received > 0));
                 }
                 break;
             };
@@ -261,17 +284,20 @@ impl Remote {
                 }
                 received += chunk.len() as u64;
                 if size.is_some_and(|size| received > size) {
-                    return Err("The server sent too many audio bytes.".into());
+                    return Err(("The server sent too many audio bytes.".into(), false));
                 }
                 b.data.extend_from_slice(&chunk);
                 b.byte_rate = received as f64 / (started.elapsed().as_secs_f64() + b.latency);
+                if received >= RETRY {
+                    b.retries = 0;
+                }
                 let old = (b.data.len() as u64).min(b.wanted.saturating_sub(BEHIND + b.start));
                 if old > BEHIND {
                     b.data.drain(..old as usize);
                     b.start += old;
                 }
                 b.refill_below = AHEAD;
-                self.net.1.notify_one();
+                self.net.reader.notify_one();
                 if b.len.is_some() && b.end() > b.wanted.saturating_add(b.ahead) {
                     break;
                 }
@@ -279,7 +305,7 @@ impl Remote {
             };
             if live {
                 let near = |b: &mut Buffer| {
-                    (b.jump || b.end() <= b.wanted.saturating_add(AHEAD)).then_some(())
+                    (b.jump || b.end() <= b.wanted.saturating_add(LIVE_AHEAD)).then_some(())
                 };
                 self.net.wait_until(near).await;
             }
@@ -327,9 +353,15 @@ impl Read for Http {
             let ready = data.get(self.pos.wrapping_sub(start) as usize..);
             if let Some(mut ready) = ready.filter(|data| !data.is_empty()) {
                 let n = ready.read(out)?;
-                let end = b.end();
-                if !in_tail && end - self.pos < b.ahead / 2 && b.len.is_none_or(|l| end < l) {
-                    self.net.2.notify_one();
+                if !in_tail {
+                    let end = b.end();
+                    let wake = match b.len {
+                        Some(len) => end < len && end - self.pos < b.ahead / 2,
+                        None => end - self.pos <= LIVE_AHEAD,
+                    };
+                    if wake {
+                        self.net.writer.notify_one();
+                    }
                 }
                 self.pos += n as u64;
                 return Ok(n);
@@ -344,10 +376,10 @@ impl Read for Http {
                 let est = b.byte_rate * b.latency + (64 << 10) as f64;
                 let near = if b.byte_rate > 0.0 { est } else { 16384.0 };
                 b.jump |= b.len.is_some() && self.pos.wrapping_sub(b.end()) as f64 > near;
-                self.net.2.notify_one();
+                self.net.writer.notify_one();
             }
             drop(buffer);
-            wait(self.net.1.notified())?;
+            wait(self.net.reader.notified())?;
             buffer = self.net.buffer();
         }
     }

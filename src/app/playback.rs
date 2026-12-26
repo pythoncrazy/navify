@@ -194,7 +194,7 @@ impl App {
         let part = (song.duration * s.scrobble_pct / 100.0).min(SCROBBLE_MAX);
         let target = either(s.scrobble_by_time, s.scrobble_secs, part);
         let left = target.min(song.duration - s.crossfade_secs.min(song.duration / 2.0)) - heard;
-        if left > 0.0 {
+        if left > 0.0 && left.is_finite() {
             let check = task(|a| a.listen(a.listening.since.is_some()));
             return on.then(|| stoppable(later(left, check), &mut self.listening.timer));
         }
@@ -239,7 +239,11 @@ impl App {
     pub(crate) fn seek(&mut self, position: f32) -> Effect {
         let song = self.current_song()?;
         (song.url.is_empty() && song.duration > 0.0).then_some(())?;
-        let position = position.clamp(0.0, song.duration);
+        let position = if position.is_finite() {
+            position.clamp(0.0, song.duration)
+        } else {
+            0.0
+        };
         let restarts = position < 5.0 && self.pos() > 10.0;
         (self.position, self.lyric, self.os.moved) = (position, true, true);
         self.player.iter().for_each(|p| p.seek(position));
@@ -278,16 +282,14 @@ impl App {
         batch![note, wait.map(|s| later(s, stop))]
     }
 
-    pub(crate) fn warm_current(&self, device: bool) {
+    pub(crate) fn warm_current(&self, _device: bool) {
         let Some((player, song)) = self.player.as_ref().zip(self.current_song()) else {
             return;
         };
-        let mut track = self.track(song);
-        track.rate = either(device, either(track.rate > 0, track.rate, 48_000), 0);
         if self.loaded || !song.url.is_empty() {
-            track.url.clear();
+            return;
         }
-        player.warm(track, self.position);
+        player.warm(self.track(song), self.position);
     }
 
     pub(super) fn audio_event(&mut self, plays: u64, event: Event) -> Effect {
@@ -319,6 +321,7 @@ impl App {
             self.position = self.pos();
         }
         (self.playing, self.loaded) = (false, false);
+        self.player.iter().for_each(|p| p.set_paused(true));
         let e = crate::api::server_error(error.expect("failed event has error"));
         batch![done, self.toast(&format!("Playback failed. {e}"))]
     }
