@@ -29,9 +29,10 @@ impl App {
             _ => return 1.0,
         };
         let db = (-30.0..=30.0).fit(db.unwrap_or(s.fallback_db) + s.preamp_db, 0.0);
-        let gain = 10f32.powf(db / 20.0);
         let peak = pk.unwrap_or(1.0).max(1e-3);
-        gain.min(either(s.rg_clip, 1.0 / peak, f32::MAX))
+        10f32
+            .powf(db / 20.0)
+            .min(either(s.rg_clip, 1.0 / peak, f32::MAX))
     }
 
     pub(super) fn track(&self, song: &Song) -> Track {
@@ -280,13 +281,12 @@ impl App {
     }
 
     pub(crate) fn warm_current(&self) {
-        let Some((player, song)) = self.player.as_ref().zip(self.current_song()) else {
-            return;
-        };
-        if self.loaded || !song.url.is_empty() {
-            return;
+        if let Some((player, song)) = self.player.as_ref().zip(self.current_song())
+            && !self.loaded
+            && song.url.is_empty()
+        {
+            player.warm(self.track(song), self.position);
         }
-        player.warm(self.track(song), self.position);
     }
 
     pub(super) fn audio_event(&mut self, plays: u64, event: Event) -> Effect {
@@ -371,16 +371,13 @@ impl App {
                 "album" => s.album(id).await.map(|(a, v)| (v, a.name.to_string()))?,
                 "playlist" => s.playlist(id).await.map(|(p, v)| (v, p.name))?,
                 "artist" => {
-                    let (name, mut albums, mut songs) = match artist {
+                    let (name, albums, mut songs) = match artist {
                         None if by_id => {
                             let ((a, al), top) =
                                 tokio::try_join!(s.artist(id), s.top_songs(id, None))?;
                             (a.name, Some(al), top)
                         }
-                        Some(name) => {
-                            let top = s.top_songs(id, Some(&name)).await?;
-                            (name, None, top)
-                        }
+                        Some(name) => (name.clone(), None, s.top_songs(id, Some(&name)).await?),
                         None => {
                             let (a, al) = s.artist(id).await?;
                             let top = s.top_songs(id, Some(&a.name)).await?;
@@ -391,7 +388,7 @@ impl App {
                         let ids = match cached_albums {
                             Some(ids) => ids,
                             None => {
-                                let mut al = match albums.take() {
+                                let mut al = match albums {
                                     Some(al) => al,
                                     None => s.artist(id).await?.1,
                                 };
@@ -399,15 +396,11 @@ impl App {
                                 al.into_iter().map(|a| a.id).collect()
                             }
                         };
-                        let mut tracks = Vec::new();
                         for chunk in ids.chunks(6) {
-                            let pages = iced::futures::future::try_join_all(
-                                chunk.iter().map(|aid| s.album(aid)),
-                            )
-                            .await?;
-                            tracks.extend(pages.into_iter().flat_map(|(_, v)| v));
+                            let reqs = chunk.iter().map(|aid| s.album(aid));
+                            let pages = iced::futures::future::try_join_all(reqs).await?;
+                            songs.extend(pages.into_iter().flat_map(|(_, v)| v));
                         }
-                        songs = tracks;
                     }
                     (songs, name.to_string())
                 }
@@ -450,10 +443,14 @@ impl App {
                 let (page, order): (AnyData, _) = if let Ok(order) = page.clone().downcast() {
                     let data = self.catalog.as_ref().expect("song index").data.clone();
                     (data, Some(order))
-                } else if let Some(lib) = page.downcast_ref::<Lib>() {
-                    (lib.songs.clone(), self.playlist_rows(&key).cloned())
                 } else {
-                    (page.clone(), self.playlist_rows(&key).cloned())
+                    let lib = page
+                        .downcast_ref::<Lib>()
+                        .map(|l| l.songs.clone() as AnyData);
+                    (
+                        lib.unwrap_or_else(|| page.clone()),
+                        self.playlist_rows(&key).cloned(),
+                    )
                 };
                 let mut queue = Queue::default();
                 (queue.page, queue.order) = (Some(page), order);

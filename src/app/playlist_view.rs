@@ -61,11 +61,17 @@ impl App {
             v.folded = v.folded.take().filter(|_| self.search.page.is_some());
             return;
         }
-        let prev = self.playlist_view.take().filter(|_| same_page);
-        let (old_query, old_sort, old_ver, old_rows, mut folded) = prev
-            .map_or_else(Default::default, |v| {
-                (v.query, v.sort, v.ver, v.rows, v.folded)
-            });
+        let old = self.playlist_view.as_mut().filter(|_| same_page);
+        let old = old.map(|v| {
+            (
+                take(&mut v.query),
+                v.sort,
+                v.ver,
+                v.rows.clone(),
+                v.folded.take(),
+            )
+        });
+        let (old_query, old_sort, old_ver, old_rows, mut folded) = old.unwrap_or_default();
         let songs = match liked {
             true => page.downcast_ref::<Lib>().map(|l| l.songs.as_slice()),
             false => page.downcast_ref::<PlaylistPage>().map(|p| p.1.as_slice()),
@@ -75,7 +81,6 @@ impl App {
             let (key, down) = (sort_key, crate::pages::SORT_DOWN);
             let same_key =
                 same_page && old_ver == ver && (old_sort & key) == (self.playlist_sort & key);
-            let flipped = (old_sort & down) != (self.playlist_sort & down);
             let narrow = !query.is_empty() && query.contains(&old_query);
             let build =
                 || Index::separated(songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]));
@@ -93,7 +98,7 @@ impl App {
                         .filter(|&i| index.row_has(i, &finder))
                         .collect()
                 };
-                if flipped {
+                if (old_sort & down) != (self.playlist_sort & down) {
                     rows.reverse();
                 }
                 return Some(Arc::new(rows));
@@ -103,12 +108,13 @@ impl App {
                 false => folded.get_or_insert_with(build).find_rows(&query),
             };
             let song = |i: u32| &songs[i as usize];
-            match usize::from(self.playlist_sort & key) {
+            match self.playlist_sort & key {
                 1 => rows = catalog::by_text_at(rows, |i| (&songs[i].title, false)),
                 2 => rows = catalog::by_text_at(rows, |i| (&songs[i].artist, true)),
                 3 => rows = catalog::by_text_at(rows, |i| (&songs[i].album, true)),
-                4 if liked => rows.sort_by_cached_key(|&i| &*song(i).starred_at),
-                4 => rows.sort_by_cached_key(|&i| &*song(i).created),
+                4 => rows.sort_by_cached_key(|&i| {
+                    either(liked, &*song(i).starred_at, &*song(i).created)
+                }),
                 5 => rows.sort_by_cached_key(|&i| song(i).year),
                 6 => rows.sort_by_cached_key(|&i| (song(i).duration * 1000.0) as u32),
                 7 => rows.sort_by_cached_key(|&i| {
@@ -124,8 +130,7 @@ impl App {
             }
             Some(Arc::new(rows))
         });
-        let len = songs.map_or(0, <[Song]>::len);
-        self.playlist_view = Some(PlaylistView {
+        let view = PlaylistView {
             route: self.route.clone(),
             find: self.search.page.clone(),
             query,
@@ -134,47 +139,10 @@ impl App {
             page: weak,
             rows,
             folded: folded.filter(|_| self.search.page.is_some()),
-        });
-        if same_page
-            && let Some((sel, row)) = self.selection.at.clone()
-            && sel == self.route
-        {
-            let old = old_rows.as_deref();
-            let at = |i| old.map_or_else(|| Some(row32(i)), |r| r.get(i).copied());
-            let want = [Some(row), Some(self.selection.anchor), self.menu_row(&sel)]
-                .map(|i| i.filter(|i| self.selection.rows.contains(i)).and_then(at));
-            let mut moved = [None; 3];
-            let next = match self.playlist_rows(&sel) {
-                Some(new) => {
-                    let mut mark = vec![0u64; len.div_ceil(64)];
-                    for &i in self.selection.rows.iter() {
-                        if let Some(n) = at(i).filter(|&n| (n as usize) < len) {
-                            mark[n as usize / 64] |= 1 << (n & 63);
-                        }
-                    }
-                    let mut next = Vec::with_capacity(self.selection.rows.len().min(new.len()));
-                    for (i, &n) in new.iter().enumerate() {
-                        if (mark[n as usize / 64] >> (n & 63)) & 1 != 0 {
-                            next.push(i);
-                            for (w, m) in want.iter().zip(&mut moved) {
-                                if *w == Some(n) {
-                                    *m = Some(i);
-                                }
-                            }
-                        }
-                    }
-                    next
-                }
-                None => {
-                    moved = want.map(|n| n.map(|n| n as usize));
-                    self.selection
-                        .rows
-                        .iter()
-                        .filter_map(|&i| Some(at(i)? as usize))
-                        .collect()
-                }
-            };
-            self.move_picked(sel, select::RowSet::from_vec(next), moved);
-        }
+        };
+        self.keep_picked(
+            |a, sel| same_page && sel == a.route,
+            |a| a.playlist_view = Some(view),
+        );
     }
 }

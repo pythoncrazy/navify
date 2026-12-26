@@ -30,8 +30,7 @@ const LINUX_USAGE: &str = "";
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::OsStr;
-    use std::io::{self, ErrorKind};
-    use std::path::Path;
+    use std::io::ErrorKind;
     use std::process::{Command, Stdio};
     use std::{env, fs};
 
@@ -68,66 +67,58 @@ mod linux {
         }
     }
 
-    fn refresh(data: &Path) {
-        let (apps, icons) = (data.join("applications"), data.join("icons/hicolor"));
-        let icon = [OsStr::new("-f"), OsStr::new("-t"), icons.as_os_str()];
-        for (bin, args) in [
-            ("update-desktop-database", &[apps.as_os_str()][..]),
-            ("gtk-update-icon-cache", &icon),
-        ] {
-            let mut cmd = Command::new(bin);
-            cmd.args(args).stdout(Stdio::null()).stderr(Stdio::null());
-            let _ = cmd.status();
-        }
-    }
-
-    fn desktop_entry(exe: &Path) -> String {
-        let mut exe = exe.display().to_string();
-        for c in ['\\', '"', '`', '$'] {
-            exe = exe.replace(c, &format!("\\{c}"));
-        }
-        let exe = exe.replace('\\', r"\\").replace('%', "%%");
-        include_str!("../assets/navify.desktop").replace("Exec=navify", &format!("Exec=\"{exe}\""))
-    }
-
-    fn install_in(data: &Path, exe: &Path) -> io::Result<()> {
-        let desktop = desktop_entry(exe);
-        for (rel, bytes) in [
-            (PNG, crate::app::ICON),
-            (SVG, &include_bytes!("../assets/navify.svg")[..]),
-            (DESKTOP, desktop.as_bytes()),
-        ] {
-            let path = data.join(rel);
-            fs::create_dir_all(path.parent().expect("the path has a parent"))?;
-            fs::write(&path, bytes)?;
-            println!("{}", path.display());
-        }
-        refresh(data);
-        Ok(())
-    }
-
-    fn uninstall_in(data: &Path) -> io::Result<()> {
-        for rel in [PNG, SVG, DESKTOP] {
-            let path = data.join(rel);
-            match fs::remove_file(&path) {
-                Ok(()) => println!("{}", path.display()),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
-        refresh(data);
-        Ok(())
-    }
-
     pub fn run(install: bool) -> ! {
         let data = crate::config::dir("data");
-        let res = if install {
-            let app = env::var_os("APPIMAGE").filter(|p| !p.is_empty());
-            app.map_or_else(env::current_exe, |p| Ok(p.into()))
-                .and_then(|e| install_in(&data, &e))
-        } else {
-            uninstall_in(&data)
+        let res = match install {
+            true => env::var_os("APPIMAGE")
+                .filter(|p| !p.is_empty())
+                .map_or_else(env::current_exe, |p| Ok(p.into()))
+                .and_then(|e| {
+                    let exe = ['\\', '"', '`', '$']
+                        .into_iter()
+                        .fold(e.display().to_string(), |s, c| {
+                            s.replace(c, &format!("\\{c}"))
+                        })
+                        .replace('\\', r"\\")
+                        .replace('%', "%%");
+                    let d = include_str!("../assets/navify.desktop")
+                        .replace("Exec=navify", &format!("Exec=\"{exe}\""));
+                    for (rel, bytes) in [
+                        (PNG, crate::app::ICON),
+                        (SVG, &include_bytes!("../assets/navify.svg")[..]),
+                        (DESKTOP, d.as_bytes()),
+                    ] {
+                        let p = data.join(rel);
+                        fs::create_dir_all(p.parent().expect("the path has a parent"))?;
+                        fs::write(&p, bytes)?;
+                        println!("{}", p.display());
+                    }
+                    Ok(())
+                }),
+            false => [PNG, SVG, DESKTOP].into_iter().try_for_each(|rel| {
+                let p = data.join(rel);
+                match fs::remove_file(&p) {
+                    Ok(()) => println!("{}", p.display()),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+                Ok(())
+            }),
         };
+        if res.is_ok() {
+            let (apps, icons) = (data.join("applications"), data.join("icons/hicolor"));
+            let icon = [OsStr::new("-f"), OsStr::new("-t"), icons.as_os_str()];
+            for (bin, args) in [
+                ("update-desktop-database", &[apps.as_os_str()][..]),
+                ("gtk-update-icon-cache", &icon),
+            ] {
+                let _ = Command::new(bin)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
         let verb = if install { "install" } else { "remove" };
         let res = res.inspect_err(|e| eprintln!("Cannot {verb} the desktop entry: {e}"));
         std::process::exit(res.is_err() as i32);
@@ -140,20 +131,22 @@ fn main() -> iced::Result {
         libc::mallopt(libc::M_ARENA_MAX, 1);
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
     }
-    let info = match std::env::args().nth(1).as_deref() {
-        Some("-h" | "--help") => Some(format!("{USAGE}{LINUX_USAGE}")),
-        Some("-V" | "--version") => Some(format!("navify {}", env!("CARGO_PKG_VERSION"))),
+    match std::env::args().nth(1).as_deref() {
+        Some("-h" | "--help") => {
+            println!("{USAGE}{LINUX_USAGE}");
+            return Ok(());
+        }
+        Some("-V" | "--version") => {
+            println!("navify {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         #[cfg(target_os = "linux")]
         Some(arg @ ("--install" | "--uninstall")) => linux::run(arg == "--install"),
         Some(arg) if arg.starts_with("--") => {
             eprintln!("Unknown option: {arg}\n\n{USAGE}{LINUX_USAGE}");
             std::process::exit(2);
         }
-        _ => None,
-    };
-    if let Some(info) = info {
-        println!("{info}");
-        return Ok(());
+        _ => {}
     }
     unsafe { std::env::set_var("TOKIO_WORKER_THREADS", "2") };
     #[cfg(target_os = "linux")]
@@ -171,13 +164,8 @@ fn main() -> iced::Result {
         .title(|a: &App, _| a.title());
     #[cfg(target_os = "linux")]
     let app = app.theme(|a: &App, _| {
-        a.dark_title.map(|dark| {
-            if dark {
-                iced::Theme::Dark
-            } else {
-                iced::Theme::Light
-            }
-        })
+        a.dark_title
+            .map(|d| crate::theme::either(d, iced::Theme::Dark, iced::Theme::Light))
     });
     #[cfg(not(target_os = "linux"))]
     let app = app.theme(iced::Theme::Dark);

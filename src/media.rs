@@ -18,20 +18,17 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 fn duration(song: Option<&Song>) -> Option<Duration> {
-    let d = Duration::try_from_secs_f32(song?.duration).ok()?;
-    (!d.is_zero()).then_some(d)
+    Duration::try_from_secs_f32(song?.duration)
+        .ok()
+        .filter(|d| !d.is_zero())
 }
 
 fn set_playing(on: bool) -> Message {
-    task(move |a| {
-        (a.playing != on)
-            .then(|| a.handle(Message::Toggle))
-            .flatten()
-    })
+    task(move |a| (a.playing != on).then(|| a.handle(Message::Toggle))?)
 }
 
 fn seek_by(delta: f32) -> Message {
-    task(move |a| a.handle(Message::Seek(a.pos() + delta)))
+    task(move |a| a.seek(a.pos() + delta))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -57,10 +54,10 @@ impl MediaControls {
                 E::Previous => Message::Prev,
                 E::Seek(d) => Message::Step(false, sign(d)),
                 E::SeekBy(d, t) => seek_by(sign(d) * t.as_secs_f32()),
-                E::SetPosition(p) => Message::Seek(p.0.as_secs_f32()),
+                E::SetPosition(p) => task(move |a| a.seek(p.0.as_secs_f32())),
                 E::SetVolume(v) if v.is_finite() => Message::Volume(v.clamp(0.0, 1.0) as f32),
-                E::Quit => Message::Close,
-                E::Raise => Message::ShowWindow,
+                E::Quit => task(crate::app::App::quit),
+                E::Raise => task(crate::app::App::show_window),
                 _ => return,
             };
             drop(tx.send(msg));
