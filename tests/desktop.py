@@ -475,6 +475,20 @@ def wait_pixels(area, expected):
     wait_for(lambda: pixels(area) == expected, f"The view did not return to its previous state: {area}", step=0.1)
 
 
+def stable_pixels(area):
+    seen = [pixels(area)]
+
+    def steady():
+        time.sleep(0.25)
+        current = pixels(area)
+        same = current == seen[0]
+        seen[0] = current
+        return same
+
+    wait_for(steady, f"The view did not settle: {area}", step=0)
+    return seen[0]
+
+
 def one_color(area):
     return len(set(pixels(area))) == 1
 
@@ -1387,15 +1401,15 @@ def case_show():
     for left, steps in [(140, 1), (700, 14), (1100, 16)]:
         xdo("mousemove", left, 540, "click", "--repeat", steps, "--delay", 55, 5)
     xdo(*PARK)
-    wait("random0")
-    wait("s20")
-    shown = pixels(page)
+    needed = ("mix", *(f"random{i}" for i in range(3)), *(f"p{i}" for i in range(6)), *(f"s{i}" for i in range(51, 60)))
+    wait_for(lambda: all(("getCoverArt", k) in requests for k in needed), lambda: requests[-12:], 10)
+    shown = stable_pixels(page)
     click(1252, 756)
-    assert pixels(page) != shown, "The full screen view did not open."
+    wait_for(lambda: pixels(page) != shown, "The full screen view did not open.", step=0.1)
     xdo("key", "F11")
     wait_pixels(page, shown)
-    xdo("key", "F11", "sleep", 0.3)
-    assert pixels(page) != shown, "F11 did not open the full screen view."
+    xdo("key", "F11")
+    wait_for(lambda: pixels(page) != shown, "F11 did not open the full screen view.", step=0.1)
     xdo("key", "Escape")
     wait_pixels(page, shown)
     x11 = ctypes.CDLL("libX11.so.6")

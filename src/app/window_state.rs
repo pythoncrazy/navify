@@ -19,6 +19,7 @@ pub(super) struct Window {
     pub(super) scale: Option<f32>,
     pub(super) resizing: bool,
     resize_timer: Timer,
+    full_seq: u64,
 }
 
 impl App {
@@ -192,7 +193,7 @@ impl App {
     fn apply_resize(&mut self, id: window::Id, size: Size, debounce: bool) -> Effect {
         self.window.newest_size = size;
         self.set_size(size.width, size.height, None);
-        let full = self.full;
+        let (full, full_seq) = (self.full, self.window.full_seq);
         let current = move |a: &App| a.window.id == Some(id) && a.window.newest_size == size;
         let query = move || {
             let max = window::is_maximized(id).map(move |max| {
@@ -206,7 +207,10 @@ impl App {
                 return max;
             }
             let left = move |m| {
-                task(move |a| (current(a) && m != Mode::Fullscreen).then(|| a.set_full(false))?)
+                task(move |a| {
+                    (current(a) && a.window.full_seq == full_seq && m != Mode::Fullscreen)
+                        .then(|| a.set_full(false))?
+                })
             };
             window::mode(id).map(left).chain(max)
         };
@@ -323,7 +327,9 @@ impl App {
         (self.full != on).then_some(())?;
         self.full = on;
         if on {
+            self.window.full_seq += 1;
             self.selection.clear();
+            self.hover = None;
         }
         self.window.size.take_if(|_| !on);
         let mode = either(on, Mode::Fullscreen, Mode::Windowed);

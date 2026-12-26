@@ -305,6 +305,29 @@ async fn a_resize_reply_from_a_closed_window_cannot_end_full_screen() {
 }
 
 #[tokio::test]
+async fn a_late_mode_reply_cannot_end_a_new_full_screen_and_full_screen_clears_hover() {
+    use iced_test::runtime::window::Action as W;
+    let mut a = App::default();
+    let id = window::Id::unique();
+    (a.window.id, a.hover) = (Some(id), Some("q1".into()));
+    let _ = a.set_full(true);
+    assert!(a.hover.is_none());
+    let resize = window::Event::Resized(iced::Size::new(1280.0, 800.0));
+    let mut actions = into_stream(a.update(Message::Window(id, resize))).expect("resize");
+    let _ = a.set_full(false);
+    let _ = a.set_full(true);
+    while let Some(action) = actions.next().await {
+        match action {
+            Action::Window(W::GetMode(_, reply)) => drop(reply.send(window::Mode::Windowed)),
+            Action::Window(W::GetMaximized(_, reply)) => drop(reply.send(false)),
+            Action::Output(m) => drop(a.update(m)),
+            _ => {}
+        }
+    }
+    assert!(a.full);
+}
+
+#[tokio::test]
 async fn a_late_reply_for_an_old_window_size_does_not_change_the_size() {
     use iced_test::runtime::window::Action as W;
     let mut a = App::default();
