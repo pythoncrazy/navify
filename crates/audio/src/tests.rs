@@ -442,7 +442,7 @@ fn a_new_next_song_keeps_the_audio_that_the_device_did_not_read() {
         .send(engine::Command::Next(Some(track)))
         .expect("send");
     engine.read_commands().expect("commands");
-    assert_eq!(shared.pos.get(), 59.4 + 0.05);
+    assert_eq!(shared.pos(), 59.4 + 0.05);
 }
 
 #[test]
@@ -1479,4 +1479,134 @@ fn output_clamp_and_zero_rate_and_overflow_tail_stay_safe() {
     ftyp.extend_from_slice(b"ftypisom");
     remote.fetch_tail(&ftyp, &mut tasks);
     tasks.abort_all();
+}
+
+#[test]
+fn shared_now_never_tears_position_and_base() {
+    let shared = Arc::new(Shared::default());
+    shared.rate.store(48_000, Relaxed);
+    shared.heard.store(9_600_000, Relaxed);
+    shared.set_pos(0.0, 0);
+    let done = Arc::new(AtomicBool::new(false));
+    let (s, d) = (shared.clone(), done.clone());
+    let writer = thread::spawn(move || {
+        for i in 0..50_000u32 {
+            match i % 3 {
+                0 => s.set_pos(0.0, 0),
+                1 => s.set_pos(100.0, 9_600_000),
+                _ => s.hold_pos(100.0),
+            }
+        }
+        d.store(true, Release);
+    });
+    while !done.load(Acquire) {
+        let now = shared.now();
+        assert!((now - 100.0).abs() < 1e-4, "torn position {now}");
+    }
+    writer.join().expect("writer");
+}
+
+#[test]
+fn write_frames_fans_out_stereo_and_converts_sample_formats() {
+    let stereo = [-1.0f32, -0.5, 0.0, 0.5, 1.0, 1.5, -1.5, 0.25];
+
+    let mut f32_6 = vec![99.0f32; 4 * 6];
+    write_frames(&stereo, &mut f32_6, 6);
+    let want_f32 = [[-1.0, -0.5], [0.0, 0.5], [1.0, 1.5], [-1.5, 0.25]];
+    for (frame, [l, r]) in f32_6.as_chunks::<6>().0.iter().zip(want_f32) {
+        assert_eq!(*frame, [l, r, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    let mut i16_4 = vec![123i16; 4 * 4];
+    write_frames(&stereo, &mut i16_4, 4);
+    let want_i16 = [
+        [i16::MIN, -16_384],
+        [0, 16_384],
+        [i16::MAX, i16::MAX],
+        [i16::MIN, 8_192],
+    ];
+    for (frame, [l, r]) in i16_4.as_chunks::<4>().0.iter().zip(want_i16) {
+        assert_eq!(*frame, [l, r, 0, 0]);
+    }
+
+    let mut i32_6 = vec![7i32; 4 * 6];
+    write_frames(&stereo, &mut i32_6, 6);
+    let want_i32 = [
+        [i32::MIN, -1_073_741_824],
+        [0, 1_073_741_824],
+        [i32::MAX, i32::MAX],
+        [i32::MIN, 536_870_912],
+    ];
+    for (frame, [l, r]) in i32_6.as_chunks::<6>().0.iter().zip(want_i32) {
+        assert_eq!(*frame, [l, r, 0, 0, 0, 0]);
+    }
+
+    let mut u16_8 = vec![0u16; 4 * 8];
+    write_frames(&stereo, &mut u16_8, 8);
+    let eq = 32_768u16;
+    let want_u16 = [[0, 16_384], [eq, 49_152], [u16::MAX, u16::MAX], [0, 40_960]];
+    for (frame, [l, r]) in u16_8.as_chunks::<8>().0.iter().zip(want_u16) {
+        assert_eq!(*frame, [l, r, eq, eq, eq, eq, eq, eq]);
+    }
+}
+
+#[test]
+fn select_config_prefers_stereo_f32_and_falls_back_cleanly() {
+    use cpal::{SampleFormat, SupportedBufferSize, SupportedStreamConfigRange};
+    let cfg = |ch, min, max, fmt| {
+        SupportedStreamConfigRange::new(ch, min, max, SupportedBufferSize::Unknown, fmt)
+    };
+    let pick = |list: &[SupportedStreamConfigRange]| {
+        let (best, rates) = select_config(list.iter().copied(), 48_000).expect("config");
+        (
+            best.channels(),
+            best.sample_format(),
+            best.min_sample_rate(),
+            rates,
+        )
+    };
+
+    let mixed = [
+        cfg(1, 48_000, 48_000, SampleFormat::F32),
+        cfg(4, 48_000, 48_000, SampleFormat::F32),
+        cfg(2, 48_000, 48_000, SampleFormat::I16),
+        cfg(2, 44_100, 44_100, SampleFormat::F32),
+        cfg(2, 96_000, 96_000, SampleFormat::F32),
+    ];
+    assert_eq!(
+        pick(&mixed),
+        (
+            2,
+            SampleFormat::F32,
+            44_100,
+            vec![(44_100, 44_100), (96_000, 96_000)]
+        )
+    );
+
+    let int_only = [
+        cfg(2, 44_100, 48_000, SampleFormat::U16),
+        cfg(2, 44_100, 48_000, SampleFormat::I16),
+        cfg(2, 44_100, 48_000, SampleFormat::I32),
+        cfg(4, 44_100, 48_000, SampleFormat::F32),
+    ];
+    assert_eq!(
+        pick(&int_only),
+        (2, SampleFormat::I32, 44_100, vec![(44_100, 48_000)])
+    );
+
+    let multi = [
+        cfg(8, 48_000, 48_000, SampleFormat::F32),
+        cfg(6, 44_100, 48_000, SampleFormat::I16),
+        cfg(1, 48_000, 48_000, SampleFormat::F32),
+    ];
+    assert_eq!(
+        pick(&multi),
+        (6, SampleFormat::I16, 44_100, vec![(44_100, 48_000)])
+    );
+
+    let unsupported = [
+        cfg(1, 48_000, 48_000, SampleFormat::F32),
+        cfg(2, 48_000, 48_000, SampleFormat::F64),
+    ];
+    assert!(select_config(unsupported, 48_000).is_none());
 }

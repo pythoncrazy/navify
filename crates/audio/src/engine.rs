@@ -152,7 +152,7 @@ impl Engine {
         if self.paused {
             return;
         }
-        let (pos, resync) = (self.shared.pos.get(), take(&mut self.device.resync_source));
+        let (pos, resync) = (self.shared.pos(), take(&mut self.device.resync_source));
         if resync && self.mixer.latest().is_some_and(|s| s.pos() != pos) {
             self.seek(pos);
         }
@@ -311,7 +311,7 @@ impl Engine {
 
     fn flush(&mut self) {
         self.shared.next_event.store(NEVER, Relaxed);
-        self.shared.flush_to.store(self.device.written, Relaxed);
+        self.shared.flush_to.store(self.device.written, Release);
         self.marks.clear();
         (self.device.rebase_pos, self.device.resync_source) = (true, false);
     }
@@ -351,9 +351,9 @@ impl Engine {
         }
         let opened = Output::open(&self.device.id, rate, &self.shared, &self.events).and_then(
             |mut output| {
-                for a in [&self.shared.heard, &self.shared.read, &self.shared.flush_to] {
-                    a.store(0, Relaxed);
-                }
+                self.shared.heard.store(0, Relaxed);
+                self.shared.read.store(0, Relaxed);
+                self.shared.flush_to.store(0, Release);
                 if self.mixer.current.is_none() {
                     output.stream.play()?;
                     output.running = true;

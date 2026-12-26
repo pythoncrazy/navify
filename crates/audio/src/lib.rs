@@ -2,11 +2,19 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use reqwest::{Client, Url};
 use std::io::{ErrorKind, Seek, SeekFrom};
 use std::mem::{replace, take};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU32, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
-use std::{collections::VecDeque, error::Error, ops::Range, sync::Arc};
+use std::{
+    collections::VecDeque,
+    error::Error,
+    ops::Range,
+    sync::{Arc, Mutex},
+};
 use symphonia::core::units::{TimeBase, Timestamp};
 use symphonia::core::{formats::FormatReader, packet::Packet};
 use tokio::runtime::Handle;
@@ -60,8 +68,7 @@ impl AtomicF32 {
 struct Shared {
     volume: AtomicF32,
     crossfade: AtomicF32,
-    pos: AtomicF32,
-    pos_base: AtomicU64,
+    pos: Mutex<(f32, u64)>,
     paused: AtomicBool,
     suspending: AtomicBool,
     broken: AtomicBool,
@@ -75,16 +82,21 @@ struct Shared {
 }
 
 impl Shared {
+    fn pos(&self) -> f32 {
+        self.pos.lock().expect("pos").0
+    }
     fn now(&self) -> f32 {
-        self.pos_at(self.heard.load(Relaxed), self.rate.load(Relaxed).max(1))
+        let (pos, base) = *self.pos.lock().expect("pos");
+        let samples = self.heard.load(Relaxed);
+        let rate = self.rate.load(Relaxed).max(1);
+        pos + samples.saturating_sub(base) as f32 / 2.0 / rate as f32
     }
     fn pos_at(&self, samples: u64, rate: u32) -> f32 {
-        let ahead = samples.saturating_sub(self.pos_base.load(Relaxed));
-        self.pos.get() + ahead as f32 / 2.0 / rate as f32
+        let (pos, base) = *self.pos.lock().expect("pos");
+        pos + samples.saturating_sub(base) as f32 / 2.0 / rate.max(1) as f32
     }
     fn set_pos(&self, secs: f32, base: u64) {
-        self.pos_base.store(base, Relaxed);
-        self.pos.set(secs);
+        *self.pos.lock().expect("pos") = (secs, base);
     }
     fn hold_pos(&self, secs: f32) {
         self.set_pos(secs, NEVER);
