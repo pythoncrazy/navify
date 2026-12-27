@@ -129,9 +129,7 @@ impl MediaControls {
             put("Metadata", val(clone_map(&s.metadata)));
         }
         if let Some((playing, clock, moved)) = playback {
-            if playing != Some(false) {
-                s.stopped = false;
-            }
+            s.stopped &= playing == Some(false);
             let status = match playing {
                 Some(true) => "Playing",
                 Some(false) if !s.stopped => "Paused",

@@ -1,36 +1,38 @@
 use super::*;
 use crate::api::search::Index;
 
-pub(super) struct PlaylistView {
-    pub(super) route: String,
-    find: Option<String>,
-    query: String,
-    sort: u8,
-    ver: u64,
-    page: Weak<dyn Any + Send + Sync>,
-    rows: Option<Arc<Vec<u32>>>,
-    folded: Option<Index>,
-}
+pub(super) struct PlaylistView(
+    pub(super) String,
+    Option<String>,
+    String,
+    u8,
+    u64,
+    AnyWeak,
+    Option<Arc<Vec<u32>>>,
+    Option<Index>,
+);
 
 impl App {
     pub(super) fn playlist_rows(&self, key: &str) -> Option<&Arc<Vec<u32>>> {
-        let view = self.playlist_view.as_ref().filter(|v| v.route == key)?;
-        view.rows.as_ref()
+        self.playlist_view
+            .as_ref()
+            .filter(|v| v.0 == key)?
+            .6
+            .as_ref()
     }
 
     pub(super) fn update_playlist_view(&mut self) {
         let liked = self.route == "liked";
         let active = liked || self.route.starts_with("playlist:");
-        let page_key = either(liked, "lib", self.route.as_str());
-        let Some(page) = active.then(|| self.pages.get(page_key)).flatten() else {
+        let key = either(liked, "lib", self.route.as_str());
+        let Some(page) = active.then(|| self.pages.get(key)).flatten() else {
             let old = self.playlist_view.take();
-            if old.is_some_and(|v| v.route == self.route) && self.selection.is_in(&self.route) {
+            if old.is_some_and(|v| v.0 == self.route) && self.selection.is_in(&self.route) {
                 self.selection.clear();
             }
             return;
         };
-        let weak = Arc::downgrade(page);
-        let sort_key = crate::pages::SORT_KEY;
+        let (weak, sort_key) = (Arc::downgrade(page), crate::pages::SORT_KEY);
         let ver = match self.playlist_sort & sort_key {
             7 => self.edits.plays.values().map(|&n| u64::from(n)).sum(),
             8 => {
@@ -40,8 +42,8 @@ impl App {
             _ => 0,
         };
         let same = self.playlist_view.as_ref().map(|v| {
-            let order = v.find == self.search.page && v.sort == self.playlist_sort && v.ver == ver;
-            (v.route == self.route, order, v.page.ptr_eq(&weak))
+            let order = v.1 == self.search.page && v.3 == self.playlist_sort && v.4 == ver;
+            (v.0 == self.route, order, v.5.ptr_eq(&weak))
         });
         if same == Some((true, true, true)) {
             return;
@@ -53,39 +55,27 @@ impl App {
         let query = crate::api::fold(self.search.page.as_deref().unwrap_or(""));
         if same_page
             && let Some(v) = self.playlist_view.as_mut()
-            && v.query == query
-            && v.sort == self.playlist_sort
-            && v.ver == ver
+            && v.2 == query
+            && v.3 == self.playlist_sort
+            && v.4 == ver
         {
-            v.find = self.search.page.clone();
-            v.folded = v.folded.take().filter(|_| self.search.page.is_some());
+            v.1 = self.search.page.clone();
+            v.7 = v.7.take().filter(|_| self.search.page.is_some());
             return;
         }
         let old = self.playlist_view.as_mut().filter(|_| same_page);
-        let old = old.map(|v| {
-            (
-                take(&mut v.query),
-                v.sort,
-                v.ver,
-                v.rows.clone(),
-                v.folded.take(),
-            )
-        });
-        let (old_query, old_sort, old_ver, old_rows, mut folded) = old.unwrap_or_default();
-        let songs = match liked {
-            true => page.downcast_ref::<Lib>().map(|l| l.songs.as_slice()),
-            false => page.downcast_ref::<PlaylistPage>().map(|p| p.1.as_slice()),
-        };
-        let rows = songs.and_then(|songs| {
+        let old = old.map(|v| ((take(&mut v.2), v.3, v.4), v.6.clone(), v.7.take()));
+        let ((old_q, old_sort, old_ver), old_rows, mut folded) = old.unwrap_or_default();
+        let rows = song_list(page).and_then(|(songs, _)| {
             (!query.is_empty() || self.playlist_sort != 0).then_some(())?;
             let (key, down) = (sort_key, crate::pages::SORT_DOWN);
             let same_key =
                 same_page && old_ver == ver && (old_sort & key) == (self.playlist_sort & key);
-            let narrow = !query.is_empty() && query.contains(&old_query);
+            let narrow = !query.is_empty() && query.contains(&old_q);
             let build =
                 || Index::separated(songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]));
-            if same_key && (query == old_query || narrow && old_rows.is_some()) {
-                let mut rows = if query == old_query {
+            if same_key && (query == old_q || narrow && old_rows.is_some()) {
+                let mut rows = if query == old_q {
                     old_rows
                         .as_deref()
                         .map_or_else(|| range(songs.len()), Vec::clone)
@@ -130,19 +120,18 @@ impl App {
             }
             Some(Arc::new(rows))
         });
-        let view = PlaylistView {
-            route: self.route.clone(),
-            find: self.search.page.clone(),
+        let folded = folded.filter(|_| self.search.page.is_some());
+        let view = PlaylistView(
+            self.route.clone(),
+            self.search.page.clone(),
             query,
-            sort: self.playlist_sort,
+            self.playlist_sort,
             ver,
-            page: weak,
+            weak,
             rows,
-            folded: folded.filter(|_| self.search.page.is_some()),
-        };
-        self.keep_picked(
-            |a, sel| same_page && sel == a.route,
-            |a| a.playlist_view = Some(view),
+            folded,
         );
+        let same_sel = |a: &Self, sel: &str| same_page && sel == a.route;
+        self.keep_picked(same_sel, |a| a.playlist_view = Some(view));
     }
 }

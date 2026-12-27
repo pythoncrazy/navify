@@ -59,19 +59,12 @@ pub(super) fn search_lyrics(
     let mut reader = BufReader::with_capacity(64 << 10, file);
     let mut line = Vec::with_capacity(256);
     reader.read_until(b'\n', &mut line)?;
-    let has_nl = line.last() == Some(&b'\n');
     anyhow::ensure!(
         line.strip_suffix(b"\n").unwrap_or(&line) == head.as_bytes(),
         "The lyrics are not ready."
     );
-    if !has_nl {
-        return Ok(Default::default());
-    }
-    let (mut at, songs, mut hits) = (
-        line.len() as u64,
-        &data.2,
-        Vec::<TopHit>::with_capacity(LYRIC_HITS),
-    );
+    let (mut at, songs) = (line.len() as u64, &data.2);
+    let mut hits = Vec::<TopHit>::with_capacity(LYRIC_HITS);
     let ord = |h: &TopHit| (h.0, h.1, h.2);
     loop {
         if !active() {
@@ -131,8 +124,8 @@ pub(super) fn search_lyrics(
 }
 
 fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
-    let parts = lines.split('\x1f');
-    let lines: Vec<_> = parts
+    let lines: Vec<_> = lines
+        .split('\x1f')
         .map(|l| l.split_once('\x1e').unwrap_or_default())
         .collect();
     let folded: Vec<_> = lines.iter().map(|(_, t)| crate::api::fold(t)).collect();
@@ -182,9 +175,8 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
         s.iter().for_each(|(i, _)| marks[*i] = true);
     }
     if !marks.contains(&true) {
-        tokens
-            .iter()
-            .for_each(|(i, t)| marks[*i] = words.iter().any(|w| t.contains(*w)));
+        let has = |t: &String| words.iter().any(|w| t.contains(*w));
+        tokens.iter().for_each(|(i, t)| marks[*i] = has(t));
     }
     let time = span[0].0.parse::<f32>().ok().map(|ms| ms / 1000.0);
     let words = line.into_iter().map(String::from).zip(marks).collect();
@@ -192,13 +184,8 @@ fn best_lyric(lines: &str, query: &str, words: &[&str]) -> LyricHit {
 }
 
 fn hit_time(lyrics: &Lyrics, hit: &LyricHit) -> Option<f32> {
-    let text = hit
-        .words
-        .iter()
-        .map(|(w, _)| w.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let want = crate::api::fold(text.split(" / ").next().unwrap_or_default());
+    let text: Vec<_> = hit.words.iter().map(|(w, _)| w.as_str()).collect();
+    let want = crate::api::fold(text.join(" ").split(" / ").next().unwrap_or_default());
     let want_words: HashSet<&str> = want.split(' ').collect();
     let (mut top, mut hits, mut folded) = ((false, 0), Vec::new(), String::new());
     for (time, line) in &lyrics.lines {
@@ -283,7 +270,7 @@ impl App {
         self.lyrics.status = format!("The lyrics of {songs} songs are ready.");
         self.lyrics.done = take(&mut self.lyrics.head);
         for (k, c) in &mut self.pages.cache {
-            c.stale |= k.starts_with("words:");
+            c.2 |= k.starts_with("words:");
         }
         Some(self.request_all(self.page_keys()))
     }
@@ -381,10 +368,8 @@ impl App {
                 let put = a.page_loaded(lyrics, 0, any(all).map_err(|e| e.to_string()));
                 let song = a.current_song().map(|s| s.id.clone());
                 let same = a.play_seq == seq && a.route == route && song == now;
-                let row = a
-                    .data::<LyricHits>(&key)
-                    .filter(|_| same)
-                    .and_then(|(s, _)| s.iter().position(|s| s.id == id));
+                let songs = a.data::<LyricHits>(&key).filter(|_| same);
+                let row = songs.and_then(|(s, _)| s.iter().position(|s| s.id == id));
                 batch![put, row.and_then(|row| a.play_line(&key, row, false))]
             });
         } else {

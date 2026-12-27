@@ -40,22 +40,14 @@ pub(crate) fn track_meta_of(songs: &[Song], has_dirs: bool) -> TrackMeta {
 pub(crate) type LyricLayout = (Vec<f32>, Vec<Vec<(String, bool)>>);
 
 #[derive(Clone)]
-pub(crate) struct CachedPage {
-    pub(super) at: Instant,
-    pub(super) page: AnyData,
-    pub(super) stale: bool,
-}
+pub(crate) struct CachedPage(pub(super) Instant, pub(super) AnyData, pub(super) bool);
 
 impl CachedPage {
     pub(super) fn new(page: AnyData, stale: bool) -> Self {
-        Self {
-            at: Instant::now(),
-            page,
-            stale,
-        }
+        Self(Instant::now(), page, stale)
     }
     pub(crate) fn is_fresh(&self) -> bool {
-        !self.stale && self.at.elapsed() < STALE
+        !self.2 && self.0.elapsed() < STALE
     }
 }
 
@@ -75,20 +67,20 @@ pub struct Pages {
 
 impl Pages {
     pub(crate) fn get(&self, key: &str) -> Option<&AnyData> {
-        Some(&self.cache.get(key)?.page)
+        Some(&self.cache.get(key)?.1)
     }
     fn take_seed(&mut self, key: &str) -> Option<AnyData> {
         self.seed.take_if(|(k, _)| k == key).map(|(_, page)| page)
     }
     pub(super) fn all(&self) -> impl Iterator<Item = &AnyData> + Clone {
-        self.cache.values().map(|cached| &cached.page)
+        self.cache.values().map(|cached| &cached.1)
     }
     pub(crate) fn put(&mut self, key: String, page: AnyData) {
         self.cache.insert(key, CachedPage::new(page, false));
     }
     pub(super) fn mark_stale(&mut self, key: &str) {
         if let Some(cached) = self.cache.get_mut(key) {
-            cached.stale = true;
+            cached.2 = true;
         }
     }
     pub(crate) fn is_loading(&self, key: &str) -> bool {
@@ -113,10 +105,6 @@ pub struct ArtistView {
 
 pub(super) trait Shared: Clone + Any + Send + Sync {}
 impl<T: Clone + Any + Send + Sync> Shared for T {}
-
-fn drop_dead<K, T>(slot: &mut PageIndex<K, T>) {
-    slot.get_mut().take_if(|(w, ..)| w.strong_count() == 0);
-}
 
 pub(super) fn any<T: Any + Send + Sync>(v: Result<T>) -> Result<AnyData> {
     Ok(Arc::new(v?) as AnyData)
@@ -182,6 +170,7 @@ pub(super) fn song_list(page: &AnyData) -> Option<(&[Song], &str)> {
         AlbumPage, (album, songs) => (songs, &album.name);
         PlaylistPage, (playlist, songs) => (songs, &playlist.name);
         Page<Song>, (songs, _) => (songs, "Songs");
+        Lib, lib => (&lib.songs, "Liked Songs");
         Trio, (_, _, songs) => (songs, "Search");
         (String, Vec<Song>), (name, songs) => (songs, name);
         LyricHits, (songs, _) => (songs, "Lyrics");
@@ -240,18 +229,12 @@ impl App {
     }
 
     pub(crate) fn songs_of(&self, key: &str) -> Option<(Rows<'_, Song>, &str, &AnyData)> {
-        if key == "liked" {
-            let page = self.page("lib")?;
-            let order = self.playlist_rows(key).map(|r| r.as_slice());
-            let rows = Rows(&page.downcast_ref::<Lib>()?.songs, order);
-            return Some((rows, "Liked Songs", page));
-        }
         if let Some(id) = key.strip_prefix("artist:") {
             let page = self.page(&format!("top:{id}"))?;
             let rows = Rows(page.downcast_ref::<Vec<Song>>()?, None);
             return Some((rows, &self.find_artist(id)?.name, page));
         }
-        let page = self.page(key)?;
+        let page = self.page(either(key == "liked", "lib", key))?;
         if let Some(order) = page.downcast_ref::<Vec<u32>>() {
             let songs = &self.catalog.as_ref()?.data.2;
             let ok = key.split(':').next() == Some("songs");
@@ -285,9 +268,9 @@ impl App {
             |a, sel| a.page_key(sel) == key,
             |a| {
                 a.playlist_view
-                    .take_if(|v| either(v.route == "liked", "lib", &v.route) == key);
-                if let Some(p) = a.pages.cache.get_mut(key).filter(|p| p.page.is::<T>()) {
-                    edit(unique(&mut p.page));
+                    .take_if(|v| either(v.0 == "liked", "lib", &v.0) == key);
+                if let Some(p) = a.pages.cache.get_mut(key).filter(|p| p.1.is::<T>()) {
+                    edit(unique(&mut p.1));
                 }
             },
         );
@@ -303,7 +286,7 @@ impl App {
 
     pub(crate) fn request(&mut self, key: &str, offset: usize) -> Effect {
         let fresh =
-            |c: &CachedPage| c.is_fresh() && (key.starts_with("banner:") || !c.page.is::<String>());
+            |c: &CachedPage| c.is_fresh() && (key.starts_with("banner:") || !c.1.is::<String>());
         if offset == 0 && self.pages.cache.get(key).is_some_and(fresh) {
             return None;
         }
@@ -312,7 +295,7 @@ impl App {
             return None;
         }
         if let Some(edit) = self.edits.playlists.get_mut(key) {
-            edit.reload = true;
+            edit.1 = true;
             return None;
         }
         if offset == 0
@@ -346,8 +329,8 @@ impl App {
             let data = cat.zip(self.lyrics_head());
             let (query, key) = (crate::api::fold(query), key.to_owned());
             let load = move || {
-                let ((data, by_id), head) = data.context("The library index did not load.")?;
-                any(search_lyrics(&data, &by_id, &head, &query, || {
+                let ((d, by_id), head) = data.context("The library index did not load.")?;
+                any(search_lyrics(&d, &by_id, &head, &query, || {
                     active.strong_count() != 0
                 }))
             };
@@ -381,26 +364,21 @@ impl App {
             match kind {
                 "home" => {
                     let row = |k| s.albums(k, &[], 0, HOME_ROW, false);
-                    let need = rest.is_none();
-                    let (a, c, b, d) = tokio::try_join!(
-                        row("recent"),
-                        row("frequent"),
-                        crate::api::opt(need.then(|| row("newest"))),
-                        crate::api::opt(need.then(|| row("random"))),
-                    )?;
+                    let opt = |k| crate::api::opt(rest.is_none().then(|| row(k)));
+                    let (a, c) = (row("recent"), row("frequent"));
+                    let (b, d) = (opt("newest"), opt("random"));
+                    let (a, c, b, d) = tokio::try_join!(a, c, b, d)?;
                     let [b, d] =
                         rest.unwrap_or_else(|| [b.expect("newest").0, d.expect("random").0]);
                     any(Ok([a.0, b, c.0, d]))
                 }
                 "lib" => {
-                    let need = !s.server.native || lib.as_ref().is_none_or(|o| o.seen.is_empty());
+                    let cached = lib.as_deref().filter(|o| !o.seen.is_empty());
+                    let need = !s.server.native || cached.is_none();
                     let st = crate::api::opt(need.then(|| s.starred()));
                     let (playlists, seen, starred) =
                         tokio::try_join!(s.playlists(), s.stars(), st)?;
-                    let mut out = match lib
-                        .as_deref()
-                        .filter(|o| !seen.is_empty() && o.seen == seen)
-                    {
+                    let mut out = match cached.filter(|o| !seen.is_empty() && o.seen == seen) {
                         Some(same) => same.clone(),
                         None => {
                             let (artists, albums, mut songs) = match starred {
@@ -408,12 +386,9 @@ impl App {
                                 None => s.starred().await?,
                             };
                             songs.sort_by(|a, b| b.starred_at.cmp(&a.starred_at));
-                            Lib {
-                                artists,
-                                albums,
-                                songs: Arc::new(songs),
-                                ..Default::default()
-                            }
+                            let mut lib = Lib::default();
+                            (lib.artists, lib.albums, lib.songs) = (artists, albums, songs.into());
+                            lib
                         }
                     };
                     (out.playlists, out.seen) = (playlists, seen);
@@ -445,10 +420,8 @@ impl App {
                 "radio" => any(s.radios().await),
                 "folder" => any(s.directory(arg).await),
                 "lyrics" => {
-                    let (a, t) = lyric_meta
-                        .as_ref()
-                        .map_or((None, None), |(a, t)| (Some(&**a), Some(&**t)));
-                    any(s.lyrics_of(arg, a, t).await)
+                    let m = lyric_meta.as_ref();
+                    any(s.lyrics_of(arg, m.map(|x| &*x.0), m.map(|x| &*x.1)).await)
                 }
                 "song" => any(s.song(arg).await),
                 "search" => any(s.search(arg, SEARCH_HITS).await),
@@ -497,11 +470,8 @@ impl App {
         let page = match page {
             Ok(page) => page,
             Err(error) => {
-                if let Some(seed) = self
-                    .pages
-                    .take_seed(&key)
-                    .filter(|_| self.catalog.is_some() && !key.starts_with("playlist:"))
-                {
+                let keep = self.catalog.is_some() && !key.starts_with("playlist:");
+                if let Some(seed) = self.pages.take_seed(&key).filter(|_| keep) {
                     self.pages
                         .cache
                         .insert(key.clone(), CachedPage::new(seed, true));
@@ -527,11 +497,10 @@ impl App {
             let lists = self.pages.cache.entry("lists".into());
             let lists = lists.or_insert_with(|| CachedPage::new(Arc::new(Lists::new()), false));
             let ids = songs.iter().map(|s| s.id.clone()).collect();
-            unique::<Lists>(&mut lists.page).insert(playlist.id.clone(), (changed, ids));
+            unique::<Lists>(&mut lists.1).insert(playlist.id.clone(), (changed, ids));
         }
-        let seeded = self.pages.take_seed(&key).is_some();
-        let estimated = !self.native();
-        let old = self.pages.cache.get_mut(&key).map(|old| &mut old.page);
+        let (seeded, estimated) = (self.pages.take_seed(&key).is_some(), !self.native());
+        let old = self.pages.cache.get_mut(&key).map(|old| &mut old.1);
         let missing = old.is_none();
         let merged =
             old.and_then(|old| pager!(page, n => merge(old, n, offset, estimated, |r| &r.id)));
@@ -558,9 +527,8 @@ impl App {
             batch![index, self.refresh_pages(false), restore]
         });
         let banner = self.banner_of(&key).and_then(|key| self.request(&key, 0));
-        let top = key
-            .strip_prefix("artist:")
-            .map(|id| format!("top:{id}"))
+        let top = key.strip_prefix("artist:").map(|id| format!("top:{id}"));
+        let top = top
             .filter(|k| self.pages.outdated.remove(k))
             .and_then(|k| self.request(&k, 0));
         let shown = key == self.page_key(&self.route) || (self.route == "home" && key == "lib");
@@ -576,24 +544,19 @@ impl App {
         let (mut transient, mut expired) = (0usize, false);
         for (k, c) in &self.pages.cache {
             transient += usize::from(is_transient(k));
-            expired |= !pinned(k) && now.saturating_duration_since(c.at) >= STALE;
+            expired |= !pinned(k) && now.saturating_duration_since(c.0) >= STALE;
         }
-        let off_search = !self.route.starts_with("search:")
-            && self.search.quick.is_none()
-            && self.search.songs.is_none();
-        let mut dropped = off_search
+        let off = !self.route.starts_with("search:") && self.search.quick.is_none();
+        let mut dropped = off
+            && self.search.songs.is_none()
             && self.catalog.as_ref().is_some_and(|c| {
                 let mut slot = c.search_text.borrow_mut();
                 slot.take_if(|(at, _)| now.saturating_duration_since(*at) >= STALE)
                     .is_some()
             });
         let stale_covers = self.covers.stale(now);
-        if !expired
-            && !dropped
-            && !stale_covers
-            && self.pages.cache.len() <= KEEP
-            && transient <= KEEP_SEARCH
-        {
+        let ok = !expired && !dropped && !stale_covers;
+        if ok && self.pages.cache.len() <= KEEP && transient <= KEEP_SEARCH {
             return None;
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
@@ -607,7 +570,7 @@ impl App {
         let cache = &mut self.pages.cache;
         if expired {
             let before = cache.len();
-            cache.retain(|k, c| keep.contains(k) || now.saturating_duration_since(c.at) < STALE);
+            cache.retain(|k, c| keep.contains(k) || now.saturating_duration_since(c.0) < STALE);
             if cache.len() < before {
                 dropped = true;
                 transient = cache.keys().filter(|k| is_transient(k)).count();
@@ -620,11 +583,8 @@ impl App {
                 continue;
             }
             let free = |k: &String| !keep.contains(k) && (pass != 0 || is_transient(k));
-            let mut evict: Vec<_> = cache
-                .iter()
-                .filter(|(k, _)| free(k))
-                .map(|(k, c)| (!c.stale, c.at, k.clone()))
-                .collect();
+            let rows = cache.iter().filter(|(k, _)| free(k));
+            let mut evict: Vec<_> = rows.map(|(k, c)| (!c.2, c.0, k.clone())).collect();
             if evict.len() > excess {
                 evict.select_nth_unstable(excess);
                 evict.truncate(excess);
@@ -638,12 +598,17 @@ impl App {
             dropped |= self.covers.bytes() < before;
         }
         dropped.then(|| {
-            drop_dead(&mut self.pages.track_meta);
-            drop_dead(&mut self.pages.lyric_layout);
-            drop_dead(&mut self.pages.genre_covers);
-            drop_dead(&mut self.headers);
-            drop_dead(&mut self.artist.order);
-            drop_dead(&mut self.artist.shelf);
+            macro_rules! drop_dead {
+                ($($s:expr),+) => { $($s.get_mut().take_if(|(w, ..)| w.strong_count() == 0);)+ };
+            }
+            drop_dead!(
+                self.pages.track_meta,
+                self.pages.lyric_layout,
+                self.pages.genre_covers,
+                self.headers,
+                self.artist.order,
+                self.artist.shelf
+            );
             crate::theme::trim_shaped();
             crate::api::trim();
             self.trim_later()

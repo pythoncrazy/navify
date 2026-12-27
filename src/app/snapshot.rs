@@ -232,6 +232,11 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, 
         Some(either(v.is_empty(), empty_artists(), v.into()))
     })?;
     let artists = r.list(artist)?;
+    let genre = |r: &mut BinIn| {
+        Some(Genre {
+            name: r.str()?.into(),
+        })
+    };
     let albums = r.list(|r| {
         let f = r.u8()?;
         Some(Album {
@@ -250,11 +255,7 @@ pub(super) fn decode_index(raw: &[u8], server: &str, v: u32) -> Option<(String, 
             starred: f & 1 != 0,
             compilation: f & 2 != 0,
             release_types: r.strs()?,
-            genres: r.list(|r| {
-                Some(Genre {
-                    name: r.str()?.into(),
-                })
-            })?,
+            genres: r.list(genre)?,
             labels: r.strs()?,
             artists: r.id(&lists)?,
             album_artists: r.id(&lists)?,
@@ -302,12 +303,12 @@ pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
     let mut pages: Vec<_> = cache.into_iter().collect();
     pages.sort_unstable_by_key(|(key, cached)| {
         let first = matches!(key.as_str(), "home" | "lib" | "lists" | "folders");
-        (!first, std::cmp::Reverse(cached.at))
+        (!first, std::cmp::Reverse(cached.0))
     });
     let pages = pages.into_iter().filter_map(|(key, cached)| {
         macro_rules! write {
             ($t:ty $(, $p:ident => $rows:expr)?) => {
-                Some(to_raw_value(cached.page.downcast_ref::<$t>()?))
+                Some(to_raw_value(cached.1.downcast_ref::<$t>()?))
             };
         }
         let raw = stored!(key, write)?.ok()?;
@@ -343,8 +344,7 @@ impl App {
     ) -> Effect {
         use flate2::Compression as C;
         let server = self.session.as_ref()?.server.id.clone();
-        let n = SAVES.fetch_add(1, Relaxed);
-        let sized = !prefix.is_empty();
+        let (n, sized) = (SAVES.fetch_add(1, Relaxed), !prefix.is_empty());
         let level = either(sized, C::fast(), C::default());
         Some(blocking("Could not save the cache. ", move || {
             let mut header = prefix.to_vec();

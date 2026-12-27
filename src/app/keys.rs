@@ -70,7 +70,7 @@ impl App {
         key.binding(&self.cfg.settings)
     }
 
-    pub(super) fn key_pressed(&mut self, (combo, repeat): (String, bool)) -> Effect {
+    fn key_pressed(&mut self, (combo, repeat): (String, bool)) -> Effect {
         (!(repeat && self.recorded == combo)).then_some(())?;
         self.recorded.clear();
         let binding = |k: &KeyAction| k.binding(&self.cfg.settings);
