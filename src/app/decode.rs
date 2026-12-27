@@ -33,6 +33,25 @@ fn write_scaled(img: &RgbaImage, file: &Path, limit: Option<usize>) -> Option<Ve
     ok.then_some(out)
 }
 
+pub(super) fn fast_decode(
+    raw: &Bytes,
+    id: &str,
+    size: u32,
+    color: Option<Color>,
+) -> Option<Decoded> {
+    let paint = color.is_none() && size >= LARGE;
+    let plain = crate::api::crop(id).is_none() && !id.starts_with("w:");
+    let fit = size.max(crate::api::THUMB);
+    (!paint && plain && !raw.starts_with(b"\x89PNG")).then_some(())?;
+    let (w, h) = ImageReader::new(Cursor::new(&raw[..]))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    (w > 0 && h > 0 && w <= fit && h <= fit)
+        .then(|| (color, image::Handle::from_bytes(raw.clone()), raw.len()))
+}
+
 pub(super) fn decode(
     raw: Bytes,
     id: &str,
@@ -40,22 +59,16 @@ pub(super) fn decode(
     color: Option<Color>,
     file: &Path,
 ) -> Result<Decoded, String> {
+    if let Some(fast) = fast_decode(&raw, id, size, color) {
+        return Ok(fast);
+    }
     let paint = color.is_none() && size >= LARGE;
     let (size, aspect) = match crate::api::crop(id) {
         Some((tenths, _)) => (BANNER, Some(tenths / 10.0)),
         None => (size, id.starts_with("w:").then_some(5.0 / 3.0)),
     };
-    let plain = aspect.is_none();
+    let (plain, png) = (aspect.is_none(), raw.starts_with(b"\x89PNG"));
     let reader = || ImageReader::new(Cursor::new(&raw[..])).with_guessed_format();
-    let (png, fit) = (raw.starts_with(b"\x89PNG"), size.max(crate::api::THUMB));
-    let dims = || reader().ok()?.into_dimensions().ok();
-    if plain
-        && !paint
-        && !png
-        && dims().is_some_and(|(w, h)| w > 0 && h > 0 && w <= fit && h <= fit)
-    {
-        return Ok((color, image::Handle::from_bytes(raw.clone()), raw.len()));
-    }
     let decoded = reader().map_err(ImageError::IoError).and_then(|reader| {
         let mut decoder = reader.into_decoder()?;
         let orientation = decoder.orientation()?;

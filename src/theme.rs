@@ -292,8 +292,23 @@ pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
     glyphs(content, size, weight).last().map_or(0.0, |g| g.0)
 }
 
+const ASCII_W: [u8; 95] = [
+    62, 82, 125, 159, 141, 210, 163, 72, 103, 103, 124, 161, 72, 105, 72, 119, 164, 108, 150, 142,
+    162, 147, 149, 144, 154, 149, 87, 87, 161, 161, 161, 131, 249, 188, 154, 183, 178, 149, 142,
+    191, 188, 77, 147, 180, 139, 218, 194, 200, 157, 200, 169, 154, 154, 177, 188, 253, 185, 172,
+    161, 91, 119, 91, 153, 110, 76, 137, 152, 138, 152, 142, 104, 154, 146, 73, 78, 147, 68, 223,
+    145, 146, 153, 152, 105, 123, 107, 145, 148, 221, 149, 156, 123, 101, 65, 101, 190,
+];
+
 pub(crate) fn fits_ascii(s: &str, max: f32, size: f32) -> bool {
-    s.len() as f32 * size * 1.05 <= max && s.bytes().all(|b| (0x20..0x7f).contains(&b))
+    let mut sum = 0u32;
+    for b in s.bytes() {
+        let Some(&w) = b.checked_sub(0x20).and_then(|i| ASCII_W.get(i as usize)) else {
+            return false;
+        };
+        sum = sum.saturating_add(u32::from(w));
+    }
+    sum as f32 * (size / 250.0) <= max
 }
 
 fn word_spans<'a>(content: &'a str, glyphs: &'a [Glyph]) -> impl Iterator<Item = (f32, f32)> + 'a {
@@ -444,7 +459,14 @@ pub fn ulink<'a>(
     color: Color,
     message: Message,
 ) -> El<'a> {
-    let (label, line) = ell_fit(content, max, size, weight);
+    let content = content.into();
+    let (label, line) = if fits_ascii(&content, max, size) {
+        let label = txt(content, size).font(figtree(weight));
+        (label.wrapping(text::Wrapping::None), Length::Fill)
+    } else {
+        let (label, line) = ell_fit(content, max, size, weight);
+        (label, Length::Fixed(line))
+    };
     underline(link_btn(label, color, message), 0.0, line, size)
 }
 
