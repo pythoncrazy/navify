@@ -5,13 +5,6 @@ use iced::advanced::widget::{Id as WidgetId, Operation, operate};
 use super::*;
 use crate::view::{LAYER_SCROLL, SCROLL, dialog::QUICK_LIST};
 
-pub(crate) fn account_url(raw: &str) -> Option<String> {
-    let ok = !raw.bytes().any(|b| b.is_ascii_control());
-    let u = ok.then(|| reqwest::Url::parse(raw).ok())??;
-    let http = matches!(u.scheme(), "http" | "https") && u.has_host();
-    http.then(|| u.as_str().replace('"', "%22"))
-}
-
 impl App {
     pub(crate) fn open_menu(&mut self, kind: MenuKind) -> Effect {
         self.track_drag = None;
@@ -35,8 +28,13 @@ impl App {
     }
     pub(crate) fn open_account(&mut self) -> Task<Message> {
         self.menu = None;
-        let url = self.session.as_ref().map_or("", |s| &s.server.url);
-        let Some(url) = account_url(url) else {
+        let raw = self.session.as_ref().map_or("", |s| &s.server.url);
+        let url = (!raw.bytes().any(|b| b.is_ascii_control()))
+            .then(|| reqwest::Url::parse(raw).ok())
+            .flatten()
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+            .map(|u| u.as_str().replace('"', "%22"));
+        let Some(url) = url else {
             return self.toast("Could not open the browser. The server address is not valid.");
         };
         let (bin, args): (&str, &[&str]) = match std::env::consts::OS {

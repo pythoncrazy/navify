@@ -23,18 +23,16 @@ fn elevated_card<'a>(content: impl Into<El<'a>>) -> Container<'a, Message> {
 pub fn now_playing(app: &App) -> El<'_> {
     let width = app.right_w() - 32.0;
     let Some(song) = app.current_song() else {
-        let open = Message::Nav("search".into());
+        let open = nav("search");
         let search = press(bold("Search", 14.0), [7, 16], theme::accent(1.0), open);
         let body = down![24; bold("Find something to play", 24.0), search];
         let head = panel_head(bold("Now playing", 16.0), None, panel::PLAYING);
         return down![0; head, centered_state(body, 0, true)].into();
     };
     let is_station = !song.url.is_empty();
-    let menu =
-        (!is_station).then(|| with(App::open_menu, MenuKind::Song(vec![song.clone()], None)));
-    let right = menu.clone().unwrap_or(Message::Noop);
+    let menu = (!is_station).then(|| song_menu(song));
     let title = theme::ulink(&*song.title, width - 40.0, 24.0, Bold, TEXT, album_of(song));
-    let title = mouse_area(title).on_right_press(right.clone());
+    let title = on_right(title, menu.clone());
     let lines = down![0; title, artists_line(&song.artists, 16.0, width - 40.0, SUB)];
     let heart = (!is_station).then(|| star_btn(app, SONG, &song.id, song.starred, 24.0));
     let info = across![0; lines.width(Fill), container(heart).padding(padding::right(-4.0))];
@@ -45,18 +43,18 @@ pub fn now_playing(app: &App) -> El<'_> {
         let color = head_color(app, &song.cover);
         let (pale, low) = (theme::pale(color), theme::deep(color));
         let lines = lines.map(|(time, l)| {
-            let line = bold(l, 24.0).wrapping(text::Wrapping::WordOrGlyph);
+            let line = bold(l, 24.0).wrapping(Wrapping::WordOrGlyph);
             line.color(either(now == Some(*time), TEXT, pale)).into()
         });
         let stops = [(0.0, low.scale_alpha(0.0)), (1.0, low)];
         let shade = back(&stops, None, Space::new().width(Fill).height(40));
         let shade = container(shade).align_bottom(Fill);
-        let lines = stack![Column::with_children(lines).spacing(8), shade];
+        let lines = stack![column(lines).spacing(8), shade];
         let lines = container(lines).max_height(124.0).clip(true);
         let body = down![16; bold("Lyrics preview", 16.0), lines].width(Fill);
         let style = theme::btn([low; 3], [TEXT; 3], 8.0);
         let pad = Padding::new(16.0).top(20.0);
-        press(body, pad, style, Message::Nav("lyrics".into()))
+        press(body, pad, style, nav("lyrics"))
     });
     let lead = song.artists.first();
     let name = lead.map_or(&*song.artist, |a| &*a.name);
@@ -65,29 +63,33 @@ pub fn now_playing(app: &App) -> El<'_> {
         let face = app.artist_cover(id);
         let photo = app.image(&format!("w:{face}"), app.bucket(width));
         let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
-        let (top, face): (El, _) = if let Some(handle) = photo {
-            let photo =
-                wide_photo(handle, width * 0.6, border::top(8)).content_fit(ContentFit::Cover);
-            let shade = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
-            (stack![photo, head.width(Fill).style(shade)].into(), None)
-        } else {
-            let face = container(cover(app, face, 80.0, true)).padding(padding::bottom(8));
-            (head.into(), Some(face))
+        let (top, face): (El, _) = match photo {
+            Some(handle) => {
+                let photo = wide_photo(handle, width * 0.6, border::top(8));
+                let shade = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
+                let top = stack![
+                    photo.content_fit(ContentFit::Cover),
+                    head.width(Fill).style(shade)
+                ];
+                (top.into(), None)
+            }
+            None => (
+                head.into(),
+                Some(container(cover(app, face, 80.0, true)).padding(padding::bottom(8))),
+            ),
         };
         let artist = app.find_artist(id);
-        let counts =
-            artist.map(|a| Column::with_children(artist_counts(a).map(|c| sub(c, 16.0).into())));
+        let counts = artist.map(|a| column(artist_counts(a).map(|c| sub(c, 16.0).into())));
         let follow = star_btn(app, ARTIST, id, artist.is_some_and(|a| a.starred), 0.0);
         let counts = across![0; down![0; counts].width(Fill), follow];
         let info = app.data::<Info>(&format!("info:{id}"));
         let bio = info.map(|i| plain(&i.biography)).filter(|b| !b.is_empty());
         let bio = bio.map(|b| {
-            let lines = sub(b, 14.0)
-                .line_height(1.4)
-                .wrapping(text::Wrapping::WordOrGlyph);
+            let lines = sub(b, 14.0).line_height(1.4);
+            let lines = lines.wrapping(Wrapping::WordOrGlyph);
             container(lines).max_height(62.0).clip(true)
         });
-        let name = bold(name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+        let name = bold(name, 16.0).wrapping(Wrapping::WordOrGlyph);
         let body = down![8; face, btn(name, go("artist", id)), counts, bio].width(Fill);
         let card = elevated_card(down![0; top, body.padding(around)]);
         btn(card, with(App::open_modal, (id.into(), modal::ARTIST)))
@@ -98,7 +100,7 @@ pub fn now_playing(app: &App) -> El<'_> {
         let main = lead.map(|a| &a.id);
         let rows = song.artists.iter().take(5).map(|a| {
             let role = either(Some(&a.id) == main, "Main Artist", "Featured Artist");
-            let name = txt(&*a.name, 16.0).wrapping(text::Wrapping::WordOrGlyph);
+            let name = txt(&*a.name, 16.0).wrapping(Wrapping::WordOrGlyph);
             let follow = (!a.id.is_empty()).then(|| {
                 let on = app.find_artist(&a.id).is_some_and(|x| x.starred);
                 star_btn(app, ARTIST, &a.id, on, 0.0)
@@ -114,20 +116,12 @@ pub fn now_playing(app: &App) -> El<'_> {
         let card = down![12; row![bold("Next in queue", 16.0).width(Fill), open], row];
         Some(elevated_card(card.padding(16)))
     });
-    let open_source = own_source(app).map_or_else(|| album_of(song), |p| Message::Nav(p.into()));
+    let open_source = own_source(app).map_or_else(|| album_of(song), nav);
     let art = cover_r(app, &song.cover, LARGE, width, 8.0);
-    let cover = mouse_area(btn(art, album_of(song))).on_right_press(right);
+    let cover = on_right(btn(art, album_of(song)), menu.clone());
     let body =
         down![16; cover, info.padding(padding::top(2).bottom(8)), lyrics, about, credits, next];
-    let more = menu.map(|open| {
-        let open = menu_below(open, 4.0, 8.0);
-        let dots = focus_btn(tool_btn(icon(icon::DOTS, 20.0), None), open, 16.0, false);
-        tip(
-            dots,
-            "More options",
-            iced::widget::tooltip::Position::Bottom,
-        )
-    });
+    let more = menu.map(|open| more_btn(20.0, open, 4.0, 8.0, Bottom));
     let source = either(app.source.name.is_empty(), &*song.album, &*app.source.name);
     let room = (app.right_w() - either(is_station, 72.0, 112.0)).max(0.0);
     let source = theme::ulink(source, room, 16.0, Bold, TEXT, open_source);
@@ -160,10 +154,9 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
     let movable = place.filter(|&n| n > app.queue.index && app.panel == panel::QUEUE);
     let drag = app.queue_drag.filter(|&(_, to)| Some(to) == movable);
     let (above, below) = drag.map_or((false, false), |(f, t)| (t < f, t > f));
-    let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
     let [top, bot] = [above, below].map(|on| either(on, 6.0, 8.0));
     let line = line.padding(Padding::new(8.0).top(top).bottom(bot));
-    let row = down![0; mark(above), line, mark(below)];
+    let row = drop_wrap(above, below, line);
     let menu = if !song.url.is_empty() && (place.is_none() || current) {
         Message::Noop
     } else if let Some(place) = place {
@@ -180,7 +173,7 @@ fn queue_row<'a>(app: &'a App, song: &'a Song, place: Result<usize, usize>, widt
             a.open_menu(MenuKind::Song(vec![song], drop))
         })
     } else {
-        with(App::open_menu, MenuKind::Song(vec![song.clone()], None))
+        song_menu(song)
     };
     let line = hot_row(tag.clone(), either(hot, 0.1, 0.0), row);
     let line = line.on_double_click(play).on_right_press(menu);
@@ -213,7 +206,7 @@ pub fn device_panel(app: &App) -> El<'_> {
             across![12; icon(icon::DEVICE, 24.0), ell(d.1.clone(), room - 24.0, 16.0, Medium)];
         press(line.width(Fill), 12, theme::track(), set(pick, d)).into()
     });
-    let rows = Column::with_children(rows).padding([0, 8]);
+    let rows = column(rows).padding([0, 8]);
     let body = down![0; container(current).padding(Padding::from([0, 8]).top(8)), title, rows];
     let head = panel_head(bold("Connect", 16.0), None, panel::DEVICES);
     down![0; head, side_scroll(app, body.padding(padding::bottom(16)))].into()
@@ -245,7 +238,7 @@ pub fn add_panel(app: &App) -> El<'_> {
         let row = add_song_row(app, song, width, false, add.into());
         container(row).padding([0, 8]).into()
     });
-    let list = down![0; label, Column::with_children(rows)].padding(padding::bottom(16));
+    let list = down![0; label, column(rows)].padding(padding::bottom(16));
     down![0; head, field.padding([8, 16]), side_scroll(app, list)].into()
 }
 
@@ -260,11 +253,10 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
         });
         link_btn(tab.padding(padding::top(8)).width(Shrink), color, show).into()
     });
-    let head = panel_head(Row::with_children(tabs).spacing(24), None, panel::QUEUE);
+    let head = panel_head(row(tabs).spacing(24), None, panel::QUEUE);
     if !app.recent_tab && app.queue.is_empty() {
         let hint = "Click \"Add to queue\" in the menu of a song to show it here.";
-        let (title, hint) = (bold("Add to your queue", 24.0), sub(hint, 16.0));
-        let none = empty_state(Some(icon::LINES), title, hint, "Find something to play");
+        let none = empty_state(Some(icon::LINES), "Add to your queue", hint);
         return down![0; head, none].into();
     }
     let (width, height) = (app.right_w() - 16.0, (app.view_size().1 - 208.0).max(64.0));
@@ -275,33 +267,32 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
     let list = if app.recent_tab {
         let songs: Vec<_> = recent(app).collect();
         if songs.is_empty() && !app.pages.is_loading("songs:recent") {
-            let title = bold("You did not play a track.", 24.0).align_x(Center);
-            let hint = sub("Tracks that you play show here.", 16.0);
-            let none = empty_state(Some(icon::CLOCK), title, hint, "Find something to play");
+            let hint = "Tracks that you play show here.";
+            let none = empty_state(Some(icon::CLOCK), "You did not play a track.", hint);
             return down![0; head, none].into();
         }
         down![0; rows(0.0, songs.len(), &|n| queue_row(app, songs[n], Err(n), width))]
     } else {
         let first = app.queue.index + 1;
         let left = app.queue.len().saturating_sub(first);
-        let count = left.min(100);
-        let manual = app.queue.manual_count();
-        let manual_shown = manual.min(count);
-        let source_shown = count - manual_shown;
+        let (count, manual) = (left.min(100), app.queue.manual_count());
+        let (manual_shown, source_shown) = (manual.min(count), count - manual.min(count));
         let above = Padding::new(8.0).top(16);
         let current = app.current_song().map(|song| {
             let title = ell("Now playing", width - 16.0, 16.0, Bold);
             down![0; container(title).padding(above), queue_row(app, song, Ok(app.queue.index), width)]
         });
-        let clear = || more_link("Clear queue", task(App::clear_upcoming));
+        let section = |title: El<'a>, can_clear: bool, top: f32, start: usize, shown: usize| {
+            let clear = can_clear.then(|| more_link("Clear queue", task(App::clear_upcoming)));
+            let items = rows(top, shown, &|n| {
+                let song = app.queue.song(start + n).expect("a song in view");
+                queue_row(app, song, Ok(start + n), width)
+            });
+            down![0; across![0; title, clear].padding(above), items]
+        };
         let manual_list = (manual_shown > 0).then(|| {
             let title = ell("Next in queue", width - 116.0, 16.0, Bold).width(Fill);
-            let head = across![0; title, clear()].padding(above);
-            let items = rows(154.0, manual_shown, &|n| {
-                let song = app.queue.song(first + n).expect("a song in view");
-                queue_row(app, song, Ok(first + n), width)
-            });
-            down![0; head, items]
+            section(title.into(), true, 154.0, first, manual_shown)
         });
         let source_list = (source_shown > 0).then(|| {
             let has_manual = manual_shown > 0;
@@ -310,8 +301,7 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
             let title: El = if let Some(page) = page {
                 let prefix = "Next from: ";
                 let max = (room - theme::width(prefix, 16.0, Bold)).max(0.0);
-                let open = Message::Nav(page.into());
-                let name = theme::ulink(&*app.source.name, max, 16.0, Bold, TEXT, open);
+                let name = theme::ulink(&*app.source.name, max, 16.0, Bold, TEXT, nav(page));
                 across![0; bold(prefix, 16.0), name].width(Fill).into()
             } else {
                 let fallback = either(has_manual, "Next up", "Next in queue");
@@ -319,13 +309,8 @@ pub fn queue_panel<'a>(app: &'a App) -> El<'a> {
                 let title = either(app.source.name.is_empty(), fallback.into(), from);
                 ell(title, room, 16.0, Bold).width(Fill).into()
             };
-            let head = across![0; title, (!has_manual).then(clear)].padding(above);
             let top = 154.0 + either(has_manual, manual_shown as f32 * QUEUE_ROW + 45.0, 0.0);
-            let items = rows(top, source_shown, &|n| {
-                let song = app.queue.song(first + manual + n).expect("a song in view");
-                queue_row(app, song, Ok(first + manual + n), width)
-            });
-            down![0; head, items]
+            section(title, !has_manual, top, first + manual, source_shown)
         });
         let more = || note(plural((left - count) as u32, "more song"), 14.0, 8);
         down![0; current, manual_list, source_list, (left > count).then(more)]

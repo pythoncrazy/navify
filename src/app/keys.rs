@@ -3,21 +3,25 @@ use iced::advanced::widget::operate;
 use super::*;
 use crate::view::dialog::{QUICK_LIST, QUICK_ROW};
 
-pub(super) fn key_event(
-    key: &Key,
-    physical: Physical,
-    mods: Modifiers,
-    repeat: bool,
-    status: iced::event::Status,
-) -> Option<Message> {
-    use iced::keyboard::key::{Code, Named::*};
+pub(super) fn key_event(e: iced::keyboard::Event, status: iced::event::Status) -> Option<Message> {
+    use iced::keyboard::{Event::KeyPressed, Key, key::Code, key::Named::*, key::Physical};
+    let KeyPressed {
+        key,
+        physical_key: physical,
+        modifiers: mods,
+        repeat,
+        ..
+    } = e
+    else {
+        return None;
+    };
     const SIGNS: [(Code, char); 11] = crate::theme::pairs! {
         Code::Comma => ',', Code::Period => '.', Code::Slash => '/', Code::Semicolon => ';',
         Code::Quote => '\'', Code::BracketLeft => '[', Code::BracketRight => ']',
         Code::Minus => '-', Code::Equal => '=', Code::Backquote => '`', Code::Backslash => '\\'
     };
     let picked = status == iced::event::Status::Captured && PICKED.swap(false, Relaxed);
-    let name = match key {
+    let name = match &key {
         Key::Named(
             Shift | Control | Alt | AltGraph | Super | Meta | Hyper | Symbol | SymbolLock | Fn
             | FnLock | CapsLock | NumLock | ScrollLock,
@@ -34,11 +38,13 @@ pub(super) fn key_event(
     let parts = flags.into_iter().zip(["C+", "Alt+", "Shift+"]);
     let combo: String = parts.filter(|x| x.0).map(|x| x.1).chain([&*name]).collect();
     let alt = flags[1] && matches!(key, Key::Named(_)) && !cfg!(target_os = "macos");
+    let esc = combo == "Escape";
+    let send = || with(App::key_pressed, (combo, repeat));
     match status {
-        _ if picked => (mods.command() || mods.alt()).then_some(Message::Key(combo, repeat)),
-        _ if combo == "Escape" => Some(Message::MenuClose),
+        _ if picked => (mods.command() || mods.alt()).then(send),
+        _ if esc => Some(Message::MenuClose),
         iced::event::Status::Captured if !alt => None,
-        _ => Some(Message::Key(combo, repeat)),
+        _ => Some(send()),
     }
 }
 
@@ -64,7 +70,7 @@ impl App {
         key.binding(&self.cfg.settings)
     }
 
-    pub(super) fn key_pressed(&mut self, combo: String, repeat: bool) -> Effect {
+    pub(super) fn key_pressed(&mut self, (combo, repeat): (String, bool)) -> Effect {
         (!(repeat && self.recorded == combo)).then_some(())?;
         self.recorded.clear();
         let binding = |k: &KeyAction| k.binding(&self.cfg.settings);
@@ -85,21 +91,13 @@ impl App {
         let help = self.session.is_some() && matches!(self.modal, Some((_, modal::SHORTCUTS)));
         let allowed =
             |k: &KeyAction| open || matches!(k.0, "close" | "quit") || help && k.0 == "shortcuts";
-        let alt_help = matches!(combo.as_str(), "?" | "Shift+?" | "Shift+/");
-        let alt_zoom = matches!(combo.as_str(), "C+Shift+=" | "C+Shift++" | "C++");
-        let action = KEYS
-            .iter()
-            .find(|k| allowed(k) && binding(k) == combo)
-            .or_else(|| {
-                let id = if alt_help && (open || help) && self.binding("shortcuts") == "C+/" {
-                    "shortcuts"
-                } else if alt_zoom && open && self.binding("zoom_in") == "C+=" {
-                    "zoom_in"
-                } else {
-                    return None;
-                };
-                KEYS.iter().find(|k| k.0 == id)
-            });
+        let alt = match combo.as_str() {
+            "?" | "Shift+?" | "Shift+/" if self.binding("shortcuts") == "C+/" => Some("C+/"),
+            "C+Shift+=" | "C+Shift++" | "C++" if self.binding("zoom_in") == "C+=" => Some("C+="),
+            _ => None,
+        };
+        let find = |c: &str| KEYS.iter().find(|k| allowed(k) && binding(k) == c);
+        let action = find(&combo).or_else(|| find(alt?));
         let last = combo.rsplit('+').next().unwrap_or_default();
         let key = either(combo.starts_with("C+") || combo.contains("Alt+"), "", last);
         match (action, key) {
@@ -147,22 +145,13 @@ impl KeyAction {
 }
 
 fn set_zoom(a: &mut App, step: Option<isize>) -> Effect {
-    let zooms = config::Settings::ZOOMS;
-    let next = match step {
-        Some(delta) => {
-            let cur = a.cfg.settings.zoom;
-            let at = zooms
-                .iter()
-                .enumerate()
-                .min_by(|x, y| (x.1 - cur).abs().total_cmp(&(y.1 - cur).abs()))
-                .map_or(3, |(i, _)| i);
-            zooms[at.saturating_add_signed(delta).min(zooms.len() - 1)]
-        }
-        None => 1.0,
-    };
-    if a.cfg.settings.zoom == next {
-        return None;
-    }
+    let z = config::Settings::ZOOMS;
+    let next = step.map_or(1.0, |d| {
+        let cur = a.cfg.settings.zoom;
+        let at = z.iter().position(|&v| (v - cur).abs() < 1e-3).unwrap_or(3);
+        z[at.saturating_add_signed(d).min(z.len() - 1)]
+    });
+    (a.cfg.settings.zoom != next).then_some(())?;
     let old = a.cfg.settings.clone();
     a.cfg.settings.zoom = next;
     let note = a.toast(&format!("Zoom: {}%", (next * 100.0).round() as u32));
@@ -193,8 +182,7 @@ keys! {
     "filter", "Filter", "C+F" => |a| {
         let id = match a.route.as_str() {
             "settings" => "setfind",
-            "liked" => "plfind",
-            route if route.starts_with("playlist:") => "plfind",
+            r if r == "liked" || r.starts_with("playlist:") => "plfind",
             _ => return None,
         };
         a.search.page.get_or_insert_default();

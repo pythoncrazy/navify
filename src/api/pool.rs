@@ -1,11 +1,9 @@
 use std::{
-    borrow::Cow,
     cell::RefCell,
     sync::{Arc, LazyLock},
 };
 
 use hashbrown::HashSet;
-use serde::{Deserialize, Deserializer};
 
 use super::Artist;
 
@@ -59,11 +57,4 @@ pub(super) fn intern_list(mut list: Vec<Artist>) -> Arc<[Artist]> {
         shared
     })
     .unwrap_or_else(|_| list.into())
-}
-
-#[derive(Deserialize)]
-pub(super) struct Text<'a>(#[serde(borrow)] pub(super) Cow<'a, str>);
-
-pub(super) fn shared_list<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[Artist]>, D::Error> {
-    Ok(intern_list(Vec::deserialize(d)?))
 }

@@ -8,7 +8,6 @@ pub(super) const CARDS_TOP: f32 = 27.0;
 const TABS: [&str; 6] = ["All", "Songs", "Albums", "Artists", "Playlists", "Lyrics"];
 pub const LYRIC_ROW: &str = "lyric row";
 
-type Hit = (usize, usize);
 type Lists<'a> = (&'a [Artist], &'a [Album], &'a [Song]);
 type Match<'a> = (usize, &'a Playlist);
 
@@ -20,13 +19,6 @@ pub(super) fn matching_playlists<'a>(app: &'a App, find: &str) -> Vec<Match<'a>>
         buf.contains(&find)
     };
     playlists(app).iter().enumerate().filter(ok).collect()
-}
-
-fn all_albums(app: &App) -> impl Iterator<Item = &Album> {
-    let home = app.data::<Home>("home").into_iter().flatten();
-    let saved = app.data::<Lib>("lib").map(|lib| &lib.albums);
-    let all = app.catalog.as_ref().map(|c| &c.data.1);
-    home.chain(saved).chain(all).flatten()
 }
 
 type GenreCovers = Arc<Vec<Option<Arc<str>>>>;
@@ -52,7 +44,15 @@ pub(crate) fn genre_covers(app: &App, genres: &[Genre]) -> GenreCovers {
             need.entry(g.name.to_lowercase()).or_default().push(i);
         }
         let (mut covers, mut buf) = (vec![None; genres.len()], String::new());
-        for album in all_albums(app).filter(|a| !a.cover.is_empty()) {
+        let home = app.data::<Home>("home").into_iter().flatten();
+        let saved = app.data::<Lib>("lib").map(|lib| &lib.albums);
+        let all = app.catalog.as_ref().map(|c| &c.data.1);
+        for album in home
+            .chain(saved)
+            .chain(all)
+            .flatten()
+            .filter(|a| !a.cover.is_empty())
+        {
             if need.is_empty() {
                 break;
             }
@@ -90,7 +90,7 @@ pub struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
-    fn new(app: &'a App, key: &str, (ar, al, so): Lists<'a>, (kind, r): Hit) -> Self {
+    fn new(app: &'a App, key: &str, (ar, al, so): Lists<'a>, (kind, r): (usize, usize)) -> Self {
         let (p, item) = (playlists(app), (kind, ar.get(r), al.get(r), so.get(r)));
         let (cover, name, by, id, starred): (&str, &str, &str, &str, bool) = match item {
             (ARTIST, Some(x), ..) => (&x.cover, &x.name, "", &x.id, x.starred),
@@ -106,7 +106,7 @@ impl<'a> Found<'a> {
         } else {
             let route = format!("{}:{id}", ROUTES[kind]);
             let live = is_current(app, &route);
-            let open = either(id.is_empty(), Message::Noop, Message::Nav(route.clone()));
+            let open = go(ROUTES[kind], id);
             let menu = with(App::library_menu, route.clone());
             (live, Message::PlayFrom(route, 0, None), open, menu)
         };
@@ -124,10 +124,9 @@ impl<'a> Found<'a> {
         }
     }
     fn heart(&self, app: &App, always: bool) -> Option<El<'a>> {
-        (self.kind != PLAYLIST).then_some(())?;
-        let on = app.star_state(self.kind, self.id).unwrap_or(self.meta.0);
-        let show = always || on || self.kind == ARTIST;
-        show.then(|| star_btn(app, self.kind, self.id, self.meta.0, 16.0))
+        let liked = || app.star_state(self.kind, self.id).unwrap_or(self.meta.0);
+        let on = self.kind != PLAYLIST && (always || self.kind == ARTIST || liked());
+        on.then(|| star_btn(app, self.kind, self.id, self.meta.0, 16.0))
     }
     fn lines(&self, room: f32, size: f32, weight: iced::font::Weight) -> Column<'a, Message> {
         let dot = either(self.by.is_empty(), "", DOT);
@@ -162,18 +161,14 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
             let layout = Some((columns, height + 24.0, 104.0));
             grid(app, genres.len(), layout, |n| {
                 let (name, size) = (&genres[n].name, (width * 0.45).round());
-                let label = bold(name, 24.0).wrapping(text::Wrapping::WordOrGlyph);
-                let label = container(label)
-                    .max_height((height - 32.0).max(0.0))
-                    .clip(true);
+                let label = bold(name, 24.0).wrapping(Wrapping::WordOrGlyph);
+                let label = container(label).max_height((height - 32.0).max(0.0));
                 let style = theme::btn([theme::hue(n); 3], [TEXT; 3], 8.0);
                 let pad = Padding::new(16.0).right(size + 8.0);
-                let tile = press(label, pad, style, go("genre", name))
-                    .width(width)
-                    .height(height);
-                let art = covers[n]
-                    .as_deref()
-                    .and_then(|id| app.image(id, app.bucket(size)));
+                let tile = press(label.clip(true), pad, style, go("genre", name));
+                let tile = tile.width(width).height(height);
+                let art = covers[n].as_deref();
+                let art = art.and_then(|id| app.image(id, app.bucket(size)));
                 let tile = match art {
                     Some(art) => wrap(tile, Mode::Turned(art, size)),
                     None => tile.into(),
@@ -279,7 +274,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
         false => Vec::new(),
     };
     let nothing = only_playlists && playlists.is_empty();
-    if nothing && !(app.native() && app.cfg.settings.lyrics_search) {
+    if nothing && tabs.len() == LYRICS_TAB {
         return Some((centered(no_results(find)), None));
     }
     let cards = |count, card: &dyn Fn(usize) -> El<'a>| -> El<'a> {
@@ -337,12 +332,8 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
                 let tag_id = format!("{}#m{n}", app.route);
                 let (hot, is_artist) = (hovered(app, &tag_id), f.kind == ARTIST);
                 let over = hot.then(|| (f.live && app.playing, f.play.clone()));
-                let art = cover_play(
-                    cover(app, f.cover, row_art, is_artist),
-                    row_art,
-                    is_artist,
-                    over,
-                );
+                let art = cover(app, f.cover, row_art, is_artist);
+                let art = cover_play(art, row_art, is_artist, over);
                 let dots = hot.then(|| {
                     let open = menu_below(f.meta.2.clone(), 9.0, 8.0);
                     focus_btn(icon_btn(icon::DOTS, 16.0, None), open, 16.0, false)
@@ -358,11 +349,10 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
                 let lead = across![12; art, f.lines(text_w, 16.0, Medium)].width(Fill);
                 let line = across![16; lead, kind, tools].height(either(tight, 64, 80));
                 let pad = Padding::new(8.0).left(12).right(4);
-                let has_menu = app.menu.is_some()
-                    && match f.kind {
-                        SONG => sel && app.selection.rows.contains(&f.meta.1),
-                        _ => app.menu_on(&format!("{}:{}", ROUTES[f.kind], f.id)),
-                    };
+                let has_menu = match f.kind {
+                    SONG => sel && app.selection.rows.contains(&f.meta.1),
+                    _ => app.menu_on(&format!("{}:{}", ROUTES[f.kind], f.id)),
+                };
                 let line = hot_row(tag_id, either(hot || has_menu, 0.1, 0.0), line.padding(pad));
                 let mut line = line.on_right_press(f.meta.2).on_double_click(f.play);
                 if f.kind != SONG {
@@ -370,7 +360,7 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
                 }
                 line.into()
             });
-            let list = container(down![16; top, Column::with_children(rows)]).width(width);
+            let list = container(down![16; top, column(rows)]).width(width);
             let pad = Padding::new(PAD).top(0).left(left);
             container(list).padding(pad).into()
         }
@@ -396,9 +386,14 @@ pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
     (rows, at)
 }
 
-fn scored((ar, al, so): Lists, find: &str, pls: Option<&[Match]>) -> Vec<Hit> {
-    let find = &*crate::api::fold(find);
-    let mut name = String::new();
+fn ranked<'a>(
+    app: &'a App,
+    key: &str,
+    lists: &'a Trio,
+    (find, pls): (&str, &[Match]),
+) -> Vec<Found<'a>> {
+    let lists @ (ar, al, so): Lists = (&lists.0, &lists.1, &lists.2);
+    let (find, mut name) = (&*crate::api::fold(find), String::new());
     let mut score = |k, r, n: &str| {
         crate::api::fold_into(&mut name, n);
         let skip = |t: &str| either(k == ARTIST && t.starts_with("the "), 4, 0);
@@ -411,21 +406,15 @@ fn scored((ar, al, so): Lists, find: &str, pls: Option<&[Match]>) -> Vec<Hit> {
     mix.extend((0..ar.len().min(2)).map(|r| score(ARTIST, r, &ar[r].name)));
     mix.extend((0..al.len().min(4)).map(|r| score(ALBUM, r, &al[r].name)));
     mix.extend((6..so_n).map(|r| score(SONG, r, &so[r].title)));
-    let key = |&(_, &(c, (k, _))): &(usize, &(u8, Hit))| (c, either(c > 3, SONG - k, k));
-    if let Some((i, _)) = mix.iter().enumerate().min_by_key(key) {
+    let key_fn =
+        |&(_, &(c, (k, _))): &(usize, &(u8, (usize, usize)))| (c, either(c > 3, SONG - k, k));
+    if let Some((i, _)) = mix.iter().enumerate().min_by_key(key_fn) {
         mix[..=i].rotate_right(1);
     }
-    if let Some(pls) = pls {
-        let (at, p) = (mix.len().min(1), &pls[..pls.len().min(3)]);
-        let p = p.iter().map(|&(r, p)| score(PLAYLIST, r, &p.name));
-        mix.splice(at..at, p);
-        mix.sort_by_key(|&(c, _)| c);
-    }
-    mix.into_iter().map(|(_, hit)| hit).collect()
-}
-
-fn ranked<'a>(app: &'a App, key: &str, lists: &'a Trio, q: (&str, &[Match])) -> Vec<Found<'a>> {
-    let lists: Lists = (&lists.0, &lists.1, &lists.2);
-    let hits = scored(lists, q.0, Some(q.1)).into_iter();
-    hits.map(|hit| Found::new(app, key, lists, hit)).collect()
+    let (at, p) = (mix.len().min(1), &pls[..pls.len().min(3)]);
+    mix.splice(at..at, p.iter().map(|&(r, p)| score(PLAYLIST, r, &p.name)));
+    mix.sort_by_key(|&(c, _)| c);
+    mix.into_iter()
+        .map(|(_, hit)| Found::new(app, key, lists, hit))
+        .collect()
 }

@@ -2,8 +2,9 @@ use std::{borrow::Cow, f32::consts::PI, sync::Arc};
 
 use iced::font::Weight::{Bold, Medium, Normal};
 use iced::widget::space::{horizontal, vertical};
-use iced::widget::tooltip::Position::Top;
-use iced::widget::{Column, Container, MouseArea, Row, Space, Text, container, text, text_input};
+use iced::widget::text::Wrapping;
+use iced::widget::tooltip::Position::{Bottom, Top};
+use iced::widget::{Column, Container, Row, Space, Text, column, container, text, text_input};
 use iced::widget::{mouse_area, pick_list, rich_text, row, slider, span, stack};
 use iced::{Center, Color, ContentFit, Fill, Padding, Right, Shrink, Size};
 use iced::{border, color, padding};
@@ -146,6 +147,14 @@ pub fn rule<'a>() -> El<'a> {
     theme::block(Fill, 1, tint(0.1), 0.0).into()
 }
 
+fn drop_wrap<'a>(above: bool, below: bool, body: impl Into<El<'a>>) -> El<'a> {
+    let mark = |on: bool| on.then(|| theme::block(Fill, 2, ACCENT, 1.0));
+    match above || below {
+        true => down![0; mark(above), body.into(), mark(below)].into(),
+        false => body.into(),
+    }
+}
+
 fn is_current(app: &App, route: &str) -> bool {
     app.source.page == route && app.current_song().is_some()
 }
@@ -175,9 +184,7 @@ fn play_btn<'a>(app: &App, size: f32, route: &str, alpha: f32) -> El<'a> {
 }
 
 fn dots<'a>(route: String) -> El<'a> {
-    let open = menu_below(with(App::library_menu, route), 4.0, 16.0);
-    let dots = focus_btn(tool_btn(icon(icon::DOTS, 24.0), None), open, 16.0, false);
-    tip(dots, "More options", Top)
+    more_btn(24.0, with(App::library_menu, route), 4.0, 16.0, Top)
 }
 
 fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -> El<'a> {
@@ -187,7 +194,8 @@ fn heading<'a>(app: &App, title: impl Into<Cow<'a, str>>, all: Option<String>) -
     });
     let link = label.map_or(0.0, |l| theme::width(l, 14.0, Bold) + 16.0);
     let title = ell(title, app.main_w() - 2.0 * PAD - link, 24.0, Bold).width(Fill);
-    let head = across![0; title, all.map(Message::Nav).zip(label).map(|(open, label)| more_link(label, open))];
+    let head =
+        across![0; title, all.map(nav).zip(label).map(|(open, label)| more_link(label, open))];
     head.padding([0.0, PAD]).into()
 }
 
@@ -205,7 +213,7 @@ fn shelf<'a>(
     if cards.peek().is_none() {
         return Space::new().height(0).into();
     }
-    down![8; heading(app, title, all), Row::with_children(cards).padding([0, 12])].into()
+    down![8; heading(app, title, all), row(cards).padding([0, 12])].into()
 }
 
 fn card<'a>(
@@ -218,20 +226,20 @@ fn card<'a>(
 ) -> El<'a> {
     let (width, size) = (app.grid().1, app.grid().1 - 24.0);
     let route = format!("{kind}:{id}");
-    let play_route = route.clone();
-    let play = move |alpha| {
-        let play = container(play_btn(app, 48.0, &play_route, alpha));
-        let play = play.align_right(width).align_bottom(12.0 + size);
-        play.padding(padding::right(20).bottom(8)).into()
-    };
     let key = title.as_ptr() as usize;
     let hot = app.menu_on(&route) && hovered(app, &format!("card:{key:#x}"));
     let lines = down![4; ell(title, size, 16.0, Medium), ell(line, size, 14.0, Normal).color(SUB)];
     let art = cover(app, cover_id, size, kind == "artist");
     let bg = [either(hot, ELEVATED, CLEAR), ELEVATED, theme::MENU];
     let style = theme::btn(bg, [TEXT; 3], 6.0);
-    let card = press(down![8; art, lines], 12, style, Message::Nav(route.clone()));
+    let card = press(down![8; art, lines], 12, style, nav(route.clone()));
     let card = card.width(width).height(width + CARD_TEXT);
+    let play_route = route.clone();
+    let play = move |alpha| {
+        let play = container(play_btn(app, 48.0, &play_route, alpha));
+        let play = play.align_right(width).align_bottom(12.0 + size);
+        play.padding(padding::right(20).bottom(8)).into()
+    };
     let card = stack![card, rise(app.playing && app.source.page == route, play)];
     let menu_route = route.clone();
     let menu = task(move |a| {
@@ -267,7 +275,7 @@ fn grid<'a>(
     let lines = count.div_ceil(columns);
     let list = long_list(app.list_window(top), height, lines, 1, false, |line| {
         let first = line * columns;
-        Row::with_children((first..(first + columns).min(count)).map(&cell)).into()
+        row((first..(first + columns).min(count)).map(&cell)).into()
     });
     let around = Padding::new(12.0).top(0).bottom(PAD);
     container(list).padding(around).into()
@@ -303,7 +311,7 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
     if key == "home" {
         let ((tiles, tile, gap), (columns, width)) = (home_tiles(app), app.grid());
         let tile = |_| bar(tile.width, tile.height);
-        let line = || Row::with_children((0..tiles).map(tile)).spacing(gap);
+        let line = || row((0..tiles).map(tile)).spacing(gap);
         let card = |_| {
             let lines = down![8; bar(width * 0.7, 14.0), bar(width * 0.5, 12.0)];
             let card = down![12; bone(width - 24.0, width - 24.0, 6.0), lines];
@@ -311,7 +319,7 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
         };
         let shelf = || {
             let head = container(bar(180.0, 22.0)).padding([0.0, PAD]);
-            down![12; head, Row::with_children((0..columns).map(card)).padding([0, 12])]
+            down![12; head, row((0..columns).map(card)).padding([0, 12])]
         };
         let tiles = down![gap; line(), line()].padding(Padding::from([0.0, PAD]).bottom(16));
         let body = down![40; tiles, shelf(), shelf()];
@@ -323,38 +331,21 @@ fn skeleton<'a>(app: &'a App, key: &str) -> El<'a> {
             let line = across![12; bar(40.0, 40.0), bar(280.0, 16.0)].padding([8, 16]);
             container(line).height(app.row_h()).into()
         };
-        let rows = Column::with_children((0..8).map(row)).padding(Padding::new(PAD).top(0));
+        let rows = column((0..8).map(row)).padding(Padding::new(PAD).top(0));
         return centered(down![0; title.width(Fill).height(DIR_Y), rows]);
     }
     if key.starts_with("lyrics:") {
         let color = app
             .current_song()
             .map_or(GREY, |s| head_color(app, &s.cover));
-        let w = app.pane_w();
-        let scale = either(w <= 800.0, 1.0, either(w <= 1600.0, 1.5, 2.0));
-        let (size, width) = (
-            app.cfg.settings.lyrics_size * scale,
-            (w - 128.0).clamp(0.0, 1024.0),
-        );
-        let aligns = [
-            iced::alignment::Horizontal::Left,
-            iced::alignment::Horizontal::Center,
-            iced::alignment::Horizontal::Right,
-        ];
-        let align = aligns[usize::from(app.cfg.settings.lyrics_align.min(2))];
+        let (size, width, align) = lyric_metrics(app);
         let lines = [0.68, 0.52, 0.78, 0.44, 0.62, 0.74, 0.48, 0.58]
             .map(|f| theme::block(width * f, size * 0.8, tint(0.12), 6.0).into());
-        let body = Column::with_children(lines)
-            .spacing(size * 0.6)
-            .width(width)
-            .align_x(align);
+        let body = column(lines).spacing(size * 0.6);
+        let body = body.width(width).align_x(align);
         let page = container(body).padding(64).center_x(Fill);
-        let height = app.scroll().1.max(0.0);
-        return page
-            .height(height)
-            .clip(true)
-            .style(fill(theme::deep(color), 0.0))
-            .into();
+        let page = page.height(app.scroll().1.max(0.0)).clip(true);
+        return page.style(fill(theme::deep(color), 0.0)).into();
     }
     let size = art_px(app);
     let title = down![12; bar(80.0, 14.0), bar(360.0, 56.0), bar(220.0, 14.0)];
@@ -434,7 +425,7 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let idle = either(app.menu_on(&route), 0.2, 0.1);
         let style = theme::btn([idle, 0.2, 0.3].map(tint), [TEXT; 3], 4.0);
         let name = ell(name, w, text_size, Bold);
-        let body = press(across![g; art, name], 0, style, Message::Nav(route.clone()));
+        let body = press(across![g; art, name], 0, style, nav(route.clone()));
         let body = body.width(size.width).height(h).clip(true);
         let shown = app.playing && app.source.page == route;
         let tag = format!("tile:{route}");
@@ -447,11 +438,8 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         track_hover(body, tag).into()
     };
     let mut tiles = tiles.into_iter().map(tile);
-    let lines = (0..line_count).map(|_| {
-        let line = Row::with_children(tiles.by_ref().take(per_line));
-        line.spacing(gap).into()
-    });
-    let tiles = Column::with_children(lines).spacing(gap);
+    let lines = (0..line_count).map(|_| row(tiles.by_ref().take(per_line)).spacing(gap).into());
+    let tiles = column(lines).spacing(gap);
     let tiles = tiles.padding(Padding::from([0.0, PAD]).bottom(16));
     const TITLES: [(&str, &str); 4] = pairs! {
         "Recently played" => "recent", "Recently added" => "newest", "Most played" => "frequent",

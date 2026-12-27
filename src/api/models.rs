@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 use super::pool::{empty_artists, empty_str};
@@ -9,8 +9,9 @@ pub type Id = Arc<str>;
 
 pub type Trio = (Vec<Artist>, Vec<Album>, Vec<Song>);
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(from = "RgWire", into = "RgWire")]
+pub(super) const RG_KEYS: [&str; 4] = ["trackGain", "albumGain", "trackPeak", "albumPeak"];
+
+#[derive(Clone, Copy, Debug)]
 pub struct Rg([f32; 4]);
 
 impl Default for Rg {
@@ -25,21 +26,33 @@ impl PartialEq for Rg {
     }
 }
 
+impl Serialize for Rg {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        for (key, val) in RG_KEYS.into_iter().zip(self.get()) {
+            if let Some(val) = val {
+                map.serialize_entry(key, &val)?;
+            }
+        }
+        map.end()
+    }
+}
+
 impl Rg {
     pub fn new(v: [Option<f32>; 4]) -> Self {
         Self(v.map(|v| v.filter(|x| x.is_finite()).unwrap_or(f32::NAN)))
     }
     pub fn track_gain(self) -> Option<f32> {
-        self.0[0].is_finite().then_some(self.0[0])
+        self.get()[0]
     }
     pub fn album_gain(self) -> Option<f32> {
-        self.0[1].is_finite().then_some(self.0[1])
+        self.get()[1]
     }
     pub fn track_peak(self) -> Option<f32> {
-        self.0[2].is_finite().then_some(self.0[2])
+        self.get()[2]
     }
     pub fn album_peak(self) -> Option<f32> {
-        self.0[3].is_finite().then_some(self.0[3])
+        self.get()[3]
     }
     pub(crate) fn get(self) -> [Option<f32>; 4] {
         self.0.map(|v| v.is_finite().then_some(v))
@@ -53,24 +66,6 @@ impl Rg {
         Self(std::array::from_fn(|i| {
             crate::theme::either(self.0[i].is_finite(), self.0[i], other.0[i])
         }))
-    }
-}
-
-impl From<Rg> for RgWire {
-    fn from(r: Rg) -> Self {
-        let [track_gain, album_gain, track_peak, album_peak] = r.get();
-        Self {
-            track_gain,
-            album_gain,
-            track_peak,
-            album_peak,
-        }
-    }
-}
-
-impl From<RgWire> for Rg {
-    fn from(r: RgWire) -> Self {
-        Self::new([r.track_gain, r.album_gain, r.track_peak, r.album_peak])
     }
 }
 
@@ -97,7 +92,6 @@ macro_rules! zero {
 zero! {
     Arc<str> => empty_str(), |s: &Self| s.is_empty();
     Arc<[Artist]> => empty_artists(), |s: &Self| s.is_empty();
-    Option<f32> => None, Option::is_none;
     Vec<T> [T] => Vec::new(), Vec::is_empty;
 }
 zero!(u8, u32, i64, f32, bool, Box<str>, String, Value, Rg);
@@ -124,12 +118,6 @@ macro_rules! models {
 }
 
 models! {
-    struct RgWire(Deserialize) {
-        track_gain: Option<f32>,
-        album_gain: Option<f32>,
-        track_peak: Option<f32>,
-        album_peak: Option<f32>,
-    }
     #[derive(PartialEq)]
     pub struct Genre {
         pub name: String,
@@ -234,8 +222,11 @@ impl Artist {
 
 impl Album {
     pub(crate) fn by(&self, id: &str) -> bool {
-        let a = &self.album_artists;
-        let artists = if a.is_empty() { &self.artists } else { a };
+        let artists = if self.album_artists.is_empty() {
+            &self.artists
+        } else {
+            &self.album_artists
+        };
         *self.artist_id == *id || artists.iter().any(|a| *a.id == *id)
     }
 

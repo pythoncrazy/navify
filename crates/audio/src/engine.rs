@@ -21,11 +21,7 @@ pub struct Batch {
     seek: Option<f32>,
 }
 
-pub struct Mark {
-    pub at: u64,
-    pub pos: Option<f32>,
-    pub event: Option<Event>,
-}
+pub struct Mark(u64, Option<f32>, Option<Event>);
 
 #[derive(Default)]
 pub struct Device {
@@ -142,8 +138,10 @@ impl Engine {
         if self.paused {
             return;
         }
-        let (pos, resync) = (self.shared.pos(), take(&mut self.device.resync_source));
-        if resync && self.mixer.latest().is_some_and(|s| s.pos() != pos) {
+        let pos = self.shared.pos.lock().expect("pos").0;
+        if take(&mut self.device.resync_source)
+            && self.mixer.latest().is_some_and(|s| s.pos() != pos)
+        {
             self.seek(pos);
         }
         let Some(Output { ring, .. }) = &mut self.device.output else {
@@ -175,11 +173,7 @@ impl Engine {
             ring.push_entire_slice(&chunk[..frames * 2]).expect("ring");
             self.device.written += frames as u64 * 2;
             let pos = self.mixer.latest().map(Source::pos);
-            self.marks.push_back(Mark {
-                at: self.device.written,
-                pos,
-                event,
-            });
+            self.marks.push_back(Mark(self.device.written, pos, event));
         }
         let active = self.device.written > before || self.mixer.current.is_some();
         if active && self.started.borrow().0 < self.turn.play {
@@ -293,7 +287,7 @@ impl Engine {
     }
 
     fn previous_is_audible(&self) -> bool {
-        let mut events = self.marks.iter().filter_map(|m| m.event.as_ref());
+        let mut events = self.marks.iter().filter_map(|m| m.2.as_ref());
         let change = !matches!(events.next(), None | Some(Event::Error(_)));
         let kept = self.mixer.incoming.is_some() || self.mixer.previous.is_some();
         kept && change && events.next().is_none()
@@ -314,7 +308,7 @@ impl Engine {
                 m.next = Some(Preload::rewind(next, &self.io));
             }
         } else {
-            for event in take(&mut self.marks).into_iter().filter_map(|m| m.event) {
+            for event in take(&mut self.marks).into_iter().filter_map(|m| m.2) {
                 if matches!(event, Event::Started(_)) {
                     secs = 0.0;
                 }
@@ -339,20 +333,18 @@ impl Engine {
         if rate == 0 || self.device.output.is_some() || self.paused {
             return;
         }
-        let opened = Output::open(&self.device.id, rate, &self.shared, &self.events).and_then(
-            |mut output| {
+        match Output::open(&self.device.id, rate, &self.shared, &self.events) {
+            Ok(mut output) => {
                 self.shared.heard.store(0, Relaxed);
                 self.shared.read.store(0, Relaxed);
                 self.shared.flush_to.store(0, Release);
                 if self.mixer.current.is_none() {
-                    output.stream.play()?;
+                    if let Err(e) = output.stream.play() {
+                        batch.play = None;
+                        return self.fail_output(e);
+                    }
                     output.running = true;
                 }
-                Ok(output)
-            },
-        );
-        match opened {
-            Ok(output) => {
                 let d = &mut self.device;
                 if d.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
                     d.waking_since.get_or_insert_with(Instant::now);
@@ -371,8 +363,8 @@ impl Engine {
 
     pub fn report(&mut self) {
         let heard = self.shared.heard.load(Relaxed);
-        while self.marks.front().is_some_and(|mark| mark.at <= heard)
-            && let Some(Mark { at, pos, event }) = self.marks.pop_front()
+        while self.marks.front().is_some_and(|mark| mark.0 <= heard)
+            && let Some(Mark(at, pos, event)) = self.marks.pop_front()
         {
             if let Some(pos) = pos.filter(|_| *self.turns.borrow() == self.turn) {
                 self.shared.set_pos(pos, at);
@@ -384,19 +376,15 @@ impl Engine {
                 self.emit(event);
             }
         }
-        let next = self
-            .marks
-            .iter()
-            .find_map(|m| m.event.is_some().then_some(m.at));
+        let next = self.marks.iter().find_map(|m| m.2.is_some().then_some(m.0));
         self.shared.next_event.store(next.unwrap_or(NEVER), Relaxed);
     }
 
     fn wait_for_work(&mut self) {
         let now = Instant::now();
         let playing = !self.paused && (self.mixer.current.is_some() || !self.marks.is_empty());
-        let lag = (self.shared.lag.load(Relaxed) as f64 / 2.0 / f64::from(self.mixer.rate.max(1)))
-            .min(5.0);
-        let quiet = || now + Duration::from_secs_f64(lag + 0.06);
+        let lag = self.shared.lag.load(Relaxed) as f64 / 2.0 / f64::from(self.mixer.rate.max(1));
+        let quiet = || now + Duration::from_secs_f64(lag.min(5.0) + 0.06);
         let d = &mut self.device;
         d.quiet_at = (!playing).then(|| d.quiet_at.unwrap_or_else(quiet));
         let needed_until = d.waking_since.map(|s| s + KEEP_AWAKE).max(d.quiet_at);

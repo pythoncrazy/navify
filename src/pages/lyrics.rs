@@ -6,6 +6,14 @@ pub const LYRIC_FREE: usize = usize::MAX - 1;
 
 pub(super) type LyricPlace<'a> = (&'a Lyrics, Option<usize>, bool, Option<i64>, i128);
 
+pub(super) fn lyric_metrics(app: &App) -> (f32, f32, Horizontal) {
+    let (s, w) = (&app.cfg.settings, app.pane_w());
+    let aligns = [Horizontal::Left, Horizontal::Center, Horizontal::Right];
+    let scale = either(w <= 800.0, 1.0, either(w <= 1600.0, 1.5, 2.0));
+    let (size, width) = (s.lyrics_size * scale, (w - 128.0).clamp(0.0, 1024.0));
+    (size, width, aligns[usize::from(s.lyrics_align.min(2))])
+}
+
 pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a>> {
     let all = app.data::<Vec<Lyrics>>(&format!("lyrics:{}", song.id))?;
     let mut filled = all.iter().filter(|l| !l.lines.is_empty());
@@ -20,9 +28,8 @@ pub(super) fn lyric_place<'a>(app: &'a App, song: &Song) -> Option<LyricPlace<'a
     let past = |x: &(Option<u64>, String)| x.0.is_some_and(|t| at(t) <= now);
     let last = l.lines.iter().rposition(past).filter(|_| synced);
     let mut rest = l.lines[last.map_or(0, |n| n + 1)..].iter();
-    let wait = rest
-        .find_map(|x| x.0)
-        .and_then(|t| i64::try_from(at(t) - now).ok());
+    let next = rest.find_map(|x| x.0);
+    let wait = next.and_then(|t| i64::try_from(at(t) - now).ok());
     let line = last.and_then(|n| l.lines.iter().position(|x| x.0 == l.lines[n].0));
     Some((l, line, synced, wait, shift))
 }
@@ -44,12 +51,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
         let none = container(none).center_x(Fill).padding(80);
         return (none.height(app.scroll().1).style(background).into(), None);
     };
-    let s = &app.cfg.settings;
-    let aligns = [Horizontal::Left, Horizontal::Center, Horizontal::Right];
-    let align = aligns[usize::from(s.lyrics_align.min(2))];
-    let (w, pale) = (app.pane_w(), theme::pale(color));
-    let scale = either(w <= 800.0, 1.0, either(w <= 1600.0, 1.5, 2.0));
-    let (size, width) = (s.lyrics_size * scale, (w - 128.0).clamp(0.0, 1024.0));
+    let ((size, width, align), pale) = (lyric_metrics(app), theme::pale(color));
     let is_gap = |n: usize| !synced && lyrics.lines.get(n).is_some_and(|l| l.1.is_empty());
     let lines = lyrics.lines.iter().enumerate().filter(|(n, _)| !is_gap(*n));
     let now = line.map(|n| lyrics.lines[n].0);
@@ -64,7 +66,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
         let words = bold(words, size).line_height(1.2).width(balanced);
         let first = text.chars().find(|c| c.is_alphabetic()).unwrap_or(' ') as u32;
         let rtl = matches!(first, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
-        let words = words.wrapping(text::Wrapping::WordOrGlyph);
+        let words = words.wrapping(Wrapping::WordOrGlyph);
         let words = words.align_x(either(rtl, text::Alignment::Default, align.into()));
         let words: El = match time.filter(|_| synced) {
             Some(t) => {
@@ -80,7 +82,7 @@ pub(super) fn lyrics(app: &App) -> (El<'_>, Option<El<'_>>) {
         let space = size * either(is_gap(n + 1), 1.4, 0.6);
         container(words).padding(padding::bottom(space)).into()
     });
-    let lines = Column::with_children(lines).width(width).align_x(align);
+    let lines = column(lines).width(width).align_x(align);
     let around = Padding::new(64.0).bottom(app.scroll().1 * 0.6);
     let lines = container(lines).padding(around).center_x(Fill);
     let follow = (lyric_line(app) == LYRIC_FREE).then(|| {

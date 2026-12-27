@@ -58,15 +58,12 @@ pub(super) fn login(url: String, user: String, pass: String) -> Task<Message> {
             };
             let srv = &mut s.server;
             let same = |o: &&Server| o.url == srv.url && o.user.eq_ignore_ascii_case(&srv.user);
-            let existed = a
-                .cfg
-                .servers
-                .iter()
-                .find(same)
-                .inspect(|old| srv.id.clone_from(&old.id))
-                .is_some();
+            let old = a.cfg.servers.iter().find(same);
+            if let Some(old) = old {
+                srv.id.clone_from(&old.id);
+            }
             let (id, pass) = (s.server.id.clone(), pass.clone());
-            let password = match (take(&mut a.login).remember, existed) {
+            let password = match (take(&mut a.login).remember, old.is_some()) {
                 (true, _) => Some(blocking("", move || config::remember(&id, &pass))),
                 (false, true) => Some(blocking("", move || config::forget(&id))),
                 (false, false) => None,
@@ -207,7 +204,6 @@ impl App {
         let unfull = window.map(|id| window::set_mode(id, window::Mode::Windowed));
         self.reset_queue();
         self.covers.visible.lock().expect("cover set").clear();
-        lyrics::clear_cache();
         (self.lyrics.status, self.lyrics.head, self.lyrics.done) = Default::default();
         macro_rules! clear {
             ($($field:ident),+) => { $(self.$field = Default::default();)+ };

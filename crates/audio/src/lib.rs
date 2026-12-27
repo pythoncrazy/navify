@@ -1,20 +1,13 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use reqwest::{Client, Url};
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Seek, SeekFrom};
 use std::mem::{replace, take};
-use std::sync::atomic::{
-    AtomicBool, AtomicU32, AtomicU64,
-    Ordering::{Acquire, Relaxed, Release},
-};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex, mpsc::Sender, mpsc::channel};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
-use std::{
-    collections::VecDeque,
-    error::Error,
-    ops::Range,
-    sync::{Arc, Mutex},
-};
+use std::{error::Error, ops::Range};
 use symphonia::core::units::{TimeBase, Timestamp};
 use symphonia::core::{formats::FormatReader, packet::Packet};
 use tokio::runtime::Handle;
@@ -103,9 +96,6 @@ struct Shared {
 }
 
 impl Shared {
-    fn pos(&self) -> f32 {
-        self.pos.lock().expect("pos").0
-    }
     fn now(&self) -> f32 {
         self.pos_at(self.heard.load(Relaxed), self.rate.load(Relaxed))
     }
@@ -223,8 +213,7 @@ impl Player {
         self.commands.send(command).expect("the audio engine runs");
         self.engine.unpark();
     }
-    pub fn play(&self, mut track: Track, at: f32) {
-        track.gain = clean_gain(track.gain);
+    pub fn play(&self, track: Track, at: f32) {
         let (at, turn) = (clean_secs(at), self.next_play());
         self.shared.hold_pos(at);
         self.shared.paused.store(false, Relaxed);
@@ -241,7 +230,6 @@ impl Player {
         self.shared.hold_pos(secs);
         self.send(Command::Seek(secs, *self.turns.borrow()));
     }
-
     pub fn plays(&self) -> u64 {
         self.turns.borrow().play
     }
@@ -259,15 +247,10 @@ impl Player {
             }
         }
     }
-    pub fn warm(&self, mut track: Track, at: f32) {
-        track.gain = clean_gain(track.gain);
+    pub fn warm(&self, track: Track, at: f32) {
         self.send(Command::Warm(track, clean_secs(at)));
     }
     pub fn queue_next(&self, track: Option<Track>) {
-        let track = track.map(|mut t| {
-            t.gain = clean_gain(t.gain);
-            t
-        });
         self.send(Command::Next(track));
     }
     pub fn set_paused(&self, paused: bool) {

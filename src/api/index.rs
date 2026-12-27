@@ -11,10 +11,9 @@ impl Session {
         let s: Value = self.get("getScanStatus", (), "/scanStatus").await?;
         Ok((s["scanning"] != true).then(|| {
             let last = s["lastScan"].as_str().unwrap_or_default();
-            match s["count"].as_u64() {
-                Some(n) => format!("{last}#{n}"),
-                None => last.into(),
-            }
+            s["count"]
+                .as_u64()
+                .map_or_else(|| last.into(), |n| format!("{last}#{n}"))
         }))
     }
 
@@ -51,13 +50,19 @@ impl Session {
     }
 
     pub async fn lyrics_page(&self, start: usize, n: usize) -> Result<(Vec<String>, usize, usize)> {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Row {
+            id: Value,
+            lyrics: Value,
+        }
         let q = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
-        let (rows, total) = self.nd::<super::json::LyricsRow>("song", q).await?;
+        let (rows, total) = self.nd::<Row>("song", q).await?;
         let mark = |c| matches!(c, '\t' | '\x1f') || super::PARAGRAPHS(c);
         let (mut raw, mut folded, mut out) = (String::new(), String::new(), String::new());
         let lines = rows.iter().filter_map(|row| {
-            let id = row.id.as_deref()?;
-            let all: Vec<Value> = serde_json::from_str(row.lyrics.as_deref()?).ok()?;
+            let id = row.id.as_str()?;
+            let all: Vec<Value> = serde_json::from_str(row.lyrics.as_str()?).ok()?;
             raw.clear();
             out.clear();
             for part in &all {

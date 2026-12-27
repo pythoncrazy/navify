@@ -122,10 +122,8 @@ impl Covers {
     }
 
     pub(super) fn stale(&self, now: Instant) -> bool {
-        self.bytes > COVER_IDLE_CAP
-            && self
-                .touched
-                .is_some_and(|at| now.saturating_duration_since(at) >= STALE)
+        let old = |at| now.saturating_duration_since(at) >= STALE;
+        self.bytes > COVER_IDLE_CAP && self.touched.is_some_and(old)
     }
 
     pub(super) fn trim(&mut self, cap: usize) {
@@ -147,24 +145,19 @@ impl Covers {
         let slots = entries.flat_map(|(_, entry)| &mut entry.1);
         let mut full: Vec<_> = slots.filter_map(|s| Some((s.as_ref()?.0, s))).collect();
         full.sort_unstable_by_key(|(used, _)| *used);
-        let mut it = full.into_iter();
-        while self.bytes > cap
-            && let Some((_, slot)) = it.next()
-        {
+        for (_, slot) in full {
+            if self.bytes <= cap {
+                break;
+            }
             self.bytes -= slot.take().map_or(0, |s| s.2);
         }
         self.map.retain(|_, e| e.1.iter().any(Option::is_some));
-        if self.map.capacity() > 64 && self.map.capacity() > self.map.len() * 4 {
-            self.map.shrink_to_fit();
-        }
+        shrink(&mut self.map);
     }
 }
 
-static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> = LazyLock::new(Default::default);
-
-pub(super) fn clear_colors() {
-    *COLORS.lock().expect("color lock") = Default::default();
-}
+pub(super) static COLORS: LazyLock<Mutex<(PathBuf, HashMap<String, Color>)>> =
+    LazyLock::new(Default::default);
 
 fn colors(file: &Path) -> std::sync::MutexGuard<'_, (PathBuf, HashMap<String, Color>)> {
     let mut colors = COLORS.lock().expect("color lock");
@@ -179,11 +172,11 @@ fn colors(file: &Path) -> std::sync::MutexGuard<'_, (PathBuf, HashMap<String, Co
             Some((id.to_string(), Color::from_rgb8(r, g, b)))
         };
         let mut map = HashMap::new();
-        for (id, color) in text.split_inclusive('\n').rev().filter_map(parse) {
+        for (id, c) in text.split_inclusive('\n').rev().filter_map(parse) {
             if map.len() >= MAX_COLORS {
                 break;
             }
-            map.entry(id).or_insert(color);
+            map.entry(id).or_insert(c);
         }
         *colors = (file.to_path_buf(), map);
     }
@@ -198,8 +191,8 @@ async fn decode_one(s: Session, (key, raw): (CoverId, Bytes)) -> Cover {
         let file = s.cover_file("", 0).with_file_name("colors");
         let known = colors(&file).1.get(id).copied();
         let cover = decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
-            for size in SIZES {
-                let _ = std::fs::remove_file(s.cover_file(id, size));
+            for sz in SIZES {
+                let _ = std::fs::remove_file(s.cover_file(id, sz));
             }
         });
         if known.is_none()
@@ -211,16 +204,49 @@ async fn decode_one(s: Session, (key, raw): (CoverId, Bytes)) -> Cover {
                     map.1.clear();
                 }
                 map.1.insert(id.clone(), *color);
-                let _ = file.parent().map(std::fs::create_dir_all);
                 let [r, g, b, _] = color.into_rgba8();
-                let mut opts = std::fs::File::options();
-                let open = opts.create(true).append(true).open(&file);
-                let _ = open.and_then(|mut f| writeln!(f, "{id} {r:02x}{g:02x}{b:02x}"));
+                let _ = file.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::File::options()
+                    .create(true)
+                    .append(true)
+                    .open(&file)
+                    .and_then(|mut f| writeln!(f, "{id} {r:02x}{g:02x}{b:02x}"));
             }
         }
         (key, cover)
     })
     .await
+}
+
+async fn fetch_cover(s: Session, key: CoverId, vis: Option<Arc<Visible>>) -> (Images, bool, bool) {
+    static NET: Semaphore = Semaphore::const_new(16);
+    let gone = || vis.as_ref().is_some_and(|v| is_gone(v, &key.0));
+    let skip = || (vec![(key.clone(), Err(String::new()))], false, false);
+    if gone() {
+        return skip();
+    }
+    let net = NET.acquire().await.expect("the cover semaphore is open");
+    if gone() {
+        return skip();
+    }
+    let res = s.cover(&key.0, key.1).await;
+    drop(net);
+    match res {
+        Ok(_) if gone() => skip(),
+        Ok(raw) => {
+            let d = decode_one(s, (key, raw)).await;
+            let silent = d.1.is_err();
+            (vec![d], false, silent)
+        }
+        Err(e) => {
+            let off = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
+            let msg = e.to_string();
+            let silent = ["HTTP 404", "did not return a cover", "empty cover"]
+                .iter()
+                .any(|p| msg.contains(p));
+            (vec![(key, Err(msg))], off, silent)
+        }
+    }
 }
 
 impl App {
@@ -380,39 +406,8 @@ impl App {
                     a.covers.shown.retain(|s| *s != key);
                     return None;
                 }
-                let vis = visible.clone();
-                let dl = move |s: Session| async move {
-                    static NET: Semaphore = Semaphore::const_new(16);
-                    let gone = || was_visible && is_gone(&vis, &key.0);
-                    let (mut offline, mut silent, mut cover) =
-                        (false, false, (key.clone(), Err(String::new())));
-                    if !gone() {
-                        let net = NET.acquire().await.expect("the cover semaphore is open");
-                        if !gone() {
-                            let res = s.cover(&key.0, key.1).await;
-                            drop(net);
-                            cover = match res {
-                                Ok(_) if gone() => cover,
-                                Ok(raw) => {
-                                    let decoded = decode_one(s, (key, raw)).await;
-                                    silent = decoded.1.is_err();
-                                    decoded
-                                }
-                                Err(e) => {
-                                    offline =
-                                        error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
-                                    let msg = e.to_string();
-                                    silent = msg.contains("HTTP 404")
-                                        || msg.contains("did not return a cover")
-                                        || msg.contains("empty cover");
-                                    (key, Err(msg))
-                                }
-                            };
-                        }
-                    }
-                    (vec![cover], offline, silent)
-                };
-                a.ask(dl, App::add_covers)
+                let vis = was_visible.then(|| visible.clone());
+                a.ask(move |s| fetch_cover(s, key, vis), App::add_covers)
             });
             batch![shown, Task::batch(load)]
         })

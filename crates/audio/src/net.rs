@@ -77,13 +77,10 @@ pub struct Net {
 
 impl Net {
     pub fn new(ahead: u64) -> Arc<Net> {
-        let mut b = Buffer::default();
+        let mut net = Net::default();
+        let b = net.buffer.get_mut().expect("net lock");
         (b.ahead, b.refill_below) = (ahead, AHEAD);
-        Arc::new(Net {
-            buffer: Mutex::new(b),
-            reader: Notify::new(),
-            writer: Notify::new(),
-        })
+        Arc::new(net)
     }
 
     pub fn buffer(&self) -> MutexGuard<'_, Buffer> {
@@ -106,7 +103,7 @@ impl Net {
     }
 }
 
-pub fn content_range(response: &Response) -> Option<(Range<u64>, u64)> {
+fn content_range(response: &Response) -> Option<(Range<u64>, u64)> {
     let header = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
     let (unit, range) = header.split_once(' ')?;
     let (range, total) = range.split_once('/')?;
@@ -119,12 +116,6 @@ pub fn content_range(response: &Response) -> Option<(Range<u64>, u64)> {
         && (size > 0 && bytes.end <= total)
         && response.content_length().is_none_or(|n| n == size);
     valid.then_some((bytes, total))
-}
-
-pub fn reusable(response: &Response) -> bool {
-    let vals = response.headers().get_all(CONNECTION).iter();
-    let mut opts = vals.flat_map(|v| v.to_str().unwrap_or_default().split(','));
-    response.version() == Version::HTTP_11 && !opts.any(|o| o.trim().eq_ignore_ascii_case("close"))
 }
 
 #[derive(Clone)]
@@ -318,8 +309,12 @@ impl Remote {
                 self.net.wait_until(near).await;
             }
         }
+        let vals = response.headers().get_all(CONNECTION).iter();
+        let mut opts = vals.flat_map(|v| v.to_str().unwrap_or_default().split(','));
+        let reuse = response.version() == Version::HTTP_11
+            && !opts.any(|o| o.trim().eq_ignore_ascii_case("close"));
         let tail_due = self.net.buffer().tail.as_ref().is_some_and(Vec::is_empty);
-        if !tail_due && reusable(&response) && size.is_some_and(|size| received < size) {
+        if !tail_due && reuse && size.is_some_and(|size| received < size) {
             drop(response);
             let remote = self.clone();
             tokio::spawn(async move {

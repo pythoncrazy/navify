@@ -29,18 +29,19 @@ impl App {
     }
 
     pub(super) fn boot_window(&mut self) -> Effect {
+        let min = self.cfg.settings.start_min;
         #[cfg(target_os = "linux")]
         {
             self.spawn_tray();
             let media = self.media_init(0);
-            if self.cfg.settings.start_min && self.hides_to_tray() && self.tray.is_some() {
+            if min && self.hides_to_tray() && self.tray.is_some() {
                 (self.window.start_min, self.hidden) = (true, true);
                 return media;
             }
-            batch![media, self.open(self.cfg.settings.start_min)]
+            batch![media, self.open(min)]
         }
         #[cfg(not(target_os = "linux"))]
-        Some(self.open(self.cfg.settings.start_min))
+        Some(self.open(min))
     }
 
     fn spawn_tray(&mut self) -> bool {
@@ -88,8 +89,9 @@ impl App {
                 _ => (0, false),
             })
         });
-        let opened = handle.map(move |h| task(move |a| a.opened(id, h, minimize)));
-        opened.chain(self.keep_scrolls())
+        handle
+            .map(move |h| task(move |a| a.opened(id, h, minimize)))
+            .chain(self.keep_scrolls())
     }
 
     fn opened(&mut self, id: window::Id, (hwnd, stays): (isize, bool), minimize: bool) -> Effect {
@@ -98,13 +100,12 @@ impl App {
         let spawned = self.spawn_tray();
         let media = self.media.is_none().then(|| self.media_init(hwnd));
         let min = minimize.then(|| {
-            if cfg!(target_os = "linux") && spawned && self.tray.is_some() && self.hides_to_tray() {
-                #[cfg(target_os = "linux")]
-                {
-                    (self.window.start_min, self.hidden) = (true, true);
-                }
+            #[cfg(target_os = "linux")]
+            if spawned && self.tray.is_some() && self.hides_to_tray() {
+                (self.window.start_min, self.hidden) = (true, true);
                 return None;
             }
+            let _ = spawned;
             self.minimize_start(id)
         });
         batch![min.flatten(), media.flatten()]
@@ -118,46 +119,37 @@ impl App {
         Some(set_mode(id, Mode::Windowed).chain(window::minimize(id, true)))
     }
 
-    pub(super) fn minimized(&mut self, id: window::Id) -> Effect {
-        (self.window.id == Some(id)).then_some(())?;
-        self.hidden = true;
-        (self.cfg.settings.min_tray && self.tray_host).then(|| self.hide())?
-    }
-
     pub(super) fn window_event(&mut self, id: window::Id, event: window::Event) -> Effect {
         use window::Event as E;
         match event {
             E::Focused => (self.hidden, self.window.focused) = (false, true),
             E::Unfocused => {
                 self.window.focused = false;
-                self.recording = None;
-                (
-                    self.drag,
-                    self.queue_drag,
-                    self.track_drag,
-                    self.seek_preview,
-                ) = (None, None, None, None);
+                (self.recording, self.drag, self.queue_drag) = (None, None, None);
+                (self.track_drag, self.seek_preview) = (None, None);
                 DOWN.store(false, Relaxed);
-                if self.cfg.settings.min_tray
-                    && self.tray_host
-                    && (self.window.stays || !cfg!(target_os = "linux"))
-                {
+                let stays = self.window.stays || !cfg!(target_os = "linux");
+                if self.cfg.settings.min_tray && self.tray_host && stays {
                     let check = later(0.3, Message::Noop).then(move |_| window::is_minimized(id));
-                    let hide = task(move |a| a.minimized(id));
-                    let m = move |on| either(on == Some(true), hide.clone(), Message::Noop);
-                    return Some(check.map(m));
+                    let hide = task(move |a| {
+                        (a.window.id == Some(id)).then_some(())?;
+                        a.hidden = true;
+                        (a.cfg.settings.min_tray && a.tray_host).then(|| a.hide())?
+                    });
+                    return Some(
+                        check.map(move |on| either(on == Some(true), hide.clone(), Message::Noop)),
+                    );
                 }
             }
             E::CloseRequested => return self.close_window(),
             E::Opened { size, .. } => {
-                let set = move |s| {
+                let scale = window::scale_factor(id).map(move |s| {
                     act(move |a| {
                         if a.window.id == Some(id) {
                             a.window.scale = Some(s);
                         }
                     })
-                };
-                let scale = window::scale_factor(id).map(set);
+                });
                 return batch![scale, self.apply_resize(id, size, false)];
             }
             E::Rescaled(scale) => self.window.scale = Some(scale),
@@ -171,14 +163,12 @@ impl App {
     }
 
     fn set_size(&mut self, w: f32, h: f32, max: Option<bool>) -> bool {
-        if !(w.is_finite() && h.is_finite() && w > 100.0 && h > 100.0)
-            || max.is_none() && self.hidden
-        {
+        let ok = w.is_finite() && h.is_finite() && w > 100.0 && h > 100.0;
+        if !ok || max.is_none() && self.hidden {
             return false;
         }
         let s = &mut self.cfg.settings;
-        let hi = *config::Settings::WINDOW.end();
-        let fit = |v| config::Settings::WINDOW.fit(v, hi);
+        let fit = |v| config::Settings::WINDOW.fit(v, *config::Settings::WINDOW.end());
         let size = (fit(w * s.zoom), fit(h * s.zoom));
         s.maximized = either(self.full, s.maximized, max.unwrap_or(s.maximized));
         match max == Some(false) && !self.full {
@@ -231,18 +221,12 @@ impl App {
 
     pub(super) fn hide(&mut self) -> Effect {
         let (id, full, stays) = (self.window.id?, self.full, self.window.stays);
-        (
-            self.hidden,
-            self.full,
-            self.window.in_tray,
-            self.window.focused,
-        ) = (true, false, true, false);
-        (self.window.resizing, self.window.resize_timer) = (false, None);
-        (self.recording, self.hover) = (None, None);
-        self.window.size.take_if(|_| full);
-        self.window.id.take_if(|_| !stays);
+        let w = &mut self.window;
+        (self.hidden, self.full, w.in_tray, w.focused) = (true, false, true, false);
+        (w.resizing, w.resize_timer, self.recording, self.hover) = (false, None, None, None);
+        w.size.take_if(|_| full);
+        w.id.take_if(|_| !stays);
         self.covers.trim(COVER_IDLE_CAP);
-        lyrics::clear_cache();
         crate::api::trim();
         let hide = either(stays, set_mode(id, Mode::Hidden), window::close(id));
         let keep = move |max| {
@@ -254,8 +238,12 @@ impl App {
             })
         };
         let hide = window::is_maximized(id).map(keep).chain(hide);
-        let about = full.then(|| self.about());
-        batch![hide, self.keep_scrolls(), self.save(), about]
+        batch![
+            hide,
+            self.keep_scrolls(),
+            self.save(),
+            full.then(|| self.about())
+        ]
     }
 
     #[cfg(target_os = "linux")]
@@ -274,7 +262,7 @@ impl App {
         (!on && self.window.in_tray).then(|| self.show_window())
     }
 
-    pub(super) fn show_window(&mut self) -> Task<Message> {
+    pub(crate) fn show_window(&mut self) -> Task<Message> {
         let was_hidden = replace(&mut self.hidden, false);
         self.window.in_tray = false;
         #[cfg(target_os = "linux")]
@@ -301,7 +289,7 @@ impl App {
         if tray { self.hide() } else { self.quit() }
     }
 
-    pub(super) fn quit(&mut self) -> Effect {
+    pub(crate) fn quit(&mut self) -> Effect {
         let (save, player) = (self.save(), self.player.take());
         let audio = player.map(|p| Task::perform(p.shutdown(), |()| Message::Noop));
         self.media = None;

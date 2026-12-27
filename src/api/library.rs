@@ -6,8 +6,10 @@ use anyhow::{Result, ensure};
 use iced::futures::future::try_join_all;
 use serde_json::{Value, json};
 
-use super::json::{StreamRow, parse, with_native};
-use super::{Album, Artist, Genre, Info, Lyrics, POPULAR, Playlist, Session, Song, Trio, pooled};
+use super::json::{parse, with_native};
+use super::{
+    Album, Artist, Data, Genre, Info, Lyrics, POPULAR, Playlist, Session, Song, Trio, pooled,
+};
 
 type Paged<T> = Result<(Vec<T>, usize)>;
 
@@ -59,22 +61,20 @@ pub(super) async fn collect<T, F: Future<Output = Paged<T>>>(
             };
             let count = page.len();
             let done = counted && (bounded || at + count >= total) || bounded && count >= wanted;
-            if !rows.is_empty() || !done {
-                let new = seen.insert(id(first).to_owned());
-                if !new {
-                    if bounded && !counted {
-                        break 'done at;
-                    }
-                    anyhow::bail!("The server repeated a page.");
-                }
+            if (!rows.is_empty() || !done) && !seen.insert(id(first).to_owned()) {
+                ensure!(bounded && !counted, "The server repeated a page.");
+                break 'done at;
             }
             if bounded {
                 page.truncate(wanted);
             }
             rows.extend(page);
             if done {
-                let more = start + rows.len() + 1;
-                break 'done if counted { total } else { more };
+                break 'done if counted {
+                    total
+                } else {
+                    start + rows.len() + 1
+                };
             }
             if count != wanted {
                 (max_step, batch) = (count.min(max_step), 1);
@@ -89,8 +89,13 @@ pub(super) async fn collect<T, F: Future<Output = Paged<T>>>(
     Ok((rows, total))
 }
 
+fn slice_page<T>(all: Vec<T>, start: usize, limit: Option<usize>) -> Paged<T> {
+    let (total, n) = (all.len(), limit.unwrap_or(usize::MAX));
+    Ok((all.into_iter().skip(start).take(n).collect(), total))
+}
+
 impl Session {
-    async fn nd_list<T: StreamRow>(
+    async fn nd_list<T: Data>(
         &self,
         kind: &str,
         sort: &str,
@@ -169,8 +174,7 @@ impl Session {
             return self.nd_list("artist", "name", (start, count), &role).await;
         }
         let all = self.grouped_list("getArtists", "artists/index").await?;
-        let total = all.len();
-        Ok((all.into_iter().skip(start).take(count).collect(), total))
+        slice_page(all, start, Some(count))
     }
 
     pub async fn artist(&self, id: &str) -> Result<(Artist, Vec<Album>)> {
@@ -234,9 +238,7 @@ impl Session {
 
     pub async fn songs(&self, sort: &str, start: usize, limit: Option<usize>) -> Paged<Song> {
         if sort == "starred" && !self.server.native {
-            let all = self.starred().await?.2;
-            let (total, count) = (all.len(), limit.unwrap_or(usize::MAX));
-            return Ok((all.into_iter().skip(start).take(count).collect(), total));
+            return slice_page(self.starred().await?.2, start, limit);
         }
         let load = |at, n| async move {
             if !self.server.native {
@@ -320,32 +322,26 @@ impl Session {
             (Some(a), Some(t)) if !t.is_empty() => (a.to_owned(), t.to_owned()),
             _ => {
                 let s = self.song(id).await?;
-                (
-                    s["artist"].as_str().unwrap_or_default().to_owned(),
-                    s["title"].as_str().unwrap_or_default().to_owned(),
-                )
+                let get = |k| s[k].as_str().unwrap_or_default().to_owned();
+                (get("artist"), get("title"))
             }
         };
         if artist.is_empty() && title.is_empty() {
             return Ok(Vec::new());
         }
-        let q = json!({
-            "artist": (!artist.is_empty()).then_some(artist),
-            "title": (!title.is_empty()).then_some(title),
-        });
+        let opt = |s: String| (!s.is_empty()).then_some(s);
+        let q = json!({"artist": opt(artist), "title": opt(title)});
         let text: String = self.get("getLyrics", q, "/lyrics/value").await?;
         let lines: Vec<_> = text
             .lines()
             .map(|l| (None, l.trim_end().to_owned()))
             .collect();
-        if lines.iter().all(|(_, l)| l.is_empty()) {
-            return Ok(Vec::new());
-        }
-        Ok(vec![Lyrics {
-            synced: false,
-            offset: 0,
+        let some = lines.iter().any(|(_, l)| !l.is_empty());
+        let found = some.then(|| Lyrics {
             lines,
-        }])
+            ..Default::default()
+        });
+        Ok(found.into_iter().collect())
     }
 
     pub async fn radios(&self) -> Result<Vec<Song>> {
@@ -363,9 +359,8 @@ impl Session {
 
     pub async fn directory(&self, id: &str) -> Result<(String, Vec<Song>)> {
         let q = json!({"id": id});
-        let (mut folder, songs) =
-            pooled(self.list("getMusicDirectory", q, "directory/child")).await?;
-        Ok((parse(folder["name"].take())?, songs))
+        let (mut f, songs) = pooled(self.list("getMusicDirectory", q, "directory/child")).await?;
+        Ok((parse(f["name"].take())?, songs))
     }
 
     pub async fn similar_songs(&self, id: &str, count: usize) -> Result<Vec<Song>> {

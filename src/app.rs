@@ -1,14 +1,12 @@
-use std::{
-    any::Any,
-    cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
-    mem::{replace, take},
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
-    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
-    time::{Duration, Instant},
-};
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem::{replace, take};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
-use iced::keyboard::{Key, Modifiers, key::Physical};
+use iced::keyboard::Modifiers;
 use iced::widget::operation::{self as op, AbsoluteOffset};
 use iced::{Color, Task, widget::image, widget::text_editor, window};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -166,13 +164,21 @@ fn blocking<E: std::fmt::Display + Send + 'static>(
     })
 }
 
+pub(super) fn shrink<K: Eq + std::hash::Hash, V>(m: &mut HashMap<K, V>) {
+    if m.capacity() > 64 && m.capacity() > m.len() * 4 {
+        m.shrink_to_fit();
+    }
+}
+
 static SAVES: AtomicU64 = AtomicU64::new(1);
 
 fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
-    const FILES: [&str; 4] = ["config", "index", "data", "order"];
     static SAVED: [Mutex<u64>; 4] = [const { Mutex::new(0) }; 4];
-    let file = FILES.iter().position(|f| *f == file).expect("a known file");
-    let mut saved = SAVED[file].lock().expect("save lock");
+    let i = ["config", "index", "data", "order"]
+        .iter()
+        .position(|f| *f == file)
+        .expect("a known file");
+    let mut saved = SAVED[i].lock().expect("save lock");
     if n > *saved {
         save()?;
         *saved = n;
@@ -182,8 +188,7 @@ fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> R
 
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
     let dur = Duration::try_from_secs_f32(secs.max(0.0)).unwrap_or(Duration::MAX);
-    let wait = async move { tokio::time::sleep(dur).await };
-    Task::perform(wait, move |()| m)
+    Task::perform(tokio::time::sleep(dur), move |()| m)
 }
 
 fn stoppable(task: Task<Message>, timer: &mut Timer) -> Task<Message> {
@@ -208,7 +213,6 @@ pub enum Message {
     Toggle,
     Prev,
     Next(bool),
-    Seek(f32),
     Volume(f32),
     Step(bool, f32),
     MenuClose,
@@ -216,12 +220,8 @@ pub enum Message {
     Panel(u8),
     Hover(Arc<str>, bool),
     Do(Arc<Action>),
-    Close,
     LogOut,
     Noop,
-    ShowWindow,
-    Window(window::Id, window::Event),
-    Key(String, bool),
     Confirm,
 }
 
@@ -310,17 +310,20 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cfg: Config) -> Self {
-        let id = cfg.active.as_ref();
-        let active = cfg.servers.iter().find(|s| Some(&s.id) == id);
+    pub fn boot() -> (Self, Task<Message>) {
+        let cfg = Config::load();
+        let active = cfg
+            .servers
+            .iter()
+            .find(|s| Some(&s.id) == cfg.active.as_ref());
         let session = active.cloned().map(Session::new);
         let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
         let route = session.as_ref().map_or("login", |_| "home").to_string();
         let player = tokio::runtime::Handle::try_current().ok().map(|rt| {
-            let (p, mut events) = navify_audio::Player::new(rt.clone(), Session::client());
+            let (p, mut ev) = navify_audio::Player::new(rt.clone(), Session::client());
             p.set_device(&cfg.settings.device);
             rt.spawn(async move {
-                while let Some((n, e)) = events.recv().await {
+                while let Some((n, e)) = ev.recv().await {
                     let _ = CH.0.send(task(move |a| a.audio_event(n, e.clone())));
                 }
             });
@@ -332,11 +335,6 @@ impl App {
         app.history = History::new(&route);
         (app.session, app.player, app.loud, app.route, app.cfg) =
             (session, player, cfg.settings.volume, route, cfg);
-        app
-    }
-
-    pub fn boot() -> (Self, Task<Message>) {
-        let mut app = Self::new(Config::load());
         let open = app.boot_window();
         let start = if app.session.is_some() {
             let ext = app.ask(
@@ -429,7 +427,7 @@ impl App {
     pub(crate) fn clear_cache(&mut self) -> Task<Message> {
         use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
         self.prefetch = None;
-        covers::clear_colors();
+        *covers::COLORS.lock().expect("color lock") = Default::default();
         let old = take(&mut self.covers);
         (self.covers.want, self.covers.visible, self.os.art) = (old.want, old.visible, None);
         let remove = || loop {
@@ -449,25 +447,26 @@ impl App {
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
         let (had_art, task) = (self.os.art.is_some(), self.handle(m));
-        let selection = self.selection.at.as_ref();
-        let search = selection.is_some_and(|s| s.0.starts_with("search"));
-        let last = self.selection.rows.last().copied().unwrap_or_default();
-        let hidden = selection.is_some_and(|s| last >= self.shown_rows(&s.0));
+        let sel = self.selection.at.as_ref();
+        let last = self.selection.rows.last().copied().unwrap_or(0);
         let grid = self.cfg.settings.disc_grid && self.route.starts_with("discography:");
-        if search && self.search.tab != SONGS_TAB && self.menu.is_none() || hidden || grid {
+        let drop_sel = sel.is_some_and(|(s, _)| {
+            let s_off = s.starts_with("search") && self.search.tab != SONGS_TAB;
+            s_off && self.menu.is_none() || last >= self.shown_rows(s)
+        });
+        if drop_sel || grid {
             self.selection.clear();
         }
-        self.trim_cache();
+        let trim = self.trim_cache();
         self.update_playlist_view();
         let (warm, awake) = (self.warm_track(), self.playing && self.cfg.settings.awake);
-        if awake != self.awake {
+        if replace(&mut self.awake, awake) != awake {
             let power = self
                 .power
                 .get_or_insert_with(|| crate::power::spawn(CH.0.clone()));
             if power.send(awake).is_err() {
                 self.power = None;
             }
-            self.awake = awake;
         }
         if let Some(player) = &self.player {
             player.set_volume(either(self.muted, 0.0, self.cfg.settings.volume));
@@ -475,7 +474,7 @@ impl App {
         }
         let (media, side) = (self.update_media(had_art), self.side());
         let about = (replace(&mut self.side_shown, side) != side).then(|| self.about());
-        Task::batch([task, warm, media, about].into_iter().flatten())
+        Task::batch([task, trim, warm, media, about].into_iter().flatten())
     }
 
     fn confirm_hold(&mut self, m: Message) -> Result<Message, Effect> {
@@ -589,7 +588,6 @@ impl App {
                 Some(next) => self.play_index(next, 0.0),
                 None => self.stop_at(0),
             },
-            Seek(position) => self.seek(position),
             Volume(volume) => {
                 (self.cfg.settings.volume, self.muted) = (volume, false);
                 self.loud = either(volume > 0.0, volume, self.loud);
@@ -617,12 +615,7 @@ impl App {
                 (self.held_message, self.search.quick) = (None, None);
                 None
             }
-            Key(combo, repeat) => self.key_pressed(combo, repeat),
-
-            Window(id, e) => (self.window.id == Some(id)).then(|| self.window_event(id, e))?,
-            ShowWindow => Some(self.show_window()),
             LogOut => self.log_out(),
-            Close => self.quit(),
         }
     }
 
@@ -634,8 +627,11 @@ impl App {
         let new_covers = *self.covers.frame.borrow() != self.covers.shown;
         let changed = new_covers || (self.covers.wait && self.covers.disk_reads == 0);
         let load = !self.hidden && !self.window.resizing && self.session.is_some() && changed;
-        let line = crate::pages::lyric_line(self);
-        let mode = crate::view::Mode::Root(self.cfg.settings.smooth, line, load);
+        let mode = crate::view::Mode::Root(
+            self.cfg.settings.smooth,
+            crate::pages::lyric_line(self),
+            load,
+        );
         crate::view::wrap(body, mode)
     }
 
@@ -650,7 +646,7 @@ impl App {
     pub fn subscription(&self) -> iced::Subscription<Message> {
         use iced::event::listen_with;
         use iced::mouse::{Button, Event::*};
-        use iced::{Event, Subscription, keyboard::Event::KeyPressed, window::Event as W};
+        use iced::{Event, Subscription, window::Event as W};
         let input = listen_with(|event, status, id| match event {
             Event::Window(
                 e @ (W::Focused
@@ -659,14 +655,10 @@ impl App {
                 | W::Opened { .. }
                 | W::Resized(_)
                 | W::Rescaled(_)),
-            ) => Some(Message::Window(id, e)),
-            Event::Keyboard(KeyPressed {
-                key,
-                physical_key: p,
-                modifiers: m,
-                repeat: r,
-                ..
-            }) => key_event(&key, p, m, r, status),
+            ) => Some(task(move |a| {
+                (a.window.id == Some(id)).then(|| a.window_event(id, e.clone()))?
+            })),
+            Event::Keyboard(e) => key_event(e, status),
             Event::Mouse(ButtonPressed(Button::Back)) => Some(Message::Back),
             Event::Mouse(ButtonPressed(Button::Forward)) => Some(Message::Forward),
             _ => None,
@@ -689,11 +681,8 @@ impl App {
         let drops = dragging.then(|| {
             listen_with(|e, _, _| match e {
                 Event::Mouse(ButtonReleased(Button::Left)) => Some(task(|a| {
-                    batch![
-                        a.drag.take().map(|_| a.persist()),
-                        a.drop_queue_row(),
-                        a.drop_track()
-                    ]
+                    let d = a.drag.take().map(|_| a.persist());
+                    batch![d, a.drop_queue_row(), a.drop_track()]
                 })),
                 _ => None,
             })

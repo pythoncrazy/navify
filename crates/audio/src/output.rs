@@ -1,4 +1,5 @@
 use super::*;
+use cpal::SampleFormat::{F32, I16, I32, U16};
 use cpal::{
     BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, SupportedBufferSize,
     SupportedStreamConfigRange,
@@ -7,63 +8,10 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 const SILENT: f32 = 1e-4;
 pub const RAMP_PER_SECOND: f32 = 1000.0;
+const FORMATS: [SampleFormat; 4] = [F32, I32, I16, U16];
 
 fn clamp_range(value: u32, min: u32, max: u32) -> u32 {
     value.clamp(min, max.max(min))
-}
-
-fn format_rank(format: SampleFormat) -> Option<u8> {
-    match format {
-        SampleFormat::F32 => Some(0),
-        SampleFormat::I32 => Some(1),
-        SampleFormat::I16 => Some(2),
-        SampleFormat::U16 => Some(3),
-        _ => None,
-    }
-}
-
-pub(crate) fn select_config(
-    configs: impl IntoIterator<Item = SupportedStreamConfigRange>,
-    wanted: u32,
-) -> Option<(SupportedStreamConfigRange, Vec<(u32, u32)>)> {
-    let nearest = |c: &SupportedStreamConfigRange| {
-        clamp_range(wanted, c.min_sample_rate(), c.max_sample_rate())
-    };
-    let configs: Vec<_> = configs
-        .into_iter()
-        .filter(|c| c.channels() >= 2 && format_rank(c.sample_format()).is_some())
-        .collect();
-    let best = *configs.iter().min_by_key(|c| {
-        (
-            c.channels(),
-            format_rank(c.sample_format()).expect("format"),
-            nearest(c).abs_diff(wanted),
-        )
-    })?;
-    let rates = configs
-        .into_iter()
-        .filter(|c| c.channels() == best.channels() && c.sample_format() == best.sample_format())
-        .map(|c| (c.min_sample_rate(), c.max_sample_rate()))
-        .collect();
-    Some((best, rates))
-}
-
-pub(crate) fn write_frames<T: SizedSample + FromSample<f32>>(
-    stereo: &[f32],
-    out: &mut [T],
-    channels: usize,
-) {
-    assert!(channels >= 2);
-    for (&[l, r], dst) in stereo
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(out.chunks_exact_mut(channels))
-    {
-        dst[0] = T::from_sample(l);
-        dst[1] = T::from_sample(r);
-        dst[2..].fill(T::EQUILIBRIUM);
-    }
 }
 
 fn build_stream<T: SizedSample + FromSample<f32>>(
@@ -74,32 +22,26 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
     mut samples: Consumer<f32>,
 ) -> Res<cpal::Stream> {
     let (rate, channels) = (config.sample_rate, usize::from(config.channels));
+    assert!(channels >= 2);
     let (s, eng) = (shared.clone(), thread::current());
     let (mut read, mut gap, mut volume) = (0u64, 0u64, 0.0f32);
-    let mut buf = Vec::with_capacity(rate as usize / 5);
-    let engine = eng.clone();
+    let (mut buf, engine) = (Vec::with_capacity(rate as usize / 5), eng.clone());
     Ok(device.build_output_stream(
         config,
         move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
             let time = info.timestamp();
-            let delay = time
-                .playback
-                .saturating_duration_since(time.callback)
-                .min(Duration::from_secs(5));
+            let delay = time.playback.saturating_duration_since(time.callback);
+            let delay = delay.min(Duration::from_secs(5));
             let stereo_len = (out.len() / channels) * 2;
-            if buf.len() < stereo_len {
-                buf.resize(stereo_len, 0.0);
-            }
+            buf.resize(buf.len().max(stereo_len), 0.0);
             let stereo = &mut buf[..stereo_len];
             let (period, before, quarter) = (stereo_len as u64, read, rate as usize / 2);
-            let lag = ((delay.as_secs_f64() * f64::from(rate)) as u64)
-                .saturating_mul(2)
-                .saturating_add(period);
+            let lag = ((delay.as_secs_f64() * f64::from(rate)) as u64).saturating_mul(2) + period;
             let flush_to = s.flush_to.load(Acquire);
             let (mut cut, stale) = (0, flush_to.saturating_sub(read) as usize);
             if stale > 0 {
                 let old = samples.read_chunk(stale.min(samples.slots()));
-                let old = old.expect("samples in the ring buffer");
+                let old = old.expect("ring");
                 if gap == 0 {
                     let old = old.as_slices().0;
                     cut = old.len().min(stereo.len()).min(rate as usize / 100) & !1;
@@ -134,11 +76,8 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             }
             let played = samples.pop_partial_slice(&mut rest[..len]).0.len();
             rest[played..].fill(0.0);
-            let target = if paused {
-                0.0
-            } else {
-                clean(s.volume.get(), 0.0, 1.0, 0.0).powi(3)
-            };
+            let vol = clean(s.volume.get(), 0.0, 1.0, 0.0).powi(3);
+            let target = if paused { 0.0 } else { vol };
             apply_gain(&mut rest[..played], &mut volume, target, ramp);
             if played < rest.len() && (target - volume).abs() >= 1e-6 {
                 let silent = ((rest.len() - played) / 2) as i32;
@@ -148,7 +87,11 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             if cut + played > 0 {
                 gap = (rest.len() - played) as u64;
             }
-            write_frames(stereo, out, channels);
+            let (lrs, outs) = (stereo.as_chunks::<2>().0, out.chunks_exact_mut(channels));
+            for (&[l, r], dst) in lrs.iter().zip(outs) {
+                (dst[0], dst[1]) = (T::from_sample(l), T::from_sample(r));
+                dst[2..].fill(T::EQUILIBRIUM);
+            }
             let lag = lag.saturating_sub(gap);
             let heard = read.saturating_sub(lag);
             s.lag.store(lag, Relaxed);
@@ -181,10 +124,7 @@ pub struct Output {
 
 impl Output {
     pub fn nearest_rate(&self, wanted: u32) -> u32 {
-        let rates = self
-            .rates
-            .iter()
-            .map(|&(min, max)| clamp_range(wanted, min, max));
+        let rates = self.rates.iter().map(|&(a, b)| clamp_range(wanted, a, b));
         rates.min_by_key(|r| r.abs_diff(wanted)).expect("rates")
     }
 
@@ -195,10 +135,24 @@ impl Output {
             id => host.device_by_id(&id.parse()?),
         }
         .ok_or("The audio output device is not available. Select a device in Settings.")?;
+        let rank = |f| FORMATS.iter().position(|&k| k == f);
+        let near = |c: &SupportedStreamConfigRange| {
+            clamp_range(wanted, c.min_sample_rate(), c.max_sample_rate())
+        };
         let all = device.supported_output_configs().into_iter().flatten();
-        let (best, rates) = select_config(all, wanted)
+        let configs: Vec<_> = all
+            .filter(|c| c.channels() >= 2 && rank(c.sample_format()).is_some())
+            .collect();
+        let key = |c: &SupportedStreamConfigRange| (c.channels(), rank(c.sample_format()));
+        let best = *configs
+            .iter()
+            .min_by_key(|c| (key(c), near(c).abs_diff(wanted)))
             .ok_or("The audio output device does not support stereo output.")?;
-        let rate = clamp_range(wanted, best.min_sample_rate(), best.max_sample_rate());
+        let same = configs.into_iter().filter(|c| key(c) == key(&best));
+        let rates = same
+            .map(|c| (c.min_sample_rate(), c.max_sample_rate()))
+            .collect();
+        let rate = near(&best);
         let supported = best.with_sample_rate(rate);
         let mut config = supported.config();
         shared.rate.store(rate, Relaxed);
@@ -208,16 +162,17 @@ impl Output {
         let (ring, samples) = RingBuffer::new(rate as usize * 2);
         let (s, e) = (shared.clone(), events.clone());
         let stream = match best.sample_format() {
-            SampleFormat::F32 => build_stream::<f32>(&device, config, s, e, samples),
-            SampleFormat::I32 => build_stream::<i32>(&device, config, s, e, samples),
-            SampleFormat::I16 => build_stream::<i16>(&device, config, s, e, samples),
-            SampleFormat::U16 => build_stream::<u16>(&device, config, s, e, samples),
+            F32 => build_stream::<f32>(&device, config, s, e, samples),
+            I32 => build_stream::<i32>(&device, config, s, e, samples),
+            I16 => build_stream::<i16>(&device, config, s, e, samples),
+            U16 => build_stream::<u16>(&device, config, s, e, samples),
             _ => unreachable!(),
         }?;
+        let running = false;
         Ok(Output {
             stream,
             ring,
-            running: false,
+            running,
             rates,
         })
     }

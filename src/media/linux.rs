@@ -12,7 +12,7 @@ use dbus_crossroads::{Crossroads, IfaceBuilder};
 
 use super::{Clock, Meta, Playback, Tx, duration, err, seek_by, set_playing};
 use crate::api::Song;
-use crate::app::{Message, task};
+use crate::app::{App, Message, task};
 use crate::power::{serve_crossroads, str_props, val};
 
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.navify";
@@ -69,10 +69,7 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 impl MediaControls {
     pub fn spawn(_hwnd: isize, tx: Tx) -> Result<Self, String> {
-        Self::serve(Channel::get_private(BusType::Session).map_err(err)?, tx)
-    }
-
-    fn serve(mut ch: Channel, tx: Tx) -> Result<Self, String> {
+        let mut ch = Channel::get_private(BusType::Session).map_err(err)?;
         ch.set_watch_enabled(true);
         let conn = Connection::from(ch);
         let claim = |name: &str| conn.request_name(name, false, true, true).map_err(err);
@@ -220,7 +217,10 @@ fn register(state: Shared) -> Crossroads {
         for k in ["SupportedUriSchemes", "SupportedMimeTypes"] {
             b.property(k).get(|_, _| Ok(Vec::<String>::new()));
         }
-        add(b, [("Raise", ShowWindow), ("Quit", Close)]);
+        add(
+            b,
+            [("Raise", task(App::show_window)), ("Quit", task(App::quit))],
+        );
     });
     let player = cr.register(PLAYER, |b| {
         let cmds = crate::theme::pairs! {
@@ -230,19 +230,15 @@ fn register(state: Shared) -> Crossroads {
         add(b, cmds);
         b.method("Stop", (), (), |_, s, _: ()| {
             let mut s = lock(s);
-            s.stopped = true;
-            s.clock = Box::new(|| 0.0);
+            (s.stopped, s.clock) = (true, Box::new(|| 0.0));
             if std::mem::replace(&mut s.status, "Stopped") != "Stopped" {
                 s.changed
                     .insert("PlaybackStatus".into(), val("Stopped".to_owned()));
             }
             let stop = task(|a| {
                 let pause = a.playing.then(|| a.handle(Toggle)).flatten();
-                let zero = (a.pos() > 0.0).then(|| a.handle(Seek(0.0))).flatten();
-                match (pause, zero) {
-                    (Some(p), Some(z)) => Some(iced::Task::batch([p, z])),
-                    (a, b) => a.or(b),
-                }
+                let zero = (a.pos() > 0.0).then(|| a.seek(0.0)).flatten();
+                Some(iced::Task::batch(pause.into_iter().chain(zero)))
             });
             drop(s.tx.send(stop));
             Ok(())
@@ -258,7 +254,7 @@ fn register(state: Shared) -> Crossroads {
             let s = lock(s);
             let end = *prop_cast(&s.metadata, "mpris:length").unwrap_or(&i64::MAX);
             if prop_cast(&s.metadata, "mpris:trackid") == Some(&t) && (0..=end).contains(&at) {
-                drop(s.tx.send(Seek((at as f64 * 1e-6) as f32)));
+                drop(s.tx.send(task(move |a| a.seek((at as f64 * 1e-6) as f32))));
             }
             Ok(())
         };

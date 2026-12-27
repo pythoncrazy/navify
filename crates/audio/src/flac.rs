@@ -65,10 +65,7 @@ impl Flac {
 }
 
 #[derive(Default)]
-pub struct WideScratch {
-    pub(crate) first: Vec<i64>,
-    pub(crate) second: Vec<i64>,
-}
+pub struct WideScratch([Vec<i64>; 2]);
 
 impl WideScratch {
     pub fn decode_into(&mut self, packet: &[u8], pcm: &mut Vec<f32>) -> Option<()> {
@@ -78,21 +75,21 @@ impl WideScratch {
             head += 1 + usize::from(packet[2] & 15 > 12);
         }
         let mut bits = BitReaderLtr::new(packet.get(head + 1..)?);
-        let first_width = 32 + u32::from(layout == SIDE_RIGHT);
-        let second_width = 32 + u32::from(matches!(layout, LEFT_SIDE | MID_SIDE));
-        wide_channel(&mut bits, first_width, frames, &mut self.first).ok()?;
-        wide_channel(&mut bits, second_width, frames, &mut self.second).ok()?;
+        let w1 = 32 + u32::from(layout == SIDE_RIGHT);
+        let w2 = 32 + u32::from(matches!(layout, LEFT_SIDE | MID_SIDE));
+        for (out, w) in self.0.iter_mut().zip([w1, w2]) {
+            wide_channel(&mut bits, w, frames, out).ok()?;
+        }
         pcm.reserve(frames * 2);
         let scale = 1.0 / f64::from(1u32 << 31);
-        for (&a, &b) in self.first.iter().zip(&self.second) {
-            let [l, r] = match layout {
+        for (&a, &b) in self.0[0].iter().zip(&self.0[1]) {
+            let lr = match layout {
                 LEFT_SIDE => [a, a - b],
                 SIDE_RIGHT => [a + b, b],
                 MID_SIDE => [a - (b >> 1) + b, a - (b >> 1)],
                 _ => [a, b],
             };
-            pcm.push((l as f64 * scale) as f32);
-            pcm.push((r as f64 * scale) as f32);
+            pcm.extend(lr.map(|s| (s as f64 * scale) as f32));
         }
         Some(())
     }
@@ -117,6 +114,7 @@ fn wide_channel(
     out: &mut Vec<i64>,
 ) -> IoResult<()> {
     out.clear();
+    out.reserve(frames);
     let check = |ok: bool| ok.then_some(()).ok_or(ErrorKind::InvalidData);
     let kind = bits.read_bits_leq32(7)?;
     let wasted = match bits.read_bool()? {
@@ -126,7 +124,6 @@ fn wide_channel(
     let width = width.checked_sub(wasted).filter(|&w| w > 0);
     let width = width.ok_or(ErrorKind::InvalidData)?;
     let mut read_samples = |bits: &mut BitReaderLtr<'_>, n: usize| -> IoResult<()> {
-        out.reserve(frames);
         for _ in 0..n {
             out.push(bits.read_bits_leq64_signed(width)?);
         }
@@ -142,25 +139,25 @@ fn wide_channel(
             read_samples(bits, frames)?;
             None
         }
-        8..=12 => {
-            let order = (kind - 8) as usize;
+        8..=12 | 32..=63 => {
+            let lpc = kind >= 32;
+            let order = (kind - if lpc { 31 } else { 8 }) as usize;
             check(order <= frames)?;
             read_samples(bits, order)?;
-            let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
-            weights[..order].copy_from_slice(fixed[order]);
-            Some((order, 0u32))
-        }
-        32..=63 => {
-            let order = (kind - 31) as usize;
-            check(order <= frames)?;
-            read_samples(bits, order)?;
-            let prec = bits.read_bits_leq32(4)? + 1;
-            let shift = bits.read_bits_leq32_signed(5)?;
-            check(prec <= 15 && shift >= 0)?;
-            for w in &mut weights[..order] {
-                *w = bits.read_bits_leq64_signed(prec)?;
-            }
-            Some((order, shift as u32))
+            let shift = if lpc {
+                let prec = bits.read_bits_leq32(4)? + 1;
+                let shift = bits.read_bits_leq32_signed(5)?;
+                check(prec <= 15 && shift >= 0)?;
+                for w in &mut weights[..order] {
+                    *w = bits.read_bits_leq64_signed(prec)?;
+                }
+                shift as u32
+            } else {
+                let fixed: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
+                weights[..order].copy_from_slice(fixed[order]);
+                0
+            };
+            Some((order, shift))
         }
         _ => return Err(ErrorKind::InvalidData.into()),
     };

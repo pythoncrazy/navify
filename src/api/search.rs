@@ -38,11 +38,6 @@ pub struct Index(pub(crate) String, pub(crate) Vec<u32>);
 pub type Hay = [Index; 3];
 
 impl Index {
-    pub(crate) fn new<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
-        let cap = rows.size_hint().0.saturating_mul(64);
-        Self::with_cap(rows, cap, ' ')
-    }
-
     pub(crate) fn separated<'a>(rows: impl Iterator<Item = [&'a str; 3]>) -> Self {
         let cap = rows.size_hint().0.saturating_mul(64);
         Self::with_cap(rows, cap, '\n')
@@ -79,31 +74,37 @@ impl Index {
         Self(text, ends)
     }
 
-    pub(crate) fn find_rows(&self, query: &str) -> Vec<u32> {
-        let finder = Finder::new(query);
-        let (bytes, len) = (self.0.as_bytes(), query.len());
-        let (mut rows, mut at, mut next) = (Vec::new(), 0usize, 0usize);
+    fn span(&self, row: usize) -> (usize, usize) {
+        let start = row.checked_sub(1).map_or(0, |p| self.1[p] as usize);
+        (start, self.1[row] as usize)
+    }
+
+    fn each_match(&self, finder: &Finder<'_>, mut f: impl FnMut(usize, usize, usize, usize)) {
+        let (bytes, len) = (self.0.as_bytes(), finder.needle().len());
+        let (mut at, mut next) = (0, 0);
         while let Some(pos) = finder.find(&bytes[at..]) {
             let found = at + pos;
             let row = match (self.1[next] as usize) > found {
                 true => next,
                 false => next + self.1[next..].partition_point(|&e| e as usize <= found),
             };
-            next = row + 1;
-            at = self.1[row] as usize;
-            if found + len <= at {
-                rows.push(row as u32);
+            let (start, end) = self.span(row);
+            (next, at) = (row + 1, end);
+            if found + len <= end {
+                f(row, start, end, found);
             }
         }
+    }
+
+    pub(crate) fn find_rows(&self, query: &str) -> Vec<u32> {
+        let mut rows = Vec::new();
+        self.each_match(&Finder::new(query), |row, _, _, _| rows.push(row as u32));
         rows
     }
 
     pub(crate) fn row_has(&self, row: u32, finder: &Finder<'_>) -> bool {
-        let row = row as usize;
-        let start = row.checked_sub(1).map_or(0, |p| self.1[p] as usize);
-        finder
-            .find(&self.0.as_bytes()[start..self.1[row] as usize])
-            .is_some()
+        let (start, end) = self.span(row as usize);
+        finder.find(&self.0.as_bytes()[start..end]).is_some()
     }
 
     pub(crate) fn best<T: Clone>(
@@ -116,66 +117,53 @@ impl Index {
         if limit == 0 {
             return Vec::new();
         }
-        let (mut words, mut anchor, multi) = (Vec::new(), 0, query.contains(' '));
+        let (mut words, multi) = (Vec::new(), query.contains(' '));
         for w in query.split(' ').filter(|_| multi) {
             if !words.contains(&w) {
-                if words.get(anchor).is_none_or(|a: &&str| w.len() >= a.len()) {
-                    anchor = words.len();
-                }
                 words.push(w);
             }
         }
+        let anchor = (0..words.len())
+            .max_by_key(|&i| words[i].len())
+            .unwrap_or(0);
         let finders: Vec<_> = words.iter().map(Finder::new).collect();
         let qf = Finder::new(query);
         let finder = finders.get(anchor).unwrap_or(&qf);
-        let anchor_len = finder.needle().len();
-        let bytes = self.0.as_bytes();
-        let (mut at, mut next) = (0usize, 0usize);
-        let mut hits: BinaryHeap<Hit> = BinaryHeap::with_capacity(limit);
-        while let Some(pos) = finder.find(&bytes[at..]) {
-            let found = at + pos;
-            let row = match (self.1[next] as usize) > found {
-                true => next,
-                false => next + self.1[next..].partition_point(|&e| e as usize <= found),
-            };
-            let start = row.checked_sub(1).map_or(0, |i| self.1[i] as usize);
-            next = row + 1;
-            at = self.1[row] as usize;
-            if found + anchor_len > at {
-                continue;
-            }
+        let (anchor_len, bytes) = (finder.needle().len(), self.0.as_bytes());
+        let mut hits = BinaryHeap::with_capacity(limit);
+        self.each_match(finder, |row, start, end, found| {
             let p = plays(&rows[row]);
             let cap = match hits.peek().filter(|_| hits.len() == limit) {
                 None => 5,
                 Some(&(r, Reverse(wp), _)) if p > wp => r,
                 Some(&(r, ..)) if r > 0 => r - 1,
-                _ => continue,
+                _ => return,
             };
-            let row_bytes = &bytes[start..at];
+            let row_bytes = &bytes[start..end];
             let other = |(i, f): (usize, &Finder<'_>)| i == anchor || f.find(row_bytes).is_some();
             let r = if let Some(rest) = row_bytes.strip_prefix(query.as_bytes()) {
                 let r = u8::from(!(rest.is_empty() || rest[0] == b'\n'));
-                if r <= cap { r } else { continue }
+                if r <= cap { r } else { return }
             } else if cap < 2 || (multi && !finders.iter().enumerate().all(other)) {
-                continue;
+                return;
             } else {
                 let nl = memchr::memchr(b'\n', row_bytes).unwrap_or(row_bytes.len());
                 let name = &row_bytes[..nl];
                 let in_name = !multi && found + anchor_len <= start + nl;
                 match () {
                     _ if !multi && found >= start + nl && cap == 5 => 5,
-                    _ if !multi && found >= start + nl => continue,
+                    _ if !multi && found >= start + nl => return,
                     _ if starts_a_word(&qf, name) => 2,
-                    _ if cap < 3 => continue,
+                    _ if cap < 3 => return,
                     _ if multi && finders.iter().all(|f| starts_a_word(f, name)) => 3,
-                    _ if cap < 4 => continue,
+                    _ if cap < 4 => return,
                     _ if in_name || qf.find(name).is_some() => 4,
                     _ if cap == 5 => 5,
-                    _ => continue,
+                    _ => return,
                 }
             };
             push_hit(&mut hits, limit, (r, Reverse(p), row));
-        }
+        });
         let hits = hits.into_sorted_vec();
         hits.into_iter().map(|(_, _, i)| rows[i].clone()).collect()
     }
@@ -230,24 +218,14 @@ pub fn fold(s: &str) -> String {
 }
 
 pub fn hay((artists, albums, songs): &Trio) -> Hay {
+    fn build<'a, T>(items: &'a [T], f: impl Fn(&'a T) -> [&'a str; 3]) -> Index {
+        let len = |x| f(x).into_iter().map(str::len).sum::<usize>() + 2;
+        Index::with_cap(items.iter().map(&f), items.iter().map(len).sum(), ' ')
+    }
     [
-        Index::new(artists.iter().map(|a| [&*a.name, "", ""])),
-        Index::with_cap(
-            albums.iter().map(|a| [&*a.name, &*a.artist, ""]),
-            albums
-                .iter()
-                .map(|a| a.name.len() + a.artist.len() + 2)
-                .sum(),
-            ' ',
-        ),
-        Index::with_cap(
-            songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]),
-            songs
-                .iter()
-                .map(|s| s.title.len() + s.artist.len() + s.album.len() + 2)
-                .sum(),
-            ' ',
-        ),
+        build(artists, |a| [&*a.name, "", ""]),
+        build(albums, |a| [&*a.name, &*a.artist, ""]),
+        build(songs, |s| [&*s.title, &*s.artist, &*s.album]),
     ]
 }
 

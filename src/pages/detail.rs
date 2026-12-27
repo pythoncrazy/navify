@@ -26,17 +26,14 @@ pub fn hero_h(app: &App) -> f32 {
 }
 
 pub fn sticky_steps(app: &App) -> [f32; 4] {
-    if app.route.starts_with("search:") {
-        return [0.0, f32::INFINITY, f32::INFINITY, f32::INFINITY];
+    match route_kind(app) {
+        "search" if app.route.contains(':') => [0.0, f32::INFINITY, f32::INFINITY, f32::INFINITY],
+        "album" | "playlist" | "liked" | "songs" | "artist" | "discography" | "profile" => {
+            let (g, h, b, l) = (grid_y(app), hero_h(app), banner_h(app), list_y(app));
+            [g - 120.0, h - 24.0, b - 24.0, l - HEAD - TITLE_BAR]
+        }
+        _ => [f32::INFINITY; 4],
     }
-    if !matches!(
-        route_kind(app),
-        "album" | "playlist" | "liked" | "songs" | "artist" | "discography" | "profile"
-    ) {
-        return [f32::INFINITY; 4];
-    }
-    let (g, h, b, l) = (grid_y(app), hero_h(app), banner_h(app), list_y(app));
-    [g - 120.0, h - 24.0, b - 24.0, l - HEAD - TITLE_BAR]
 }
 
 pub(super) fn own_playlist(app: &App) -> Option<&PlaylistPage> {
@@ -102,8 +99,8 @@ pub(super) fn page<'a>(
             stack![under, photo, shade, centered(head.align_bottom(height))].into()
         }
         None => {
-            let id = app.route.strip_prefix("playlist:");
-            let id = id.filter(|id| app.playlist(id).is_some_and(|p| app.owns(p)));
+            let playlist = app.data::<PlaylistPage>(&app.route);
+            let id = playlist.filter(|(p, _)| app.owns(p)).map(|(p, _)| &*p.id);
             let edit = |content: El<'a>| {
                 let Some(id) = id else { return content };
                 let open = with(App::open_modal, (id.into(), modal::EDIT));
@@ -112,7 +109,6 @@ pub(super) fn page<'a>(
             };
             let info_w = app.main_w() - 3.0 * PAD - art_px(app);
             let tag = || container(txt(kind, 14.0)).padding(padding::left(2).bottom(6));
-            let playlist = app.data::<PlaylistPage>(&app.route);
             let note = playlist.map_or("", |(p, _)| &*p.comment);
             let note = (!note.is_empty()).then(|| ell(note, info_w - 2.0, 14.0, Normal).color(SUB));
             let line = 14.0 * theme::LINE;
@@ -184,7 +180,13 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         let width = (app.main_w() - fixed).clamp(96.0, 220.0);
         find_box(app, hint, "plfind", width, open)
     };
-    let tail = |d: f32| either(d > 0.0, format!(", {}", fmt_long(d)), String::new());
+    let tail = |d: f32| match d as u64 {
+        0 => String::new(),
+        s @ 3600.. => format!(", {} hr {} min", s / 3600, s % 3600 / 60),
+        s @ 60.. => format!(", {} min {} sec", s / 60, s % 60),
+        s => format!(", {s} sec"),
+    };
+    let count_tail = |n: u32, d: f32| format!("{DOT}{}{}", plural(n, "song"), tail(d));
     let (kind, art, meta, color, playable, count) = match route {
         "album" => {
             let (a, _) = data.downcast_ref::<AlbumPage>()?;
@@ -216,30 +218,22 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let (p, list) = data.downcast_ref::<PlaylistPage>()?;
             let playable = !list.is_empty() || p.song_count > 0;
             let kind = either(p.public, "Public Playlist", "Private Playlist");
-            let count = plural(p.song_count, "song");
-            let rest = either(
-                p.song_count > 0,
-                format!("{DOT}{count}{}", tail(p.duration)),
-                String::new(),
-            );
+            let rest = (p.song_count > 0).then(|| count_tail(p.song_count, p.duration));
             let find = playable.then(|| find_in("Search in playlist"));
             tools.extend([dots(key.into()), horizontal().into(), find.into()]);
             let art = cover_r(app, &p.cover, LARGE, size, 4.0);
-            let (meta, color) = (owner_line(app, &p.owner, rest), head_color(app, &p.cover));
+            let meta = owner_line(app, &p.owner, rest.unwrap_or_default());
+            let color = head_color(app, &p.cover);
             (kind, art, meta, color, playable, p.song_count as usize)
         }
         "liked" => {
             let lib = data.downcast_ref::<Lib>()?;
-            let total = lib.songs.len();
-            let on = total > 0;
-            let mut rest = format!("{DOT}{}", plural(total as u32, "song"));
-            if on {
-                let sum = || lib.songs.iter().map(|s| s.duration).sum();
-                rest.push_str(&tail(*lib.duration.get_or_init(sum)));
-            }
+            let (total, on) = (lib.songs.len(), !lib.songs.is_empty());
+            let sum = || lib.songs.iter().map(|s| s.duration).sum();
+            let dur = either(on, *lib.duration.get_or_init(sum), 0.0);
             let find = on.then(|| find_in("Search in Liked Songs"));
             tools.extend([horizontal().into(), find.into()]);
-            let meta = owner_line(app, user(app), rest);
+            let meta = owner_line(app, user(app), count_tail(total as u32, dur));
             ("Playlist", liked_art_r(size, 4.0), meta, LIKED, on, total)
         }
         "songs" => {
@@ -250,9 +244,8 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             };
             let page = data.downcast_ref::<SongsPage>();
             let total = page.map_or(songs.len(), |p| p.1);
-            let count = total.max(songs.len());
-            let native = app.native();
-            let rest = native.then(|| format!("{DOT}{}", plural(count as u32, "song")));
+            let (count, native) = (total.max(songs.len()), app.native());
+            let rest = native.then(|| count_tail(count as u32, 0.0));
             let sort = native.then(|| {
                 let saved = key.strip_prefix("songs:").unwrap_or("name");
                 settings::choice_box(SORTS, saved, |sort| go("songs", sort), true)
@@ -292,11 +285,11 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
         if !liked || playable {
             return note("There are no songs to show.", 16.0, PAD);
         }
-        let title = bold("Songs that you like show here", 32.0);
-        let hint = txt("To save a song, click the plus icon.", 16.0);
-        empty_state(None, title, hint, "Find songs")
+        let hint = "To save a song, click the plus icon.";
+        empty_state(None, "Songs that you like show here", hint)
     });
-    let find = own.filter(|_| edits && (loaded || is_new)).map(|(playlist, _)| -> El<'a> {
+    let find = own.filter(|_| edits && (loaded || is_new));
+    let find = find.map(|(playlist, _)| -> El<'a> {
         let in_panel = app.side() == panel::ADD;
         if !is_new && (in_panel || app.search.songs.is_none()) {
             let open = (!in_panel).then_some(Message::Panel(panel::ADD));
@@ -313,7 +306,7 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
             let add = Message::AddToPlaylist(playlist.id.clone(), vec![s.id.clone()]);
             add_song_row(app, s, width, true, pill("Add", add))
         });
-        let body = down![16; across![0; title, close], field.padding([10, 12]), Column::with_children(rows)];
+        let body = down![16; across![0; title, close], field.padding([10, 12]), column(rows)];
         body.padding([16.0, PAD]).into()
     });
     let album = data.downcast_ref::<AlbumPage>().filter(|_| loaded);
@@ -343,13 +336,15 @@ pub(super) fn detail<'a>(app: &'a App, route: &str) -> Option<(El<'a>, Option<El
     Some(page(app, head, (color, tools, playable), body.into(), cols))
 }
 
-pub(super) fn empty_state<'a>(g: Option<char>, t: Text<'a>, h: Text<'a>, find: &'a str) -> El<'a> {
+pub(super) fn empty_state<'a>(g: Option<char>, t: &'a str, h: &'a str) -> El<'a> {
     let full = g.is_some();
     let style = theme::solid([TEXT, color!(0xf0f0f0), color!(0xb7b7b7)], BG);
-    let open = Message::Nav("search".into());
-    let find = press(bold(find, 16.0), [12, 32], style, open);
+    let label = either(full, "Find something to play", "Find songs");
+    let find = press(bold(label, 16.0), [12, 32], style, nav("search"));
     let find = container(find).padding(padding::top(either(full, 32, 16)));
-    let head = down![40; g.map(|g| icon(g, 32.0)), t].align_x(Center);
+    let title = bold(t, either(full, 24.0, 32.0)).align_x(Center);
+    let hint = either(full, sub(h, 16.0), txt(h, 16.0)).align_x(Center);
+    let head = down![40; g.map(|g| icon(g, 32.0)), title].align_x(Center);
     let pad = either(full, [0, 22], [64, 64]);
-    centered_state(down![8; head, h.align_x(Center), find], pad, full)
+    centered_state(down![8; head, hint, find], pad, full)
 }

@@ -73,14 +73,9 @@ impl App {
     }
 
     pub(crate) fn can_reorder_playlist(&self, key: &str) -> bool {
-        key == self.route
-            && self.owns_playlist(key)
-            && self.playlist_sort == 0
-            && self
-                .search
-                .page
-                .as_deref()
-                .is_none_or(|q| q.trim().is_empty())
+        let q = self.search.page.as_deref().unwrap_or("").trim();
+        let ok = key == self.route && self.owns_playlist(key) && self.playlist_sort == 0;
+        ok && q.is_empty()
             && self.playlist_rows(key).is_none()
             && self.pages.cache.contains_key(key)
     }
@@ -101,14 +96,10 @@ impl App {
         let Some((songs, ..)) = self.songs_of(&key) else {
             return;
         };
-        let rows: Vec<usize> = match in_multi {
-            true => self.selection.rows.to_vec(),
-            false => vec![row],
-        };
+        let rows = either(in_multi, self.selection.rows.to_vec(), vec![row]);
         let ids: Vec<Id> = rows
             .iter()
-            .filter_map(|&r| songs.get(r))
-            .filter(|s| !s.is_dir && s.url.is_empty())
+            .filter_map(|&r| songs.get(r).filter(|s| !s.is_dir && s.url.is_empty()))
             .map(|s| s.id.clone())
             .collect();
         if !ids.is_empty() {
@@ -125,10 +116,8 @@ impl App {
     }
 
     pub(super) fn move_track_drag(&mut self, x: f32, y: f32) {
-        if !DOWN.load(Relaxed) {
-            return;
-        }
-        if let Some(drag) = &mut self.track_drag
+        if DOWN.load(Relaxed)
+            && let Some(drag) = &mut self.track_drag
             && !drag.active
             && (x - drag.origin.0).hypot(y - drag.origin.1) >= DRAG_PX
         {
@@ -144,50 +133,35 @@ impl App {
             }
             return None;
         }
-        if let Some(id) = self
-            .hover
-            .as_deref()
-            .and_then(|h| h.strip_prefix("lib:playlist:"))
+        let hover = self.hover.as_deref()?;
+        if let Some(id) = hover.strip_prefix("lib:playlist:")
             && self.owns_playlist(&format!("playlist:{id}"))
         {
-            let id: Id = id.into();
-            return self.handle(Message::AddToPlaylist(id, drag.ids));
+            return self.handle(Message::AddToPlaylist(id.into(), drag.ids));
         }
-        if self.can_reorder_playlist(&drag.key)
-            && let Some(target) = self
-                .hover
-                .as_deref()
-                .and_then(|h| h.strip_prefix(&drag.key))
-                .and_then(|rest| rest.strip_prefix('#'))
-                .and_then(|n| n.parse::<usize>().ok())
-            && !drag.rows.contains(&target)
-        {
-            let id: Id = drag.key.strip_prefix("playlist:")?.into();
-            return self.reorder_playlist(id, drag.rows, target, target > drag.row);
-        }
-        None
-    }
-
-    fn reorder_playlist(&mut self, id: Id, rows: Vec<usize>, target: usize, after: bool) -> Effect {
+        let target = self.can_reorder_playlist(&drag.key).then(|| {
+            hover
+                .strip_prefix(&drag.key)?
+                .strip_prefix('#')?
+                .parse()
+                .ok()
+        })??;
+        let id: Id = drag.key.strip_prefix("playlist:")?.into();
+        let (rows, after) = (drag.rows, target > drag.row);
         let (key, undo) = self.snap(&id);
         let (p, songs) = self.data::<PlaylistPage>(&key)?;
         let len = songs.len();
         let complete = len > 1 && (p.song_count == 0 || p.song_count as usize == len);
-        let valid = complete
+        let ok = complete
             && !rows.is_empty()
             && rows.iter().all(|&r| r < len)
             && target < len
             && !rows.contains(&target);
-        valid.then_some(())?;
-        let before = rows.partition_point(|&r| r < target);
-        let insert_at = target - before + usize::from(after);
+        ok.then_some(())?;
+        let insert_at = target - rows.partition_point(|&r| r < target) + usize::from(after);
         let contiguous = rows[rows.len() - 1] - rows[0] + 1 == rows.len();
-        if contiguous && insert_at == rows[0] {
-            return None;
-        }
-        let fresh = self.pages.cache.get(&key).is_some_and(CachedPage::is_fresh);
-        let old = !fresh || self.pages.is_loading(&key);
-        let expected: Option<Vec<Id>> = old.then(|| songs.iter().map(|s| s.id.clone()).collect());
+        (!(contiguous && insert_at == rows[0])).then_some(())?;
+        let expected = self.stale_ids(&key);
         let anchor_pos = self
             .selection
             .at
@@ -195,41 +169,29 @@ impl App {
             .and_then(|(_, r)| rows.iter().position(|x| x == r))
             .unwrap_or(0);
         self.edit::<PlaylistPage>(&key, |(_, list)| {
-            let mut i = 0;
-            let moved: Vec<Song> = list
-                .extract_if(.., |_| {
-                    let picked = rows.binary_search(&i).is_ok();
-                    i += 1;
-                    picked
-                })
+            let mut i = 0..;
+            let moved: Vec<_> = list
+                .extract_if(.., |_| rows.binary_search(&i.next().unwrap()).is_ok())
                 .collect();
             list.splice(insert_at..insert_at, moved);
         });
         if self.selection.is_in(&key) {
-            let next: Vec<usize> = (insert_at..insert_at + rows.len()).collect();
-            let anchor = insert_at + anchor_pos;
-            self.move_picked(
-                key.clone(),
-                select::RowSet::from_vec(next),
-                [Some(anchor), Some(anchor), None],
-            );
+            let next = select::RowSet((insert_at..insert_at + rows.len()).collect());
+            let a = Some(insert_at + anchor_pos);
+            self.move_picked(key.clone(), next, [a, a, None]);
         }
-        let new_ids: Vec<Id> = self
-            .data::<PlaylistPage>(&key)?
-            .1
-            .iter()
-            .map(|s| s.id.clone())
-            .collect();
+        let songs = &self.data::<PlaylistPage>(&key)?.1;
+        let new_ids: Vec<Id> = songs.iter().map(|s| s.id.clone()).collect();
         let pid = id.clone();
-        let send = |s: Session| async move {
-            if let Some(expected) = expected {
-                let (_, songs) = s.playlist(&pid).await?;
-                let same = songs.iter().map(|s| &s.id).eq(&expected);
-                anyhow::ensure!(same, "The playlist changed on the server.");
-            }
-            s.playlist_reorder(&pid, &new_ids).await
-        };
-        self.change_playlist(id, key, undo, false, COVER_CHECKS, send)
+        let send = |s: Session| async move { s.playlist_reorder(&pid, &new_ids).await };
+        self.change_playlist(id, (key, undo), (false, COVER_CHECKS), expected, send)
+    }
+
+    fn stale_ids(&self, key: &str) -> Option<Vec<Id>> {
+        let stale = !self.pages.cache.get(key).is_some_and(CachedPage::is_fresh)
+            || self.pages.is_loading(key);
+        let songs = &self.data::<PlaylistPage>(key).filter(|_| stale)?.1;
+        Some(songs.iter().map(|s| s.id.clone()).collect())
     }
 
     fn edit_playlist(&mut self, id: &str, edit: impl Fn(&mut Playlist)) {
@@ -354,7 +316,7 @@ impl App {
             let (name, text, public) = (Some(name.as_str()), Some(text.as_str()), Some(pub_));
             s.playlist_update(&pid, name, text, public, &[], &[]).await
         };
-        self.change_playlist(id, key, undo, false, 0, send)
+        self.change_playlist(id, (key, undo), (false, 0), None, send)
     }
 
     pub(crate) fn add_page(&mut self, (route, id): (String, Id)) -> Effect {
@@ -369,21 +331,12 @@ impl App {
         self.load_songs(route, false, true, "Could not add the songs.", add)
     }
 
-    pub(super) fn remove_rows(&mut self, mut rows: Vec<usize>) -> Effect {
-        (!rows.is_empty()).then_some(())?;
-        let id = self.route.strip_prefix("playlist:").map(Arc::from)?;
-        rows.sort_unstable();
-        self.selection.clear();
-        self.change_rows(id, Vec::new(), rows)
-    }
-
     fn change_playlist<F: Reply<()>>(
         &mut self,
         id: Id,
-        key: String,
-        undo: Snap,
-        reload: bool,
-        cover_checks: u8,
+        (key, undo): (String, Snap),
+        (reload, cover_checks): (bool, u8),
+        expected: Option<Vec<Id>>,
         send: impl FnOnce(Session) -> F,
     ) -> Effect {
         let old_cover = self.playlist(&id).map(|p| p.cover.clone());
@@ -397,15 +350,25 @@ impl App {
         };
         self.edits.playlists.insert(key.clone(), edit);
         *self.edits.playlist_steps.entry(id.clone()).or_default() += 1;
-        let send = |s| {
-            let send = send(s);
+        let check_id = id.clone();
+        let send = |s: Session| {
+            let fut = send(s.clone());
             async move {
                 let change = async {
                     if let Some(rx) = earlier {
                         let stopped = String::from("An earlier playlist change stopped.");
                         rx.await.map_err(|_| (0, stopped))??;
                     }
-                    send.await.map_err(|e| (step, e.to_string()))
+                    if let Some(expected) = expected {
+                        let (_, songs) = s
+                            .playlist(&check_id)
+                            .await
+                            .map_err(|e| (step, e.to_string()))?;
+                        if !songs.iter().map(|s| &s.id).eq(&expected) {
+                            return Err((step, "The playlist changed on the server.".into()));
+                        }
+                    }
+                    fut.await.map_err(|e| (step, e.to_string()))
                 };
                 let _ = done.send(change.await);
                 Ok(())
@@ -426,6 +389,10 @@ impl App {
         })
     }
 
+    fn step(&self, id: &str) -> usize {
+        self.edits.playlist_steps.get(id).copied().unwrap_or(0)
+    }
+
     pub(super) fn add_to_playlist(&mut self, id: Id, ids: Vec<Id>) -> Effect {
         if matches!(self.modal, Some((_, modal::DUPLICATE))) {
             (self.modal, self.held_message) = (None, None);
@@ -433,8 +400,7 @@ impl App {
             && self.playlist_ids(&id).is_none()
         {
             self.menu = None;
-            let step = self.edits.playlist_steps.get(&id).copied().unwrap_or(0);
-            let pid = id.clone();
+            let (step, pid) = (self.step(&id), id.clone());
             let load = |s: Session| async move { s.playlist(&pid).await };
             return self.call(load, "Could not add the songs.", move |a, page| {
                 a.playlist(&id)?;
@@ -443,7 +409,7 @@ impl App {
                     if a.playlist_ids(&id).is_none() {
                         return a.change_rows(id, ids, Vec::new());
                     }
-                } else if a.edits.playlist_steps.get(&id).copied().unwrap_or(0) == step {
+                } else if a.step(&id) == step {
                     a.replace_rows(key, Arc::new(page));
                 }
                 a.handle(Message::AddToPlaylist(id, ids))
@@ -455,16 +421,17 @@ impl App {
     pub(super) fn change_rows(&mut self, id: Id, add: Vec<Id>, rm: Vec<usize>) -> Effect {
         self.menu = None;
         let (key, undo) = self.snap(&id);
-        let songs = self.find_songs(&add).into_iter().flatten();
-        let songs: Vec<Song> = songs.cloned().collect();
+        let songs: Vec<Song> = self
+            .find_songs(&add)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
         let (count, missing) = (add.len() as u32, songs.len() < add.len());
         let seconds = |songs: &[Song]| songs.iter().map(|s| s.duration).sum::<f32>();
         let duration = seconds(&songs);
         let (songs, unknown) = either(missing, (Vec::new(), (count, duration)), (songs, (0, 0.0)));
-        let fresh = self.pages.cache.get(&key).is_some_and(CachedPage::is_fresh);
-        let old = (!fresh || self.pages.is_loading(&key)) && !rm.is_empty();
-        let page = self.data::<PlaylistPage>(&key).filter(|_| old);
-        let expected: Option<Vec<Id>> = page.map(|p| p.1.iter().map(|s| s.id.clone()).collect());
+        let expected = (!rm.is_empty()).then(|| self.stale_ids(&key)).flatten();
         let mut total = None;
         self.edit::<PlaylistPage>(&key, |(p, rows)| {
             let absent = p.song_count.saturating_sub(rows.len() as u32);
@@ -477,32 +444,27 @@ impl App {
             total = Some((p.song_count, p.duration));
         });
         self.edit_playlist(&id, |p| {
-            let next = total.unwrap_or((p.song_count + count, p.duration + duration));
-            (p.song_count, p.duration) = next;
+            (p.song_count, p.duration) =
+                total.unwrap_or((p.song_count + count, p.duration + duration));
         });
         self.edit::<Lists>("lists", |l| drop(l.remove(&id)));
         let verb = either(rm.is_empty(), "Added to", "Removed from");
         let note = format!("{verb} {}.", self.playlist(&id).map_or("", |p| &p.name));
         let pid = id.clone();
-        let send = |s: Session| async move {
-            if let Some(expected) = expected {
-                let (_, songs) = s.playlist(&pid).await?;
-                let same = songs.iter().map(|s| &s.id).eq(&expected);
-                anyhow::ensure!(same, "The playlist changed on the server.");
-            }
-            s.playlist_update(&pid, None, None, None, &add, &rm).await
-        };
-        let sent = self.change_playlist(id, key, undo, missing, COVER_CHECKS, send);
+        let send =
+            |s: Session| async move { s.playlist_update(&pid, None, None, None, &add, &rm).await };
+        let sent = self.change_playlist(id, (key, undo), (missing, COVER_CHECKS), expected, send);
         batch![sent, self.toast(&note)]
     }
 
     pub(super) fn check_cover(&self, id: Id, old: Arc<str>, tries: u8) -> Effect {
-        let step = self.edits.playlist_steps.get(&id).copied().unwrap_or(0);
+        let step = self.step(&id);
         let run = reply(self.session.as_ref()?.guard(), move |a| {
-            (a.edits.playlist_steps.get(&id).copied().unwrap_or(0) == step).then_some(())?;
+            (a.step(&id) == step).then_some(())?;
             let check = move |a: &mut App, playlists: Vec<Playlist>| {
-                let same_step = a.edits.playlist_steps.get(&id).copied().unwrap_or(0) == step;
-                let new = playlists.iter().find(|p| same_step && p.id == id)?;
+                let new = playlists
+                    .iter()
+                    .find(|p| a.step(&id) == step && p.id == id)?;
                 let key = format!("playlist:{id}");
                 a.edit::<PlaylistPage>(&key, |(p, _)| p.cover.clone_from(&new.cover));
                 a.edit_playlist(&id, |p| p.clone_from(new));

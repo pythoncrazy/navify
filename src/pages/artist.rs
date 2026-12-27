@@ -146,7 +146,7 @@ pub(super) fn discography(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let play = square(play, 32.0, style, play_message(current, key));
         let heart = container(star_btn(app, ALBUM, &album.id, album.starred, 24.0)).width(24);
         let tools = across![16; play, heart, container(dots(key.clone())).width(24)];
-        let open = Message::Nav(key.clone());
+        let open = nav(key);
         let width = (app.main_w() - 3.0 * PAD - (COVER + INDENT)).max(0.0);
         let name = theme::ulink(&*album.name, width, 32.0, Bold, TEXT, open.clone());
         let (kind, count) = (release_kind(album).0, plural(album.song_count, "song"));
@@ -213,30 +213,26 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         });
         let popular = down![18; heading(app, "Popular", None), down![0; rows, more]];
         let latest = latest.map(|album| {
-            let route = format!("album:{}", album.id);
-            let play_route = route.clone();
-            let size = (app.grid().1 - 24.0).max(0.0);
+            let (route, size) = (
+                format!("album:{}", album.id),
+                (app.grid().1 - 24.0).max(0.0),
+            );
             let name = ell(&*album.name, (latest_w - size - 40.0).max(0.0), 16.0, Bold);
             let lines = down![4; name, sub(year(album) + release_kind(album).0, 14.0)];
             let line = across![16; cover(app, &album.cover, size, false), lines];
-            let card = press(line, 12, theme::track(), Message::Nav(route.clone()));
+            let card = press(line, 12, theme::track(), nav(route.clone())).width(Fill);
+            let play_route = route.clone();
             let play = move |alpha| {
                 let play = container(play_btn(app, 48.0, &play_route, alpha));
                 play.align_right(Fill).align_bottom(Fill).padding(16).into()
             };
-            let card = stack![
-                card.width(Fill),
-                rise(app.playing && app.source.page == route, play)
-            ];
+            let card = stack![card, rise(app.playing && app.source.page == route, play)];
             let card = mouse_area(card).on_right_press(with(App::library_menu, route.clone()));
             let card = container(wrap(card, Mode::Warm(route))).padding([0.0, PAD - 12.0]);
             down![8; heading(app, "Latest release", None), card].width(Fill)
         });
-        row![
-            popular.width((width + PAD + right - latest_w).max(0.0)),
-            latest
-        ]
-        .padding(padding::top(5))
+        let pop_w = (width + PAD + right - latest_w).max(0.0);
+        row![popular.width(pop_w), latest].padding(padding::top(5))
     });
     let releases = (!albums.is_empty()).then(|| {
         let data = app.page(&app.route).expect("artist page");
@@ -269,7 +265,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
             album_card(app, album, line)
         });
         let all = Some(format!("discography:{id}:{group}"));
-        let cards = Row::with_children(cards).padding(Padding::from([0, 12]).top(4));
+        let cards = row(cards).padding(Padding::from([0, 12]).top(4));
         down![14; heading(app, "Discography", all), theme::chips(chips).padding([0.0, PAD]), cards]
     });
     let similar = info.into_iter().flat_map(|i| &i.similar).take(columns);
@@ -287,7 +283,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let photo = photo.map(|h| wide_photo(h, ABOUT_HEIGHT, 8.0));
         let plays = fmt_n(artist.play_count as usize);
         let plays = (artist.play_count > 0).then(|| bold(format!("{plays} plays"), 16.0));
-        let bio = txt(plain(bio), 16.0).wrapping(text::Wrapping::WordOrGlyph);
+        let bio = txt(plain(bio), 16.0).wrapping(Wrapping::WordOrGlyph);
         let lines = down![8; plays, container(bio).max_height(63.0).clip(true)];
         let over = container(container(lines).padding(40).max_width(672)).align_bottom(Fill);
         let back = theme::block(width, ABOUT_HEIGHT, theme::MENU, 8.0);

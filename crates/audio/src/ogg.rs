@@ -324,12 +324,12 @@ impl FormatReader for Ogg<'_> {
             self.read_packets()?;
             while let Some(packet) = self.next_packet()? {
                 if packet.pts.saturating_add(packet.dur).get() >= target {
-                    let actual_ts = packet.pts;
+                    let (actual_ts, required_ts) = (packet.pts, ts);
                     self.2.packets.push_front(packet);
                     return Ok(SeekedTo {
                         track_id,
                         actual_ts,
-                        required_ts: ts,
+                        required_ts,
                     });
                 }
             }
@@ -400,7 +400,7 @@ fn vorbis_modes(setup: &[u8]) -> Option<(u32, u64)> {
     Some((count as u32, long))
 }
 
-pub fn opus_samples(packet: &[u8]) -> Option<i64> {
+fn opus_samples(packet: &[u8]) -> Option<i64> {
     let kind = *packet.first()?;
     let samples = match kind >> 3 {
         n @ 0..=11 => [480, 960, 1920, 2880][usize::from(n & 3)],
@@ -415,7 +415,7 @@ pub fn opus_samples(packet: &[u8]) -> Option<i64> {
     Some(samples * count).filter(|&n| n <= 5760)
 }
 
-pub fn skip_tags(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<bool> {
+fn skip_tags(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<()> {
     let start = reader.pos();
     let ok = |c: bool| c.then_some(()).ok_or(ErrorKind::UnexpectedEof);
     let res = (|reader: &mut MediaSourceStream<'_>| -> io::Result<u64> {
@@ -455,9 +455,8 @@ pub fn skip_tags(reader: &mut MediaSourceStream<'_>, serial: u32) -> io::Result<
         Ok(audio)
     })(reader);
     let audio = match res {
-        Err(e) if e.kind() == ErrorKind::UnexpectedEof => None,
-        res => Some(res?),
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => start,
+        res => res?,
     };
-    go_to(reader, audio.unwrap_or(start))?;
-    Ok(audio.is_some())
+    go_to(reader, audio)
 }

@@ -2,7 +2,7 @@ use super::*;
 const LOAD_AHEAD: usize = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RowSet(Vec<usize>);
+pub struct RowSet(pub(super) Vec<usize>);
 
 impl std::ops::Deref for RowSet {
     type Target = [usize];
@@ -12,14 +12,6 @@ impl std::ops::Deref for RowSet {
 }
 
 impl RowSet {
-    pub(super) fn from_vec(mut rows: Vec<usize>) -> Self {
-        if !rows.is_sorted_by(|a, b| a < b) {
-            rows.sort_unstable();
-            rows.dedup();
-        }
-        Self(rows)
-    }
-
     pub fn contains(&self, row: &usize) -> bool {
         self.0.binary_search(row).is_ok()
     }
@@ -53,8 +45,7 @@ impl Selection {
                     Ok(pos) => {
                         self.rows.0.remove(pos);
                         let prev = pos.checked_sub(1).map(|i| self.rows.0[i]);
-                        let next = self.rows.0.get(pos).copied();
-                        let near = [prev, next].into_iter().flatten();
+                        let near = [prev, self.rows.0.get(pos).copied()].into_iter().flatten();
                         n = near.min_by_key(|i| i.abs_diff(n)).unwrap_or(n);
                     }
                     Err(pos) => self.rows.0.insert(pos, n),
@@ -115,7 +106,11 @@ impl App {
                     }
                 }
             }
-            let want = [Some(row), Some(self.selection.anchor), self.menu_row(&sel)];
+            let mrow = self.menu.as_ref().and_then(|m| {
+                let (k, n) = m.row.rsplit_once('#')?;
+                (k == sel).then(|| n.parse().ok()).flatten()
+            });
+            let want = [Some(row), Some(self.selection.anchor), mrow];
             let (mut next, mut moved) = (Vec::with_capacity(kept.len()), [None; 3]);
             for (old, id, copy) in kept {
                 let places = &ids[&id].1;
@@ -129,14 +124,11 @@ impl App {
                     }
                 }
             }
-            self.move_picked(sel, RowSet::from_vec(next), moved);
+            next.sort_unstable();
+            next.dedup();
+            self.move_picked(sel, RowSet(next), moved);
         }
         result
-    }
-
-    pub(super) fn menu_row(&self, sel: &str) -> Option<usize> {
-        let (key, n) = self.menu.as_ref()?.row.rsplit_once('#')?;
-        (key == sel).then(|| n.parse().ok()).flatten()
     }
 
     pub(super) fn move_picked(&mut self, sel: String, rows: RowSet, moved: [Option<usize>; 3]) {
@@ -165,10 +157,9 @@ impl App {
         };
         let (songs, ..) = self.songs_of(&key)?;
         let count = songs.len().min(self.shown_rows(&key));
-        let mut picked = Vec::with_capacity(count);
         let tracks = songs.iter().take(count).enumerate();
-        picked.extend(tracks.filter_map(|(i, s)| (!s.is_dir && s.url.is_empty()).then_some(i)));
-        self.selection.rows = RowSet(picked);
+        let ok = |(i, s): (usize, &Song)| (!s.is_dir && s.url.is_empty()).then_some(i);
+        self.selection.rows = RowSet(tracks.filter_map(ok).collect());
         let first = self.selection.rows.first().copied();
         (self.selection.anchor, self.selection.at) = (first.unwrap_or(0), first.map(|i| (key, i)));
         self.set_full(false)
@@ -183,22 +174,25 @@ impl App {
     fn remove_picked(&self, key: &str) -> Option<Message> {
         let key = self.owns_playlist(key).then(|| key.to_owned())?;
         Some(task(move |a| {
-            let server_row = |i: usize| a.playlist_rows(&key).map_or(i, |rows| rows[i] as usize);
-            let rows = a.picked_songs(&key).map(|(i, _)| server_row(i)).collect();
-            a.remove_rows(rows)
+            let row = |i: usize| a.playlist_rows(&key).map_or(i, |rows| rows[i] as usize);
+            let mut rows: Vec<_> = a.picked_songs(&key).map(|(i, _)| row(i)).collect();
+            let id = (!rows.is_empty())
+                .then(|| a.route.strip_prefix("playlist:"))??
+                .into();
+            rows.sort_unstable();
+            a.selection.clear();
+            a.change_rows(id, Vec::new(), rows)
         }))
     }
 
     pub(super) fn delete_selected(&mut self) -> Effect {
         self.selection.is_in(&self.route).then_some(())?;
         if self.route == "liked" {
-            let ids: Vec<Id> = self
+            let ids: Vec<_> = self
                 .picked_songs("liked")
                 .map(|(_, s)| s.id.clone())
                 .collect();
-            return (!ids.is_empty())
-                .then(|| self.set_starred(SONG, ids, false))
-                .flatten();
+            return (!ids.is_empty()).then(|| self.set_starred(SONG, ids, false))?;
         }
         self.handle(self.remove_picked(&self.route)?)
     }
@@ -209,9 +203,11 @@ impl App {
             && let Some(p) = self.pages.get(&key)
             && let Some((_, songs)) = p.downcast_ref::<(String, Vec<Song>)>()
         {
-            let rows = &mut self.selection.rows.0;
-            rows.retain(|&i| songs.get(i).is_some_and(|s| !s.is_dir));
-            if rows.is_empty() {
+            self.selection
+                .rows
+                .0
+                .retain(|&i| songs.get(i).is_some_and(|s| !s.is_dir));
+            if self.selection.rows.is_empty() {
                 self.selection.clear();
             }
         }
