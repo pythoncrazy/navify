@@ -317,8 +317,7 @@ pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
     pages.take(SAVED_PAGES).collect()
 }
 
-pub(super) fn load_pages(server: &str) -> Option<Cache> {
-    let saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server)?;
+pub(super) fn decode_pages(saved: impl IntoIterator<Item = (String, Box<RawValue>)>) -> Cache {
     let pages = saved.into_iter().filter_map(|(key, raw)| {
         macro_rules! read {
             ($t:ty $(, $p:ident => $r:expr)?) => {{
@@ -330,7 +329,15 @@ pub(super) fn load_pages(server: &str) -> Option<Cache> {
         let page = stored!(key, read)?;
         Some((key, CachedPage::new(page, true)))
     });
-    Some(crate::api::POOL.sync_scope(Default::default(), || pages.collect()))
+    crate::api::POOL.sync_scope(Default::default(), || pages.collect())
+}
+
+pub(super) fn load_pages(server: &str) -> Option<(Cache, HashMap<String, Box<RawValue>>)> {
+    let mut saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server)?;
+    let head = ["home", "lib"]
+        .into_iter()
+        .filter_map(|k| saved.remove_entry(k));
+    Some((decode_pages(head), saved))
 }
 
 type Enc = flate2::write::DeflateEncoder<Vec<u8>>;
@@ -387,6 +394,10 @@ impl App {
     pub(super) fn cache_size(&self, cover_limit: Option<u64>) -> Task<Message> {
         let dir = crate::api::cache_dir("");
         let scan = move || {
+            if cover_limit.is_some() {
+                let cfg = crate::config::dir("config").join("navify");
+                crate::api::prune(crate::api::cache_files(&cfg), u64::MAX);
+            }
             let (files, covers) = (crate::api::cache_files(&dir), dir.join("covers"));
             let total: u64 = files.iter().map(|(_, _, size)| size).sum();
             let covers = files.into_iter().filter(|f| f.0.starts_with(&covers));

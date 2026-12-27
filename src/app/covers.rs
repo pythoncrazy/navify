@@ -328,7 +328,96 @@ impl App {
         load
     }
 
+    pub(super) fn preload_home(&mut self) -> Effect {
+        (!self.hidden && self.route == "home" && self.session.is_some()).then_some(())?;
+        let mut ids = Vec::new();
+        let mut push = |id: &str, size: u32| {
+            let key = self.cover_key(id);
+            let b = bare(key);
+            if !b.is_empty() && !b.ends_with(':') {
+                ids.push((key.to_owned(), size));
+            }
+        };
+        let playlists = self
+            .data::<Lib>("lib")
+            .map_or(&[][..], |l| l.playlists.as_slice());
+        if let Some(home) = self.data::<Home>("home") {
+            let recent = &home[0];
+            recent
+                .first()
+                .into_iter()
+                .for_each(|a| push(&a.cover, LARGE));
+            let room = self.main_w() - 80.0;
+            let cols = either(room >= 720.0, 4, 2);
+            let tile_w = ((room - 12.0 * (cols - 1) as f32) / cols as f32).floor();
+            let (tile_h, gap) = match tile_w {
+                400.0.. => (80.0, 12.0),
+                280.0.. => (64.0, 12.0),
+                _ => (48.0, 8.0),
+            };
+            let tile_bucket = self.bucket(tile_h);
+            let tile_covers = playlists
+                .iter()
+                .take(3)
+                .map(|p| &*p.cover)
+                .chain(recent.iter().map(|a| &*a.cover))
+                .take(7);
+            let mut tile_count = 1usize;
+            for c in tile_covers {
+                tile_count += 1;
+                push(c, tile_bucket);
+            }
+            let lines = tile_count.div_ceil(cols);
+            let mut shelf_y = 24.0 + lines as f32 * (tile_h + gap) - gap + 56.0;
+            let ((columns, width), (top, height)) = (self.grid(), self.list_window(0.0));
+            let full = width + 60.0 + 24.0 * crate::theme::LINE;
+            let (near, card_bucket) = (top - full..top + height, self.bucket(width - 24.0));
+            for i in 0..=home.len() {
+                let len = home.get(i).map_or(playlists.len(), Vec::len);
+                let shown = near.contains(&shelf_y);
+                shelf_y += either(len == 0, 0.0, full) + 40.0;
+                if !shown {
+                    continue;
+                }
+                match home.get(i) {
+                    Some(a) => a
+                        .iter()
+                        .take(columns)
+                        .for_each(|a| push(&a.cover, card_bucket)),
+                    None => playlists
+                        .iter()
+                        .take(columns)
+                        .for_each(|p| push(&p.cover, card_bucket)),
+                }
+            }
+        }
+        if let Some(lib) = self.data::<Lib>("lib") {
+            let (view, columns, col_w, row_h) = self.lib_layout();
+            if view != 0 {
+                let size = match view {
+                    2 => col_w - 8.0,
+                    3 => col_w - 24.0,
+                    _ => 48.0,
+                };
+                let bucket = self.bucket(size);
+                let limit = ((self.view_size().1 / row_h).ceil() as usize + 5) * columns;
+                let covers = lib
+                    .playlists
+                    .iter()
+                    .map(|p| &*p.cover)
+                    .chain(lib.albums.iter().map(|a| &*a.cover))
+                    .chain(lib.artists.iter().map(|a| &*a.cover));
+                covers.take(limit).for_each(|c| push(c, bucket));
+            }
+        }
+        self.load_covers(&ids, true)
+    }
+
     pub(super) fn want_covers(&mut self, ids: &[CoverId]) -> Effect {
+        self.load_covers(ids, false)
+    }
+
+    fn load_covers(&mut self, ids: &[CoverId], disk_only: bool) -> Effect {
         self.session.as_ref()?;
         let covers = &mut self.covers;
         let visible = covers.visible.lock().expect("cover set");
@@ -400,12 +489,13 @@ impl App {
             a.covers.wait &= a.covers.disk_reads > 0;
             let shown = a.add_covers((covers, false, true));
             let load = missing.into_iter().filter_map(|(key, was_visible)| {
-                if was_visible && is_gone(&visible, &key.0) {
+                let track = was_visible || disk_only;
+                if track && is_gone(&visible, &key.0) {
                     a.covers.want.remove(&key);
                     a.covers.shown.retain(|s| *s != key);
                     return None;
                 }
-                let vis = was_visible.then(|| visible.clone());
+                let vis = track.then(|| visible.clone());
                 a.ask(move |s| fetch_cover(s, key, vis), App::add_covers)
             });
             batch![shown, Task::batch(load)]

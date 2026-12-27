@@ -230,8 +230,6 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
 impl Config {
     pub fn load() -> Self {
         let path = path();
-        let dir = path.parent().expect("a config folder");
-        crate::api::prune(crate::api::cache_files(dir), u64::MAX);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),

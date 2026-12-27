@@ -65,13 +65,36 @@ fn glow_image(round: bool) -> image::Handle {
         x.signum() * (1.0 - (-s * (1.2732 + 0.147 * s) / (1.0 + 0.147 * s)).exp()).sqrt()
     };
     let blur = |d: f32| (erf((116.0 - d) / 42.43) + erf((116.0 + d) / 42.43)) / 2.0;
-    let pixels = (0..352 * 352).flat_map(|i: u32| {
-        let [x, y] = [i % 352, i / 352].map(|v| v as f32 - 175.5);
-        let out = either(round, x.hypot(y), x.abs().max(y.abs())) > 115.0;
-        let fall = either(round, blur(x.hypot(y - 4.0)), blur(x) * blur(y - 4.0));
-        [0, 0, 0, (f32::from(out) * 127.5 * fall).round() as u8]
-    });
-    image::Handle::from_rgba(352, 352, pixels.collect::<Vec<u8>>())
+    let mut pixels = vec![0u8; 352 * 352 * 4];
+    let mut set = |y: usize, x: usize, a: u8| {
+        pixels[(y * 352 + x) * 4 + 3] = a;
+        pixels[(y * 352 + 351 - x) * 4 + 3] = a;
+    };
+    if round {
+        let lut: [f32; 1008] = std::array::from_fn(|i| blur(i as f32 * 0.25));
+        for y in 0..352 {
+            let (yf, yd) = (y as f32 - 175.5, y as f32 - 179.5);
+            let (y2, yd2) = (yf * yf, yd * yd);
+            for x in 0..176 {
+                let xf = x as f32 - 175.5;
+                if xf * xf + y2 > 115.0 * 115.0 {
+                    let d = (xf * xf + yd2).sqrt() * 4.0;
+                    let i = d as usize;
+                    let b = lut[i] + (lut[i + 1] - lut[i]) * (d - i as f32);
+                    set(y, x, (127.5 * b).round() as u8);
+                }
+            }
+        }
+    } else {
+        let b: [f32; 180] = std::array::from_fn(|i| blur(i as f32 + 0.5));
+        for y in 0..352 {
+            let by = 127.5 * b[(y as f32 - 179.5).abs() as usize];
+            for x in 0..either((61..291).contains(&y), 61, 176) {
+                set(y, x, (by * b[175 - x]).round() as u8);
+            }
+        }
+    }
+    image::Handle::from_rgba(352, 352, pixels)
 }
 
 static GLOW: LazyLock<image::Handle> = LazyLock::new(|| glow_image(false));

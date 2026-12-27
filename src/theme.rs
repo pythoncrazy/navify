@@ -220,11 +220,15 @@ pub mod icon {
 #[derive(Clone, Copy)]
 struct Glyph(f32, u32);
 const MEMO: usize = 1024;
-type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
+type Shaped = (
+    DefaultHashBuilder,
+    [HashMap<u64, Rc<[Glyph]>>; 2],
+    Option<iced::advanced::graphics::text::cosmic_text::Buffer>,
+);
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
 pub(crate) fn trim_shaped() {
-    SHAPED.with_borrow_mut(|(_, maps)| *maps = Default::default());
+    SHAPED.with_borrow_mut(|(_, maps, buf)| (*maps, *buf) = Default::default());
 }
 
 fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
@@ -244,12 +248,14 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     }
     use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
     use std::hash::BuildHasher;
-    let shape = || {
+    let shape = |buf: &mut Option<ct::Buffer>| {
         static LOADED: std::sync::Once = std::sync::Once::new();
         let mut fonts = font_system().write().expect("font system");
         LOADED.call_once(|| FONTS.into_iter().for_each(|f| fonts.load_font(f.into())));
-        let fonts = fonts.raw();
-        let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(size, size * LINE));
+        let (fonts, metrics) = (fonts.raw(), ct::Metrics::new(size, size * LINE));
+        let buffer = buf.get_or_insert_with(|| ct::Buffer::new_empty(metrics));
+        buffer.lines.clear();
+        buffer.set_metrics(fonts, metrics);
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
         let mut runs = buffer.layout_runs();
@@ -267,15 +273,18 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         glyphs.sort_by_key(|g| g.0);
         merge(glyphs.into_iter())
     };
-    SHAPED.with_borrow_mut(|(hash, [new, old])| {
+    SHAPED.with_borrow_mut(|(hash, [new, old], buf)| {
+        let key = hash.hash_one((content, size.to_bits(), weight));
+        if let Some(hit) = new.get(&key) {
+            return hit.clone();
+        }
         if new.len() >= MEMO {
             std::mem::swap(new, old);
             new.clear();
         }
-        let key = hash.hash_one((content, size.to_bits(), weight));
-        let kept = old.remove(&key);
-        let entry = new.entry(key);
-        entry.or_insert_with(|| kept.unwrap_or_else(shape)).clone()
+        let glyphs = old.remove(&key).unwrap_or_else(|| shape(buf));
+        new.insert(key, glyphs.clone());
+        glyphs
     })
 }
 
@@ -284,7 +293,7 @@ pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
 }
 
 pub(crate) fn fits_ascii(s: &str, max: f32, size: f32) -> bool {
-    s.bytes().all(|b| (0x20..0x7f).contains(&b)) && s.len() as f32 * size * 1.05 <= max
+    s.len() as f32 * size * 1.05 <= max && s.bytes().all(|b| (0x20..0x7f).contains(&b))
 }
 
 fn word_spans<'a>(content: &'a str, glyphs: &'a [Glyph]) -> impl Iterator<Item = (f32, f32)> + 'a {
