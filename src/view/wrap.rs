@@ -212,16 +212,19 @@ impl Glide {
                     let dy = y * NOTCH;
                     if !self.smooth {
                         child.wheel(dy, cursor, shell, false);
-                    } else if self.stepped.is_some() {
-                        self.rest = either(self.rest * y < 0.0, 0.0, self.rest) + dy;
-                        self.pointer = at;
-                        shell.capture_event();
-                    } else {
-                        (self.pointer, self.rest, self.stepped) =
-                            (at, dy * 0.65, Some(Instant::now()));
-                        if !child.wheel(dy * 0.35, Cursor::Available(at), shell, false) {
-                            self.stop();
-                        }
+                        return;
+                    }
+                    if self.rest * y < 0.0 {
+                        self.stop();
+                    }
+                    (self.pointer, self.rest) = (at, self.rest + dy);
+                    if self.stepped.is_some() {
+                        return shell.capture_event();
+                    }
+                    let step = self.rest * 0.35;
+                    (self.rest, self.stepped) = (self.rest - step, Some(Instant::now()));
+                    if !child.wheel(step, Cursor::Available(at), shell, false) {
+                        self.stop();
                     }
                     return;
                 }

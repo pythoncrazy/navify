@@ -38,13 +38,27 @@ pub struct Pipeline {
 
 pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
     let (pos, size, clip, tf) = match text {
-        Text::Paragraph { paragraph: p, position, clip_bounds, transformation, .. } => {
-            (*position, p.min_bounds, clip_bounds, *transformation)
-        }
-        Text::Editor { editor: e, position, clip_bounds, transformation, .. } => {
-            (*position, e.bounds, clip_bounds, *transformation)
-        }
-        Text::Cached { bounds: b, align_x, align_y, clip_bounds, .. } => (
+        Text::Paragraph {
+            paragraph: p,
+            position,
+            clip_bounds,
+            transformation,
+            ..
+        } => (*position, p.min_bounds, clip_bounds, *transformation),
+        Text::Editor {
+            editor: e,
+            position,
+            clip_bounds,
+            transformation,
+            ..
+        } => (*position, e.bounds, clip_bounds, *transformation),
+        Text::Cached {
+            bounds: b,
+            align_x,
+            align_y,
+            clip_bounds,
+            ..
+        } => (
             origin(b, b.size(), *align_x, *align_y),
             b.size(),
             clip_bounds,
@@ -86,23 +100,51 @@ impl Pipeline {
         let Some(clip) = ink(text).and_then(|ink| round(ink * scale).intersection(&clip)) else {
             return;
         };
-        let Self { cache, entries, swash, bytes, frame, .. } = self;
+        let Self {
+            cache,
+            entries,
+            swash,
+            bytes,
+            frame,
+            ..
+        } = self;
         let (shown_p, shown_e);
         let mut fonts = None;
         let (buffer, pos, color, scale) = match text {
-            Text::Paragraph { paragraph: p, position: pos, color, transformation: tf, .. } => {
+            Text::Paragraph {
+                paragraph: p,
+                position: pos,
+                color,
+                transformation: tf,
+                ..
+            } => {
                 shown_p = p.upgrade();
                 let Some(s) = &shown_p else { return };
                 (s.buffer(), *pos, color, scale * *tf)
             }
-            Text::Editor { editor: e, position: pos, color, transformation: tf, .. } => {
+            Text::Editor {
+                editor: e,
+                position: pos,
+                color,
+                transformation: tf,
+                ..
+            } => {
                 shown_e = e.upgrade();
                 let Some(s) = &shown_e else { return };
                 (s.buffer(), *pos, color, scale * *tf)
             }
             Text::Raw { .. } => unreachable!("Navify draws no raw text"),
             Text::Cached {
-                content, bounds, color, size, line_height, font, align_x, align_y, shaping, ..
+                content,
+                bounds,
+                color,
+                size,
+                line_height,
+                font,
+                align_x,
+                align_y,
+                shaping,
+                ..
             } => {
                 let key = cache::Key {
                     bounds: bounds.size(),
@@ -113,9 +155,15 @@ impl Pipeline {
                     shaping: *shaping,
                     align_x: *align_x,
                 };
-                let lock = fonts.get_or_insert_with(|| font_system().write().expect("Write font system"));
+                let lock =
+                    fonts.get_or_insert_with(|| font_system().write().expect("Write font system"));
                 let (_, e) = cache.allocate(lock.raw(), key);
-                (&e.buffer, origin(bounds, e.min_bounds, *align_x, *align_y), color, scale)
+                (
+                    &e.buffer,
+                    origin(bounds, e.min_bounds, *align_x, *align_y),
+                    color,
+                    scale,
+                )
             }
         };
         let (pos, scale) = (pos * scale, scale.scale_factor());
@@ -127,19 +175,32 @@ impl Pipeline {
                 let [r, g, b, a] = glyph.color_opt.map_or([cr, cg, cb, 255], |c| c.as_rgba());
                 let entry = entries.entry(at.cache_key).or_insert_with(|| {
                     let swash = swash.get_or_insert_with(SwashCache::new);
-                    let lock = fonts.get_or_insert_with(|| font_system().write().expect("Write font system"));
-                    let g = swash.get_image_uncached(lock.raw(), at.cache_key).and_then(|img| {
-                        let size = IntSize::from_wh(img.placement.width, img.placement.height)?;
-                        let data = match img.content {
-                            SwashContent::Mask => GlyphImage::Mask(size.width(), size.height(), img.data.into_boxed_slice()),
-                            SwashContent::Color => {
-                                let px = img.data.as_chunks().0.iter().flat_map(|&p| into_pixel(p)).collect();
-                                GlyphImage::Color(Pixmap::from_vec(px, size)?)
-                            }
-                            SwashContent::SubpixelMask => return None,
-                        };
-                        Some((img.placement.left, img.placement.top, data))
-                    });
+                    let lock = fonts
+                        .get_or_insert_with(|| font_system().write().expect("Write font system"));
+                    let g = swash
+                        .get_image_uncached(lock.raw(), at.cache_key)
+                        .and_then(|img| {
+                            let size = IntSize::from_wh(img.placement.width, img.placement.height)?;
+                            let data = match img.content {
+                                SwashContent::Mask => GlyphImage::Mask(
+                                    size.width(),
+                                    size.height(),
+                                    img.data.into_boxed_slice(),
+                                ),
+                                SwashContent::Color => {
+                                    let px = img
+                                        .data
+                                        .as_chunks()
+                                        .0
+                                        .iter()
+                                        .flat_map(|&p| into_pixel(p))
+                                        .collect();
+                                    GlyphImage::Color(Pixmap::from_vec(px, size)?)
+                                }
+                                SwashContent::SubpixelMask => return None,
+                            };
+                            Some((img.placement.left, img.placement.top, data))
+                        });
                     if let Some((.., img)) = &g {
                         *bytes += img.bytes();
                     }
@@ -149,10 +210,15 @@ impl Pipeline {
                 let Some((left, top, image)) = &entry.2 else {
                     continue;
                 };
-                let xy = (at.x.saturating_add(*left), at.y.saturating_sub(*top).saturating_add(line));
+                let xy = (
+                    at.x.saturating_add(*left),
+                    at.y.saturating_sub(*top).saturating_add(line),
+                );
                 let opacity = color.a * f32::from(a) / 255.0;
                 match image {
-                    GlyphImage::Mask(w, h, data) => blit_mask(pixels, xy, (*w, *h, data), [r, g, b], opacity, clip),
+                    GlyphImage::Mask(w, h, data) => {
+                        blit_mask(pixels, xy, (*w, *h, data), [r, g, b], opacity, clip)
+                    }
                     GlyphImage::Color(pixmap) => blit(pixels, xy, (pixmap, false), opacity, clip),
                 }
             }
@@ -269,7 +335,9 @@ pub(crate) fn blit(
             to.copy_from_slice(from);
         } else {
             let (from, to) = (from.as_chunks::<4>().0, to.as_chunks_mut::<4>().0);
-            from.iter().zip(to).for_each(|(&p, d)| blend_over(d, p, scale));
+            from.iter()
+                .zip(to)
+                .for_each(|(&p, d)| blend_over(d, p, scale));
         }
     }
 }

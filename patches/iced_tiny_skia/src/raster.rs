@@ -75,7 +75,12 @@ impl Pipeline {
         clip: Rectangle,
         fast: bool,
     ) -> bool {
-        let Image::Raster { image, bounds, clip_bounds } = item else {
+        let Image::Raster {
+            image,
+            bounds,
+            clip_bounds,
+        } = item
+        else {
             unreachable!("only raster images enter the layer")
         };
         let physical = item.bounds() * scale;
@@ -117,15 +122,26 @@ impl Pipeline {
                 let full = lim > 0.0 && raw_radii.iter().all(|&rad| rad > 0.0 && rad + 1e-3 >= lim);
                 (w >= 1 && sq && full).then(|| {
                     let s = (s_min.round() as u32).clamp(1, w.max(h));
-                    let wanted = if cropped { (width.max(s), height.max(s)) } else { (s, s) };
-                    (s, Rectangle::new(r.position(), Size::new(s as f32, s as f32)), wanted)
+                    let wanted = if cropped {
+                        (width.max(s), height.max(s))
+                    } else {
+                        (s, s)
+                    };
+                    (
+                        s,
+                        Rectangle::new(r.position(), Size::new(s as f32, s as f32)),
+                        wanted,
+                    )
                 })
             };
             let centered = frame.is_some()
                 && mid(visible.x, target.x, width, visible.width as u32)
                 && mid(visible.y, target.y, height, visible.height as u32);
-            let circle = check(target, phys, false)
-                .or_else(|| centered.then(|| check(visible, *clip_bounds * scale, true)).flatten());
+            let circle = check(target, phys, false).or_else(|| {
+                centered
+                    .then(|| check(visible, *clip_bounds * scale, true))
+                    .flatten()
+            });
             let (tag, dest, wanted, radii, crop) = match circle {
                 Some((s, dest, wanted)) => (CIRCLE, dest, wanted, [0.0; 4], Some(s)),
                 None => (0, target, (width, height), radii, None),
@@ -137,7 +153,13 @@ impl Pipeline {
                 .and_then(|e| e.2.as_ref()?.fast_copy(key, tag, fast))
             {
                 rounded(pixels, visible, radii, clip, |p| {
-                    blit_scaled(p, dest, (copy, opaque && tag != CIRCLE), image.opacity, clip);
+                    blit_scaled(
+                        p,
+                        dest,
+                        (copy, opaque && tag != CIRCLE),
+                        image.opacity,
+                        clip,
+                    );
                 });
                 return true;
             }
@@ -258,7 +280,10 @@ impl Pipeline {
                     break;
                 }
                 if let Some((.., Some(entry))) = c.entries.get_mut(&id) {
-                    entry.scaled.drain(..).for_each(|(_, p, _)| recycle_pixmap(&mut c.pool, p));
+                    entry
+                        .scaled
+                        .drain(..)
+                        .for_each(|(_, p, _)| recycle_pixmap(&mut c.pool, p));
                 }
                 small_bytes = small_bytes.saturating_sub(bytes);
             }
@@ -289,7 +314,6 @@ impl Pipeline {
 }
 
 impl Cache {
-
     fn entry(&mut self, handle: &Handle) -> Result<&mut Entry, Error> {
         let load = || {
             let size = match handle {
@@ -336,13 +360,19 @@ impl Cache {
             let same = (entry.size.width, entry.size.height) == wanted;
             let mut half = if same {
                 let _ = entry.source(handle)?;
-                if entry.keep { entry.pixels.clone() } else { entry.pixels.take() }
+                if entry.keep {
+                    entry.pixels.clone()
+                } else {
+                    entry.pixels.take()
+                }
             } else if entry.pixels.is_none()
                 && !entry.keep
                 && let Some(src) = decode_jpeg_into(handle, &mut self.scratch, POOL_BYTES)
             {
                 entry.opaque = Some(true);
-                let raw = self.scratch[..src.0 as usize * src.1 as usize * 4].as_chunks::<4>().0;
+                let raw = self.scratch[..src.0 as usize * src.1 as usize * 4]
+                    .as_chunks::<4>()
+                    .0;
                 Some(step_from(raw, src, &mut self.pool)?)
             } else {
                 None
@@ -360,7 +390,9 @@ impl Cache {
             }
             let mut half = half?;
             let opaque = entry.opaque.unwrap_or(false);
-            if let Some(side) = circle && (!fuse || same) {
+            if let Some(side) = circle
+                && (!fuse || same)
+            {
                 if (half.width(), half.height()) != (side, side) {
                     let (ox, oy) = ((half.width() - side) / 2, (half.height() - side) / 2);
                     let mut cropped = take_pixmap(&mut self.pool, side, side)?;
@@ -413,8 +445,12 @@ impl Entry {
     }
 
     fn fast_copy(&self, key: ScaleKey, tag: u32, fast: bool) -> Option<(&Pixmap, bool)> {
-        (fast && self.cached(key).is_none())
-            .then(|| self.scaled.iter().find(|(k, ..)| k.2 == tag).map(|(_, p, o)| (p, *o)))?
+        (fast && self.cached(key).is_none()).then(|| {
+            self.scaled
+                .iter()
+                .find(|(k, ..)| k.2 == tag)
+                .map(|(_, p, o)| (p, *o))
+        })?
     }
 
     fn turned(
@@ -434,8 +470,11 @@ impl Entry {
             let (cx, cy) = (rw as f32 / 2.0, rh as f32 / 2.0);
             let scale =
                 Transform::from_scale(wf / source.width() as f32, hf / source.height() as f32);
-            let rotate = Transform::from_translate(cx - wf / 2.0, cy - hf / 2.0)
-                .post_rotate_at(angle.to_degrees(), cx, cy);
+            let rotate = Transform::from_translate(cx - wf / 2.0, cy - hf / 2.0).post_rotate_at(
+                angle.to_degrees(),
+                cx,
+                cy,
+            );
             let path = rounded_rectangle(Rectangle::with_size(Size::new(wf, hf)), radii)?;
             let shader = Pattern::new(
                 source.as_ref(),
@@ -460,7 +499,10 @@ impl Entry {
 fn turned_size(w: u32, h: u32, angle: f32) -> (f32, f32) {
     let ((wf, hf), (sin, cos)) = ((w as f32, h as f32), angle.sin_cos());
     let (s, c) = (sin.abs(), cos.abs());
-    ((wf * c + hf * s).ceil() + 2.0, (wf * s + hf * c).ceil() + 2.0)
+    (
+        (wf * c + hf * s).ceil() + 2.0,
+        (wf * s + hf * c).ceil() + 2.0,
+    )
 }
 
 fn blit_scaled(
@@ -484,7 +526,10 @@ fn blit_scaled(
         image.data().as_chunks::<4>().0,
         pixels.data_mut().as_chunks_mut::<4>().0,
     );
-    let (step_x, step_y) = (((sw as u64) << 16) / tw as u64, ((sh as u64) << 16) / th as u64);
+    let (step_x, step_y) = (
+        ((sw as u64) << 16) / tw as u64,
+        ((sh as u64) << 16) / th as u64,
+    );
     let start_x = u64::from(x0.abs_diff(tx)) * step_x + (step_x >> 1);
     let mut sy_acc = u64::from(y0.abs_diff(ty)) * step_y + (step_y >> 1);
     let (max_x, max_y, copy) = (sw - 1, sh - 1, scale == 256 && opaque);
@@ -493,7 +538,10 @@ fn blit_scaled(
         let sy = ((sy_acc >> 16) as usize).min(max_y);
         sy_acc += step_y;
         let d = row as usize * w + x0 as usize;
-        if copy && let Some((py, pd)) = prev && py == sy {
+        if copy
+            && let Some((py, pd)) = prev
+            && py == sy
+        {
             dst.copy_within(pd..pd + count, d);
             continue;
         }
@@ -534,8 +582,8 @@ fn with_circle_spans<R>(side: Option<u32>, f: impl FnOnce(&[(i32, i32, i32, i32)
                 if dy2 >= in_r2 {
                     return (out0, out1, out1, out1);
                 }
-                let mut a = ((r - 0.5 - (in_r2 - dy2).sqrt()).max(0.0).ceil() as i32)
-                    .clamp(out0, s / 2);
+                let mut a =
+                    ((r - 0.5 - (in_r2 - dy2).sqrt()).max(0.0).ceil() as i32).clamp(out0, s / 2);
                 while a < s - a && (a as f32 + 0.5 - r).powi(2) + dy2 > in_r2 {
                     a += 1;
                 }
@@ -591,7 +639,11 @@ fn blit_circle(
                 continue;
             }
             let (srow, drow) = (&src[ry * side as usize..], &mut dst[row as usize * w..]);
-            let (b, c) = if copy { (in0.clamp(a, d), in1.clamp(a, d)) } else { (d, d) };
+            let (b, c) = if copy {
+                (in0.clamp(a, d), in1.clamp(a, d))
+            } else {
+                (d, d)
+            };
             for i in (a..b).chain(c..d) {
                 blend_over(&mut drow[(x + i) as usize], srow[i as usize], scale);
             }
@@ -617,7 +669,10 @@ fn take_pixmap(pool: &mut Vec<Vec<u8>>, w: u32, h: u32) -> Option<Pixmap> {
     let size = IntSize::from_wh(w, h)?;
     let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
     let fit = |b: &Vec<u8>| b.capacity() >= len && b.capacity() <= len * 2;
-    if let Some(i) = pool.iter().position(|b| b.len() == len).or_else(|| pool.iter().position(fit))
+    if let Some(i) = pool
+        .iter()
+        .position(|b| b.len() == len)
+        .or_else(|| pool.iter().position(fit))
     {
         let mut buf = pool.swap_remove(i);
         buf.resize(len, 0);
@@ -632,7 +687,11 @@ fn taps(from: u32, to: u32) -> impl Iterator<Item = (usize, usize, i16)> {
     (0..to).map(move |i| {
         let at = (i as f32 + 0.5) * step;
         let f = (at + 0.5) - ((at + 0.5) as u32) as f32;
-        (near(at - 0.5), near(at + 0.5), (f * 32768.0).round().clamp(0.0, 32767.0) as i16)
+        (
+            near(at - 0.5),
+            near(at + 0.5),
+            (f * 32768.0).round().clamp(0.0, 32767.0) as i16,
+        )
     })
 }
 
@@ -750,7 +809,10 @@ fn decode_jpeg_into(handle: &Handle, out: &mut Vec<u8>, max_bytes: usize) -> Opt
         return None;
     }
     let (w, h) = dec.dimensions()?;
-    let len = w.checked_mul(h)?.checked_mul(4).filter(|&n| n <= max_bytes)?;
+    let len = w
+        .checked_mul(h)?
+        .checked_mul(4)
+        .filter(|&n| n <= max_bytes)?;
     out.resize(len, 0);
     dec.decode_into(&mut out[..len]).ok()?;
     Some((w as u32, h as u32))
@@ -758,8 +820,15 @@ fn decode_jpeg_into(handle: &Handle, out: &mut Vec<u8>, max_bytes: usize) -> Opt
 
 fn decode(handle: &Handle) -> Option<Pixmap> {
     let (w, h, mut data) = match handle {
-        Handle::Rgba { width, height, pixels, .. } => {
-            let n = (*width as usize).checked_mul(*height as usize)?.checked_mul(4)?;
+        Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } => {
+            let n = (*width as usize)
+                .checked_mul(*height as usize)?
+                .checked_mul(4)?;
             (*width, *height, pixels.get(..n)?.to_vec())
         }
         _ => {

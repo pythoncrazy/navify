@@ -80,7 +80,10 @@ impl crate::graphics::Compositor for Compositor {
     ) -> Surface {
         let raw = w.window_handle().ok().map(|h| h.as_raw());
         let mut s = Surface {
-            x11: matches!(raw, Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))),
+            x11: matches!(
+                raw,
+                Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+            ),
             wayland: matches!(raw, Some(RawWindowHandle::Wayland(_))),
             window: softbuffer::Surface::new(&self.context, Box::new(w) as _).ok(),
             ..Default::default()
@@ -226,7 +229,12 @@ fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<softbuffer::
         if let (Some((x, width)), Some((y, height))) =
             (span(r.x, r.width, mw), span(r.y, r.height, mh))
         {
-            rects.push(softbuffer::Rect { x, y, width, height });
+            rects.push(softbuffer::Rect {
+                x,
+                y,
+                width,
+                height,
+            });
         }
     }
     Some(rects)

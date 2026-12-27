@@ -64,11 +64,21 @@ impl Renderer {
             .trim_offscreen(self.layers.iter().flat_map(|l| &l.images), fast);
         let mut draft = false;
         for &dmg in damage {
-            let hidden = self.layers.as_slice().iter().enumerate().rev().find_map(|(n, l)| {
-                dmg.is_within(&engine::round(l.bounds * sf))
-                    .then(|| l.quads.iter().rposition(|(q, c)| engine::covers(q, c, scale, dmg)))?
-                    .map(|q| (n, q))
-            });
+            let hidden = self
+                .layers
+                .as_slice()
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(n, l)| {
+                    dmg.is_within(&engine::round(l.bounds * sf))
+                        .then(|| {
+                            l.quads
+                                .iter()
+                                .rposition(|(q, c)| engine::covers(q, c, scale, dmg))
+                        })?
+                        .map(|q| (n, q))
+                });
             if hidden.is_none() {
                 engine::paint_rect(pixels, dmg, engine::into_color(bg), false);
             }

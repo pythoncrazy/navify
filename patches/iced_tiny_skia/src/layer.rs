@@ -43,7 +43,11 @@ impl Layer {
     }
 
     pub fn changes(old: &[Self], new: &[Self]) -> Vec<(Rectangle, usize)> {
-        let head = old.iter().zip(new).take_while(|(a, b)| a.bounds == b.bounds).count();
+        let head = old
+            .iter()
+            .zip(new)
+            .take_while(|(a, b)| a.bounds == b.bounds)
+            .count();
         let tail = old.len().min(new.len()) - head;
         let [(o, o_end), (n, n_end)] = [old, new].map(|ls| ls.split_at(ls.len() - tail));
         let dmg = o
@@ -54,7 +58,10 @@ impl Layer {
             .chain(o_end.iter().zip(n_end).zip(n.len() + 1..))
             .flat_map(|((a, b), above)| Self::damage(a, b).into_iter().map(move |r| (r, above)));
         let gone = o[head..].iter().map(|l| (l.bounds, new.len()));
-        let added = n[head..].iter().zip(head + 1..).map(|(l, above)| (l.bounds, above));
+        let added = n[head..]
+            .iter()
+            .zip(head + 1..)
+            .map(|(l, above)| (l.bounds, above));
         dmg.chain(gone).chain(added).collect()
     }
 
@@ -77,8 +84,16 @@ impl Layer {
                     continue;
                 };
                 let (x, r, y, b) = (area.x, area.x + area.width, area.y, area.y + area.height);
-                let (ny, nb) = if c.x <= x && c.x + c.width >= r { cut(y, b, c.y, c.y + c.height) } else { (y, b) };
-                let (nx, nr) = if c.y <= y && c.y + c.height >= b { cut(x, r, c.x, c.x + c.width) } else { (x, r) };
+                let (ny, nb) = if c.x <= x && c.x + c.width >= r {
+                    cut(y, b, c.y, c.y + c.height)
+                } else {
+                    (y, b)
+                };
+                let (nx, nr) = if c.y <= y && c.y + c.height >= b {
+                    cut(x, r, c.x, c.x + c.width)
+                } else {
+                    (x, r)
+                };
                 if nr <= nx || nb <= ny {
                     return None;
                 }

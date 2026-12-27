@@ -524,11 +524,11 @@ impl App {
             "genre" => {
                 let (order, low) = (catalog.order("albums:newest")?, arg.to_lowercase());
                 let same = |n: &str| {
-                    either(
-                        n.is_ascii(),
-                        n.eq_ignore_ascii_case(&low),
-                        n.to_lowercase() == low,
-                    )
+                    if n.is_ascii() {
+                        n.eq_ignore_ascii_case(&low)
+                    } else {
+                        n.to_lowercase() == low
+                    }
                 };
                 let ok = |&i: &u32| albums[i as usize].genre_names().any(same);
                 Arc::new(order.iter().copied().filter(ok).collect::<Vec<_>>())

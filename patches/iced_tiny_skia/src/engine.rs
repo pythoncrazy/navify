@@ -36,7 +36,9 @@ pub(crate) fn now_sec() -> u32 {
 }
 
 pub(crate) fn finite_rect(r: Rectangle) -> bool {
-    [r.x, r.y, r.width, r.height].into_iter().all(f32::is_finite)
+    [r.x, r.y, r.width, r.height]
+        .into_iter()
+        .all(f32::is_finite)
 }
 
 fn clamp_box(r: Rectangle, (x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> [usize; 4] {
@@ -65,7 +67,7 @@ pub(crate) fn clipped(
             .filter(|&(_, a, b)| a < b)
             .map(|(y, a, b)| (y * w + a) * 4..(y * w + b) * 4)
     };
-    let mut saved = Vec::new();
+    let mut saved = Vec::with_capacity(strips().map(|s| s.len()).sum());
     let data = pixels.data_mut();
     strips().for_each(|s| saved.extend_from_slice(&data[s]));
     draw(pixels);
@@ -265,7 +267,11 @@ fn fill_rounded(
         let r_start = clamp_x((bx1 - rr + 0.5).floor().min(bx1.floor()), l_end);
         if l_end < r_start {
             let c = scale_alpha(px, hy);
-            put_span(bytemuck::cast_slice_mut(&mut row[l_end..r_start]), c, c[3] == 255);
+            put_span(
+                bytemuck::cast_slice_mut(&mut row[l_end..r_start]),
+                c,
+                c[3] == 255,
+            );
         }
         for (xs, cx, sign, r, dy) in [
             (cx0..l_end, bx0 + lr, -1.0, lr, dy_l),
@@ -300,8 +306,10 @@ pub(crate) fn rounded(
     if [tl, tr, br, bl].iter().all(|&r| r <= 0.0) || cx0 >= cx1 || cy0 >= cy1 {
         return draw(pixels);
     }
-    let ([cx0, cx1, cy0, cy1], (left, top)) =
-        ([cx0, cx1, cy0, cy1].map(|v| v as i32), (bounds.x as i32, bounds.y as i32));
+    let ([cx0, cx1, cy0, cy1], (left, top)) = (
+        [cx0, cx1, cy0, cy1].map(|v| v as i32),
+        (bounds.x as i32, bounds.y as i32),
+    );
     let right = ((bounds.x + bounds.width) as i32).saturating_sub(1);
     let bottom = ((bounds.y + bounds.height) as i32).saturating_sub(1);
     thread_local! {
@@ -360,10 +368,16 @@ pub(crate) fn rounded(
 }
 
 pub(crate) fn covers(quad: &Quad, bg: &Background, scale: Transformation, area: Rectangle) -> bool {
-    let r = <[f32; 4]>::from(quad.border.radius).into_iter().map(non_neg).fold(0.0, f32::max);
+    let r = <[f32; 4]>::from(quad.border.radius)
+        .into_iter()
+        .map(non_neg)
+        .fold(0.0, f32::max);
     let (b, c) = (quad.bounds * scale, r * scale.scale_factor());
     let inner = |x, y| {
-        Rectangle::new((b.x + x + 1.0, b.y + y + 1.0).into(), (b.width - 2.0 * x - 2.0, b.height - 2.0 * y - 2.0).into())
+        Rectangle::new(
+            (b.x + x + 1.0, b.y + y + 1.0).into(),
+            (b.width - 2.0 * x - 2.0, b.height - 2.0 * y - 2.0).into(),
+        )
     };
     matches!(bg, Background::Color(col) if col.a >= 1.0 && col.a.is_finite())
         && (area.is_within(&inner(c, 0.0)) || area.is_within(&inner(0.0, c)))
@@ -411,7 +425,10 @@ pub(crate) fn draw_quad(
         }
     }
     let tf = into_transform(scale);
-    let paint = |shader| Paint { shader, ..Default::default() };
+    let paint = |shader| Paint {
+        shader,
+        ..Default::default()
+    };
     clipped(pixels, phys.expand(1.0), clip, |p| {
         if let Background::Gradient(Gradient::Linear(g)) = background {
             let (from, to) = g.angle.to_distance(&b);
@@ -422,7 +439,8 @@ pub(crate) fn draw_quad(
                 .flatten()
                 .map(|s| GradientStop::new(non_neg(s.offset).min(1.0), into_color(s.color)))
                 .collect();
-            if let Some(sh) = LinearGradient::new(from, to, stops, SpreadMode::Pad, Transform::identity())
+            if let Some(sh) =
+                LinearGradient::new(from, to, stops, SpreadMode::Pad, Transform::identity())
                 && let Some(path) = rounded_rectangle(b, corners)
             {
                 p.fill_path(&path, &paint(sh), FillRule::EvenOdd, tf, None);
@@ -433,8 +451,17 @@ pub(crate) fn draw_quad(
             let lim = (bounds.width.min(bounds.height) / 2.0).max(0.0);
             let br = radii.map(|r| (r - border / 2.0).clamp(0.0, lim));
             if let Some(path) = rounded_rectangle(bounds, br) {
-                let stroke = Stroke { width: border, ..Default::default() };
-                p.stroke_path(&path, &paint(Shader::SolidColor(into_color(quad.border.color))), &stroke, tf, None);
+                let stroke = Stroke {
+                    width: border,
+                    ..Default::default()
+                };
+                p.stroke_path(
+                    &path,
+                    &paint(Shader::SolidColor(into_color(quad.border.color))),
+                    &stroke,
+                    tf,
+                    None,
+                );
             }
         }
     });
@@ -475,7 +502,14 @@ pub(crate) fn rounded_rectangle(b: Rectangle, [tl, tr, br, bl]: [f32; 4]) -> Opt
         path.line_to(cx - dx * r, cy - dy * r);
         if r > 0.0 {
             let n = r * 0.447_715_2;
-            path.cubic_to(cx - dx * n, cy - dy * n, cx - dy * n, cy + dx * n, cx - dy * r, cy + dx * r);
+            path.cubic_to(
+                cx - dx * n,
+                cy - dy * n,
+                cx - dy * n,
+                cy + dx * n,
+                cx - dy * r,
+                cy + dx * r,
+            );
         }
     }
     path.close();
