@@ -29,7 +29,6 @@ pub(crate) use {
 };
 pub use {
     covers::{THUMB, cache_dir, cache_files, crop, prune},
-    json::parse,
     models::*,
     search::{Hay, find, fold, hay, rank},
 };
@@ -114,7 +113,7 @@ pub(crate) fn valid_url(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
 
-pub(crate) fn server_address(input: &str) -> Result<(String, String)> {
+fn server_address(input: &str) -> Result<(String, String)> {
     let input = input.trim();
     let prefix = ["https://", ""][usize::from(input.contains("://"))];
     let invalid = || anyhow!("The server address is not valid.");
@@ -262,8 +261,8 @@ impl Session {
         }
         let body: Value = response.json().await.unwrap_or_default();
         let refused = "The server refused the login. Check the username and password.";
-        let message = body["message"].as_str().unwrap_or(refused);
-        ensure!(status != 401, "{message}");
+        let msg = body["message"].as_str().unwrap_or(refused);
+        ensure!(status != 401, "{msg}");
         let field = |key: &str| match body[key].as_str() {
             Some(text) if !text.is_empty() => Ok(text.to_string()),
             _ => Err(anyhow!("The server login response has no {key}.")),
@@ -279,11 +278,7 @@ impl Session {
 
     fn api_url(&self, method: &str, query: &Value) -> Result<Url> {
         let s = &self.server;
-        let v = if s.native || !s.ext.is_empty() {
-            "1.16.1"
-        } else {
-            "1.13.0"
-        };
+        let v = ["1.13.0", "1.16.1"][usize::from(s.native || !s.ext.is_empty())];
         let url = format!("{}/rest/{method}?c=navify&f=json&v={v}", s.url);
         let auth = [("u", &s.user), ("t", &s.token), ("s", &s.salt)];
         let mut url = Url::parse_with_params(&url, auth)
@@ -310,7 +305,7 @@ impl Session {
         let url = self.api_url(method, &query.into())?;
         let mut body = self.call(method, url).await?;
         let val = body.pointer_mut(ptr).map(Value::take).unwrap_or_default();
-        json::with_native(self.server.native, || parse(val))
+        json::with_native(self.server.native, || json::parse(val))
     }
 
     async fn act(&self, method: &str, query: Value) -> Result<()> {
@@ -339,7 +334,10 @@ impl Session {
 
     async fn pair<T: Data, U: Data>(&self, m: &str, id: &str, p: &str) -> Result<(T, Vec<U>)> {
         let (meta, list) = self.list(m, json!({"id": id}), p).await?;
-        Ok((json::with_native(self.server.native, || parse(meta))?, list))
+        Ok((
+            json::with_native(self.server.native, || json::parse(meta))?,
+            list,
+        ))
     }
 
     async fn nd<T: Data>(&self, path: &str, mut query: Value) -> Result<(Vec<T>, usize)> {
@@ -361,16 +359,15 @@ impl Session {
                 *jwt = new.to_string();
             }
         }
-        let total = header("x-total-count").and_then(|c| c.parse().ok());
+        let total = header("x-total-count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or_default();
         if status == 401 {
             let msg = "The server session expired.";
             return Err(Error::new(ErrorKind::PermissionDenied, msg).into());
         }
         ensure!(status.is_success(), http_err(status));
-        Ok((
-            read_rows(res, true, &[]).await?.1,
-            total.unwrap_or_default(),
-        ))
+        Ok((read_rows(res, true, &[]).await?.1, total))
     }
 
     pub fn stream_url(&self, song: &Song, format: Option<&str>, max_rate: u32) -> (String, bool) {
@@ -381,10 +378,7 @@ impl Session {
         let query = json!({"id": song.id, "format": format, "maxBitRate": limit});
         let same = format.is_none_or(|f| f == "raw" || f == &*song.suffix);
         let lower = limit.is_some_and(|max| song.bit_rate == 0 || max < song.bit_rate);
-        let url = self
-            .api_url("stream", &query)
-            .map(String::from)
-            .unwrap_or_default();
-        (url, !same || lower)
+        let url = self.api_url("stream", &query).map(String::from);
+        (url.unwrap_or_default(), !same || lower)
     }
 }

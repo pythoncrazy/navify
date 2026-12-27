@@ -333,32 +333,31 @@ impl Engine {
         if rate == 0 || self.device.output.is_some() || self.paused {
             return;
         }
-        match Output::open(&self.device.id, rate, &self.shared, &self.events) {
-            Ok(mut output) => {
-                self.shared.heard.store(0, Relaxed);
-                self.shared.read.store(0, Relaxed);
-                self.shared.flush_to.store(0, Release);
-                if self.mixer.current.is_none() {
-                    if let Err(e) = output.stream.play() {
-                        batch.play = None;
-                        return self.fail_output(e);
-                    }
-                    output.running = true;
-                }
-                let d = &mut self.device;
-                if d.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
-                    d.waking_since.get_or_insert_with(Instant::now);
-                }
-                self.mixer.rate = self.shared.rate.load(Relaxed);
-                (d.output, d.idle_since, d.cleanup_due) = (Some(output), None, true);
-                let resync = !new_play && batch.seek.is_none();
-                (d.written, d.rebase_pos, d.resync_source) = (0, true, resync);
-            }
+        let mut output = match Output::open(&self.device.id, rate, &self.shared, &self.events) {
+            Ok(output) => output,
             Err(e) => {
                 batch.play = None;
-                self.fail_output(e);
+                return self.fail_output(e);
             }
+        };
+        self.shared.heard.store(0, Relaxed);
+        self.shared.read.store(0, Relaxed);
+        self.shared.flush_to.store(0, Release);
+        if self.mixer.current.is_none() {
+            if let Err(e) = output.stream.play() {
+                batch.play = None;
+                return self.fail_output(e);
+            }
+            output.running = true;
         }
+        let d = &mut self.device;
+        if d.ran_until.is_none_or(|at| at.elapsed() > KEEP_AWAKE) {
+            d.waking_since.get_or_insert_with(Instant::now);
+        }
+        self.mixer.rate = self.shared.rate.load(Relaxed);
+        (d.output, d.idle_since, d.cleanup_due) = (Some(output), None, true);
+        let resync = !new_play && batch.seek.is_none();
+        (d.written, d.rebase_pos, d.resync_source) = (0, true, resync);
     }
 
     pub fn report(&mut self) {

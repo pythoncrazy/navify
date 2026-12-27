@@ -18,10 +18,10 @@ pub(crate) fn with_native<T>(native: bool, f: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            NATIVE.with(|n| n.set(self.0));
+            NATIVE.set(self.0);
         }
     }
-    let _reset = Reset(NATIVE.with(|n| n.replace(native)));
+    let _reset = Reset(NATIVE.replace(native));
     f()
 }
 
@@ -57,26 +57,22 @@ fn normalize(value: &mut Value) {
         _ => return,
     };
     map.retain(|_, v| !v.is_null());
-    if map.get("isDir") != Some(&Value::Bool(true)) {
-        let ar = map.get("artist").and_then(Value::as_str);
-        if let (Some(Value::Array(all)), Some(ar)) = (map.get("artists"), ar)
-            && all.len() > 1
-            && let Some(j) = join_artists(ar, all.iter().filter_map(|a| a["name"].as_str()))
-        {
-            map.insert("artist".into(), j.into());
-        }
-        if let Some(Value::Object(gain)) = map.remove("replayGain") {
-            map.extend(gain);
-        }
+    let ar = map.get("artist").and_then(Value::as_str);
+    if let (Some(Value::Array(all)), Some(ar)) = (map.get("artists"), ar)
+        && all.len() > 1
+        && let Some(j) = join_artists(ar, all.iter().filter_map(|a| a["name"].as_str()))
+    {
+        map.insert("artist".into(), j.into());
+    }
+    if let Some(Value::Object(gain)) = map.remove("replayGain") {
+        map.extend(gain);
     }
     if let Some(alt) = map.remove("createdAt")
         && map.get("created").is_none_or(|v| v.as_str() == Some(""))
     {
         map.insert("created".into(), alt);
     }
-    map.iter_mut()
-        .filter(|(k, _)| *k != "rules")
-        .for_each(|(_, v)| normalize(v));
+    map.values_mut().for_each(normalize);
 }
 
 #[derive(Deserialize)]
@@ -88,7 +84,10 @@ enum Loose<'a> {
     #[serde(borrow)]
     Str(Cow<'a, str>),
     Bool(bool),
-    Any(IgnoredAny),
+}
+
+fn skip<'de, A: MapAccess<'de>>(m: &mut A) -> Result<(), A::Error> {
+    m.next_value::<IgnoredAny>().map(drop)
 }
 
 fn put_str<'de, A: MapAccess<'de>, T: From<Cow<'de, str>>>(
@@ -128,7 +127,6 @@ fn read_star<'de, A: MapAccess<'de>>(
                 *dst = Some(clean_cow(s));
             }
         }
-        Some(Loose::Any(_)) => return Err(A::Error::custom("expected bool or string")),
         None => {}
     }
     Ok(())
@@ -154,29 +152,30 @@ impl<'a> Cover<'a> {
     }
 
     fn intern(self, id: &'a str, al: &'a str, dir: bool, round: bool) -> Id {
-        let ([prev, a, hash], own, native) = (self.0, !self.1, NATIVE.with(Cell::get));
+        let ([prev, a, hash], own, native) = (self.0, !self.1, NATIVE.get());
         let is_mf = |c: &str| c.is_empty() || (native && c.starts_with("mf-"));
         let album = !al.is_empty() && !dir && a.as_deref().is_none_or(is_mf);
         let owner = crate::theme::either(own && !album, id, al);
         let fb = (prev.is_none() && !owner.is_empty()).then_some(Cow::Borrowed(owner));
-        let cover = a
+        let fix = |base: Cow<'a, str>| {
+            if let Some(h) = hash.filter(|_| !(album && own)) {
+                return format!("{base}#{h}").into();
+            }
+            let fixed = match (native, base.split_once('-')) {
+                (true, Some(("dc", r))) => r.split(':').next().map(str::to_owned),
+                (true, Some(("al" | "ar" | "mf" | "pl", r))) => {
+                    r.rsplit_once('_').map(|(i, h)| format!("{i}#{h}"))
+                }
+                _ => None,
+            };
+            fixed.map_or(base, Cow::Owned)
+        };
+        let c = a
             .filter(|c| !album && !c.is_empty())
             .or(fb)
-            .map(|base| {
-                if let Some(h) = hash.filter(|_| !(album && own)) {
-                    return format!("{base}#{h}").into();
-                }
-                let fixed = native.then(|| match base.split_once('-') {
-                    Some(("dc", r)) => r.split(':').next().map(str::to_owned),
-                    Some(("al" | "ar" | "mf" | "pl", r)) => {
-                        r.rsplit_once('_').map(|(i, h)| format!("{i}#{h}"))
-                    }
-                    _ => None,
-                });
-                fixed.flatten().map_or(base, Cow::Owned)
-            })
+            .map(fix)
             .or(prev);
-        let c = cover.as_deref().unwrap_or("");
+        let c = c.as_deref().unwrap_or("");
         if round { intern_round(c) } else { intern(c) }
     }
 }
@@ -224,6 +223,10 @@ macro_rules! map_de {
 
 map_de!(Artist, Playlist, Album, Song, Rg, Genre);
 
+fn rg_key(k: &str) -> Option<usize> {
+    RG_KEYS.iter().position(|r| r.eq_ignore_ascii_case(k))
+}
+
 fn put_rg<'de, A: MapAccess<'de>>(rg: &mut Rg, i: usize, m: &mut A) -> Result<(), A::Error> {
     rg.set(i, m.next_value()?);
     Ok(())
@@ -231,9 +234,9 @@ fn put_rg<'de, A: MapAccess<'de>>(rg: &mut Rg, i: usize, m: &mut A) -> Result<()
 
 impl FromMap for Rg {
     fn read_map<'de, A: MapAccess<'de>>(&mut self, map: &mut A) -> Result<(), A::Error> {
-        walk_map(map, |k, m| match RG_KEYS.iter().position(|&r| r == k) {
+        walk_map(map, |k, m| match rg_key(k) {
             Some(i) => put_rg(self, i, m),
-            None => m.next_value::<IgnoredAny>().map(drop),
+            None => skip(m),
         })
         .map(drop)
     }
@@ -245,7 +248,7 @@ impl FromMap for Genre {
         walk_map(map, |key, map| match key {
             "name" => put_str(map, &mut name.0),
             "value" => put_str(map, &mut name.1),
-            _ => map.next_value::<IgnoredAny>().map(drop),
+            _ => skip(map),
         })?;
         self.name = pick(name).into_owned();
         Ok(())
@@ -295,7 +298,7 @@ impl FromMap for Artist {
             "playCount" => read(map, &mut self.play_count),
             "starred" => read_star(map, &mut self.starred, None),
             "musicBrainzId" | "mbzArtistId" => put_str(map, &mut self.music_brainz_id),
-            _ => map.next_value::<IgnoredAny>().map(drop),
+            _ => skip(map),
         })?;
         self.cover = cov.intern(&self.id, "", false, true);
         Ok(())
@@ -323,7 +326,7 @@ impl FromMap for Playlist {
             "changed" => put_str(map, &mut changed.0),
             "updatedAt" => put_str(map, &mut changed.1),
             "rules" => read(map, &mut self.rules),
-            _ => map.next_value::<IgnoredAny>().map(drop),
+            _ => skip(map),
         })?;
         [self.owner, self.changed] = [owner, changed].map(|x| pick(x).into_owned());
         self.cover = cov.intern(&self.id, "", false, false);
@@ -362,7 +365,8 @@ fn fix_artists(
 impl FromMap for Album {
     fn read_map<'de, A: MapAccess<'de>>(&mut self, map: &mut A) -> Result<(), A::Error> {
         let [mut artist, mut artist_id, mut created] = [const { (None::<Cow<'de, str>>, None) }; 3];
-        let (mut year, mut comp, mut date) = ((None::<u32>, None), (None::<bool>, None), None);
+        let (mut year, mut comp, mut date) =
+            ((None::<u32>, None), (None::<bool>, None), None::<Value>);
         let (mut mbz, mut types, mut rec) = (None::<Cow<'de, str>>, None, None::<Vec<Genre>>);
         let (mut tags, mut parts) = (AlbumTags::default(), Group::default());
         let (mut artists, mut album_artists) = (Vec::new(), None);
@@ -394,7 +398,7 @@ impl FromMap for Album {
             "artists" => read(map, &mut artists),
             "albumArtists" => read(map, &mut album_artists),
             "participants" => read(map, &mut parts),
-            _ => map.next_value::<IgnoredAny>().map(drop),
+            _ => skip(map),
         })?;
         let mut artists = parts.artist.unwrap_or(artists);
         let j = fix_artists(&mut artists, artist.0.as_deref(), artist_id.0.as_deref());
@@ -404,7 +408,6 @@ impl FromMap for Album {
         self.year = year.0.or(year.1).unwrap_or(0);
         self.compilation = comp.0.or(comp.1).unwrap_or(false);
         if let Some(d) = date {
-            let d: Value = d;
             let n = |k| d[k].as_u64().filter(|&v| v > 0);
             let s = match (d.as_str(), n("year"), n("month"), n("day")) {
                 (Some(s), ..) => clean_cow(s.into()),
@@ -468,13 +471,9 @@ impl FromMap for Song {
             "streamUrl" => put_str(map, &mut stream_url),
             "url" => put_str(map, &mut self.url),
             "replayGain" => read(map, &mut rg_nested),
-            k if let Some(i) = RG_KEYS.iter().position(|&r| r == k) => put_rg(&mut self.rg, i, map),
-            k if let Some(k) = k.strip_prefix("rg")
-                && let Some(i) = RG_KEYS.iter().position(|r| r.eq_ignore_ascii_case(k)) =>
-            {
-                put_rg(&mut rg_alt, i, map)
-            }
-            _ => map.next_value::<IgnoredAny>().map(drop),
+            k if let Some(i) = rg_key(k) => put_rg(&mut self.rg, i, map),
+            k if let Some(i) = k.strip_prefix("rg").and_then(rg_key) => put_rg(&mut rg_alt, i, map),
+            _ => skip(map),
         })?;
         let keep = |a: &Vec<Artist>| !self.is_dir && !a.is_empty();
         let mut artists = parts.artist.filter(keep).unwrap_or(artists);
@@ -555,7 +554,7 @@ impl<'de, T: Data> Visitor<'de> for Rows<'_, T> {
                 (_, 1) if matches!(&*key, "status" | "error") => {
                     self.2[key.into_owned()] = map.next_value()?;
                 }
-                _ => _ = map.next_value::<IgnoredAny>()?,
+                _ => skip(&mut map)?,
             }
         }
         (rest.len() != 2 || found)
@@ -585,12 +584,9 @@ pub(crate) fn rows<T: Data>(body: &[u8], path: &[&str]) -> Result<(Value, Vec<T>
     Ok(found)
 }
 
-pub fn parse<T: Data>(mut value: Value) -> Result<T> {
+pub(super) fn parse<T: Data>(mut value: Value) -> Result<T> {
     let id = TypeId::of::<T>();
-    if id == TypeId::of::<Value>()
-        || id == TypeId::of::<Vec<Value>>()
-        || id == TypeId::of::<String>()
-    {
+    if id == TypeId::of::<Value>() || id == TypeId::of::<String>() {
         normalize(&mut value);
     }
     let value = serde_json::from_value::<Option<T>>(value).map_err(unexpected)?;

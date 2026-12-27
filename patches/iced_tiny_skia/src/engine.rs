@@ -35,26 +35,26 @@ pub(crate) fn now_sec() -> u32 {
         .min(u64::from(u32::MAX)) as u32
 }
 
+pub(crate) fn finite_rect(r: Rectangle) -> bool {
+    [r.x, r.y, r.width, r.height].into_iter().all(f32::is_finite)
+}
+
+fn clamp_box(r: Rectangle, (x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> [usize; 4] {
+    let [l, r_] = [r.x, r.x + r.width].map(|v| v.clamp(x0 as f32, x1 as f32) as usize);
+    let [t, b] = [r.y, r.y + r.height].map(|v| v.clamp(y0 as f32, y1 as f32) as usize);
+    [l, r_.max(l), t, b.max(t)]
+}
+
 pub(crate) fn clipped(
     pixels: &mut PixmapMut<'_>,
     bounds: Rectangle,
     clip: Rectangle,
     draw: impl FnOnce(&mut PixmapMut<'_>),
 ) {
-    let b = round_out(bounds);
     let (w, h) = (pixels.width() as usize, pixels.height() as usize);
-    let clamp = |a: f32, len: f32, lo: usize, hi: usize| {
-        [a, a + len].map(|v| v.clamp(lo as f32, hi as f32) as usize)
-    };
-    let [left, right] = clamp(b.x, b.width, 0, w);
-    let [top, bottom] = clamp(b.y, b.height, 0, h);
-    if left >= right || top >= bottom {
-        return draw(pixels);
-    }
-    let [cx0, cx1] = clamp(clip.x, clip.width, left, right);
-    let [cy0, cy1] = clamp(clip.y, clip.height, top, bottom);
-    let (cx1, cy1) = (cx1.max(cx0), cy1.max(cy0));
-    if (left, right, top, bottom) == (cx0, cx1, cy0, cy1) {
+    let [left, right, top, bottom] = clamp_box(round_out(bounds), (0, w), (0, h));
+    let [cx0, cx1, cy0, cy1] = clamp_box(clip, (left, right), (top, bottom));
+    if left >= right || top >= bottom || (left, right, top, bottom) == (cx0, cx1, cy0, cy1) {
         return draw(pixels);
     }
     let strips = || {
@@ -65,11 +65,9 @@ pub(crate) fn clipped(
             .filter(|&(_, a, b)| a < b)
             .map(|(y, a, b)| (y * w + a) * 4..(y * w + b) * 4)
     };
-    let mut saved = Vec::with_capacity(strips().map(|s| s.len()).sum());
+    let mut saved = Vec::new();
     let data = pixels.data_mut();
-    for span in strips() {
-        saved.extend_from_slice(&data[span]);
-    }
+    strips().for_each(|s| saved.extend_from_slice(&data[s]));
     draw(pixels);
     let (mut rest, data) = (&saved[..], pixels.data_mut());
     for span in strips() {
@@ -188,16 +186,22 @@ fn blend_span(span: &mut [u8], px: [u8; 4]) {
     }
 }
 
+fn put_span(span: &mut [u8], px: [u8; 4], opaque: bool) {
+    if opaque {
+        fill_span(span, px);
+    } else if px[3] > 0 {
+        blend_span(span, px);
+    }
+}
+
 pub(crate) fn paint_rect(
     pixels: &mut PixmapMut<'_>,
     area: Rectangle,
     color: tiny_skia::Color,
     blend: bool,
 ) {
-    let width = pixels.width() as usize;
-    let [left, right] = [area.x, area.x + area.width].map(|x| x.clamp(0.0, width as f32) as usize);
-    let [top, bottom] =
-        [area.y, area.y + area.height].map(|y| y.clamp(0.0, pixels.height() as f32) as usize);
+    let (width, height) = (pixels.width() as usize, pixels.height() as usize);
+    let [left, right, top, bottom] = clamp_box(area, (0, width), (0, height));
     let px: [u8; 4] = bytemuck::cast(color.premultiply().to_color_u8());
     if left >= right || top >= bottom || (blend && px[3] == 0) {
         return;
@@ -205,16 +209,12 @@ pub(crate) fn paint_rect(
     let (opaque, l, r, stride) = (!blend || px[3] == 255, left * 4, right * 4, width * 4);
     let data = pixels.data_mut();
     if left == 0 && right == width {
-        (if opaque { fill_span } else { blend_span })(&mut data[top * stride..bottom * stride], px);
+        put_span(&mut data[top * stride..bottom * stride], px, opaque);
     } else if opaque {
         let first = top * stride;
         fill_span(&mut data[first + l..first + r], px);
-        if bottom > top + 1 {
-            let (head, rest) = data.split_at_mut((top + 1) * stride);
-            let src = &head[first + l..first + r];
-            for row in rest.chunks_exact_mut(stride).take(bottom - top - 1) {
-                row[l..r].copy_from_slice(src);
-            }
+        for y in top + 1..bottom {
+            data.copy_within(first + l..first + r, y * stride + l);
         }
     } else {
         for y in top..bottom {
@@ -231,27 +231,29 @@ fn fill_rounded(
     clip: Rectangle,
 ) {
     let px: [u8; 4] = bytemuck::cast(color.premultiply().to_color_u8());
-    let (pw, ph) = (pixels.width() as i32, pixels.height() as i32);
-    let Some((_, cx0, cx1, cy0, cy1)) = (px[3] > 0)
+    let (width, height) = (pixels.width() as usize, pixels.height() as usize);
+    let Some(area) = (px[3] > 0)
         .then(|| round_out(b).intersection(&round_out(clip)))
         .flatten()
-        .and_then(|a| clip_rect(pixels, (0, 0), (pw, ph), 1.0, a))
     else {
         return;
     };
+    let [cx0, cx1, cy0, cy1] = clamp_box(area, (0, width), (0, height));
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return;
+    }
     let (bx0, by0, bx1, by1) = (b.x, b.y, b.x + b.width, b.y + b.height);
-    let axis = |lo: f32, hi: f32, p: i32| {
+    let axis = |lo: f32, hi: f32, p: usize| {
         ((hi - p as f32).min(1.0) - (lo - p as f32).max(0.0)).clamp(0.0, 1.0)
     };
-    let clamp_x = |v: f32, lo: i32| v.clamp(lo as f32, cx1 as f32) as i32;
-    let width = pw as usize;
+    let clamp_x = |v: f32, lo: usize| v.clamp(lo as f32, cx1 as f32) as usize;
     let data = pixels.data_mut().as_chunks_mut::<4>().0;
     for y in cy0..cy1 {
         let hy = axis(by0, by1, y);
         if hy <= 0.0 {
             continue;
         }
-        let row = &mut data[y as usize * width..(y as usize + 1) * width];
+        let row = &mut data[y * width..(y + 1) * width];
         let py = y as f32 + 0.5;
         let corner = |top_r: f32, bot_r: f32| match () {
             _ if py < by0 + top_r => (top_r, by0 + top_r - py),
@@ -263,12 +265,7 @@ fn fill_rounded(
         let r_start = clamp_x((bx1 - rr + 0.5).floor().min(bx1.floor()), l_end);
         if l_end < r_start {
             let c = scale_alpha(px, hy);
-            let span = bytemuck::cast_slice_mut(&mut row[l_end as usize..r_start as usize]);
-            if c[3] == 255 {
-                fill_span(span, c);
-            } else if c[3] > 0 {
-                blend_span(span, c);
-            }
+            put_span(bytemuck::cast_slice_mut(&mut row[l_end..r_start]), c, c[3] == 255);
         }
         for (xs, cx, sign, r, dy) in [
             (cx0..l_end, bx0 + lr, -1.0, lr, dy_l),
@@ -284,7 +281,7 @@ fn fill_rounded(
                     box_cov
                 };
                 if cov > 0.0 {
-                    blend_over(&mut row[x as usize], scale_alpha(px, cov), 256);
+                    blend_over(&mut row[x], scale_alpha(px, cov), 256);
                 }
             }
         }
@@ -298,89 +295,75 @@ pub(crate) fn rounded(
     clip: Rectangle,
     draw: impl FnOnce(&mut PixmapMut<'_>),
 ) {
-    if [tl, tr, br, bl].iter().all(|&r| r <= 0.0) {
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    let [cx0, cx1, cy0, cy1] = clamp_box(round_out(clip), (0, w), (0, h));
+    if [tl, tr, br, bl].iter().all(|&r| r <= 0.0) || cx0 >= cx1 || cy0 >= cy1 {
         return draw(pixels);
     }
-    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
-    let Some((_, cx0, cx1, cy0, cy1)) = clip_rect(pixels, (0, 0), (w, h), 1.0, round_out(clip))
-    else {
-        return draw(pixels);
-    };
-    let [cx0, cx1, cy0, cy1] = [cx0, cx1, cy0, cy1].map(i64::from);
-    let (left, top) = (bounds.x as i32 as i64, bounds.y as i32 as i64);
-    let right = ((bounds.x + bounds.width) as i32).saturating_sub(1) as i64;
-    let bottom = ((bounds.y + bounds.height) as i32).saturating_sub(1) as i64;
+    let ([cx0, cx1, cy0, cy1], (left, top)) =
+        ([cx0, cx1, cy0, cy1].map(|v| v as i32), (bounds.x as i32, bounds.y as i32));
+    let right = ((bounds.x + bounds.width) as i32).saturating_sub(1);
+    let bottom = ((bounds.y + bounds.height) as i32).saturating_sub(1);
     thread_local! {
         static SAVED: RefCell<Vec<(usize, f32, [u8; 4])>> = const { RefCell::new(Vec::new()) };
     }
-    let mut old = SAVED.with_borrow_mut(std::mem::take);
-    old.clear();
-    let data = pixels.data_mut().as_chunks_mut::<4>().0;
-    for (r, ox, oy, dx, dy) in [
-        (tl, left, top, 1, 1),
-        (tr, right, top, -1, 1),
-        (br, right, bottom, -1, -1),
-        (bl, left, bottom, 1, -1),
-    ] {
-        let side = (r.max(0.0).ceil() as i32) as i64;
-        let span = |o: i64, d: i64, c0: i64, c1: i64| {
+    SAVED.with_borrow_mut(|old| {
+        old.clear();
+        let data = pixels.data_mut().as_chunks_mut::<4>().0;
+        let span = |o: i32, d: i32, c0: i32, c1: i32, side: i32| {
             let (lo, hi) = if d > 0 {
-                (c0 - o, c1 - o)
+                (c0.saturating_sub(o), c1.saturating_sub(o))
             } else {
-                (o - c1 + 1, o - c0 + 1)
+                (o.saturating_sub(c1) + 1, o.saturating_sub(c0) + 1)
             };
             lo.clamp(0, side)..hi.clamp(0, side)
         };
-        let xs = span(ox, dx, cx0, cx1);
-        for j in span(oy, dy, cy0, cy1) {
-            let b2 = (r - j as f32 - 0.5).powi(2);
-            let row = (oy + dy * j) * i64::from(w);
-            for i in xs.clone() {
-                let a = r - i as f32 - 0.5;
-                let cov = circle_cov(a * a + b2, r);
-                if cov >= 1.0 {
-                    if a >= 0.5 {
-                        break;
+        for (r, ox, oy, dx, dy) in [
+            (tl, left, top, 1, 1),
+            (tr, right, top, -1, 1),
+            (br, right, bottom, -1, -1),
+            (bl, left, bottom, 1, -1),
+        ] {
+            let side = r.max(0.0).ceil() as i32;
+            let xs = span(ox, dx, cx0, cx1, side);
+            for j in span(oy, dy, cy0, cy1, side) {
+                let (b2, row) = ((r - j as f32 - 0.5).powi(2), (oy + dy * j) as usize * w);
+                for i in xs.clone() {
+                    let a = r - i as f32 - 0.5;
+                    let cov = circle_cov(a * a + b2, r);
+                    if cov >= 1.0 {
+                        if a >= 0.5 {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
+                    let at = row + (ox + dx * i) as usize;
+                    old.push((at, cov, data[at]));
                 }
-                let at = (row + ox + dx * i) as usize;
-                old.push((at, cov, data[at]));
             }
         }
-    }
-    draw(pixels);
-    let data = pixels.data_mut().as_chunks_mut::<4>().0;
-    for &(at, cov, saved) in &old {
-        if cov == 0.0 {
-            data[at] = saved;
-            continue;
+        draw(pixels);
+        let data = pixels.data_mut().as_chunks_mut::<4>().0;
+        for &(at, cov, saved) in old.iter() {
+            data[at] = if cov == 0.0 {
+                saved
+            } else {
+                std::array::from_fn(|k| {
+                    (f32::from(saved[k]) * (1.0 - cov) + f32::from(data[at][k]) * cov).round() as u8
+                })
+            };
         }
-        data[at] = std::array::from_fn(|k| {
-            (f32::from(saved[k]) * (1.0 - cov) + f32::from(data[at][k]) * cov).round() as u8
-        });
-    }
-    old.clear();
-    if old.capacity() <= 4096 {
-        SAVED.with_borrow_mut(|slot| {
-            if slot.capacity() < old.capacity() {
-                *slot = old
-            }
-        });
-    }
+        if old.capacity() > 4096 {
+            *old = Vec::new();
+        }
+    });
 }
 
 pub(crate) fn covers(quad: &Quad, bg: &Background, scale: Transformation, area: Rectangle) -> bool {
-    let r = <[f32; 4]>::from(quad.border.radius)
-        .into_iter()
-        .map(non_neg)
-        .fold(0.0, f32::max);
+    let r = <[f32; 4]>::from(quad.border.radius).into_iter().map(non_neg).fold(0.0, f32::max);
     let (b, c) = (quad.bounds * scale, r * scale.scale_factor());
     let inner = |x, y| {
-        Rectangle::new(
-            (b.x + x + 1.0, b.y + y + 1.0).into(),
-            (b.width - 2.0 * x - 2.0, b.height - 2.0 * y - 2.0).into(),
-        )
+        Rectangle::new((b.x + x + 1.0, b.y + y + 1.0).into(), (b.width - 2.0 * x - 2.0, b.height - 2.0 * y - 2.0).into())
     };
     matches!(bg, Background::Color(col) if col.a >= 1.0 && col.a.is_finite())
         && (area.is_within(&inner(c, 0.0)) || area.is_within(&inner(0.0, c)))
@@ -393,16 +376,10 @@ pub(crate) fn draw_quad(
     pixels: &mut PixmapMut<'_>,
     clip: Rectangle,
 ) {
-    let ok = |r: Rectangle| {
-        [r.x, r.y, r.width, r.height]
-            .into_iter()
-            .all(f32::is_finite)
-    };
-    let b = quad.bounds;
-    let phys = b * scale;
-    if !ok(b)
+    let (b, phys) = (quad.bounds, quad.bounds * scale);
+    if !finite_rect(b)
         || !(b.width > 0.0 && b.height > 0.0)
-        || !ok(phys)
+        || !finite_rect(phys)
         || !phys.expand(1.0).intersects(&clip)
     {
         return;
@@ -417,9 +394,9 @@ pub(crate) fn draw_quad(
     let radii = <[f32; 4]>::from(quad.border.radius).map(non_neg);
     let corners = radii.map(|r| r.min(limit));
     let s = scale.scale_factor();
-    if let Background::Color(color) = background {
+    if let Background::Color(color) = *background {
         if !clear {
-            let color = into_color(*color);
+            let color = into_color(color);
             if corners == [0.0; 4] && phys == round(phys) {
                 if let Some(area) = phys.intersection(&clip) {
                     paint_rect(pixels, area, color, true);
@@ -434,39 +411,30 @@ pub(crate) fn draw_quad(
         }
     }
     let tf = into_transform(scale);
-    let paint = |shader| Paint {
-        shader,
-        ..Default::default()
-    };
-    clipped(pixels, phys.expand(1.0), clip, |pixels| {
+    let paint = |shader| Paint { shader, ..Default::default() };
+    clipped(pixels, phys.expand(1.0), clip, |p| {
         if let Background::Gradient(Gradient::Linear(g)) = background {
             let (from, to) = g.angle.to_distance(&b);
-            let [from, to] = [from, to].map(|p| Point::from_xy(p.x, p.y));
+            let [from, to] = [from, to].map(|pt| Point::from_xy(pt.x, pt.y));
             let stops = g
                 .stops
                 .iter()
                 .flatten()
                 .map(|s| GradientStop::new(non_neg(s.offset).min(1.0), into_color(s.color)))
                 .collect();
-            if let Some(sh) =
-                LinearGradient::new(from, to, stops, SpreadMode::Pad, Transform::identity())
+            if let Some(sh) = LinearGradient::new(from, to, stops, SpreadMode::Pad, Transform::identity())
                 && let Some(path) = rounded_rectangle(b, corners)
             {
-                pixels.fill_path(&path, &paint(sh), FillRule::EvenOdd, tf, None);
+                p.fill_path(&path, &paint(sh), FillRule::EvenOdd, tf, None);
             }
         }
         if border > 0.0 {
             let bounds = b.shrink(border / 2.0);
             let lim = (bounds.width.min(bounds.height) / 2.0).max(0.0);
-            if let Some(path) =
-                rounded_rectangle(bounds, radii.map(|r| (r - border / 2.0).clamp(0.0, lim)))
-            {
-                let stroke = Stroke {
-                    width: border,
-                    ..Default::default()
-                };
-                let paint = paint(Shader::SolidColor(into_color(quad.border.color)));
-                pixels.stroke_path(&path, &paint, &stroke, tf, None);
+            let br = radii.map(|r| (r - border / 2.0).clamp(0.0, lim));
+            if let Some(path) = rounded_rectangle(bounds, br) {
+                let stroke = Stroke { width: border, ..Default::default() };
+                p.stroke_path(&path, &paint(Shader::SolidColor(into_color(quad.border.color))), &stroke, tf, None);
             }
         }
     });
@@ -507,14 +475,7 @@ pub(crate) fn rounded_rectangle(b: Rectangle, [tl, tr, br, bl]: [f32; 4]) -> Opt
         path.line_to(cx - dx * r, cy - dy * r);
         if r > 0.0 {
             let n = r * 0.447_715_2;
-            path.cubic_to(
-                cx - dx * n,
-                cy - dy * n,
-                cx - dy * n,
-                cy + dx * n,
-                cx - dy * r,
-                cy + dx * r,
-            );
+            path.cubic_to(cx - dx * n, cy - dy * n, cx - dy * n, cy + dx * n, cx - dy * r, cy + dx * r);
         }
     }
     path.close();

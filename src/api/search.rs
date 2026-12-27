@@ -142,8 +142,7 @@ impl Index {
             let row_bytes = &bytes[start..end];
             let other = |(i, f): (usize, &Finder<'_>)| i == anchor || f.find(row_bytes).is_some();
             let r = if let Some(rest) = row_bytes.strip_prefix(query.as_bytes()) {
-                let r = u8::from(!(rest.is_empty() || rest[0] == b'\n'));
-                if r <= cap { r } else { return }
+                u8::from(!(rest.is_empty() || rest[0] == b'\n'))
             } else if cap < 2 || (multi && !finders.iter().enumerate().all(other)) {
                 return;
             } else {
@@ -151,18 +150,16 @@ impl Index {
                 let name = &row_bytes[..nl];
                 let in_name = !multi && found + anchor_len <= start + nl;
                 match () {
-                    _ if !multi && found >= start + nl && cap == 5 => 5,
-                    _ if !multi && found >= start + nl => return,
+                    _ if !multi && found >= start + nl => 5,
                     _ if starts_a_word(&qf, name) => 2,
-                    _ if cap < 3 => return,
-                    _ if multi && finders.iter().all(|f| starts_a_word(f, name)) => 3,
-                    _ if cap < 4 => return,
-                    _ if in_name || qf.find(name).is_some() => 4,
-                    _ if cap == 5 => 5,
-                    _ => return,
+                    _ if cap >= 3 && multi && finders.iter().all(|f| starts_a_word(f, name)) => 3,
+                    _ if cap >= 4 && (in_name || qf.find(name).is_some()) => 4,
+                    _ => 5,
                 }
             };
-            push_hit(&mut hits, limit, (r, Reverse(p), row));
+            if r <= cap {
+                push_hit(&mut hits, limit, (r, Reverse(p), row));
+            }
         });
         let hits = hits.into_sorted_vec();
         hits.into_iter().map(|(_, _, i)| rows[i].clone()).collect()
@@ -177,15 +174,11 @@ pub(crate) fn latin(c: char) -> Option<&'static str> {
 fn append_folded(out: &mut String, s: &str) {
     let start = out.len();
     if s.is_ascii() {
-        let mut space = false;
         for &b in s.as_bytes() {
             if b.is_ascii_alphanumeric() {
-                if std::mem::take(&mut space) {
-                    out.push(' ');
-                }
                 out.push(b.to_ascii_lowercase() as char);
-            } else if matches!(b, b' ' | 0x09..=0x0d) && out.len() > start {
-                space = true;
+            } else if matches!(b, b' ' | 0x09..=0x0d) && out.len() > start && !out.ends_with(' ') {
+                out.push(' ');
             }
         }
     } else {

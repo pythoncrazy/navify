@@ -168,11 +168,10 @@ impl Output {
             U16 => build_stream::<u16>(&device, config, s, e, samples),
             _ => unreachable!(),
         }?;
-        let running = false;
         Ok(Output {
             stream,
             ring,
-            running,
+            running: false,
             rates,
         })
     }
