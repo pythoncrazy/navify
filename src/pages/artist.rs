@@ -228,7 +228,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
             };
             let card = stack![card, rise(app.playing && app.source.page == route, play)];
             let card = mouse_area(card).on_right_press(with(App::library_menu, route.clone()));
-            let card = container(wrap(card, Mode::Warm(route))).padding([0.0, PAD - 12.0]);
+            let card = container(warm(app, card, route)).padding([0.0, PAD - 12.0]);
             down![8; heading(app, "Latest release", None), card].width(Fill)
         });
         let pop_w = (width + PAD + right - latest_w).max(0.0);

@@ -96,9 +96,8 @@ impl Child<'_> {
     fn send(&mut self, event: &Event, at: Cursor, shell: &mut Shell, glide: bool) -> bool {
         let mut messages = Vec::new();
         let mut inner = Shell::new(&mut messages);
-        self.0.update(
-            self.1, event, self.2, at, self.3, self.4, &mut inner, self.5,
-        );
+        let (w, t, l) = (&mut *self.0, &mut *self.1, self.2);
+        w.update(t, event, l, at, self.3, self.4, &mut inner, self.5);
         let captured = inner.is_event_captured();
         if !glide {
             if captured {
@@ -157,10 +156,9 @@ impl Glide {
         if let Event::Mouse(CursorMoved { position: p }) = &event {
             CURSOR.store(bits(p.x, p.y), Relaxed);
         }
-        let is_mouse = matches!(event, Event::Mouse(_))
-            && at.position().is_some()
-            && CURSOR.load(Relaxed) != u64::MAX;
-        let cursor = either(is_mouse, Cursor::Available(crate::app::cursor().into()), at);
+        let ok = matches!(event, Event::Mouse(_)) && at.position().is_some();
+        let saved = ok && CURSOR.load(Relaxed) != u64::MAX;
+        let cursor = either(saved, Cursor::Available(crate::app::cursor().into()), at);
         match &mut event {
             Event::Mouse(ButtonPressed(button)) => {
                 self.stop();
@@ -214,19 +212,16 @@ impl Glide {
                     let dy = y * NOTCH;
                     if !self.smooth {
                         child.wheel(dy, cursor, shell, false);
-                        return;
-                    }
-                    if self.rest * y < 0.0 {
-                        self.stop();
-                    }
-                    (self.pointer, self.rest) = (at, self.rest + dy);
-                    if self.stepped.is_some() {
-                        return shell.capture_event();
-                    }
-                    let step = self.rest * 0.35;
-                    (self.rest, self.stepped) = (self.rest - step, Some(Instant::now()));
-                    if !child.wheel(step, Cursor::Available(at), shell, false) {
-                        self.stop();
+                    } else if self.stepped.is_some() {
+                        self.rest = either(self.rest * y < 0.0, 0.0, self.rest) + dy;
+                        self.pointer = at;
+                        shell.capture_event();
+                    } else {
+                        (self.pointer, self.rest, self.stepped) =
+                            (at, dy * 0.65, Some(Instant::now()));
+                        if !child.wheel(dy * 0.35, Cursor::Available(at), shell, false) {
+                            self.stop();
+                        }
                     }
                     return;
                 }
@@ -406,7 +401,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                         let [r, g, b, a] = [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
                             .map(|(x, y)| x + (y - x) * p);
                         let y = edge(n);
-                        let pad = either(opaque && n + 1.0 < count, 1.0, 0.0);
+                        let pad = f32::from(opaque && n + 1.0 < count);
                         let h = (edge(n + 1.0) - y + pad).min(bottom - y);
                         let rect = Rectangle::new(Point::new(area.x, y), Size::new(area.width, h));
                         let c = Color::from_rgba(r, g, b, a);
@@ -578,8 +573,7 @@ impl Widget<Message, Theme, Renderer> for Wrap<'_> {
                 }
             }
             (Mode::Scrub(..), Some(State::Scrub(was)), _) => {
-                let hovered = cursor.position_over(bounds);
-                if std::mem::replace(was, hovered) != hovered {
+                if std::mem::replace(was, cursor.position_over(bounds)) != *was {
                     shell.request_redraw();
                 }
             }

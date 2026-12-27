@@ -88,20 +88,20 @@ pub(super) fn genre<'a>(app: &'a App, name: &'a str) -> El<'a> {
 
 pub(super) fn folders(app: &App) -> El<'_> {
     let (width, row_height) = (app.main_w() - 2.0 * PAD, app.row_h());
-    let line = |glyph: char, name, url, open: Message, warm: String| -> El<'_> {
+    let line = |glyph: char, name, url, open: Message, warm_route: String| -> El<'_> {
         let is_current = |s: &Song| !str::is_empty(url) && *s.url == *url;
         let glyph = container(icon(glyph, 20.0).color(SUB).center()).center(row_height - 16.0);
         let glyph = glyph.style(fill(ELEVATED, 4.0)).into();
         let color = either(app.current_song().is_some_and(is_current), ACCENT, TEXT);
         let content = media(glyph, name, url, width - 80.0, color);
         let line = press(content, [8, 16], theme::track(), open);
-        wrap(line.width(Fill).height(row_height), Mode::Warm(warm))
+        warm(app, line.width(Fill).height(row_height), warm_route)
     };
     let folder_line = |name, id: &str| {
         let route = either(id.is_empty(), String::new(), format!("folder:{id}"));
         let fresh = app.pages.cache.get(&route).is_some_and(|c| c.is_fresh());
-        let warm = either(fresh, String::new(), route);
-        line(icon::FOLDER, name, "", go("folder", id), warm)
+        let route = either(fresh, String::new(), route);
+        line(icon::FOLDER, name, "", go("folder", id), route)
     };
     let key = app.route.as_str();
     let artists = app.data::<Vec<Artist>>(key).map_or(&[][..], |a| a);

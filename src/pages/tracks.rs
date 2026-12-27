@@ -95,15 +95,14 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
     };
     let plain = |l| txt(l, 14.0).font(theme::figtree(Normal));
     let label = |l, w: f32, pl, nd| (w > 0.0).then(|| container(col(plain(l), pl, nd)).width(w));
+    let compact = app.row_h() < COMPACT_ROW;
     let half = (cw / 2.0 - 8.0).max(0.0);
-    let title = match app.row_h() < COMPACT_ROW {
-        true => row![
-            label("Title", half, 1, ("name", false)),
-            label("Artist", half, 2, ("artist", false)),
-        ]
-        .spacing(16),
-        false => row![label("Title", cw, 1, ("name", false))],
-    };
+    let artist = compact.then(|| label("Artist", half, 2, ("artist", false)));
+    let title = row![
+        label("Title", either(compact, half, cw), 1, ("name", false)),
+        artist.flatten(),
+    ]
+    .spacing(16);
     let clock = (!hidden).then(|| col(icon(icon::CLOCK, 16.0), 6, ("", false)));
     let clock = container(clock).align_right(either(hidden, 44.0, 56.0 + lw));
     let number = container(sub("#", 16.0)).center_x(nw + 6.0);
@@ -166,8 +165,7 @@ pub fn track<'a>(
     let tag = format!("{key}#{row}");
     let (is_popular, is_album) = (key.starts_with("artist:"), key.starts_with("album:"));
     let is_compact = app.row_h() < COMPACT_ROW;
-    let dragging = app.is_dragging_tracks();
-    let over = hovered(app, &tag);
+    let (dragging, over) = (app.is_dragging_tracks(), hovered(app, &tag));
     let hot = !dragging && (over || app.menu.as_ref().is_some_and(|menu| menu.row == tag));
     let selected = app.selection.is_in(key) && app.selection.rows.contains(&row);
     let is_row = |(songs, ..): (Rows<Song>, _, _)| app.queue.is_row(&songs, row);
@@ -181,10 +179,8 @@ pub fn track<'a>(
         let glyph = icon(play_icon(app, current), 14.0).center();
         btn(glyph, toggle).width(nw).into()
     } else {
-        let glyph = match current && app.playing {
-            true => icon(icon::EQ, 16.0),
-            false => sub(either(has_num, song.track as usize, shown), 16.0),
-        };
+        let num = sub(either(has_num, song.track as usize, shown), 16.0);
+        let glyph = either(current && app.playing, icon(icon::EQ, 16.0), num);
         let glyph = glyph.color(either(current, ACCENT, SUB));
         glyph.width(nw).center().into()
     };

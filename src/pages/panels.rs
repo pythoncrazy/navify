@@ -63,20 +63,17 @@ pub fn now_playing(app: &App) -> El<'_> {
         let face = app.artist_cover(id);
         let photo = app.image(&format!("w:{face}"), app.bucket(width));
         let around = Padding::new(16.0).top(either(photo.is_some(), 16.0, 0.0));
-        let (top, face): (El, _) = match photo {
-            Some(handle) => {
-                let photo = wide_photo(handle, width * 0.6, border::top(8));
-                let shade = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
-                let top = stack![
-                    photo.content_fit(ContentFit::Cover),
-                    head.width(Fill).style(shade)
-                ];
-                (top.into(), None)
-            }
-            None => (
-                head.into(),
-                Some(container(cover(app, face, 80.0, true)).padding(padding::bottom(8))),
-            ),
+        let (top, face): (El, _) = if let Some(handle) = photo {
+            let photo = wide_photo(handle, width * 0.6, border::top(8));
+            let shade = fill(theme::gradient(PI, BG.scale_alpha(0.5), CLEAR), 0.0);
+            let top = stack![
+                photo.content_fit(ContentFit::Cover),
+                head.width(Fill).style(shade)
+            ];
+            (top.into(), None)
+        } else {
+            let face = container(cover(app, face, 80.0, true)).padding(padding::bottom(8));
+            (head.into(), Some(face))
         };
         let artist = app.find_artist(id);
         let counts = artist.map(|a| column(artist_counts(a).map(|c| sub(c, 16.0).into())));

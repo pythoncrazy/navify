@@ -139,7 +139,7 @@ fn lib_item<'a>(
             .width(Fill)
             .into()
     };
-    let item = mouse_area(item).on_right_press(with(App::library_menu, route));
+    let item = mouse_area(item).on_right_press(with(App::library_menu, route.clone()));
     let item = match dragging {
         true => {
             let cursor = either(drop_target, Interaction::Grabbing, Interaction::NotAllowed);
@@ -147,7 +147,7 @@ fn lib_item<'a>(
         }
         false => item,
     };
-    let item = track_hover(item, tag);
+    let item = warm(app, track_hover(item, tag), route);
     match tip_line.filter(|_| !dragging) {
         Some(line) => {
             let head = ell(title, 280.0, 14.0, Bold).color(color);
@@ -157,7 +157,7 @@ fn lib_item<'a>(
             let card = container(down![2; head, sub]).padding([6, 10]);
             tip_card(item, card.style(fill(MENU, 4.0)), Right)
         }
-        None => item.into(),
+        None => item,
     }
 }
 

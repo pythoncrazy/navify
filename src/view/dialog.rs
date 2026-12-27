@@ -58,6 +58,7 @@ fn quick_search(app: &App) -> El<'_> {
     let (rows, at) = pages::quick(app);
     let chosen = rows.get(at).map(|f| (f.open.clone(), f.play.clone()));
     let pick = |(o, p)| either(pressed_mods().shift(), p, o);
+    let run = |msg: Message| task(move |a| close_and(a, Some(msg.clone())));
     let submit = task(move |a| close_and(a, chosen.clone().map(pick)));
     let style = |theme: &_, status| {
         let mut style = theme::input([TEXT; 2], [CLEAR; 2], [0.0; 2], 24.0)(theme, status);
@@ -78,14 +79,11 @@ fn quick_search(app: &App) -> El<'_> {
         right_center(container(button).padding(padding::right(14)))
     });
     let field = stack![field, clear];
-    let hint = |keys: &[&str], label: &'static str| {
-        let keys = row(keys.iter().map(|k| keycaps(k, 12.0, SUB).into())).spacing(4);
-        across![4; keys, txt(label, 12.0).color(SUB)]
-    };
+    let hint = |keys, label| across![4; keycaps(keys, 12.0, SUB), txt(label, 12.0).color(SUB)];
     let hints = row![
-        hint(&["\u{2191}", "\u{2193}"], "Navigate"),
-        container(hint(&["Enter"], "Open")).center_x(Fill),
-        hint(&["Shift", "Enter"], "Play"),
+        hint("\u{2191}+\u{2193}", "Navigate"),
+        container(hint("Enter", "Open")).center_x(Fill),
+        hint("Shift+Enter", "Play"),
     ];
     let text = find.trim();
     let key = format!("search:{text}");
@@ -112,18 +110,16 @@ fn quick_search(app: &App) -> El<'_> {
         let name = ell(found.name, room, 16.0, Medium).color(either(found.live, ACCENT, TEXT));
         let by = (!found.by.is_empty()).then(|| ell(found.by, room, 14.0, Normal).color(SUB));
         let kind = ["Artist", "Album", "Track", "Playlist"][found.kind];
-        let over = hot.then(|| {
-            let play = task(move |a| close_and(a, Some(found.play.clone())));
-            (found.live && app.playing, play)
-        });
+        let over = hot.then(|| (found.live && app.playing, run(found.play)));
         let art = cover(app, found.cover, 40.0, is_artist);
         let art = cover_play(art, 40.0, is_artist, over);
         let line = across![16; art, down![0; name, by].width(Fill), tag(txt(kind, 14.0), [4, 8])];
         let row = container(line.height(Fill)).padding([0, 17]);
         let row = row.width(row_w).height(QUICK_ROW);
-        let open = task(move |a| close_and(a, Some(found.open.clone())));
         let row = hot_row(tag_id, either(n == at || hot, 0.1, 0.0), row);
-        row.on_press(open).interaction(Interaction::Pointer).into()
+        row.on_press(run(found.open))
+            .interaction(Interaction::Pointer)
+            .into()
     });
     let list = column(rows.chain(bones).chain(none)).width((width - 16.0).max(1.0));
     let list = scroll(list.padding(padding::bottom(8))).id(QUICK_LIST);
@@ -324,8 +320,9 @@ fn edit_playlist<'a>(app: &'a App, id: &str) -> El<'a> {
         let args = (id.into(), name.into(), editor.text().trim().into(), public);
         with(App::edit_info, args)
     });
-    let none = save.is_none();
-    let error = none.then(|| txt("Enter a name.", 12.0).color(theme::ERR));
+    let error = save
+        .is_none()
+        .then(|| txt("Enter a name.", 12.0).color(theme::ERR));
     let style = theme::input([theme::MENU_HOVER; 2], [GREY; 2], [0.0, 1.0], 4.0);
     let name = text_input("Add a name", &app.form.name).id(LAYER).size(14);
     let name = name.line_height(theme::line_height(18.0));
