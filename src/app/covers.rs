@@ -451,7 +451,7 @@ impl App {
         let visible = self.covers.visible.clone();
         let read_vis = visible.clone();
         let read = move |s: Session| async move {
-            let (files, mut skipped, mut missing, mut asked, s) = off(move || {
+            let (mut covers, slow, mut skipped, mut missing, mut asked, s) = off(move || {
                 let asked: HashMap<CoverId, bool> = wanted.iter().cloned().collect();
                 let (mut files, mut skipped, mut missing) = (Vec::new(), Vec::new(), Vec::new());
                 for ((id, size), shown) in wanted {
@@ -466,20 +466,39 @@ impl App {
                     let found = file.as_ref().map_or(0, |f| f.0);
                     let small = size == SIZES[0] && found == crate::api::THUMB;
                     let store = either(small, found, found.min(size));
-                    files.extend(file.map(|(_, raw)| ((id.clone(), store), raw.into())));
+                    files.extend(file.map(|(_, raw)| ((id.clone(), store), Bytes::from(raw))));
                     if found < size {
                         missing.push(((id, size), shown));
                     }
                 }
-                (files, skipped, missing, asked, s)
+                let (mut covers, mut slow) = (Vec::new(), Vec::new());
+                if !files.is_empty() {
+                    let file = s.cover_file("", 0).with_file_name("colors");
+                    let map = colors(&file);
+                    let known: Vec<_> = files
+                        .iter()
+                        .map(|((id, _), _)| map.1.get(id).copied())
+                        .collect();
+                    drop(map);
+                    for ((key, raw), color) in files.into_iter().zip(known) {
+                        match fast_decode(&raw, &key.0, key.1, color) {
+                            Some(decoded) => covers.push((key, Ok(decoded))),
+                            None => slow.push((key, raw)),
+                        }
+                    }
+                }
+                (covers, slow, skipped, missing, asked, s)
             })
             .await;
-            let jobs = files.into_iter().map(|i| decode_one(s.clone(), i));
-            let mut covers: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
-            for (k, _) in covers.extract_if(.., |c| c.1.is_err()) {
-                let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
-                let hit = asked.remove_entry(&k);
-                missing.extend(hit.or_else(|| asked.remove_entry(&small?)));
+            if !slow.is_empty() {
+                let jobs = slow.into_iter().map(|i| decode_one(s.clone(), i));
+                let mut decoded: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
+                for (k, _) in decoded.extract_if(.., |c| c.1.is_err()) {
+                    let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
+                    let hit = asked.remove_entry(&k);
+                    missing.extend(hit.or_else(|| asked.remove_entry(&small?)));
+                }
+                covers.append(&mut decoded);
             }
             covers.append(&mut skipped);
             (covers, missing)

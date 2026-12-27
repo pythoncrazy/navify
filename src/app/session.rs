@@ -126,8 +126,16 @@ impl App {
     }
 
     pub(super) fn open_session(&mut self) -> Effect {
-        let index = self.load_index();
         self.history = History::new("home");
+        let warm = self.pages.cache.contains_key("home") && self.pages.cache.contains_key("lib");
+        if let Some(s) = self.session.as_ref().filter(|_| warm) {
+            let sync = reply(s.guard(), |a| {
+                let index = a.load_index();
+                batch![a.request_all(a.page_keys()), a.restore(), index]
+            });
+            return Some(later(0.09, sync));
+        }
+        let index = self.load_index();
         batch![self.show(), self.restore(), index]
     }
 

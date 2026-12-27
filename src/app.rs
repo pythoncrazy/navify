@@ -343,6 +343,8 @@ impl App {
                         return;
                     };
                     p.set_device(&a.cfg.settings.device);
+                    p.set_volume(either(a.muted, 0.0, a.cfg.settings.volume));
+                    p.set_crossfade(a.cfg.settings.crossfade_secs);
                     a.player = Some(p);
                     if a.loaded {
                         if let Some(song) = a.current_song().cloned() {
