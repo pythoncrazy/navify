@@ -142,13 +142,33 @@ impl crate::graphics::Compositor for Compositor {
                 s.frames.clear();
             }
         }
-        let Some(window) = &mut s.window else {
+        if s.window.is_none() {
             return s.fail(SurfaceError::Lost);
-        };
+        }
         if s.size != size {
             s.frames.clear();
             return Err(SurfaceError::Outdated);
         }
+        let scale = viewport.scale_factor();
+        let bounds = Rectangle::with_size(viewport.logical_size());
+        let whole = Rectangle::with_size(Size::new(size.0 as f32, size.1 as f32));
+        let cur = renderer.layers();
+        let frame_dmg = |frames: &VecDeque<(Color, f32, Arc<[Layer]>)>, n: usize| {
+            let old = frames
+                .get(n)
+                .filter(|(c, sc, _)| *c == bg && *sc == scale)
+                .map(|(.., ls)| ls);
+            let dmg = old.map_or_else(|| vec![(bounds, cur.len())], |o| Layer::changes(o, cur));
+            let dmg = dmg
+                .into_iter()
+                .filter_map(|(a, above)| Layer::hidden(round_out(a * scale), &cur[above..], scale));
+            (old.cloned(), damage::group(dmg.collect(), whole))
+        };
+        let shown_dmg = (!s.x11).then(|| frame_dmg(&s.frames, 0));
+        if s.wayland && shown_dmg.as_ref().is_some_and(|(_, d)| d.is_empty()) {
+            return Ok(());
+        }
+        let window = s.window.as_mut().expect("window checked");
         let Ok(mut buffer) = window.buffer_mut() else {
             return s.fail(SurfaceError::Lost);
         };
@@ -160,32 +180,18 @@ impl crate::graphics::Compositor for Compositor {
         let age = buffer.age();
         s.max_age = s.max_age.max(age);
         s.frames.truncate(s.max_age as usize);
-        let scale = viewport.scale_factor();
-        let bounds = Rectangle::with_size(viewport.logical_size());
-        let whole = Rectangle::with_size(Size::new(size.0 as f32, size.1 as f32));
-        let cur = renderer.layers();
-        let frame_dmg = |n: usize| {
-            let old = s
-                .frames
-                .get(n)
-                .filter(|(c, sc, _)| *c == bg && *sc == scale)
-                .map(|(.., ls)| ls);
-            let dmg = old.map_or_else(|| vec![(bounds, cur.len())], |o| Layer::changes(o, cur));
-            let dmg = dmg
-                .into_iter()
-                .filter_map(|(a, above)| Layer::hidden(round_out(a * scale), &cur[above..], scale));
-            (old, damage::group(dmg.collect(), whole))
+        let rects = shown_dmg
+            .as_ref()
+            .and_then(|(_, dmg)| damage_rects(dmg, phys));
+        let (last, draw_dmg) = match (age, shown_dmg) {
+            (1, Some(shown)) => shown,
+            _ => frame_dmg(
+                &s.frames,
+                age.checked_sub(1).map_or(usize::MAX, usize::from),
+            ),
         };
-        let (last, draw_dmg) = frame_dmg(age.checked_sub(1).map_or(usize::MAX, usize::from));
-        let rects = (!s.x11)
-            .then(|| {
-                let prev = (age != 1).then(|| frame_dmg(0).1);
-                damage_rects(prev.as_deref().unwrap_or(&draw_dmg), phys)
-            })
-            .flatten();
         let layers = last
             .filter(|_| draw_dmg.is_empty())
-            .cloned()
             .unwrap_or_else(|| Arc::from(cur));
         if !draw_dmg.is_empty() {
             let bytes = bytemuck::cast_slice_mut(&mut buffer);
