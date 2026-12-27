@@ -36,6 +36,7 @@ struct State {
     seeked: bool,
     stopped: bool,
     stop: bool,
+    failed: bool,
 }
 
 fn clone_map(m: &PropMap) -> PropMap {
@@ -69,13 +70,6 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 impl MediaControls {
     pub fn spawn(_hwnd: isize, tx: Tx) -> Result<Self, String> {
-        let mut ch = Channel::get_private(BusType::Session).map_err(err)?;
-        ch.set_watch_enabled(true);
-        let conn = Connection::from(ch);
-        let claim = |name: &str| conn.request_name(name, false, true, true).map_err(err);
-        if claim(BUS_NAME)? != PrimaryOwner {
-            claim(&format!("{BUS_NAME}.instance{}", std::process::id()))?;
-        }
         let (wake, woken) = UnixStream::pair().map_err(err)?;
         for s in [&wake, &woken] {
             s.set_nonblocking(true).map_err(err)?;
@@ -90,11 +84,40 @@ impl MediaControls {
             seeked: false,
             stopped: false,
             stop: false,
+            failed: false,
         }));
         let shared = state.clone();
         let thread = std::thread::Builder::new()
             .name("mpris".into())
-            .spawn(move || run_service(&conn, &shared, woken))
+            .spawn(move || {
+                let connect = || -> Result<Connection, String> {
+                    let mut ch = Channel::get_private(BusType::Session).map_err(err)?;
+                    ch.set_watch_enabled(true);
+                    let conn = Connection::from(ch);
+                    let claim =
+                        |name: &str| conn.request_name(name, false, true, true).map_err(err);
+                    if claim(BUS_NAME)? != PrimaryOwner {
+                        claim(&format!("{BUS_NAME}.instance{}", std::process::id()))?;
+                    }
+                    Ok(conn)
+                };
+                match connect() {
+                    Ok(conn) if !lock(&shared).stop => run_service(&conn, &shared, woken),
+                    Ok(_) => None,
+                    Err(e) => {
+                        let mut s = lock(&shared);
+                        s.failed = true;
+                        let tx = s.tx.clone();
+                        drop(s);
+                        let note = format!("Media controls are not available. {e}");
+                        drop(tx.send(task(move |a| {
+                            a.clear_media();
+                            Some(a.toast(&note))
+                        })));
+                        None
+                    }
+                }
+            })
             .map_err(err)?;
         Ok(Self(wake, state, Some(thread)))
     }
@@ -110,7 +133,10 @@ impl MediaControls {
         controls: (f64, [bool; 4]),
     ) -> Result<(), String> {
         if self.stopped() {
-            return Err("The media controls stopped.".into());
+            return match lock(&self.1).failed {
+                true => Ok(()),
+                false => Err("The media controls stopped.".into()),
+            };
         }
         let mut guard = lock(&self.1);
         let s = &mut *guard;

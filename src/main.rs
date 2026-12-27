@@ -42,6 +42,32 @@ mod linux {
         env::var_os(name).is_some_and(|value| !value.is_empty())
     }
 
+    fn has_cursor_shape(conn: &wayland_client::Connection) -> bool {
+        use wayland_client::{
+            Connection, Dispatch, QueueHandle,
+            globals::{GlobalListContents, registry_queue_init},
+            protocol::wl_registry::{Event, WlRegistry},
+        };
+        struct Probe;
+        impl Dispatch<WlRegistry, GlobalListContents> for Probe {
+            fn event(
+                _: &mut Self,
+                _: &WlRegistry,
+                _: Event,
+                _: &GlobalListContents,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+        registry_queue_init::<Probe>(conn).is_ok_and(|(g, _)| {
+            g.contents().with_list(|l| {
+                l.iter()
+                    .any(|g| g.interface == "wp_cursor_shape_manager_v1")
+            })
+        })
+    }
+
     pub fn display() {
         let force_x11 = env::var("WINIT_UNIX_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("x11"));
         if force_x11 {
@@ -50,10 +76,18 @@ mod linux {
                 env::remove_var("WAYLAND_SOCKET");
             }
         }
-        let ok = || wayland_client::Connection::connect_to_env().is_ok();
+        let need_cursor = !(set("XCURSOR_THEME") && set("XCURSOR_SIZE"));
+        let probe = !force_x11
+            && !set("WAYLAND_SOCKET")
+            && set("WAYLAND_DISPLAY")
+            && (set("DISPLAY") || need_cursor);
+        let conn = probe
+            .then(wayland_client::Connection::connect_to_env)
+            .and_then(Result::ok);
         let wayland = !force_x11
-            && (set("WAYLAND_SOCKET") || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || ok()));
-        if wayland && !(set("XCURSOR_THEME") && set("XCURSOR_SIZE")) {
+            && (set("WAYLAND_SOCKET")
+                || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || conn.is_some()));
+        if wayland && need_cursor && !conn.as_ref().is_some_and(has_cursor_shape) {
             let vars = dbus::blocking::Connection::new_session().map(|b| crate::power::cursor(&b));
             for (name, value) in vars.into_iter().flatten().filter(|(n, _)| !set(n)) {
                 unsafe { env::set_var(name, value) };
@@ -164,8 +198,11 @@ fn main() -> iced::Result {
         .title(|a: &App, _| a.title());
     #[cfg(target_os = "linux")]
     let app = app.theme(|a: &App, _| {
-        a.dark_title
-            .map(|d| crate::theme::either(d, iced::Theme::Dark, iced::Theme::Light))
+        Some(crate::theme::either(
+            a.dark_title.unwrap_or(true),
+            iced::Theme::Dark,
+            iced::Theme::Light,
+        ))
     });
     #[cfg(not(target_os = "linux"))]
     let app = app.theme(iced::Theme::Dark);

@@ -56,11 +56,22 @@ impl Server {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LazyClient;
+
+impl LazyClient {
+    pub(super) fn get(self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+        Session::client().get(url)
+    }
+}
+
+static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+
 #[derive(Clone)]
 pub struct Session {
     pub server: Server,
     jwt: Arc<Mutex<String>>,
-    http: reqwest::Client,
+    pub(super) http: LazyClient,
 }
 
 pub trait Data: DeserializeOwned + Default + 'static {}
@@ -163,7 +174,6 @@ async fn read_rows<T: Data>(res: Response, native: bool, path: &[&str]) -> List<
 
 impl Session {
     pub fn client() -> reqwest::Client {
-        static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
         HTTP.get_or_init(|| {
             let redirects = Policy::custom(|attempt| {
                 let first = &attempt.previous()[0];
@@ -189,10 +199,17 @@ impl Session {
         .clone()
     }
 
+    async fn http(&self) -> reqwest::Client {
+        match HTTP.get() {
+            Some(c) => c.clone(),
+            None => off(Self::client).await,
+        }
+    }
+
     pub fn new(server: Server) -> Self {
         Self {
             jwt: Arc::new(Mutex::new(server.jwt.clone())),
-            http: Self::client(),
+            http: LazyClient,
             server,
         }
     }
@@ -229,7 +246,7 @@ impl Session {
         let ping_url = session.api_url("ping", &Value::Null)?;
         let http = " If the server uses HTTP, start the address with http://.";
         let hint = if address.contains("://") { "" } else { http };
-        let probe = send(session.http.get(ping_url.clone())).await;
+        let probe = send(session.http().await.get(ping_url.clone())).await;
         let probe = probe.map_err(|e| anyhow!("{e}{hint}"))?;
         let reached = probe.url().as_str().split(['?', '#']).next();
         if let Some(base) = reached.and_then(|u| {
@@ -253,7 +270,7 @@ impl Session {
     pub(crate) async fn native_login(&self, password: &str) -> Result<Option<Server>> {
         let body = json!({"username": &self.server.user, "password": password});
         let url = format!("{}/auth/login", self.server.url);
-        let response = send(self.http.post(url).json(&body)).await?;
+        let response = send(self.http().await.post(url).json(&body)).await?;
         let status = response.status();
         ensure!(status != 429 && status.as_u16() < 500, http_err(status));
         if !status.is_success() && status != 401 {
@@ -288,15 +305,15 @@ impl Session {
     }
 
     async fn call(&self, method: &str, url: Url) -> Result<Value> {
+        let http = self.http().await;
         let request = if is_bulk(method) && self.server.supports("formPost") {
             let url = String::from(url);
             let start = url.find('?').expect("the URL has API parameters");
-            self.http
-                .post(&url[..start])
+            http.post(&url[..start])
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Bytes::from(url).slice(start + 1..))
         } else {
-            self.http.get(url)
+            http.get(url)
         };
         read_response(send(request).await?).await
     }
@@ -315,7 +332,7 @@ impl Session {
 
     async fn list<T: Data>(&self, m: &str, q: impl Into<Value>, p: &str) -> List<T> {
         let (k, f) = p.split_once('/').expect("list path");
-        let res = send(self.http.get(self.api_url(m, &q.into())?)).await?;
+        let res = send(self.http().await.get(self.api_url(m, &q.into())?)).await?;
         if !res.status().is_success() {
             return Err(read_response(res).await.expect_err("failed status"));
         }
@@ -348,7 +365,13 @@ impl Session {
         let url = Url::parse_with_params(&url, query_pairs(&query))?;
         let sent = self.jwt();
         let token = format!("Bearer {sent}");
-        let res = send(self.http.get(url).header("x-nd-authorization", token)).await?;
+        let res = send(
+            self.http()
+                .await
+                .get(url)
+                .header("x-nd-authorization", token),
+        )
+        .await?;
         let header = |name| res.headers().get(name)?.to_str().ok();
         let status = res.status();
         if status.is_success()

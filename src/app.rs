@@ -310,6 +310,11 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn clear_media(&mut self) {
+        self.media.take_if(|m| m.stopped());
+    }
+
     pub fn boot() -> (Self, Task<Message>) {
         let cfg = Config::load();
         let active = cfg
@@ -317,34 +322,68 @@ impl App {
             .iter()
             .find(|s| Some(&s.id) == cfg.active.as_ref());
         let session = active.cloned().map(Session::new);
-        let cache = session.as_ref().and_then(|s| load_pages(&s.server.id));
+        let (cache, rest_pages) = session
+            .as_ref()
+            .and_then(|s| load_pages(&s.server.id))
+            .unwrap_or_default();
         let route = session.as_ref().map_or("login", |_| "home").to_string();
+        let device = cfg.settings.device.clone();
         let player = tokio::runtime::Handle::try_current().ok().map(|rt| {
-            let (p, mut ev) = navify_audio::Player::new(rt.clone(), Session::client());
-            p.set_device(&cfg.settings.device);
-            rt.spawn(async move {
-                while let Some((n, e)) = ev.recv().await {
-                    let _ = CH.0.send(task(move |a| a.audio_event(n, e.clone())));
-                }
-            });
-            p
+            Task::perform(off(Session::client), move |client| {
+                let (p, mut ev) = navify_audio::Player::new(rt.clone(), client);
+                p.set_device(&device);
+                rt.spawn(async move {
+                    while let Some((n, e)) = ev.recv().await {
+                        let _ = CH.0.send(task(move |a| a.audio_event(n, e.clone())));
+                    }
+                });
+                let p = Mutex::new(Some(p));
+                act(move |a| {
+                    let Some(p) = p.lock().expect("player").take() else {
+                        return;
+                    };
+                    p.set_device(&a.cfg.settings.device);
+                    a.player = Some(p);
+                    if a.loaded {
+                        if let Some(song) = a.current_song().cloned() {
+                            let track = a.track(&song);
+                            let p = a.player.as_ref().expect("player");
+                            p.play(track, a.position);
+                            if !a.playing {
+                                p.set_paused(true);
+                            }
+                            a.queue_next_refresh();
+                        }
+                    } else {
+                        a.warm_current();
+                    }
+                })
+            })
         });
         let mut app = Self::default();
-        app.pages.cache = cache.unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        {
+            app.dark_title = Some(true);
+        }
+        app.pages.cache = cache;
         app.queue.shuffle = cfg.settings.shuffle.then(Vec::new);
         app.history = History::new(&route);
-        (app.session, app.player, app.loud, app.route, app.cfg) =
-            (session, player, cfg.settings.volume, route, cfg);
+        (app.session, app.loud, app.route, app.cfg) = (session, cfg.settings.volume, route, cfg);
         let open = app.boot_window();
-        let start = if app.session.is_some() {
-            let ext = app.ask(
-                |s| async move { s.extensions().await },
-                |a, extensions| {
-                    let server = &mut a.session.as_mut().expect("a session").server;
-                    server.ext = extensions.ok().filter(|ext| server.ext != *ext)?;
-                    a.pages.cache.retain(|key, _| !key.starts_with("lyrics:"));
-                    batch![a.persist(), a.about()]
-                },
+        let start = if let Some(s) = &app.session {
+            let ext = later(
+                0.15,
+                reply(s.guard(), |a| {
+                    a.ask(
+                        |s| async move { s.extensions().await },
+                        |a, extensions| {
+                            let server = &mut a.session.as_mut().expect("a session").server;
+                            server.ext = extensions.ok().filter(|ext| server.ext != *ext)?;
+                            a.pages.cache.retain(|key, _| !key.starts_with("lyrics:"));
+                            batch![a.persist(), a.about()]
+                        },
+                    )
+                }),
             );
             batch![app.open_session(), ext]
         } else if let [Ok(url), Ok(user), Ok(pass)] =
@@ -355,9 +394,23 @@ impl App {
         } else {
             app.show()
         };
-        app.covers.wait = !app.pages.cache.is_empty();
+        let preload = app.preload_home();
+        app.covers.wait = app.covers.disk_reads > 0;
+        let rest = (!rest_pages.is_empty())
+            .then(|| {
+                app.perform(off(move || decode_pages(rest_pages)), |a, pages| {
+                    for (k, v) in pages {
+                        a.pages.cache.entry(k).or_insert(v);
+                    }
+                    None
+                })
+            })
+            .flatten();
         let prune = later(2.0, task(|a| a.cache_size(Some(300 << 20))));
-        (app, batch![prune, open, start].expect("boot"))
+        (
+            app,
+            batch![preload, prune, player, rest, open, start].expect("boot"),
+        )
     }
 
     pub(crate) fn toast(&mut self, text: &str) -> Task<Message> {

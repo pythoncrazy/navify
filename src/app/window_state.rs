@@ -23,6 +23,27 @@ pub(super) struct Window {
     full_seq: u64,
 }
 
+fn window_icon() -> Option<window::Icon> {
+    #[cfg(target_os = "linux")]
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .into_iter()
+        .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
+    {
+        return None;
+    }
+    static WIN_ICON: OnceLock<window::Icon> = OnceLock::new();
+    Some(
+        WIN_ICON
+            .get_or_init(|| {
+                let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
+                let (w, h) = (png.width(), png.height());
+                window::icon::from_rgba(png.into_rgba8().into_raw(), w, h)
+                    .expect("the bundled icon has a valid size")
+            })
+            .clone(),
+    )
+}
+
 impl App {
     fn hides_to_tray(&self) -> bool {
         self.cfg.settings.tray || self.cfg.settings.min_tray
@@ -57,9 +78,7 @@ impl App {
 
     pub(super) fn open(&mut self, minimize: bool) -> Task<Message> {
         use window::raw_window_handle::RawWindowHandle;
-        let png = ::image::load_from_memory(ICON).expect("the bundled icon is a PNG");
-        let (s, (w, h)) = (&self.cfg.settings, (png.width(), png.height()));
-        let icon = window::icon::from_rgba(png.into_rgba8().into_raw(), w, h);
+        let s = &self.cfg.settings;
         let fit = |v, min: f32| config::Settings::WINDOW.fit(v, min).max(min);
         let size = Size::new(
             fit(s.window.0, MIN_SIZE.width),
@@ -73,7 +92,7 @@ impl App {
             maximized: !minimize && s.maximized,
             exit_on_close_request: false,
             visible: !hide_start,
-            icon: Some(icon.expect("the bundled icon has a valid size")),
+            icon: window_icon(),
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "navify".into(),
@@ -98,7 +117,8 @@ impl App {
         (self.window.id == Some(id)).then_some(())?;
         self.window.stays = stays;
         let spawned = self.spawn_tray();
-        let media = self.media.is_none().then(|| self.media_init(hwnd));
+        let media =
+            (!cfg!(target_os = "linux") && self.media.is_none()).then(|| self.media_init(hwnd));
         let min = minimize.then(|| {
             #[cfg(target_os = "linux")]
             if spawned && self.tray.is_some() && self.hides_to_tray() {

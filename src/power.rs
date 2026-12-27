@@ -38,8 +38,8 @@ mod platform {
         conn.start_receive(MatchRule::new_method_call(), Box::new(call));
     }
 
-    fn settings(conn: &Connection, space: &str) -> Option<PropMap> {
-        let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_millis(200));
+    fn settings(conn: &Connection, space: &str, wait_ms: u64) -> Option<PropMap> {
+        let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_millis(wait_ms));
         let (mut all,): (std::collections::HashMap<String, PropMap>,) =
             p.method_call(SETTINGS, "ReadAll", (&[space][..],)).ok()?;
         all.remove(space)
@@ -65,14 +65,16 @@ mod platform {
                 true
             },
         )?;
-        if let Some(scheme) = settings(conn, SPACE).and_then(|v| v.get(KEY)?.0.as_u64()) {
-            apply(scheme == 1);
+        if let Some(scheme) = settings(conn, SPACE, 200).and_then(|v| v.get(KEY)?.0.as_u64())
+            && scheme != 1
+        {
+            apply(false);
         }
         Ok(())
     }
 
     pub fn cursor(conn: &Connection) -> Vec<(&'static str, String)> {
-        let Some(mut vals) = settings(conn, "org.gnome.desktop.interface") else {
+        let Some(mut vals) = settings(conn, "org.gnome.desktop.interface", 50) else {
             return Vec::new();
         };
         let keys = [
