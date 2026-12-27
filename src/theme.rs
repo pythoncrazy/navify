@@ -69,8 +69,13 @@ pub fn dim(c: Color) -> Color {
 }
 
 pub const HEAD: f32 = 0.2927;
+pub const PILL_X: f32 = 15.0;
 const BASE: f32 = 0.068;
 const DEEP: f32 = 0.0232;
+const CHIP_TEXT: f32 = 14.0;
+const CHIP_X: f32 = 12.0;
+const CHIP_H: f32 = 32.0;
+const CHIP_GAP: f32 = 8.0;
 
 type Matrix = [[f32; 3]; 3];
 
@@ -213,10 +218,8 @@ pub mod icon {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Glyph(f32, u32);
-
-pub(crate) const MEMO: usize = 1024;
-
+struct Glyph(f32, u32);
+const MEMO: usize = 1024;
 type Shaped = (DefaultHashBuilder, [HashMap<u64, Rc<[Glyph]>>; 2]);
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
@@ -224,7 +227,7 @@ pub(crate) fn trim_shaped() {
     SHAPED.with_borrow_mut(|(_, maps)| *maps = Default::default());
 }
 
-pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
+fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
     if content.is_empty() {
         return Rc::default();
     }
@@ -278,6 +281,10 @@ pub(crate) fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
 
 pub fn width(content: &str, size: f32, weight: Weight) -> f32 {
     glyphs(content, size, weight).last().map_or(0.0, |g| g.0)
+}
+
+pub(crate) fn fits_ascii(s: &str, max: f32, size: f32) -> bool {
+    s.bytes().all(|b| (0x20..0x7f).contains(&b)) && s.len() as f32 * size * 1.05 <= max
 }
 
 fn word_spans<'a>(content: &'a str, glyphs: &'a [Glyph]) -> impl Iterator<Item = (f32, f32)> + 'a {
@@ -344,8 +351,7 @@ pub fn ell_fit<'a>(s: impl Into<Cow<'a, str>>, max: f32, size: f32, w: Weight) -
 
 pub fn ell<'a>(text: impl Into<Cow<'a, str>>, max: f32, size: f32, weight: Weight) -> Text<'a> {
     let content = text.into();
-    let ascii = content.bytes().all(|b| (0x20..0x7f).contains(&b));
-    if ascii && content.len() as f32 * size * 1.05 <= max {
+    if fits_ascii(&content, max, size) {
         let t = txt(content, size).font(figtree(weight));
         return t.wrapping(text::Wrapping::None);
     }
@@ -433,8 +439,6 @@ pub fn ulink<'a>(
     underline(link_btn(label, color, message), 0.0, line, size)
 }
 
-pub const PILL_X: f32 = 15.0;
-
 pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: impl Into<Option<Message>>) -> Btn<'a> {
     let style = |theme: &Theme, status| {
         let mut style = link(TEXT)(theme, status);
@@ -444,11 +448,6 @@ pub fn pill_btn<'a>(label: impl Into<El<'a>>, message: impl Into<Option<Message>
     };
     press(label, [7.0, PILL_X], style, message)
 }
-
-const CHIP_TEXT: f32 = 14.0;
-const CHIP_X: f32 = 12.0;
-const CHIP_H: f32 = 32.0;
-const CHIP_GAP: f32 = 8.0;
 
 pub fn chip_btn(label: &str, on: bool, message: Message) -> El<'_> {
     let shades = either(on, [TEXT; 3], [CHIP, color!(0x333333), CHIP]);

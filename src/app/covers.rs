@@ -191,9 +191,9 @@ async fn decode_one(s: Session, (key, raw): (CoverId, Bytes)) -> Cover {
         let file = s.cover_file("", 0).with_file_name("colors");
         let known = colors(&file).1.get(id).copied();
         let cover = decode(raw, id, *size, known, &s.cover_file(id, *size)).inspect_err(|_| {
-            for sz in SIZES {
-                let _ = std::fs::remove_file(s.cover_file(id, sz));
-            }
+            SIZES
+                .iter()
+                .for_each(|&sz| _ = std::fs::remove_file(s.cover_file(id, sz)));
         });
         if known.is_none()
             && let Ok((Some(color), ..)) = &cover
@@ -206,11 +206,11 @@ async fn decode_one(s: Session, (key, raw): (CoverId, Bytes)) -> Cover {
                 map.1.insert(id.clone(), *color);
                 let [r, g, b, _] = color.into_rgba8();
                 let _ = file.parent().map(std::fs::create_dir_all);
-                let _ = std::fs::File::options()
+                let opts = std::fs::File::options()
                     .create(true)
                     .append(true)
-                    .open(&file)
-                    .and_then(|mut f| writeln!(f, "{id} {r:02x}{g:02x}{b:02x}"));
+                    .open(&file);
+                let _ = opts.and_then(|mut f| writeln!(f, "{id} {r:02x}{g:02x}{b:02x}"));
             }
         }
         (key, cover)
@@ -241,9 +241,8 @@ async fn fetch_cover(s: Session, key: CoverId, vis: Option<Arc<Visible>>) -> (Im
         Err(e) => {
             let off = error_kind(&e) == Some(std::io::ErrorKind::NotConnected);
             let msg = e.to_string();
-            let silent = ["HTTP 404", "did not return a cover", "empty cover"]
-                .iter()
-                .any(|p| msg.contains(p));
+            let msgs = ["HTTP 404", "did not return a cover", "empty cover"];
+            let silent = msgs.iter().any(|p| msg.contains(p));
             (vec![(key, Err(msg))], off, silent)
         }
     }

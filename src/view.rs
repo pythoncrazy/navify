@@ -37,7 +37,7 @@ pub const SIDE: &str = "side-scroll";
 pub const LAYER_SCROLL: &str = "layer-scroll";
 pub const SONGS_BG: Color = color!(0x006450);
 pub(crate) const PLAYER_BAR: f32 = 88.0;
-pub(crate) const TOP_BAR: f32 = 64.0;
+const TOP_BAR: f32 = 64.0;
 const OFF: Color = Color { a: 0.3, ..SUB };
 const LAYER: &str = "layer";
 const GAP: f32 = 8.0;
@@ -157,6 +157,15 @@ pub fn picker<'a>(app: &App, kind: MenuKind, label: &'a str, glyph: char) -> Btn
 
 pub fn wrap<'a>(content: impl Into<El<'a>>, mode: Mode<'a>) -> El<'a> {
     Element::new(Wrap(content.into(), mode))
+}
+
+pub fn warm<'a>(app: &App, content: impl Into<El<'a>>, route: String) -> El<'a> {
+    let ok = !route.is_empty()
+        && route != "liked"
+        && route != app.route
+        && !app.hidden
+        && !app.is_dragging_tracks();
+    wrap(content, Mode::Warm(either(ok, route, String::new())))
 }
 
 pub fn focus_btn(b: Btn<'_>, msg: impl Into<Option<Message>>, r: f32, layer: bool) -> El<'_> {
@@ -339,8 +348,7 @@ pub fn artist_links<'a>(
 pub fn artists_line<'a>(artists: &'a [Artist], size: f32, width: f32, color: Color) -> El<'a> {
     if let [a] = artists
         && !a.name.is_empty()
-        && a.name.bytes().all(|b| (0x20..0x7f).contains(&b))
-        && a.name.len() as f32 * size * 1.05 <= width
+        && theme::fits_ascii(&a.name, width, size)
     {
         let label = txt(&*a.name, size).font(theme::figtree(Normal));
         let label = label.wrapping(text::Wrapping::None);
@@ -473,7 +481,7 @@ fn big_search<'a>(find: &str, id: &'static str, field: usize) -> Input<'a> {
     input.line_height(theme::line_height(22.0))
 }
 
-pub(crate) fn top_bar(app: &App) -> El<'_> {
+fn top_bar(app: &App) -> El<'_> {
     const WIDTH: f32 = 474.0;
     let (empty, is_open) = (app.search.text.is_empty(), app.route.starts_with("search"));
     let (hot, vw) = (color!(0x242424), app.view_size().0);
@@ -698,21 +706,5 @@ pub fn view(app: &App) -> El<'_> {
     let frame = row![gap(), lib_c, gap(), page_c, gap()].push(right);
     let frame = frame.height(Fill);
     let mask = down![0; Space::new().height(TOP_BAR), frame, Space::new().height(PLAYER_BAR)];
-    let window = stack![window, mask].extend(overlays(app));
-    let tag = app.hover.as_deref().unwrap_or_default();
-    let window = iced::widget::sensor(window).key_ref(tag);
-    let target = tag.strip_prefix("tile:").or(tag.strip_prefix("lib:"));
-    let ok = |r: &&str| {
-        !r.is_empty()
-            && *r != "liked"
-            && *r != app.route
-            && !app.hidden
-            && !app.is_dragging_tracks()
-    };
-    let Some(route) = target.filter(ok) else {
-        return window.into();
-    };
-    let window = window.delay(Duration::from_millis(150));
-    let warm = move |_| with(App::warm_page, route.into());
-    window.on_show(warm).into()
+    stack![window, mask].extend(overlays(app)).into()
 }

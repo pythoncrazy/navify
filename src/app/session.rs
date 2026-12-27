@@ -12,10 +12,7 @@ pub struct Login {
 }
 
 #[derive(Default)]
-pub(super) struct Renewal {
-    pub(super) keys: Vec<String>,
-    pub(super) last: Option<Instant>,
-}
+pub(super) struct Renewal(pub(super) Vec<String>, pub(super) Option<Instant>);
 
 pub(super) trait Reply<T>: Future<Output = anyhow::Result<T>> + Send + 'static {}
 impl<T, F: Future<Output = anyhow::Result<T>> + Send + 'static> Reply<T> for F {}
@@ -159,13 +156,15 @@ impl App {
         let keep = |p: &String| p.rsplit_once('#').map(|x| x.0) != Some(key.as_str());
         self.pages.pending.retain(keep);
         let s = self.session.as_ref()?;
-        if !s.server.native || self.renewal.last.is_some_and(|t| t > sent) {
+        if !s.server.native || self.renewal.1.is_some_and(|t| t > sent) {
             return self.refetch(&key);
         }
-        self.renewal.keys.push(key);
-        (self.renewal.keys.len() == 1).then_some(())?;
-        let s = s.clone();
-        let wait = self.renewal.last.is_some_and(|t| t.elapsed() <= STALE);
+        self.renewal.0.push(key);
+        (self.renewal.0.len() == 1).then_some(())?;
+        let (s, wait) = (
+            s.clone(),
+            self.renewal.1.is_some_and(|t| t.elapsed() <= STALE),
+        );
         let login = async move {
             anyhow::ensure!(!wait, "The server refused the new session.");
             let id = s.server.id.clone();
@@ -178,12 +177,12 @@ impl App {
             }
         };
         self.perform(login, move |a, session: anyhow::Result<Option<Server>>| {
-            let keys = take(&mut a.renewal.keys);
+            let keys = take(&mut a.renewal.0);
             let s = a.session.as_mut().expect("a session");
             let error = match session {
                 Ok(Some(new)) => {
                     s.renew(new);
-                    a.renewal.last = Some(Instant::now());
+                    a.renewal.1 = Some(Instant::now());
                     None
                 }
                 Ok(None) => {

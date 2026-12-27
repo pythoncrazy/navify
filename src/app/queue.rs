@@ -413,11 +413,8 @@ impl App {
     }
 
     pub(super) fn save_lock(&mut self) -> Arc<tokio::sync::Mutex<u64>> {
-        let id = self
-            .session
-            .as_ref()
-            .map_or_else(String::new, |s| s.server.id.clone());
-        self.saving.locks.entry(id).or_default().clone()
+        let id = self.session.as_ref().map_or("", |s| &s.server.id);
+        self.saving.locks.entry(id.into()).or_default().clone()
     }
 
     pub(super) fn save_queue(&mut self) -> Effect {
@@ -459,7 +456,8 @@ impl App {
             let ((songs, index, position), order) = match saved {
                 Ok(saved) => saved,
                 Err(e) => {
-                    return Some(a.toast(&format!("Could not restore the play queue. {e:#}")));
+                    let note = format!("Could not restore the play queue. {e:#}");
+                    return Some(a.toast(&note));
                 }
             };
             (seq == a.play_seq && a.cfg.settings.queue_sync).then_some(())?;

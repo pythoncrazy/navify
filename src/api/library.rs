@@ -124,13 +124,9 @@ impl Session {
     }
 
     async fn trio(&self, method: &str, query: impl Into<Value>, p: &str) -> Result<Trio> {
-        let (mut meta, songs) = self.list(method, query, p).await?;
+        let (mut m, songs) = self.list(method, query, p).await?;
         with_native(self.server.native, || {
-            Ok((
-                parse(meta["artist"].take())?,
-                parse(meta["album"].take())?,
-                songs,
-            ))
+            Ok((parse(m["artist"].take())?, parse(m["album"].take())?, songs))
         })
     }
 

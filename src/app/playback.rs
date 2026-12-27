@@ -30,9 +30,8 @@ impl App {
         };
         let db = (-30.0..=30.0).fit(db.unwrap_or(s.fallback_db) + s.preamp_db, 0.0);
         let peak = pk.unwrap_or(1.0).max(1e-3);
-        10f32
-            .powf(db / 20.0)
-            .min(either(s.rg_clip, 1.0 / peak, f32::MAX))
+        let cap = either(s.rg_clip, 1.0 / peak, f32::MAX);
+        10f32.powf(db / 20.0).min(cap)
     }
 
     pub(super) fn track(&self, song: &Song) -> Track {
@@ -212,7 +211,7 @@ impl App {
                 return Some(a.toast(&note));
             }
             let key = format!("song:{id}");
-            a.pages.cache.get_mut(&key)?.stale = true;
+            a.pages.cache.get_mut(&key)?.2 = true;
             (a.modal == Some((id, modal::SONG))).then(|| a.request(&key, 0))?
         })
     }

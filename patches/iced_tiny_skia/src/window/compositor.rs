@@ -1,5 +1,5 @@
 use crate::core::{Color, Rectangle, Size};
-use crate::engine::round_out;
+use crate::engine::{finite_rect, round_out};
 use crate::graphics::compositor::{self, Information, SurfaceError};
 use crate::graphics::error::{self, Error};
 use crate::graphics::{self, Shell, Viewport, damage};
@@ -179,11 +179,8 @@ impl crate::graphics::Compositor for Compositor {
         let (last, draw_dmg) = frame_dmg(age.checked_sub(1).map_or(usize::MAX, usize::from));
         let rects = (!s.x11)
             .then(|| {
-                if age == 1 {
-                    damage_rects(&draw_dmg, phys)
-                } else {
-                    damage_rects(&frame_dmg(0).1, phys)
-                }
+                let prev = (age != 1).then(|| frame_dmg(0).1);
+                damage_rects(prev.as_deref().unwrap_or(&draw_dmg), phys)
             })
             .flatten();
         let layers = last
@@ -191,11 +188,8 @@ impl crate::graphics::Compositor for Compositor {
             .cloned()
             .unwrap_or_else(|| Arc::from(cur));
         if !draw_dmg.is_empty() {
-            let Some(mut frame) = tiny_skia::PixmapMut::from_bytes(
-                bytemuck::cast_slice_mut(&mut buffer),
-                size.0,
-                size.1,
-            ) else {
+            let bytes = bytemuck::cast_slice_mut(&mut buffer);
+            let Some(mut frame) = tiny_skia::PixmapMut::from_bytes(bytes, size.0, size.1) else {
                 drop(buffer);
                 return s.fail(SurfaceError::Outdated);
             };
@@ -210,10 +204,7 @@ impl crate::graphics::Compositor for Compositor {
             Some(r) => buffer.present_with_damage(r),
             None => buffer.present(),
         };
-        if shown.is_err() {
-            return s.fail(SurfaceError::Lost);
-        }
-        Ok(())
+        shown.or_else(|_| s.fail(SurfaceError::Lost))
     }
 
     fn screenshot(&mut self, r: &mut Renderer, vp: &Viewport, bg: Color) -> Vec<u8> {
@@ -231,13 +222,8 @@ fn damage_rects(shown: &[Rectangle], size: Size<u32>) -> Option<Vec<softbuffer::
         NonZeroU32::new(q.saturating_sub(p)).map(|d| (p, d))
     };
     let mut rects = Vec::with_capacity(shown.len());
-    for r in shown {
-        if ![r.x, r.y, r.width, r.height]
-            .into_iter()
-            .all(f32::is_finite)
-            || r.width < 0.0
-            || r.height < 0.0
-        {
+    for &r in shown {
+        if !finite_rect(r) || r.width < 0.0 || r.height < 0.0 {
             return None;
         }
         if let (Some((x, width)), Some((y, height))) =

@@ -93,9 +93,6 @@ pub(super) fn decode(
     let small = plain.then(|| write_scaled(&img, file, None)).flatten();
     let bytes = small.as_ref().map_or((w * h * 4) as usize, Vec::len);
     let rgba = || image::Handle::from_rgba(w, h, img.into_raw());
-    Ok((
-        color,
-        small.map_or_else(rgba, image::Handle::from_bytes),
-        bytes,
-    ))
+    let handle = small.map_or_else(rgba, image::Handle::from_bytes);
+    Ok((color, handle, bytes))
 }

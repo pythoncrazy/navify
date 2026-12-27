@@ -357,11 +357,10 @@ impl Read for Http {
             if let Some(mut ready) = ready.filter(|data| !data.is_empty()) {
                 let n = ready.read(out)?;
                 if !in_tail {
-                    let end = b.end();
-                    let wake = match b.len {
-                        Some(len) => end < len && end - self.pos < b.ahead / 2,
-                        None => end - self.pos <= LIVE_AHEAD,
-                    };
+                    let (end, gap) = (b.end(), b.end() - self.pos);
+                    let wake = b
+                        .len
+                        .map_or(gap <= LIVE_AHEAD, |l| end < l && gap < b.ahead / 2);
                     if wake {
                         self.net.writer.notify_one();
                     }

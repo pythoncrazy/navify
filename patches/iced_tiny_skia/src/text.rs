@@ -40,28 +40,28 @@ pub(crate) fn ink(text: &Text) -> Option<Rectangle> {
     let (pos, size, clip, tf) = match text {
         Text::Paragraph {
             paragraph: p,
-            position: pos,
-            clip_bounds: c,
-            transformation: tf,
+            position,
+            clip_bounds,
+            transformation,
             ..
-        } => (*pos, p.min_bounds, c, *tf),
+        } => (*position, p.min_bounds, clip_bounds, *transformation),
         Text::Editor {
             editor: e,
-            position: pos,
-            clip_bounds: c,
-            transformation: tf,
+            position,
+            clip_bounds,
+            transformation,
             ..
-        } => (*pos, e.bounds, c, *tf),
+        } => (*position, e.bounds, clip_bounds, *transformation),
         Text::Cached {
             bounds: b,
-            align_x: ax,
-            align_y: ay,
-            clip_bounds: c,
+            align_x,
+            align_y,
+            clip_bounds,
             ..
         } => (
-            origin(b, b.size(), *ax, *ay),
+            origin(b, b.size(), *align_x, *align_y),
             b.size(),
-            c,
+            clip_bounds,
             Transformation::IDENTITY,
         ),
         Text::Raw { .. } => unreachable!("Navify draws no raw text"),
@@ -100,6 +100,14 @@ impl Pipeline {
         let Some(clip) = ink(text).and_then(|ink| round(ink * scale).intersection(&clip)) else {
             return;
         };
+        let Self {
+            cache,
+            entries,
+            swash,
+            bytes,
+            frame,
+            ..
+        } = self;
         let (shown_p, shown_e);
         let mut fonts = None;
         let (buffer, pos, color, scale) = match text {
@@ -149,7 +157,7 @@ impl Pipeline {
                 };
                 let lock =
                     fonts.get_or_insert_with(|| font_system().write().expect("Write font system"));
-                let (_, e) = self.cache.allocate(lock.raw(), key);
+                let (_, e) = cache.allocate(lock.raw(), key);
                 (
                     &e.buffer,
                     origin(bounds, e.min_bounds, *align_x, *align_y),
@@ -159,18 +167,14 @@ impl Pipeline {
             }
         };
         let (pos, scale) = (pos * scale, scale.scale_factor());
-        let [cr, cg, cb, _] = color.into_rgba8();
-        let sec = now_sec();
+        let ([cr, cg, cb, _], sec) = (color.into_rgba8(), now_sec());
         for run in buffer.layout_runs() {
             let line = (run.line_y * scale).round() as i32;
             for glyph in run.glyphs {
                 let at = glyph.physical((pos.x, pos.y), scale);
                 let [r, g, b, a] = glyph.color_opt.map_or([cr, cg, cb, 255], |c| c.as_rgba());
-                let drawn = if let Some((seen, seen_sec, g)) = self.entries.get_mut(&at.cache_key) {
-                    (*seen, *seen_sec) = (self.frame, sec);
-                    g.as_ref()
-                } else {
-                    let swash = self.swash.get_or_insert_with(SwashCache::new);
+                let entry = entries.entry(at.cache_key).or_insert_with(|| {
+                    let swash = swash.get_or_insert_with(SwashCache::new);
                     let lock = fonts
                         .get_or_insert_with(|| font_system().write().expect("Write font system"));
                     let g = swash
@@ -198,15 +202,12 @@ impl Pipeline {
                             Some((img.placement.left, img.placement.top, data))
                         });
                     if let Some((.., img)) = &g {
-                        self.bytes += img.bytes();
+                        *bytes += img.bytes();
                     }
-                    self.entries
-                        .entry(at.cache_key)
-                        .or_insert((self.frame, sec, g))
-                        .2
-                        .as_ref()
-                };
-                let Some((left, top, image)) = drawn else {
+                    (*frame, sec, g)
+                });
+                (entry.0, entry.1) = (*frame, sec);
+                let Some((left, top, image)) = &entry.2 else {
                     continue;
                 };
                 let xy = (
@@ -216,7 +217,7 @@ impl Pipeline {
                 let opacity = color.a * f32::from(a) / 255.0;
                 match image {
                     GlyphImage::Mask(w, h, data) => {
-                        blit_mask(pixels, xy, (*w, *h, data), [r, g, b], opacity, clip);
+                        blit_mask(pixels, xy, (*w, *h, data), [r, g, b], opacity, clip)
                     }
                     GlyphImage::Color(pixmap) => blit(pixels, xy, (pixmap, false), opacity, clip),
                 }
@@ -304,13 +305,9 @@ fn blit_mask(
                 continue;
             }
             let a = u32::from(alpha);
-            if scale == 256 {
-                blend_lanes(d, premul(br, a), premul(ga, a), 255 - a);
-            } else {
-                let s0 = ((premul(br, a) * scale) >> 8) & 0x00ff_00ff;
-                let s1 = ((premul(ga, a) * scale) >> 8) & 0x00ff_00ff;
-                blend_lanes(d, s0, s1, 255 - ((a * scale) >> 8));
-            }
+            let s0 = ((premul(br, a) * scale) >> 8) & 0x00ff_00ff;
+            let s1 = ((premul(ga, a) * scale) >> 8) & 0x00ff_00ff;
+            blend_lanes(d, s0, s1, 255 - ((a * scale) >> 8));
         }
     }
 }
@@ -337,14 +334,10 @@ pub(crate) fn blit(
         if scale == 256 && opaque {
             to.copy_from_slice(from);
         } else {
-            for (&p, d) in from
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(to.as_chunks_mut::<4>().0)
-            {
-                blend_over(d, p, scale);
-            }
+            let (from, to) = (from.as_chunks::<4>().0, to.as_chunks_mut::<4>().0);
+            from.iter()
+                .zip(to)
+                .for_each(|(&p, d)| blend_over(d, p, scale));
         }
     }
 }

@@ -53,16 +53,16 @@ impl Session {
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
         struct Row {
-            id: Value,
-            lyrics: Value,
+            id: Option<String>,
+            lyrics: Option<String>,
         }
         let q = json!({"_sort": "id", "_order": "ASC", "_start": start, "_end": start + n});
         let (rows, total) = self.nd::<Row>("song", q).await?;
         let mark = |c| matches!(c, '\t' | '\x1f') || super::PARAGRAPHS(c);
         let (mut raw, mut folded, mut out) = (String::new(), String::new(), String::new());
         let lines = rows.iter().filter_map(|row| {
-            let id = row.id.as_str()?;
-            let all: Vec<Value> = serde_json::from_str(row.lyrics.as_str()?).ok()?;
+            let id = row.id.as_deref()?;
+            let all: Vec<Value> = serde_json::from_str(row.lyrics.as_deref()?).ok()?;
             raw.clear();
             out.clear();
             for part in &all {

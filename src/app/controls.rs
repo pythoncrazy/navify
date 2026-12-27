@@ -26,7 +26,7 @@ impl App {
     }
 
     pub(super) fn update_media(&mut self, had_art: bool) -> Effect {
-        let moved = std::mem::take(&mut self.os.moved);
+        let moved = take(&mut self.os.moved);
         self.media.as_ref()?;
         let song = self.current_song();
         let id = song.map_or("", |s| &*s.id);
@@ -130,7 +130,7 @@ impl App {
         blocking("Could not show a notification. ", move || {
             let mut shown = SHOWN.lock().expect("the notification lock");
             let error = show().err();
-            let new = error.filter(|e| std::mem::replace(&mut *shown, e.clone()) != *e);
+            let new = error.filter(|e| replace(&mut *shown, e.clone()) != *e);
             new.map_or(Ok(()), Err)
         })
     }

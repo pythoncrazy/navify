@@ -26,9 +26,10 @@ type Sender = UnboundedSender<Message>;
 
 pub fn spawn(tx: Sender) -> Tray {
     let run = move || {
+        let notify = |on| drop(tx.send(task(move |app| app.tray_host_changed(on))));
         let Ok(conn) = Connection::new_session().inspect_err(|e| {
             eprintln!("Could not connect to the session bus. {e}");
-            drop(tx.send(task(|app| app.tray_host_changed(false))));
+            notify(false);
         }) else {
             return;
         };
@@ -36,12 +37,12 @@ pub fn spawn(tx: Sender) -> Tray {
             eprintln!("The tray icon is not available. {e}");
             false
         });
-        drop(tx.send(task(move |app| app.tray_host_changed(has_host))));
+        notify(has_host);
         if let Err(e) = crate::power::watch_theme(&conn, tx.clone()) {
             eprintln!("Could not monitor the desktop colors. {e}");
         }
         while conn.process(Duration::from_millis(i32::MAX as u64)).is_ok() {}
-        drop(tx.send(task(|app| app.tray_host_changed(false))));
+        notify(false);
     };
     std::thread::Builder::new().name("tray".into()).spawn(run)?;
     Ok((Box::new(()), false))
@@ -168,14 +169,9 @@ fn add_menu(b: &mut IfaceBuilder<Sender>) {
         Ok((Ids::new(),))
     };
     b.method("EventGroup", ("events",), ("idErrors",), many);
-    b.method(
-        "AboutToShow",
-        ("id",),
-        ("needUpdate",),
-        |_, _, _: (i32,)| Ok((false,)),
-    );
+    let no = |_: &mut _, _: &mut _, _: (i32,)| Ok((false,));
+    b.method("AboutToShow", ("id",), ("needUpdate",), no);
+    let none = |_: &mut _, _: &mut _, _: (Ids,)| Ok((Ids::new(), Ids::new()));
     let out = ("updatesNeeded", "idErrors");
-    b.method("AboutToShowGroup", ("ids",), out, |_, _, _: (Ids,)| {
-        Ok((Ids::new(), Ids::new()))
-    });
+    b.method("AboutToShowGroup", ("ids",), out, none);
 }

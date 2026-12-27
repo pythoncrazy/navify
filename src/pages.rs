@@ -246,7 +246,7 @@ fn card<'a>(
         a.hover = Some(format!("card:{key:#x}"));
         a.library_menu(menu_route.clone())
     });
-    wrap(mouse_area(card).on_right_press(menu), Mode::Warm(route))
+    warm(app, mouse_area(card).on_right_press(menu), route)
 }
 
 fn album_card<'a>(app: &'a App, a: &'a Album, line: impl Into<Cow<'a, str>>) -> El<'a> {
@@ -430,12 +430,13 @@ fn home<'a>(app: &'a App) -> Option<El<'a>> {
         let shown = app.playing && app.source.page == route;
         let tag = format!("tile:{route}");
         let menu = with(App::library_menu, route.clone());
+        let play_route = route.clone();
         let play = move |alpha| {
-            let play = container(play_btn(app, play_size, &route, alpha));
+            let play = container(play_btn(app, play_size, &play_route, alpha));
             play.align_right(Fill).center_y(h).padding([0, 8]).into()
         };
         let body = mouse_area(stack![body, rise(shown, play)]).on_right_press(menu);
-        track_hover(body, tag).into()
+        warm(app, track_hover(body, tag), route)
     };
     let mut tiles = tiles.into_iter().map(tile);
     let lines = (0..line_count).map(|_| row(tiles.by_ref().take(per_line)).spacing(gap).into());

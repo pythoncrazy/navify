@@ -50,18 +50,13 @@ impl Layer {
             .count();
         let tail = old.len().min(new.len()) - head;
         let [(o, o_end), (n, n_end)] = [old, new].map(|ls| ls.split_at(ls.len() - tail));
-        let ends = o_end.iter().zip(n_end).zip(n.len() + 1..);
         let dmg = o
             .iter()
             .zip(n)
             .take(head)
             .zip(1..)
-            .chain(ends)
-            .flat_map(|((a, b), above)| {
-                Self::damage(a, b)
-                    .into_iter()
-                    .map(move |area| (area, above))
-            });
+            .chain(o_end.iter().zip(n_end).zip(n.len() + 1..))
+            .flat_map(|((a, b), above)| Self::damage(a, b).into_iter().map(move |r| (r, above)));
         let gone = o[head..].iter().map(|l| (l.bounds, new.len()));
         let added = n[head..]
             .iter()
@@ -79,9 +74,10 @@ impl Layer {
         for layer in above {
             let bounds = crate::engine::round(layer.bounds * scale);
             for (q, bg) in &layer.quads {
-                let opaque = matches!(bg, Background::Color(c) if c.a == 1.0);
-                let flat = q.border.width == 0.0 && q.border.radius == 0.0.into();
-                let Some(c) = (opaque && flat)
+                let solid = matches!(bg, Background::Color(c) if c.a == 1.0)
+                    && q.border.width == 0.0
+                    && q.border.radius == 0.0.into();
+                let Some(c) = solid
                     .then(|| crate::engine::edges(q.bounds * scale, f32::ceil, f32::floor))
                     .and_then(|r| r.intersection(&bounds))
                 else {

@@ -71,14 +71,13 @@ impl Renderer {
                 .enumerate()
                 .rev()
                 .find_map(|(n, l)| {
-                    let ok = dmg.is_within(&engine::round(l.bounds * sf));
-                    ok.then(|| {
-                        l.quads
-                            .iter()
-                            .rposition(|(q, c)| engine::covers(q, c, scale, dmg))
-                    })
-                    .flatten()
-                    .map(|q| (n, q))
+                    dmg.is_within(&engine::round(l.bounds * sf))
+                        .then(|| {
+                            l.quads
+                                .iter()
+                                .rposition(|(q, c)| engine::covers(q, c, scale, dmg))
+                        })?
+                        .map(|q| (n, q))
                 });
             if hidden.is_none() {
                 engine::paint_rect(pixels, dmg, engine::into_color(bg), false);

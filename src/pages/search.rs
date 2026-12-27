@@ -57,14 +57,9 @@ pub(crate) fn genre_covers(app: &App, genres: &[Genre]) -> GenreCovers {
                 break;
             }
             for g in album.genre_names() {
-                let hit = if g.is_ascii() {
-                    buf.replace_range(.., g);
-                    buf.make_ascii_lowercase();
-                    need.remove(&buf)
-                } else {
-                    need.remove(&g.to_lowercase())
-                };
-                for i in hit.into_iter().flatten() {
+                buf.clear();
+                buf.extend(g.chars().flat_map(char::to_lowercase));
+                for i in need.remove(&buf).into_iter().flatten() {
                     covers[i] = Some(album.cover.clone());
                 }
             }

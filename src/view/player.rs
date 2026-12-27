@@ -49,13 +49,12 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         1 => (icon::REPEAT, "Enable repeat one"),
         _ => (icon::REPEAT1, "Disable repeat"),
     };
-    let show_extra = slot4 >= 164.0;
     let (btn_gap, play_pad) = match slot4 {
         ..176.0 => (0, 2),
         ..212.0 => (2, 2),
         _ => (8, 8),
     };
-    let extra_btn = |g, lit, label, m| show_extra.then(|| bar_btn(glyph(g), lit, label, m));
+    let extra_btn = |g, lit, label, m| (slot4 >= 164.0).then(|| bar_btn(glyph(g), lit, label, m));
     let buttons = across![btn_gap;
         extra_btn(icon::SHUFFLE, shuffles, shuffle, task(App::toggle_shuffle)),
         bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
