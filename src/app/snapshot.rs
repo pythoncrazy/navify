@@ -332,12 +332,30 @@ pub(super) fn decode_pages(saved: impl IntoIterator<Item = (String, Box<RawValue
     crate::api::POOL.sync_scope(Default::default(), || pages.collect())
 }
 
-pub(super) fn load_pages(server: &str) -> Option<(Cache, HashMap<String, Box<RawValue>>)> {
-    let mut saved = read_snapshot::<HashMap<String, Box<RawValue>>>("data", server)?;
+type RawPages = HashMap<String, Box<RawValue>>;
+
+pub(super) fn load_pages(server: &str) -> Option<(Cache, Option<RawPages>)> {
+    if let Some(boot) = read_snapshot::<RawPages>("boot", server) {
+        return Some((decode_pages(boot), None));
+    }
+    let mut saved = read_snapshot::<RawPages>("data", server)?;
     let head = ["home", "lib"]
         .into_iter()
         .filter_map(|k| saved.remove_entry(k));
-    Some((decode_pages(head), saved))
+    Some((decode_pages(head), Some(saved)))
+}
+
+pub(super) fn load_rest_pages(server: &str, skip_home: bool, skip_lib: bool) -> Cache {
+    let Some(mut saved) = read_snapshot::<RawPages>("data", server) else {
+        return Default::default();
+    };
+    if skip_home {
+        saved.remove("home");
+    }
+    if skip_lib {
+        saved.remove("lib");
+    }
+    decode_pages(saved)
 }
 
 type Enc = flate2::write::DeflateEncoder<Vec<u8>>;
