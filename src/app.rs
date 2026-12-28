@@ -783,19 +783,14 @@ impl App {
             let mut rx = CH.1.lock().expect("ch").take().expect("one");
             iced::futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
         });
-        let track_move = self.drag.is_some() || self.track_drag.as_ref().is_some_and(|d| !d.active);
-        let moves = track_move.then(|| {
+        let dragging =
+            self.drag.is_some() || self.queue_drag.is_some() || self.track_drag.is_some();
+        let drag = dragging.then(|| {
             listen_with(|e, _, _| match e {
                 Event::Mouse(CursorMoved { position: p }) => Some(act(move |a| {
                     a.drag_divider(p.x);
                     a.move_track_drag(p.x, p.y);
                 })),
-                _ => None,
-            })
-        });
-        let dragging = track_move || self.queue_drag.is_some() || self.track_drag.is_some();
-        let drops = dragging.then(|| {
-            listen_with(|e, _, _| match e {
                 Event::Mouse(ButtonReleased(Button::Left)) => Some(task(|a| {
                     let d = a.drag.take().map(|_| a.persist());
                     batch![d, a.drop_queue_row(), a.drop_track()]
@@ -811,7 +806,7 @@ impl App {
             let every = iced::time::every(Duration::from_millis(step));
             every.map(|_| act(|a| a.position = a.pos()))
         });
-        let subs = [Some(input), Some(messages), drops, moves, tick];
+        let subs = [Some(input), Some(messages), drag, tick];
         Subscription::batch(subs.into_iter().flatten())
     }
 }
