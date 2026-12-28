@@ -101,6 +101,41 @@ mod linux {
         }
     }
 
+    pub fn init_fonts() {
+        let dir = env::temp_dir().join(format!("navify-fc-{}", std::process::id()));
+        let (empty, conf) = (dir.join("empty"), dir.join("fonts.conf"));
+        let path = empty
+            .to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let xml = format!("<fontconfig><dir>{path}</dir></fontconfig>");
+        let prev = env::var_os("FONTCONFIG_FILE");
+        let set = fs::create_dir_all(&empty)
+            .and_then(|()| fs::write(&conf, xml))
+            .is_ok();
+        if set {
+            unsafe { env::set_var("FONTCONFIG_FILE", &conf) };
+        }
+        {
+            let mut fonts = iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("font system");
+            crate::FONTS
+                .into_iter()
+                .for_each(|f| fonts.load_font(f.into()));
+        }
+        if set {
+            unsafe {
+                match prev {
+                    Some(v) => env::set_var("FONTCONFIG_FILE", v),
+                    None => env::remove_var("FONTCONFIG_FILE"),
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     pub fn run(install: bool) -> ! {
         let data = crate::config::dir("data");
         let res = match install {
@@ -184,8 +219,12 @@ fn main() -> iced::Result {
     }
     unsafe { std::env::set_var("TOKIO_WORKER_THREADS", "2") };
     #[cfg(target_os = "linux")]
-    linux::display();
+    {
+        linux::display();
+        linux::init_fonts();
+    }
     std::thread::spawn(crate::api::Session::client);
+    #[cfg(not(target_os = "linux"))]
     std::thread::spawn(iced::advanced::graphics::text::font_system);
     let app = iced::daemon(App::boot, App::update, App::view)
         .subscription(App::subscription)

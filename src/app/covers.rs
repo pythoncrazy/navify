@@ -248,6 +248,72 @@ async fn fetch_cover(s: Session, key: CoverId, vis: Option<Arc<Visible>>) -> (Im
     }
 }
 
+type ReadBatch = (
+    Images,
+    Vec<(CoverId, Bytes)>,
+    Images,
+    Vec<(CoverId, bool)>,
+    HashMap<CoverId, bool>,
+);
+
+fn read_cached(s: &Session, wanted: Vec<(CoverId, bool)>, vis: Option<&Visible>) -> ReadBatch {
+    let asked: HashMap<CoverId, bool> = wanted.iter().cloned().collect();
+    let (mut files, mut skipped, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for ((id, size), shown) in wanted {
+        if shown && vis.is_some_and(|v| is_gone(v, &id)) {
+            skipped.push(((id, size), Err(String::new())));
+            continue;
+        }
+        let file = larger_first(size).find_map(|found| {
+            let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
+            (!raw.is_empty()).then_some((found, raw))
+        });
+        let found = file.as_ref().map_or(0, |f| f.0);
+        let small = size == SIZES[0] && found == crate::api::THUMB;
+        let store = either(small, found, found.min(size));
+        files.extend(file.map(|(_, raw)| ((id.clone(), store), Bytes::from(raw))));
+        if found < size {
+            missing.push(((id, size), shown));
+        }
+    }
+    let (mut covers, mut slow) = (Vec::new(), Vec::new());
+    if !files.is_empty() {
+        let file = s.cover_file("", 0).with_file_name("colors");
+        let map = colors(&file);
+        let known: Vec<_> = files
+            .iter()
+            .map(|((id, _), _)| map.1.get(id).copied())
+            .collect();
+        drop(map);
+        for ((key, raw), color) in files.into_iter().zip(known) {
+            match fast_decode(&raw, &key.0, key.1, color) {
+                Some(decoded) => covers.push((key, Ok(decoded))),
+                None => slow.push((key, raw)),
+            }
+        }
+    }
+    (covers, slow, skipped, missing, asked)
+}
+
+async fn finish_slow(
+    s: Session,
+    slow: Vec<(CoverId, Bytes)>,
+    mut asked: HashMap<CoverId, bool>,
+    mut missing: Vec<(CoverId, bool)>,
+) -> (Images, Vec<(CoverId, bool)>) {
+    if slow.is_empty() {
+        return (Vec::new(), missing);
+    }
+    let jobs = slow.into_iter().map(|i| decode_one(s.clone(), i));
+    let mut decoded: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
+    for (k, _) in decoded.extract_if(.., |c| c.1.is_err()) {
+        let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
+        let hit = asked.remove_entry(&k);
+        missing.extend(hit.or_else(|| asked.remove_entry(&small?)));
+    }
+    (decoded, missing)
+}
+
 impl App {
     pub fn bucket(&self, px: f32) -> u32 {
         let need = px * self.cfg.settings.zoom * self.window.scale.unwrap_or(1.0);
@@ -447,63 +513,8 @@ impl App {
         }
         drop(visible);
         (!wanted.is_empty()).then_some(())?;
-        self.covers.disk_reads += 1;
         let visible = self.covers.visible.clone();
-        let read_vis = visible.clone();
-        let read = move |s: Session| async move {
-            let (mut covers, slow, mut skipped, mut missing, mut asked, s) = off(move || {
-                let asked: HashMap<CoverId, bool> = wanted.iter().cloned().collect();
-                let (mut files, mut skipped, mut missing) = (Vec::new(), Vec::new(), Vec::new());
-                for ((id, size), shown) in wanted {
-                    if shown && is_gone(&read_vis, &id) {
-                        skipped.push(((id, size), Err(String::new())));
-                        continue;
-                    }
-                    let file = larger_first(size).find_map(|found| {
-                        let raw = std::fs::read(s.cover_file(&id, found)).ok()?;
-                        (!raw.is_empty()).then_some((found, raw))
-                    });
-                    let found = file.as_ref().map_or(0, |f| f.0);
-                    let small = size == SIZES[0] && found == crate::api::THUMB;
-                    let store = either(small, found, found.min(size));
-                    files.extend(file.map(|(_, raw)| ((id.clone(), store), Bytes::from(raw))));
-                    if found < size {
-                        missing.push(((id, size), shown));
-                    }
-                }
-                let (mut covers, mut slow) = (Vec::new(), Vec::new());
-                if !files.is_empty() {
-                    let file = s.cover_file("", 0).with_file_name("colors");
-                    let map = colors(&file);
-                    let known: Vec<_> = files
-                        .iter()
-                        .map(|((id, _), _)| map.1.get(id).copied())
-                        .collect();
-                    drop(map);
-                    for ((key, raw), color) in files.into_iter().zip(known) {
-                        match fast_decode(&raw, &key.0, key.1, color) {
-                            Some(decoded) => covers.push((key, Ok(decoded))),
-                            None => slow.push((key, raw)),
-                        }
-                    }
-                }
-                (covers, slow, skipped, missing, asked, s)
-            })
-            .await;
-            if !slow.is_empty() {
-                let jobs = slow.into_iter().map(|i| decode_one(s.clone(), i));
-                let mut decoded: Images = stream::iter(jobs).buffer_unordered(4).collect().await;
-                for (k, _) in decoded.extract_if(.., |c| c.1.is_err()) {
-                    let small = (k.1 == crate::api::THUMB).then(|| (k.0.clone(), SIZES[0]));
-                    let hit = asked.remove_entry(&k);
-                    missing.extend(hit.or_else(|| asked.remove_entry(&small?)));
-                }
-                covers.append(&mut decoded);
-            }
-            covers.append(&mut skipped);
-            (covers, missing)
-        };
-        self.ask(read, move |a, (covers, missing)| {
+        let done = move |a: &mut App, (covers, missing): (Images, Vec<(CoverId, bool)>)| {
             a.covers.disk_reads = a.covers.disk_reads.saturating_sub(1);
             a.covers.wait &= a.covers.disk_reads > 0;
             let shown = a.add_covers((covers, false, true));
@@ -518,7 +529,32 @@ impl App {
                 a.ask(move |s| fetch_cover(s, key, vis), App::add_covers)
             });
             batch![shown, Task::batch(load)]
-        })
+        };
+        if disk_only {
+            let s = self.session.as_ref().expect("a session");
+            let (covers, slow, _, missing, asked) = read_cached(s, wanted, None);
+            let _ = self.add_covers((covers, false, true));
+            for (key, _) in missing {
+                self.covers.want.remove(&key);
+            }
+            (!slow.is_empty()).then_some(())?;
+            self.covers.disk_reads += 1;
+            return self.ask(move |s| finish_slow(s, slow, asked, Vec::new()), done);
+        }
+        self.covers.disk_reads += 1;
+        let read_vis = self.covers.visible.clone();
+        let read = move |s: Session| async move {
+            let ((mut covers, slow, mut skipped, missing, asked), s) = off(move || {
+                let batch = read_cached(&s, wanted, Some(&read_vis));
+                (batch, s)
+            })
+            .await;
+            let (mut decoded, missing) = finish_slow(s, slow, asked, missing).await;
+            covers.append(&mut decoded);
+            covers.append(&mut skipped);
+            (covers, missing)
+        };
+        self.ask(read, done)
     }
 
     fn add_covers(&mut self, (covers, offline, silent): (Images, bool, bool)) -> Effect {

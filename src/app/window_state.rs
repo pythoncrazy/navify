@@ -166,13 +166,13 @@ impl App {
                 let scale = window::scale_factor(id).map(move |s| {
                     act(move |a| {
                         if a.window.id == Some(id) {
-                            a.window.scale = Some(s);
+                            a.set_scale(s);
                         }
                     })
                 });
                 return batch![scale, self.apply_resize(id, size, false)];
             }
-            E::Rescaled(scale) => self.window.scale = Some(scale),
+            E::Rescaled(scale) => self.set_scale(scale),
             E::Resized(size) => {
                 let same = self.window.newest_size == size && !self.window.resizing && !self.full;
                 return (!same).then(|| self.apply_resize(id, size, true))?;
@@ -180,6 +180,13 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn set_scale(&mut self, scale: f32) {
+        if scale.is_finite() {
+            let scale = config::Settings::SCALE.fit(scale, 1.0);
+            (self.window.scale, self.cfg.settings.scale) = (Some(scale), Some(scale));
+        }
     }
 
     fn set_size(&mut self, w: f32, h: f32, max: Option<bool>) -> bool {
@@ -319,7 +326,12 @@ impl App {
     }
 
     pub(super) fn save(&mut self) -> Effect {
+        let boot: Cache = ["home", "lib"]
+            .into_iter()
+            .filter_map(|k| self.pages.cache.get(k).map(|v| (k.into(), v.clone())))
+            .collect();
         let (queue, cache) = (self.save_queue(), self.pages.cache.clone());
+        let boot = self.save_snapshot("boot", || saved_pages(boot));
         let pages = self.save_snapshot("data", || saved_pages(cache));
         let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
         let order = sync.then(|| {
@@ -331,7 +343,7 @@ impl App {
             };
             self.save_snapshot("order", || saved)
         });
-        batch![queue, self.persist(), pages, order.flatten()]
+        batch![queue, self.persist(), boot, pages, order.flatten()]
     }
 
     pub fn set_full(&mut self, on: bool) -> Effect {

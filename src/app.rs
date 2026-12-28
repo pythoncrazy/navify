@@ -173,8 +173,8 @@ pub(super) fn shrink<K: Eq + std::hash::Hash, V>(m: &mut HashMap<K, V>) {
 static SAVES: AtomicU64 = AtomicU64::new(1);
 
 fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
-    static SAVED: [Mutex<u64>; 4] = [const { Mutex::new(0) }; 4];
-    let i = ["config", "index", "data", "order"]
+    static SAVED: [Mutex<u64>; 5] = [const { Mutex::new(0) }; 5];
+    let i = ["config", "index", "data", "boot", "order"]
         .iter()
         .position(|f| *f == file)
         .expect("a known file");
@@ -184,6 +184,33 @@ fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> R
         *saved = n;
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn load_system_fonts() -> bool {
+    use iced::advanced::graphics::text::{cosmic_text::fontdb, font_system};
+    let mut db = fontdb::Database::new();
+    db.set_monospace_family("Noto Sans Mono");
+    db.set_sans_serif_family("Open Sans");
+    db.set_serif_family("DejaVu Serif");
+    db.load_system_fonts();
+    if db.is_empty() {
+        return false;
+    }
+    let mut fonts = font_system().write().expect("font system");
+    let dst = fonts.raw().db_mut();
+    for face in db.faces() {
+        let mut face = face.clone();
+        face.id = fontdb::ID::dummy();
+        dst.push_face_info(face);
+    }
+    dst.set_serif_family(db.family_name(&fontdb::Family::Serif));
+    dst.set_sans_serif_family(db.family_name(&fontdb::Family::SansSerif));
+    dst.set_cursive_family(db.family_name(&fontdb::Family::Cursive));
+    dst.set_fantasy_family(db.family_name(&fontdb::Family::Fantasy));
+    dst.set_monospace_family(db.family_name(&fontdb::Family::Monospace));
+    fonts.load_font(std::borrow::Cow::Owned(Vec::new()));
+    true
 }
 
 pub(crate) fn later(secs: f32, m: Message) -> Task<Message> {
@@ -322,10 +349,11 @@ impl App {
             .iter()
             .find(|s| Some(&s.id) == cfg.active.as_ref());
         let session = active.cloned().map(Session::new);
-        let (cache, rest_pages) = session
-            .as_ref()
-            .and_then(|s| load_pages(&s.server.id))
-            .unwrap_or_default();
+        let loaded = session.as_ref().and_then(|s| load_pages(&s.server.id));
+        let (cache, rest_pages) = match loaded {
+            Some((cache, rest)) => (cache, Some(rest)),
+            None => (Default::default(), None),
+        };
         let route = session.as_ref().map_or("login", |_| "home").to_string();
         let device = cfg.settings.device.clone();
         let player = tokio::runtime::Handle::try_current().ok().map(|rt| {
@@ -369,6 +397,7 @@ impl App {
         }
         app.pages.cache = cache;
         app.queue.shuffle = cfg.settings.shuffle.then(Vec::new);
+        app.window.scale = cfg.settings.scale;
         app.history = History::new(&route);
         (app.session, app.loud, app.route, app.cfg) = (session, cfg.settings.volume, route, cfg);
         let open = app.boot_window();
@@ -398,20 +427,52 @@ impl App {
         };
         let preload = app.preload_home();
         app.covers.wait = app.covers.disk_reads > 0;
-        let rest = (!rest_pages.is_empty())
-            .then(|| {
-                app.perform(off(move || decode_pages(rest_pages)), |a, pages| {
+        let rest = rest_pages.and_then(|rest| {
+            let s = app.session.as_ref()?;
+            if rest.as_ref().is_some_and(HashMap::is_empty) {
+                return None;
+            }
+            let (id, has) = (
+                s.server.id.clone(),
+                (
+                    app.pages.cache.contains_key("home"),
+                    app.pages.cache.contains_key("lib"),
+                ),
+            );
+            let load = move || match rest {
+                Some(raw) => decode_pages(raw),
+                None => load_rest_pages(&id, has.0, has.1),
+            };
+            let run = reply(s.guard(), move |a| {
+                a.perform(off(load), |a, pages| {
                     for (k, v) in pages {
                         a.pages.cache.entry(k).or_insert(v);
                     }
                     None
                 })
+            });
+            Some(later(0.09, run))
+        });
+        #[cfg(target_os = "linux")]
+        let system_fonts = {
+            static LOADED: AtomicBool = AtomicBool::new(false);
+            (!LOADED.swap(true, Relaxed)).then(|| {
+                later(
+                    0.15,
+                    task(|_| {
+                        Some(Task::perform(off(load_system_fonts), |ok| {
+                            either(ok, act(|_| crate::theme::trim_shaped()), Message::Noop)
+                        }))
+                    }),
+                )
             })
-            .flatten();
+        };
+        #[cfg(not(target_os = "linux"))]
+        let system_fonts: Effect = None;
         let prune = later(2.0, task(|a| a.cache_size(Some(300 << 20))));
         (
             app,
-            batch![preload, prune, player, rest, open, start].expect("boot"),
+            batch![preload, prune, player, rest, system_fonts, open, start].expect("boot"),
         )
     }
 
@@ -722,19 +783,14 @@ impl App {
             let mut rx = CH.1.lock().expect("ch").take().expect("one");
             iced::futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
         });
-        let track_move = self.drag.is_some() || self.track_drag.as_ref().is_some_and(|d| !d.active);
-        let moves = track_move.then(|| {
+        let dragging =
+            self.drag.is_some() || self.queue_drag.is_some() || self.track_drag.is_some();
+        let drag = dragging.then(|| {
             listen_with(|e, _, _| match e {
                 Event::Mouse(CursorMoved { position: p }) => Some(act(move |a| {
                     a.drag_divider(p.x);
                     a.move_track_drag(p.x, p.y);
                 })),
-                _ => None,
-            })
-        });
-        let dragging = track_move || self.queue_drag.is_some() || self.track_drag.is_some();
-        let drops = dragging.then(|| {
-            listen_with(|e, _, _| match e {
                 Event::Mouse(ButtonReleased(Button::Left)) => Some(task(|a| {
                     let d = a.drag.take().map(|_| a.persist());
                     batch![d, a.drop_queue_row(), a.drop_track()]
@@ -750,7 +806,7 @@ impl App {
             let every = iced::time::every(Duration::from_millis(step));
             every.map(|_| act(|a| a.position = a.pos()))
         });
-        let subs = [Some(input), Some(messages), drops, moves, tick];
+        let subs = [Some(input), Some(messages), drag, tick];
         Subscription::batch(subs.into_iter().flatten())
     }
 }

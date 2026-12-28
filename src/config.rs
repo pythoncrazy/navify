@@ -79,6 +79,7 @@ macro_rules! settings {
         impl Settings {
             pub(crate) const VOLUME: f32 = 0.8;
             pub(crate) const WINDOW: Range = 400.0..=16384.0;
+            pub(crate) const SCALE: Range = 0.5..=4.0;
             pub(crate) const PANELS: (Range, Range) = (280.0..=480.0, 280.0..=420.0);
             $($($(pub(crate) const $name: $cty = $allowed;)?)?)+
             $($(pub(crate) const $oname: $octy = $opts;)?)+
@@ -88,6 +89,7 @@ macro_rules! settings {
                     && Self::PANELS.1.contains(&self.panels.1)
                     && Self::WINDOW.contains(&self.window.0)
                     && Self::WINDOW.contains(&self.window.1)
+                    && self.scale.is_none_or(|v| Self::SCALE.contains(&v))
                     $($(&& ($allowed).contains(&self.$field))?)+
                     $($(&& Self::$oname.iter().any(|(k, _)| *k == self.$field))?)+;
                 ok.then_some(()).ok_or("A value in the settings is out of range.")
@@ -102,6 +104,10 @@ macro_rules! settings {
                     Self::WINDOW.fit(self.window.0, 1280.0),
                     Self::WINDOW.fit(self.window.1, 800.0),
                 );
+                self.scale = self
+                    .scale
+                    .filter(|v| v.is_finite())
+                    .map(|v| Self::SCALE.fit(v, 1.0));
                 $($(self.$field = ($allowed).fit(self.$field, $value);)?)+
                 $($(if !Self::$oname.iter().any(|(k, _)| *k == self.$field) {
                     self.$field = $value;
@@ -127,6 +133,7 @@ settings! {
     device_name: String = String::new(),
     zoom: f32 = 1.0 => [0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5] => ZOOMS: [f32; 7],
     window: (f32, f32) = (1280.0, 800.0),
+    scale: Option<f32> = None,
     maximized: bool = false,
     remaining: bool = false,
     disc_grid: bool = false,
