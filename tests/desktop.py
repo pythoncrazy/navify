@@ -111,12 +111,14 @@ class Portal(dbus.service.Object):
     interface = "org.freedesktop.portal.Settings"
     space = "org.freedesktop.appearance"
     wm = "org.gnome.desktop.wm.preferences"
+    iface = "org.gnome.desktop.interface"
 
     def __init__(self, bus_name, path):
         super().__init__(bus_name, path)
         self.scheme = 1
         self.layout = None
         self.font = None
+        self.gtk_theme = None
 
     @dbus.service.method(interface, in_signature="as", out_signature="a{sa{sv}}")
     def ReadAll(self, names):
@@ -131,6 +133,8 @@ class Portal(dbus.service.Object):
                 wm["titlebar-font"] = dbus.String(self.font)
             if wm:
                 out[self.wm] = wm
+        if self.iface in names and self.gtk_theme is not None:
+            out[self.iface] = {"gtk-theme": dbus.String(self.gtk_theme)}
         return out
 
     @dbus.service.signal(interface, signature="ssv")
@@ -2050,7 +2054,7 @@ def run_decorations(binary):
         env.update(XDG_RUNTIME_DIR=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    LIBGL_ALWAYS_SOFTWARE="1", ALSA_CONFIG_PATH=str(root / "tests/null.conf"))
         cmd = ["weston", "--backend=x11-backend.so", "--socket=frame", "--idle-time=0",
-               "--no-config", "--width=1360", "--height=860"]
+               "--no-config", "--width=1360", "--height=920"]
         with sp.Popen(cmd, env=env, stderr=sp.DEVNULL) as weston:
             thread.start()
             try:
@@ -2058,17 +2062,23 @@ def run_decorations(binary):
                 xdo("windowfocus", "--sync", win, *PARK, "sleep", 0.5)
                 env["WAYLAND_DISPLAY"] = "frame"
 
+                def header_rgb(r, g, b):
+                    offset = pixels("1360x920+0+0").find(bytes([r, g, b]) * 400)
+                    return (-1, -1) if offset < 0 else divmod(offset // 3, 1360)
+
                 def header(value):
-                    offset = pixels("1360x860+0+0").find(bytes([value]) * 1200)
-                    return divmod(offset // 3, 1360)
+                    return header_rgb(value, value, value)
+
+                def header_box_rgb(y, r, g, b):
+                    strip = pixels(f"1360x36+0+{y}")
+                    px = bytes([r, g, b]) * 3
+                    rows = [strip[row * 1360 * 3:(row + 1) * 1360 * 3] for row in range(36)]
+                    bot = max(row for row, data in enumerate(rows) if bytes([r, g, b]) * 400 in data)
+                    xs = [i for i in range(1360) if rows[bot][i * 3:i * 3 + 3] == bytes([r, g, b])]
+                    return xs[0], xs[-1], max(0, bot - 16), rows
 
                 def header_box(y, value):
-                    strip = pixels(f"1360x36+0+{y}")
-                    px = bytes([value]) * 3
-                    rows = [strip[r * 1360 * 3:(r + 1) * 1360 * 3] for r in range(36)]
-                    bot = max(r for r, row in enumerate(rows) if px * 400 in row)
-                    xs = [i for i in range(1360) if rows[bot][i * 3:i * 3 + 3] == px]
-                    return xs[0], xs[-1], max(0, bot - 16), rows
+                    return header_box_rgb(y, value, value, value)
 
                 def check_buttons(y, value, btn, on_left):
                     left, right, mid_r, rows = header_box(y, value)
@@ -2080,6 +2090,26 @@ def run_decorations(binary):
                         f"Unexpected button side: left={has_left} right={has_right} expected_left={on_left}"
                     )
                     return left, right
+
+                def circle_png(size, rgb):
+                    def chunk(tag, data):
+                        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+                        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+                    cx = (size - 1) / 2.0
+                    rad = size * 0.44
+                    raw = bytearray()
+                    for py in range(size):
+                        raw.append(0)
+                        for px in range(size):
+                            d = ((px - cx) ** 2 + (py - cx) ** 2) ** 0.5
+                            a = max(0, min(255, int(round((rad + 0.5 - d) * 255))))
+                            raw.extend((rgb[0], rgb[1], rgb[2], a))
+                    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+                    return (b"\x89PNG\r\n\x1a\n"
+                            + chunk(b"IHDR", ihdr)
+                            + chunk(b"IDAT", zlib.compress(bytes(raw)))
+                            + chunk(b"IEND", b""))
 
                 portal.scheme = 2
                 portal.layout = "appmenu:minimize,maximize,close"
@@ -2095,6 +2125,7 @@ def run_decorations(binary):
                         click(left + 300, y + 120)
                         xdo("key", "ctrl+q")
                         assert app.wait(timeout=3) == 0
+                        wait_for(lambda: header(48)[0] < 0, "The previous window did not clear.")
                     finally:
                         if app.poll() is None:
                             app.kill()
@@ -2131,6 +2162,7 @@ def run_decorations(binary):
                             click(left + 300, ry + 120)
                             xdo("key", "ctrl+q")
                             assert app.wait(timeout=3) == 0
+                            wait_for(lambda: header(235)[0] < 0, "The previous window did not clear.")
                         finally:
                             if app.poll() is None:
                                 app.kill()
@@ -2155,6 +2187,107 @@ def run_decorations(binary):
                             pending.clear()
                     assert acks >= 4 and syncs >= 5, f"Too few Wayland configure events: acks={acks}, syncs={syncs}"
                     assert not pending, f"Uncommitted Wayland configure or sync: {pending}"
+
+                ws_cfg = Path(tmp) / "whitesur"
+                ws_assets = ws_cfg / "gtk-4.0/assets"
+                ws_assets.mkdir(parents=True)
+                for name, rgb in (
+                    ("close", (255, 95, 86)),
+                    ("close-hover", (224, 68, 62)),
+                    ("min", (255, 189, 46)),
+                    ("max", (39, 201, 63)),
+                ):
+                    (ws_assets / f"titlebutton-{name}.png").write_bytes(circle_png(16, rgb))
+                    (ws_assets / f"titlebutton-{name}@2.png").write_bytes(circle_png(32, rgb))
+                (ws_cfg / "gtk-4.0/colors.css").write_text(
+                    "@define-color headerbar_bg_color #242434;\n"
+                    "@define-color headerbar_backdrop_color #1c1c28;\n"
+                    "@define-color headerbar_fg_color rgba(255, 255, 255, 0.90);\n"
+                )
+                (ws_cfg / "gtk-4.0/gtk.css").write_text(
+                    '@import url("colors.css");\n'
+                    "window.csd { border-radius: 12px; }\n"
+                    "headerbar { background-color: @headerbar_bg_color; border-radius: 12px 12px 0 0; }\n"
+                    "headerbar:backdrop { background-color: @headerbar_backdrop_color; }\n"
+                    "windowcontrols > button.close {\n"
+                    "  background-color: transparent;\n"
+                    '  background-image: -gtk-scaled(url("assets/titlebutton-close.png"), url("assets/titlebutton-close@2.png"));\n'
+                    "}\n"
+                    "windowcontrols > button.close:hover {\n"
+                    '  background-image: -gtk-scaled(url("assets/titlebutton-close-hover.png"), url("assets/titlebutton-close-hover@2.png"));\n'
+                    "}\n"
+                    "windowcontrols > button.minimize {\n"
+                    "  background-color: transparent;\n"
+                    '  background-image: -gtk-scaled(url("assets/titlebutton-min.png"), url("assets/titlebutton-min@2.png"));\n'
+                    "}\n"
+                    "windowcontrols > button.maximize {\n"
+                    "  background-color: transparent;\n"
+                    '  background-image: -gtk-scaled(url("assets/titlebutton-max.png"), url("assets/titlebutton-max@2.png"));\n'
+                    "}\n"
+                )
+                portal.scheme = 1
+                portal.layout = "close,minimize,maximize:appmenu"
+                portal.font = "DejaVu Sans Bold 11"
+                portal.gtk_theme = None
+                ws_env = dict(env, XDG_CONFIG_HOME=str(ws_cfg))
+                with sp.Popen([binary], env=ws_env) as app:
+                    try:
+                        wait_for(lambda: header_rgb(36, 36, 52)[0] >= 0,
+                                 "The WhiteSur GTK4 header bar color did not render.")
+                        y, _ = header_rgb(36, 36, 52)
+                        left, _, mid_r, rows = header_box_rgb(y, 36, 36, 52)
+                        mid = rows[mid_r][left * 3:(left + 120) * 3]
+                        rx = mid.find(bytes([255, 95, 86]) * 4)
+                        yx = mid.find(bytes([255, 189, 46]) * 4)
+                        gx = mid.find(bytes([39, 201, 63]) * 4)
+                        assert 0 <= rx < yx < gx, f"Missing left PNG traffic-light buttons: {(rx, yx, gx)}"
+                        assert rows[0][left * 3:left * 3 + 3] != bytes([36, 36, 52]), "Top-left corner is not rounded."
+                        click(20, 16)
+                        wait_for(lambda: header_rgb(28, 28, 40)[0] >= 0,
+                                 "The WhiteSur backdrop header bar color did not render.")
+                        click(left + 300, y + 120)
+                        xdo("key", "ctrl+q")
+                        assert app.wait(timeout=3) == 0
+                        wait_for(lambda: header_rgb(36, 36, 52)[0] < 0, "The previous window did not clear.")
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
+
+                cat_cfg = Path(tmp) / "cat_cfg"
+                cat_data = Path(tmp) / "cat_data"
+                cat_dir = cat_data / "themes/CatppuccinTest/gtk-4.0"
+                cat_cfg.mkdir(parents=True)
+                cat_dir.mkdir(parents=True)
+                (cat_dir / "gtk-dark.css").write_text(
+                    "@define-color base_bg #1e1e2e;\n"
+                    "@define-color headerbar_bg_color @base_bg;\n"
+                    "@define-color headerbar_fg_color #cdd6f4;\n"
+                    "headerbar button.titlebutton.minimize { background-color: #f9e2af; color: #1e1e2e; }\n"
+                    "headerbar button.titlebutton.maximize { background-color: #a6e3a1; color: #1e1e2e; }\n"
+                    "headerbar button.titlebutton.close { background-color: #f38ba8; color: #1e1e2e; }\n"
+                )
+                portal.scheme = 1
+                portal.layout = "appmenu:minimize,maximize,close"
+                portal.font = "DejaVu Sans Bold 11"
+                portal.gtk_theme = "CatppuccinTest"
+                cat_env = dict(env, XDG_CONFIG_HOME=str(cat_cfg), XDG_DATA_HOME=str(cat_data))
+                with sp.Popen([binary], env=cat_env) as app:
+                    try:
+                        wait_for(lambda: header_rgb(30, 30, 46)[0] >= 0,
+                                 "The CSS theme header bar color did not render.")
+                        y, _ = header_rgb(30, 30, 46)
+                        left, right, mid_r, rows = header_box_rgb(y, 30, 30, 46)
+                        mid = rows[mid_r][(right - 120) * 3:right * 3]
+                        min_x = mid.find(bytes([249, 226, 175]) * 4)
+                        max_x = mid.find(bytes([166, 227, 161]) * 4)
+                        cls_x = mid.find(bytes([243, 139, 168]) * 4)
+                        assert 0 <= min_x < max_x < cls_x, f"Missing right CSS-colored buttons: {(min_x, max_x, cls_x)}"
+                        click(left + 300, y + 120)
+                        xdo("key", "ctrl+q")
+                        assert app.wait(timeout=3) == 0
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
             finally:
                 weston.terminate()
                 loop.quit()
@@ -2313,7 +2446,7 @@ if len(sys.argv) < 2:
 binary, rest = sys.argv[1], sys.argv[2:]
 if rest == ["--wayland"]:
     os.execvp("dbus-run-session", ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
-              "-screen 0 1440x900x24", sys.executable, __file__, binary, "wayland"])
+              "-screen 0 1440x960x24", sys.executable, __file__, binary, "wayland"])
 if rest == ["wayland"]:
     run_wayland(binary)
     run_decorations(binary)

@@ -1,6 +1,9 @@
 use log::{debug, warn};
 use smithay_client_toolkit::reexports::csd_frame::{WindowManagerCapabilities, WindowState};
-use tiny_skia::{FillRule, PathBuilder, PixmapMut, Rect, Stroke, Transform};
+use tiny_skia::{
+    FillRule, FilterQuality, Paint, PathBuilder, PixmapMut, PixmapPaint, Rect, Shader, Stroke,
+    Transform,
+};
 
 use crate::{Location, SkiaResult, theme::ColorMap};
 
@@ -120,6 +123,7 @@ impl Buttons {
         scale: f32,
         colors: &ColorMap,
         mouse_location: Location,
+        pressed: bool,
         pixmap: &mut PixmapMut,
         resizable: bool,
         state: &WindowState,
@@ -135,7 +139,15 @@ impl Buttons {
                 && (side == Side::Right || button.end_x() < left_buttons_right_limit);
 
             if is_visible {
-                button.draw(scale, colors, mouse_location, pixmap, resizable, state);
+                button.draw(
+                    scale,
+                    colors,
+                    mouse_location,
+                    pressed,
+                    pixmap,
+                    resizable,
+                    state,
+                );
             }
         }
     }
@@ -240,41 +252,106 @@ impl Button {
             && y < BUTTON_MARGIN + BUTTON_SIZE
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         scale: f32,
         colors: &ColorMap,
         mouse_location: Location,
+        pressed: bool,
         pixmap: &mut PixmapMut,
         resizable: bool,
         state: &WindowState,
     ) -> SkiaResult {
-        let button_bg = if mouse_location == Location::Button(self.kind)
-            && (resizable || self.kind != ButtonKind::Maximize)
-        {
-            colors.button_hover_paint()
-        } else {
-            colors.button_idle_paint()
-        };
+        let can_interact = resizable || self.kind != ButtonKind::Maximize;
+        let hovered = mouse_location == Location::Button(self.kind) && can_interact;
+        let active = hovered && pressed;
+        let style = colors.button_style(self.kind);
 
         // Convert to pixels.
         let x = self.center_x() * scale;
         let y = self.center_y() * scale;
-        let radius = self.radius() * scale;
 
-        // Draw the button background.
-        let circle = PathBuilder::from_circle(x, y, radius)?;
-        pixmap.fill_path(
-            &circle,
-            &button_bg,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        let sprite = active
+            .then(|| style.active_sprite.pick(scale))
+            .flatten()
+            .or_else(|| hovered.then(|| style.hover_sprite.pick(scale)).flatten())
+            .or_else(|| style.idle_sprite.pick(scale));
+        if let Some((img, sprite_scale)) = sprite {
+            let draw_w = img.width() as f32 * sprite_scale;
+            let draw_h = img.height() as f32 * sprite_scale;
+            let dx = (x - draw_w / 2.0).round();
+            let dy = (y - draw_h / 2.0).round();
+            if (sprite_scale - 1.0).abs() <= f32::EPSILON {
+                pixmap.draw_pixmap(
+                    dx as i32,
+                    dy as i32,
+                    img.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let paint = PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..Default::default()
+                };
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    img.as_ref(),
+                    &paint,
+                    Transform::from_scale(sprite_scale, sprite_scale).post_translate(dx, dy),
+                    None,
+                );
+            }
+            return Some(());
+        }
 
-        let mut button_icon_paint = colors.button_icon_paint();
-        // Do AA only for diagonal lines.
-        button_icon_paint.anti_alias = self.kind == ButtonKind::Close;
+        let bg_color = if active {
+            style
+                .active_bg
+                .or(style.hover_bg)
+                .unwrap_or(colors.button_hover)
+        } else if hovered {
+            style.hover_bg.unwrap_or(colors.button_hover)
+        } else {
+            style.idle_bg.unwrap_or(colors.button_idle)
+        };
+
+        if bg_color.alpha() > 0.0 {
+            let radius = self.radius() * scale;
+            let circle = PathBuilder::from_circle(x, y, radius)?;
+            let button_bg = Paint {
+                shader: Shader::SolidColor(bg_color),
+                anti_alias: true,
+                ..Default::default()
+            };
+            pixmap.fill_path(
+                &circle,
+                &button_bg,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+
+        let icon_color = if hovered {
+            style
+                .hover_icon
+                .or(style.icon)
+                .unwrap_or(colors.button_icon)
+        } else {
+            style.icon.unwrap_or(colors.button_icon)
+        };
+        if icon_color.alpha() <= 0.0 {
+            return Some(());
+        }
+        let button_icon_paint = Paint {
+            shader: Shader::SolidColor(icon_color),
+            anti_alias: self.kind == ButtonKind::Close,
+            ..Default::default()
+        };
 
         // Draw the icon.
         match self.kind {

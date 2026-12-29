@@ -98,6 +98,7 @@ mod linux {
                 prefer_dark: desktop.dark,
                 button_layout: desktop.buttons,
                 titlebar_font: desktop.title_font,
+                gtk_theme: desktop.gtk_theme,
                 fallback_font_regular: Some(crate::FONTS[0]),
                 fallback_font_bold: Some(crate::FONTS[2]),
             });
