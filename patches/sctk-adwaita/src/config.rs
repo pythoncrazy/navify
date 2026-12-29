@@ -5,6 +5,7 @@ pub struct DesktopConfig {
     pub prefer_dark: Option<bool>,
     pub button_layout: Option<(String, String)>,
     pub titlebar_font: Option<String>,
+    pub gtk_theme: Option<String>,
     pub fallback_font_regular: Option<&'static [u8]>,
     pub fallback_font_bold: Option<&'static [u8]>,
 }
@@ -15,7 +16,6 @@ pub fn set_desktop_config(config: DesktopConfig) {
     let _ = CONFIG.set(config);
 }
 
-#[cfg(feature = "ab_glyph")]
 pub(crate) fn desktop_config() -> Option<&'static DesktopConfig> {
     CONFIG.get()
 }

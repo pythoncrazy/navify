@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 pub use tiny_skia::Color;
-use tiny_skia::{Paint, Shader};
+use tiny_skia::{Paint, Pixmap, Shader};
+
+use crate::buttons::ButtonKind;
 
 // https://gitlab.gnome.org/GNOME/gtk/-/blob/1bf88f1d81043fd99740e2f91e56ade7ede7303b/gtk/gtkwindow.c#L165
 pub(crate) const RESIZE_HANDLE_SIZE: u32 = 12;
@@ -10,11 +14,46 @@ pub(crate) const HEADER_SIZE: u32 = 35;
 pub(crate) const CORNER_RADIUS: u32 = 10;
 pub(crate) const VISIBLE_BORDER_SIZE: u32 = 1;
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ButtonSprite {
+    pub(crate) s1: Option<Arc<Pixmap>>,
+    pub(crate) s2: Option<Arc<Pixmap>>,
+}
+
+impl ButtonSprite {
+    pub(crate) fn pick(&self, scale: f32) -> Option<(&Pixmap, f32)> {
+        if scale >= 2.0 {
+            if let Some(p) = self.s2.as_deref() {
+                return Some((p, scale / 2.0));
+            }
+            self.s1.as_deref().map(|p| (p, scale))
+        } else {
+            if let Some(p) = self.s1.as_deref() {
+                return Some((p, scale));
+            }
+            self.s2.as_deref().map(|p| (p, scale / 2.0))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ButtonStyle {
+    pub(crate) idle_bg: Option<Color>,
+    pub(crate) hover_bg: Option<Color>,
+    pub(crate) active_bg: Option<Color>,
+    pub(crate) icon: Option<Color>,
+    pub(crate) hover_icon: Option<Color>,
+    pub(crate) idle_sprite: ButtonSprite,
+    pub(crate) hover_sprite: ButtonSprite,
+    pub(crate) active_sprite: ButtonSprite,
+}
+
 /// The color theme to use with the decorations frame.
 #[derive(Debug, Clone)]
 pub struct ColorTheme {
     pub active: ColorMap,
     pub inactive: ColorMap,
+    pub(crate) corner_radius: u32,
 }
 
 impl ColorTheme {
@@ -28,8 +67,17 @@ impl ColorTheme {
         }
     }
 
-    /// Predefined light variant, which aims to replecate Adwaita theme.
+    /// Predefined light variant, overlaid with active GTK CSS theme if present.
     pub fn light() -> Self {
+        crate::gtk_css::resolved_theme(false)
+    }
+
+    /// Predefined dark variant, overlaid with active GTK CSS theme if present.
+    pub fn dark() -> Self {
+        crate::gtk_css::resolved_theme(true)
+    }
+
+    pub(crate) fn adwaita_light() -> Self {
         Self {
             active: ColorMap {
                 headerbar: Color::from_rgba8(235, 235, 235, 255),
@@ -38,6 +86,7 @@ impl ColorTheme {
                 button_icon: Color::from_rgba8(42, 42, 42, 255),
                 border_color: Color::from_rgba8(220, 220, 220, 255),
                 font_color: Color::from_rgba8(47, 47, 47, 255),
+                buttons: Default::default(),
             },
             inactive: ColorMap {
                 headerbar: Color::from_rgba8(250, 250, 250, 255),
@@ -46,12 +95,13 @@ impl ColorTheme {
                 button_icon: Color::from_rgba8(148, 148, 148, 255),
                 border_color: Color::from_rgba8(220, 220, 220, 255),
                 font_color: Color::from_rgba8(150, 150, 150, 255),
+                buttons: Default::default(),
             },
+            corner_radius: CORNER_RADIUS,
         }
     }
 
-    /// Predefined dark variant, which aims to replecate Adwaita-dark theme.
-    pub fn dark() -> Self {
+    pub(crate) fn adwaita_dark() -> Self {
         Self {
             active: ColorMap {
                 headerbar: Color::from_rgba8(48, 48, 48, 255),
@@ -60,6 +110,7 @@ impl ColorTheme {
                 button_icon: Color::from_rgba8(255, 255, 255, 255),
                 border_color: Color::from_rgba8(58, 58, 58, 255),
                 font_color: Color::from_rgba8(255, 255, 255, 255),
+                buttons: Default::default(),
             },
             inactive: ColorMap {
                 headerbar: Color::from_rgba8(36, 36, 36, 255),
@@ -68,16 +119,14 @@ impl ColorTheme {
                 button_icon: Color::from_rgba8(144, 144, 144, 255),
                 border_color: Color::from_rgba8(58, 58, 58, 255),
                 font_color: Color::from_rgba8(144, 144, 144, 255),
+                buttons: Default::default(),
             },
+            corner_radius: CORNER_RADIUS,
         }
     }
 
     pub(crate) fn for_state(&self, active: bool) -> &ColorMap {
-        if active {
-            &self.active
-        } else {
-            &self.inactive
-        }
+        if active { &self.active } else { &self.inactive }
     }
 }
 
@@ -96,6 +145,7 @@ pub struct ColorMap {
     pub button_icon: Color,
     pub border_color: Color,
     pub font_color: Color,
+    pub(crate) buttons: [ButtonStyle; 3],
 }
 
 impl ColorMap {
@@ -107,27 +157,8 @@ impl ColorMap {
         }
     }
 
-    pub(crate) fn button_idle_paint(&self) -> Paint<'_> {
-        Paint {
-            shader: Shader::SolidColor(self.button_idle),
-            anti_alias: true,
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn button_hover_paint(&self) -> Paint<'_> {
-        Paint {
-            shader: Shader::SolidColor(self.button_hover),
-            anti_alias: true,
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn button_icon_paint(&self) -> Paint<'_> {
-        Paint {
-            shader: Shader::SolidColor(self.button_icon),
-            ..Default::default()
-        }
+    pub(crate) fn button_style(&self, kind: ButtonKind) -> &ButtonStyle {
+        &self.buttons[crate::gtk_css::kind_index(kind)]
     }
 
     pub(crate) fn border_paint(&self) -> Paint<'_> {

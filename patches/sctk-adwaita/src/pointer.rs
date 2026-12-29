@@ -18,6 +18,7 @@ const DOUBLE_CLICK_DURATION: Duration = Duration::from_millis(400);
 #[derive(Debug, Default)]
 pub(crate) struct MouseState {
     pub location: Location,
+    pub pressed: bool,
 
     /// The surface local location inside the surface.
     position: (f64, f64),
@@ -36,6 +37,7 @@ impl MouseState {
         state: &WindowState,
         wm_capabilities: &WindowManagerCapabilities,
     ) -> Option<FrameAction> {
+        self.pressed = pressed && matches!(self.location, Location::Button(_));
         let maximized = state.contains(WindowState::MAXIMIZED);
         let action = match self.location {
             Location::Top if resizable => FrameAction::Resize(ResizeEdge::Top),
@@ -122,6 +124,7 @@ impl MouseState {
     pub fn left(&mut self) {
         // Reset only the location.
         self.location = Location::None;
+        self.pressed = false;
     }
 }
 

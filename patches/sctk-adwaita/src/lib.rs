@@ -20,12 +20,13 @@ use smithay_client_toolkit::reexports::csd_frame::{
 
 use smithay_client_toolkit::compositor::{CompositorState, Region, SurfaceData};
 use smithay_client_toolkit::shell::WaylandSurface;
-use smithay_client_toolkit::shm::{slot::SlotPool, Shm};
+use smithay_client_toolkit::shm::{Shm, slot::SlotPool};
 use smithay_client_toolkit::subcompositor::SubcompositorState;
 use smithay_client_toolkit::subcompositor::SubsurfaceData;
 
 mod buttons;
 mod config;
+mod gtk_css;
 mod parts;
 mod pointer;
 mod shadow;
@@ -34,8 +35,7 @@ mod title;
 mod wl_typed;
 
 use crate::theme::{
-    ColorMap, ColorTheme, BORDER_SIZE, CORNER_RADIUS, HEADER_SIZE, RESIZE_HANDLE_CORNER_SIZE,
-    VISIBLE_BORDER_SIZE,
+    BORDER_SIZE, ColorMap, ColorTheme, HEADER_SIZE, RESIZE_HANDLE_CORNER_SIZE, VISIBLE_BORDER_SIZE,
 };
 
 use buttons::Buttons;
@@ -291,6 +291,7 @@ where
                         &self.theme,
                         &self.buttons,
                         self.mouse.location,
+                        self.mouse.pressed,
                     );
                 }
                 border => {
@@ -339,6 +340,13 @@ where
                     }
                 }
             };
+
+            for px in canvas.chunks_exact_mut(4) {
+                #[cfg(target_endian = "little")]
+                px.swap(0, 2);
+                #[cfg(target_endian = "big")]
+                px.rotate_right(1);
+            }
 
             if should_sync {
                 part.subsurface.set_sync();
@@ -484,13 +492,18 @@ where
         pressed: bool,
     ) -> Option<FrameAction> {
         match click {
-            FrameClick::Normal => self.mouse.click(
-                timestamp,
-                pressed,
-                self.resizable,
-                &self.state,
-                &self.wm_capabilities,
-            ),
+            FrameClick::Normal => {
+                let was_pressed = self.mouse.pressed;
+                let action = self.mouse.click(
+                    timestamp,
+                    pressed,
+                    self.resizable,
+                    &self.state,
+                    &self.wm_capabilities,
+                );
+                self.dirty |= was_pressed != self.mouse.pressed;
+                action
+            }
             FrameClick::Alternate => self.mouse.alternate_click(pressed, &self.wm_capabilities),
             _ => None,
         }
@@ -530,6 +543,7 @@ where
     }
 
     fn click_point_left(&mut self) {
+        self.dirty |= matches!(self.mouse.location, Location::Button(_)) || self.mouse.pressed;
         self.mouse.left()
     }
 
@@ -592,10 +606,11 @@ fn draw_headerbar(
     theme: &ColorTheme,
     buttons: &Buttons,
     mouse: Location,
+    pressed: bool,
 ) {
     let colors = theme.for_state(state.contains(WindowState::ACTIVATED));
 
-    let _ = draw_headerbar_bg(pixmap, scale, colors, state);
+    let _ = draw_headerbar_bg(pixmap, scale, colors, theme.corner_radius, state);
 
     // Horizontal margin.
     let margin_h = get_margin_h_lp(state) * 2.0;
@@ -670,7 +685,7 @@ fn draw_headerbar(
 
     // Draw the buttons.
     buttons.draw(
-        margin_h, header_w, scale, colors, mouse, pixmap, resizable, state,
+        margin_h, header_w, scale, colors, mouse, pressed, pixmap, resizable, state,
     );
 }
 
@@ -679,6 +694,7 @@ fn draw_headerbar_bg(
     pixmap: &mut PixmapMut,
     scale: f32,
     colors: &ColorMap,
+    corner_radius: u32,
     state: &WindowState,
 ) -> SkiaResult {
     let w = pixmap.width() as f32;
@@ -687,7 +703,7 @@ fn draw_headerbar_bg(
     let radius = if state.intersects(WindowState::MAXIMIZED | WindowState::TILED) {
         0.
     } else {
-        CORNER_RADIUS as f32 * scale
+        (corner_radius as f32 * scale).min(h).min(w / 2.0)
     };
 
     let bg = rounded_headerbar_shape(0., 0., w, h, radius)?;
