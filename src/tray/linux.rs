@@ -33,14 +33,14 @@ pub fn spawn(tx: Sender) -> Tray {
         }) else {
             return;
         };
+        if let Err(e) = crate::power::watch_theme(&conn, tx.clone()) {
+            eprintln!("Could not monitor the desktop colors. {e}");
+        }
         let has_host = setup(&conn, &tx).unwrap_or_else(|e| {
             eprintln!("The tray icon is not available. {e}");
             false
         });
         notify(has_host);
-        if let Err(e) = crate::power::watch_theme(&conn, tx.clone()) {
-            eprintln!("Could not monitor the desktop colors. {e}");
-        }
         while conn.process(Duration::from_millis(i32::MAX as u64)).is_ok() {}
         notify(false);
     };

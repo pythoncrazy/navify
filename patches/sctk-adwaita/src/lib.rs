@@ -40,6 +40,7 @@ use crate::theme::{
 
 use buttons::Buttons;
 use config::get_button_layout_config;
+pub use config::{DesktopConfig, set_desktop_config};
 use parts::DecorationParts;
 use pointer::{Location, MouseState};
 use shadow::Shadow;

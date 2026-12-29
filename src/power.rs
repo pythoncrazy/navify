@@ -3,12 +3,12 @@ use std::sync::mpsc;
 use crate::app::{Message, task};
 
 #[cfg(target_os = "linux")]
-pub use platform::cursor;
-#[cfg(target_os = "linux")]
-pub(crate) use platform::{serve_crossroads, str_props, val, watch_theme};
+pub(crate) use platform::{desktop, initial_dark, serve_crossroads, str_props, val, watch_theme};
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use dbus::arg::{PropMap, RefArg, Variant};
@@ -21,6 +21,23 @@ mod platform {
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const DESKTOP: &str = "/org/freedesktop/portal/desktop";
     const SETTINGS: &str = "org.freedesktop.portal.Settings";
+    const APPEARANCE: &str = "org.freedesktop.appearance";
+    const WM_PREFS: &str = "org.gnome.desktop.wm.preferences";
+    const INTERFACE: &str = "org.gnome.desktop.interface";
+
+    static INITIAL_DARK: OnceLock<Option<bool>> = OnceLock::new();
+
+    #[derive(Default)]
+    pub(crate) struct Desktop {
+        pub(crate) dark: Option<bool>,
+        pub(crate) buttons: Option<(String, String)>,
+        pub(crate) title_font: Option<String>,
+        pub(crate) cursor: Vec<(&'static str, String)>,
+    }
+
+    pub(crate) fn initial_dark() -> Option<bool> {
+        INITIAL_DARK.get().copied().flatten()
+    }
 
     pub(crate) fn val(v: impl RefArg + 'static) -> Variant<Box<dyn RefArg>> {
         Variant(Box::new(v) as _)
@@ -38,20 +55,24 @@ mod platform {
         conn.start_receive(MatchRule::new_method_call(), Box::new(call));
     }
 
-    fn settings(conn: &Connection, space: &str, wait_ms: u64) -> Option<PropMap> {
+    fn read_all(conn: &Connection, spaces: &[&str], wait_ms: u64) -> HashMap<String, PropMap> {
         let p = conn.with_proxy(PORTAL, DESKTOP, Duration::from_millis(wait_ms));
-        let (mut all,): (std::collections::HashMap<String, PropMap>,) =
-            p.method_call(SETTINGS, "ReadAll", (&[space][..],)).ok()?;
-        all.remove(space)
+        p.method_call::<(HashMap<String, PropMap>,), _, _, _>(SETTINGS, "ReadAll", (spaces,))
+            .map_or_else(|_| HashMap::new(), |(all,)| all)
     }
 
     pub(crate) fn watch_theme(
         conn: &Connection,
         tx: UnboundedSender<Message>,
     ) -> Result<(), dbus::Error> {
-        const SPACE: &str = "org.freedesktop.appearance";
         const KEY: &str = "color-scheme";
-        let apply = move |dark| drop(tx.send(act(move |a| a.dark_title = Some(dark))));
+        let apply = move |dark| {
+            drop(tx.send(act(move |a| {
+                if a.dark_title != Some(dark) {
+                    a.dark_title = Some(dark);
+                }
+            })));
+        };
         let rule = MatchRule::new_signal(SETTINGS, "SettingChanged")
             .with_sender(PORTAL)
             .with_path(DESKTOP);
@@ -59,34 +80,71 @@ mod platform {
         conn.add_match(
             rule,
             move |(space, key, Variant(value)): (String, String, Variant<u32>), _, _| {
-                if space == SPACE && key == KEY {
+                if space == APPEARANCE && key == KEY {
                     changed(value == 1);
                 }
                 true
             },
         )?;
-        if let Some(scheme) = settings(conn, SPACE, 200).and_then(|v| v.get(KEY)?.0.as_u64())
-            && scheme != 1
+        if let Some(scheme) = read_all(conn, &[APPEARANCE], 200)
+            .get(APPEARANCE)
+            .and_then(|v| v.get(KEY)?.0.as_u64())
         {
-            apply(false);
+            apply(scheme == 1);
         }
         Ok(())
     }
 
-    pub fn cursor(conn: &Connection) -> Vec<(&'static str, String)> {
-        let Some(mut vals) = settings(conn, "org.gnome.desktop.interface", 50) else {
-            return Vec::new();
+    pub(crate) fn desktop() -> Desktop {
+        let Ok(conn) = Connection::new_session() else {
+            return Desktop::default();
         };
-        let keys = [
-            ("XCURSOR_THEME", "cursor-theme"),
-            ("XCURSOR_SIZE", "cursor-size"),
-        ];
-        let one = |(name, key)| {
-            let v = vals.remove(key)?.0;
-            let s = v.as_str().map(String::from);
-            Some((name, s.or_else(|| v.as_i64().map(|n| n.to_string()))?))
+        let mut all = read_all(&conn, &[APPEARANCE, WM_PREFS, INTERFACE], 50);
+        let dark = all
+            .get(APPEARANCE)
+            .and_then(|v| v.get("color-scheme")?.0.as_u64())
+            .map(|v| v == 1);
+        let _ = INITIAL_DARK.set(dark);
+        let wm = all.remove(WM_PREFS);
+        let str_val = |map: Option<&PropMap>, key| {
+            map?.get(key)?
+                .0
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
         };
-        keys.into_iter().filter_map(one).collect()
+        let buttons = str_val(wm.as_ref(), "button-layout").and_then(|s| {
+            let (l, r) = s.trim_matches('\'').split_once(':')?;
+            Some((l.to_owned(), r.to_owned()))
+        });
+        let title_font = str_val(wm.as_ref(), "titlebar-font");
+        let cursor = all
+            .remove(INTERFACE)
+            .into_iter()
+            .flat_map(|mut vals| {
+                [
+                    ("XCURSOR_THEME", "cursor-theme"),
+                    ("XCURSOR_SIZE", "cursor-size"),
+                ]
+                .into_iter()
+                .filter_map(move |(name, key)| {
+                    let v = vals.remove(key)?.0;
+                    let s = v
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))?;
+                    Some((name, s))
+                })
+            })
+            .collect();
+        Desktop {
+            dark,
+            buttons,
+            title_font,
+            cursor,
+        }
     }
 
     pub struct Hold(Connection, Path<'static>);

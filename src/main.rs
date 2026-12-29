@@ -87,11 +87,20 @@ mod linux {
         let wayland = !force_x11
             && (set("WAYLAND_SOCKET")
                 || set("WAYLAND_DISPLAY") && (!set("DISPLAY") || conn.is_some()));
-        if wayland && need_cursor && !conn.as_ref().is_some_and(has_cursor_shape) {
-            let vars = dbus::blocking::Connection::new_session().map(|b| crate::power::cursor(&b));
-            for (name, value) in vars.into_iter().flatten().filter(|(n, _)| !set(n)) {
-                unsafe { env::set_var(name, value) };
+        if wayland {
+            let desktop = crate::power::desktop();
+            if need_cursor && !conn.as_ref().is_some_and(has_cursor_shape) {
+                for (name, value) in desktop.cursor.into_iter().filter(|(n, _)| !set(n)) {
+                    unsafe { env::set_var(name, value) };
+                }
             }
+            sctk_adwaita::set_desktop_config(sctk_adwaita::DesktopConfig {
+                prefer_dark: desktop.dark,
+                button_layout: desktop.buttons,
+                titlebar_font: desktop.title_font,
+                fallback_font_regular: Some(crate::FONTS[0]),
+                fallback_font_bold: Some(crate::FONTS[2]),
+            });
         }
         if !wayland && set("DISPLAY") {
             unsafe { env::remove_var("WAYLAND_DISPLAY") };
