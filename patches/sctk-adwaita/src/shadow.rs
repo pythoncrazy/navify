@@ -25,9 +25,9 @@ struct RenderedShadow {
 }
 
 impl RenderedShadow {
-    fn new(scale: u32, active: bool) -> RenderedShadow {
+    fn new(scale: u32, active: bool, corner_radius_lp: u32) -> RenderedShadow {
         let shadow_size = SHADOW_SIZE * scale;
-        let corner_radius = theme::CORNER_RADIUS * scale;
+        let corner_radius = corner_radius_lp * scale;
 
         #[allow(clippy::unwrap_used)]
         let mut side = Pixmap::new(shadow_size, 1).unwrap();
@@ -146,11 +146,10 @@ impl RenderedShadow {
         }
     }
 
-    fn draw(&self, dst_pixmap: &mut PixmapMut, scale: u32, part_idx: usize) {
+    fn draw(&self, dst_pixmap: &mut PixmapMut, scale: u32, corner_radius_lp: u32, part_idx: usize) {
         let shadow_size = (SHADOW_SIZE * scale) as usize;
         let visible_border_size = (theme::VISIBLE_BORDER_SIZE * scale) as usize;
-        let corner_radius = (theme::CORNER_RADIUS * scale) as usize;
-        assert!(corner_radius > visible_border_size);
+        let corner_radius = (corner_radius_lp * scale) as usize;
 
         let dst_width = dst_pixmap.width() as usize;
         let dst_height = dst_pixmap.height() as usize;
@@ -194,7 +193,7 @@ impl RenderedShadow {
             }
             DecorationParts::LEFT => {
                 let top_edge_height = corner_radius;
-                let bottom_edge_height = corner_radius - visible_border_size;
+                let bottom_edge_height = corner_radius.saturating_sub(visible_border_size);
                 let side_height = dst_height
                     .saturating_sub(top_edge_height)
                     .saturating_sub(bottom_edge_height);
@@ -223,7 +222,7 @@ impl RenderedShadow {
             }
             DecorationParts::RIGHT => {
                 let top_edge_height = corner_radius;
-                let bottom_edge_height = corner_radius - visible_border_size;
+                let bottom_edge_height = corner_radius.saturating_sub(visible_border_size);
                 let side_height = dst_height
                     .saturating_sub(top_edge_height)
                     .saturating_sub(bottom_edge_height);
@@ -263,16 +262,10 @@ impl RenderedShadow {
                 let side_width = dst_width
                     .saturating_sub(left_edge_width)
                     .saturating_sub(right_edge_width);
+                let src_y =
+                    edges_half as isize + corner_radius as isize - visible_border_size as isize;
 
-                self.edges_draw(
-                    0,
-                    edges_half as isize + (corner_radius - visible_border_size) as isize,
-                    dst_pixmap,
-                    0,
-                    0,
-                    left_edge_width,
-                    dst_height,
-                );
+                self.edges_draw(0, src_y, dst_pixmap, 0, 0, left_edge_width, dst_height);
 
                 self.side_draw(
                     false,
@@ -285,7 +278,7 @@ impl RenderedShadow {
 
                 self.edges_draw(
                     edges_half as isize,
-                    edges_half as isize + (corner_radius - visible_border_size) as isize,
+                    src_y,
                     dst_pixmap,
                     left_edge_width + side_width,
                     0,
@@ -294,24 +287,28 @@ impl RenderedShadow {
                 );
             }
             DecorationParts::HEADER => {
+                let cr = corner_radius.min(dst_height).min(dst_width / 2);
+                if cr == 0 {
+                    return;
+                }
                 self.edges_draw(
                     shadow_size as isize,
                     shadow_size as isize,
                     dst_pixmap,
                     0,
                     0,
-                    corner_radius,
-                    corner_radius,
+                    cr,
+                    cr,
                 );
 
                 self.edges_draw(
-                    edges_half as isize,
+                    edges_half as isize + (corner_radius - cr) as isize,
                     shadow_size as isize,
                     dst_pixmap,
-                    dst_width.saturating_sub(corner_radius),
+                    dst_width.saturating_sub(cr),
                     0,
-                    corner_radius,
-                    corner_radius,
+                    cr,
+                    cr,
                 );
             }
             _ => unreachable!(),
@@ -324,6 +321,7 @@ struct CachedPart {
     pixmap: Pixmap,
     scale: u32,
     active: bool,
+    corner_radius: u32,
 }
 
 impl CachedPart {
@@ -332,24 +330,33 @@ impl CachedPart {
         rendered: &RenderedShadow,
         scale: u32,
         active: bool,
+        corner_radius: u32,
         part_idx: usize,
     ) -> CachedPart {
         #[allow(clippy::unwrap_used)]
         let mut pixmap = Pixmap::new(dst_pixmap.width(), dst_pixmap.height()).unwrap();
-        rendered.draw(&mut pixmap.as_mut(), scale, part_idx);
+        rendered.draw(&mut pixmap.as_mut(), scale, corner_radius, part_idx);
 
         CachedPart {
             pixmap,
             scale,
             active,
+            corner_radius,
         }
     }
 
-    fn matches(&self, dst_pixmap: &PixmapRef, dst_scale: u32, dst_active: bool) -> bool {
+    fn matches(
+        &self,
+        dst_pixmap: &PixmapRef,
+        dst_scale: u32,
+        dst_active: bool,
+        dst_corner_radius: u32,
+    ) -> bool {
         self.pixmap.width() == dst_pixmap.width()
             && self.pixmap.height() == dst_pixmap.height()
             && self.scale == dst_scale
             && self.active == dst_active
+            && self.corner_radius == dst_corner_radius
     }
 
     fn draw(&self, dst_pixmap: &mut PixmapMut) {
@@ -361,16 +368,23 @@ impl CachedPart {
 #[derive(Default, Debug)]
 pub struct Shadow {
     part_cache: [Option<CachedPart>; 5],
-    // (scale, active) -> RenderedShadow
-    rendered: BTreeMap<(u32, bool), RenderedShadow>,
+    // (scale, active, corner_radius) -> RenderedShadow
+    rendered: BTreeMap<(u32, bool, u32), RenderedShadow>,
 }
 
 impl Shadow {
-    pub fn draw(&mut self, pixmap: &mut PixmapMut, scale: u32, active: bool, part_idx: usize) {
+    pub fn draw(
+        &mut self,
+        pixmap: &mut PixmapMut,
+        scale: u32,
+        active: bool,
+        corner_radius: u32,
+        part_idx: usize,
+    ) {
         let cache = &mut self.part_cache[part_idx];
 
         if let Some(cache_value) = cache {
-            if !cache_value.matches(&pixmap.as_ref(), scale, active) {
+            if !cache_value.matches(&pixmap.as_ref(), scale, active, corner_radius) {
                 *cache = None;
             }
         }
@@ -378,14 +392,15 @@ impl Shadow {
         if cache.is_none() {
             let rendered = self
                 .rendered
-                .entry((scale, active))
-                .or_insert_with(|| RenderedShadow::new(scale, active));
+                .entry((scale, active, corner_radius))
+                .or_insert_with(|| RenderedShadow::new(scale, active, corner_radius));
 
             *cache = Some(CachedPart::new(
                 &pixmap.as_ref(),
                 rendered,
                 scale,
                 active,
+                corner_radius,
                 part_idx,
             ));
         }

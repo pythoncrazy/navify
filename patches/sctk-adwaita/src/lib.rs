@@ -116,6 +116,8 @@ where
 
         let theme = frame_config.theme;
 
+        let buttons = Buttons::new(get_button_layout_config(), theme.button_metrics);
+
         Ok(AdwaitaFrame {
             base_surface,
             decorations,
@@ -129,7 +131,7 @@ where
             title: None,
             title_text: TitleText::new(theme.active.font_color),
             theme,
-            buttons: Buttons::new(get_button_layout_config()),
+            buttons,
             mouse: Default::default(),
             state: WindowState::empty(),
             wm_capabilities: WindowManagerCapabilities::all(),
@@ -141,7 +143,18 @@ where
     /// Update the current frame config.
     pub fn set_config(&mut self, config: FrameConfig) {
         self.theme = config.theme;
+        self.buttons.set_metrics(self.theme.button_metrics);
+        self.arrange_buttons();
         self.dirty = true;
+    }
+
+    fn arrange_buttons(&mut self) {
+        if let Some(decorations) = self.decorations.as_ref() {
+            let width = decorations.header().surface_rect.width;
+            if width > 0 {
+                self.buttons.arrange(width, header_margin_h(&self.state));
+            }
+        }
     }
 
     fn precise_location(
@@ -266,11 +279,15 @@ where
             // do invisible borders to enlarge the input zone.
             pixmap.fill(Color::TRANSPARENT);
 
-            if !self.state.intersects(WindowState::TILED) {
+            if !self
+                .state
+                .intersects(WindowState::TILED | WindowState::MAXIMIZED)
+            {
                 self.shadow.draw(
                     &mut pixmap,
                     scale,
                     self.state.contains(WindowState::ACTIVATED),
+                    self.theme.corner_radius,
                     idx,
                 );
             }
@@ -392,6 +409,9 @@ where
     fn update_state(&mut self, state: WindowState) {
         let difference = self.state.symmetric_difference(state);
         self.state = state;
+        if difference.intersects(WindowState::MAXIMIZED | WindowState::TILED) {
+            self.arrange_buttons();
+        }
         self.dirty |= difference.intersects(
             WindowState::ACTIVATED
                 | WindowState::FULLSCREEN
@@ -404,6 +424,7 @@ where
         self.dirty |= self.wm_capabilities != wm_capabilities;
         self.wm_capabilities = wm_capabilities;
         self.buttons.update_wm_capabilities(wm_capabilities);
+        self.arrange_buttons();
     }
 
     fn set_hidden(&mut self, hidden: bool) {
@@ -434,8 +455,7 @@ where
         };
 
         decorations.resize(width.get(), height.get());
-        self.buttons
-            .arrange(width.get(), get_margin_h_lp(&self.state));
+        self.arrange_buttons();
         self.dirty = true;
         self.should_sync = true;
     }
@@ -612,72 +632,80 @@ fn draw_headerbar(
 
     let _ = draw_headerbar_bg(pixmap, scale, colors, theme.corner_radius, state);
 
-    // Horizontal margin.
-    let margin_h = get_margin_h_lp(state) * 2.0;
+    let margin_h_lp = header_margin_h(state);
 
-    let canvas_w = pixmap.width() as f32;
-    let canvas_h = pixmap.height() as f32;
+    let canvas_w_px = pixmap.width() as f32;
+    let canvas_h_px = pixmap.height() as f32;
+    let canvas_w_lp = canvas_w_px / scale;
 
-    let header_w = canvas_w - margin_h * 2.0;
-    let header_h = canvas_h;
+    let start_x_lp = margin_h_lp;
+    let end_x_lp = (canvas_w_lp - margin_h_lp).max(start_x_lp);
+    let header_w_lp = end_x_lp - start_x_lp;
 
     if let Some(text_pixmap) = text_pixmap {
-        const TEXT_OFFSET: f32 = 10.;
-        let offset_x = TEXT_OFFSET * scale;
+        const TEXT_OFFSET_LP: f32 = 10.0;
 
-        let text_w = text_pixmap.width() as f32;
-        let text_h = text_pixmap.height() as f32;
+        let text_w_px = text_pixmap.width() as f32;
+        let text_h_px = text_pixmap.height() as f32;
+        let text_w_lp = text_w_px / scale;
 
-        let x = margin_h + header_w / 2. - text_w / 2.;
-        let y = header_h / 2. - text_h / 2.;
+        let left_limit_lp = buttons
+            .left_buttons_end_x()
+            .map_or(start_x_lp, |x| x.max(start_x_lp))
+            + TEXT_OFFSET_LP;
+        let right_limit_lp = buttons
+            .right_buttons_start_x()
+            .map_or(end_x_lp, |x| x.min(end_x_lp))
+            - TEXT_OFFSET_LP;
 
-        let left_buttons_end_x = buttons.left_buttons_end_x().unwrap_or(0.0) * scale;
-        let right_buttons_start_x =
-            buttons.right_buttons_start_x().unwrap_or(header_w / scale) * scale;
-
-        {
-            // We have enough space to center text
-            let (x, y, text_canvas_start_x) = if (x + text_w < right_buttons_start_x - offset_x)
-                && (x > left_buttons_end_x + offset_x)
-            {
-                let text_canvas_start_x = x;
-
-                (x, y, text_canvas_start_x)
+        if right_limit_lp > left_limit_lp {
+            let centered_x_lp = start_x_lp + (header_w_lp - text_w_lp) / 2.0;
+            let fits_centered =
+                centered_x_lp >= left_limit_lp && centered_x_lp + text_w_lp <= right_limit_lp;
+            let text_x_lp = if fits_centered {
+                centered_x_lp
             } else {
-                let x = left_buttons_end_x + offset_x;
-                let text_canvas_start_x = left_buttons_end_x + offset_x;
-
-                (x, y, text_canvas_start_x)
+                left_limit_lp
             };
 
-            let text_canvas_end_x = right_buttons_start_x - x - offset_x;
-            // Ensure that text start within the bounds.
-            let x = x.max(margin_h + offset_x);
+            let draw_x = (text_x_lp * scale).round() as i32;
+            let draw_y = ((canvas_h_px - text_h_px) / 2.0).round() as i32;
 
-            if let Some(clip) =
-                Rect::from_xywh(text_canvas_start_x, 0., text_canvas_end_x, canvas_h)
-            {
-                if let Some(mut mask) = Mask::new(canvas_w as u32, canvas_h as u32) {
-                    mask.fill_path(
-                        &PathBuilder::from_rect(clip),
-                        FillRule::Winding,
-                        false,
-                        Transform::identity(),
-                    );
-                    pixmap.draw_pixmap(
-                        x.round() as i32,
-                        y as i32,
-                        text_pixmap.as_ref(),
-                        &PixmapPaint::default(),
-                        Transform::identity(),
-                        Some(&mask),
-                    );
-                } else {
-                    log::error!(
-                        "Invalid mask width and height: w: {}, h: {}",
-                        canvas_w as u32,
-                        canvas_h as u32
-                    );
+            if fits_centered || text_x_lp + text_w_lp <= right_limit_lp {
+                pixmap.draw_pixmap(
+                    draw_x,
+                    draw_y,
+                    text_pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let clip_x = (left_limit_lp * scale).floor();
+                let clip_w = ((right_limit_lp - left_limit_lp) * scale).ceil();
+                if let Some(clip) = Rect::from_xywh(clip_x, 0.0, clip_w, canvas_h_px) {
+                    if let Some(mut mask) = Mask::new(pixmap.width(), pixmap.height()) {
+                        mask.fill_path(
+                            &PathBuilder::from_rect(clip),
+                            FillRule::Winding,
+                            false,
+                            Transform::identity(),
+                        );
+                        pixmap.draw_pixmap(
+                            draw_x,
+                            draw_y,
+                            text_pixmap.as_ref(),
+                            &PixmapPaint::default(),
+                            Transform::identity(),
+                            Some(&mask),
+                        );
+                    } else {
+                        log::error!(
+                            "Invalid mask width and height: w: {}, h: {}",
+                            pixmap.width(),
+                            pixmap.height()
+                        );
+                    }
                 }
             }
         }
@@ -685,7 +713,7 @@ fn draw_headerbar(
 
     // Draw the buttons.
     buttons.draw(
-        margin_h, header_w, scale, colors, mouse, pressed, pixmap, resizable, state,
+        start_x_lp, end_x_lp, scale, colors, mouse, pressed, pixmap, resizable, state,
     );
 }
 
@@ -787,10 +815,10 @@ fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32)
     pb.finish()
 }
 
-// returns horizontal margin, logical points
-fn get_margin_h_lp(state: &WindowState) -> f32 {
-    if state.intersects(WindowState::MAXIMIZED | WindowState::TILED) {
-        0.
+// Horizontal border offset in logical points, matching `draw_borders` in `redraw_inner`.
+fn header_margin_h(state: &WindowState) -> f32 {
+    if state.contains(WindowState::MAXIMIZED) {
+        0.0
     } else {
         VISIBLE_BORDER_SIZE as f32
     }
