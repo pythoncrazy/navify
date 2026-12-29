@@ -2201,6 +2201,7 @@ dependencies = [
  "notify-rust",
  "reqwest",
  "rustls",
+ "sctk-adwaita",
  "serde",
  "serde_json",
  "souvlaki",

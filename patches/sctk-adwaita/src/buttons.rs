@@ -2,7 +2,7 @@ use log::{debug, warn};
 use smithay_client_toolkit::reexports::csd_frame::{WindowManagerCapabilities, WindowState};
 use tiny_skia::{FillRule, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
-use crate::{theme::ColorMap, Location, SkiaResult};
+use crate::{Location, SkiaResult, theme::ColorMap};
 
 /// The size of the button on the header bar in logical points.
 const BUTTON_SIZE: f32 = 24.;
@@ -159,7 +159,7 @@ impl Buttons {
     fn parse_button_layout_side(config: String, side: Side) -> Vec<Button> {
         let mut buttons: Vec<Button> = vec![];
 
-        for button in config.split(',').take(3) {
+        for button in config.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let button_kind = match button {
                 "close" => ButtonKind::Close,
                 "maximize" => ButtonKind::Maximize,
@@ -175,6 +175,9 @@ impl Buttons {
             };
 
             buttons.push(Button::new(button_kind));
+            if buttons.len() == 3 {
+                break;
+            }
         }
 
         // For the right side, we need to revert the order

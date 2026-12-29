@@ -165,9 +165,6 @@ impl crate::graphics::Compositor for Compositor {
             (old.cloned(), damage::group(dmg.collect(), whole))
         };
         let shown_dmg = (!s.x11).then(|| frame_dmg(&s.frames, 0));
-        if s.wayland && shown_dmg.as_ref().is_some_and(|(_, d)| d.is_empty()) {
-            return Ok(());
-        }
         let window = s.window.as_mut().expect("window checked");
         let Ok(mut buffer) = window.buffer_mut() else {
             return s.fail(SurfaceError::Lost);

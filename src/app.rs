@@ -393,7 +393,7 @@ impl App {
         let mut app = Self::default();
         #[cfg(target_os = "linux")]
         {
-            app.dark_title = Some(true);
+            app.dark_title = Some(crate::power::initial_dark().unwrap_or(true));
         }
         app.pages.cache = cache;
         app.queue.shuffle = cfg.settings.shuffle.then(Vec::new);

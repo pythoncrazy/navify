@@ -110,10 +110,28 @@ class Notes(dbus.service.Object):
 class Portal(dbus.service.Object):
     interface = "org.freedesktop.portal.Settings"
     space = "org.freedesktop.appearance"
+    wm = "org.gnome.desktop.wm.preferences"
+
+    def __init__(self, bus_name, path):
+        super().__init__(bus_name, path)
+        self.scheme = 1
+        self.layout = None
+        self.font = None
 
     @dbus.service.method(interface, in_signature="as", out_signature="a{sa{sv}}")
     def ReadAll(self, names):
-        return {self.space: {"color-scheme": dbus.UInt32(1)}} if self.space in names else {}
+        out = {}
+        if self.space in names:
+            out[self.space] = {"color-scheme": dbus.UInt32(self.scheme)}
+        if self.wm in names:
+            wm = {}
+            if self.layout is not None:
+                wm["button-layout"] = dbus.String(self.layout)
+            if self.font is not None:
+                wm["titlebar-font"] = dbus.String(self.font)
+            if wm:
+                out[self.wm] = wm
+        return out
 
     @dbus.service.signal(interface, signature="ssv")
     def SettingChanged(self, space, key, value):
@@ -2039,25 +2057,104 @@ def run_decorations(binary):
                 win = xdo("search", "--sync", "--onlyvisible", "--class", "Weston").splitlines()[0]
                 xdo("windowfocus", "--sync", win, *PARK, "sleep", 0.5)
                 env["WAYLAND_DISPLAY"] = "frame"
+
+                def header(value):
+                    offset = pixels("1360x860+0+0").find(bytes([value]) * 1200)
+                    return divmod(offset // 3, 1360)
+
+                def header_box(y, value):
+                    strip = pixels(f"1360x36+0+{y}")
+                    px = bytes([value]) * 3
+                    rows = [strip[r * 1360 * 3:(r + 1) * 1360 * 3] for r in range(36)]
+                    bot = max(r for r, row in enumerate(rows) if px * 400 in row)
+                    xs = [i for i in range(1360) if rows[bot][i * 3:i * 3 + 3] == px]
+                    return xs[0], xs[-1], max(0, bot - 16), rows
+
+                def check_buttons(y, value, btn, on_left):
+                    left, right, mid_r, rows = header_box(y, value)
+                    mid = rows[mid_r]
+                    want = bytes([btn]) * 3
+                    has_left = want in mid[(left + 5) * 3:(left + 115) * 3]
+                    has_right = want in mid[(right - 115) * 3:(right - 5) * 3]
+                    assert has_left == on_left and has_right != on_left, (
+                        f"Unexpected button side: left={has_left} right={has_right} expected_left={on_left}"
+                    )
+                    return left, right
+
+                portal.scheme = 2
+                portal.layout = "appmenu:minimize,maximize,close"
+                portal.font = "Cantarell Bold 11"
                 with sp.Popen([binary], env=env) as app:
                     try:
-                        def header(value):
-                            offset = pixels("1360x860+0+0").find(bytes([value]) * 1200)
-                            return divmod(offset // 3, 1360)
-
-                        wait_for(lambda: header(48)[0] >= 0, "The title bar is not dark.")
-                        portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(2))
+                        wait_for(lambda: header(235)[0] >= 0, "The title bar did not start light.")
+                        y, _ = header(235)
+                        left, _ = check_buttons(y, 235, 216, on_left=False)
+                        portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(1))
                         bus.flush()
-                        wait_for(lambda: header(235)[0] >= 0, "The title bar did not change to light.")
-                        y, x = header(235)
-                        double_click(x + 120, y + 16)
-                        wait_for(lambda: header(235)[1] < x, "The title bar did not maximize the window.")
-                        click(x + 120, y + 120)
+                        wait_for(lambda: header(48)[0] >= 0, "The title bar did not change to dark.")
+                        click(left + 300, y + 120)
                         xdo("key", "ctrl+q")
-                        assert app.wait(timeout=1) == 0
+                        assert app.wait(timeout=3) == 0
                     finally:
                         if app.poll() is None:
                             app.kill()
+
+                portal.scheme = 1
+                portal.layout = "close,minimize,maximize:appmenu"
+                portal.font = "DejaVu Sans Bold 11"
+                with tempfile.TemporaryFile() as wlog:
+                    wenv = dict(env, WAYLAND_DEBUG="client")
+                    with sp.Popen([binary], env=wenv, stderr=wlog) as app:
+                        try:
+                            wait_for(lambda: header(48)[0] >= 0, "The title bar is not dark.")
+                            y, x = header(48)
+                            left, _ = check_buttons(y, 48, 69, on_left=True)
+                            portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(2))
+                            bus.flush()
+                            wait_for(lambda: header(235)[0] >= 0, "The title bar did not change to light.")
+                            y, x = header(235)
+                            double_click(x + 200, y + 16)
+                            wait_for(lambda: header_box(header(235)[0], 235)[0] < left,
+                                     "The title bar did not maximize the window.")
+                            my, _ = header(235)
+                            _, _, mid_r, _ = header_box(my, 235)
+                            click(91, my + mid_r)
+                            wait_for(lambda: header_box(header(235)[0], 235)[0] >= left,
+                                     "The title bar did not restore the window.")
+                            ry, _ = header(235)
+                            click(20, 16)
+                            wait_for(lambda: header(250)[0] >= 0,
+                                     "The title bar did not update on deactivation.")
+                            click(left + 300, ry + 16)
+                            wait_for(lambda: header(235)[0] >= 0,
+                                     "The title bar did not update on reactivation.")
+                            click(left + 300, ry + 120)
+                            xdo("key", "ctrl+q")
+                            assert app.wait(timeout=3) == 0
+                        finally:
+                            if app.poll() is None:
+                                app.kill()
+                    wlog.seek(0)
+                    trace = wlog.read().decode(errors="replace")
+                    m = re.search(
+                        r"xdg_wm_base@\d+\.get_xdg_surface\(new id xdg_surface@(\d+), wl_surface@(\d+)\)",
+                        trace,
+                    )
+                    assert m, "Could not find the xdg_surface creation in WAYLAND_DEBUG."
+                    xdg_id, surf_id = m.group(1), m.group(2)
+                    acks = syncs = 0
+                    pending = []
+                    for line in trace.splitlines():
+                        if f"xdg_surface@{xdg_id}.ack_configure(" in line:
+                            acks += 1
+                            pending.append(line.strip())
+                        elif ".set_sync()" in line:
+                            syncs += 1
+                            pending.append(line.strip())
+                        elif f"wl_surface@{surf_id}.commit()" in line:
+                            pending.clear()
+                    assert acks >= 4 and syncs >= 5, f"Too few Wayland configure events: acks={acks}, syncs={syncs}"
+                    assert not pending, f"Uncommitted Wayland configure or sync: {pending}"
             finally:
                 weston.terminate()
                 loop.quit()
