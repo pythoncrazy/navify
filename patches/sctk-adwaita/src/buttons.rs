@@ -5,12 +5,10 @@ use tiny_skia::{
     Transform,
 };
 
-use crate::{Location, SkiaResult, theme::ColorMap};
-
-/// The size of the button on the header bar in logical points.
-const BUTTON_SIZE: f32 = 24.;
-const BUTTON_MARGIN: f32 = 5.;
-const BUTTON_SPACING: f32 = 13.;
+use crate::{
+    Location, SkiaResult,
+    theme::{ButtonMetrics, ColorMap, HEADER_SIZE},
+};
 
 #[derive(Debug)]
 pub(crate) struct Buttons {
@@ -18,6 +16,7 @@ pub(crate) struct Buttons {
     buttons_left: Vec<Button>,
     buttons_right: Vec<Button>,
     layout_config: Option<(String, String)>,
+    metrics: ButtonMetrics,
 }
 
 type ButtonLayout = (Vec<Button>, Vec<Button>);
@@ -30,43 +29,45 @@ impl Default for Buttons {
             buttons_left,
             buttons_right,
             layout_config: None,
+            metrics: ButtonMetrics::adwaita(),
         }
     }
 }
 
 impl Buttons {
-    pub fn new(layout_config: Option<(String, String)>) -> Self {
+    pub fn new(layout_config: Option<(String, String)>, metrics: ButtonMetrics) -> Self {
         match Buttons::parse_button_layout(layout_config.clone()) {
             Some((buttons_left, buttons_right)) => Self {
                 buttons_left,
                 buttons_right,
                 layout_config,
+                metrics,
             },
-            _ => Self::default(),
+            _ => Self {
+                metrics,
+                ..Self::default()
+            },
         }
     }
 
-    /// Rearrange the buttons with the new width.
+    pub fn set_metrics(&mut self, metrics: ButtonMetrics) {
+        self.metrics = metrics;
+    }
+
+    /// Rearrange the buttons symmetrically within `[margin_h, margin_h + width]`.
     pub fn arrange(&mut self, width: u32, margin_h: f32) {
-        let mut left_x = BUTTON_MARGIN + margin_h;
-        let mut right_x = width as f32 - BUTTON_MARGIN;
+        let mut left_x = margin_h + self.metrics.edge_margin;
+        let mut right_x = margin_h + width as f32 - self.metrics.edge_margin;
 
         for button in &mut self.buttons_left {
             button.offset = left_x;
-
-            // Add the button size plus spacing
-            left_x += BUTTON_SIZE + BUTTON_SPACING;
+            left_x += self.metrics.size + self.metrics.spacing;
         }
 
         for button in &mut self.buttons_right {
-            // Subtract the button size.
-            right_x -= BUTTON_SIZE;
-
-            // Update it
+            right_x -= self.metrics.size;
             button.offset = right_x;
-
-            // Subtract spacing for the next button.
-            right_x -= BUTTON_SPACING;
+            right_x -= self.metrics.spacing;
         }
     }
 
@@ -77,7 +78,7 @@ impl Buttons {
         let buttons = self.buttons_left.iter().chain(self.buttons_right.iter());
 
         for button in buttons {
-            if button.contains(x, y) {
+            if button.contains(x, y, self.metrics) {
                 return Location::Button(button.kind);
             }
         }
@@ -112,7 +113,9 @@ impl Buttons {
     }
 
     pub fn left_buttons_end_x(&self) -> Option<f32> {
-        self.buttons_left.last().map(|button| button.end_x())
+        self.buttons_left
+            .last()
+            .map(|button| button.end_x(self.metrics))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -128,19 +131,23 @@ impl Buttons {
         resizable: bool,
         state: &WindowState,
     ) {
-        let left_buttons_right_limit =
-            self.right_buttons_start_x().unwrap_or(end_x).min(end_x) - BUTTON_SPACING;
+        let left_buttons_right_limit = self
+            .right_buttons_start_x()
+            .map_or(end_x, |rx| rx.min(end_x) - self.metrics.spacing);
         let buttons_left = self.buttons_left.iter().map(|x| (x, Side::Left));
         let buttons_right = self.buttons_right.iter().map(|x| (x, Side::Right));
 
         for (button, side) in buttons_left.chain(buttons_right) {
-            let is_visible = button.x() > start_x && button.end_x() < end_x
+            let end = button.end_x(self.metrics);
+            let is_visible = button.x() >= start_x
+                && end <= end_x
                 // If we have buttons from both sides and they overlap, prefer the right side
-                && (side == Side::Right || button.end_x() < left_buttons_right_limit);
+                && (side == Side::Right || end <= left_buttons_right_limit);
 
             if is_visible {
                 button.draw(
                     scale,
+                    self.metrics,
                     colors,
                     mouse_location,
                     pressed,
@@ -225,37 +232,35 @@ impl Button {
         Self { offset: 0., kind }
     }
 
-    pub fn radius(&self) -> f32 {
-        BUTTON_SIZE / 2.0
-    }
-
     pub fn x(&self) -> f32 {
         self.offset
     }
 
-    pub fn center_x(&self) -> f32 {
-        self.offset + self.radius()
+    pub fn center_x(&self, metrics: ButtonMetrics) -> f32 {
+        self.offset + metrics.size / 2.0
     }
 
-    pub fn center_y(&self) -> f32 {
-        BUTTON_MARGIN + self.radius()
+    pub fn center_y() -> f32 {
+        HEADER_SIZE as f32 / 2.0
     }
 
-    pub fn end_x(&self) -> f32 {
-        self.offset + BUTTON_SIZE
+    pub fn end_x(&self, metrics: ButtonMetrics) -> f32 {
+        self.offset + metrics.size
     }
 
-    fn contains(&self, x: f32, y: f32) -> bool {
-        x > self.offset
-            && x < self.offset + BUTTON_SIZE
-            && y > BUTTON_MARGIN
-            && y < BUTTON_MARGIN + BUTTON_SIZE
+    fn contains(&self, x: f32, y: f32, metrics: ButtonMetrics) -> bool {
+        let half_w = metrics.hit_width() / 2.0;
+        let half_h = metrics.hit_height() / 2.0;
+        let cx = self.center_x(metrics);
+        let cy = Self::center_y();
+        x >= cx - half_w && x < cx + half_w && y >= cy - half_h && y < cy + half_h
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         scale: f32,
+        metrics: ButtonMetrics,
         colors: &ColorMap,
         mouse_location: Location,
         pressed: bool,
@@ -269,8 +274,8 @@ impl Button {
         let style = colors.button_style(self.kind);
 
         // Convert to pixels.
-        let x = self.center_x() * scale;
-        let y = self.center_y() * scale;
+        let x = self.center_x(metrics) * scale;
+        let y = Self::center_y() * scale;
 
         let sprite = active
             .then(|| style.active_sprite.pick(scale))
@@ -312,15 +317,19 @@ impl Button {
             style
                 .active_bg
                 .or(style.hover_bg)
+                .or(style.idle_bg)
                 .unwrap_or(colors.button_hover)
         } else if hovered {
-            style.hover_bg.unwrap_or(colors.button_hover)
+            style
+                .hover_bg
+                .or(style.idle_bg)
+                .unwrap_or(colors.button_hover)
         } else {
             style.idle_bg.unwrap_or(colors.button_idle)
         };
 
         if bg_color.alpha() > 0.0 {
-            let radius = self.radius() * scale;
+            let radius = (metrics.size / 2.0) * scale;
             let circle = PathBuilder::from_circle(x, y, radius)?;
             let button_bg = Paint {
                 shader: Shader::SolidColor(bg_color),
@@ -336,7 +345,13 @@ impl Button {
             );
         }
 
-        let icon_color = if hovered {
+        let mut icon_color = if active {
+            style
+                .active_icon
+                .or(style.hover_icon)
+                .or(style.icon)
+                .unwrap_or(colors.button_icon)
+        } else if hovered {
             style
                 .hover_icon
                 .or(style.icon)
@@ -344,6 +359,9 @@ impl Button {
         } else {
             style.icon.unwrap_or(colors.button_icon)
         };
+        if bg_color.alpha() <= 0.0 && icon_color.alpha() <= 0.0 {
+            icon_color = colors.button_icon;
+        }
         if icon_color.alpha() <= 0.0 {
             return Some(());
         }
@@ -352,12 +370,13 @@ impl Button {
             anti_alias: self.kind == ButtonKind::Close,
             ..Default::default()
         };
+        let icon_scale = (metrics.size / 24.0).clamp(0.65, 1.0) * scale;
 
         // Draw the icon.
         match self.kind {
             ButtonKind::Close => {
                 let x_icon = {
-                    let size = 3.5 * scale;
+                    let size = 3.5 * icon_scale;
                     let mut pb = PathBuilder::new();
 
                     {
@@ -398,14 +417,14 @@ impl Button {
             }
             ButtonKind::Maximize => {
                 let path2 = {
-                    let size = 8.0 * scale;
+                    let size = 8.0 * icon_scale;
                     let hsize = size / 2.0;
                     let mut pb = PathBuilder::new();
 
                     let x = x - hsize;
                     let y = y - hsize;
                     if state.contains(WindowState::MAXIMIZED) {
-                        let offset = 2.0 * scale;
+                        let offset = 2.0 * icon_scale;
                         if let Some(rect) =
                             Rect::from_xywh(x, y + offset, size - offset, size - offset)
                         {
@@ -433,7 +452,7 @@ impl Button {
                 );
             }
             ButtonKind::Minimize => {
-                let len = 8.0 * scale;
+                let len = 8.0 * icon_scale;
                 let hlen = len / 2.0;
                 pixmap.fill_rect(
                     Rect::from_xywh(x - hlen, y + hlen, len, scale)?,

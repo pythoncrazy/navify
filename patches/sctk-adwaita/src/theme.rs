@@ -36,6 +36,37 @@ impl ButtonSprite {
     }
 }
 
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub(crate) struct ButtonMetrics {
+    pub(crate) size: f32,
+    pub(crate) spacing: f32,
+    pub(crate) edge_margin: f32,
+}
+
+impl Default for ButtonMetrics {
+    fn default() -> Self {
+        Self::adwaita()
+    }
+}
+
+impl ButtonMetrics {
+    pub(crate) const fn adwaita() -> Self {
+        Self {
+            size: 24.0,
+            spacing: 8.0,
+            edge_margin: 8.0,
+        }
+    }
+
+    pub(crate) fn hit_width(self) -> f32 {
+        self.size.max(20.0).min(self.size + self.spacing)
+    }
+
+    pub(crate) fn hit_height(self) -> f32 {
+        self.size.max(24.0).min(HEADER_SIZE as f32)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ButtonStyle {
     pub(crate) idle_bg: Option<Color>,
@@ -43,6 +74,7 @@ pub(crate) struct ButtonStyle {
     pub(crate) active_bg: Option<Color>,
     pub(crate) icon: Option<Color>,
     pub(crate) hover_icon: Option<Color>,
+    pub(crate) active_icon: Option<Color>,
     pub(crate) idle_sprite: ButtonSprite,
     pub(crate) hover_sprite: ButtonSprite,
     pub(crate) active_sprite: ButtonSprite,
@@ -54,6 +86,7 @@ pub struct ColorTheme {
     pub active: ColorMap,
     pub inactive: ColorMap,
     pub(crate) corner_radius: u32,
+    pub(crate) button_metrics: ButtonMetrics,
 }
 
 impl ColorTheme {
@@ -98,6 +131,7 @@ impl ColorTheme {
                 buttons: Default::default(),
             },
             corner_radius: CORNER_RADIUS,
+            button_metrics: ButtonMetrics::adwaita(),
         }
     }
 
@@ -122,6 +156,7 @@ impl ColorTheme {
                 buttons: Default::default(),
             },
             corner_radius: CORNER_RADIUS,
+            button_metrics: ButtonMetrics::adwaita(),
         }
     }
 

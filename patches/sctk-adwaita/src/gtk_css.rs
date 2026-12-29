@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use tiny_skia::{Color, ColorU8, Pixmap};
 
 use crate::buttons::ButtonKind;
-use crate::theme::{ButtonSprite, ButtonStyle, ColorMap, ColorTheme};
+use crate::theme::{ButtonMetrics, ButtonSprite, ButtonStyle, ColorMap, ColorTheme};
 
 const MAX_IMPORT_DEPTH: usize = 6;
 const MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
@@ -59,8 +59,12 @@ fn load_theme(dark: bool) -> ColorTheme {
             if base_dir.join("gtk.css").is_file() {
                 files.push(base_dir.join("gtk.css"));
             }
-            if dark && base_dir.join("gtk-dark.css").is_file() {
-                files.push(base_dir.join("gtk-dark.css"));
+            if dark {
+                if base_dir.join("gtk-dark.css").is_file() {
+                    files.push(base_dir.join("gtk-dark.css"));
+                } else if base_dir.join("gtk-Dark.css").is_file() {
+                    files.push(base_dir.join("gtk-Dark.css"));
+                }
             }
         }
     }
@@ -102,8 +106,13 @@ fn find_theme_css(theme: &str, dark: bool) -> Option<PathBuf> {
     {
         for sub in ["gtk-4.0", "gtk-3.0"] {
             let sub_dir = dir.join(sub);
-            if dark && sub_dir.join("gtk-dark.css").is_file() {
-                return Some(sub_dir.join("gtk-dark.css"));
+            if dark {
+                if sub_dir.join("gtk-dark.css").is_file() {
+                    return Some(sub_dir.join("gtk-dark.css"));
+                }
+                if sub_dir.join("gtk-Dark.css").is_file() {
+                    return Some(sub_dir.join("gtk-Dark.css"));
+                }
             }
             if sub_dir.join("gtk.css").is_file() {
                 return Some(sub_dir.join("gtk.css"));
@@ -169,6 +178,20 @@ struct BtnRules {
 }
 
 #[derive(Default)]
+struct BtnMetricsRules {
+    width: Slot<f32>,
+    height: Slot<f32>,
+    bg_size: Slot<f32>,
+    margin_l: Slot<f32>,
+    margin_r: Slot<f32>,
+    pad_l: Slot<f32>,
+    pad_r: Slot<f32>,
+    wc_gap: Slot<f32>,
+    wc_edge: Slot<f32>,
+    header_pad: Slot<f32>,
+}
+
+#[derive(Default)]
 struct CssState {
     vars: HashMap<String, VarDef>,
     corner_radius: Slot<u32>,
@@ -176,6 +199,7 @@ struct CssState {
     header_inactive: HeaderRules,
     buttons_active: [BtnRules; 3],
     buttons_inactive: [BtnRules; 3],
+    metrics: BtnMetricsRules,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -197,10 +221,13 @@ enum Target {
     WindowCorner,
     Headerbar(Backdrop, u8),
     HeaderbarTitle(Backdrop, u8),
+    WindowControls(u8),
     Button {
         kind: Option<ButtonKind>,
         backdrop: Backdrop,
         state: BtnState,
+        is_image: bool,
+        is_positional: bool,
         spec: u8,
     },
 }
@@ -274,7 +301,7 @@ impl CssState {
                             let val = if expr.contains(&format!("@{name}"))
                                 && self.vars.contains_key(name)
                             {
-                                eval_color(expr, &self.vars, 0)
+                                eval_color(expr, &self.vars, None, 0)
                                     .map_or_else(|| VarDef::Expr(expr.to_owned()), VarDef::Resolved)
                             } else {
                                 VarDef::Expr(expr.to_owned())
@@ -298,8 +325,8 @@ impl CssState {
             };
             let body = &css[brace + 1..body_end];
             i = block_end;
-            let targets: Vec<Target> = sel_text
-                .split(',')
+            let targets: Vec<Target> = split_top(sel_text, Some(b','))
+                .into_iter()
                 .filter_map(|s| match_selector(s.trim()))
                 .collect();
             if targets.is_empty() {
@@ -345,11 +372,24 @@ impl CssState {
                 }
             }
             Target::Headerbar(backdrop, spec) => {
-                if matches!(prop, "border-radius" | "border-top-left-radius")
-                    && backdrop != Backdrop::BackdropOnly
-                {
-                    if let Some(r) = parse_radius() {
-                        self.corner_radius.set(2, r);
+                if backdrop != Backdrop::BackdropOnly {
+                    if matches!(prop, "border-radius" | "border-top-left-radius") {
+                        if let Some(r) = parse_radius() {
+                            self.corner_radius.set(2, r);
+                        }
+                    }
+                    match prop {
+                        "padding" => {
+                            if let Some((l, r)) = parse_box_horiz(val) {
+                                self.metrics.header_pad.set(spec, l.max(r));
+                            }
+                        }
+                        "padding-left" | "padding-right" | "padding-start" | "padding-end" => {
+                            if let Some(v) = parse_px(val) {
+                                self.metrics.header_pad.set(spec, v);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 let h = if backdrop == Backdrop::BackdropOnly {
@@ -381,12 +421,115 @@ impl CssState {
                 h.fg.set(spec, val.to_owned());
             }
             Target::HeaderbarTitle(..) => {}
+            Target::WindowControls(spec) => match prop {
+                "border-spacing" => {
+                    if let Some(v) = val.split_whitespace().next().and_then(parse_px) {
+                        if v >= 0.0 {
+                            self.metrics.wc_gap.set(spec, v);
+                        }
+                    }
+                }
+                "gap" => {
+                    let mut toks = val.split_whitespace();
+                    let first = toks.next().and_then(parse_px);
+                    let second = toks.next().and_then(parse_px);
+                    if let Some(v) = second.or(first) {
+                        if v >= 0.0 {
+                            self.metrics.wc_gap.set(spec, v);
+                        }
+                    }
+                }
+                "column-gap" => {
+                    if let Some(v) = parse_px(val) {
+                        if v >= 0.0 {
+                            self.metrics.wc_gap.set(spec, v);
+                        }
+                    }
+                }
+                "margin" | "padding" => {
+                    if let Some((l, r)) = parse_box_horiz(val) {
+                        let edge = l.max(r);
+                        if edge > 0.0 {
+                            self.metrics.wc_edge.set(spec, edge);
+                        }
+                    }
+                }
+                "margin-left" | "margin-right" | "margin-start" | "margin-end" | "padding-left"
+                | "padding-right" | "padding-start" | "padding-end" => {
+                    if let Some(v) = parse_px(val) {
+                        if v > 0.0 {
+                            self.metrics.wc_edge.set(spec, v);
+                        }
+                    }
+                }
+                _ => {}
+            },
             Target::Button {
                 kind,
                 backdrop,
                 state,
+                is_image,
+                is_positional,
                 spec,
             } => {
+                if state == BtnState::Idle && backdrop != Backdrop::BackdropOnly && !is_positional {
+                    let size_px = |s: &str| {
+                        s.split_whitespace()
+                            .next()
+                            .and_then(parse_px)
+                            .filter(|v| (8.0..=32.0).contains(v))
+                    };
+                    match prop {
+                        "min-width" | "width" => {
+                            if let Some(v) = size_px(val) {
+                                self.metrics.width.set(spec, v);
+                            }
+                        }
+                        "min-height" | "height" => {
+                            if let Some(v) = size_px(val) {
+                                self.metrics.height.set(spec, v);
+                            }
+                        }
+                        "background-size" => {
+                            if let Some(v) = size_px(val) {
+                                self.metrics.bg_size.set(spec, v);
+                            }
+                        }
+                        "margin" if !is_image => {
+                            if let Some((l, r)) = parse_box_horiz(val) {
+                                self.metrics.margin_l.set(spec, l);
+                                self.metrics.margin_r.set(spec, r);
+                            }
+                        }
+                        "margin-left" | "margin-start" if !is_image => {
+                            if let Some(v) = parse_px(val) {
+                                self.metrics.margin_l.set(spec, v);
+                            }
+                        }
+                        "margin-right" | "margin-end" if !is_image => {
+                            if let Some(v) = parse_px(val) {
+                                self.metrics.margin_r.set(spec, v);
+                            }
+                        }
+                        "padding" if !is_image => {
+                            if let Some((l, r)) = parse_box_horiz(val) {
+                                self.metrics.pad_l.set(spec, l);
+                                self.metrics.pad_r.set(spec, r);
+                            }
+                        }
+                        "padding-left" | "padding-start" if !is_image => {
+                            if let Some(v) = parse_px(val) {
+                                self.metrics.pad_l.set(spec, v);
+                            }
+                        }
+                        "padding-right" | "padding-end" if !is_image => {
+                            if let Some(v) = parse_px(val) {
+                                self.metrics.pad_r.set(spec, v);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let indices: &[usize] = match kind {
                     Some(k) => &[kind_index(k)],
                     None => &[0, 1, 2],
@@ -408,23 +551,19 @@ impl CssState {
                     return;
                 }
                 let apply = |rules: &mut BtnRules| {
-                    let slots: &mut [&mut BtnStateRules] = match state {
-                        BtnState::Idle => {
-                            &mut [&mut rules.idle, &mut rules.hover, &mut rules.active]
-                        }
-                        BtnState::Hover => &mut [&mut rules.hover],
-                        BtnState::Active => &mut [&mut rules.active],
+                    let slot = match state {
+                        BtnState::Idle => &mut rules.idle,
+                        BtnState::Hover => &mut rules.hover,
+                        BtnState::Active => &mut rules.active,
                     };
-                    for slot in slots {
-                        if let Some(ref sp) = sprite {
-                            slot.sprite.set(spec, sp.clone());
-                        }
-                        if let Some(ref c) = bg {
-                            slot.bg.set(spec, c.clone());
-                        }
-                        if let Some(ref c) = fg {
-                            slot.fg.set(spec, c.clone());
-                        }
+                    if let Some(ref sp) = sprite {
+                        slot.sprite.set(spec, sp.clone());
+                    }
+                    if let Some(ref c) = bg {
+                        slot.bg.set(spec, c.clone());
+                    }
+                    if let Some(ref c) = fg {
+                        slot.fg.set(spec, c.clone());
                     }
                 };
                 for &idx in indices {
@@ -446,21 +585,27 @@ impl CssState {
         let var = |names: &[&str]| {
             names
                 .iter()
-                .find_map(|n| eval_color(&format!("@{n}"), &self.vars, 0))
+                .find_map(|n| eval_color(&format!("@{n}"), &self.vars, None, 0))
         };
-        let bg_slot =
-            |s: &Slot<String>| s.val.as_deref().and_then(|v| eval_bg_color(v, &self.vars));
-        let fg_slot =
-            |s: &Slot<String>| s.val.as_deref().and_then(|v| eval_color(v, &self.vars, 0));
+        let bg_slot = |s: &Slot<String>, cur: Option<Color>| {
+            s.val
+                .as_deref()
+                .and_then(|v| eval_bg_color(v, &self.vars, cur))
+        };
+        let fg_slot = |s: &Slot<String>, cur: Option<Color>| {
+            s.val
+                .as_deref()
+                .and_then(|v| eval_color(v, &self.vars, cur, 0))
+        };
         let border_slot = |s: &Slot<String>| {
             let v = strip_important(s.val.as_deref()?);
             if v.eq_ignore_ascii_case("none") || v == "0" {
                 return Some(Color::TRANSPARENT);
             }
-            eval_color(v, &self.vars, 0).or_else(|| {
+            eval_color(v, &self.vars, None, 0).or_else(|| {
                 split_top(v, None)
                     .into_iter()
-                    .find_map(|t| eval_color(t, &self.vars, 0))
+                    .find_map(|t| eval_color(t, &self.vars, None, 0))
             })
         };
         let base_bg = var(&["window_bg_color", "theme_bg_color"])
@@ -488,16 +633,17 @@ impl CssState {
         let def_aborder = var(&["headerbar_border_color", "headerbar_shade_color", "borders"]);
 
         let abg = compose(
-            bg_slot(&self.header_active.bg).or(def_abg),
-            bg_slot(&self.header_active.bg_img),
+            bg_slot(&self.header_active.bg, None).or(def_abg),
+            bg_slot(&self.header_active.bg_img, None),
         );
         let ibg = compose(
-            bg_slot(&self.header_inactive.bg).or(def_ibg),
-            bg_slot(&self.header_inactive.bg_img),
+            bg_slot(&self.header_inactive.bg, None).or(def_ibg),
+            bg_slot(&self.header_inactive.bg_img, None),
         )
         .or(abg);
-        let afg = fg_slot(&self.header_active.fg).or(def_afg);
-        let ifg = fg_slot(&self.header_inactive.fg).or_else(|| var(&["theme_unfocused_fg_color"]));
+        let afg = fg_slot(&self.header_active.fg, None).or(def_afg);
+        let ifg =
+            fg_slot(&self.header_inactive.fg, None).or_else(|| var(&["theme_unfocused_fg_color"]));
 
         if let Some(c) = abg {
             theme.active.headerbar = c;
@@ -560,19 +706,123 @@ impl CssState {
             (&mut theme.active, &self.buttons_active),
             (&mut theme.inactive, &self.buttons_inactive),
         ] {
+            let cur = Some(map.font_color);
             for (dst, src) in map.buttons.iter_mut().zip(rules.iter()) {
+                let state_bg = |s: &Slot<String>, min_spec: u8| {
+                    (s.spec >= min_spec).then(|| bg_slot(s, cur)).flatten()
+                };
+                let state_fg = |s: &Slot<String>, min_spec: u8| {
+                    (s.spec >= min_spec).then(|| fg_slot(s, cur)).flatten()
+                };
+                let state_sprite =
+                    |s: &Slot<SpriteSpec>, min_spec: u8, cache: &mut HashMap<_, _>| {
+                        if s.spec >= min_spec {
+                            resolve_sprite(s.val.as_ref(), cache)
+                        } else {
+                            ButtonSprite::default()
+                        }
+                    };
+                let idle_bg = bg_slot(&src.idle.bg, cur);
+                let hover_bg = state_bg(&src.hover.bg, src.idle.bg.spec);
+                let active_bg = state_bg(&src.active.bg, src.hover.bg.spec.max(src.idle.bg.spec));
+                let icon = fg_slot(&src.idle.fg, cur);
+                let hover_icon = state_fg(&src.hover.fg, src.idle.fg.spec);
+                let active_icon = state_fg(&src.active.fg, src.hover.fg.spec.max(src.idle.fg.spec));
+                let idle_sprite = resolve_sprite(src.idle.sprite.val.as_ref(), &mut png_cache);
+                let hover_sprite =
+                    state_sprite(&src.hover.sprite, src.idle.sprite.spec, &mut png_cache);
+                let active_sprite = state_sprite(
+                    &src.active.sprite,
+                    src.hover.sprite.spec.max(src.idle.sprite.spec),
+                    &mut png_cache,
+                );
                 *dst = ButtonStyle {
-                    idle_bg: bg_slot(&src.idle.bg),
-                    hover_bg: bg_slot(&src.hover.bg),
-                    active_bg: bg_slot(&src.active.bg),
-                    icon: fg_slot(&src.idle.fg),
-                    hover_icon: fg_slot(&src.hover.fg),
-                    idle_sprite: resolve_sprite(src.idle.sprite.val.as_ref(), &mut png_cache),
-                    hover_sprite: resolve_sprite(src.hover.sprite.val.as_ref(), &mut png_cache),
-                    active_sprite: resolve_sprite(src.active.sprite.val.as_ref(), &mut png_cache),
+                    idle_bg,
+                    hover_bg,
+                    active_bg,
+                    icon,
+                    hover_icon,
+                    active_icon,
+                    idle_sprite,
+                    hover_sprite,
+                    active_sprite,
                 };
             }
         }
+
+        let sprite_size = theme
+            .active
+            .buttons
+            .iter()
+            .filter_map(|b| {
+                let sp = if b.idle_sprite.s1.is_some() || b.idle_sprite.s2.is_some() {
+                    &b.idle_sprite
+                } else {
+                    &b.hover_sprite
+                };
+                sp.s1
+                    .as_deref()
+                    .map(|p| p.width() as f32)
+                    .or_else(|| sp.s2.as_deref().map(|p| p.width() as f32 / 2.0))
+            })
+            .filter(|w| (8.0..=32.0).contains(w))
+            .reduce(f32::max);
+        let m = &self.metrics;
+        let css_size = match (m.width.val, m.height.val) {
+            (Some(w), Some(h)) => Some(w.min(h)),
+            (w, h) => w.or(h).or(m.bg_size.val),
+        }
+        .map(|v| v.clamp(12.0, 26.0));
+        let size = match (sprite_size, css_size) {
+            (Some(sw), _) if sw <= 22.0 => sw.clamp(12.0, 26.0),
+            (_, Some(cw)) => cw,
+            (Some(sw), None) => sw.clamp(12.0, 26.0),
+            (None, None) => ButtonMetrics::adwaita().size,
+        };
+        let compact = size <= 22.0;
+
+        let btn_margin = match (m.margin_l.val, m.margin_r.val) {
+            (Some(l), Some(r)) => Some(l + r),
+            (Some(v), None) | (None, Some(v)) => Some(v * 2.0),
+            (None, None) => None,
+        };
+        let btn_pad = match (m.pad_l.val, m.pad_r.val) {
+            (Some(l), Some(r)) => Some(l + r),
+            (Some(v), None) | (None, Some(v)) => Some(v * 2.0),
+            (None, None) => None,
+        };
+        let raw_gap = match (m.wc_gap.val, btn_margin) {
+            (Some(g), Some(bm)) => Some(g + bm.max(0.0)),
+            (Some(g), None) => Some(g),
+            (None, Some(bm)) => Some(bm),
+            (None, None) => None,
+        }
+        .filter(|&g| g > 0.0)
+        .or_else(|| compact.then_some(btn_pad).flatten().filter(|&p| p > 0.0));
+        let spacing = match raw_gap {
+            Some(g) => g.clamp(4.0, 14.0),
+            None if compact => (22.0 - size).clamp(6.0, 8.0),
+            None => ButtonMetrics::adwaita().spacing,
+        };
+
+        let btn_side = btn_margin.map(|bm| (bm / 2.0).max(0.0)).unwrap_or(0.0);
+        let raw_edge = match (m.header_pad.val, m.wc_edge.val) {
+            (Some(hp), Some(we)) => Some(hp + we + btn_side),
+            (Some(hp), None) => Some(hp + btn_side),
+            (None, Some(we)) => Some(we + btn_side),
+            (None, None) => None,
+        }
+        .filter(|&e| e > 0.0);
+        let min_edge = if compact { 12.0 } else { 8.0 };
+        let edge_margin = match raw_edge {
+            Some(e) => e.clamp(min_edge, 16.0),
+            None => min_edge,
+        };
+        theme.button_metrics = ButtonMetrics {
+            size,
+            spacing,
+            edge_margin,
+        };
         theme
     }
 }
@@ -673,6 +923,7 @@ fn match_selector(sel: &str) -> Option<Target> {
         ":drop",
         ":indeterminate",
         ":focus-visible",
+        ":empty",
     ];
     const BAD_CLASS: &[&str] = &[
         "maximized",
@@ -763,42 +1014,60 @@ fn match_selector(sel: &str) -> Option<Target> {
     let has_wc = segs
         .iter()
         .any(|s| has_tag(s, "windowcontrols") || has_class(s, "windowcontrols"));
+    let has_header = segs
+        .iter()
+        .any(|s| has_tag(s, "headerbar") || has_class(s, "titlebar"));
+    let btn_kind = if has_class(btn_seg, "close") {
+        Some(ButtonKind::Close)
+    } else if has_class(btn_seg, "maximize") {
+        Some(ButtonKind::Maximize)
+    } else if has_class(btn_seg, "minimize") {
+        Some(ButtonKind::Minimize)
+    } else {
+        None
+    };
     if has_class(btn_seg, "titlebutton")
-        || (has_wc
-            && (has_tag(btn_seg, "button")
-                || has_class(btn_seg, "close")
-                || has_class(btn_seg, "maximize")
-                || has_class(btn_seg, "minimize")))
+        || (has_wc && (has_tag(btn_seg, "button") || btn_kind.is_some()))
+        || (has_header && has_tag(btn_seg, "button") && btn_kind.is_some())
     {
-        let kind = if has_class(btn_seg, "close") {
-            Some(ButtonKind::Close)
-        } else if has_class(btn_seg, "maximize") {
-            Some(ButtonKind::Maximize)
-        } else if has_class(btn_seg, "minimize") {
-            Some(ButtonKind::Minimize)
-        } else {
-            None
-        };
+        let wc_hover = segs.iter().any(|s| {
+            (has_tag(s, "windowcontrols") || has_class(s, "windowcontrols"))
+                && has_token(s, ":hover")
+        });
         let state = if !not_active && (has_token(btn_seg, ":active") || has_token(last, ":active"))
         {
             BtnState::Active
-        } else if !not_hover && (has_token(btn_seg, ":hover") || has_token(last, ":hover")) {
+        } else if !not_hover
+            && (has_token(btn_seg, ":hover") || has_token(last, ":hover") || wc_hover)
+        {
             BtnState::Hover
         } else {
             BtnState::Idle
         };
-        let spec = ((kind.is_some() as u8) << 2)
-            | (((backdrop != Backdrop::Both) as u8) << 1)
-            | ((state != BtnState::Idle) as u8);
+        let is_positional = has_token(btn_seg, ":first-child")
+            || has_token(btn_seg, ":last-child")
+            || has_token(btn_seg, ":only-child");
+        let spec = ((btn_kind.is_some() as u8) << 3)
+            | (((backdrop != Backdrop::Both) as u8) << 2)
+            | (((state != BtnState::Idle) as u8) << 1)
+            | (is_image as u8);
         return Some(Target::Button {
-            kind,
+            kind: btn_kind,
             backdrop,
             state,
+            is_image,
+            is_positional,
             spec,
         });
     }
     if is_image || has_token(last, ":hover") || has_token(last, ":active") {
         return None;
+    }
+    if (has_tag(last, "windowcontrols") || has_class(last, "windowcontrols"))
+        && backdrop != Backdrop::BackdropOnly
+    {
+        let spec = 1 + (has_header as u8);
+        return Some(Target::WindowControls(spec));
     }
     if has_tag(last, "headerbar") || has_class(last, "titlebar") {
         let spec =
@@ -866,7 +1135,45 @@ fn has_token(seg: &str, tok: &str) -> bool {
     false
 }
 
-fn eval_color(expr: &str, vars: &HashMap<String, VarDef>, depth: u8) -> Option<Color> {
+fn parse_px(tok: &str) -> Option<f32> {
+    let t = tok.trim();
+    if t == "0" {
+        return Some(0.0);
+    }
+    let (raw, scale) = if let Some(n) = t.strip_suffix("px") {
+        (n, 1.0)
+    } else if let Some(n) = t.strip_suffix("pt") {
+        (n, 4.0 / 3.0)
+    } else if let Some(n) = t.strip_suffix("rem").or_else(|| t.strip_suffix("em")) {
+        (n, 14.0)
+    } else {
+        return None;
+    };
+    raw.parse::<f32>()
+        .ok()
+        .map(|v| v * scale)
+        .filter(|v| v.is_finite())
+}
+
+fn parse_box_horiz(val: &str) -> Option<(f32, f32)> {
+    let toks: Vec<f32> = val
+        .split_whitespace()
+        .map(parse_px)
+        .collect::<Option<_>>()?;
+    match toks.as_slice() {
+        [a] => Some((*a, *a)),
+        [_, h] | [_, h, _] => Some((*h, *h)),
+        [_, r, _, l] => Some((*l, *r)),
+        _ => None,
+    }
+}
+
+fn eval_color(
+    expr: &str,
+    vars: &HashMap<String, VarDef>,
+    cur: Option<Color>,
+    depth: u8,
+) -> Option<Color> {
     if depth >= MAX_VAR_DEPTH {
         return None;
     }
@@ -877,7 +1184,7 @@ fn eval_color(expr: &str, vars: &HashMap<String, VarDef>, depth: u8) -> Option<C
     if let Some(name) = s.strip_prefix('@') {
         return match vars.get(name.trim())? {
             VarDef::Resolved(c) => Some(*c),
-            VarDef::Expr(e) => eval_color(e, vars, depth + 1),
+            VarDef::Expr(e) => eval_color(e, vars, cur, depth + 1),
         };
     }
     if let Some(hex) = s.strip_prefix('#') {
@@ -949,7 +1256,7 @@ fn eval_color(expr: &str, vars: &HashMap<String, VarDef>, depth: u8) -> Option<C
     if let Some(inner) = func_args(s, "alpha") {
         let a = split_top(inner, Some(b','));
         let c = (a.len() == 2)
-            .then(|| eval_color(a[0], vars, depth + 1))
+            .then(|| eval_color(a[0], vars, cur, depth + 1))
             .flatten()?;
         let f: f32 = a[1].trim().parse().ok()?;
         return Color::from_rgba(
@@ -965,25 +1272,77 @@ fn eval_color(expr: &str, vars: &HashMap<String, VarDef>, depth: u8) -> Option<C
             return None;
         }
         return Some(mix_color(
-            eval_color(a[0], vars, depth + 1)?,
-            eval_color(a[1], vars, depth + 1)?,
+            eval_color(a[0], vars, cur, depth + 1)?,
+            eval_color(a[1], vars, cur, depth + 1)?,
             a[2].trim().parse::<f32>().ok()?.clamp(0.0, 1.0),
         ));
+    }
+    if let Some(inner) = func_args(s, "color-mix") {
+        let a = split_top(inner, Some(b','));
+        if a.len() != 3 {
+            return None;
+        }
+        let parse_stop = |part: &str| -> Option<(Color, Option<f32>)> {
+            let mut color = None;
+            let mut pct = None;
+            for tok in split_top(part, None) {
+                if let Some(p) = tok.strip_suffix('%') {
+                    pct = p
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                        .map(|v| (v / 100.0).clamp(0.0, 1.0));
+                } else {
+                    color = eval_color(tok, vars, cur, depth + 1);
+                }
+            }
+            Some((color?, pct))
+        };
+        let (c1, p1) = parse_stop(a[1])?;
+        let (c2, p2) = parse_stop(a[2])?;
+        let (w1, w2) = match (p1, p2) {
+            (Some(x), Some(y)) => (x, y),
+            (Some(x), None) => (x, 1.0 - x),
+            (None, Some(y)) => (1.0 - y, y),
+            (None, None) => (0.5, 0.5),
+        };
+        let sum = w1 + w2;
+        if sum <= f32::EPSILON {
+            return None;
+        }
+        let (n1, n2, alpha_mul) = if sum < 1.0 {
+            (w1 / sum, w2 / sum, sum)
+        } else {
+            (w1 / sum, w2 / sum, 1.0)
+        };
+        let a1 = c1.alpha() * n1;
+        let a2 = c2.alpha() * n2;
+        let out_a = (a1 + a2).clamp(0.0, 1.0);
+        if out_a <= f32::EPSILON {
+            return Some(Color::TRANSPARENT);
+        }
+        return Color::from_rgba(
+            ((c1.red() * a1 + c2.red() * a2) / out_a).clamp(0.0, 1.0),
+            ((c1.green() * a1 + c2.green() * a2) / out_a).clamp(0.0, 1.0),
+            ((c1.blue() * a1 + c2.blue() * a2) / out_a).clamp(0.0, 1.0),
+            (out_a * alpha_mul).clamp(0.0, 1.0),
+        );
     }
     if let Some(inner) = func_args(s, "shade") {
         let a = split_top(inner, Some(b','));
         let c = (a.len() == 2)
-            .then(|| eval_color(a[0], vars, depth + 1))
+            .then(|| eval_color(a[0], vars, cur, depth + 1))
             .flatten()?;
         return Some(shade_color(c, a[1].trim().parse().ok()?));
     }
     if let Some(inner) = func_args(s, "lighter") {
-        return Some(shade_color(eval_color(inner, vars, depth + 1)?, 1.3));
+        return Some(shade_color(eval_color(inner, vars, cur, depth + 1)?, 1.3));
     }
     if let Some(inner) = func_args(s, "darker") {
-        return Some(shade_color(eval_color(inner, vars, depth + 1)?, 0.7));
+        return Some(shade_color(eval_color(inner, vars, cur, depth + 1)?, 0.7));
     }
     match s.to_ascii_lowercase().as_str() {
+        "currentcolor" => cur,
         "transparent" => Some(Color::TRANSPARENT),
         "white" => Some(Color::WHITE),
         "black" => Some(Color::BLACK),
@@ -996,9 +1355,9 @@ fn eval_color(expr: &str, vars: &HashMap<String, VarDef>, depth: u8) -> Option<C
     }
 }
 
-fn eval_bg_color(val: &str, vars: &HashMap<String, VarDef>) -> Option<Color> {
+fn eval_bg_color(val: &str, vars: &HashMap<String, VarDef>, cur: Option<Color>) -> Option<Color> {
     let s = strip_important(val);
-    if let Some(c) = eval_color(s, vars, 0) {
+    if let Some(c) = eval_color(s, vars, cur, 0) {
         return Some(c);
     }
     for name in ["linear-gradient", "radial-gradient", "-gtk-gradient"] {
@@ -1013,7 +1372,7 @@ fn eval_bg_color(val: &str, vars: &HashMap<String, VarDef>) -> Option<Color> {
                     .unwrap_or(part);
                 if let Some(c) = split_top(cand, None)
                     .into_iter()
-                    .filter_map(|t| eval_color(t, vars, 0))
+                    .filter_map(|t| eval_color(t, vars, cur, 0))
                     .find(|c| c.alpha() > 0.0)
                 {
                     return Some(c);
@@ -1023,7 +1382,7 @@ fn eval_bg_color(val: &str, vars: &HashMap<String, VarDef>) -> Option<Color> {
     }
     split_top(s, None)
         .into_iter()
-        .find_map(|t| eval_color(t, vars, 0))
+        .find_map(|t| eval_color(t, vars, cur, 0))
 }
 
 fn mix_color(a: Color, b: Color, f: f32) -> Color {
