@@ -2137,21 +2137,21 @@ def run_decorations(binary):
                     wlog.seek(0)
                     trace = wlog.read().decode(errors="replace")
                     m = re.search(
-                        r"xdg_wm_base@\d+\.get_xdg_surface\(new id xdg_surface@(\d+), wl_surface@(\d+)\)",
+                        r"xdg_wm_base([@#])\d+\.get_xdg_surface\(new id xdg_surface[@#](\d+), wl_surface[@#](\d+)\)",
                         trace,
                     )
-                    assert m, "Could not find the xdg_surface creation in WAYLAND_DEBUG."
-                    xdg_id, surf_id = m.group(1), m.group(2)
+                    assert m, f"Could not find the xdg_surface creation in WAYLAND_DEBUG: {trace[:400]!r}"
+                    sep, xdg_id, surf_id = m.groups()
                     acks = syncs = 0
                     pending = []
                     for line in trace.splitlines():
-                        if f"xdg_surface@{xdg_id}.ack_configure(" in line:
+                        if f"xdg_surface{sep}{xdg_id}.ack_configure(" in line:
                             acks += 1
                             pending.append(line.strip())
                         elif ".set_sync()" in line:
                             syncs += 1
                             pending.append(line.strip())
-                        elif f"wl_surface@{surf_id}.commit()" in line:
+                        elif f"wl_surface{sep}{surf_id}.commit()" in line:
                             pending.clear()
                     assert acks >= 4 and syncs >= 5, f"Too few Wayland configure events: acks={acks}, syncs={syncs}"
                     assert not pending, f"Uncommitted Wayland configure or sync: {pending}"
