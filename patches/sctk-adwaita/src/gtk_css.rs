@@ -221,7 +221,7 @@ impl CssState {
             return;
         }
         let Ok(meta) = fs::metadata(path) else { return };
-        if !meta.is_file() || meta.len() as usize > MAX_TOTAL_BYTES.saturating_sub(*bytes_read) {
+        if !meta.is_file() || meta.len() > MAX_TOTAL_BYTES.saturating_sub(*bytes_read) as u64 {
             return;
         }
         let Ok(raw) = fs::read_to_string(path) else {
@@ -291,11 +291,12 @@ impl CssState {
             }
             let sel_text = css[i..brace].trim();
             let block_end = skip_block(bytes, brace);
-            let body = if block_end > brace + 1 {
-                &css[brace + 1..block_end - 1]
+            let body_end = if block_end > brace + 1 && bytes.get(block_end - 1) == Some(&b'}') {
+                block_end - 1
             } else {
-                ""
+                block_end
             };
+            let body = &css[brace + 1..body_end];
             i = block_end;
             let targets: Vec<Target> = sel_text
                 .split(',')
@@ -1137,7 +1138,7 @@ fn parse_sprite(val: &str, base_dir: &Path) -> Option<SpriteSpec> {
 
 fn strip_important(s: &str) -> &str {
     let t = s.trim();
-    if t.len() >= 10 && t[t.len() - 10..].eq_ignore_ascii_case("!important") {
+    if t.len() >= 10 && t.as_bytes()[t.len() - 10..].eq_ignore_ascii_case(b"!important") {
         t[..t.len() - 10].trim_end()
     } else {
         t
@@ -1180,7 +1181,8 @@ fn find_matching_paren(s: &str, open: usize) -> Option<usize> {
 
 fn func_args<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     let t = s.trim();
-    if t.len() > name.len() + 1 && t[..name.len()].eq_ignore_ascii_case(name) {
+    if t.len() > name.len() + 1 && t.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+    {
         if find_matching_paren(t, name.len()) == Some(t.len() - 1) {
             return Some(&t[name.len() + 1..t.len() - 1]);
         }

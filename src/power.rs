@@ -63,11 +63,30 @@ mod platform {
             .map_or_else(|_| HashMap::new(), |(all,)| all)
     }
 
+    fn gtk_theme_env() -> (Option<String>, Option<bool>) {
+        let Ok(raw) = std::env::var("GTK_THEME") else {
+            return (None, None);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return (None, None);
+        }
+        let (name, variant) = trimmed.split_once(':').unwrap_or((trimmed, ""));
+        let theme = (!name.trim().is_empty()).then(|| name.trim().to_owned());
+        let dark = match variant.trim().to_ascii_lowercase().as_str() {
+            "dark" => Some(true),
+            "light" => Some(false),
+            _ => None,
+        };
+        (theme, dark)
+    }
+
     pub(crate) fn watch_theme(
         conn: &Connection,
         tx: UnboundedSender<Message>,
     ) -> Result<(), dbus::Error> {
         const KEY: &str = "color-scheme";
+        let pinned = gtk_theme_env().1.is_some();
         let apply = move |dark| {
             drop(tx.send(act(move |a| {
                 if a.dark_title != Some(dark) {
@@ -82,15 +101,17 @@ mod platform {
         conn.add_match(
             rule,
             move |(space, key, Variant(value)): (String, String, Variant<u32>), _, _| {
-                if space == APPEARANCE && key == KEY {
+                if !pinned && space == APPEARANCE && key == KEY {
                     changed(value == 1);
                 }
                 true
             },
         )?;
-        if let Some(scheme) = read_all(conn, &[APPEARANCE], 200)
-            .get(APPEARANCE)
-            .and_then(|v| v.get(KEY)?.0.as_u64())
+        if !pinned
+            && let Some(scheme) = read_all(conn, &[APPEARANCE], 200)
+                .get(APPEARANCE)
+                .and_then(|v| v.get(KEY)?.0.as_u64())
+                .filter(|&s| matches!(s, 1 | 2))
         {
             apply(scheme == 1);
         }
@@ -157,14 +178,14 @@ mod platform {
         let mut all = Connection::new_session()
             .map(|c| read_all(&c, &[APPEARANCE, WM_PREFS, INTERFACE], 50))
             .unwrap_or_default();
-        let mut dark = all
+        let scheme = all
             .get(APPEARANCE)
-            .and_then(|v| v.get("color-scheme")?.0.as_u64())
-            .and_then(|v| match v {
-                1 => Some(true),
-                2 => Some(false),
-                _ => None,
-            });
+            .and_then(|v| v.get("color-scheme")?.0.as_u64());
+        let mut dark = match scheme {
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => None,
+        };
         let wm = all.remove(WM_PREFS);
         let str_val = |map: Option<&PropMap>, key| {
             map?.get(key)?
@@ -197,22 +218,18 @@ mod platform {
                 })
             })
             .collect();
-        if let Ok(env_theme) = std::env::var("GTK_THEME") {
-            let trimmed = env_theme.trim();
-            if !trimmed.is_empty() {
-                let (name, variant) = trimmed.split_once(':').unwrap_or((trimmed, ""));
-                if !name.trim().is_empty() {
-                    gtk_theme = Some(name.trim().to_owned());
-                }
-                match variant.trim().to_ascii_lowercase().as_str() {
-                    "dark" => dark = Some(true),
-                    "light" => dark = Some(false),
-                    _ => {}
-                }
-            }
+        let (env_theme, env_dark) = gtk_theme_env();
+        if let Some(name) = env_theme {
+            gtk_theme = Some(name);
+        }
+        if let Some(d) = env_dark {
+            dark = Some(d);
         }
         if gtk_theme.is_none() || dark.is_none() || buttons.is_none() {
             read_gtk_ini(&mut gtk_theme, &mut dark, &mut buttons);
+        }
+        if dark.is_none() && scheme == Some(0) {
+            dark = Some(false);
         }
         let _ = INITIAL_DARK.set(dark);
         Desktop {
