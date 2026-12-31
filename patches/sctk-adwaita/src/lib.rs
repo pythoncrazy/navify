@@ -34,6 +34,7 @@ pub mod theme;
 mod title;
 mod wl_typed;
 
+use crate::buttons::ButtonKind;
 use crate::theme::{
     BORDER_SIZE, ColorMap, ColorTheme, HEADER_SIZE, RESIZE_HANDLE_CORNER_SIZE, VISIBLE_BORDER_SIZE,
 };
@@ -563,7 +564,7 @@ where
     }
 
     fn click_point_left(&mut self) {
-        self.dirty |= matches!(self.mouse.location, Location::Button(_)) || self.mouse.pressed;
+        self.dirty |= matches!(self.mouse.location, Location::Button(_)) || self.mouse.pressed.is_some();
         self.mouse.left()
     }
 
@@ -626,7 +627,7 @@ fn draw_headerbar(
     theme: &ColorTheme,
     buttons: &Buttons,
     mouse: Location,
-    pressed: bool,
+    pressed: Option<ButtonKind>,
 ) {
     let colors = theme.for_state(state.contains(WindowState::ACTIVATED));
 

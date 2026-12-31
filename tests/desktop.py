@@ -2092,7 +2092,7 @@ def prepare(case):
 
 
 def run_decorations(binary):
-    global app, win
+    global app, win, bus
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     name = dbus.service.BusName("org.freedesktop.portal.Desktop", bus)
@@ -2169,7 +2169,10 @@ def run_decorations(binary):
                     try:
                         wait_for(lambda: header(235)[0] >= 0, "The title bar did not start light.")
                         y, _ = header(235)
-                        left, _ = check_buttons(y, 235, 216, on_left=False)
+                        left, right = check_buttons(y, 235, 216, on_left=False)
+                        xdo("mousemove", right - 52, y + 17, "mousedown", 1, "sleep", 0.2,
+                            "mousemove", right - 20, y + 17, "sleep", 0.2, "mouseup", 1, "sleep", 0.5)
+                        assert app.poll() is None, "A press on another button closed the window."
                         portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(1))
                         bus.flush()
                         wait_for(lambda: header(48)[0] >= 0, "The title bar did not change to dark.")
@@ -2313,16 +2316,28 @@ def run_decorations(binary):
                     "@define-color base_bg #1e1e2e;\n"
                     "@define-color headerbar_bg_color @base_bg;\n"
                     "@define-color headerbar_fg_color #cdd6f4;\n"
+                    "headerbar { background-image: linear-gradient(#ff0000, #ff0000); }\n"
                     "headerbar button.titlebutton.minimize { background-color: #f9e2af; color: #1e1e2e; }\n"
                     "headerbar button.titlebutton.maximize { background-color: #a6e3a1; color: #1e1e2e; }\n"
                     "headerbar button.titlebutton.close { background-color: #f38ba8; color: #1e1e2e; }\n"
                 )
+                (cat_cfg / "gtk-4.0").mkdir()
+                (cat_cfg / "gtk-4.0/gtk.css").write_text("headerbar { background-image: none; }\n")
                 portal.scheme = 1
                 portal.layout = "appmenu:minimize,maximize,close"
                 portal.font = "DejaVu Sans Bold 11"
                 portal.gtk_theme = "CatppuccinTest"
-                cat_env = dict(env, XDG_CONFIG_HOME=str(cat_cfg), XDG_DATA_HOME=str(cat_data))
-                with sp.Popen([binary], env=cat_env) as app:
+                cat_env = dict(env, XDG_CONFIG_HOME=str(cat_cfg), XDG_DATA_HOME=str(cat_data),
+                               NAVIFY_USER="test", NAVIFY_PASS="pass")
+                with (ThreadingHTTPServer(("127.0.0.1", 0), Library) as srv,
+                      sp.Popen([binary], env=dict(cat_env, NAVIFY_URL=f"http://127.0.0.1:{srv.server_port}")) as app):
+                    srv.case = "wayland"
+                    entry = [dict(id=i, title=t * 12, artist="A", duration=60)
+                             for i, t in zip(RESTORED, "\uf000\uf001")]
+                    srv.queue = dict(current=RESTORED[0], entry=entry)
+                    audio.clear()
+                    server_thread = threading.Thread(target=srv.serve_forever)
+                    server_thread.start()
                     try:
                         wait_for(lambda: header_rgb(30, 30, 46)[0] >= 0,
                                  "The CSS theme header bar color did not render.")
@@ -2333,12 +2348,25 @@ def run_decorations(binary):
                         max_x = mid.find(bytes([166, 227, 161]) * 4)
                         cls_x = mid.find(bytes([243, 139, 168]) * 4)
                         assert 0 <= min_x < max_x < cls_x, f"Missing right CSS-colored buttons: {(min_x, max_x, cls_x)}"
+                        area = f"400x28+{(left + right) // 2 - 200}+{y + 3}"
+                        player = media_player()
+                        wait_for(lambda: "mpris:trackid" in media_property(player, "Metadata"),
+                                 "The queue did not load.", 10)
+                        titles = [pixels(area)]
+                        for action in (player.Play, player.Next):
+                            action(dbus_interface=PLAYER)
+                            wait_for(lambda: pixels(area) not in titles,
+                                     "The title bar does not show the characters of the song title.")
+                            titles.append(pixels(area))
                         click(left + 300, y + 120)
                         xdo("key", "ctrl+q")
                         assert app.wait(timeout=3) == 0
                     finally:
+                        audio.set()
                         if app.poll() is None:
                             app.kill()
+                        srv.shutdown()
+                        server_thread.join()
             finally:
                 weston.terminate()
                 loop.quit()

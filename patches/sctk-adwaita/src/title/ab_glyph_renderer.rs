@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use ab_glyph::{
     Font, FontArc, FontVec, Glyph, PxScale, PxScaleFont, ScaleFont, VariableFont, point,
 };
-use tiny_skia::{Color, Pixmap, PremultipliedColorU8};
+use tiny_skia::{Color, IntSize, Pixmap, PremultipliedColorU8};
 
 const CANTARELL: &[u8] = include_bytes!("Cantarell-Regular.ttf");
 const DEFAULT_PT: f32 = 11.0;
@@ -63,7 +63,19 @@ impl AbGlyphTitleText {
     }
 
     fn render(&self) -> Option<Pixmap> {
-        let font = title_font().0.as_scaled(self.size);
+        let (font, pt) = title_font();
+        let missing = |c: char| !c.is_control() && font.glyph_id(c).0 == 0;
+        if let Some(draw) = crate::config::desktop_config()
+            .and_then(|c| c.draw_title)
+            .filter(|_| self.title.chars().any(missing))
+        {
+            let em = pt * 4.0 / 3.0 * self.size.x / self.original_px_size;
+            let c = self.color.to_color_u8();
+            let color = [c.red(), c.green(), c.blue(), c.alpha()];
+            let (w, h, data) = draw(&self.title, em, color)?;
+            return Pixmap::from_vec(data, IntSize::from_wh(w, h)?);
+        }
+        let font = font.as_scaled(self.size);
 
         let glyphs = self.layout(&font);
         let last_glyph = glyphs.last()?;
