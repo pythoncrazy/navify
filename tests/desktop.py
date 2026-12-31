@@ -65,6 +65,7 @@ SECOND_ROW = (488, 605)
 FIRST_SWITCH = (1151, 223)
 LIKED_ROWS = "300x163+375+521"
 PAGE = "800x500+400+190"
+CYRILLIC_TITLE = "104x20+1042+101"
 
 root = Path(__file__).resolve().parents[1]
 
@@ -463,7 +464,9 @@ class Library(BaseHTTPRequestHandler):
         shelf = size == 12 and not start
         tag = self.query["type"] if shelf else "grid"
         end = 12 if shelf else min(31, start + min(7, size))
-        return {"albumList2": {"album": [dict(id=f"{tag}{i}", name=f"Album {i}") for i in range(start, end)]}}
+        names = {"recent1": "Ночь привет"}
+        rows = [(f"{tag}{i}", f"Album {i}") for i in range(start, end)]
+        return {"albumList2": {"album": [dict(id=k, name=names.get(k, name)) for k, name in rows]}}
 
     def getGenres(self):
         if self.server.case not in ("browse", "snapshot"):
@@ -769,6 +772,7 @@ def case_cold():
 
     xdo("key", "alt+Left", "sleep", 0.5)
     wait("recent0")
+    (Path(tmp) / "title").write_bytes(stable_pixels(CYRILLIC_TITLE))
     assert ("getCoverArt", "random0") not in requests
     same = lambda a, b: lambda: pixels(a) == pixels(b)
     wait_for(same("6x9+349+390", "6x9+339+390"), "A small cover is left of its card.", step=0.1)
@@ -887,7 +891,13 @@ def case_warm():
     compose = Path(env["XDG_CACHE_HOME"]) / "navify/compose"
     saved = [(path.name, path.stat().st_mtime_ns) for path in compose.iterdir()]
     assert saved, "The first start did not save the key compose table."
+    no_fonts = Path(tmp) / "fonts.conf"
+    no_fonts.write_text("<fontconfig><dir>/dev/null</dir></fontconfig>")
+    env["FONTCONFIG_FILE"] = str(no_fonts)
     yield
+    del env["FONTCONFIG_FILE"]
+    title = (Path(tmp) / "title").read_bytes()
+    wait_for(lambda: pixels(CYRILLIC_TITLE) == title, "The start did not load the font of a saved title.")
     assert saved == [(path.name, path.stat().st_mtime_ns) for path in compose.iterdir()]
     open_liked_songs()
     last_row = "300x48+375+525"

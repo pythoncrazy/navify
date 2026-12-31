@@ -337,7 +337,17 @@ pub(super) fn decode_pages(saved: impl IntoIterator<Item = (String, Box<RawValue
 pub(super) type RawPages = HashMap<String, Box<RawValue>>;
 
 pub(super) fn load_pages(server: &str) -> Option<(Cache, Option<RawPages>)> {
-    if let Some(boot) = read_snapshot::<RawPages>("boot", server) {
+    if let Some(mut boot) = read_snapshot::<RawPages>("boot", server) {
+        if let Some(paths) = boot.remove("fonts")
+            && let Ok(paths) = serde_json::from_str::<Vec<String>>(paths.get())
+            && !paths.is_empty()
+        {
+            let mut fonts = font_system().write().expect("font system");
+            let db = fonts.raw().db_mut();
+            for path in paths {
+                let _ = db.load_font_file(path);
+            }
+        }
         return Some((decode_pages(boot), None));
     }
     let mut saved = read_snapshot::<RawPages>("data", server)?;
