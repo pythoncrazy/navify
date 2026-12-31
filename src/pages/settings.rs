@@ -117,6 +117,7 @@ fn parse_settings(text: &str, old: &Settings) -> Result<Settings, String> {
     }
     (new.window, new.maximized) = (old.window, old.maximized);
     (new.shuffle, new.repeat) = (old.shuffle, old.repeat);
+    (new.scale, new.pins) = (old.scale, old.pins.clone());
     (new.device, new.device_name) = (old.device.clone(), old.device_name.clone());
     Ok(new)
 }
