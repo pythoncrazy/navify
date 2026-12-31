@@ -1771,7 +1771,7 @@ def case_browse():
 
 def case_snapshot():
     server_config["native"] = True
-    settings["plays"] = True
+    settings.update(plays=True, sorts={"liked": 1})
     favorites[:] = [dict(BROWSE_SONGS[i], starred="2025-01-01") for i in (1, 0, 2)]
     BROWSE_SONGS[0].update(playCount=7, playDate="2026-01-01T00:00:00Z")
     src = Path(tmp) / "browse/navify"
@@ -1789,10 +1789,22 @@ def case_snapshot():
     type_text("zzznotfound", 20, 0.45)
     wait_for(lambda: pixels(PAGE) != found_view, "Warm NVX2 local search did not return a match.")
     xdo("key", "Escape", "alt+shift+s", "sleep", 0.5)
+    player = media_player()
+
+    def first_song(title, reason, top=551):
+        double_click(488, top)
+        wait_for(lambda: media_property(player, "Metadata").get("xesam:title") == title, reason)
+
+    first_song("Midnight Echo", "The app did not use the saved sort by title.")
     click(1056, 489)
-    double_click(488, 551)
-    wait_for(lambda: keys_of("stream"), "The first liked song did not play.")
-    assert keys_of("stream")[0] == "b0", f"The sort by plays used old counts: {keys_of('stream')}"
+    first_song("Moonlight Intro", "The sort by plays used old counts.")
+    click(*PLAYLIST)
+    wait("mix", "getPlaylist")
+    time.sleep(0.5)
+    first_song("Favorite 0", "The sort of Liked Songs changed a different playlist.", 595)
+    quit_app()
+    assert json.loads(config.read_text())["settings"]["sorts"] == {"liked": 23}
+    settings.update(plays=False, sorts={})
 
 
 def case_tray():

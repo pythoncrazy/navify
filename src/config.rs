@@ -172,6 +172,7 @@ settings! {
     hide_duration: bool = false,
     lib_view: u8 = 1 => 0..=3,
     pins: Vec<String> = Vec::new(),
+    sorts: std::collections::BTreeMap<String, u8> = Default::default(),
     shuffle: bool = false,
     repeat: u8 = 0 => 0..=2,
 }

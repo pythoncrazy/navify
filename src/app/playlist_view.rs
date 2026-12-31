@@ -21,6 +21,12 @@ impl App {
             .as_ref()
     }
 
+    pub(crate) fn playlist_sort(&self) -> u8 {
+        let saved = self.cfg.settings.sorts.get(&self.route).copied();
+        let known = |sort: &u8| sort & crate::pages::SORT_KEY <= 8;
+        saved.filter(known).unwrap_or(0)
+    }
+
     pub(super) fn update_playlist_view(&mut self) {
         let liked = self.route == "liked";
         let active = liked || self.route.starts_with("playlist:");
@@ -32,10 +38,11 @@ impl App {
             }
             return;
         };
+        let sort = self.playlist_sort();
         let (weak, sort_key) = (Arc::downgrade(page), crate::pages::SORT_KEY);
         let index = self.catalog.as_ref();
         let index = index.map_or(0, |c| Arc::as_ptr(&c.data).addr() as u64);
-        let ver = match self.playlist_sort & sort_key {
+        let ver = match sort & sort_key {
             7 => {
                 let plays = self.edits.plays.values().map(|&n| u64::from(n));
                 plays.fold(index, u64::wrapping_add)
@@ -47,8 +54,7 @@ impl App {
             _ => 0,
         };
         let same = self.playlist_view.as_ref().map(|v| {
-            let order =
-                v.typed == self.search.page && v.sort == self.playlist_sort && v.version == ver;
+            let order = v.typed == self.search.page && v.sort == sort && v.version == ver;
             (v.route == self.route, order, v.page.ptr_eq(&weak))
         });
         if same == Some((true, true, true)) {
@@ -62,7 +68,7 @@ impl App {
         if same_page
             && let Some(v) = self.playlist_view.as_mut()
             && v.query == query
-            && v.sort == self.playlist_sort
+            && v.sort == sort
             && v.version == ver
         {
             v.typed = self.search.page.clone();
@@ -79,10 +85,9 @@ impl App {
         });
         let ((old_q, old_sort, old_ver), old_rows, mut folded) = old.unwrap_or_default();
         let rows = song_list(page).and_then(|(songs, _)| {
-            (!query.is_empty() || self.playlist_sort != 0).then_some(())?;
+            (!query.is_empty() || sort != 0).then_some(())?;
             let (key, down) = (sort_key, crate::pages::SORT_DOWN);
-            let same_key =
-                same_page && old_ver == ver && (old_sort & key) == (self.playlist_sort & key);
+            let same_key = same_page && old_ver == ver && (old_sort & key) == (sort & key);
             let narrow = !query.is_empty() && query.contains(&old_q);
             let build =
                 || Index::separated(songs.iter().map(|s| [&*s.title, &*s.artist, &*s.album]));
@@ -100,7 +105,7 @@ impl App {
                         .filter(|&i| index.row_has(i, &finder))
                         .collect()
                 };
-                if (old_sort & down) != (self.playlist_sort & down) {
+                if (old_sort & down) != (sort & down) {
                     rows.reverse();
                 }
                 return Some(Arc::new(rows));
@@ -110,7 +115,7 @@ impl App {
                 false => folded.get_or_insert_with(build).find_rows(&query),
             };
             let song = |i: u32| &songs[i as usize];
-            match self.playlist_sort & key {
+            match sort & key {
                 1 => rows = catalog::by_text_at(rows, |i| (&songs[i].title, false)),
                 2 => rows = catalog::by_text_at(rows, |i| (&songs[i].artist, true)),
                 3 => rows = catalog::by_text_at(rows, |i| (&songs[i].album, true)),
@@ -123,7 +128,7 @@ impl App {
                 8 => rows.sort_by_cached_key(|&i| self.rating_of(song(i))),
                 _ => {}
             }
-            if self.playlist_sort & down != 0 {
+            if sort & down != 0 {
                 rows.reverse();
             }
             Some(Arc::new(rows))
@@ -133,7 +138,7 @@ impl App {
             route: self.route.clone(),
             typed: self.search.page.clone(),
             query,
-            sort: self.playlist_sort,
+            sort,
             version: ver,
             page: weak,
             rows,

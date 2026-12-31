@@ -9,7 +9,15 @@ pub(super) fn pick_sort(saved: u8, sort: u8) -> Message {
     let on = (saved & SORT_KEY) == sort;
     let base = sort | either(matches!(sort, 4 | 7 | 8), SORT_DOWN, 0);
     let next = either(sort == 0, 0, either(on, saved ^ SORT_DOWN, base));
-    act(move |a| (a.menu, a.playlist_sort) = (None, next))
+    task(move |a| {
+        a.menu = None;
+        let (route, sorts) = (a.route.clone(), &mut a.cfg.settings.sorts);
+        match next {
+            0 => drop(sorts.remove(&route)),
+            _ => drop(sorts.insert(route, next)),
+        }
+        Some(a.persist())
+    })
 }
 const MONTHS: &str =
     "January February March April May June July August September October November December";
@@ -81,7 +89,7 @@ pub(super) fn table_head<'a>(app: &App, c: Columns, below: f32) -> El<'a> {
     });
     let col = |body: Text<'a>, pl: u8, (nd, down): (&'static str, bool)| -> El<'a> {
         let (down, msg) = if is_pl && pl > 0 {
-            let saved = app.playlist_sort;
+            let saved = app.playlist_sort();
             let on = ((saved & SORT_KEY) == pl).then_some(saved & SORT_DOWN != 0);
             (on, pick_sort(saved, pl))
         } else if let Some(cur) = song_sort.filter(|_| !nd.is_empty()) {
