@@ -208,9 +208,15 @@ impl App {
                 let note = format!("Could not send the played track to the server. {e}");
                 return Some(a.toast(&note));
             }
+            for key in ["home", "albums:recent", "albums:frequent", "songs:frequent"] {
+                a.pages.mark_stale(key);
+            }
+            let shown = a.route == "home" && a.catalog.is_some();
+            let home = shown.then(|| a.request("home", 0)).flatten();
             let key = format!("song:{id}");
-            a.pages.cache.get_mut(&key)?.2 = true;
-            (a.modal == Some((id, modal::SONG))).then(|| a.request(&key, 0))?
+            a.pages.mark_stale(&key);
+            let info = (a.modal == Some((id, modal::SONG))).then(|| a.request(&key, 0));
+            batch![home, info.flatten()]
         })
     }
 

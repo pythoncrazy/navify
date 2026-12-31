@@ -521,6 +521,11 @@ class Library(BaseHTTPRequestHandler):
         refresh.wait(10)
         return {"starred2": {"song": rows}}
 
+    def scrobble(self):
+        if self.query["submission"] == "true":
+            requests.append(("played", self.key))
+        return {}
+
     def star(self, method="star"):
         if self.server.case == "hover":
             accept.wait(15)
@@ -2106,9 +2111,14 @@ def case_pause():
     for key in "uvwxy":
         sounds[key] = wav_header(1, 8000, 16, 32000) + bytes(32000)
         server.queue["entry"].append(dict(id=key, title=key, duration=1, suffix="wav"))
-    settings["repeat"] = 1
+    server.queue["entry"][-1]["duration"] = 0.002
+    settings.update(repeat=1, scrobble=True)
+    server_config["native"] = True
+    complete.set()
     yield
     wait(None, "getPlayQueue")
+    time.sleep(1)
+    lists_before = requests.count(("album", None))
     player = media_player()
     for wait_time in range(12):
         player.Play(dbus_interface=PLAYER)
@@ -2119,7 +2129,10 @@ def case_pause():
         assert state == "Paused", f"The end of a song started the music again after pause {wait_time + 1}."
     player.Play(dbus_interface=PLAYER)
     wait_for(lambda: media_property(player, "PlaybackStatus") == "Playing", "Playback did not start again.")
-    settings["repeat"] = 0
+    wait("y", "played")
+    wait_for(lambda: requests.count(("album", None)) >= lists_before + 2,
+             "The home page did not load the played albums again.")
+    settings.update(repeat=0, scrobble=False)
 
 
 def check_corrupt_config(binary, name, content, mode=0o600):
