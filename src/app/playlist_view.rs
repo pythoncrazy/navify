@@ -33,11 +33,16 @@ impl App {
             return;
         };
         let (weak, sort_key) = (Arc::downgrade(page), crate::pages::SORT_KEY);
+        let index = self.catalog.as_ref();
+        let index = index.map_or(0, |c| Arc::as_ptr(&c.data).addr() as u64);
         let ver = match self.playlist_sort & sort_key {
-            7 => self.edits.plays.values().map(|&n| u64::from(n)).sum(),
+            7 => {
+                let plays = self.edits.plays.values().map(|&n| u64::from(n));
+                plays.fold(index, u64::wrapping_add)
+            }
             8 => {
                 let sum: u64 = self.edits.ratings.values().map(|&r| u64::from(r) + 1).sum();
-                sum ^ (self.edits.rating_seq << 16)
+                index.wrapping_add(sum ^ (self.edits.rating_seq << 16))
             }
             _ => 0,
         };
@@ -114,11 +119,7 @@ impl App {
                 }),
                 5 => rows.sort_by_cached_key(|&i| song(i).year),
                 6 => rows.sort_by_cached_key(|&i| (song(i).duration * 1000.0) as u32),
-                7 => rows.sort_by_cached_key(|&i| {
-                    let s = song(i);
-                    let edited = self.edits.plays.get(&s.id).copied().unwrap_or(0);
-                    edited.max(s.play_count)
-                }),
+                7 => rows.sort_by_cached_key(|&i| self.plays_of(song(i))),
                 8 => rows.sort_by_cached_key(|&i| self.rating_of(song(i))),
                 _ => {}
             }

@@ -198,8 +198,7 @@ pub fn track<'a>(
         false => down![2; name, artists].padding(padding::top(top)).into(),
     };
     let plays = |width: f32| {
-        let saved = app.edits.plays.get(&song.id).copied().unwrap_or(0);
-        let plays = sub(fmt_n(saved.max(song.play_count) as usize), 14.0);
+        let plays = sub(fmt_n(app.plays_of(song) as usize), 14.0);
         plays.width(width).align_x(Right)
     };
     let second = (sw > 0.0).then(|| {

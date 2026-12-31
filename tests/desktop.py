@@ -1690,6 +1690,7 @@ def case_dialogs():
 
 def case_browse():
     server_config["native"] = True
+    favorites[:] = [dict(BROWSE_SONGS[i], starred="2025-01-01") for i in (1, 0, 2)]
     settings["lyrics_search"] = True
     yield
     wait(None, "getScanStatus")
@@ -1765,6 +1766,9 @@ def case_browse():
 
 def case_snapshot():
     server_config["native"] = True
+    settings["plays"] = True
+    favorites[:] = [dict(BROWSE_SONGS[i], starred="2025-01-01") for i in (1, 0, 2)]
+    BROWSE_SONGS[0].update(playCount=7, playDate="2026-01-01T00:00:00Z")
     src = Path(tmp) / "browse/navify"
     dst = Path(env["XDG_CACHE_HOME"]) / "navify"
     shutil.copytree(src, dst)
@@ -1779,6 +1783,11 @@ def case_snapshot():
     xdo("key", "ctrl+l", "sleep", 0.2)
     type_text("zzznotfound", 20, 0.45)
     wait_for(lambda: pixels(PAGE) != found_view, "Warm NVX2 local search did not return a match.")
+    xdo("key", "Escape", "alt+shift+s", "sleep", 0.5)
+    click(1056, 489)
+    double_click(488, 551)
+    wait_for(lambda: keys_of("stream"), "The first liked song did not play.")
+    assert keys_of("stream")[0] == "b0", f"The sort by plays used old counts: {keys_of('stream')}"
 
 
 def case_tray():

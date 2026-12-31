@@ -160,6 +160,12 @@ impl App {
         r.or_else(idx).unwrap_or(song.user_rating)
     }
 
+    pub(crate) fn plays_of(&self, song: &Song) -> u32 {
+        let idx = || Some(self.catalog.as_ref()?.song(&song.id)?.play_count);
+        let edited = self.edits.plays.get(&song.id).copied();
+        song.play_count.max(edited.or_else(idx).unwrap_or(0))
+    }
+
     pub(crate) fn set_rating(&mut self, (id, rating): (Id, u8)) -> Effect {
         self.edits.rating_seq += 1;
         let old = self.edits.ratings.insert(id.clone(), rating);

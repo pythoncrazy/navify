@@ -195,11 +195,9 @@ impl App {
             let check = task(|a| a.listen(a.listening.since.is_some()));
             return on.then(|| stoppable(later(left, check), &mut self.listening.timer));
         }
-        let (id, count) = (song.id.clone(), song.play_count);
+        let (id, old) = (song.id.clone(), self.plays_of(song));
         self.listening.sent = true;
-        let plays = self.edits.plays.entry(id.clone()).or_default();
-        let old = count.max(*plays);
-        *plays = old.saturating_add(1);
+        self.edits.plays.insert(id.clone(), old.saturating_add(1));
         let played = id.clone();
         let send = |s: Session| async move { s.scrobble(&played, true).await };
         self.ask(send, move |a, result| {
