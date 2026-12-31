@@ -1,7 +1,8 @@
-use std::{borrow::Cow, cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use hashbrown::{DefaultHashBuilder, HashMap};
 
+use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{Button, Container, Space, Text, button, container, row, slider, text};
@@ -223,12 +224,26 @@ const MEMO: usize = 1024;
 type Shaped = (
     DefaultHashBuilder,
     [HashMap<u64, Rc<[Glyph]>>; 2],
-    Option<iced::advanced::graphics::text::cosmic_text::Buffer>,
+    Option<ct::Buffer>,
+    BTreeSet<ct::fontdb::ID>,
 );
 thread_local!(static SHAPED: RefCell<Shaped> = RefCell::default());
 
 pub(crate) fn trim_shaped() {
-    SHAPED.with_borrow_mut(|(_, maps, buf)| (*maps, *buf) = Default::default());
+    SHAPED.with_borrow_mut(|(_, maps, buf, _)| (*maps, *buf) = Default::default());
+}
+
+pub(crate) fn system_fonts_in_use() -> Vec<String> {
+    use ct::fontdb::Source::{Binary, File, SharedFile};
+    let mut fonts = font_system().write().expect("font system");
+    let db = fonts.raw().db();
+    let path = |&id: &ct::fontdb::ID| match &db.face(id)?.source {
+        File(path) | SharedFile(path, _) => path.to_str().map(str::to_string),
+        Binary(_) => None,
+    };
+    let mut paths: Vec<_> = SHAPED.with_borrow(|shaped| shaped.3.iter().filter_map(path).collect());
+    paths.dedup();
+    paths
 }
 
 fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
@@ -246,9 +261,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         }
         out.into()
     }
-    use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
     use std::hash::BuildHasher;
-    let shape = |buf: &mut Option<ct::Buffer>| {
+    let shape = |buf: &mut Option<ct::Buffer>, used: &mut BTreeSet<ct::fontdb::ID>| {
         static LOADED: std::sync::Once = std::sync::Once::new();
         let mut fonts = font_system().write().expect("font system");
         LOADED.call_once(|| FONTS.into_iter().for_each(|f| fonts.load_font(f.into())));
@@ -258,6 +272,8 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         buffer.set_metrics(fonts, metrics);
         let style = to_attributes(figtree(weight));
         buffer.set_text(fonts, content, &style, ct::Shaping::Advanced, None);
+        let shown = buffer.layout_runs().flat_map(|run| run.glyphs);
+        used.extend(shown.filter(|g| g.glyph_id != 0).map(|g| g.font_id));
         let mut runs = buffer.layout_runs();
         if let (Some(run), None) = (runs.next(), runs.next())
             && run.line_i == 0
@@ -273,7 +289,7 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
         glyphs.sort_by_key(|g| g.0);
         merge(glyphs.into_iter())
     };
-    SHAPED.with_borrow_mut(|(hash, [new, old], buf)| {
+    SHAPED.with_borrow_mut(|(hash, [new, old], buf, used)| {
         let key = hash.hash_one((content, size.to_bits(), weight));
         if let Some(hit) = new.get(&key) {
             return hit.clone();
@@ -282,7 +298,7 @@ fn glyphs(content: &str, size: f32, weight: Weight) -> Rc<[Glyph]> {
             std::mem::swap(new, old);
             new.clear();
         }
-        let glyphs = old.remove(&key).unwrap_or_else(|| shape(buf));
+        let glyphs = old.remove(&key).unwrap_or_else(|| shape(buf, used));
         new.insert(key, glyphs.clone());
         glyphs
     })

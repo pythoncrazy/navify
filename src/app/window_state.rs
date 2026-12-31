@@ -1,4 +1,5 @@
 use iced::Size;
+use serde_json::value::to_raw_value;
 use window::{Mode, set_mode};
 
 use super::*;
@@ -327,7 +328,12 @@ impl App {
             .filter_map(|k| self.pages.cache.get(k).map(|v| (k.into(), v.clone())))
             .collect();
         let (queue, cache) = (self.save_queue(), self.pages.cache.clone());
-        let boot = self.save_snapshot("boot", || saved_pages(boot));
+        let fonts = cfg!(target_os = "linux").then(crate::theme::system_fonts_in_use);
+        let boot = self.save_snapshot("boot", || {
+            let mut pages = saved_pages(boot);
+            pages.extend(fonts.map(|f| ("fonts".into(), to_raw_value(&f).expect("font paths"))));
+            pages
+        });
         let pages = self.save_snapshot("data", || saved_pages(cache));
         let sync = self.cfg.settings.queue_sync && !self.queue.is_empty();
         let order = sync.then(|| {

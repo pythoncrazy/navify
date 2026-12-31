@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use iced::advanced::graphics::text::font_system;
 use iced::keyboard::Modifiers;
 use iced::widget::operation::{self as op, AbsoluteOffset};
 use iced::{Color, Task, widget::image, widget::text_editor, window};
@@ -188,7 +189,7 @@ fn save_newest<E>(file: &str, n: u64, save: impl FnOnce() -> Result<(), E>) -> R
 
 #[cfg(target_os = "linux")]
 fn load_system_fonts() -> bool {
-    use iced::advanced::graphics::text::{cosmic_text::fontdb, font_system};
+    use iced::advanced::graphics::text::cosmic_text::fontdb;
     let mut db = fontdb::Database::new();
     db.set_monospace_family("Noto Sans Mono");
     db.set_sans_serif_family("Open Sans");
@@ -199,8 +200,12 @@ fn load_system_fonts() -> bool {
     }
     let mut fonts = font_system().write().expect("font system");
     let dst = fonts.raw().db_mut();
-    for face in db.faces() {
-        let mut face = face.clone();
+    let bundled = |face: &fontdb::FaceInfo| matches!(face.source, fontdb::Source::Binary(_));
+    let early: Vec<_> = dst.faces().filter(|f| !bundled(f)).map(|f| f.id).collect();
+    early.into_iter().rev().for_each(|id| dst.remove_face(id));
+    let mut faces: Vec<_> = db.faces().cloned().collect();
+    faces.sort_by_key(|f| (f.monospaced, !f.families[0].0.contains("Sans")));
+    for mut face in faces {
         face.id = fontdb::ID::dummy();
         dst.push_face_info(face);
     }
