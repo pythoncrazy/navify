@@ -12,6 +12,7 @@ pub(super) const COVER_IDLE_CAP: usize = 1024 * 1024;
 const MAX_COLORS: usize = 4096;
 pub(super) const SIZES: [u32; 4] = [128, 192, 300, LARGE];
 pub const LARGE: u32 = 640;
+const LARGE_AHEAD: usize = 200;
 pub(super) const MEDIA_ART: f32 = 56.0;
 
 type Visible = Mutex<HashMap<String, String>>;
@@ -342,23 +343,34 @@ impl App {
         self.prefetch.is_none().then_some(())?;
         let (s, data) = (self.session.clone()?, self.catalog.as_ref()?.data.clone());
         let id = s.server.id.clone();
+        let home = self.data::<Home>("home").into_iter().flatten().flatten();
+        let mut near: Vec<_> = home.map(|a| &a.cover).collect();
+        if let Some(lib) = self.data::<Lib>("lib") {
+            near.extend(lib.playlists.iter().map(|p| &p.cover));
+            near.extend(lib.artists.iter().map(|a| &a.cover));
+            near.extend(lib.albums.iter().map(|a| &a.cover));
+        }
+        let near = near.into_iter().take(LARGE_AHEAD);
+        let near: Vec<Arc<str>> = near.map(|c| self.cover_key(c).into()).collect();
         let missing = off(move || {
             let dir = crate::api::cache_dir("covers").join(id);
-            let suffix = format!("-{}", crate::api::THUMB);
             let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
             let names = entries.filter_map(|e| e.file_name().into_string().ok());
-            let mut seen: HashSet<_> = names.filter(|n| n.ends_with(&suffix)).collect();
-            let covers = data.0.iter().map(|a| &a.cover);
-            let covers = covers.chain(data.1.iter().map(|a| &a.cover));
-            let need = |c: &&Arc<str>| {
-                !c.is_empty() && seen.insert(crate::api::cover_name(c, crate::api::THUMB))
+            let mut seen: HashSet<_> = names.collect();
+            let thumbs = data.0.iter().map(|a| &a.cover);
+            let thumbs = thumbs.chain(data.1.iter().map(|a| &a.cover));
+            let covers = near.iter().map(|c| (c, LARGE));
+            let covers = covers.chain(thumbs.map(|c| (c, crate::api::THUMB)));
+            let need = |(c, size): &(&Arc<str>, u32)| {
+                !c.is_empty() && seen.insert(crate::api::cover_name(c, *size))
             };
-            covers.filter(need).cloned().collect::<Vec<_>>()
+            let covers = covers.filter(need).map(|(c, size)| (c.clone(), size));
+            covers.collect::<Vec<_>>()
         });
         let load = async move {
-            let download = async |id: Arc<str>| drop(s.cover(&id, crate::api::THUMB).await);
+            let download = async |(id, size): (Arc<str>, u32)| drop(s.cover(&id, size).await);
             let covers = stream::iter(missing.await);
-            covers.for_each_concurrent(6, download).await;
+            covers.for_each_concurrent(16, download).await;
             crate::api::trim();
         };
         let load = Task::perform(load, |()| act(|a| a.prefetch = None));

@@ -100,7 +100,8 @@ impl Queue {
         order.map_or(Some(i), |order| Some(*order.get(i)? as usize))
     }
     pub fn get(&self, i: usize) -> Option<&Song> {
-        self.iter().nth(i)
+        let (row, base) = (self.row(i)?, self.base());
+        base.get(row).or_else(|| self.added.get(row - base.len()))
     }
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Song> + Clone {
         let (base, added) = (self.base(), &self.added);

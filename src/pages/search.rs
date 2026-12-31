@@ -363,6 +363,20 @@ pub(super) fn search<'a>(app: &'a App, find: &str) -> Option<(El<'a>, Option<El<
     finish(body, sticky_cols)
 }
 
+pub fn top_route(app: &App) -> Option<String> {
+    let (find, lists) = (
+        app.route.strip_prefix("search:")?,
+        app.data::<Trio>(&app.route)?,
+    );
+    let playlists = matching_playlists(app, find);
+    let found = ranked(app, &app.route, lists, (find, &playlists));
+    let (kind, id) = match found.first()? {
+        f if f.kind == SONG => ("album", &*lists.2[f.meta.1].album_id),
+        f => (ROUTES[f.kind], f.id),
+    };
+    (!id.is_empty()).then(|| format!("{kind}:{id}"))
+}
+
 pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {
     let find = app.search.quick.as_deref().unwrap_or("").trim();
     let key = format!("search:{find}");

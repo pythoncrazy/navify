@@ -20,6 +20,7 @@ macro_rules! stored {
             "top" | "radio" => $m!(Vec<Song>, v => v),
             "info" => $m!(Info),
             "lists" => $m!(Lists),
+            "banner" => $m!(String),
             "lyrics" => $m!(Vec<crate::api::Lyrics>),
             "folders" => $m!(Vec<Artist>, v => v),
             "folder" => $m!((String, Vec<Song>), p => p.1),
@@ -303,8 +304,9 @@ pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
     let mut pages: Vec<_> = cache.into_iter().collect();
     pages.sort_unstable_by_key(|(key, cached)| {
         let first = matches!(key.as_str(), "home" | "lib" | "lists" | "folders");
-        (!first, std::cmp::Reverse(cached.0))
+        (!is_banner(key), !first, std::cmp::Reverse(cached.0))
     });
+    let banners = pages.iter().filter(|(key, _)| is_banner(key)).count();
     let pages = pages.into_iter().filter_map(|(key, cached)| {
         macro_rules! write {
             ($t:ty $(, $p:ident => $rows:expr)?) => {
@@ -314,7 +316,7 @@ pub(super) fn saved_pages(cache: Cache) -> BTreeMap<String, Box<RawValue>> {
         let raw = stored!(key, write)?.ok()?;
         Some((key, raw))
     });
-    pages.take(SAVED_PAGES).collect()
+    pages.take(banners + SAVED_PAGES).collect()
 }
 
 pub(super) fn decode_pages(saved: impl IntoIterator<Item = (String, Box<RawValue>)>) -> Cache {

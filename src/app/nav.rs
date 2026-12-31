@@ -2,6 +2,7 @@ use super::*;
 
 const HOVER_DELAY: f32 = 0.15;
 const SEARCH_DELAY: f32 = 0.12;
+const TOP_DELAY: f32 = 0.3;
 const LYRICS_DELAY: f32 = 0.06;
 pub(super) const MAX_HISTORY: usize = 256;
 pub(super) const MAX_SCROLLS: usize = 256;
@@ -91,6 +92,10 @@ impl App {
         if !route.starts_with("search") && take(&mut self.search.tab) != 0 {
             self.scrolls.remove(&self.route);
         }
+        if self.route.starts_with("artist:") {
+            let top = take(&mut self.artist.top);
+            self.artist.left.insert(self.route.clone(), top);
+        }
         (self.route, self.search.page, self.search.songs) = (route.clone(), None, None);
         (self.covers.wait, self.pages.seed, self.track_drag) = (false, None, None);
         if !self.covers.failed.is_empty() {
@@ -101,7 +106,15 @@ impl App {
         self.selection.clear();
         self.hover
             .take_if(|h| !h.starts_with("lib") && h != "queue" && h != "search");
-        (self.artist.popular_all, self.artist.chip) = (false, 0);
+        let artist = route.strip_prefix("artist:");
+        self.artist.top = self.artist.left.remove(&route).unwrap_or_else(|| {
+            let banner = |id| self.data::<String>(&self.find_artist(id)?.banner_key());
+            let tall = self.cfg.settings.banners && artist.is_some_and(|id| banner(id).is_none());
+            ArtistTop {
+                tall,
+                ..Default::default()
+            }
+        });
         self.artist
             .order
             .get_mut()
@@ -116,9 +129,16 @@ impl App {
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |s| s.0));
         let (window, near) = (self.set_full(false), self.load_near());
+        let top = route.starts_with("search:").then(|| {
+            let open = task(|a| {
+                a.warm.aim.is_none().then_some(())?;
+                a.warm_page(crate::pages::top_route(a)?)
+            });
+            stoppable(later(TOP_DELAY, open), &mut self.search.stop[0])
+        });
         let sys =
             (route == "settings").then(|| Task::batch([scan_devices(), self.cache_size(None)]));
-        batch![pages, window, near, scroll, sys, self.trim_later()]
+        batch![pages, window, near, scroll, top, sys, self.trim_later()]
     }
 
     pub(super) fn save_scroll(&mut self, route: String, scroll: (f32, f32)) {

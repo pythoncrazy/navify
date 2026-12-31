@@ -14,25 +14,24 @@ pub(super) fn banner_h(app: &App) -> f32 {
 pub fn banner(app: &App) -> Option<String> {
     let artist = app.data::<ArtistPage>(&app.route);
     let (artist, _) = artist.filter(|_| app.cfg.settings.banners)?;
-    let Some(url) = app.data::<String>(&artist.banner_key()) else {
-        return Some(String::new());
-    };
+    let url = app.data::<String>(&artist.banner_key())?;
     let aspect = (app.pane_w() / banner_h(app) * 10.0).round().max(1.0);
     (!url.is_empty()).then(|| format!("b{aspect}:{url}"))
 }
 
 pub fn hero_h(app: &App) -> f32 {
-    art_px(app) + PAD + HEADER_TOP
+    let tall = route_kind(app) == "artist" && (app.artist.top.tall || banner(app).is_some());
+    either(tall, banner_h(app), art_px(app) + PAD + HEADER_TOP)
 }
 
-pub fn sticky_steps(app: &App) -> [f32; 4] {
+pub fn sticky_steps(app: &App) -> [f32; 3] {
     match route_kind(app) {
-        "search" if app.route.contains(':') => [0.0, f32::INFINITY, f32::INFINITY, f32::INFINITY],
+        "search" if app.route.contains(':') => [0.0, f32::INFINITY, f32::INFINITY],
         "album" | "playlist" | "liked" | "songs" | "artist" | "discography" | "profile" => {
-            let (g, h, b, l) = (grid_y(app), hero_h(app), banner_h(app), list_y(app));
-            [g - 120.0, h - 24.0, b - 24.0, l - HEAD - TITLE_BAR]
+            let (g, h, l) = (grid_y(app), hero_h(app), list_y(app));
+            [g - 120.0, h - 24.0, l - HEAD - TITLE_BAR]
         }
-        _ => [f32::INFINITY; 4],
+        _ => [f32::INFINITY; 3],
     }
 }
 
@@ -84,11 +83,9 @@ pub(super) fn page<'a>(
 ) -> (El<'a>, Option<El<'a>>) {
     let low = theme::deep(color);
     let colors = [(0.0, theme::limit(color, theme::HEAD)), (1.0, low)];
-    let banner = banner(app);
-    let has_banner = banner.is_some();
-    let hero = match banner {
+    let hero = match banner(app) {
         Some(key) => {
-            let height = banner_h(app);
+            let height = hero_h(app);
             let photo = app.image(&key, LARGE).map(|h| wide_photo(h, height, 0.0));
             let s = |a| BG.scale_alpha(a);
             let stops = [(0.0, CLEAR), (0.5, s(0.1)), (1.0, s(0.6))];
@@ -148,8 +145,8 @@ pub(super) fn page<'a>(
     let bar = across![bar_gap; play, shuffle].extend(tools).push(view);
     let bar = bar.padding([0.0, PAD]).height(BAR);
     let [r, g, b] = [low.r, low.g, low.b].map(|part| part * 0.7 + 0.3 * theme::PANEL.r);
-    let ([_, hero_end, banner_end, list], offset) = (sticky_steps(app), app.scroll().0);
-    let sticky = (offset > either(has_banner, banner_end, hero_end)).then(|| {
+    let ([_, hero_end, list], offset) = (sticky_steps(app), app.scroll().0);
+    let sticky = (offset > hero_end).then(|| {
         let plays = playable && (columns.is_some() || route_kind(app) == "artist");
         let bar = title_bar(app, plays.then_some(app.route.as_str()), title, color);
         let head = columns.filter(|_| offset > list);

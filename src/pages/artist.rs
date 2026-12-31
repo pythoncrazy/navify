@@ -195,7 +195,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     let (columns, cols) = (app.grid().0, ((app.main_w() - PAD) / 204.0).floor());
     let popular = (!songs.is_empty()).then(|| {
         let latest = albums.first().filter(|_| cols >= 6.0);
-        let all = app.artist.popular_all;
+        let all = app.artist.top.popular_all;
         let width = (app.main_w() - 2.0 * PAD).max(0.0);
         let latest_w = latest.map_or(0.0, |_| 3.0 * (width + PAD) / cols);
         let room = (width - latest_w).max(0.0);
@@ -207,7 +207,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let rows = song_rows(app, shown, columns).padding(padding::left(PAD).right(right));
         let more = (songs.len() > 5).then(|| {
             let label = bold(either(all, "Show less", "See more"), 14.0);
-            let flip = act(|a| a.artist.popular_all = !a.artist.popular_all);
+            let flip = act(|a| a.artist.top.popular_all = !a.artist.top.popular_all);
             let more = press(label, 16, theme::link(SUB), flip);
             container(more).padding(Padding::from([0.0, PAD]).bottom(19))
         });
@@ -236,7 +236,7 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
     });
     let releases = (!albums.is_empty()).then(|| {
         let data = app.page(&app.route).expect("artist page");
-        let chosen = usize::from(app.artist.chip);
+        let chosen = usize::from(app.artist.top.chip);
         let selected = either(has_group(albums, GROUPS[chosen].0), chosen, 0);
         let (group, options) = (GROUPS[selected].0, (columns, selected));
         let build = || {
@@ -254,7 +254,11 @@ pub(super) fn artist(app: &App) -> Option<(El<'_>, Option<El<'_>>)> {
         let (groups, rows) = &*shown;
         let chips = GROUPS.iter().enumerate().filter(|(n, _)| groups[*n]);
         let chips = chips.map(|(n, (_, label))| {
-            theme::chip_btn(label, selected == n, act(move |a| a.artist.chip = n as u8))
+            theme::chip_btn(
+                label,
+                selected == n,
+                act(move |a| a.artist.top.chip = n as u8),
+            )
         });
         let cards = rows.iter().enumerate().map(|(n, &row)| {
             let album = &albums[row];
