@@ -279,7 +279,7 @@ impl App {
             |a, sel| a.page_key(sel) == key,
             |a| {
                 a.playlist_view
-                    .take_if(|v| either(v.0 == "liked", "lib", &v.0) == key);
+                    .take_if(|v| either(v.route == "liked", "lib", &v.route) == key);
                 if let Some(p) = a.pages.cache.get_mut(key).filter(|p| p.1.is::<T>()) {
                     edit(unique(&mut p.1));
                 }
@@ -556,9 +556,9 @@ impl App {
     pub(super) fn trim_cache(&mut self) -> Effect {
         const PINNED: [&str; 5] = ["lists", "devices", "disk", "songs:recent", "folders"];
         let is_transient = |k: &String| k.starts_with("search:") || k.starts_with("words:");
-        let pinned = |k: &String| {
-            k == "lib" || *k == self.route || PINNED.contains(&k.as_str()) || is_banner(k)
-        };
+        let lasts = |k: &str| is_banner(k) || k.starts_with("info:") || k.starts_with("lyrics:");
+        let pinned =
+            |k: &String| k == "lib" || *k == self.route || PINNED.contains(&k.as_str()) || lasts(k);
         let now = Instant::now();
         let (mut transient, mut banners, mut expired) = (0usize, 0, false);
         for (k, c) in &self.pages.cache {
@@ -591,7 +591,7 @@ impl App {
         if expired {
             let before = cache.len();
             cache.retain(|k, c| {
-                keep.contains(k) || is_banner(k) || now.saturating_duration_since(c.0) < STALE
+                keep.contains(k) || lasts(k) || now.saturating_duration_since(c.0) < STALE
             });
             if cache.len() < before {
                 dropped = true;

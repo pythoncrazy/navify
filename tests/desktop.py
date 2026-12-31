@@ -1583,6 +1583,8 @@ def case_browse():
     wait(None, "getScanStatus")
     wait("recent0")
     wait_for(lambda: (Path(env["XDG_CACHE_HOME"]) / "navify/lyrics").exists(), "The lyrics index did not finish.", 10)
+    large = {(f"recent{i}", "640") for i in range(6)}
+    wait_for(lambda: large <= set(covers), "The app did not load the large covers in advance.")
 
     click(*FOLDERS)
     wait(None, "getIndexes")
@@ -1624,6 +1626,9 @@ def case_browse():
     assert any(hero[i] > 180 and hero[i + 1] < 40 and hero[i + 2] > 100 for i in range(0, len(hero), 3)), \
         "The Genre page header did not render."
 
+    xdo("key", "ctrl+l")
+    type_text("luna", 20)
+    wait("ar0", "getArtistInfo2")
     xdo("key", "ctrl+l")
     type_text("moonlight", 20, 0.45)
     all_view = pixels(PAGE)

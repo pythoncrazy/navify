@@ -2,6 +2,7 @@ use super::*;
 
 const HOVER_DELAY: f32 = 0.15;
 const SEARCH_DELAY: f32 = 0.12;
+const TOP_DELAY: f32 = 0.3;
 const LYRICS_DELAY: f32 = 0.06;
 pub(super) const MAX_HISTORY: usize = 256;
 pub(super) const MAX_SCROLLS: usize = 256;
@@ -128,9 +129,16 @@ impl App {
         self.lyric |= route == "lyrics";
         let scroll = self.scroll_to(self.scrolls.get(&route).map_or(0.0, |s| s.0));
         let (window, near) = (self.set_full(false), self.load_near());
+        let top = route.starts_with("search:").then(|| {
+            let open = task(|a| {
+                a.warm.aim.is_none().then_some(())?;
+                a.warm_page(crate::pages::top_route(a)?)
+            });
+            stoppable(later(TOP_DELAY, open), &mut self.search.stop[0])
+        });
         let sys =
             (route == "settings").then(|| Task::batch([scan_devices(), self.cache_size(None)]));
-        batch![pages, window, near, scroll, sys, self.trim_later()]
+        batch![pages, window, near, scroll, top, sys, self.trim_later()]
     }
 
     pub(super) fn save_scroll(&mut self, route: String, scroll: (f32, f32)) {
