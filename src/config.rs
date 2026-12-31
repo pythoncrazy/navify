@@ -237,15 +237,11 @@ pub(crate) fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
 impl Config {
     pub fn load() -> Self {
         let path = path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
+        let read = match std::fs::read(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::default(),
-            Err(e) => {
-                eprintln!("Could not read {}: {e}.", path.display());
-                return Self::default();
-            }
+            read => read.map_err(anyhow::Error::from),
         };
-        let mut config: Self = match serde_json::from_str(&text) {
+        let mut config: Self = match read.and_then(|text| Ok(serde_json::from_slice(&text)?)) {
             Ok(config) => config,
             Err(e) => {
                 eprintln!("Could not read {}: {e}.", path.display());
