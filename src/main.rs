@@ -101,6 +101,7 @@ mod linux {
                 gtk_theme: desktop.gtk_theme,
                 fallback_font_regular: Some(crate::FONTS[0]),
                 fallback_font_bold: Some(crate::FONTS[2]),
+                draw_title: Some(draw_title),
             });
         }
         if !wayland && set("DISPLAY") {
@@ -109,6 +110,32 @@ mod linux {
         if !set("ICED_BACKEND") && !set("WGPU_BACKEND") {
             unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
         }
+    }
+
+    fn draw_title(text: &str, size: f32, color: [u8; 4]) -> Option<(u32, u32, Vec<u8>)> {
+        use iced::advanced::graphics::text::{cosmic_text as ct, font_system, to_attributes};
+        let [r, g, b, a] = color;
+        let mut fonts = font_system().write().expect("font system");
+        let fonts = fonts.raw();
+        let mut buf = ct::Buffer::new(fonts, ct::Metrics::relative(size, 1.4));
+        let style = to_attributes(crate::theme::figtree(iced::font::Weight::Bold));
+        let text = text.replace(char::is_control, "");
+        buf.set_text(fonts, &text, &style, ct::Shaping::Advanced, None);
+        let run = buf.layout_runs().next()?;
+        let (w, h) = (run.line_w.ceil() as u32 + 2, run.line_height.ceil() as u32);
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        let ink = ct::Color::rgba(r, g, b, a);
+        buf.draw(fonts, &mut ct::SwashCache::new(), ink, |x, y, _, _, c| {
+            if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
+                let at = (y as u32 * w + x as u32) as usize * 4;
+                let [r, g, b, a] = c.as_rgba();
+                for (d, s) in out[at..at + 4].iter_mut().zip([r, g, b, 255]) {
+                    let sum = u32::from(s) * u32::from(a) + u32::from(*d) * u32::from(255 - a);
+                    *d = (sum / 255) as u8;
+                }
+            }
+        });
+        Some((w, h, out))
     }
 
     pub fn init_fonts() {

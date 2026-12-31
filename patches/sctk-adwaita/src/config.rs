@@ -8,7 +8,14 @@ pub struct DesktopConfig {
     pub gtk_theme: Option<String>,
     pub fallback_font_regular: Option<&'static [u8]>,
     pub fallback_font_bold: Option<&'static [u8]>,
+    pub draw_title: Option<DrawTitle>,
 }
+
+/// Draws a title that has characters outside the title font.
+///
+/// The inputs are the text, the em size in pixels, and the RGBA color.
+/// The result is the width, the height, and the premultiplied RGBA pixels.
+pub type DrawTitle = fn(&str, f32, [u8; 4]) -> Option<(u32, u32, Vec<u8>)>;
 
 static CONFIG: OnceLock<DesktopConfig> = OnceLock::new();
 

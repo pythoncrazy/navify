@@ -126,7 +126,7 @@ impl Buttons {
         scale: f32,
         colors: &ColorMap,
         mouse_location: Location,
-        pressed: bool,
+        pressed: Option<ButtonKind>,
         pixmap: &mut PixmapMut,
         resizable: bool,
         state: &WindowState,
@@ -263,14 +263,14 @@ impl Button {
         metrics: ButtonMetrics,
         colors: &ColorMap,
         mouse_location: Location,
-        pressed: bool,
+        pressed: Option<ButtonKind>,
         pixmap: &mut PixmapMut,
         resizable: bool,
         state: &WindowState,
     ) -> SkiaResult {
         let can_interact = resizable || self.kind != ButtonKind::Maximize;
         let hovered = mouse_location == Location::Button(self.kind) && can_interact;
-        let active = hovered && pressed;
+        let active = hovered && pressed == Some(self.kind);
         let style = colors.button_style(self.kind);
 
         // Convert to pixels.

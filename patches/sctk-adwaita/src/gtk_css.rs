@@ -401,8 +401,9 @@ impl CssState {
                     "background-color" => h.bg.set(spec, val.to_owned()),
                     "background" if !val.eq_ignore_ascii_case("none") && !has_url(val) => {
                         h.bg.set(spec, val.to_owned());
+                        h.bg_img.set(spec, "none".to_owned());
                     }
-                    "background-image" if !val.eq_ignore_ascii_case("none") && has_grad(val) => {
+                    "background-image" if val.eq_ignore_ascii_case("none") || has_grad(val) => {
                         h.bg_img.set(spec, val.to_owned());
                     }
                     "color" => h.fg.set(spec, val.to_owned()),

@@ -18,7 +18,8 @@ const DOUBLE_CLICK_DURATION: Duration = Duration::from_millis(400);
 #[derive(Debug, Default)]
 pub(crate) struct MouseState {
     pub location: Location,
-    pub pressed: bool,
+    /// The button that got the press.
+    pub pressed: Option<ButtonKind>,
 
     /// The surface local location inside the surface.
     position: (f64, f64),
@@ -37,7 +38,15 @@ impl MouseState {
         state: &WindowState,
         wm_capabilities: &WindowManagerCapabilities,
     ) -> Option<FrameAction> {
-        self.pressed = pressed && matches!(self.location, Location::Button(_));
+        let released = self.pressed.take().map(Location::Button);
+        if let Location::Button(kind) = self.location {
+            if pressed {
+                self.pressed = Some(kind);
+                return None;
+            } else if released != Some(self.location) {
+                return None;
+            }
+        }
         let maximized = state.contains(WindowState::MAXIMIZED);
         let action = match self.location {
             Location::Top if resizable => FrameAction::Resize(ResizeEdge::Top),
@@ -48,14 +57,10 @@ impl MouseState {
             Location::BottomRight if resizable => FrameAction::Resize(ResizeEdge::BottomRight),
             Location::Right if resizable => FrameAction::Resize(ResizeEdge::Right),
             Location::TopRight if resizable => FrameAction::Resize(ResizeEdge::TopRight),
-            Location::Button(ButtonKind::Close) if !pressed => FrameAction::Close,
-            Location::Button(ButtonKind::Maximize) if !pressed && !maximized => {
-                FrameAction::Maximize
-            }
-            Location::Button(ButtonKind::Maximize) if !pressed && maximized => {
-                FrameAction::UnMaximize
-            }
-            Location::Button(ButtonKind::Minimize) if !pressed => FrameAction::Minimize,
+            Location::Button(ButtonKind::Close) => FrameAction::Close,
+            Location::Button(ButtonKind::Maximize) if maximized => FrameAction::UnMaximize,
+            Location::Button(ButtonKind::Maximize) => FrameAction::Maximize,
+            Location::Button(ButtonKind::Minimize) => FrameAction::Minimize,
             Location::Head
                 if pressed && wm_capabilities.contains(WindowManagerCapabilities::MAXIMIZE) =>
             {
@@ -124,7 +129,7 @@ impl MouseState {
     pub fn left(&mut self) {
         // Reset only the location.
         self.location = Location::None;
-        self.pressed = false;
+        self.pressed = None;
     }
 }
 
