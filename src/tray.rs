@@ -16,7 +16,7 @@ pub type Tray = anyhow::Result<(Box<dyn Any>, bool)>;
 fn menu() -> [(&'static str, Message); 5] {
     crate::theme::pairs! {
         "Show Navify" => task(App::show_window), "Play or pause" => Message::Toggle,
-        "Next track" => Message::Next(true), "Previous track" => Message::Prev,
+        "Next track" => Message::Next, "Previous track" => Message::Prev,
         "Quit" => task(App::quit)
     }
 }

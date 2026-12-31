@@ -50,7 +50,7 @@ impl MediaControls {
                 E::Toggle => Message::Toggle,
                 E::Play => set_playing(true),
                 E::Pause | E::Stop => set_playing(false),
-                E::Next => Message::Next(true),
+                E::Next => Message::Next,
                 E::Previous => Message::Prev,
                 E::Seek(d) => Message::Step(false, sign(d)),
                 E::SeekBy(d, t) => seek_by(sign(d) * t.as_secs_f32()),

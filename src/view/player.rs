@@ -59,7 +59,7 @@ pub(crate) fn player_bar(app: &App) -> El<'_> {
         extra_btn(icon::SHUFFLE, shuffles, shuffle, task(App::toggle_shuffle)),
         bar_btn(glyph(icon::PREV), false, "Previous", Message::Prev),
         container(tip(play, either(app.playing, "Pause", "Play"), Top)).padding([0, play_pad]),
-        bar_btn(glyph(icon::NEXT), false, "Next", Message::Next(true)),
+        bar_btn(glyph(icon::NEXT), false, "Next", Message::Next),
         extra_btn(repeat, app.cfg.settings.repeat > 0, repeat_label, act(App::repeat))
     ];
     let (show_times, time_w) = (slot4 >= 140.0, either(slot4 < 212.0, 36, 50));

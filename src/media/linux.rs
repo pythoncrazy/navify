@@ -248,7 +248,7 @@ fn register(state: Shared) -> Crossroads {
     });
     let player = cr.register(PLAYER, |b| {
         let cmds = crate::theme::pairs! {
-            "Next" => Next(true), "Previous" => Prev, "Pause" => set_playing(false),
+            "Next" => Next, "Previous" => Prev, "Pause" => set_playing(false),
             "PlayPause" => Toggle, "Play" => set_playing(true)
         };
         add(b, cmds);

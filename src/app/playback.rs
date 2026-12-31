@@ -258,6 +258,14 @@ impl App {
         done
     }
 
+    pub(super) fn go_on(&mut self, manual: bool, play: bool) -> Effect {
+        let next = self.next_index(manual);
+        match next.filter(|_| play) {
+            Some(next) => self.play_index(next, 0.0),
+            None => self.stop_at(next.unwrap_or(0)),
+        }
+    }
+
     pub(super) fn stop_at(&mut self, index: usize) -> Effect {
         let done = self.halt();
         self.queue.set_index(index);
@@ -295,17 +303,16 @@ impl App {
             Event::Started(id) => (Some(id), None),
             Event::Failed(id, e) => (Some(id), Some(e)),
             Event::Error(e) => (None, Some(e)),
-            Event::Ended if self.sleep.is_some_and(|s| s.0 == 0) => {
-                self.sleep = None;
-                return self.stop_at(self.next_index(false).unwrap_or(0));
+            Event::Ended => {
+                let sleeps = self.sleep.take_if(|s| s.0 == 0).is_some();
+                return self.go_on(false, self.playing && !sleeps);
             }
-            Event::Ended => return self.handle(Message::Next(false)),
         };
         let done = self.listen(false);
         if let Some(id) = id {
             let same = |i: &usize| self.queue.song(*i).is_some_and(|s| *s.id == *id);
             let Some(index) = self.next_index(false).filter(same) else {
-                return batch![done, self.handle(Message::Next(false))];
+                return batch![done, self.go_on(false, self.playing)];
             };
             self.queue.set_index(index);
             if error.is_none() {
