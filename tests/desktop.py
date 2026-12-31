@@ -246,7 +246,7 @@ class Library(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.server.case == "sound" and "/stream" in self.path:
+        if self.server.case in ("sound", "pause") and "/stream" in self.path:
             return self.sound()
         self.delayed = False
         self.url = urlsplit(self.path)
@@ -545,7 +545,7 @@ class Library(BaseHTTPRequestHandler):
         start, _, end = self.headers.get("Range", "bytes=0-")[6:].partition("-")
         start, end = (int(start), int(end or len(body)) + 1) if start else (len(body) - int(end), len(body))
         end = min(end, len(body))
-        time.sleep(0.1)
+        time.sleep(0 if self.server.case == "pause" else 0.1)
         if start >= faults.get(("stall", key), len(body)):
             audio.wait(60)
         headers = {"Content-Type": "audio/wav", "Content-Range": f"bytes {start}-{end - 1}/{len(body)}",
@@ -2087,6 +2087,26 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
         assert all(n >= 45 for n in starts), f"The sound stops immediately after its start: {runs}"
 
 
+def case_pause():
+    for key in "uvwxy":
+        sounds[key] = wav_header(1, 8000, 16, 32000) + bytes(32000)
+        server.queue["entry"].append(dict(id=key, title=key, duration=1, suffix="wav"))
+    settings["repeat"] = 1
+    yield
+    wait(None, "getPlayQueue")
+    player = media_player()
+    for wait_time in range(12):
+        player.Play(dbus_interface=PLAYER)
+        time.sleep(0.2 + wait_time / 50)
+        player.Pause(dbus_interface=PLAYER)
+        time.sleep(0.3)
+        state = str(media_property(player, "PlaybackStatus"))
+        assert state == "Paused", f"The end of a song started the music again after pause {wait_time + 1}."
+    player.Play(dbus_interface=PLAYER)
+    wait_for(lambda: media_property(player, "PlaybackStatus") == "Playing", "Playback did not start again.")
+    settings["repeat"] = 0
+
+
 def check_corrupt_config(binary, name, content, mode=0o600):
     global app, win
     corrupt_dir = Path(tmp) / name
@@ -2572,7 +2592,7 @@ SHARDS = (
     ("cold", "warm", "stale", "late", "expired", "native"),
     ("tray", "quick", "show", "library", "lyrics", "keys", "hover", "dialogs", "banner"),
     ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index", "resize", "renew", "recovery"),
-    ("redraw 1.1", "browse", "snapshot", "sound"),
+    ("redraw 1.1", "browse", "snapshot", "pause", "sound"),
 )
 ALL_CASES = tuple(case for shard in SHARDS for case in shard)
 

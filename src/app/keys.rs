@@ -216,7 +216,7 @@ keys! {
     "shuffle", "Shuffle", "C+S" => |a| a.toggle_shuffle();
     "repeat", "Repeat", "C+R" => |a| { a.repeat(); None };
     "prev", "Previous track", "C+ArrowLeft" => |a| a.handle(Message::Prev);
-    "next", "Next track", "C+ArrowRight" => |a| a.handle(Message::Next(true));
+    "next", "Next track", "C+ArrowRight" => |a| a.handle(Message::Next);
     "seek_back", "Seek backward", "Shift+ArrowLeft" => |a| a.handle(Message::Step(false, -1.0));
     "seek_fwd", "Seek forward", "Shift+ArrowRight" => |a| a.handle(Message::Step(false, 1.0));
     "vol_up", "Volume up", "C+ArrowUp" => |a| a.handle(Message::Step(true, 1.0));

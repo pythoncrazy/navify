@@ -239,7 +239,7 @@ pub enum Message {
     PlayFrom(String, u8, Option<usize>),
     Toggle,
     Prev,
-    Next(bool),
+    Next,
     Volume(f32),
     Step(bool, f32),
     MenuClose,
@@ -701,10 +701,7 @@ impl App {
                     _ => self.seek(0.0),
                 }
             }
-            Next(manual) => match self.next_index(manual) {
-                Some(next) => self.play_index(next, 0.0),
-                None => self.stop_at(0),
-            },
+            Next => self.go_on(true, true),
             Volume(volume) => {
                 (self.cfg.settings.volume, self.muted) = (volume, false);
                 self.loud = either(volume > 0.0, volume, self.loud);
