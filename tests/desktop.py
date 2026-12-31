@@ -973,8 +973,14 @@ def case_warm():
     streams = requests.count(("stream", "s0"))
     double_click(*FIRST_ROW)
     wait("s0", "stream", streams + 1)
+    now = int(time.time())
+    toggle_like(FIRST_ROW[1])
+    wait("s0", "star")
     quit_app()
     assert writes[-1][:4] == ("POST", "/rest/savePlayQueue", False, True), writes[-1]
+    song = saved_pages()["lib"]["songs"][0]
+    times = [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + i)) for i in range(10)]
+    assert song["id"] == "s0" and song.get("starredAt") in times, f"The new liked song has no date: {song}"
 
 
 def case_restore():

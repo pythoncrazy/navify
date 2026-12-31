@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use tokio::sync::watch;
 
 use super::*;
@@ -45,6 +47,20 @@ fn star_rows<T>(
     rows.sort_by_key(|row| rank.get(id(row)).copied().unwrap_or(new));
 }
 
+fn utc_now() -> Arc<str> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_secs();
+    let (days, hour, minute, second) = (now / 86400, now / 3600 % 24, now / 60 % 60, now % 60);
+    let (era, day) = ((days + 719_468) / 146_097, (days + 719_468) % 146_097);
+    let year = (day - day / 1460 + day / 36524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let year = era * 400 + year + month / 10;
+    let month = (month + 2) % 12 + 1;
+    format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z").into()
+}
+
 fn star_copies<'a, T: Clone + 'a>(
     found: impl Iterator<Item = Option<&'a T>>,
     copies: &mut Vec<T>,
@@ -85,6 +101,10 @@ impl App {
             }),
         };
         items.2.reverse();
+        let now = utc_now();
+        for song in &mut items.2 {
+            song.starred_at = now.clone();
+        }
         let liked = self.data::<Lib>("lib").map(|lib| lib.ids(kind));
         let was = |id, flag| match &liked {
             Some(liked) => liked.contains(id),
