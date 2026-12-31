@@ -1661,6 +1661,13 @@ def case_dialogs():
     click(1240, 96)
     wait_pixels(right_panel, closed)
 
+    xdo("key", "ctrl+comma", "sleep", 0.3, "key", "ctrl+f", "sleep", 0.3)
+    type_text("crossfade", 20, 0.4)
+    setting = "840x100+350+170"
+    found = pixels(setting)
+    type_text(" ")
+    assert pixels(setting) == found, "A space after the search text hid the setting."
+
 
 def case_browse():
     server_config["native"] = True

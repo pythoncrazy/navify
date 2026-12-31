@@ -138,7 +138,7 @@ fn apply_settings(app: &mut App, text: Option<String>) -> iced::Task<Message> {
 }
 
 pub(super) fn settings(app: &App) -> El<'_> {
-    let find = app.search.page.as_deref().unwrap_or_default();
+    let find = app.search.page.as_deref().unwrap_or_default().trim();
     let narrow = app.pane_w() - 2.0 * MARGIN < MIN_LABEL + CONTROL;
     let mut form = Form(find.to_lowercase(), None, Vec::new(), narrow);
     let s = &app.cfg.settings;
