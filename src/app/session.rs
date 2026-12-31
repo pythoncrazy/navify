@@ -186,6 +186,7 @@ impl App {
         };
         self.perform(login, move |a, session: anyhow::Result<Option<Server>>| {
             let keys = take(&mut a.renewal.0);
+            let failed = session.as_ref().err().and_then(error_kind);
             let s = a.session.as_mut().expect("a session");
             let error = match session {
                 Ok(Some(new)) => {
@@ -200,7 +201,12 @@ impl App {
             };
             s.server.native &= error.is_none();
             keys.iter().for_each(|key| a.pages.mark_stale(key));
-            batch![a.request_all(keys), error.map(|e| a.toast(&e)), a.persist()]
+            let pages = a.request_all(keys);
+            if failed == Some(std::io::ErrorKind::NotConnected) {
+                a.session.as_mut().expect("a session").server.native = true;
+                a.index_due = Some(Instant::now() + STALE);
+            }
+            batch![pages, error.map(|e| a.toast(&e)), a.persist()]
         })
     }
 

@@ -272,7 +272,9 @@ impl Session {
         let url = format!("{}/auth/login", self.server.url);
         let response = send(self.http().await.post(url).json(&body)).await?;
         let status = response.status();
-        ensure!(status != 429 && status.as_u16() < 500, http_err(status));
+        if status == 429 || status.is_server_error() {
+            return Err(Error::new(ErrorKind::NotConnected, http_err(status)).into());
+        }
         if !status.is_success() && status != 401 {
             return Ok(None);
         }

@@ -1,6 +1,8 @@
 """Run with /usr/bin/python3 tests/desktop.py target/debug/navify on Linux."""
 
 import ctypes
+import hashlib
+import hmac
 import json
 import os
 import queue
@@ -106,6 +108,40 @@ class Notes(dbus.service.Object):
     @dbus.service.method("org.freedesktop.Notifications", out_signature="as")
     def GetCapabilities(self):
         return ["body", self.markup]
+
+
+class Keyring(dbus.service.Object):
+    """Keeps one password for the Secret Service client of the app."""
+
+    service, item = "org.freedesktop.Secret.Service", "org.freedesktop.Secret.Item"
+    prime = int("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74"
+                "020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437"
+                "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+                "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF", 16)
+    path = "/org/freedesktop/secrets"
+
+    @dbus.service.method(service, in_signature="sv", out_signature="vo", byte_arrays=True)
+    def OpenSession(self, algorithm, public):
+        private = int.from_bytes(os.urandom(64), "big")
+        shared = pow(int.from_bytes(public, "big"), private, self.prime).to_bytes(128, "big")
+        seed = hmac.digest(bytes(32), shared, hashlib.sha256)
+        self.secret = hmac.digest(seed, b"\x01", hashlib.sha256)[:16]
+        return dbus.ByteArray(pow(2, private, self.prime).to_bytes(128, "big"), variant_level=1), self.path
+
+    @dbus.service.method(service, in_signature="a{ss}", out_signature="aoao")
+    def SearchItems(self, attributes):
+        return [self.path], dbus.Array(signature="o")
+
+    @dbus.service.method(PROPERTIES, in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        return dbus.Boolean(False, variant_level=1)
+
+    @dbus.service.method(item, in_signature="o", out_signature="(oayays)")
+    def GetSecret(self, session):
+        salt = os.urandom(16)
+        cmd = ["openssl", "enc", "-aes-128-cbc", "-K", self.secret.hex(), "-iv", salt.hex()]
+        data = sp.run(cmd, input=b"password", stdout=sp.PIPE, check=True).stdout
+        return self.path, dbus.ByteArray(salt), dbus.ByteArray(data), "text/plain"
 
 
 class Portal(dbus.service.Object):
@@ -226,6 +262,9 @@ class Library(BaseHTTPRequestHandler):
             self.send_error(500)
             return
         if self.url.path == "/auth/login":
+            if "login" in faults:
+                self.send_error(503)
+                return
             body = json.dumps(dict(subsonicSalt="s", subsonicToken="t", token="jwt")).encode()
             self.start(200, {"Content-Type": "application/json", "Content-Length": len(body)})
             self.wfile.write(body)
@@ -276,7 +315,8 @@ class Library(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def native(self, method):
-        if self.server.case == "expired":
+        old = self.headers["x-nd-authorization"] == "Bearer old"
+        if self.server.case == "expired" or self.server.case == "renew" and old:
             with suppress(*DISCONNECTED):
                 self.send_error(401)
             return None
@@ -1449,6 +1489,37 @@ def case_expired():
     assert not loading.is_set() or replied.wait(5)
 
 
+def case_renew():
+    server_config["native"] = True
+    faults["login"] = True
+    bus.request_name("org.freedesktop.secrets")
+    keyring = Keyring(bus, Keyring.path)
+    loop = GLib.MainLoop()
+    thread = threading.Thread(target=loop.run)
+    thread.start()
+    try:
+        yield
+        wait(None, "login")
+        wait(None, "getStarred2")
+        time.sleep(1.5)
+        logins = requests.count(("login", None))
+        assert logins < 5, f"The app sent {logins} logins during a server fault."
+        faults.clear()
+        requests.clear()
+        click(*SONGS)
+        wait(None, "login")
+        wait(None, "song")
+        time.sleep(0.5)
+        assert requests.count(("login", None)) == 1, requests
+        quit_app()
+        assert json.loads(config.read_text())["servers"][0]["jwt"] in ("jwt", "new")
+    finally:
+        loop.quit()
+        thread.join()
+        keyring.remove_from_connection()
+        bus.release_name("org.freedesktop.secrets")
+
+
 def case_resize():
     lists["long"] = dict(name="Very Long Playlist Name " * 6, public=False)
     yield
@@ -2480,7 +2551,7 @@ def run_wayland(binary):
 SHARDS = (
     ("cold", "warm", "stale", "late", "expired", "native"),
     ("tray", "quick", "show", "library", "lyrics", "keys", "hover", "dialogs", "banner"),
-    ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index", "resize", "recovery"),
+    ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index", "resize", "renew", "recovery"),
     ("redraw 1.1", "browse", "snapshot", "sound"),
 )
 ALL_CASES = tuple(case for shard in SHARDS for case in shard)
