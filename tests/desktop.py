@@ -2005,10 +2005,16 @@ def check_corrupt_config(binary, name, content, mode=0o600):
     corrupt_cfg.chmod(mode)
     local_env = {**env, "XDG_CONFIG_HOME": str(corrupt_dir), "XDG_CACHE_HOME": str(corrupt_dir),
                  "XDG_DATA_HOME": str(corrupt_dir), "ALSA_CONFIG_PATH": str(root / "tests/null.conf")}
-    with tempfile.TemporaryFile() as log, sp.Popen([binary], env=local_env, stderr=log) as app:
+    local_env["TMPDIR"] = str(corrupt_dir)
+    other = corrupt_dir / "other file"
+    other.write_text("keep")
+    plant = 'mkdir "$TMPDIR/navify-fc-$$"; ln -s "$1" "$TMPDIR/navify-fc-$$/fonts.conf"; exec "$0"'
+    cmd = ["sh", "-c", plant, binary, str(other)]
+    with tempfile.TemporaryFile() as log, sp.Popen(cmd, env=local_env, stderr=log) as app:
         try:
             win = find_window(app)
             xdo("windowfocus", "--sync", win)
+            assert other.read_text() == "keep", "The app wrote through a link in the temporary folder."
             bak = corrupt_dir / "navify/config.json.bak"
             wait_for(bak.exists, f"The app did not keep a copy of the config file ({name}).")
             bak.chmod(0o600)
@@ -2175,6 +2181,9 @@ def run_decorations(binary):
                             + chunk(b"IDAT", zlib.compress(bytes(raw)))
                             + chunk(b"IEND", b""))
 
+                gtk = Path(tmp) / "gtk-4.0/settings.ini"
+                gtk.parent.mkdir()
+                gtk.write_text("[Settings]\ngtk-application-prefer-dark-theme=1\n")
                 portal.scheme = 2
                 portal.layout = "appmenu:minimize,maximize,close"
                 portal.font = "Cantarell Bold 11"
@@ -2186,9 +2195,11 @@ def run_decorations(binary):
                         xdo("mousemove", right - 52, y + 17, "mousedown", 1, "sleep", 0.2,
                             "mousemove", right - 20, y + 17, "sleep", 0.2, "mouseup", 1, "sleep", 0.5)
                         assert app.poll() is None, "A press on another button closed the window."
-                        portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(1))
-                        bus.flush()
-                        wait_for(lambda: header(48)[0] >= 0, "The title bar did not change to dark.")
+                        for scheme, value in ((0, 48), (2, 235), (1, 48)):
+                            portal.SettingChanged(portal.space, "color-scheme", dbus.UInt32(scheme))
+                            bus.flush()
+                            wait_for(lambda: header(value)[0] >= 0,
+                                     f"The title bar did not change for color scheme {scheme}.")
                         click(left + 300, y + 120)
                         xdo("key", "ctrl+q")
                         assert app.wait(timeout=3) == 0

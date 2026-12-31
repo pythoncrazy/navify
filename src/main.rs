@@ -140,16 +140,10 @@ mod linux {
 
     pub fn init_fonts() {
         let dir = env::temp_dir().join(format!("navify-fc-{}", std::process::id()));
-        let (empty, conf) = (dir.join("empty"), dir.join("fonts.conf"));
-        let path = empty
-            .to_string_lossy()
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let xml = format!("<fontconfig><dir>{path}</dir></fontconfig>");
+        let conf = dir.join("fonts.conf");
         let prev = env::var_os("FONTCONFIG_FILE");
-        let set = fs::create_dir_all(&empty)
-            .and_then(|()| fs::write(&conf, xml))
+        let set = fs::create_dir(&dir)
+            .and_then(|()| fs::write(&conf, "<fontconfig><dir>/dev/null</dir></fontconfig>"))
             .is_ok();
         if set {
             unsafe { env::set_var("FONTCONFIG_FILE", &conf) };
@@ -169,8 +163,8 @@ mod linux {
                     None => env::remove_var("FONTCONFIG_FILE"),
                 }
             }
+            let _ = fs::remove_dir_all(&dir);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     pub fn run(install: bool) -> ! {

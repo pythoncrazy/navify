@@ -102,7 +102,9 @@ mod platform {
             rule,
             move |(space, key, Variant(value)): (String, String, Variant<u32>), _, _| {
                 if !pinned && space == APPEARANCE && key == KEY {
-                    changed(value == 1);
+                    let mut dark = matches!(value, 1 | 2).then_some(value == 1);
+                    read_gtk_ini(&mut None, &mut dark, &mut None);
+                    changed(dark == Some(true));
                 }
                 true
             },
