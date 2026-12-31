@@ -84,7 +84,7 @@ favorites = [dict(id=f"fav{i}", title=f"Favorite {i}", duration=60, starred="202
              for i in range(3)]
 mix = favorites.copy()
 BROWSE_SONGS = [
-    dict(id="b0", title="Moonlight Intro", artist="Luna", album="Album 0", albumId="recent0",
+    dict(id="b0", title="Moonlight Intro", artist="Luna", artistId="ar0", album="Album 5", albumId="recent5",
          duration=120, lyrics=json.dumps([dict(line=[dict(start=1000, value="Dancing in the moonlight shadow")])])),
     dict(id="b1", title="Solar Flare", artist="Luna", album="Album 0", albumId="recent0",
          duration=150, lyrics=json.dumps([dict(line=[dict(start=2000, value="Bright sun rises")])])),
@@ -510,6 +510,9 @@ class Library(BaseHTTPRequestHandler):
         rows = [dict(id=f"r{i}", name=f"Release {i}", year=2000 + i, releaseTypes=[kind])
                 for i, kind in enumerate(["Album", "Single"] * 2)] if self.server.case == "banner" else []
         return {"artist": dict(id=self.key, name=f"Artist {self.key[1:]}", album=rows)}
+
+    def getArtistInfo2(self):
+        return {"artistInfo2": dict(biography="Luna plays at night.")} if self.server.case == "snapshot" else {}
 
     def getAlbum(self):
         return {"album": dict(id=self.key, name="Record", coverArt="detail")}
@@ -1806,6 +1809,14 @@ def case_snapshot():
     wait("mix", "getPlaylist")
     time.sleep(0.5)
     first_song("Favorite 0", "The sort of Liked Songs changed a different playlist.", 595)
+    for text in ("album", "luna"):
+        xdo("key", "ctrl+k", "sleep", 0.3)
+        type_text(text, 20, 0.4)
+        xdo("key", "Return", "sleep", 0.6)
+    assert ("getAlbum", "recent0") not in requests, "The search did not use the new plays of the album."
+    wait("ar0", "getArtistInfo2")
+    scroll(20)
+    wait_for(lambda: b"\xff\xff\xff" in pixels("60x16+378+577"), "The artist page did not show the plays.")
     quit_app()
     assert json.loads(config.read_text())["settings"]["sorts"] == {"liked": 23}
     settings.update(plays=False, sorts={})

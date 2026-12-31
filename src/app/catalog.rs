@@ -355,8 +355,14 @@ impl App {
                             let id = row["id"].as_str();
                             let hit = id.and_then(|id| find_at(&data.2, &by_id, id, |s| &s.id));
                             if let Some(i) = hit {
-                                let s = &mut data.2[i];
-                                s.play_count = row["playCount"].as_u64().unwrap_or(0) as u32;
+                                let (_, albums, songs) = &mut data;
+                                let s = &mut songs[i];
+                                let plays = row["playCount"].as_u64().unwrap_or(0) as u32;
+                                let new = plays.saturating_sub(s.play_count);
+                                s.play_count = plays;
+                                if let Some(a) = albums.iter_mut().find(|a| a.id == s.album_id) {
+                                    a.play_count += new;
+                                }
                                 s.user_rating = row["rating"].as_u64().unwrap_or(0) as u8;
                                 patched.push(s.id.clone());
                             }
@@ -536,6 +542,8 @@ impl App {
             "artist" => {
                 let (mut artist, albums) = (catalog.artist(arg)?.clone(), catalog.releases(arg));
                 artist.song_count = albums.iter().map(|a| a.song_count).sum();
+                let own = songs.iter().filter(has_artist);
+                artist.play_count = own.map(|s| s.play_count).sum();
                 Arc::new((artist, albums))
             }
             "top" => {
