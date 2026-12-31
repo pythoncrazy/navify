@@ -1528,6 +1528,19 @@ def case_resize():
     for name, area in [("home", "24x24+390+20"), ("search", "24x24+446+20"), ("settings", "24x24+1198+20")]:
         assert not one_color(area), f"The {name} icon did not render."
 
+    xdo("windowsize", win, 1240, 780, "sleep", 0.06, "key", "ctrl+equal", "sleep", 0.5,
+        "mousemove", 700, 500, "click", "--repeat", 6, "--delay", 20, 5, *PARK)
+    wait("random0")
+    xdo("key", "ctrl+comma", "key", "ctrl+0", "windowsize", win, 1000, 700, "sleep", 0.6)
+    app.send_signal(signal.SIGSTOP)
+    xdo("key", "ctrl+equal", "windowsize", win, 1280, 800, *PARK, "sleep", 0.1)
+    app.send_signal(signal.SIGCONT)
+    time.sleep(0.8)
+    batched = pixels("1280x650+0+0")
+    xdo("windowsize", win, 1281, 801, "sleep", 0.4, "windowsize", win, 1280, 800, "sleep", 0.5)
+    assert pixels("1280x650+0+0") == batched, "A resize together with a zoom gave the wrong layout."
+    xdo("key", "ctrl+0", "sleep", 0.3)
+
     xdo("key", "ctrl+l")
     wait(None, "getGenres")
     type_text("test", pause=0.35)

@@ -207,17 +207,20 @@ impl App {
         true
     }
 
-    fn apply_resize(&mut self, id: window::Id, size: Size, debounce: bool) -> Effect {
+    pub(super) fn apply_resize(&mut self, id: window::Id, size: Size, debounce: bool) -> Effect {
         self.window.newest_size = size;
         self.set_size(size.width, size.height, None);
         let (full, full_seq) = (self.full, self.window.full_seq);
         let current = move |a: &App| a.window.id == Some(id) && a.window.newest_size == size;
         let query = move || {
-            let max = window::is_maximized(id).map(move |max| {
-                task(move |a| {
-                    current(a).then_some(())?;
-                    a.window.resizing = false;
-                    a.resized(size.width, size.height, max)
+            let max = window::is_maximized(id).then(move |max| {
+                window::size(id).map(move |size| {
+                    task(move |a| {
+                        current(a).then_some(())?;
+                        (a.window.resizing, a.window.newest_size) = (false, size);
+                        let fits = a.set_size(size.width, size.height, Some(max));
+                        fits.then(|| a.load_near())
+                    })
                 })
             });
             if !full {
@@ -237,13 +240,6 @@ impl App {
         }
         let settle = later(RESIZE_SETTLE_SECS, Message::Noop).then(move |_| query());
         Some(stoppable(settle, &mut self.window.resize_timer))
-    }
-
-    pub(super) fn resized(&mut self, w: f32, h: f32, max: bool) -> Effect {
-        self.set_size(w, h, Some(max)).then(|| {
-            self.window.newest_size = Size::new(w, h);
-            self.load_near()
-        })
     }
 
     pub(super) fn hide(&mut self) -> Effect {
