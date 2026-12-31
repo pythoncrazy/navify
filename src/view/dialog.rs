@@ -67,8 +67,9 @@ fn quick_search(app: &App) -> El<'_> {
         style
     };
     let find = app.search.quick.as_deref().unwrap_or("");
-    let field = big_search(find, LAYER, 2).on_submit_maybe(submit).style(style);
-    let field = field.padding(Padding::new(13.0).right(either(find.is_empty(), 13.0, 44.0)));
+    let field = big_search(find, LAYER, 2).on_submit_maybe(submit);
+    let pad = Padding::new(13.0).right(either(find.is_empty(), 13.0, 44.0));
+    let field = field.style(style).padding(pad);
     let clear = (!find.is_empty()).then(|| {
         let clear = task(|a| {
             let top = a.type_search(String::new(), 2, false);
