@@ -881,7 +881,11 @@ def case_cold():
 
 def case_warm():
     extensions.append("formPost")
+    compose = Path(env["XDG_CACHE_HOME"]) / "navify/compose"
+    saved = [(path.name, path.stat().st_mtime_ns) for path in compose.iterdir()]
+    assert saved, "The first start did not save the key compose table."
     yield
+    assert saved == [(path.name, path.stat().st_mtime_ns) for path in compose.iterdir()]
     open_liked_songs()
     last_row = "300x48+375+525"
     reject.set()

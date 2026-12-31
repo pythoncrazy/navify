@@ -31,6 +31,7 @@ const LINUX_USAGE: &str = "";
 mod linux {
     use std::ffi::OsStr;
     use std::io::ErrorKind;
+    use std::os::unix::fs::DirBuilderExt;
     use std::process::{Command, Stdio};
     use std::{env, fs};
 
@@ -106,6 +107,12 @@ mod linux {
         }
         if !wayland && set("DISPLAY") {
             unsafe { env::remove_var("WAYLAND_DISPLAY") };
+            let cache = crate::config::dir("cache").join("navify/compose");
+            let mut private = fs::DirBuilder::new();
+            private.recursive(true).mode(0o700);
+            if !set("XCOMPOSECACHE") && private.create(&cache).is_ok() {
+                unsafe { env::set_var("XCOMPOSECACHE", cache) };
+            }
         }
         if !set("ICED_BACKEND") && !set("WGPU_BACKEND") {
             unsafe { env::set_var("ICED_BACKEND", "tiny-skia") };
@@ -255,9 +262,14 @@ fn main() -> iced::Result {
         linux::init_fonts();
     }
     std::thread::spawn(crate::api::Session::client);
+    let saved = std::cell::Cell::new(Some(std::thread::spawn(App::load)));
     #[cfg(not(target_os = "linux"))]
     std::thread::spawn(iced::advanced::graphics::text::font_system);
-    let app = iced::daemon(App::boot, App::update, App::view)
+    let boot = move || {
+        let saved = saved.take().expect("one start");
+        App::boot(saved.join().expect("the saved state"))
+    };
+    let app = iced::daemon(boot, App::update, App::view)
         .subscription(App::subscription)
         .scale_factor(|a: &App, _| a.cfg.settings.zoom)
         .style(|_, _| iced::theme::Style {
