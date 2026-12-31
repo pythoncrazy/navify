@@ -370,10 +370,11 @@ pub fn top_route(app: &App) -> Option<String> {
     );
     let playlists = matching_playlists(app, find);
     let found = ranked(app, &app.route, lists, (find, &playlists));
-    Some(match found.first()? {
-        f if f.kind == SONG => format!("album:{}", lists.2[f.meta.1].album_id),
-        f => format!("{}:{}", ROUTES[f.kind], f.id),
-    })
+    let (kind, id) = match found.first()? {
+        f if f.kind == SONG => ("album", &*lists.2[f.meta.1].album_id),
+        f => (ROUTES[f.kind], f.id),
+    };
+    (!id.is_empty()).then(|| format!("{kind}:{id}"))
 }
 
 pub fn quick(app: &App) -> (Vec<Found<'_>>, usize) {

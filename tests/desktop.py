@@ -1285,6 +1285,8 @@ def case_library():
     check_selected_row()
     click(640, 37)
     type_text("Track")
+    time.sleep(0.5)
+    assert not any(m == "getAlbum" and not key for m, key in requests), "The app asked for an album with no ID."
     click(392, 100)
     check_selected_row()
     xdo("key", "ctrl+k", "sleep", 0.3, "type", "--delay", 35, "list 1")
