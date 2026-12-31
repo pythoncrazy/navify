@@ -1983,12 +1983,13 @@ pcm.!default {{ type file slave.pcm "null" file "| {sys.executable} {pace}" form
         assert all(n >= 45 for n in starts), f"The sound stops immediately after its start: {runs}"
 
 
-def check_config_recovery(binary):
+def check_corrupt_config(binary, name, content, mode=0o600):
     global app, win
-    corrupt_dir = Path(tmp) / "corrupt"
+    corrupt_dir = Path(tmp) / name
     corrupt_cfg = corrupt_dir / "navify/config.json"
     corrupt_cfg.parent.mkdir(parents=True)
-    corrupt_cfg.write_text("{corrupt")
+    corrupt_cfg.write_bytes(content)
+    corrupt_cfg.chmod(mode)
     local_env = {**env, "XDG_CONFIG_HOME": str(corrupt_dir), "XDG_CACHE_HOME": str(corrupt_dir),
                  "XDG_DATA_HOME": str(corrupt_dir), "ALSA_CONFIG_PATH": str(root / "tests/null.conf")}
     with tempfile.TemporaryFile() as log, sp.Popen([binary], env=local_env, stderr=log) as app:
@@ -1996,8 +1997,9 @@ def check_config_recovery(binary):
             win = find_window(app)
             xdo("windowfocus", "--sync", win)
             bak = corrupt_dir / "navify/config.json.bak"
-            wait_for(bak.exists, "Corrupt config.json was not moved to .bak.")
-            assert bak.read_text() == "{corrupt"
+            wait_for(bak.exists, f"The app did not keep a copy of the config file ({name}).")
+            bak.chmod(0o600)
+            assert bak.read_bytes() == content
             quit_app()
         finally:
             if app.poll() is None:
@@ -2005,6 +2007,13 @@ def check_config_recovery(binary):
         log.seek(0)
         errors = log.read().decode(errors="replace")
         assert "panicked at" not in errors, errors
+
+
+def check_config_recovery(binary):
+    global app, win
+    check_corrupt_config(binary, "corrupt", b"{corrupt")
+    check_corrupt_config(binary, "not text", b'{"active": "\xff"}')
+    check_corrupt_config(binary, "not readable", b"{}", 0)
 
     bad_dir = Path(tmp) / "sanitized"
     bad_cfg = bad_dir / "navify/config.json"
