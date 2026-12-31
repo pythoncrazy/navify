@@ -125,7 +125,7 @@ pub(super) fn page<'a>(
     let view = (playable && has_table).then(|| {
         let (compact, list) = ((icon::COMPACT, "Compact"), (icon::LIST, "List"));
         let (glyph, label) = either(app.cfg.settings.compact, compact, list);
-        let key = usize::from(app.playlist_sort & SORT_KEY);
+        let key = usize::from(app.playlist_sort() & SORT_KEY);
         let order = ORDER.split(',').nth(key).expect("order");
         let liked = route_kind(app) == "liked";
         let order = either(liked && key == 0, "Default order", order);

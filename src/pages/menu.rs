@@ -106,7 +106,7 @@ pub fn menu<'a>(app: &'a App, menu: &'a Menu, level: u8, room: f32) -> MenuPanel
                 }
                 "playlist" | "liked" => {
                     let liked = route_kind(app) == "liked";
-                    let saved = app.playlist_sort;
+                    let saved = app.playlist_sort();
                     let arrow = either(saved & SORT_DOWN != 0, icon::ARROW_DOWN, icon::ARROW_UP);
                     let opt = |(l, sort)| {
                         let on = sort == saved & SORT_KEY;

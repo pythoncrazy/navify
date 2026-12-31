@@ -72,7 +72,7 @@ impl App {
 
     pub(crate) fn can_reorder_playlist(&self, key: &str) -> bool {
         let q = self.search.page.as_deref().unwrap_or("").trim();
-        let ok = key == self.route && self.owns_playlist(key) && self.playlist_sort == 0;
+        let ok = key == self.route && self.owns_playlist(key) && self.playlist_sort() == 0;
         ok && q.is_empty()
             && self.playlist_rows(key).is_none()
             && self.pages.cache.contains_key(key)

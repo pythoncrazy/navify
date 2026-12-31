@@ -330,7 +330,6 @@ pub struct App {
     pub selection: Selection,
     pub hover: Option<String>,
     pub form: PlaylistForm,
-    pub playlist_sort: u8,
     playlist_view: Option<PlaylistView>,
     pub artist: ArtistView,
     headers: PageIndex<(), DiscHeaders>,
