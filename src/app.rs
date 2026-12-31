@@ -526,8 +526,9 @@ impl App {
                 self.queue_next_refresh();
             }
         }
-        let ((w, h), max) = (self.view_size(), self.cfg.settings.maximized);
-        let a = layout.then(|| self.resized(w, h, max)).flatten();
+        let (id, size) = (self.window.id, self.view_size().into());
+        let a = id.filter(|_| layout);
+        let a = a.and_then(|id| self.apply_resize(id, size, false));
         let b = scrobble.then(|| self.listen(self.playing)).flatten();
         let c = lyrics.then(|| self.load_lyrics()).flatten();
         batch![a, b, c, self.persist()].expect("settings")
