@@ -59,7 +59,7 @@ fn quick_search(app: &App) -> El<'_> {
     let chosen = rows.get(at).map(|f| (f.open.clone(), f.play.clone()));
     let pick = |(o, p)| either(pressed_mods().shift(), p, o);
     let run = |msg: Message| task(move |a| close_and(a, Some(msg.clone())));
-    let submit = task(move |a| close_and(a, chosen.clone().map(pick)));
+    let submit = chosen.map(|c| task(move |a| close_and(a, Some(pick(c.clone())))));
     let style = |theme: &_, status| {
         let mut style = theme::input([TEXT; 2], [CLEAR; 2], [0.0; 2], 24.0)(theme, status);
         (style.value, style.icon, style.placeholder) = (BG, BG, color!(0x6a6a6a));
@@ -67,7 +67,7 @@ fn quick_search(app: &App) -> El<'_> {
         style
     };
     let find = app.search.quick.as_deref().unwrap_or("");
-    let field = big_search(find, LAYER, 2).on_submit(submit).style(style);
+    let field = big_search(find, LAYER, 2).on_submit_maybe(submit).style(style);
     let field = field.padding(Padding::new(13.0).right(either(find.is_empty(), 13.0, 44.0)));
     let clear = (!find.is_empty()).then(|| {
         let clear = task(|a| {

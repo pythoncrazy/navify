@@ -3,7 +3,7 @@ use super::*;
 pub fn plain(html: &str) -> String {
     let mut parts = html.split('<');
     let start = parts.next().unwrap_or_default();
-    let texts = parts.filter_map(|p| Some(p.split_once('>')?.1));
+    let texts = parts.flat_map(|p| p.split_once('>').map_or(["<", p], |(_, t)| ["", t]));
     let text: String = std::iter::once(start).chain(texts).collect();
     text.trim().to_string()
 }

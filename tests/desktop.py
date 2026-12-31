@@ -823,6 +823,11 @@ def case_cold():
     xdo("key", "ctrl+a", "type", "--delay", 5, "other")
     xdo("key", "ctrl+a", "BackSpace", "sleep", 0.4)
     assert keys_of("search3") == ["track"]
+    xdo("key", "ctrl+k", "sleep", 0.3, "type", "zzz")
+    xdo("key", "Return", "sleep", 0.4)
+    shown = pixels(PAGE)
+    xdo("key", "Escape", "sleep", 0.3)
+    assert pixels(PAGE) != shown, "Enter with no result closed the quick search."
     xdo("key", "ctrl+k", "sleep", 0.3, "key", "Down", "key", "Return")
     wait("recent1", "getAlbum")
     quit_app()
@@ -968,7 +973,9 @@ def case_index():
 
 def case_keys():
     bus.request_name(MPRIS)
+    settings["pins"] = ["playlist:mix"]
     yield
+    del settings["pins"]
     wait(None, "getStarred2")
     assert bus.name_has_owner(f"{MPRIS}.instance{app.pid}")
     bus.release_name(MPRIS)
@@ -1008,6 +1015,10 @@ def case_keys():
     xdo("key", "ctrl+a", "key", "ctrl+c")
     type_text("clipboard", 35)
     click(*FIRST_SWITCH)
+    xdo("key", "ctrl+f", "key", "ctrl+a", "type", '{"pins": ["album:x"], "vol_step": 5}')
+    xdo("key", "ctrl+a", "key", "ctrl+c")
+    type_text("clipboard", 35)
+    click(*FIRST_SWITCH)
 
     files = Path(env["XDG_CACHE_HOME"]) / "navify/covers/local"
 
@@ -1035,7 +1046,9 @@ def case_keys():
     quit_app()
     rules = saved_pages()["lib"]["playlists"][0]["rules"]
     assert rules == SMART_RULES, rules
-    assert json.loads(config.read_text())["settings"]["keys"] == {"shuffle": "C+R", "repeat": ""}
+    saved = json.loads(config.read_text())["settings"]
+    assert saved["keys"] == {"shuffle": "C+R", "repeat": ""}
+    assert (saved["pins"], saved["vol_step"]) == (["playlist:mix"], 5), (saved["pins"], saved["vol_step"])
 
 
 def case_quit():
