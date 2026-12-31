@@ -94,9 +94,16 @@ impl Pages {
 }
 
 #[derive(Default)]
-pub struct ArtistView {
+pub struct ArtistTop {
+    pub tall: bool,
     pub popular_all: bool,
     pub chip: u8,
+}
+
+#[derive(Default)]
+pub struct ArtistView {
+    pub top: ArtistTop,
+    pub(super) left: HashMap<String, ArtistTop>,
     pub reversed: bool,
     pub by_name: bool,
     pub(crate) order: PageIndex<(String, bool, bool), Vec<u32>>,
@@ -105,6 +112,10 @@ pub struct ArtistView {
 
 pub(super) trait Shared: Clone + Any + Send + Sync {}
 impl<T: Clone + Any + Send + Sync> Shared for T {}
+
+pub(super) fn is_banner(key: &str) -> bool {
+    key.starts_with("banner:")
+}
 
 pub(super) fn any<T: Any + Send + Sync>(v: Result<T>) -> Result<AnyData> {
     Ok(Arc::new(v?) as AnyData)
@@ -285,8 +296,10 @@ impl App {
     }
 
     pub(crate) fn request(&mut self, key: &str, offset: usize) -> Effect {
-        let fresh =
-            |c: &CachedPage| c.is_fresh() && (key.starts_with("banner:") || !c.1.is::<String>());
+        let fresh = |c: &CachedPage| match is_banner(key) {
+            true => !c.2,
+            false => c.is_fresh() && !c.1.is::<String>(),
+        };
         if offset == 0 && self.pages.cache.get(key).is_some_and(fresh) {
             return None;
         }
@@ -404,9 +417,9 @@ impl App {
                 "info" => any(s.artist_info(arg).await),
                 "appears" => any(s.appears(arg).await),
                 "banner" => {
-                    let url = s.banner(arg).await.unwrap_or_default();
+                    let url = s.banner(arg).await?;
                     if !url.is_empty() {
-                        let _ = s.cover(&url, LARGE).await;
+                        s.cover(&url, LARGE).await?;
                     }
                     any(Ok(url))
                 }
@@ -430,6 +443,10 @@ impl App {
             }
         };
         self.perform(load, move |a, page| match page {
+            Err(_) if is_banner(&key) => {
+                a.pages.pending.remove(&format!("{key}#0"));
+                None
+            }
             Err(e) if is_expired(&e) => a.renew_session(key, sent),
             Ok(mut page) => {
                 if key == "home"
@@ -539,10 +556,13 @@ impl App {
     pub(super) fn trim_cache(&mut self) -> Effect {
         const PINNED: [&str; 5] = ["lists", "devices", "disk", "songs:recent", "folders"];
         let is_transient = |k: &String| k.starts_with("search:") || k.starts_with("words:");
-        let pinned = |k: &String| k == "lib" || *k == self.route || PINNED.contains(&k.as_str());
+        let pinned = |k: &String| {
+            k == "lib" || *k == self.route || PINNED.contains(&k.as_str()) || is_banner(k)
+        };
         let now = Instant::now();
-        let (mut transient, mut expired) = (0usize, false);
+        let (mut transient, mut banners, mut expired) = (0usize, 0, false);
         for (k, c) in &self.pages.cache {
+            banners += usize::from(is_banner(k));
             transient += usize::from(is_transient(k));
             expired |= !pinned(k) && now.saturating_duration_since(c.0) >= STALE;
         }
@@ -556,7 +576,7 @@ impl App {
             });
         let stale_covers = self.covers.stale(now);
         let ok = !expired && !dropped && !stale_covers;
-        if ok && self.pages.cache.len() <= KEEP && transient <= KEEP_SEARCH {
+        if ok && self.pages.cache.len() - banners <= KEEP && transient <= KEEP_SEARCH {
             return None;
         }
         let mut keep: HashSet<String> = self.page_keys().into_iter().collect();
@@ -570,19 +590,26 @@ impl App {
         let cache = &mut self.pages.cache;
         if expired {
             let before = cache.len();
-            cache.retain(|k, c| keep.contains(k) || now.saturating_duration_since(c.0) < STALE);
+            cache.retain(|k, c| {
+                keep.contains(k) || is_banner(k) || now.saturating_duration_since(c.0) < STALE
+            });
             if cache.len() < before {
                 dropped = true;
                 transient = cache.keys().filter(|k| is_transient(k)).count();
             }
         }
         for pass in 0..2 {
-            let (have, cap) = either(pass == 0, (transient, KEEP_SEARCH), (cache.len(), KEEP));
+            let (have, cap) = either(
+                pass == 0,
+                (transient, KEEP_SEARCH),
+                (cache.len() - banners, KEEP),
+            );
             let excess = have.saturating_sub(cap);
             if excess == 0 {
                 continue;
             }
-            let free = |k: &String| !keep.contains(k) && (pass != 0 || is_transient(k));
+            let free =
+                |k: &String| !keep.contains(k) && !is_banner(k) && (pass != 0 || is_transient(k));
             let rows = cache.iter().filter(|(k, _)| free(k));
             let mut evict: Vec<_> = rows.map(|(k, c)| (!c.2, c.0, k.clone())).collect();
             if evict.len() > excess {

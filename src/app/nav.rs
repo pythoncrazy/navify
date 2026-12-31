@@ -91,6 +91,10 @@ impl App {
         if !route.starts_with("search") && take(&mut self.search.tab) != 0 {
             self.scrolls.remove(&self.route);
         }
+        if self.route.starts_with("artist:") {
+            let top = take(&mut self.artist.top);
+            self.artist.left.insert(self.route.clone(), top);
+        }
         (self.route, self.search.page, self.search.songs) = (route.clone(), None, None);
         (self.covers.wait, self.pages.seed, self.track_drag) = (false, None, None);
         if !self.covers.failed.is_empty() {
@@ -101,7 +105,15 @@ impl App {
         self.selection.clear();
         self.hover
             .take_if(|h| !h.starts_with("lib") && h != "queue" && h != "search");
-        (self.artist.popular_all, self.artist.chip) = (false, 0);
+        let artist = route.strip_prefix("artist:");
+        self.artist.top = self.artist.left.remove(&route).unwrap_or_else(|| {
+            let banner = |id| self.data::<String>(&self.find_artist(id)?.banner_key());
+            let tall = self.cfg.settings.banners && artist.is_some_and(|id| banner(id).is_none());
+            ArtistTop {
+                tall,
+                ..Default::default()
+            }
+        });
         self.artist
             .order
             .get_mut()

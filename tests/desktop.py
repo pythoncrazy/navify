@@ -53,6 +53,7 @@ WATCHER_XML = """<node><interface name="org.kde.StatusNotifierWatcher">
 </interface></node>"""
 DISCONNECTED = (BrokenPipeError, ConnectionResetError)
 
+ALBUMS_CHIP = (500, 560)
 PARK = ("mousemove", 5, 5)
 SONGS = (140, 308)
 FOLDERS = (140, 372)
@@ -237,6 +238,12 @@ class Library(BaseHTTPRequestHandler):
             self.send_answer(answer)
 
     do_POST = do_GET
+
+    def do_CONNECT(self):
+        requests.append(("CONNECT", self.path))
+        accept.wait(15)
+        self.close_connection = True
+        self.send_error(502)
 
     def send_answer(self, answer):
         headers = {}
@@ -460,7 +467,9 @@ class Library(BaseHTTPRequestHandler):
         return {"artists": {"index": [{"artist": rows}]}}
 
     def getArtist(self):
-        return {"artist": dict(id=self.key, name=f"Artist {self.key[1:]}")}
+        rows = [dict(id=f"r{i}", name=f"Release {i}", year=2000 + i, releaseTypes=[kind])
+                for i, kind in enumerate(["Album", "Single"] * 2)] if self.server.case == "banner" else []
+        return {"artist": dict(id=self.key, name=f"Artist {self.key[1:]}", album=rows)}
 
     def getAlbum(self):
         return {"album": dict(id=self.key, name="Record", coverArt="detail")}
@@ -1196,6 +1205,31 @@ def case_hover():
     message = pixels(toast)
     xdo("sleep", 5.5)
     assert pixels(toast) != message, "The message about the media controls stays."
+
+
+def case_banner():
+    settings.update(banners=True)
+    env["HTTPS_PROXY"] = server_config["url"]
+    yield
+    wait("recent0")
+    click(214, 146)
+    click(140, 244)
+    wait("a0")
+    click(405, 366)
+    site = "www.theaudiodb.com:443"
+    wait(site, "CONNECT")
+    page = "750x500+355+70"
+    loading_page = stable_pixels(page)
+    accept.set()
+    time.sleep(0.8)
+    assert pixels(page) == loading_page, "The artist page changed after the banner request failed."
+    click(*ALBUMS_CHIP)
+    albums = stable_pixels(page)
+    assert albums != loading_page, "The chip did not change the releases."
+    xdo("key", "alt+Left", "sleep", 0.4, "key", "alt+Right")
+    wait(site, "CONNECT", 2)
+    wait_pixels(page, albums)
+    del env["HTTPS_PROXY"]
 
 
 def case_library():
@@ -2030,7 +2064,8 @@ def prepare(case):
         env.update(XDG_CACHE_HOME=folder, XDG_DATA_HOME=folder,
                    ALSA_CONFIG_PATH=str(root / "tests/null.conf"),
                    DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
-        settings.update(lyrics_align=0, lyrics_search=False, smooth=False, zoom=1.0, tray=False, notify=False)
+        settings.update(lyrics_align=0, lyrics_search=False, smooth=False, zoom=1.0, tray=False, notify=False,
+                        banners=False)
         server_config.update(user="test user", ext=extensions, native=False, jwt="old")
     steps = globals()[f"case_{case.split()[0]}"]()
     next(steps)
@@ -2376,7 +2411,7 @@ def run_wayland(binary):
 
 SHARDS = (
     ("cold", "warm", "stale", "late", "expired", "native"),
-    ("tray", "quick", "show", "library", "lyrics", "keys", "hover", "dialogs"),
+    ("tray", "quick", "show", "library", "lyrics", "keys", "hover", "dialogs", "banner"),
     ("redraw 1.0", "quit", "clear", "move", "shuffle", "restore GET", "restore POST", "index", "resize", "recovery"),
     ("redraw 1.1", "browse", "snapshot", "sound"),
 )

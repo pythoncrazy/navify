@@ -146,7 +146,7 @@ impl App {
     }
 
     pub(super) fn shown_rows(&self, key: &str) -> usize {
-        let popular = either(self.artist.popular_all, crate::api::POPULAR, 5);
+        let popular = either(self.artist.top.popular_all, crate::api::POPULAR, 5);
         either(key.starts_with("artist:"), popular, usize::MAX)
     }
 

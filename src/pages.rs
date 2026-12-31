@@ -76,7 +76,6 @@ pub fn list_y(app: &App) -> f32 {
             let (tabs, left) = search_tabs(app);
             64.0 + theme::chips_wrap_h(tabs, app.main_w() - left - PAD) + HEAD
         }
-        "artist" if banner(app).is_some() => banner_h(app) + below_hero,
         "profile" => {
             let top = app.data::<(Vec<Artist>, Vec<Song>)>("profile");
             let has_artists = top.is_some_and(|(artists, _)| !artists.is_empty());
