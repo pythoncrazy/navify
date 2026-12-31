@@ -335,26 +335,63 @@ pub struct App {
     headers: PageIndex<(), DiscHeaders>,
 }
 
+pub struct Loaded {
+    cfg: Config,
+    session: Option<Session>,
+    route: String,
+    window: Window,
+    pages: Pages,
+    covers: Covers,
+    slow_covers: Effect,
+    rest: Option<Option<RawPages>>,
+}
+
 impl App {
     #[cfg(target_os = "linux")]
     pub(crate) fn clear_media(&mut self) {
         self.media.take_if(|m| m.stopped());
     }
 
-    pub fn boot() -> (Self, Task<Message>) {
+    pub fn load() -> Loaded {
         let cfg = Config::load();
-        let active = cfg
-            .servers
-            .iter()
-            .find(|s| Some(&s.id) == cfg.active.as_ref());
+        let mut servers = cfg.servers.iter();
+        let active = servers.find(|s| Some(&s.id) == cfg.active.as_ref());
         let session = active.cloned().map(Session::new);
-        let loaded = session.as_ref().and_then(|s| load_pages(&s.server.id));
-        let (cache, rest_pages) = match loaded {
-            Some((cache, rest)) => (cache, Some(rest)),
-            None => (Default::default(), None),
-        };
+        let pages = session.as_ref().and_then(|s| load_pages(&s.server.id));
+        let (cache, rest) = pages.unzip();
         let route = session.as_ref().map_or("login", |_| "home").to_string();
-        let device = cfg.settings.device.clone();
+        let mut app = Self::default();
+        app.window.scale = cfg.settings.scale;
+        app.pages.cache = cache.unwrap_or_default();
+        (app.cfg, app.session, app.route) = (cfg, session, route);
+        let slow_covers = app.preload_home();
+        app.covers.wait = app.covers.disk_reads > 0;
+        Loaded {
+            cfg: app.cfg,
+            session: app.session,
+            route: app.route,
+            window: app.window,
+            pages: app.pages,
+            covers: app.covers,
+            slow_covers,
+            rest,
+        }
+    }
+
+    pub fn boot(loaded: Loaded) -> (Self, Task<Message>) {
+        let mut app = Self {
+            loud: loaded.cfg.settings.volume,
+            history: History::new(&loaded.route),
+            cfg: loaded.cfg,
+            session: loaded.session,
+            route: loaded.route,
+            window: loaded.window,
+            pages: loaded.pages,
+            covers: loaded.covers,
+            ..Self::default()
+        };
+        app.queue.shuffle = app.cfg.settings.shuffle.then(Vec::new);
+        let device = app.cfg.settings.device.clone();
         let player = tokio::runtime::Handle::try_current().ok().map(|rt| {
             Task::perform(off(Session::client), move |client| {
                 let (p, mut ev) = navify_audio::Player::new(rt.clone(), client);
@@ -389,16 +426,10 @@ impl App {
                 })
             })
         });
-        let mut app = Self::default();
         #[cfg(target_os = "linux")]
         {
             app.dark_title = Some(crate::power::initial_dark().unwrap_or(true));
         }
-        app.pages.cache = cache;
-        app.queue.shuffle = cfg.settings.shuffle.then(Vec::new);
-        app.window.scale = cfg.settings.scale;
-        app.history = History::new(&route);
-        (app.session, app.loud, app.route, app.cfg) = (session, cfg.settings.volume, route, cfg);
         let open = app.boot_window();
         let start = if let Some(s) = &app.session {
             let ext = later(
@@ -424,9 +455,7 @@ impl App {
         } else {
             app.show()
         };
-        let preload = app.preload_home();
-        app.covers.wait = app.covers.disk_reads > 0;
-        let rest = rest_pages.and_then(|rest| {
+        let rest = loaded.rest.and_then(|rest| {
             let s = app.session.as_ref()?;
             if rest.as_ref().is_some_and(HashMap::is_empty) {
                 return None;
@@ -471,7 +500,16 @@ impl App {
         let prune = later(2.0, task(|a| a.cache_size(Some(300 << 20))));
         (
             app,
-            batch![preload, prune, player, rest, system_fonts, open, start].expect("boot"),
+            batch![
+                loaded.slow_covers,
+                prune,
+                player,
+                rest,
+                system_fonts,
+                open,
+                start
+            ]
+            .expect("boot"),
         )
     }
 

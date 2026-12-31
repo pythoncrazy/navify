@@ -334,7 +334,7 @@ pub(super) fn decode_pages(saved: impl IntoIterator<Item = (String, Box<RawValue
     crate::api::POOL.sync_scope(Default::default(), || pages.collect())
 }
 
-type RawPages = HashMap<String, Box<RawValue>>;
+pub(super) type RawPages = HashMap<String, Box<RawValue>>;
 
 pub(super) fn load_pages(server: &str) -> Option<(Cache, Option<RawPages>)> {
     if let Some(boot) = read_snapshot::<RawPages>("boot", server) {
